@@ -1,9 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildHtml } from "../../report-template/render.mjs";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { conservationLedger } from "../conservation-ledger.js";
+import { renderFidelityBreaches } from "../render-fidelity.js";
 import { inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
-import { DEPENDENCY_DETECTORS } from "./mechanical-dependency-registry.js";
+import { lockfileImporters } from "./importer-declarations.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { DEPENDENCY_DETECTORS, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 import { checkLockfileSync } from "./supply-chain.js";
 
 // GitLab #1719: a direct dependency the manifest declares and the covering lockfile does not record.
@@ -143,5 +149,164 @@ describe("lockfile-sync producer", () => {
   it("says nothing for a manifest with no lockfile (the missing-lockfile row owns that case) or an unreadable lockfile", () => {
     expect(names({ "package.json": { name: "app", dependencies: { ms: "^2.1.3" } } })).toEqual([]);
     expect(names({ "package.json": { name: "app", dependencies: { ms: "^2.1.3" } }, "package-lock.json": "{ not json" })).toEqual([]);
+  });
+});
+
+// GitLab #3279: the lockfile records the name, but the entry of the manifest declaring it does not. Each member also
+// holds `ms`, which keeps it a recorded importer.
+describe("a declaration only another importer records (GitLab #3279)", () => {
+  type Deps = Record<string, string>;
+  interface Member { declared: Deps; locked: Deps; section?: string }
+  const version = (specifier: string): string => specifier.replace(/^[^\d]*/, "");
+  const manifests = (members: Record<string, Member>): Record<string, object> => Object.fromEntries(Object.entries(members)
+    .map(([dir, { declared, section = "dependencies" }]) => [`apps/${dir}/package.json`, { name: dir, [section]: declared }]));
+  const pnpmFiles = (members: Record<string, Member>, extra = ""): Record<string, string | object> => ({
+    "package.json": { name: "root", private: true },
+    "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+    ...manifests(members),
+    "pnpm-lock.yaml": ["lockfileVersion: '9.0'", "", extra, "importers:", "  .: {}",
+      ...Object.entries(members).flatMap(([dir, { locked, section = "dependencies" }]) => [`  apps/${dir}:`, `    ${section}:`, ...Object.entries(locked).flatMap(([name, specifier]) => [`      '${name}':`, `        specifier: '${specifier}'`, `        version: ${version(specifier)}`])]),
+      "", "packages:", "  axios@1.22.0:", "    resolution: {integrity: sha512-aaaa}", "  ms@2.1.3:", "    resolution: {integrity: sha512-aaaa}", "", "snapshots:", "  axios@1.22.0: {}", "  ms@2.1.3: {}", ""].join("\n"),
+  });
+  const npmFiles = (members: Record<string, Member>): Record<string, string | object> => ({
+    "package.json": { name: "root", private: true, workspaces: ["apps/*"] },
+    ...manifests(members),
+    "package-lock.json": { name: "root", lockfileVersion: 3, packages: {
+      "": { name: "root", workspaces: ["apps/*"] },
+      ...Object.fromEntries(Object.entries(members).map(([dir, { locked, section = "dependencies" }]) => [`apps/${dir}`, { name: dir, [section]: locked }])),
+      ...Object.fromEntries(Object.values(members).flatMap(({ locked }) => Object.entries(locked).map(([name, specifier]) => [`node_modules/${name}`, { version: version(specifier) }]))),
+    } },
+  });
+  const ms = { ms: "^2.1.3" };
+  const stale: Member = { declared: { ...ms, axios: "^1.0.0" }, locked: ms };
+  const holder: Member = { declared: { ...ms, axios: "^1.22.0" }, locked: { ...ms, axios: "^1.22.0" } };
+  const ID = "SUP-LOCKFILE-DRIFT-apps/a/package.json#axios";
+  // Through the registry, which is where a scan asks the declaring importer's entry.
+  const judged = async (files: Record<string, string | object>) => {
+    const dir = target(files);
+    const context = new MechanicalScanContext(dir);
+    const all = await runRegisteredDependencyDetectors({ context, pkg: files["package.json"] as never, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+    return all.findingsByDetector["lockfile-sync"] ?? [];
+  };
+  const ids = async (files: Record<string, string | object>): Promise<string[]> => (await judged(files)).map((row) => row.id).sort();
+
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("draws the drift row in a %s lockfile, whichever member comes first", async (manager, files) => {
+    const [row, ...rest] = await judged(files({ a: stale, b: holder }));
+    expect(rest).toEqual([]);
+    const lockfile = manager === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json";
+    expect(row).toMatchObject({ id: ID, location: "apps/a/package.json", title: "Lockfile does not record axios for apps/a/package.json, which declares it" });
+    expect(row!.evidence).toContain(`but ${lockfile} does not record this declaration for this manifest, although it records axios elsewhere`);
+    expect(row!.impact).not.toContain("no version of it was assessed");
+    expect(row!.impact.includes("refuses to install")).toBe(manager === "pnpm");
+    expect(await ids(files({ c: holder, a: stale }))).toEqual([ID]);
+  });
+
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("draws one row each, with main's wording for a name no %s entry records", async (_manager, files) => {
+    const found = await judged(files({ a: { declared: { ...stale.declared, ghost: "^1.0.0" }, locked: ms }, b: holder, c: stale }));
+    expect(found.map((row) => row.id).sort()).toEqual([ID, "SUP-LOCKFILE-DRIFT-apps/a/package.json#ghost", "SUP-LOCKFILE-DRIFT-apps/c/package.json#axios"]);
+    expect(found.find((row) => row.id.endsWith("#ghost"))!.title).toBe("Lockfile does not record ghost, which apps/a/package.json declares");
+  });
+
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("is silent where each %s entry records its own declaration, at any specifier", async (_manager, files) => {
+    expect(await ids(files({ a: { declared: stale.declared, locked: stale.declared }, b: holder }))).toEqual([]);
+    // The name is in this importer's entry at another specifier: the name-level answer stands.
+    expect(await ids(files({ a: { declared: stale.declared, locked: { ...ms, axios: "^0.21.0" } }, b: holder }))).toEqual([]);
+    expect(await ids(files({ a: { declared: stale.declared, locked: stale.declared, section: "devDependencies" }, b: holder }))).toEqual([]);
+  });
+
+  it("draws no row where an override, a pnpmfile or an ignored optional dependency may account for it", async () => {
+    const moved = { a: stale, b: holder };
+    for (const extra of ["overrides:\n  axios: '-'\n", "overrides:\n  'axios@>=1.0.0': 1.22.0\n", "overrides:\n  'a>axios': '-'\n", "pnpmfileChecksum: sha256-abc\n", "ignoredOptionalDependencies:\n  - axios\n", "ignoredOptionalDependencies:\n  - 'ax*'\n"]) {
+      expect(await ids(pnpmFiles(moved, extra)), extra).toEqual([]);
+    }
+    expect(await ids(pnpmFiles(moved, "overrides:\n  'other>axios': '-'\n"))).toEqual([ID]);
+  });
+
+  it("delivers the row to the document and the rendered page", async () => {
+    const found = await judged(pnpmFiles({ a: stale, b: holder }));
+    const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, found, {
+      client: "Fixture", subtitle: "Audit", date: "2026-12-22", commit: "fixture", auditor: "Harvey", confidential: true,
+      overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Drift", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+    });
+    expect(conservationLedger(found, document.findings).ok).toBe(true);
+    const html = buildHtml(document) as string;
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    expect(html).toContain("does not record this declaration for this manifest");
+  });
+
+  // Lockfile texts in the forms pnpm 7.33.7, 8.15.9 and 9.15.9 write them. apps/a has gained `is-odd`; apps/b records it.
+  const manifestsAfterAdd = {
+    "package.json": { name: "root", private: true },
+    "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+    "apps/a/package.json": { name: "a", dependencies: { ms: "^2.1.3", "is-odd": "^3.0.1" } },
+    "apps/b/package.json": { name: "b", dependencies: { ms: "^2.1.3", "is-odd": "^3.0.1" } },
+  };
+  const packages = (key: (name: string, version: string) => string): string[] => ["packages:", "", ...[["is-odd", "3.0.1"], ["ms", "2.1.3"]].flatMap(([name, version]) => [`  ${key(name!, version!)}:`, "    resolution: {integrity: sha512-aaaa}", ""])];
+  const sections = (entries: [string, string, string][]): string[] => ["    dependencies:", ...entries.flatMap(([name, specifier, version]) => [`      ${name}:`, `        specifier: ${specifier}`, `        version: ${version}`])];
+  const flat = [["apps/a", [["ms", "^2.1.3", "2.1.3"]]], ["apps/b", [["is-odd", "^3.0.1", "3.0.1"], ["ms", "^2.1.3", "2.1.3"]]]] as const;
+  const lock = (format: "5.4" | "'6.0'" | "'9.0'", extra: string[] = []): string => [
+    `lockfileVersion: ${format}`, "", ...extra, "importers:", "",
+    ...(format === "5.4" ? ["  .:", "    specifiers: {}", "", ...flat.flatMap(([dir, entries]) => [`  ${dir}:`, "    specifiers:", ...entries.map(([name, specifier]) => `      ${name}: ${specifier}`), "    dependencies:", ...entries.map(([name, , version]) => `      ${name}: ${version}`), ""])]
+      : ["  .: {}", "", ...flat.flatMap(([dir, entries]) => [`  ${dir}:`, ...sections(entries.map((entry) => [...entry] as [string, string, string])), ""])]),
+    ...packages((name, version) => (format === "5.4" ? `/${name}/${version}` : format === "'6.0'" ? `/${name}@${version}` : `${name}@${version}`)),
+    ...(format === "'9.0'" ? ["snapshots:", "", "  is-odd@3.0.1: {}", "", "  ms@2.1.3: {}", ""] : []),
+  ].join("\n");
+  const added = (format: Parameters<typeof lock>[0], extra: Record<string, string> = {}, header: string[] = []) => ({ ...manifestsAfterAdd, "pnpm-lock.yaml": lock(format, header), ...extra });
+  const ADDED = "SUP-LOCKFILE-DRIFT-apps/a/package.json#is-odd";
+
+  it.each([["5.4", false], ["'6.0'", true], ["'9.0'", true]] as const)("states the frozen refusal for a %s lockfile only where it was measured (%s)", async (format, refuses) => {
+    const [row, ...rest] = await judged(added(format));
+    expect(rest).toEqual([]);
+    expect(row!.id).toBe(ADDED);
+    expect(row!.impact.includes("refuses to install")).toBe(refuses);
+  });
+
+  it.each(["5.4", "'6.0'", "'9.0'"] as const)("draws no row for a %s lockfile where a pnpmfile hook may apply with no checksum", async (format) => {
+    const hooks: Record<string, string>[] = [
+      { ".pnpmfile.cjs": "module.exports = {}" }, { ".pnpmfile.mjs": "export default {}" }, { ".npmrc": "pnpmfile=hooks.cjs\n" },
+      { ".npmrc": "global-pnpmfile = /etc/hooks.cjs\n" }, { "pnpm-workspace.yaml": "packages:\n  - apps/*\npnpmfile: hooks.cjs\n" },
+    ];
+    for (const hook of hooks) expect(await ids(added(format, hook)), JSON.stringify(hook)).toEqual([]);
+    expect(await ids(added(format, { ".npmrc": "# pnpmfile=hooks.cjs\n; pnpmfile=x\n" }))).toEqual([ADDED]);
+  });
+
+  it("reads a root pnpmfile for a lockfile below the root", async () => {
+    const below = Object.fromEntries(Object.entries(added("'6.0'")).map(([path, body]) => [`web/${path}`, body]));
+    const files = { "package.json": { name: "top", private: true }, ...below };
+    expect(await ids(files)).toEqual(["SUP-LOCKFILE-DRIFT-web/apps/a/package.json#is-odd"]);
+    expect(await ids({ ...files, ".pnpmfile.cjs": "module.exports = {}" })).toEqual([]);
+  });
+
+  it.each(["!ms", "!is-*", "is-*"])("draws no row where the ignored optional dependency pattern %s may match", async (pattern) => {
+    expect(await ids(added("'9.0'", {}, ["ignoredOptionalDependencies:", `  - '${pattern}'`, ""]))).toEqual([]);
+    expect(await ids(added("'9.0'", {}, ["ignoredOptionalDependencies:", "  - other", ""]))).toEqual([ADDED]);
+  });
+
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("names the package a %s lockfile holds for an npm: alias, and the declared name for the declaration", async (manager, files) => {
+    const [row, ...rest] = await judged(files({ a: { declared: { ...ms, "ms-new": "npm:axios@^1.22.0" }, locked: ms }, b: holder }));
+    expect(rest).toEqual([]);
+    const lockfile = manager === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json";
+    expect(row!.evidence).toContain(`apps/a/package.json declares ms-new \`npm:axios@^1.22.0\` in dependencies, but ${lockfile} does not record this declaration for this manifest, although it records axios elsewhere.`);
+    expect(row!.impact).toContain("assessments of axios cover");
+    expect(`${row!.evidence} ${row!.impact}`).not.toContain("records ms-new elsewhere");
+  });
+
+  it.each([["@std/path", "jsr:^1.0.0"], ["p2", "jsr:@std/path@^1.0.0"]])("names the @jsr package a pnpm lockfile holds for %s", async (name, specifier) => {
+    const files = added("'9.0'");
+    const jsr = ["lockfileVersion: '9.0'", "", "importers:", "", "  .: {}", "", "  apps/a:", ...sections([["ms", "^2.1.3", "2.1.3"]]), "", "  apps/b:", ...sections([["'@std/path'", "jsr:^1.0.0", "'@jsr/std__path@1.1.6'"], ["ms", "^2.1.3", "2.1.3"]]), "",
+      "packages:", "", "  '@jsr/std__path@1.1.6':", "    resolution: {integrity: sha512-aaaa}", "", "  ms@2.1.3:", "    resolution: {integrity: sha512-aaaa}", "", "snapshots:", "", "  '@jsr/std__path@1.1.6': {}", "", "  ms@2.1.3: {}", ""].join("\n");
+    const [row, ...rest] = await judged({ ...files, "pnpm-lock.yaml": jsr, "apps/a/package.json": { name: "a", dependencies: { ms: "^2.1.3", [name]: specifier } }, "apps/b/package.json": { name: "b", dependencies: { ms: "^2.1.3", "@std/path": "jsr:^1.0.0" } } });
+    expect(rest).toEqual([]);
+    expect(row!.evidence).toContain("although it records @jsr/std__path elsewhere.");
+    expect(row!.impact).toContain("assessments of @jsr/std__path cover");
+  });
+
+  it("asks an indexed override map, however many declarations are asked about", () => {
+    const overrides = Array.from({ length: 50 }, (_, i) => `  'other>pkg${i}': 1.0.0`);
+    const records = lockfileImporters("pnpm-lock.yaml", ["lockfileVersion: '9.0'", "overrides:", ...overrides, "importers:", "  .:", "    dependencies: {}", ""].join("\n"));
+    const search = vi.spyOn(String.prototype, "search");
+    for (let i = 0; i < 50; i++) expect(records.recordFor({ dir: "", name: `pkg${i}`, specifiers: ["1.0.0"] }, [])).toBeDefined();
+    expect(search).not.toHaveBeenCalled();
+    search.mockRestore();
   });
 });

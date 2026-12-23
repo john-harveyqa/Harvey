@@ -1538,16 +1538,24 @@ function frozenInstall(lockfile: string): { refuses: string; regenerate: string 
   return { refuses: "`npm ci`", regenerate: "`npm install`" };
 }
 
-export function checkLockfileSync(units: readonly LockfileSyncUnit[]): Finding[] {
-  return units.filter((unit) => !unit.recorded).map((unit) => { const frozen = frozenInstall(unit.lockfile); return mechanicalFinding({
+/**
+ * GitLab #3279: `elsewhere` when the lockfile records the package, but not in the entry of the manifest declaring it.
+ * `recordedAs` is the name the lockfile holds, which for an `npm:` or `jsr:` alias is not the declared one.
+ */
+export type JudgedSyncUnit = LockfileSyncUnit & { elsewhere?: { recordedAs: string; refusesFrozen: boolean } };
+
+export function checkLockfileSync(units: readonly JudgedSyncUnit[]): Finding[] {
+  // One row for a name declared in two sections of the manifest whose entry lists it in neither.
+  const elsewhere = new Map(units.filter((unit) => unit.elsewhere).map((unit) => [`${unit.manifest}#${unit.name}`, unit] as const));
+  return [...units.filter((unit) => !unit.recorded), ...elsewhere.values()].map((unit) => { const frozen = frozenInstall(unit.lockfile); return mechanicalFinding({
     id: `SUP-LOCKFILE-DRIFT-${unit.manifest}#${unit.name}`,
-    title: `Lockfile does not record ${unit.name}, which ${unit.manifest} declares`,
+    title: unit.elsewhere ? `Lockfile does not record ${unit.name} for ${unit.manifest}, which declares it` : `Lockfile does not record ${unit.name}, which ${unit.manifest} declares`,
     severity: "Medium",
     category: "Supply chain",
     taxonomy: "Lockfile out of sync with manifest",
     location: unit.manifest,
-    evidence: `${unit.manifest} declares ${unit.name} \`${declaredSpecForReport(unit.range)}\` in ${unit.section}, but ${unit.lockfile} has no entry for it. The lockfile is out of sync with its manifest.`,
-    impact: `${unit.lockfile} does not describe what an install of ${unit.manifest} produces: ${frozen.refuses} refuses to install from it, and a fresh install resolves ${unit.name} to whatever version the registry serves that day. The vulnerability, license and metadata assessments of ${unit.name} therefore rest on an unlocked version, and no version of it was assessed.`,
+    evidence: `${unit.manifest} declares ${unit.name} \`${declaredSpecForReport(unit.range)}\` in ${unit.section}, but ${unit.lockfile} ${unit.elsewhere ? `does not record this declaration for this manifest, although it records ${unit.elsewhere.recordedAs} elsewhere` : "has no entry for it"}. The lockfile is out of sync with its manifest.`,
+    impact: unit.elsewhere ? `${unit.lockfile} does not show which version of ${unit.name} an install of ${unit.manifest} gets: what it records elsewhere was locked for another declaration.${unit.elsewhere.refusesFrozen ? ` ${frozen.refuses} refuses to install from it.` : ""} The vulnerability, license and metadata assessments of ${unit.elsewhere.recordedAs} cover the versions ${unit.lockfile} records, and none of those is recorded for this declaration.` : `${unit.lockfile} does not describe what an install of ${unit.manifest} produces: ${frozen.refuses} refuses to install from it, and a fresh install resolves ${unit.name} to whatever version the registry serves that day. The vulnerability, license and metadata assessments of ${unit.name} therefore rest on an unlocked version, and no version of it was assessed.`,
     fix: `Regenerate ${unit.lockfile} with the package manager (${frozen.regenerate}) so it records ${unit.name}, commit it, and install with a frozen lockfile in CI.`,
     precisionTier: "high",
   }); });

@@ -12,7 +12,7 @@ import {
   checkKnownIoc,
   checkLicenseCompliance,
   checkLockfilePresence,
-  checkLockfileSync,
+  checkLockfileSync, type JudgedSyncUnit,
   checkNonRegistryDependencies,
   checkSlopsquat,
   checkTyposquat,
@@ -33,6 +33,7 @@ import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.
 import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { type ImporterDeclaration, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import type { CuratedSourceGap } from "./curated-source-gaps.js";
+import semver from "semver";
 import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 import type { RegistryIntegritySource } from "./registry-integrity.js";
 
@@ -223,7 +224,7 @@ interface DependencyState extends DependencyInput {
   license: ReturnType<typeof licenseScope>;
   lockfileLess: { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] };
   /** GitLab #1719: every direct dependency of a lockfile-covered manifest, and whether that lockfile records it. */
-  lockfileSync: LockfileSyncUnit[];
+  lockfileSync: JudgedSyncUnit[];
   /** GitLab #1625: the supply-chain populations of every nested dependency root (built for the "supply" stage only). */
   nestedSupply: NestedSupply[];
   /** GitLab #2672: installed copies of a curated package or next that a lockfile records without a comparable version ("early" stage only). */
@@ -446,6 +447,78 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
 const unreadableNestedManifests = (nested: readonly NestedSupply[]): string[] => nested
   .flatMap((root) => root.license.declaredFrom.unreadable.map((manifest) => posix.join(dirname(root.manifest), manifest)));
 
+// Whether a pnpmfile hook may apply at `lockfile` with nothing in the lockfile to say so (pnpm 8 and older record no
+// checksum): a `.pnpmfile*` beside it or at the root, or a setting there that names one. A settings file that is
+// present and left unread counts as naming one.
+function hookMayApply(context: DependencyInput["context"], lockfile: string): boolean {
+  const folders = new Set([posix.dirname(lockfile), "."]);
+  const beside = (path: string): boolean => folders.has(posix.dirname(path));
+  const settings = (path: string): boolean => beside(path) && [".npmrc", "pnpm-workspace.yaml"].includes(posix.basename(path));
+  const unread = [...context.unadmittedPaths, ...context.unreadablePaths, ...context.unassessedAliases.map((alias) => alias.path)];
+  if ([...context.paths, ...unread].some((path) => beside(path) && posix.basename(path).startsWith(".pnpmfile")) || unread.some(settings)) return true;
+  // The path handed to the reader is the listing's own: one built from the lockfile's path carries what named that path
+  // into the reader, which the source-text walk (src/evidence-source-text.test.ts) follows to every other caller of it.
+  return context.paths.filter(settings).some((path) => (context.readAdmittedText(path) ?? "").split("\n")
+    .some((line) => !/^\s*[#;]/.test(line) && line.toLowerCase().includes("pnpmfile")));
+}
+
+// GitLab #3279: lockfileSyncUnits asks whether a lockfile records a name. This asks, of the units it calls recorded,
+// whether the declaring manifest's own entry lists the name at all.
+function judgeByImporter(context: DependencyInput["context"], importers: ReturnType<typeof lockfileRecords>, inventory: OsvInputInventory, units: readonly LockfileSyncUnit[]): JudgedSyncUnit[] {
+  const names = new Map(context.workspace.manifests.map((manifest) => [manifest.label, manifest.name]));
+  const recorded = new Map(inventory.inputs.map((input) => [input.path, new Set([...(input.resolvedPackages ?? []), ...(input.unresolvedPackages ?? []), ...(input.workspacePackages ?? [])]
+    .map((identity) => /^npm:((?:@[^/@]+\/)?[^@]+)@/.exec(identity)?.[1]))]));
+  const hooks = new Map<string, boolean>();
+  const hooked = (lockfile: string): boolean => {
+    const known = hooks.get(lockfile) ?? (posix.basename(lockfile) === "pnpm-lock.yaml" && hookMayApply(context, lockfile));
+    hooks.set(lockfile, known);
+    return known;
+  };
+  const elsewhere = (unit: LockfileSyncUnit): JudgedSyncUnit["elsewhere"] => {
+    // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own.
+    const importerName = names.get(unit.manifest);
+    const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(unit.range.trim())?.[1];
+    // An importer's entry may list a `jsr:` alias under either name, and a lockfile records it as @jsr/<scope>__<name>.
+    const jsr = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1] ?? (/^jsr:/.test(unit.range.trim()) && unit.name.startsWith("@") ? unit.name : undefined);
+    let refusesFrozen = false;
+    const unlisted = [unit.name, ...(jsr ? [jsr] : [])].every((name) => {
+      const answer = importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers: [unit.range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) });
+      if (answer.state !== "unrecorded" || answer.unlisted !== true) return false;
+      refusesFrozen = answer.refusesFrozen === true;
+      return true;
+    });
+    if (!unlisted || hooked(unit.lockfile)) return undefined;
+    const held = [real, jsr && `@jsr/${jsr.slice(1).replace("/", "__")}`].find((name) => name !== undefined && recorded.get(unit.lockfile)?.has(name));
+    return { recordedAs: held ?? unit.name, refusesFrozen };
+  };
+  return units.map((unit) => {
+    const found = unit.recorded ? elsewhere(unit) : undefined;
+    return found ? { ...unit, elsewhere: found } : unit;
+  });
+}
+
+// A peer range longer than this is not parsed (242-S1-1: semver puts no bound of its own on one).
+const PEER_RANGE_LIMIT = 1_024;
+
+// Parsed once per declaration, then asked of every copy. Over the bound or unreadable admits none, so the declaration
+// is named rather than dropped. A prerelease the range rejects is asked again as its release, so `>=15.6.0` admits
+// 15.6.0-canary.3, as pnpm 11.18.0 does for a peer. A copy version that does not parse is not judged: it is admitted.
+function peerAdmits(specifier: string): (version: string) => boolean {
+  if (specifier.length > PEER_RANGE_LIMIT) return () => false;
+  try {
+    const range = new semver.Range(specifier, { includePrerelease: true });
+    return (version) => {
+      const copy = semver.parse(version);
+      return copy === null || range.test(copy) || (copy.prerelease.length > 0 && range.test(`${copy.major}.${copy.minor}.${copy.patch}`));
+    };
+  } catch {
+    return () => false;
+  }
+}
+
+// pnpm can be set to record no peer at all, so "update the lockfile" alone may change nothing for one.
+const PEER_REMEDY = "declare it in devDependencies as well and update the lockfile, so the lockfile records a version installed for this manifest";
+
 function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
   const workspace = input.context.workspace;
   const license = licenseScope(input.context.legacyAdapterRoot(), input.targetEmptyLockfile === true);
@@ -454,7 +527,8 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames, curatedClaims } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));
   const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths);
   const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);
-  const lockfileSync = lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory);
+  const importers = lockfileRecords(input.context.legacyAdapterRoot());
+  const lockfileSync = judgeByImporter(input.context, importers, inventory, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
   const nestedManifests: NestedManifests = new Map();
   const { roots: curatedRoots, unrooted } = nestedCuratedRoots(input, inventory, nestedManifests, lockfileLess.manifests, rootLabels);
@@ -472,7 +546,6 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   for (const manifest of unreadableNestedManifests(nested)) if (!license.declaredFrom.unreadable.includes(manifest)) license.declaredFrom.unreadable.push(manifest);
   // A member that is also a lockfile root is judged by that root's call, from its own lockfile.
   const owned = new Set(curatedRoots.map((root) => root.manifest));
-  const importers = lockfileRecords(input.context.legacyAdapterRoot());
   const tree = input.context.dependencyTree;
   // What the lockfile records for `name` as `label` declares it; nothing for a declaration only a peer section holds.
   const recordOf = (lock: ResolvedTree, manifest: string, manifests: WorkspaceManifests, label: string, name: string): ImporterRecord | undefined => {
@@ -481,12 +554,31 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
     if (specifiers.length === 0 && own?.peerDependencies?.[name] !== undefined) return undefined;
     return importers(lock, manifest, { name, specifiers, ...(own?.name === undefined ? {} : { importerName: own.name }) });
   };
-  const plan = (manifests: WorkspaceManifests, manifest: string, declarations: Record<string, string>, lock: ResolvedTree | undefined, label = manifest, copiesDrawnHere = false): CuratedPlan => ({
-    manifest,
-    claimed: declarations,
-    ...(lock ? { tree: lock } : {}),
-    ...sortByImporter(declarations, lock, manifest, (name) => recordOf(lock!, manifest, manifests, label, name), copiesDrawnHere),
-  });
+  // GitLab #3286: a declaration only a peer section holds, which this manifest's lockfile entry does not record and no
+  // copy the lockfile records is in the range of. A range a recorded copy satisfies is an ordinary peer range.
+  const peerGaps = (lock: ResolvedTree, manifest: string, manifests: WorkspaceManifests, label: string, declarations: Record<string, string>): CuratedPlan["unjudged"] =>
+    Object.entries(declarations).flatMap(([name, specifier]) => {
+      const own = manifests.find((candidate) => candidate.label === label);
+      const copies = lock.candidates.get(name);
+      // recordOf answers nothing for a peer-only declaration, and only for one.
+      if (!copies || own?.peerDependencies?.[name] === undefined || recordOf(lock, manifest, manifests, label, name) !== undefined || copies.some(peerAdmits(specifier))) return [];
+      const record = importers(lock, manifest, { name, specifiers: [specifier], ...(own.name === undefined ? {} : { importerName: own.name }) });
+      if (record.state !== "unrecorded" && record.state !== "uncertain") return [];
+      const gap = (why: string, remedy: string): CuratedPlan["unjudged"] => [{ manifest, lockfile: lock.source, name, specifier, why, remedy }];
+      if (record.state === "unrecorded") return gap("does not record this declaration for this manifest", PEER_REMEDY);
+      return record.unlisted ? gap("does not record this declaration for this manifest, and whether an override accounts for that was not established", PEER_REMEDY)
+        : gap("records a different specifier for it, and whether an override accounts for that was not established", "change the declaration to the specifier the lockfile records for this manifest");
+    });
+  const plan = (manifests: WorkspaceManifests, manifest: string, declarations: Record<string, string>, lock: ResolvedTree | undefined, label = manifest, copiesDrawnHere = false): CuratedPlan => {
+    const sorted = sortByImporter(declarations, lock, manifest, (name) => recordOf(lock!, manifest, manifests, label, name), copiesDrawnHere);
+    return {
+      manifest,
+      claimed: declarations,
+      ...(lock ? { tree: lock } : {}),
+      ...sorted,
+      unjudged: [...sorted.unjudged, ...(lock ? peerGaps(lock, manifest, manifests, label, declarations) : [])],
+    };
+  };
   const curatedPlans = [
     // The scanned root is judged against its own lockfile's copies; a member only for what that lockfile does not record for it.
     ...curatedClaims.filter((claim) => claim.manifest === "package.json" || !owned.has(claim.manifest)).map((claim) => plan(workspace.manifests, claim.manifest, claim.declarations, tree, claim.manifest, claim.manifest === "package.json")),
@@ -534,7 +626,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
 
 // GitLab #3268: what each lockfile records per importer, read once per lockfile. `lock.source` is the lockfile's path
 // from the scanned root, and a manifest's importer is its directory relative to the lockfile's.
-function lockfileRecords(scanRoot: string): (lock: ResolvedTree, manifest: string, declaration: Omit<ImporterDeclaration, "dir">) => ImporterRecord {
+function lockfileRecords(scanRoot: string): (lock: Pick<ResolvedTree, "source" | "candidates">, manifest: string, declaration: Omit<ImporterDeclaration, "dir">) => ImporterRecord {
   const read = new Map<string, LockfileImporters>();
   return (lock, manifest, declaration) => {
     // Reading a client's lockfile must never end the scan: a failure leaves the declaration named, not judged.
