@@ -11,7 +11,7 @@
 
 import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { readNamesSafe } from "./fs-walk.js";
+import { isPermissionError, readNamesSafe } from "./fs-walk.js";
 
 // Callers receive this as the inferred return of mirrorNodeModules — no name needs exporting.
 interface NodeModulesMirror {
@@ -43,7 +43,7 @@ function classifyLink(real: string, targetDir: string, anyDepth = false): { work
  * into the copied package, because the caller mirrors every node_modules folder of the root itself, and a mirror made
  * through such a link would write into the client's own folder.
  */
-export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?: { source: string; copy: string }): NodeModulesMirror {
+export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?: { source: string; copy: string }, unreadable?: (folder: string) => void): NodeModulesMirror {
   const targetNM = join(targetDir, "node_modules");
   const copyNM = join(copyDir, "node_modules");
   // realpathSync (below, on each symlink) canonicalizes through OS-level symlinks (e.g. macOS
@@ -93,7 +93,17 @@ export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?
       // An @scope directory holds the actual packages one level down (some of which are workspace
       // symlinks) — recurse so those are classified individually rather than symlinked as a block.
       mkdirSync(dest, { recursive: true });
-      for (const child of readNamesSafe(src)) linkEntry(join(rel, child));
+      let children: string[];
+      try {
+        children = readNamesSafe(src);
+      } catch (error) {
+        // 239-R3-1: a scope folder the auditor may not list is handed to the caller's recorder by its own path and
+        // skipped alone, so the packages beside it are still mirrored. Without a recorder it throws, as before.
+        if (unreadable === undefined || !isPermissionError(error)) throw error;
+        unreadable(src);
+        return;
+      }
+      for (const child of children) linkEntry(join(rel, child));
       return;
     }
     symlinkSync(src, dest, stat.isDirectory() ? "dir" : "file");

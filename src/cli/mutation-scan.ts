@@ -1442,6 +1442,7 @@ if (stubCheck) {
   // process.exit() does NOT run pending finally blocks (it terminates before the stack unwinds),
   // so the copyDir cleanup is a real try/finally and the exit happens AFTER it, not inside it.
   let stubOutput: Record<string, unknown>;
+  const linksNotMirrored: string[] = [];
   try {
     copySource(targetDir, copyDir);
     // #607: mirror node_modules as a real dir, re-pointing workspace-package symlinks at the copy
@@ -1454,7 +1455,13 @@ if (stubCheck) {
     // copy and never reached through a link into the client's own folder.
     // 239-R1-3, 239-R2-2: a node_modules that is a link to a folder is mirrored too, as the root-only call did for the
     // root's. 239-R2-3: one the auditor may not list is recorded as unread and left out.
-    const unresolved = mirrorEveryNodeModules(targetDir, copyDir, [], true, { linked: true, unreadable: (folder) => { recordUnreadable(targetDir, folder, true); } });
+    // 239-S3-1: a member's link that leads outside the target is not mirrored and is named in the artifact.
+    const unresolved = mirrorEveryNodeModules(targetDir, copyDir, [], true, {
+      linked: true,
+      unreadable: (folder) => { recordUnreadable(targetDir, folder, true); },
+      outside: (folder) => { linksNotMirrored.push(relative(targetDir, folder).split(sep).join("/")); },
+    });
+    if (linksNotMirrored.length) console.error(`M8 stub-check: ${linksNotMirrored.length} node_modules link(s) lead outside the target and were not mirrored into the copy: ${linksNotMirrored.join(", ")}`);
     if (unresolved.length) throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy: ${unresolved.join(", ")}`);
     console.error(`M8 stub-check: mutating a disposable copy at ${copyDir} — ${targetDir} is never opened for writing (#600)`);
 
@@ -1570,7 +1577,7 @@ if (stubCheck) {
     if (runFolderIntact(copyDir)) rmSync(copyDir, { recursive: true, force: true });
   }
   // GitLab #2522: the sandbox state of the stub check's test command, when it ran.
-  const stubJson = JSON.stringify(withClientSandboxState(withUnreadable(stubOutput), suiteSandbox()), null, 2);
+  const stubJson = JSON.stringify(withClientSandboxState(withUnreadable({ ...stubOutput, ...(linksNotMirrored.length ? { nodeModulesLinksNotMirrored: linksNotMirrored } : {}) }), suiteSandbox()), null, 2);
   if (outPath) {
     writeResultFile(outPath, stubJson + "\n");
     console.error(`wrote stub-check results to ${outPath}`);

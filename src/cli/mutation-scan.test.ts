@@ -1007,6 +1007,40 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
     }
   });
 
+  // 239-S3-1: a member link that leads outside the target must not put that folder's names where the suite can list
+  // them. The suite here prints whatever it finds at the mirror's place; the artifact names the link instead.
+  it("does not mirror a member's node_modules link that leads outside the target, and names it", async () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), "harvey-m8-outside-"));
+    dirs.push(outsideDir);
+    writeFileSync(join(outsideDir, "payroll-names.txt"), "x");
+    const suite = `let seen; try { seen = require("node:fs").readdirSync("packages/foo/node_modules").join(","); } catch (e) { seen = e.code; }\nconsole.error("SEEN " + seen);\nprocess.exit(1);\n`;
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "packages/foo/index.js": "module.exports = 1;\n", "suite.cjs": suite });
+    symlinkSync(outsideDir, join(repo, "packages", "foo", "node_modules"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineReceipt: { stderrTail?: string }; nodeModulesLinksNotMirrored?: string[] };
+    expect(parsed.baselineReceipt.stderrTail).toBe("SEEN ENOENT");
+    expect(out).not.toContain("payroll-names");
+    expect(parsed.nodeModulesLinksNotMirrored).toEqual(["packages/foo/node_modules"]);
+  });
+
+  // 239-R3-1: an unreadable scope folder in a member's node_modules must not cost the member its other packages.
+  it("keeps a member's packages when one scope folder beside them may not be listed", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "packages/foo/node_modules/dep/index.js": "module.exports = 1;\n", "packages/foo/node_modules/@locked/pkg/index.js": "", "packages/foo/suite.cjs": "require('dep');\n" });
+    mkdirSync(join(repo, "node_modules"));
+    symlinkSync("../packages/foo", join(repo, "node_modules", "foo"));
+    const locked = join(repo, "packages", "foo", "node_modules", "@locked");
+    chmodSync(locked, 0o000);
+    try {
+      const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node packages/foo/suite.cjs"]);
+      expect(status).toBe(0);
+      expect((JSON.parse(out) as { baselineFailed: boolean }).baselineFailed).toBe(false);
+      expect(out).toContain("packages/foo/node_modules/@locked");
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+  });
+
   // 239-R2-4: a last line longer than the read-back window, ending in a line break, left nothing to quote and the note
   // read "no output" for a suite that printed.
   it("says the suite printed when its last stdout line is too long to quote", async () => {

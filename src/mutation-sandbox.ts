@@ -402,7 +402,7 @@ export function strykerRulesVersion(): string {
  * #2450: `mirrored` collects each node_modules folder of `source` it mirrored, the folders the mirror's links lead into;
  * `againstRoot` judges every link against `source` itself (mirrorNodeModules `workspace`, 448-R2-1).
  */
-export function mirrorEveryNodeModules(source: string, copy: string, mirrored: string[] = [], againstRoot = false, also: { linked?: boolean; unreadable?: (folder: string) => void } = {}): string[] {
+export function mirrorEveryNodeModules(source: string, copy: string, mirrored: string[] = [], againstRoot = false, also: { linked?: boolean; unreadable?: (folder: string) => void; outside?: (folder: string) => void } = {}): string[] {
   const unresolved: string[] = [];
   // 239-R1-4: a folder the auditor may not list holds nothing to mirror; the copy step has already recorded it as unread.
   const list = (dir: string): ReturnType<typeof readEntriesSafe>["entries"] => {
@@ -417,13 +417,21 @@ export function mirrorEveryNodeModules(source: string, copy: string, mirrored: s
     for (const entry of list(join(source, rel))) {
       // 239-R1-3, 239-R2-2: with `also.linked`, a node_modules that is a link to a folder, the root's or a member's, is
       // mirrored like a real one (mirrorNodeModules reads through it); it is never descended into.
-      const linkedModules = also.linked === true && entry.name === "node_modules" && entry.isLink === true;
+      let linkedModules = also.linked === true && entry.name === "node_modules" && entry.isLink === true;
+      // 239-S3-1: a member's link that leads outside `source` is never listed: this process is not sandboxed, and its
+      // mirror would show the sandboxed suite the names in a folder the sandbox does not open. It is handed to
+      // `also.outside` and left out. The root's link is mirrored wherever it leads, as before this walk existed; the
+      // sandboxed run refuses one that leads outside before any suite starts (packagesOutsideAccess).
+      if (linkedModules && rel !== "" && !within(realOrSelf(source), realOrSelf(entry.path))) {
+        also.outside?.(entry.path);
+        linkedModules = false;
+      }
       if (entry.name === ".git" || (kindOf(entry.path) !== "folder" && !linkedModules)) continue;
       if (entry.name === "node_modules") {
         mirrored.push(entry.path);
         let mirror: ReturnType<typeof mirrorNodeModules>;
         try {
-          mirror = mirrorNodeModules(join(source, rel), join(copy, rel), againstRoot ? { source, copy } : undefined);
+          mirror = mirrorNodeModules(join(source, rel), join(copy, rel), againstRoot ? { source, copy } : undefined, also.unreadable);
         } catch (error) {
           // 239-R2-3: a node_modules, or a scope folder in it, the auditor may not list. The source copy leaves
           // node_modules out and so never records it; the caller that passes `also.unreadable` records it here.

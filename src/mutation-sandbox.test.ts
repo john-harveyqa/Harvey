@@ -506,6 +506,42 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     expect(lstatSync(join(base, "copy", "open", "node_modules", "dep")).isSymbolicLink()).toBe(true);
   });
 
+  // 239-R3-1: one unreadable scope folder used to abandon the whole node_modules, so every package after it in name
+  // order was missing from the copy, and the node_modules itself was named as the unreadable folder.
+  it("skips only a scope folder it may not list, naming that folder, and mirrors the packages beside it", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    for (const dir of ["packages/foo/node_modules/@locked/pkg", "packages/foo/node_modules/dep"]) mkdirSync(join(source, dir), { recursive: true });
+    const locked = join(source, "packages", "foo", "node_modules", "@locked");
+    chmodSync(locked, 0o000);
+    const seen: string[] = [];
+    const copy = join(base, "copy");
+    try {
+      mirrorEveryNodeModules(source, copy, [], true, { unreadable: (folder) => seen.push(folder) });
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+    expect(seen).toEqual([locked]);
+    expect(lstatSync(join(copy, "packages", "foo", "node_modules", "dep")).isSymbolicLink()).toBe(true);
+  });
+
+  // 239-S3-1: this process is not sandboxed. Mirroring a member's link that leads outside the target would list that
+  // folder and show its names to the sandboxed suite through the copy.
+  it("never lists a member's node_modules link that leads outside the source, and hands it to the caller", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    for (const dir of ["elsewhere/private-name", "elsewhere/@scope/inner-name", "root-installed/root-dep", "source/packages/foo"]) mkdirSync(join(base, dir), { recursive: true });
+    symlinkSync(join(base, "elsewhere"), join(source, "packages", "foo", "node_modules"));
+    symlinkSync(join(base, "root-installed"), join(source, "node_modules"));
+    const copy = join(base, "copy");
+    const outside: string[] = [];
+    mirrorEveryNodeModules(source, copy, [], true, { linked: true, outside: (folder) => outside.push(folder) });
+    expect(outside).toEqual([join(source, "packages", "foo", "node_modules")]);
+    expect(existsSync(join(copy, "packages", "foo", "node_modules"))).toBe(false);
+    expect(readRecursiveSafe(copy).join("\n")).not.toMatch(/private-name|inner-name/);
+    expect(lstatSync(join(copy, "node_modules", "root-dep")).isSymbolicLink()).toBe(true);
+  });
+
   // 239-R1-4: one folder the auditor may not list used to end the walk with EACCES and the stub check with no artifact.
   it("skips a folder it may not list", () => {
     const { base } = fresh();
