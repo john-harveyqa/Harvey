@@ -32,7 +32,7 @@ import { collectWorkspaceManifests } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
 import { productSourceInventory } from "../source-inventory.js";
-import { detectOrm, detectTargetFramework, type TargetFramework, type TargetOrm } from "./framework-detect.js";
+import { detectOrm, detectTargetFramework, supabaseSigns, type TargetFramework, type TargetOrm } from "./framework-detect.js";
 import type { UnassessedAlias, WideDirectory } from "./scan-scope.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
 import { jsonNestingReason } from "../json-nesting.js";
@@ -548,6 +548,12 @@ export class MechanicalScanContext {
   get orm(): TargetOrm {
     this.#assertLive();
     return this.#orm ??= detectOrm(this.#root, this.#sourceScope);
+  }
+
+  /** Why a Supabase project may sit anywhere in the tree (framework-detect.ts), which `orm`, the root alone, does not say. */
+  get supabaseSigns(): string[] {
+    this.#assertLive();
+    return supabaseSigns(this.#root);
   }
 
   /**

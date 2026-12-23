@@ -1154,11 +1154,11 @@ const rankedFiles = (output: string): number | undefined => {
 // never become `ran` there — a status carrying no information.
 // GitLab#3249: the root's data layer does not rule a Supabase project out deeper in the tree (`supabase`, from
 // `mayHoldSupabase`), so the tier stays applicable wherever one may be. `unknown` stays applicable whatever that walk says
-// (review 220-R4-1): it reads folder names and package.json files alone, so finding nothing does not show there is none.
+// (review 220-R4-1): it reads folder names and a short list of manifest files, so finding nothing does not show there is none.
 const connectedTierNotApplicable = (orm: TargetOrm, supabase: boolean): string | undefined =>
   supabase || orm === "supabase" || orm === "unknown"
     ? undefined
-    : `this target's data layer is ${ORM_LABELS[orm]} with no Supabase project, so there is no PostgREST/RLS surface to connect to — N/A by architecture, disclosed as the M1-ARCH-${orm.toUpperCase()} row (GitLab #419, GitLab #492, GitLab #519)`;
+    : `this target's data layer is ${ORM_LABELS[orm]}, and no supabase folder or package declaration was found in the manifests read, so the connected tier is treated as not applicable — N/A by architecture, disclosed as the M1-ARCH-${orm.toUpperCase()} row (GitLab #419, GitLab #492, GitLab #519)`;
 
 const M1_PASS_TIERS: { pass: string; label: string; notApplicable?: (orm: TargetOrm, supabase: boolean) => string | undefined }[] = [
   { pass: "semantic", label: "semantic (LLM `/vuln-scan` → `/triage`)" },

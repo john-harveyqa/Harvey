@@ -2711,7 +2711,8 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
         const found = await deliver({ targetDir: dir, detectOrm: undefined, mayHoldSupabase: undefined, readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? { module: "M1", target: dir, pass: "semantic", generatedAt: iso(DAY), priorPasses: [{ module: "M1", target: dir, pass: "live", generatedAt: iso(DAY), findings: [] }] } : undefined) });
         expect([dir === none, found.ids.includes("M1-CONNECTED-00")]).toEqual([dir === none, dir !== none]);
         expect(found.cover.startsWith(dir === none ? "Verified — tenants isolated" : "Not fully verified — see M1 scope")).toBe(true);
-        expect((found.row.detail ?? "").includes("no Supabase project")).toBe(dir === none);
+        expect((found.row.detail ?? "").includes("no supabase folder or package declaration was found in the manifests read")).toBe(dir === none);
+        expect(found.row.detail ?? "").not.toContain("no Supabase project");
       }
     } finally {
       for (const dir of [nested, declared, unreadable, linked, none]) rmSync(dir, { recursive: true, force: true });
@@ -2738,7 +2739,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
   it.each([
     ["a nested Prisma package (220-R3-1)", { "packages/db/package.json": manifest({ "@prisma/client": "6.0.0" }) }],
-    ["a Deno app naming Supabase in its import map (220-R4-1)", { "apps/api/deno.json": JSON.stringify({ imports: { "@supabase/supabase-js": "npm:@supabase/supabase-js@2" } }) }],
+    ["a URL import of the client in a source file (220-R4-1)", { "apps/api/main.ts": 'import { createClient } from "https://esm.sh/@supabase/supabase-js@2";\n' }],
   ])("keeps the cover and discloses the unrecorded connected pass at an unrecognised root with %s", async (_label, members) => {
     const found = await deliverTree({ private: true }, members);
     expect([found.ids.includes("M1-CONNECTED-00"), found.cover]).toEqual([false, "Verified — tenants isolated tenant-isolation checks ran in full"]);
@@ -2753,6 +2754,9 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     ["a config file", { "apps/web/supabase/config.toml": "" }],
     ["an aliased client package", { "apps/web/package.json": manifest({ sb: "npm:@supabase/supabase-js@2" }) }],
     ["the CLI package", { "apps/web/package.json": manifest({ supabase: "2.0.0" }) }],
+    ["a Deno import map (GitLab#3276)", { "apps/api/deno.json": JSON.stringify({ imports: { db: "npm:@supabase/supabase-js@2" } }) }],
+    ["a pnpm catalog (GitLab#3276)", { "pnpm-workspace.yaml": "catalog:\n  db: npm:@supabase/supabase-js@2\n" }],
+    ["a Python requirements file (GitLab#3276)", { "services/api/requirements.txt": "supabase==2.0.0\n" }],
     ["a folder of schemas and functions", { "apps/web/supabase/schemas/a.sql": "", "apps/web/supabase/functions/a/index.ts": "" }],
   ])("lowers the cover for a nested Supabase project shown only by %s (220-S3-1)", async (_label, members) => {
     for (const root of [{ private: true }, { private: true, devDependencies: { prisma: "6.0.0" } }]) {

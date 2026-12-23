@@ -53,6 +53,9 @@ vi.mock("./semgrep.js", async (importOriginal) => {
 
 const { discoverMechanicalCorpusOwnership, runMechanicalScan, runMechanicalScanDetailed } = await import("./mechanical.js");
 const { MechanicalScanContext } = await import("./mechanical-context.js");
+const { assembleEngagementDocument } = await import("../audit-report.js");
+const { buildHtml } = await import("../../report-template/render.mjs");
+const META = { client: "C", subtitle: "s", date: "2026-07-26", commit: "abc", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
 const { runRegisteredDependencyDetectors } = await import("./mechanical-dependency-registry.js");
 const { MECHANICAL_REGISTRY } = await import("./mechanical-engine-registry.js");
 const { executeMechanicalPhase, mechanicalExaminedUnitDigest } = await import("./mechanical-phase-cache.js");
@@ -661,6 +664,26 @@ describe("runMechanicalScan Prisma/Supabase architecture gating (#757)", () => {
     const findings = await runMechanicalScan({ dir: d, skipNetworkChecks: true });
     expect(findings.some((f) => f.id === "M1-ARCH-PRISMA")).toBe(true);
     expect(findings.some((f) => f.id.startsWith("SB-"))).toBe(false);
+  });
+
+  // GitLab#3276: the data layer is read from the root, so a Prisma root switches the database checks off for a Supabase
+  // project deeper in the tree. The report has to say so, and never that there is no such project.
+  it.each([
+    ["prisma", { prisma: "6.0.0" }, "Prisma"],
+    ["drizzle", { "drizzle-orm": "0.30.0" }, "Drizzle"],
+    ["bare-driver", { pg: "8.12.0" }, "raw SQL"],
+  ])("tells the rendered report what was not read for a nested Supabase project under a %s root", async (_name, dependencies, label) => {
+    const d = tmp();
+    writeFileSync(join(d, "package.json"), JSON.stringify({ private: true, dependencies }));
+    mkdirSync(join(d, "apps", "web", "supabase", "migrations"), { recursive: true });
+    writeFileSync(join(d, "apps", "web", "supabase", "migrations", "0001_schema.sql"), "create table public.audit_logs (id uuid primary key);");
+    const findings = await runMechanicalScan({ dir: d, skipNetworkChecks: true });
+    const html = buildHtml(assembleEngagementDocument([], { connected: false, llm: false, dynamic: false }, findings, META));
+    expect(html).not.toContain("no Supabase project");
+    expect(html).toContain(`the data layer at the audited root reads as ${label}`);
+    expect(html).toContain("A Supabase project may also sit in this tree: apps/web/supabase is a folder named supabase.");
+    expect(html).toContain("did not run on this target, so its migrations, schema files and config.toml were not judged by those checks.");
+    expect(html).toContain("its JavaScript and TypeScript files go to the same source-code checks as the rest of the tree.");
   });
 
   it("still fires the Supabase RLS detectors on a Supabase app (no regression, no N/A record)", async () => {

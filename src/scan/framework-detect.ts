@@ -14,6 +14,7 @@ import { loadSources, type SourceInventoryScope } from "../detectors/load-source
 import { findEntriesNamed, readFileInside } from "../fs-walk.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { productSourceInventoryForScope } from "../source-inventory.js";
+import { encodedTargetPath } from "./target-path-identity.js";
 
 // #872: `other` used to swallow every non-Next, non-Vite framework — Remix / React Router 7 /
 // TanStack Start / Astro / SvelteKit / Nuxt — and `other` is the bucket with NO compensating
@@ -212,30 +213,45 @@ export function detectOrm(dir: string, scope?: SourceInventoryScope): TargetOrm 
   return PRISMA_SCHEMA_PATHS.some((p) => existsSync(join(dir, p))) ? "prisma" : "unknown";
 }
 
+// Manifests outside package.json that can declare a Supabase client; naming Supabase anywhere in one is enough (GitLab#3276).
+const OTHER_MANIFESTS = ["deno.json", "deno.jsonc", "import_map.json", "pnpm-workspace.yaml", "requirements.txt", "pyproject.toml"];
+
 /**
- * Whether a Supabase project may sit anywhere in the audited tree (GitLab#3249, review 220-S2-1). `detectOrm` reads the root
- * alone, so a root `prisma` or `pg` dependency would hide a project under `apps/`. True when a `supabase` folder is found at
- * any depth, when a `package.json` declares the `supabase` CLI or an `@supabase/` package (by name, or as an alias's
- * target), and also whenever the answer is left open, so the caller writes its row: a walk that stopped early, a `supabase` entry that is a link, or a
- * manifest that did not read or parse inside the tree. `node_modules` is not entered.
+ * Why a Supabase project may sit somewhere in the audited tree, one client-readable phrase per sign (GitLab#3249, review
+ * 220-S2-1; GitLab#3276). `detectOrm` reads the root alone, so a root `prisma` or `pg` dependency would hide a project under
+ * `apps/`. A sign is a `supabase` folder at any depth, a `package.json` declaring the `supabase` CLI or an `@supabase/`
+ * package (by name, or as an alias's target), another manifest naming Supabase, and also whatever leaves the answer open:
+ * a search that stopped early, a `supabase` entry that is a link, or a manifest that did not read or parse inside the tree.
+ * `node_modules` is not entered. Paths come back percent-encoded.
  */
-export function mayHoldSupabase(dir: string): boolean {
-  const walk = findEntriesNamed(dir, ["package.json", "supabase"], { skipFolders: ["node_modules", ".git"] });
-  if (!walk.complete) return true;
-  return walk.found.some((path) => {
+export function supabaseSigns(dir: string): string[] {
+  const walk = findEntriesNamed(dir, ["package.json", "supabase", ...OTHER_MANIFESTS], { skipFolders: ["node_modules", ".git"] });
+  const signs = walk.complete ? [] : [`the search of the tree stopped early (at ${encodedTargetPath((walk.stopped ?? ".").split(": ")[0]!)}), so part of it was not searched`];
+  for (const path of walk.found) {
+    const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+    const shown = encodedTargetPath(path);
     try {
       const full = join(dir, path);
-      if (path.toLowerCase().endsWith("supabase")) {
+      if (name === "supabase") {
         const entry = lstatSync(full);
-        if (entry.isSymbolicLink()) return true;
-        return entry.isDirectory();
+        if (entry.isSymbolicLink()) signs.push(`${shown} is a link, which was not followed`);
+        else if (entry.isDirectory()) signs.push(`${shown} is a folder named supabase`);
+      } else if (name === "package.json") {
+        const manifest = JSON.parse(readFileInside(dir, full)) as Record<string, unknown>;
+        const declares = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].some((field) => Object.entries((manifest[field] ?? {}) as object).some(([dependency, version]) => dependency === "supabase" || dependency.startsWith("@supabase/") || String(version).includes("@supabase/")));
+        if (declares) signs.push(`${shown} declares a Supabase package`);
+      } else if (/supabase/i.test(readFileInside(dir, full))) {
+        signs.push(`${shown} names Supabase`);
       }
-      const manifest = JSON.parse(readFileInside(dir, full)) as Record<string, unknown>;
-      return ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].some((field) => Object.entries((manifest[field] ?? {}) as object).some(([name, version]) => name === "supabase" || name.startsWith("@supabase/") || String(version).includes("@supabase/")));
     } catch {
-      return true;
+      signs.push(`${shown} could not be read, so what it declares is not known`);
     }
-  });
+  }
+  return signs;
+}
+
+export function mayHoldSupabase(dir: string): boolean {
+  return supabaseSigns(dir).length > 0;
 }
 
 // #696: a third-party scan target usually ships NO knip config, so knip can't infer non-app entry
