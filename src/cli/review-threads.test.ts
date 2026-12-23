@@ -30,6 +30,13 @@ const ghAnswers = {
 const ghFake = join(scratch, "gh-fake.cjs");
 writeFileSync(ghFake, `const fs = require("fs");
 const argv = process.argv.slice(2);
+const [method, endpoint] = argv.slice(argv.indexOf("--method") + 1);
+if (endpoint !== "graphql") {
+  fs.appendFileSync(${JSON.stringify(calls)}, "gh rest " + method + " " + endpoint.split("?")[0] + "\\n");
+  const path = endpoint.split("?")[0];
+  process.stdout.write(JSON.stringify(path === "user" ? { login: "x" } : /\\/pulls\\/\\d+$/.test(path) ? { head: { sha: "e49634d667cfe3637a0d84a5b5a868f769b24efe" } } : path.endsWith("/files") ? [{ filename: "a.ts" }] : []));
+  process.exit(0);
+}
 const input = fs.readFileSync(argv[argv.indexOf("--input") + 1], "utf8");
 fs.appendFileSync(${JSON.stringify(join(scratch, "gh-inputs.log"))}, input + "\\n");
 const q = JSON.parse(input).query;
@@ -79,6 +86,17 @@ describe("review-threads CLI", () => {
     expect({ code: post.code, gh: post.gh }).toEqual({ code: 0, gh: ["reviewThreads", "files", "addPullRequestReview", "addPullRequestReviewThread", "submitPullRequestReview"] });
     expect(readFileSync(calls, "utf8")).not.toMatch(/^api projects/m);
     expect(post.stdout).toContain("posted 1: 77-S1-1");
+  });
+
+  // GitLab #3297: nothing ran the command with --api, so dropping the route selection left every test green.
+  it("with --api rest, plan reads the pull request over the REST routes and sends no GraphQL document", () => {
+    const rest = cli(["plan", "--pr", "77", "--api", "rest", "--verdict", verdict]);
+    expect(rest.stderr).toBe("");
+    expect(rest.stdout).toContain("would post 1: 77-S1-1");
+    expect(rest.gh).toContain("repos/john-harveyqa/Harvey/pulls/77/ccr/review_threads");
+    expect(rest.gh.filter((c) => c !== "user" && !c.startsWith("repos/"))).toEqual([]);
+    const graphql = cli(["plan", "--pr", "77", "--verdict", verdict]);
+    expect(graphql.gh).toEqual(["reviewThreads"]);
   });
 
   it("keeps --mr for GitLab and --pr for GitHub: a crossed or unknown forge flag exits 2 before any call", () => {
