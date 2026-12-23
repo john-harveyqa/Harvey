@@ -301,6 +301,73 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     expect(row!.impact).toContain("assessments of @jsr/std__path cover");
   });
 
+  // GitLab #3322: pnpm writes a member with no dependencies as `apps/a: {}`. The inline spellings a hand edit can
+  // leave say the same thing, and each is a recorded importer.
+  const emptied: Member = { declared: { axios: "^1.0.0" }, locked: {} };
+  const written = (members: Record<string, Member>, line: string): Record<string, string | object> => {
+    const files = pnpmFiles(members);
+    return { ...files, "pnpm-lock.yaml": (files["pnpm-lock.yaml"] as string).replace("  apps/a:\n    dependencies:\n", `${line}\n`) };
+  };
+  const delivered = async (files: Record<string, string | object>) => {
+    const dir = target(files);
+    const all = await runRegisteredDependencyDetectors({ context: new MechanicalScanContext(dir), pkg: files["package.json"] as never, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+    return [...(all.findingsByDetector["lockfile-sync"] ?? []), ...(all.findingsByDetector["lockfile-presence"] ?? [])];
+  };
+  const deliveredIds = async (files: Record<string, string | object>): Promise<string[]> => (await delivered(files)).map((row) => row.id).sort();
+
+  it.each(["  apps/a: {}", "  apps/a:   {}   ", "  apps/a: {}  # no dependencies", "  'apps/a': {}", "  \"apps/a\": {}", "  ./apps/a: {}", "  apps/a: { }", "  apps/a: {dependencies: {}}"])(
+    "reads the pnpm importer written %j as recorded, whichever member comes first", async (line) => {
+      for (const members of [{ a: emptied, b: holder }, { b: holder, a: emptied }]) expect(await deliveredIds(written(members, line))).toEqual([ID]);
+    });
+
+  it("reads importers written as one flow map", async () => {
+    const files = written({ a: emptied, b: holder }, "  apps/a: {}");
+    const lock = ["lockfileVersion: '9.0'", "importers: {.: {}, apps/a: {}, apps/b: {dependencies: {axios: {specifier: ^1.22.0, version: 1.22.0}, ms: {specifier: ^2.1.3, version: 2.1.3}}}}",
+      "packages:", "  axios@1.22.0:", "    resolution: {integrity: sha512-aaaa}", "  ms@2.1.3:", "    resolution: {integrity: sha512-aaaa}", ""].join("\n");
+    expect(await deliveredIds({ ...files, "pnpm-lock.yaml": lock })).toEqual([ID]);
+  });
+
+  it("delivers the drift row for an importer written {} to the document and the rendered page", async () => {
+    const found = await delivered(written({ a: emptied, b: holder }, "  apps/a: {}"));
+    expect(found.map((row) => row.id)).toEqual([ID]);
+    expect(found[0]!.evidence).toContain("pnpm-lock.yaml does not record this declaration for this manifest, although it records axios elsewhere");
+    const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, found, {
+      client: "Fixture", subtitle: "Audit", date: "2026-12-23", commit: "fixture", auditor: "Harvey", confidential: true,
+      overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Drift", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+    });
+    expect(conservationLedger(found, document.findings).ok).toBe(true);
+    const html = buildHtml(document) as string;
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    expect(html).toContain("does not record this declaration for this manifest");
+    expect(html).not.toContain("No supported lockfile resolves this manifest");
+  });
+
+  // The pnpm fixture writes its root `.: {}`.
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("draws the drift row for a %s root manifest gaining a dependency another importer records", async (_manager, build) => {
+    const files = { ...build({ b: holder }), "package.json": { name: "root", private: true, workspaces: ["apps/*"], dependencies: { axios: "^1.0.0" } } };
+    expect(await deliveredIds(files)).toEqual(["SUP-LOCKFILE-DRIFT-package.json#axios"]);
+  });
+
+  it("draws the drift row where a pnpm lockfile records no package at all", async () => {
+    const found = await delivered({
+      "package.json": { name: "root", private: true }, "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+      "apps/a/package.json": { name: "a", dependencies: { axios: "^1.0.0" } },
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  apps/a: {}\n",
+    });
+    expect(found.map((row) => row.id)).toEqual([ID]);
+    expect(found[0]!.evidence).toContain("pnpm-lock.yaml has no entry for it");
+  });
+
+  it("keeps the missing-lockfile row where the importer was not read", async () => {
+    const missing = "SUP-NO-LOCKFILE-apps/a/package.json";
+    for (const line of ["  apps/a: null", "  apps/a: ~", "  apps/a: []", "  apps/other: {}", "  # apps/a: {}"]) {
+      expect(await deliveredIds(written({ a: emptied, b: holder }, line)), line).toEqual([missing]);
+    }
+    // YAML that does not parse: an inline importer is not counted, and a block one still is, from its line.
+    expect(await deliveredIds(written({ a: emptied, b: holder }, "  apps/a: {}\n  apps/a: {}"))).toContain(missing);
+    expect(await deliveredIds(written({ a: emptied, b: holder }, "  apps/a:\n  apps/a:"))).not.toContain(missing);
+  });
+
   it("asks an indexed override map, however many declarations are asked about", () => {
     const overrides = Array.from({ length: 50 }, (_, i) => `  'other>pkg${i}': 1.0.0`);
     const records = lockfileImporters("pnpm-lock.yaml", ["lockfileVersion: '9.0'", "overrides:", ...overrides, "importers:", "  .:", "    dependencies: {}", ""].join("\n"));

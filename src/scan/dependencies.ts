@@ -1432,9 +1432,17 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
     if (!prior || OSV_LOCKFILES.indexOf(basename(path)) < OSV_LOCKFILES.indexOf(basename(prior))) selected.set(dirname(path), path);
   }
   const workspaceSources = new Map<string, string>();
+  const parsedPnpm = new Map<string, ReturnType<typeof parsePnpmLock>>();
   for (const path of selected.values()) {
     const text = textByPath.get(path)!;
     if (basename(path) === "pnpm-lock.yaml") {
+      // GitLab #3322: the parsed document names an importer however it is written (`apps/a: {}`, a flow map, a
+      // trailing comment). The line pattern stays for a lockfile whose YAML does not parse.
+      try {
+        const parsed = parsePnpmLock(text);
+        parsedPnpm.set(path, parsed);
+        for (const importer of parsed.importers ?? []) workspaceSources.set(join(dirname(path), importer, "package.json"), path);
+      } catch { /* The selected input below retains its failed invocation and reason. */ }
       const importers = /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
       for (const match of importers.matchAll(/^ {2}['"]?([^'"\n]+?)['"]?:\s*$/gm)) workspaceSources.set(join(dirname(path), match[1]!, "package.json"), path);
     } else if (basename(path) === "package-lock.json") {
@@ -1454,7 +1462,7 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
       let unresolvedPackages: string[] = [];
       const workspacePackages: string[] = [];
       try {
-        const parsed = basename(path) === "pnpm-lock.yaml" ? parsePnpmLock(text) : basename(path) === "yarn.lock" ? parseYarnLock(text) : parsePackageLock(text);
+        const parsed = basename(path) === "pnpm-lock.yaml" ? parsedPnpm.get(path) ?? parsePnpmLock(text) : basename(path) === "yarn.lock" ? parseYarnLock(text) : parsePackageLock(text);
         resolvedPackages = parsed.components.filter((component) => OSV_RESOLVED_VERSION.test(component.version)).map((component) => packageIdentity(component.name, component.version)).sort();
         unresolvedPackages = parsed.components.filter((component) => !OSV_RESOLVED_VERSION.test(component.version)).map((component) => packageIdentity(component.name, component.version));
         if (basename(path) === "package-lock.json") {
@@ -1560,13 +1568,26 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
   };
   const parsed = new Map(manifests.map((input) => [input.path, read(input.path)] as const));
   const siblings = new Set([...parsed.values()].flatMap((manifest) => typeof manifest?.name === "string" ? [manifest.name] : []));
+  // GitLab #3322: a pnpm lockfile can parse and record no package at all (every importer `{}`), and a dependency
+  // declared beside it is still drift. npm's is left alone: an npm lockfile holding only its root's declarations is a
+  // shape the calibration target keeps as a negative.
+  const readPnpm = new Map<string, boolean>();
+  const pnpmWasRead = (path: string): boolean => {
+    const known = readPnpm.get(path) ?? (() => {
+      try {
+        return basename(path) === "pnpm-lock.yaml" && Boolean(parsePnpmLock(readFileInside(dir, join(dir, path))).importers?.length);
+      } catch { return false; }
+    })();
+    readPnpm.set(path, known);
+    return known;
+  };
   const units: LockfileSyncUnit[] = [];
   for (const input of manifests) {
     const lockfile = input.disposition === "covered" ? input.selectedBy : undefined;
     const names = lockfile ? recorded.get(lockfile) : undefined;
     const manifest = parsed.get(input.path);
-    // An empty record is a lockfile that did not parse, which the OSV invocation already discloses.
-    if (!lockfile || !names || names.size === 0 || !manifest) continue;
+    // A lockfile that did not parse is disclosed by the OSV invocation, and nothing is compared against it.
+    if (!lockfile || !names || !manifest || (names.size === 0 && !pnpmWasRead(lockfile))) continue;
     const npmLockVersion = basename(lockfile) === "package-lock.json" || basename(lockfile) === "npm-shrinkwrap.json" ? (() => {
       const raw = read(lockfile);
       return typeof raw?.lockfileVersion === "number" ? raw.lockfileVersion : 0;

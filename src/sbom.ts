@@ -701,6 +701,8 @@ interface ParsedLock {
   uncomparable: UncomparableCopy[];
   /** pnpm source entries that record a release version: components, not missing entries, in a lockfile osv-scanner is not run on. */
   sourceComponents: number;
+  /** pnpm only: the importer keys whose entry is a map, as the parsed document spells them. */
+  importers?: string[];
 }
 
 interface DependencySource {
@@ -1236,6 +1238,7 @@ export function parsePnpmLock(text: string): ParsedLock {
   // An importer selection with no string version names no package, so it is counted rather than skipped (#1363).
   let unresolvedSelections = 0;
   const uncomparable: UncomparableCopy[] = [];
+  const recordedImporters: string[] = [];
   // The parsed document, or undefined when the YAML does not parse (pnpmLockfileVersion then scans the lines).
   let document: unknown;
   try {
@@ -1245,6 +1248,7 @@ export function parsePnpmLock(text: string): ParsedLock {
       const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
       for (const [importerPath, rawImporter] of Object.entries(importers)) {
         if (!isRecord(rawImporter)) continue;
+        recordedImporters.push(importerPath);
         const ownerDir = importerPath === "." ? "" : importerPath.replace(/^\.\//, "");
         for (const section of RANGE_SECTIONS) {
           const dependencies = rawImporter[section];
@@ -1374,7 +1378,7 @@ export function parsePnpmLock(text: string): ParsedLock {
   }
   const printed = reportVersions(copies);
   for (const copy of copies) copy.component.version = printed(copy.name, copy.raw);
-  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(text), uncomparable, sourceComponents };
+  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(text), uncomparable, sourceComponents, importers: recordedImporters };
 }
 
 // yarn.lock — both the v1 format (`braces@^2.3.1:` / `  version "2.3.2"`) and Berry's
