@@ -36,7 +36,7 @@
 // per-module line beside the M1 matrix), and the delivery work #1168 owns.
 
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
@@ -44,13 +44,14 @@ import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import { PRODUCER_TIERS, type ProducerTier, type ProductionProducerBinding } from "./effectiveness-schema.js";
 import type { Finding } from "./findings.js";
 import { validateRecordedReason, type ParsedReason } from "./recorded-reasons.js";
-import { buildCoverageMatrix, CORPUS, fatalRecallMisses, isLiveTier, mechanicalCorpus, parityVerdict, relevantFindings, type CorpusEntry, type CoverageMatrix, type MatrixRow, type ParityExemption } from "./scan/calibration.js";
+import { buildCoverageMatrix, CORPUS, fatalRecallMisses, isLiveTier, mechanicalCorpus, parityVerdict, relevantFindings, type CorpusEntry, type CoverageMatrix, type LiveTier, type MatrixRow, type ParityExemption } from "./scan/calibration.js";
 import { m4m5Entries } from "./scan/calibration/m4-m5.entries.js";
 import { m6HandrolledEntries } from "./scan/calibration/m6-handrolled.entries.js";
 import { m8VacuousPolyglotEntries } from "./scan/calibration/m8-vacuous-polyglot.entries.js";
 import { detectionMetrics, type DetectionMetrics } from "./scan/detection-metrics.js";
 import { HEURISTIC_CORPUS, measureHeuristicPrecision } from "./scan/heuristic-precision.js";
 import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
+import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./m7-capacity-corpus.js";
 import { scoreM9Corpus } from "./scan/m9-corpus.js";
 import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
@@ -172,7 +173,7 @@ export interface NotApplicableObservation extends ObservationBase {
 
 export type EffectivenessObservation = ScoredObservation | ScoredByVenueObservation | NotAssessedObservation | NotApplicableObservation;
 
-type EffectivenessCellState = "scored" | "partially-scored" | "scored-by-venue" | "not-assessed" | "not-applicable";
+type EffectivenessCellState = "scored" | "partially-scored" | "scored-by-venue" | "partially-scored-by-venue" | "not-assessed" | "not-applicable";
 
 export interface EffectivenessCell {
   readonly module: AuditModule;
@@ -206,6 +207,8 @@ interface EffectivenessResultInputs {
   readonly corpus?: readonly CorpusEntry[];
   /** The committed offline scan, or a substitute (the controls darken and plant into it). */
   readonly committedFindings?: readonly Finding[];
+  /** The recorded capacity captures, or a substitute directory (the controls edit a copy). */
+  readonly capacityCapturesDir?: string;
   readonly bindings?: readonly ProductionProducerBinding[];
   readonly scoredGates?: readonly ScoredGate[];
   readonly now?: Date;
@@ -603,25 +606,109 @@ function liveRows(corpus: readonly CorpusEntry[], module: AuditModule): CorpusEn
   return corpus.filter((e) => moduleOf(e) === module && isLiveTier(e.expectedTier));
 }
 
+/**
+ * The live venues a gate's scheduled job gives it. validate-connected stands up a local stack and
+ * its PostgREST, and no hosted project, so a "hosted" row is printed NOT SCORED on every run.
+ * validateEffectivenessResult reads the gate's own source and fails when this list and the venues
+ * the gate adds differ, so neither can move alone.
+ */
+const GATE_LIVE_VENUES: Readonly<Record<string, readonly LiveTier[]>> = { "validate-connected": ["local", "connected"] };
+
+/**
+ * The rows a venue gate's run gives a verdict, by the gate's own two steps: it keeps the rows with a
+ * live tier (`CORPUS.filter(isLiveTier)`), and its scoring rule marks NOT SCORED each one whose venue
+ * the run does not have (scoreEntry, through buildCoverageMatrix). A row with no live tier is never
+ * read by the gate at all. A gate with no venue list scores every row it is handed.
+ */
+function venueScoredRows(gateId: string, rows: readonly CorpusEntry[]): CorpusEntry[] {
+  const venues = GATE_LIVE_VENUES[gateId];
+  if (!venues) return [...rows];
+  const live = rows.filter((e) => isLiveTier(e.expectedTier));
+  const scored = new Set(buildCoverageMatrix([], live, new Set(venues)).rows.filter((r) => !r.notScored).map((r) => r.id));
+  return live.filter((e) => scored.has(e.id));
+}
+
+/** The venues the gate's source adds to its run, read from `venues.add("<tier>")`. */
+function gateSourceVenues(root: string, gateId: string): string[] | undefined {
+  const path = join(root, `src/cli/${gateId}.ts`);
+  if (!existsSync(path)) return undefined;
+  return [...new Set([...readFileSync(path, "utf8").matchAll(/\bvenues\.add\("([a-z]+)"\)/g)].map((m) => m[1]!))].sort(byText);
+}
+
+/** What a venue population with one empty side does not establish; undefined when both sides hold rows (or neither does). */
+function venueOneSided(positives: number, negatives: number): string | undefined {
+  if (positives > 0 && negatives === 0) return "precision — the venue scores no benign twin of this cell, so its verdict is recall only";
+  if (negatives > 0 && positives === 0) return "recall — the venue scores no positive of this cell, so its verdict is specificity only";
+  return undefined;
+}
+
+/** Rows of a venue gate's cell that the gate's run gives no verdict: their own not-assessed row, never the venue's population. */
+function venueUnscoredObservation(spec: { module: AuditModule; tier: ProducerTier; id: string; producerIds: readonly string[]; rows: readonly CorpusEntry[]; observation: string; reason: NotAssessedReason; substituteGates: NotAssessedObservation["substituteGates"]; doesNotEstablish: readonly string[] }): NotAssessedObservation {
+  return {
+    state: "not-assessed",
+    id: spec.id,
+    module: spec.module,
+    tier: spec.tier,
+    observation: spec.observation,
+    population: { producers: spec.producerIds.length, positives: spec.rows.filter((e) => e.kind === "positive").length, negatives: spec.rows.filter((e) => e.kind === "negative").length },
+    producerIds: spec.producerIds,
+    rowIds: ids(spec.rows),
+    reason: spec.reason,
+    substituteGates: spec.substituteGates,
+    doesNotEstablish: spec.doesNotEstablish,
+    problems: [],
+  };
+}
+
 function noCadenceFalsifier(gateId: string): string {
   return `test -f src/scored-gates.ts || exit 127; grep -A12 'id: "${gateId}"' src/scored-gates.ts | grep -q 'kind: "none"' && exit 1; exit 0`;
 }
 
-/** A cell scored by a registered gate: scored-by-venue when the gate runs on a cadence, not-assessed with the gate's own reason when it does not. */
-function gateBoundObservation(root: string, gate: ScoredGate | undefined, gateId: string, spec: { module: AuditModule; tier: ProducerTier; id: string; producerIds: readonly string[]; rows: readonly CorpusEntry[]; what: string; issue: string; measuredAt: string }): EffectivenessObservation {
+/**
+ * A cell scored by a registered gate: scored-by-venue when the gate runs on a cadence and has rows
+ * of this cell to score, not-assessed with the gate's own reason when it runs on none.
+ *
+ * A gate on a cadence that holds no row of the cell scores nothing for it (GitLab #1592: M10/connected
+ * read "no cadence" until validate-connected got one, and the answer key had no live-tier M10 row all
+ * along). That is a not-assessed row saying so, with `noRows` naming the command that retires it; a
+ * venue credited with an empty population would read as coverage.
+ */
+function gateBoundObservation(root: string, gate: ScoredGate | undefined, gateId: string, spec: { module: AuditModule; tier: ProducerTier; id: string; producerIds: readonly string[]; rows: readonly CorpusEntry[]; what: string; issue: string; measuredAt: string; noRows?: { readonly provenance: string; readonly falsifier: string; readonly issue?: string } }): EffectivenessObservation {
   const positives = spec.rows.filter((e) => e.kind === "positive");
   const negatives = spec.rows.filter((e) => e.kind === "negative");
+  if (gate && gate.cadence.kind !== "none" && spec.rows.length === 0 && spec.noRows) {
+    return {
+      state: "not-assessed",
+      id: spec.id,
+      module: spec.module,
+      tier: spec.tier,
+      observation: `${spec.what}; ${gateId} runs on a cadence and the answer key gives it no row of this cell to score`,
+      population: { producers: spec.producerIds.length, positives: 0, negatives: 0 },
+      producerIds: spec.producerIds,
+      rowIds: [],
+      reason: {
+        kind: "structural",
+        claim: `${gateId} is the scorer for this tier and scores no ${spec.module} row: the answer key carries no live-tier ${spec.module} positive and no benign twin, so its verdict says nothing about the ${spec.producerIds.length} ${spec.module}/${spec.tier} producer(s) and no rate is quoted${spec.noRows.issue ? ` (${spec.noRows.issue})` : ""}`,
+        provenance: `MEASURED ${spec.measuredAt} — ${spec.noRows.provenance}`,
+        falsifier: spec.noRows.falsifier,
+      },
+      substituteGates: [],
+      doesNotEstablish: ["any rate — the venue ran and held no row of this cell", NOT_OTHER_TIERS],
+      problems: [],
+    };
+  }
   if (gate && gate.cadence.kind !== "none") {
+    const oneSided = venueOneSided(positives.length, negatives.length);
     return {
       state: "scored-by-venue",
       id: spec.id,
       module: spec.module,
       tier: spec.tier,
-      observation: `${spec.what}; ${positives.length} positive and ${negatives.length} negative answer-key rows`,
+      observation: `${spec.what}; ${positives.length} positive and ${negatives.length} negative answer-key rows${oneSided ? `; not established: ${oneSided}` : ""}`,
       venue: { what: `src/cli/${gate.id}.ts — ${gate.measures}`, invokes: `src/cli/${gate.id}.ts`, cadence: gateCadence(root, gate) },
       population: { positives: positives.length, negatives: negatives.length },
       rowIds: ids(spec.rows),
-      doesNotEstablish: ["any rate — this result carries the population, the venue carries the verdict", NOT_OTHER_TIERS, NOT_UNLISTED_PRODUCERS],
+      doesNotEstablish: [...(oneSided ? [oneSided] : []), "any rate — this result carries the population, the venue carries the verdict", NOT_OTHER_TIERS, NOT_UNLISTED_PRODUCERS],
     };
   }
   const tracked = gate && gate.cadence.kind === "none" ? `#${gate.cadence.issue}` : spec.issue;
@@ -665,6 +752,86 @@ function parityExemptionObservation(exemption: ParityExemption, producerIds: rea
 }
 
 // ---------------------------------------------------------------------------------------------
+// M7 dynamic — the capacity tier, scored over recorded evidence runs (GitLab #1118)
+// ---------------------------------------------------------------------------------------------
+
+function m7CapacityObservation(capturesDir: string | undefined): ScoredObservation {
+  const score = scoreM7CapacityCorpus(capturesDir === undefined ? {} : { capturesDir });
+  const positives = score.rows.filter((r) => r.kind === "positive");
+  const negatives = score.rows.filter((r) => r.kind === "negative");
+  const caught = positives.filter((r) => r.pass).length;
+  const cleared = negatives.filter((r) => r.pass).length;
+  const named = (rows: readonly { id: string; detail: string }[]): string => rows.map((r) => `${r.id} (${r.detail})`).join("; ");
+  const dark = positives.filter((r) => !r.pass);
+  const noisy = negatives.filter((r) => !r.pass);
+  const problems = [...score.problems];
+  if (dark.length) problems.push(`dark positive(s): ${named(dark)}`);
+  if (noisy.length) problems.push(`noisy benign twin(s): ${named(noisy)}`);
+  if (score.rows.length === 0) problems.push("population of zero — nothing was scored, so no rate may be read off this row");
+  return {
+    state: "scored",
+    id: "M7/dynamic/capacity-recorded-captures",
+    module: "M7",
+    tier: "dynamic",
+    observation: `${positives.length} planted over-budget measurements and ${negatives.length} benign twins (the same metric under the same contract budget on a healthy run) across ${score.captures.length} recorded capacity-scan evidence directories (${score.captures.join(", ")}); the verdict table is recomputed from each capture's raw files at this revision and converted by the product's own capacityEvidenceFindings`,
+    metric: negatives.length === 0 ? "recall-only" : positives.length === 0 ? "specificity-only" : "precision-recall-f1",
+    population: { positives: positives.length, negatives: negatives.length, liveNotScored: 0, noRuleGaps: 0 },
+    confusion: detectionMetrics({ tp: caught, fn: positives.length - caught, fp: negatives.length - cleared, tn: cleared }),
+    rows: score.rows.map((r) => ({ id: r.id, kind: r.kind, pass: r.pass, detail: r.detail })),
+    pairing: { masking: { state: "excluded", reason: "each row is scored on one measurement of one capture: a finding counts for a row only when its location is that row's subject and its evidence cites the place the contract states that metric's budget (src/m7-capacity-corpus.ts#overBudgetFinding), so no finding is relevant to two rows, and an over-budget finding no row claims is reported as a problem" } },
+    provenance: {
+      producer: "src/capacity-findings.ts#capacityEvidenceFindings over src/capacity-artifact.ts#normalizeCapacityEvidence, via src/m7-capacity-corpus.ts#scoreM7CapacityCorpus",
+      tool: "Harvey's capacity collectors against the loopback fixture (recorded captures, src/scan/__fixtures__/m7-capacity/PROVENANCE.md); verdict rule and finding converter at this revision",
+      inputs: [digestTree(M7_CAPACITY_CAPTURES), digestFile("src/capacity-artifact.ts"), digestFile("src/capacity-findings.ts")],
+      command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json",
+      cadence: VERIFY_CADENCE,
+    },
+    doesNotEstablish: [
+      "that a live load run measures a real application correctly — the captures are recordings of the loopback fixture, re-made only by recording them again; the collectors are held to the fixture's own oracle by src/capacity-evidence.test.ts",
+      "how often a real capacity defect is over a real contract's budget: a verdict compares a measurement with the number the engagement contract states, so these rates are properties of the planted defects and the fixture contract",
+      `anything about the metrics the captures judged and no row labels (${score.unlabelledMetrics.join(", ") || "none"}), or the metrics no capture judged at all (${score.unjudgedMetrics.join(", ") || "none"}; query plans need a database)`,
+      "the same producer at the connected tier, where the contract authorizes a connected target — reported under M7/connected and not scored here",
+      NOT_OTHER_TIERS,
+    ],
+    problems,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// M10 paid — the opt-in semantic classifier (GitLab #1118)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * What separates m10:data-map at the paid tier from the free one is the semantic pass (#855): a
+ * model reads the names and types of the columns the dictionary left unclassified. Its answers are
+ * the model's, so a score needs a recorded response of the real classifier over a labelled set of
+ * columns, replayed through classifyWithFallback and dataMapToFindings the way the Stryker and
+ * capacity captures are. No such recording exists, and none is written by hand here: a response
+ * authored by the person who wrote the answer key would score the key against itself.
+ */
+function m10PaidObservation(producerIds: readonly string[], measuredAt: string): NotAssessedObservation {
+  return {
+    state: "not-assessed",
+    id: "M10/paid/semantic-classifier-no-recorded-response",
+    module: "M10",
+    tier: "paid",
+    observation: "the paid M10 tier is the opt-in semantic classifier (tools/pii-classify.mjs, --semantic with ANTHROPIC_API_KEY): a model classifies the columns the name dictionary left unresolved, and dataMapToFindings delivers them marked semantic",
+    population: { producers: producerIds.length, positives: 0, negatives: 0 },
+    producerIds,
+    rowIds: [],
+    reason: {
+      kind: "empirical",
+      claim: "no recorded response of the semantic classifier is committed, so there is no labelled set of dictionary-unresolved columns (regulated data under a non-obvious name, and benign twins) that it was scored on, and no rate is quoted. Recording one calls the paid Anthropic API under the operator's key (GitLab #3326)",
+      provenance: `MEASURED ${measuredAt} — src/scan/__fixtures__/m10-semantic/response.json does not exist; TRIED 2026-12-22: ANTHROPIC_API_KEY was unset in the recording session, so createAnthropicSemanticClassifier refuses to build`,
+      falsifier: "test -f tools/pii-classify.mjs || exit 127; test -f src/scan/__fixtures__/m10-semantic/response.json && exit 0; exit 1",
+    },
+    substituteGates: [{ what: "tools/pii-classify.test.ts — the response parser, the confidence clamp and the dictionary-first merge, against scripted responses; it says nothing about what the model answers", cadence: "pnpm verify (light vitest suite, every PR + every local push)" }],
+    doesNotEstablish: ["any rate — nothing the model answered was scored", "the free tier's name and type classifier, which is scored under M10/free", NOT_OTHER_TIERS],
+    problems: [],
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
 // The build
 // ---------------------------------------------------------------------------------------------
 
@@ -679,7 +846,8 @@ function cellState(observations: readonly EffectivenessObservation[]): Effective
   const states = new Set(observations.map((o) => o.state).filter((s) => s !== "not-applicable"));
   if (states.size === 0) return "not-applicable";
   if (states.has("scored")) return states.size === 1 ? "scored" : "partially-scored";
-  if (states.has("scored-by-venue")) return "scored-by-venue";
+  // A venue that scores some of a cell's rows while others have no verdict anywhere is not the whole cell (PR 244 review, 244-R1-1).
+  if (states.has("scored-by-venue")) return states.size === 1 ? "scored-by-venue" : "partially-scored-by-venue";
   return "not-assessed";
 }
 
@@ -716,9 +884,27 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
   if (m1Tagged.length) observations.push(artifactRow("M1/free/module-tagged-rows-committed-artifact", "M1", m1Tagged, "src/detectors/m5-exception-flow.ts (M1EXC-* auth-boundary family) via the committed dry-run", `${m1Tagged.length} explicitly M1-tagged answer-key rows, scored against the committed offline scan (validate-calibration scores the same rows live in its own M1-tagged block, #1447)`, ["the live gate's verdict — this row reads the committed artifact; the live scan of these rows is validate-calibration's M1-tagged block (#1447), whose result this row does not carry", "precision of the auth-boundary family — see the unpaired reason on this row"], { side: "negatives", reason: M1_TAGGED_UNPAIRED }));
   observations.push(...heuristicObservations(root, gates));
   observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-connected"), "validate-connected", {
-    module: "M1", tier: "connected", id: "M1/connected/live-tier-corpus", producerIds: producersAt("M1", "connected"), rows: liveRows(corpus, "M1"),
-    what: "live-tier M1 rows (local / connected / hosted venues: Postgres state, PostgREST allow-list, GoTrue config) scored only against a running stack by validate-connected", issue: "#887", measuredAt,
+    module: "M1", tier: "connected", id: "M1/connected/live-tier-corpus", producerIds: producersAt("M1", "connected"), rows: venueScoredRows("validate-connected", liveRows(corpus, "M1")),
+    what: "live-tier M1 rows (local and connected venues: Postgres state, PostgREST allow-list) scored only against a running stack by validate-connected", issue: "#887", measuredAt,
   }));
+  // The live rows validate-connected reads and prints NOT SCORED on every run: their venue is one its job does not stand up.
+  const m1VenueScored = new Set(ids(venueScoredRows("validate-connected", liveRows(corpus, "M1"))));
+  const m1NoVenue = liveRows(corpus, "M1").filter((e) => !m1VenueScored.has(e.id));
+  if (m1NoVenue.length) {
+    const tiers = [...new Set(m1NoVenue.map((e) => String(e.expectedTier)))].sort(byText).join(", ");
+    observations.push(venueUnscoredObservation({
+      module: "M1", tier: "connected", id: "M1/connected/hosted-venue-rows", producerIds: producersAt("M1", "connected"), rows: m1NoVenue,
+      observation: `${m1NoVenue.length} live-tier M1 row(s) whose venue (${tiers}: the Management API's GoTrue auth config) validate-connected's job does not stand up; the gate lists each as NOT SCORED`,
+      reason: {
+        kind: "empirical",
+        claim: `validate-connected is the only scorer for these ${m1NoVenue.length} row(s) and its run has no ${tiers} venue (a hosted project and a Management API token), so it prints each as NOT SCORED and no rate is quoted (GitLab #3344)`,
+        provenance: `MEASURED ${measuredAt} — src/cli/validate-connected.ts adds the venues ${(gateSourceVenues(root, "validate-connected") ?? []).join(" and ")} to its run and no other; the heavy:connected run of 2026-12-22 (GitLab job 19210721165) printed these rows as SKIP and "Scored 20/24; 0 failing; 4 not scored."`,
+        falsifier: `test -f src/cli/validate-connected.ts || exit 127; grep -q 'venues.add("hosted")' src/cli/validate-connected.ts && exit 0; exit 1`,
+      },
+      substituteGates: [],
+      doesNotEstablish: ["any rate — no run on any cadence gives these rows a verdict", NOT_OTHER_TIERS, NOT_UNLISTED_PRODUCERS],
+    }));
+  }
   observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-semantic"), "validate-semantic", {
     module: "M1", tier: "paid", id: "M1/paid/semantic-recorded-pass", producerIds: producersAt("M1", "paid"),
     rows: SEMANTIC_CORPUS.flatMap((t) => t.entries).map((e): CorpusEntry => ({ id: e.id, kind: e.kind, cls: e.cls, location: e.locations[0] ?? "", match: e.match, note: e.note })),
@@ -781,9 +967,28 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
   // --- M7 ---
   observations.push(fromModuleScore(scoreM7OwaspCorpus(corpus), "M7", "free", "the OWASP Node blocking-event-loop row run through the live perf-code detector over its committed calibration fixture", `${VERIFY_CADENCE} (calibration.test.ts #1203 scores the same row)`, [CORPUS_NOT_FIELD, "M7 code-tier precision — that is M7/free/heuristic-corpus; this class's benign shapes are asserted only by src/detectors/perf-code.test.ts (see the unpaired reason on this row)", NOT_OTHER_TIERS], undefined, { side: "negatives", reason: M7_OWASP_UNPAIRED }));
   observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-connected"), "validate-connected", {
-    module: "M7", tier: "connected", id: "M7/connected/live-advisor-corpus", producerIds: producersAt("M7", "connected"), rows: m7LiveAdvisorRows(corpus),
+    module: "M7", tier: "connected", id: "M7/connected/live-advisor-corpus", producerIds: producersAt("M7", "connected"), rows: venueScoredRows("validate-connected", m7LiveAdvisorRows(corpus)),
     what: "Splinter performance-advisor rows (unindexed FK, auth_rls_initplan, unused index) fire only against a live Postgres; src/perf-scan.test.ts proves the modelled report maps but marks every positive NOT SCORED", issue: "#887", measuredAt,
   }));
+  // The advisor rows validate-connected never reads: they declare no live tier, so its corpus filter drops them.
+  const m7VenueScored = new Set(ids(venueScoredRows("validate-connected", m7LiveAdvisorRows(corpus))));
+  const m7Unread = m7LiveAdvisorRows(corpus).filter((e) => !m7VenueScored.has(e.id));
+  if (m7Unread.length) {
+    observations.push(venueUnscoredObservation({
+      module: "M7", tier: "connected", id: "M7/connected/advisor-benign-twins-no-live-tier", producerIds: producersAt("M7", "connected"), rows: m7Unread,
+      observation: `${m7Unread.length} Splinter performance-advisor row(s) (${ids(m7Unread).join(", ")}) that declare no live tier, so validate-connected does not read them; they are exercised only against a hand-modelled advisor report`,
+      reason: {
+        kind: "empirical",
+        claim: `validate-connected is the only live scorer of the M7 advisor rows and does not read these ${m7Unread.length}: the answer key gives them no live tier, so no run scores a benign twin against a live Postgres and the connected M7 venue is recall only (GitLab #3343)`,
+        provenance: `MEASURED ${measuredAt} — src/scan/calibration/m7.entries.ts declares no expectedTier on ${ids(m7Unread).join(", ")}, and src/cli/validate-connected.ts keeps only rows with a live tier; the heavy:connected run of 2026-12-22 (GitLab job 19210721165) lists three M7 rows, all positives`,
+        falsifier: `test -f src/scan/calibration/m7.entries.ts || exit 127; grep -A7 'id: "M7-N-' src/scan/calibration/m7.entries.ts | grep -Eq 'expectedTier: "(local|connected)"' && exit 0; exit 1`,
+      },
+      substituteGates: [{ what: "src/perf-scan.test.ts — the three twins draw no finding from a modelled advisor report (a report its author wrote, not a live pull)", cadence: "pnpm verify — the light suite runs src/perf-scan.test.ts" }],
+      doesNotEstablish: ["M7 connected precision — no live run reads a benign twin", NOT_OTHER_TIERS, NOT_UNLISTED_PRODUCERS],
+    }));
+  }
+
+  observations.push(m7CapacityObservation(inputs.capacityCapturesDir));
 
   // --- M8 ---
   const vacuousIds = new Set(m8VacuousPolyglotEntries.map((e) => e.id));
@@ -819,9 +1024,15 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
   // --- M10 ---
   observations.push(fromModuleScore(scoreM10ColumnCorpus(corpus), "M10", "free", "every column of the committed PII calibration migration classified by the name/type classifier and scored column-by-column", `${VERIFY_CADENCE} (tools/pii-classify.test.ts is the classifier's unit gate)`, [CORPUS_NOT_FIELD, "the engagement path's own output — this row runs the production classifier (tools/pii-classify.mjs#classifyColumn) through a column-level scoring adapter (src/scan/module-corpora.ts#m10ColumnFindings), not the table-level adapter the product ships (src/scan/external-corpus.ts#m10FindingsFromSchema)", "value-level classification or protection state — those are connected-tier producers (M10/connected)", NOT_OTHER_TIERS]));
   observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-connected"), "validate-connected", {
-    module: "M10", tier: "connected", id: "M10/connected/live-data-map", producerIds: producersAt("M10", "connected"), rows: liveRows(corpus, "M10"),
-    what: "connected-tier M10 (value sampling, protection review, live data map) reads a running database; the answer key has no live-tier M10 rows yet", issue: "#887", measuredAt,
+    module: "M10", tier: "connected", id: "M10/connected/live-data-map", producerIds: producersAt("M10", "connected"), rows: venueScoredRows("validate-connected", liveRows(corpus, "M10")),
+    what: "connected-tier M10 (value sampling, protection review, live data map) reads a running database", issue: "#887", measuredAt,
+    noRows: {
+      issue: "GitLab #3327",
+      provenance: "every M10 answer-key row is in src/scan/calibration/m10.entries.ts and none declares expectedTier local, connected or hosted; the heavy:connected job log lists M1 and M7 rows only",
+      falsifier: `test -f src/scan/calibration/m10.entries.ts || exit 127; grep -Eq 'expectedTier: "(local|connected|hosted)"' src/scan/calibration/m10.entries.ts && exit 0; exit 1`,
+    },
   }));
+  if (producersAt("M10", "paid").length > 0) observations.push(m10PaidObservation(producersAt("M10", "paid"), measuredAt));
 
   // --- every remaining populated cell gets a structural disclosure, never silence ---
   for (const module of AUDIT_MODULES) {
@@ -959,6 +1170,20 @@ export function validateEffectivenessResult(result: EffectivenessResult, inputs:
       if (o.population.positives + o.population.negatives === 0) problems.push(`${o.id}: scored-by-venue with a population of zero`);
       const stale = o.rowIds.filter((id) => scoredRowIds.has(id));
       if (stale.length) problems.push(`${o.id}: ${stale.length} row(s) are also scored here (${stale.slice(0, 5).join(", ")}) — a row has exactly one disposition`);
+      // PR 244 review, 244-R1-1: a venue is credited only with rows its own run gives a verdict. A row
+      // the gate prints NOT SCORED, or never reads, has no verdict on that cadence.
+      if (o.population.positives + o.population.negatives !== o.rowIds.length) problems.push(`${o.id}: population ${o.population.positives}+${o.population.negatives} does not close on its ${o.rowIds.length} credited row(s)`);
+      const gateId = /^src\/cli\/([\w-]+)\.ts$/.exec(o.venue.invokes)?.[1];
+      const venues = gateId === undefined ? undefined : GATE_LIVE_VENUES[gateId];
+      if (gateId !== undefined && venues) {
+        const scoredByGate = new Set(ids(venueScoredRows(gateId, corpus)));
+        const uncredited = o.rowIds.filter((id) => !scoredByGate.has(id));
+        if (uncredited.length) problems.push(`${o.id}: ${uncredited.length} row(s) credited to ${o.venue.invokes} that its run does not score (${uncredited.slice(0, 8).join(", ")}) — the gate prints them NOT SCORED or does not read them, so they have no verdict on its cadence`);
+        const inSource = gateSourceVenues(root, gateId);
+        if (inSource && inSource.join(",") !== [...venues].sort(byText).join(",")) problems.push(`${o.id}: ${o.venue.invokes} adds the venue(s) [${inSource.join(", ")}] to its run but this result credits it with [${[...venues].sort(byText).join(", ")}] — update GATE_LIVE_VENUES with the gate`);
+      }
+      const oneSided = venueOneSided(o.population.positives, o.population.negatives);
+      if (oneSided && !o.doesNotEstablish.includes(oneSided)) problems.push(`${o.id}: a one-sided venue population (${o.population.positives} positive, ${o.population.negatives} negative) must say what it does not establish: "${oneSided}"`);
     } else if (o.state === "not-assessed") {
       for (const p of o.problems) problems.push(`${o.id}: ${p}`);
       for (const p of reasonProblems(o.id, o.reason, exists)) problems.push(`${o.id}: ${p}`);

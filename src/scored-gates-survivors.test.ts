@@ -391,7 +391,8 @@ describe("the registries — every row says what it measures and where it runs (
   });
 
   it("names exactly the disclosed no-cadence gaps, the measured rows outside discovery and the stand-in tests", () => {
-    expect(SCORED_GATES.filter((g) => g.cadence.kind === "none").map((g) => g.id)).toEqual(["validate-connected", "validate-semantic"]);
+    // GitLab #1592: validate-connected left this list when its daily heavy:connected run was read green.
+    expect(SCORED_GATES.filter((g) => g.cadence.kind === "none").map((g) => g.id)).toEqual(["validate-semantic"]);
     expect(MEASURED_OUTSIDE_DISCOVERY.map((g) => g.id)).toEqual(["genai-admission-census"]);
     // GitLab #1455: the three monthly measurements run in their own GitLab jobs, not on a "no cadence" row.
     const jobOf = (g: { cadence: { kind: string; job?: string } }) => (g.cadence.kind === "workflow" ? g.cadence.job : g.cadence.kind);

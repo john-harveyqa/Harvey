@@ -1,0 +1,513 @@
+{
+  "schema": "harvey-capacity-evidence/1",
+  "generatedAt": "2026-12-23T05:17:59.944Z",
+  "contract": {
+    "version": 2,
+    "target": {
+      "origin": "http://127.0.0.1:56877",
+      "environment": "local"
+    },
+    "authorization": {
+      "dynamicOptIn": true,
+      "connectedOptIn": false,
+      "writtenAuthorizationRecorded": false
+    },
+    "routes": [
+      {
+        "path": "/fast",
+        "method": "GET"
+      },
+      {
+        "path": "/orders",
+        "method": "GET"
+      }
+    ],
+    "testData": {
+      "owner": "capacity-fixture",
+      "disposable": true
+    },
+    "budget": {
+      "concurrency": 1,
+      "maxRequests": 16,
+      "maxDurationMs": 20000,
+      "requestTimeoutMs": 3000
+    },
+    "warmup": {
+      "requests": 0,
+      "countTowardBudget": true,
+      "applyAbortThresholds": true
+    },
+    "abort": {
+      "maxErrors": 1000,
+      "maxTimeouts": 1000,
+      "maxLatencyMs": 2900
+    },
+    "evidence": {
+      "budgets": [
+        {
+          "path": "/fast",
+          "method": "GET",
+          "phase": "measure",
+          "latencyMs": {
+            "p50": null,
+            "p95": 100,
+            "p99": null
+          },
+          "minThroughputPerSecond": 5,
+          "maxErrorRate": 0,
+          "maxTimeouts": 0,
+          "maxAborted": 0
+        },
+        {
+          "path": "/orders",
+          "method": "GET",
+          "phase": "measure",
+          "latencyMs": {
+            "p50": null,
+            "p95": 2000,
+            "p99": null
+          },
+          "minThroughputPerSecond": 5,
+          "maxErrorRate": 0,
+          "maxTimeouts": 0,
+          "maxAborted": 0
+        }
+      ],
+      "targetResources": {
+        "adapter": "http-json",
+        "path": "/__harvey/process",
+        "sampleIntervalMs": 10,
+        "maxSamples": 2000,
+        "budget": {
+          "maxRssBytes": 68719476736,
+          "maxCpuUtilization": null
+        }
+      },
+      "pool": {
+        "adapter": "http-json",
+        "path": "/__harvey/pool",
+        "sampleIntervalMs": 10,
+        "maxSamples": 2000,
+        "budget": {
+          "maxSaturation": 0.5,
+          "maxWaiting": 0
+        }
+      },
+      "queryCounts": {
+        "trace": {
+          "adapter": "http-json",
+          "path": "/__harvey/query-trace"
+        },
+        "goldenPaths": [
+          {
+            "path": "/orders",
+            "method": "GET",
+            "maxQueriesPerRequest": 3
+          }
+        ]
+      },
+      "plans": null
+    }
+  },
+  "admission": {
+    "origin": "http://127.0.0.1:56877",
+    "environment": "local",
+    "loopback": true,
+    "dynamic": "accepted",
+    "connected": "local-not-required",
+    "writtenAuthorization": "local-not-required",
+    "budget": {
+      "concurrency": 1,
+      "maxRequests": 16,
+      "maxDurationMs": 20000,
+      "requestTimeoutMs": 3000
+    }
+  },
+  "scheduler": {
+    "concurrencyLimit": 1,
+    "requestLimit": 16,
+    "durationLimitMs": 20000,
+    "requestTimeoutMs": 3000,
+    "attempted": 16,
+    "maxInFlight": 1,
+    "elapsedMs": 131,
+    "stopReason": "request-cap",
+    "threshold": null,
+    "outcomes": {
+      "success": 16,
+      "httpError": 0,
+      "transportError": 0,
+      "timeout": 0,
+      "aborted": 0
+    }
+  },
+  "conservation": {
+    "attempted": 16,
+    "samples": 16,
+    "inRows": 16
+  },
+  "phaseWindows": [
+    {
+      "phase": "measure",
+      "startOffsetMs": 8.310458999999994,
+      "endOffsetMs": 138.57825
+    }
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/fast",
+      "phase": "measure",
+      "attempts": 8,
+      "outcomes": {
+        "success": 8,
+        "httpError": 0,
+        "transportError": 0,
+        "timeout": 0,
+        "aborted": 0
+      },
+      "latency": {
+        "samples": 8,
+        "boundedSamples": 0,
+        "minMs": 3,
+        "p50Ms": 3,
+        "p95Ms": 10,
+        "p99Ms": 10,
+        "maxMs": 10
+      },
+      "windowMs": 117,
+      "throughputPerSecond": 68.37606837606837,
+      "errorRate": 0
+    },
+    {
+      "method": "GET",
+      "path": "/orders",
+      "phase": "measure",
+      "attempts": 8,
+      "outcomes": {
+        "success": 8,
+        "httpError": 0,
+        "transportError": 0,
+        "timeout": 0,
+        "aborted": 0
+      },
+      "latency": {
+        "samples": 8,
+        "boundedSamples": 0,
+        "minMs": 11,
+        "p50Ms": 11,
+        "p95Ms": 13,
+        "p99Ms": 13,
+        "maxMs": 13
+      },
+      "windowMs": 120,
+      "throughputPerSecond": 66.66666666666667,
+      "errorRate": 0
+    }
+  ],
+  "runner": [
+    {
+      "phase": "measure",
+      "samples": 1,
+      "maxRssBytes": 144048128,
+      "cpuUtilization": null,
+      "peakCpuUtilization": null,
+      "cpuUnreadable": "CPU use needs two readings inside the phase, and only one fell inside it.",
+      "maxEventLoopDelayMs": 20.545535
+    }
+  ],
+  "targetResources": [
+    {
+      "phase": "measure",
+      "samples": 10,
+      "maxRssBytes": 144064512,
+      "cpuUtilization": 1.0838607475007709,
+      "peakCpuUtilization": 2.775159141167837,
+      "cpuUnreadable": null,
+      "gap": null
+    }
+  ],
+  "pool": [
+    {
+      "phase": "measure",
+      "samples": 10,
+      "maxSaturation": 0.1,
+      "maxWaiting": 0,
+      "gap": null
+    }
+  ],
+  "queries": [
+    {
+      "method": "GET",
+      "path": "/orders",
+      "phase": "measure",
+      "completedRequests": 8,
+      "attributed": [
+        {
+          "attempt": 2,
+          "queries": 2
+        },
+        {
+          "attempt": 4,
+          "queries": 2
+        },
+        {
+          "attempt": 6,
+          "queries": 2
+        },
+        {
+          "attempt": 8,
+          "queries": 2
+        },
+        {
+          "attempt": 10,
+          "queries": 2
+        },
+        {
+          "attempt": 12,
+          "queries": 2
+        },
+        {
+          "attempt": 14,
+          "queries": 2
+        },
+        {
+          "attempt": 16,
+          "queries": 2
+        }
+      ],
+      "unattributed": []
+    }
+  ],
+  "plans": {
+    "status": "not-assessed",
+    "reason": "The contract allowlists no hot query.",
+    "provenance": "MEASURED: contract.evidence.plans is null, or the contract is version 1 and states no evidence terms.",
+    "falsifier": "State contract.evidence.plans (the database, a statement timeout and the allowlisted statements) in a version 2 contract and rerun.",
+    "cause": "contract-left-out"
+  },
+  "verdicts": [
+    {
+      "subject": "GET /fast (measure)",
+      "metric": "latency.p50Ms",
+      "observed": 3,
+      "budget": null,
+      "budgetSource": null,
+      "verdict": "not-assessed",
+      "reason": "The contract states no budget for this metric."
+    },
+    {
+      "subject": "GET /fast (measure)",
+      "metric": "latency.p95Ms",
+      "observed": 10,
+      "budget": 100,
+      "budgetSource": "contract.evidence.budgets[0].latencyMs.p95",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /fast (measure)",
+      "metric": "latency.p99Ms",
+      "observed": 10,
+      "budget": null,
+      "budgetSource": null,
+      "verdict": "not-assessed",
+      "reason": "The contract states no budget for this metric."
+    },
+    {
+      "subject": "GET /fast (measure)",
+      "metric": "throughputPerSecond",
+      "observed": 68.37606837606837,
+      "budget": 5,
+      "budgetSource": "contract.evidence.budgets[0].minThroughputPerSecond",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /fast (measure)",
+      "metric": "errorRate",
+      "observed": 0,
+      "budget": 0,
+      "budgetSource": "contract.evidence.budgets[0].maxErrorRate",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /fast (measure)",
+      "metric": "timeouts",
+      "observed": 0,
+      "budget": 0,
+      "budgetSource": "contract.evidence.budgets[0].maxTimeouts",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /fast (measure)",
+      "metric": "aborted",
+      "observed": 0,
+      "budget": 0,
+      "budgetSource": "contract.evidence.budgets[0].maxAborted",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "latency.p50Ms",
+      "observed": 11,
+      "budget": null,
+      "budgetSource": null,
+      "verdict": "not-assessed",
+      "reason": "The contract states no budget for this metric."
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "latency.p95Ms",
+      "observed": 13,
+      "budget": 2000,
+      "budgetSource": "contract.evidence.budgets[1].latencyMs.p95",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "latency.p99Ms",
+      "observed": 13,
+      "budget": null,
+      "budgetSource": null,
+      "verdict": "not-assessed",
+      "reason": "The contract states no budget for this metric."
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "throughputPerSecond",
+      "observed": 66.66666666666667,
+      "budget": 5,
+      "budgetSource": "contract.evidence.budgets[1].minThroughputPerSecond",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "errorRate",
+      "observed": 0,
+      "budget": 0,
+      "budgetSource": "contract.evidence.budgets[1].maxErrorRate",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "timeouts",
+      "observed": 0,
+      "budget": 0,
+      "budgetSource": "contract.evidence.budgets[1].maxTimeouts",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "aborted",
+      "observed": 0,
+      "budget": 0,
+      "budgetSource": "contract.evidence.budgets[1].maxAborted",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "target resources (measure)",
+      "metric": "targetResources.maxRssBytes",
+      "observed": 144064512,
+      "budget": 68719476736,
+      "budgetSource": "contract.evidence.targetResources.budget.maxRssBytes",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "target resources (measure)",
+      "metric": "targetResources.cpuUtilization",
+      "observed": 2.775159141167837,
+      "budget": null,
+      "budgetSource": null,
+      "verdict": "not-assessed",
+      "reason": "The contract states no budget for this metric."
+    },
+    {
+      "subject": "connection pool (measure)",
+      "metric": "pool.saturation",
+      "observed": 0.1,
+      "budget": 0.5,
+      "budgetSource": "contract.evidence.pool.budget.maxSaturation",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "connection pool (measure)",
+      "metric": "pool.waiting",
+      "observed": 0,
+      "budget": 0,
+      "budgetSource": "contract.evidence.pool.budget.maxWaiting",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "queries.maxPerRequest",
+      "observed": 2,
+      "budget": 3,
+      "budgetSource": "contract.evidence.queryCounts.goldenPaths[0].maxQueriesPerRequest",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "hot queries",
+      "metric": "plan.totalCost",
+      "observed": null,
+      "budget": null,
+      "budgetSource": null,
+      "verdict": "not-assessed",
+      "reason": "The contract allowlists no hot query."
+    }
+  ],
+  "counts": {
+    "withinBudget": 14,
+    "overBudget": 0,
+    "notAssessed": 6
+  },
+  "notAssessed": [
+    {
+      "subject": "query plans",
+      "status": "not-assessed",
+      "reason": "The contract allowlists no hot query.",
+      "provenance": "MEASURED: contract.evidence.plans is null, or the contract is version 1 and states no evidence terms.",
+      "falsifier": "State contract.evidence.plans (the database, a statement timeout and the allowlisted statements) in a version 2 contract and rerun.",
+      "cause": "contract-left-out"
+    }
+  ],
+  "artifacts": [
+    {
+      "name": "samples.json",
+      "bytes": 7794,
+      "sha256": "3f9b83665e7a8cb6f01715f3ba3102f02f640111ffe5b144b013cdf76f03203d"
+    },
+    {
+      "name": "resources.json",
+      "bytes": 3151,
+      "sha256": "fda28f9f384f6772c26d492d6b9f305b7a099fe16dad8f38f09595702a38de95"
+    },
+    {
+      "name": "pool.json",
+      "bytes": 2054,
+      "sha256": "028f35b56b7b2b21a5f1e48f69b112e04f12a776c136af450350cff7a7c0a9b1"
+    },
+    {
+      "name": "queries.json",
+      "bytes": 8445,
+      "sha256": "8694bc0726a8aae3f3ff17f950b7a475de5c26ec5338974149b1f46cb06225e5"
+    },
+    {
+      "name": "plans.json",
+      "bytes": 414,
+      "sha256": "8f34aa715a504f78abe5b6ae7e50fa995eba78ea133e1b99c367a1b76aa25b7a"
+    }
+  ]
+}

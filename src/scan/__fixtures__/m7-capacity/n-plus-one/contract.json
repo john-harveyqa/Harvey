@@ -1,0 +1,108 @@
+{
+  "version": 2,
+  "target": {
+    "origin": "http://127.0.0.1:56881",
+    "environment": "local"
+  },
+  "authorization": {
+    "dynamicOptIn": true,
+    "connectedOptIn": false,
+    "writtenAuthorization": null
+  },
+  "routes": [
+    {
+      "path": "/fast",
+      "method": "GET"
+    },
+    {
+      "path": "/orders",
+      "method": "GET"
+    }
+  ],
+  "testData": {
+    "owner": "capacity-fixture",
+    "disposable": true
+  },
+  "budget": {
+    "concurrency": 1,
+    "maxRequests": 16,
+    "maxDurationMs": 20000,
+    "requestTimeoutMs": 3000
+  },
+  "warmup": {
+    "requests": 0,
+    "countTowardBudget": true,
+    "applyAbortThresholds": true
+  },
+  "abort": {
+    "maxErrors": 1000,
+    "maxTimeouts": 1000,
+    "maxLatencyMs": 2900
+  },
+  "evidence": {
+    "budgets": [
+      {
+        "path": "/fast",
+        "method": "GET",
+        "phase": "measure",
+        "latencyMs": {
+          "p50": null,
+          "p95": 100,
+          "p99": null
+        },
+        "minThroughputPerSecond": 5,
+        "maxErrorRate": 0,
+        "maxTimeouts": 0,
+        "maxAborted": 0
+      },
+      {
+        "path": "/orders",
+        "method": "GET",
+        "phase": "measure",
+        "latencyMs": {
+          "p50": null,
+          "p95": 2000,
+          "p99": null
+        },
+        "minThroughputPerSecond": 5,
+        "maxErrorRate": 0,
+        "maxTimeouts": 0,
+        "maxAborted": 0
+      }
+    ],
+    "targetResources": {
+      "adapter": "http-json",
+      "path": "/__harvey/process",
+      "sampleIntervalMs": 10,
+      "maxSamples": 2000,
+      "budget": {
+        "maxRssBytes": 68719476736,
+        "maxCpuUtilization": null
+      }
+    },
+    "pool": {
+      "adapter": "http-json",
+      "path": "/__harvey/pool",
+      "sampleIntervalMs": 10,
+      "maxSamples": 2000,
+      "budget": {
+        "maxSaturation": 0.5,
+        "maxWaiting": 0
+      }
+    },
+    "queryCounts": {
+      "trace": {
+        "adapter": "http-json",
+        "path": "/__harvey/query-trace"
+      },
+      "goldenPaths": [
+        {
+          "path": "/orders",
+          "method": "GET",
+          "maxQueriesPerRequest": 3
+        }
+      ]
+    },
+    "plans": null
+  }
+}

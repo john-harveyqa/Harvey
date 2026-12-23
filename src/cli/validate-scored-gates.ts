@@ -12,6 +12,7 @@ import {
   MEASURED_OUTSIDE_DISCOVERY,
   NOT_SCORED,
   SCORED_GATES,
+  admittedScheduleKinds,
   checkScoredGates,
   describeCadence,
   loadGateInputs,
@@ -98,11 +99,22 @@ if (noCadence.length) {
 
 // A manual job is a venue, not a cadence (#1416's operator caveat): it runs when a person starts it.
 // Derived from each job's rules, not from the row's own `when`.
-const onDemand = gates.filter((g) => g.cadence.kind === "workflow" && startsOnDemand(inputs.workflows, g.cadence));
-if (onDemand.length) {
+const onDemand = gates.flatMap((g) => (g.cadence.kind === "workflow" && startsOnDemand(inputs.workflows, g.cadence) ? [{ id: g.id, job: g.cadence.job, kinds: admittedScheduleKinds(inputs.workflows, g.cadence) }] : []));
+// GitLab #1592: a job that a pipeline schedule also starts was printed as running "only when a Maintainer
+// starts" it, which was wrong for heavy:secbench and heavy:free-recall and is wrong for heavy:connected.
+const onDemandOnly = onDemand.filter((g) => g.kinds.length === 0);
+const alsoScheduled = onDemand.filter((g) => g.kinds.length > 0);
+if (onDemandOnly.length) {
   console.log(
-    `\nON DEMAND ONLY — ${onDemand.length} of ${gates.length} scored gates have a GitLab job but no automatic cadence; each runs only when a Maintainer starts a web or API pipeline with its HARVEY_RUN_JOB selector: ` +
-      onDemand.map((g) => (g.cadence.kind === "workflow" ? `${g.id} (${g.cadence.job})` : g.id)).join(", "),
+    `\nON DEMAND ONLY — ${onDemandOnly.length} of ${gates.length} scored gates have a GitLab job but no automatic cadence; each runs only when a Maintainer starts a web or API pipeline with its HARVEY_RUN_JOB selector: ` +
+      onDemandOnly.map((g) => `${g.id} (${g.job})`).join(", "),
+  );
+}
+if (alsoScheduled.length) {
+  console.log(
+    `\nON DEMAND, AND ON A PIPELINE SCHEDULE — ${alsoScheduled.length} of ${gates.length} scored gates have a GitLab job that a Maintainer can start and that a pipeline schedule of the named kind also starts: ` +
+      alsoScheduled.map((g) => `${g.id} (${g.job}, ${g.kinds.map((kind) => (kind ? `HARVEY_SCHEDULE_KIND=${kind}` : "any schedule")).join(" or ")})`).join(", ") +
+      `\nA schedule is a project setting, not a file in this tree: this gate reads the rule that admits it, not whether the schedule exists, is active or last ran green. Read that with \`glab api projects/87481294/pipeline_schedules\`.`,
   );
 }
 

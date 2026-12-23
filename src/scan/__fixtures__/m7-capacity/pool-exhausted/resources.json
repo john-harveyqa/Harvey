@@ -1,0 +1,167 @@
+{
+  "runner": {
+    "sampleIntervalMs": 100,
+    "samples": [
+      {
+        "atOffsetMs": 0.05429199999980483,
+        "cpuUserMicros": 600918,
+        "cpuSystemMicros": 107501,
+        "rssBytes": 161857536,
+        "eventLoopDelayMaxMs": 0
+      },
+      {
+        "atOffsetMs": 100.27300000000014,
+        "cpuUserMicros": 608978,
+        "cpuSystemMicros": 108779,
+        "rssBytes": 161955840,
+        "eventLoopDelayMaxMs": 21.266431
+      },
+      {
+        "atOffsetMs": 176.33070799999996,
+        "cpuUserMicros": 620284,
+        "cpuSystemMicros": 109649,
+        "rssBytes": 162152448,
+        "eventLoopDelayMaxMs": 21.299199
+      }
+    ]
+  },
+  "targetResources": {
+    "adapter": "http-json",
+    "url": "http://127.0.0.1:56908/__harvey/process",
+    "sampleIntervalMs": 10,
+    "maxSamples": 2000,
+    "requests": 16,
+    "stoppedBy": "run-end",
+    "readings": [
+      {
+        "atOffsetMs": 0.07650000000012369,
+        "value": {
+          "cpuUserMicros": 601685,
+          "cpuSystemMicros": 107742,
+          "rssBytes": 161873920
+        }
+      },
+      {
+        "atOffsetMs": 11.546707999999853,
+        "value": {
+          "cpuUserMicros": 602158,
+          "cpuSystemMicros": 107859,
+          "rssBytes": 161873920
+        }
+      },
+      {
+        "atOffsetMs": 23.27341699999988,
+        "value": {
+          "cpuUserMicros": 602600,
+          "cpuSystemMicros": 107934,
+          "rssBytes": 161873920
+        }
+      },
+      {
+        "atOffsetMs": 33.962916999999834,
+        "value": {
+          "cpuUserMicros": 603106,
+          "cpuSystemMicros": 108064,
+          "rssBytes": 161873920
+        }
+      },
+      {
+        "atOffsetMs": 45.88008300000001,
+        "value": {
+          "cpuUserMicros": 603624,
+          "cpuSystemMicros": 108188,
+          "rssBytes": 161890304
+        }
+      },
+      {
+        "atOffsetMs": 57.799167000000125,
+        "value": {
+          "cpuUserMicros": 604183,
+          "cpuSystemMicros": 108324,
+          "rssBytes": 161890304
+        }
+      },
+      {
+        "atOffsetMs": 69.36654199999975,
+        "value": {
+          "cpuUserMicros": 605577,
+          "cpuSystemMicros": 108504,
+          "rssBytes": 161890304
+        }
+      },
+      {
+        "atOffsetMs": 81.70904199999995,
+        "value": {
+          "cpuUserMicros": 606935,
+          "cpuSystemMicros": 108609,
+          "rssBytes": 161923072
+        }
+      },
+      {
+        "atOffsetMs": 94.33950000000004,
+        "value": {
+          "cpuUserMicros": 608578,
+          "cpuSystemMicros": 108741,
+          "rssBytes": 161939456
+        }
+      },
+      {
+        "atOffsetMs": 106.96549999999979,
+        "value": {
+          "cpuUserMicros": 610459,
+          "cpuSystemMicros": 108890,
+          "rssBytes": 161972224
+        }
+      },
+      {
+        "atOffsetMs": 119.67170799999985,
+        "value": {
+          "cpuUserMicros": 615219,
+          "cpuSystemMicros": 109143,
+          "rssBytes": 162136064
+        }
+      },
+      {
+        "atOffsetMs": 132.402333,
+        "value": {
+          "cpuUserMicros": 616788,
+          "cpuSystemMicros": 109302,
+          "rssBytes": 162136064
+        }
+      },
+      {
+        "atOffsetMs": 145.37662499999988,
+        "value": {
+          "cpuUserMicros": 617480,
+          "cpuSystemMicros": 109385,
+          "rssBytes": 162136064
+        }
+      },
+      {
+        "atOffsetMs": 156.4464170000001,
+        "value": {
+          "cpuUserMicros": 618387,
+          "cpuSystemMicros": 109488,
+          "rssBytes": 162152448
+        }
+      },
+      {
+        "atOffsetMs": 168.88412500000004,
+        "value": {
+          "cpuUserMicros": 619750,
+          "cpuSystemMicros": 109601,
+          "rssBytes": 162152448
+        }
+      },
+      {
+        "atOffsetMs": 176.36370799999986,
+        "value": {
+          "cpuUserMicros": 620501,
+          "cpuSystemMicros": 109680,
+          "rssBytes": 162152448
+        }
+      }
+    ],
+    "failures": []
+  }
+}

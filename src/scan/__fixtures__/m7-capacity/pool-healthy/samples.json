@@ -1,0 +1,289 @@
+{
+  "receipt": {
+    "receiptVersion": 1,
+    "parse": {
+      "version": 2,
+      "target": {
+        "origin": "http://127.0.0.1:56901",
+        "environment": "local"
+      },
+      "authorization": {
+        "dynamicOptIn": true,
+        "connectedOptIn": false,
+        "writtenAuthorizationRecorded": false
+      },
+      "routes": [
+        {
+          "path": "/orders",
+          "method": "GET"
+        }
+      ],
+      "testData": {
+        "owner": "capacity-fixture",
+        "disposable": true
+      },
+      "budget": {
+        "concurrency": 3,
+        "maxRequests": 16,
+        "maxDurationMs": 20000,
+        "requestTimeoutMs": 3000
+      },
+      "warmup": {
+        "requests": 0,
+        "countTowardBudget": true,
+        "applyAbortThresholds": true
+      },
+      "abort": {
+        "maxErrors": 1000,
+        "maxTimeouts": 1000,
+        "maxLatencyMs": 2900
+      },
+      "evidence": {
+        "budgets": [
+          {
+            "path": "/orders",
+            "method": "GET",
+            "phase": "measure",
+            "latencyMs": {
+              "p50": null,
+              "p95": 2000,
+              "p99": null
+            },
+            "minThroughputPerSecond": 1,
+            "maxErrorRate": 0,
+            "maxTimeouts": 0,
+            "maxAborted": 0
+          }
+        ],
+        "targetResources": {
+          "adapter": "http-json",
+          "path": "/__harvey/process",
+          "sampleIntervalMs": 10,
+          "maxSamples": 2000,
+          "budget": {
+            "maxRssBytes": 68719476736,
+            "maxCpuUtilization": null
+          }
+        },
+        "pool": {
+          "adapter": "http-json",
+          "path": "/__harvey/pool",
+          "sampleIntervalMs": 10,
+          "maxSamples": 2000,
+          "budget": {
+            "maxSaturation": 0.5,
+            "maxWaiting": 0
+          }
+        },
+        "queryCounts": {
+          "trace": {
+            "adapter": "http-json",
+            "path": "/__harvey/query-trace"
+          },
+          "goldenPaths": [
+            {
+              "path": "/orders",
+              "method": "GET",
+              "maxQueriesPerRequest": 3
+            }
+          ]
+        },
+        "plans": null
+      }
+    },
+    "admission": {
+      "origin": "http://127.0.0.1:56901",
+      "environment": "local",
+      "loopback": true,
+      "dynamic": "accepted",
+      "connected": "local-not-required",
+      "writtenAuthorization": "local-not-required",
+      "budget": {
+        "concurrency": 3,
+        "maxRequests": 16,
+        "maxDurationMs": 20000,
+        "requestTimeoutMs": 3000
+      }
+    },
+    "scheduler": {
+      "concurrencyLimit": 3,
+      "requestLimit": 16,
+      "durationLimitMs": 20000,
+      "requestTimeoutMs": 3000,
+      "attempted": 16,
+      "maxInFlight": 3,
+      "elapsedMs": 72,
+      "stopReason": "request-cap",
+      "threshold": null,
+      "outcomes": {
+        "success": 16,
+        "httpError": 0,
+        "transportError": 0,
+        "timeout": 0,
+        "aborted": 0
+      },
+      "results": [
+        {
+          "attempt": 1,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 0,
+          "durationMs": 13,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 2,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 0,
+          "durationMs": 13,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 3,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 0,
+          "durationMs": 13,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 4,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 13,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 5,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 13,
+          "durationMs": 11,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 6,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 13,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 7,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 23,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 8,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 25,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 9,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 25,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 10,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 35,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 11,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 37,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 12,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 37,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 13,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 48,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 14,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 49,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 15,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 49,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        },
+        {
+          "attempt": 16,
+          "phase": "measure",
+          "method": "GET",
+          "url": "http://127.0.0.1:56901/orders",
+          "startedOffsetMs": 60,
+          "durationMs": 12,
+          "outcome": "success",
+          "status": 200
+        }
+      ]
+    }
+  }
+}

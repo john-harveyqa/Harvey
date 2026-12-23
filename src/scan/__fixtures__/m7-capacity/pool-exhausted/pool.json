@@ -1,0 +1,141 @@
+{
+  "pool": {
+    "adapter": "http-json",
+    "url": "http://127.0.0.1:56908/__harvey/pool",
+    "sampleIntervalMs": 10,
+    "maxSamples": 2000,
+    "requests": 16,
+    "stoppedBy": "run-end",
+    "readings": [
+      {
+        "atOffsetMs": 0.19158299999980954,
+        "value": {
+          "size": 1,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 11.587750000000142,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 2
+        }
+      },
+      {
+        "atOffsetMs": 23.297207999999955,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 1
+        }
+      },
+      {
+        "atOffsetMs": 33.997041999999965,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 1
+        }
+      },
+      {
+        "atOffsetMs": 45.91154199999983,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 2
+        }
+      },
+      {
+        "atOffsetMs": 57.82604200000014,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 2
+        }
+      },
+      {
+        "atOffsetMs": 69.46616700000004,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 2
+        }
+      },
+      {
+        "atOffsetMs": 81.85741700000017,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 2
+        }
+      },
+      {
+        "atOffsetMs": 94.42270800000006,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 1
+        }
+      },
+      {
+        "atOffsetMs": 107.10350000000017,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 2
+        }
+      },
+      {
+        "atOffsetMs": 119.81137499999977,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 2
+        }
+      },
+      {
+        "atOffsetMs": 132.50079199999982,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 1
+        }
+      },
+      {
+        "atOffsetMs": 145.48741699999982,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 2
+        }
+      },
+      {
+        "atOffsetMs": 156.50479200000018,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 2
+        }
+      },
+      {
+        "atOffsetMs": 168.9803750000001,
+        "value": {
+          "size": 1,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 176.43520799999988,
+        "value": {
+          "size": 1,
+          "inUse": 0,
+          "waiting": 0
+        }
+      }
+    ],
+    "failures": []
+  }
+}

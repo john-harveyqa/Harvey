@@ -1,0 +1,482 @@
+{
+  "runner": {
+    "sampleIntervalMs": 100,
+    "samples": [
+      {
+        "atOffsetMs": 0.04216600000000881,
+        "cpuUserMicros": 250869,
+        "cpuSystemMicros": 65711,
+        "rssBytes": 144424960,
+        "eventLoopDelayMaxMs": 0
+      },
+      {
+        "atOffsetMs": 100.30575000000002,
+        "cpuUserMicros": 260159,
+        "cpuSystemMicros": 66797,
+        "rssBytes": 144916480,
+        "eventLoopDelayMaxMs": 20.938751
+      },
+      {
+        "atOffsetMs": 200.5545,
+        "cpuUserMicros": 265326,
+        "cpuSystemMicros": 67650,
+        "rssBytes": 144949248,
+        "eventLoopDelayMaxMs": 21.889023
+      },
+      {
+        "atOffsetMs": 302.0706660000001,
+        "cpuUserMicros": 277591,
+        "cpuSystemMicros": 68983,
+        "rssBytes": 145063936,
+        "eventLoopDelayMaxMs": 21.512191
+      },
+      {
+        "atOffsetMs": 402.6890410000001,
+        "cpuUserMicros": 303927,
+        "cpuSystemMicros": 71100,
+        "rssBytes": 145145856,
+        "eventLoopDelayMaxMs": 21.200895
+      },
+      {
+        "atOffsetMs": 503.190916,
+        "cpuUserMicros": 329180,
+        "cpuSystemMicros": 73333,
+        "rssBytes": 145162240,
+        "eventLoopDelayMaxMs": 20.742143
+      },
+      {
+        "atOffsetMs": 603.490958,
+        "cpuUserMicros": 338464,
+        "cpuSystemMicros": 74300,
+        "rssBytes": 145211392,
+        "eventLoopDelayMaxMs": 20.905983
+      },
+      {
+        "atOffsetMs": 607.9902500000001,
+        "cpuUserMicros": 339285,
+        "cpuSystemMicros": 74407,
+        "rssBytes": 145211392,
+        "eventLoopDelayMaxMs": 0
+      }
+    ]
+  },
+  "targetResources": {
+    "adapter": "http-json",
+    "url": "http://127.0.0.1:56881/__harvey/process",
+    "sampleIntervalMs": 10,
+    "maxSamples": 2000,
+    "requests": 51,
+    "stoppedBy": "run-end",
+    "readings": [
+      {
+        "atOffsetMs": 0.060041000000012446,
+        "value": {
+          "cpuUserMicros": 253460,
+          "cpuSystemMicros": 65921,
+          "rssBytes": 144834560
+        }
+      },
+      {
+        "atOffsetMs": 13.236500000000007,
+        "value": {
+          "cpuUserMicros": 254816,
+          "cpuSystemMicros": 66076,
+          "rssBytes": 144867328
+        }
+      },
+      {
+        "atOffsetMs": 25.102041000000014,
+        "value": {
+          "cpuUserMicros": 255277,
+          "cpuSystemMicros": 66144,
+          "rssBytes": 144867328
+        }
+      },
+      {
+        "atOffsetMs": 36.89058300000002,
+        "value": {
+          "cpuUserMicros": 255887,
+          "cpuSystemMicros": 66227,
+          "rssBytes": 144883712
+        }
+      },
+      {
+        "atOffsetMs": 48.75716600000001,
+        "value": {
+          "cpuUserMicros": 256351,
+          "cpuSystemMicros": 66286,
+          "rssBytes": 144883712
+        }
+      },
+      {
+        "atOffsetMs": 60.68695800000003,
+        "value": {
+          "cpuUserMicros": 257068,
+          "cpuSystemMicros": 66440,
+          "rssBytes": 144883712
+        }
+      },
+      {
+        "atOffsetMs": 72.728916,
+        "value": {
+          "cpuUserMicros": 257563,
+          "cpuSystemMicros": 66499,
+          "rssBytes": 144883712
+        }
+      },
+      {
+        "atOffsetMs": 83.99941600000002,
+        "value": {
+          "cpuUserMicros": 258903,
+          "cpuSystemMicros": 66682,
+          "rssBytes": 144900096
+        }
+      },
+      {
+        "atOffsetMs": 95.937333,
+        "value": {
+          "cpuUserMicros": 259413,
+          "cpuSystemMicros": 66749,
+          "rssBytes": 144900096
+        }
+      },
+      {
+        "atOffsetMs": 107.912541,
+        "value": {
+          "cpuUserMicros": 260413,
+          "cpuSystemMicros": 66866,
+          "rssBytes": 144916480
+        }
+      },
+      {
+        "atOffsetMs": 119.773875,
+        "value": {
+          "cpuUserMicros": 260969,
+          "cpuSystemMicros": 66950,
+          "rssBytes": 144916480
+        }
+      },
+      {
+        "atOffsetMs": 131.590583,
+        "value": {
+          "cpuUserMicros": 261655,
+          "cpuSystemMicros": 67060,
+          "rssBytes": 144949248
+        }
+      },
+      {
+        "atOffsetMs": 143.35579099999998,
+        "value": {
+          "cpuUserMicros": 262139,
+          "cpuSystemMicros": 67147,
+          "rssBytes": 144949248
+        }
+      },
+      {
+        "atOffsetMs": 156.39754100000002,
+        "value": {
+          "cpuUserMicros": 263059,
+          "cpuSystemMicros": 67263,
+          "rssBytes": 144949248
+        }
+      },
+      {
+        "atOffsetMs": 167.47679100000002,
+        "value": {
+          "cpuUserMicros": 263689,
+          "cpuSystemMicros": 67387,
+          "rssBytes": 144949248
+        }
+      },
+      {
+        "atOffsetMs": 180.52725,
+        "value": {
+          "cpuUserMicros": 264276,
+          "cpuSystemMicros": 67468,
+          "rssBytes": 144949248
+        }
+      },
+      {
+        "atOffsetMs": 192.454041,
+        "value": {
+          "cpuUserMicros": 264897,
+          "cpuSystemMicros": 67589,
+          "rssBytes": 144949248
+        }
+      },
+      {
+        "atOffsetMs": 204.39641600000002,
+        "value": {
+          "cpuUserMicros": 265601,
+          "cpuSystemMicros": 67720,
+          "rssBytes": 144949248
+        }
+      },
+      {
+        "atOffsetMs": 216.35912499999998,
+        "value": {
+          "cpuUserMicros": 266363,
+          "cpuSystemMicros": 67842,
+          "rssBytes": 144965632
+        }
+      },
+      {
+        "atOffsetMs": 227.35020799999998,
+        "value": {
+          "cpuUserMicros": 267390,
+          "cpuSystemMicros": 68014,
+          "rssBytes": 144982016
+        }
+      },
+      {
+        "atOffsetMs": 238.95254100000002,
+        "value": {
+          "cpuUserMicros": 269015,
+          "cpuSystemMicros": 68230,
+          "rssBytes": 144982016
+        }
+      },
+      {
+        "atOffsetMs": 251.525,
+        "value": {
+          "cpuUserMicros": 270298,
+          "cpuSystemMicros": 68378,
+          "rssBytes": 145031168
+        }
+      },
+      {
+        "atOffsetMs": 263.777875,
+        "value": {
+          "cpuUserMicros": 272030,
+          "cpuSystemMicros": 68511,
+          "rssBytes": 145031168
+        }
+      },
+      {
+        "atOffsetMs": 277.467625,
+        "value": {
+          "cpuUserMicros": 273319,
+          "cpuSystemMicros": 68616,
+          "rssBytes": 145031168
+        }
+      },
+      {
+        "atOffsetMs": 290.00975000000005,
+        "value": {
+          "cpuUserMicros": 275625,
+          "cpuSystemMicros": 68817,
+          "rssBytes": 145063936
+        }
+      },
+      {
+        "atOffsetMs": 302.12366600000007,
+        "value": {
+          "cpuUserMicros": 278370,
+          "cpuSystemMicros": 69061,
+          "rssBytes": 145063936
+        }
+      },
+      {
+        "atOffsetMs": 316.14083300000004,
+        "value": {
+          "cpuUserMicros": 282508,
+          "cpuSystemMicros": 69439,
+          "rssBytes": 145080320
+        }
+      },
+      {
+        "atOffsetMs": 326.70400000000006,
+        "value": {
+          "cpuUserMicros": 284085,
+          "cpuSystemMicros": 69645,
+          "rssBytes": 145080320
+        }
+      },
+      {
+        "atOffsetMs": 340.3737080000001,
+        "value": {
+          "cpuUserMicros": 286761,
+          "cpuSystemMicros": 69930,
+          "rssBytes": 145096704
+        }
+      },
+      {
+        "atOffsetMs": 353.27487500000007,
+        "value": {
+          "cpuUserMicros": 288090,
+          "cpuSystemMicros": 70087,
+          "rssBytes": 145096704
+        }
+      },
+      {
+        "atOffsetMs": 364.110625,
+        "value": {
+          "cpuUserMicros": 291145,
+          "cpuSystemMicros": 70346,
+          "rssBytes": 145145856
+        }
+      },
+      {
+        "atOffsetMs": 375.89650000000006,
+        "value": {
+          "cpuUserMicros": 292487,
+          "cpuSystemMicros": 70517,
+          "rssBytes": 145145856
+        }
+      },
+      {
+        "atOffsetMs": 388.208833,
+        "value": {
+          "cpuUserMicros": 301316,
+          "cpuSystemMicros": 70927,
+          "rssBytes": 145145856
+        }
+      },
+      {
+        "atOffsetMs": 401.155666,
+        "value": {
+          "cpuUserMicros": 304134,
+          "cpuSystemMicros": 71148,
+          "rssBytes": 145145856
+        }
+      },
+      {
+        "atOffsetMs": 414.337166,
+        "value": {
+          "cpuUserMicros": 305780,
+          "cpuSystemMicros": 71323,
+          "rssBytes": 145145856
+        }
+      },
+      {
+        "atOffsetMs": 427.56837500000006,
+        "value": {
+          "cpuUserMicros": 308702,
+          "cpuSystemMicros": 71627,
+          "rssBytes": 145145856
+        }
+      },
+      {
+        "atOffsetMs": 441.203791,
+        "value": {
+          "cpuUserMicros": 312060,
+          "cpuSystemMicros": 71868,
+          "rssBytes": 145145856
+        }
+      },
+      {
+        "atOffsetMs": 451.825833,
+        "value": {
+          "cpuUserMicros": 313761,
+          "cpuSystemMicros": 72086,
+          "rssBytes": 145145856
+        }
+      },
+      {
+        "atOffsetMs": 464.333833,
+        "value": {
+          "cpuUserMicros": 318804,
+          "cpuSystemMicros": 72498,
+          "rssBytes": 145162240
+        }
+      },
+      {
+        "atOffsetMs": 477.59825,
+        "value": {
+          "cpuUserMicros": 322903,
+          "cpuSystemMicros": 72802,
+          "rssBytes": 145162240
+        }
+      },
+      {
+        "atOffsetMs": 490.85291600000005,
+        "value": {
+          "cpuUserMicros": 326166,
+          "cpuSystemMicros": 73103,
+          "rssBytes": 145162240
+        }
+      },
+      {
+        "atOffsetMs": 504.565916,
+        "value": {
+          "cpuUserMicros": 329963,
+          "cpuSystemMicros": 73417,
+          "rssBytes": 145162240
+        }
+      },
+      {
+        "atOffsetMs": 517.558541,
+        "value": {
+          "cpuUserMicros": 331468,
+          "cpuSystemMicros": 73562,
+          "rssBytes": 145195008
+        }
+      },
+      {
+        "atOffsetMs": 529.5986250000001,
+        "value": {
+          "cpuUserMicros": 332990,
+          "cpuSystemMicros": 73667,
+          "rssBytes": 145195008
+        }
+      },
+      {
+        "atOffsetMs": 542.821958,
+        "value": {
+          "cpuUserMicros": 334598,
+          "cpuSystemMicros": 73812,
+          "rssBytes": 145195008
+        }
+      },
+      {
+        "atOffsetMs": 554.862291,
+        "value": {
+          "cpuUserMicros": 336085,
+          "cpuSystemMicros": 73931,
+          "rssBytes": 145211392
+        }
+      },
+      {
+        "atOffsetMs": 566.782416,
+        "value": {
+          "cpuUserMicros": 336548,
+          "cpuSystemMicros": 74004,
+          "rssBytes": 145211392
+        }
+      },
+      {
+        "atOffsetMs": 578.002916,
+        "value": {
+          "cpuUserMicros": 337450,
+          "cpuSystemMicros": 74130,
+          "rssBytes": 145211392
+        }
+      },
+      {
+        "atOffsetMs": 590.1395,
+        "value": {
+          "cpuUserMicros": 338011,
+          "cpuSystemMicros": 74224,
+          "rssBytes": 145211392
+        }
+      },
+      {
+        "atOffsetMs": 602.088416,
+        "value": {
+          "cpuUserMicros": 338586,
+          "cpuSystemMicros": 74325,
+          "rssBytes": 145211392
+        }
+      },
+      {
+        "atOffsetMs": 608.013291,
+        "value": {
+          "cpuUserMicros": 339434,
+          "cpuSystemMicros": 74430,
+          "rssBytes": 145211392
+        }
+      }
+    ],
+    "failures": []
+  }
+}
