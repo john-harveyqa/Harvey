@@ -337,11 +337,13 @@ function detectInlinePropLiterals(
 // React 18 shipped AUTOMATIC BATCHING (2022): N setter calls in one handler, effect, timeout or
 // promise continuation collapse into ONE render. Any finding whose cost model is "each setter
 // costs a render" is asserting a mechanism React removed — see detectStateSprawl (#1475).
-// `major` is undefined when no manifest yields one; callers must not read that as < 18. `declared` says whether any
-// manifest names react at all.
+// `major` is undefined when no manifest yields one, and when one declaring react was not read and none read is below
+// 18: the unread one may be older. Callers must not read undefined as < 18. `declared` says whether any manifest names
+// react at all.
 function reactMajorVersion(files: SourceInput[]): { major?: number; declared: boolean } {
   let best: number | undefined;
   let declared = false;
+  let unread = false;
   const overridden = overriddenFolders(files, "react");
   for (const f of files) {
     if (!/(^|\/)package\.json$/.test(f.path)) continue;
@@ -350,17 +352,24 @@ function reactMajorVersion(files: SourceInput[]): { major?: number; declared: bo
     const range = pkg.optionalDependencies?.react ?? pkg.dependencies?.react ?? pkg.devDependencies?.react ?? pkg.peerDependencies?.react;
     if (range === undefined) continue;
     declared = true;
-    if (overridden(f)) continue;
+    if (overridden(f)) {
+      unread = true;
+      continue;
+    }
     // `^18.3.1`, `~19.0.0`, `>=18`, `18.x`. A tag (`latest`, `canary`, a workspace ref) yields no major and is left
     // undefined rather than guessed at; a catalog ref is read through the catalog, never from digits in its name.
     const spec = isCatalogRef(range) ? catalogSpec(f, range, "react") : range;
     let m: RegExpExecArray | null = null;
     // The range is the client's JSON: an object can have no string form at all, and then it names no major.
-    try { m = spec === undefined ? null : /(\d+)/.exec(spec); } catch { continue; }
-    if (!m) continue;
+    try { m = spec === undefined ? null : /(\d+)/.exec(spec); } catch { m = null; }
+    if (!m) {
+      unread = true;
+      continue;
+    }
     const major = Number(m[1]);
     if (best === undefined || major < best) best = major; // a monorepo's OLDEST react is the binding one
   }
+  if (unread && best !== undefined && best >= AUTOMATIC_BATCHING_MAJOR) best = undefined;
   return { major: best, declared };
 }
 
@@ -377,16 +386,29 @@ const own = (record: Record<string, unknown> | undefined, key: string): unknown 
 // The packages whose version a check depends on.
 type CatalogPackage = "next" | "react";
 
-// Whether an override or resolution section may change the version of `name`: a key `next`, `next@<13`, `foo>next`,
-// `foo/next` or `**/next`, at any depth of npm's nested form. A scoped `@x/next` is another package, and an npm object
-// with no "." entry overrides only what `next` depends on. The value is never applied, so any form of it counts.
+// One segment of a selector key: a name (a scoped one already reduced to "@") with an optional plain version range.
+// A range holding "/" or ":" (a path, a URL, a yarn protocol other than `npm:`) does not match.
+const SELECTOR_SEGMENT = /^(?:@|[\w.*~-]+)(?:@(?:npm:)?\s*(?:[\d^~<>=*]|[vxX](?![a-z]))[\w\s.*^~<>=|+-]*)?$/;
+
+// Whether a key overrides `name` itself: the last segment of `name`, `name@<13`, `foo@1>name`, `foo/name`, `**/name`.
+// pnpm separates a parent with a ">" that does not follow a space, "|" or "@", which leaves a range's ">" alone. Where a
+// segment does not read plainly the target is not certain, and `name` in any segment counts.
+function keyTargets(key: string, name: CatalogPackage): boolean {
+  const bare = key.replace(/(?<=^|[>/])@[^@/>]+\/[^@/>]+/g, "@");
+  const segments = bare.split(/(?<![ |@])>|\//);
+  if (segments.every((segment) => SELECTOR_SEGMENT.test(segment))) return new RegExp(`^${name}(@|$)`).test(segments.at(-1)!);
+  return new RegExp(`(^|[>/])${name}(@|$)`).test(bare);
+}
+
+// Whether an override or resolution section may change the version of `name`, at any depth of npm's nested form. A scoped
+// `@x/next` is another package, and `next>postcss` or an npm object with no "." entry overrides only what `next` depends
+// on. The value is never applied, so any form of it counts.
 function overrides(section: unknown, name: CatalogPackage): boolean {
-  const names = new RegExp(`(^|[>/])${name}(@|$)`);
   const pending = [section];
   while (pending.length > 0) {
     for (const [key, value] of Object.entries(asRecord(pending.pop()) ?? {})) {
       const nested = asRecord(value);
-      if (names.test(key.replace(/(?<=^|[>/])@[^@/>]+\/[^@/>]+/g, "@")) && (!nested || Object.hasOwn(nested, "."))) return true;
+      if (keyTargets(key, name) && (!nested || Object.hasOwn(nested, "."))) return true;
       if (nested) pending.push(nested);
     }
   }

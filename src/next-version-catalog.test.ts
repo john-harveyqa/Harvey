@@ -369,6 +369,41 @@ describe("an override of a directly written version withholds the checks that re
     }
   });
 
+  it.each(["next@12>postcss", "next@>=12 <13>postcss", "next@>=13>postcss", "next@npm:12.3.4/postcss", "@acme/app@1>next-auth", "react@17>loose-envify", "react@npm:17.0.2/loose-envify"])(
+    "keeps both checks where the versioned parent selector %j targets another package",
+    (key) => {
+      const selector = { [key]: "1.0.0" };
+      const workspace = `overrides:\n  "${key}": 1.0.0\n`;
+      const judged = { next: ["finding 12.3"], react: ["Low declares react 17"] };
+      for (const rest of [{ pnpm: { overrides: selector } }, { resolutions: selector }]) {
+        expect(rows({ "package.json": manifest(OLD, rest), ...SOURCES })).toEqual(judged);
+      }
+      expect(rows({ "package.json": manifest(OLD), ...SOURCES, [WORKSPACE]: workspace })).toEqual(judged);
+      const catalog = "catalog:\n  next: 12.3.4\n  react: 17.0.2\n";
+      const referenced = { next: "catalog:", react: "catalog:" };
+      expect(rows({ "package.json": manifest(referenced, { pnpm: { overrides: selector } }), ...SOURCES, [WORKSPACE]: catalog })).toEqual(judged);
+      expect(rows({ "package.json": manifest(referenced), ...SOURCES, [WORKSPACE]: catalog + workspace })).toEqual(judged);
+    },
+  );
+
+  it.each(["next@14", "parent>next", "parent@1>next", "@a/b@1>next", "foo@>=1>next", "foo@>=1 <2>next", "next@>=12 <13", "next@^13 || >=15", "next@npm:12.3.4", "parent@npm:1.0.0/next", "next@file:../fork", "next@vercel/next.js", "next@npm:@acme/next-fork@14", "parent@file:./x>next"])(
+    "withholds on the key %j",
+    (key) => {
+      expect(app("12.3.4", undefined, { pnpm: { overrides: { [key]: "14.2.0" } } })).toEqual(WITHHELD);
+    },
+  );
+
+  it("states no React 18 where another project's version was not read", () => {
+    const sprawl = (web: Record<string, unknown>, docs: string) =>
+      rows({ "web/package.json": JSON.stringify(web), "web/app/panel.tsx": PANEL, "docs/package.json": JSON.stringify({ dependencies: { react: docs } }) }).react;
+    const pinned = { dependencies: { react: "17.0.2" }, resolutions: { react: "17.0.2" } };
+    for (const web of [pinned, { dependencies: { react: "catalog:" } }, { dependencies: { react: "canary" } }]) {
+      expect(sprawl(web, "18.2.0")).toEqual(["Info no major version was read"]);
+    }
+    expect(sprawl(pinned, "17.0.2")).toEqual(["Low declares react 17"]);
+    expect(sprawl({ dependencies: { react: "18.2.0" } }, "18.2.0")).toEqual(["Info declares react 18"]);
+  });
+
   it("applies a root override to each member, and a member override to nothing outside it", () => {
     const member = { "apps/a/package.json": manifest(OLD), "apps/a/app/page.tsx": PAGE };
     const workspace = { [WORKSPACE]: "overrides:\n  next: 15.0.0\n" };
