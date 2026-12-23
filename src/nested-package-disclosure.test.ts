@@ -107,6 +107,7 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
     ["a root knip config", { "knip.json": JSON.stringify({ workspaces: { ".": {}, server: {} } }) }, "M5"],
     ["a package.json#knip key", { "package.json": pkg("client", { knip: { workspaces: { server: {} } } }) }, "M5"],
     ["a Stryker config in the folder", { "server/stryker.config.json": "{}" }, "M8"],
+    ["a Stryker config below the folder", { "server/config/stryker.unit.conf.mjs": "" }, "M8"],
   ])("with %s, %#: claims no unrun step and leaves the row's status", async (_name, extra, module) => {
     const { row } = await audit({ "package.json": pkg("client"), "package-lock.json": "{}", ...owned("server"), ...extra });
     expect(row(module)).toMatchObject({ status: "ran", notes: [`${ONE} \`server/\` (package-lock.json, folded into the root package).`] });

@@ -359,6 +359,17 @@ interface UndeclaredPackage {
   ownMutationConfig: boolean;
 }
 
+// A folder that does not list counts: whether it holds a configuration is then not known.
+function mayHoldStrykerConfig(dir: string): boolean {
+  try {
+    return readEntriesSafe(dir).entries.some((entry) => entry.isDirectory
+      ? !entry.isLink && !GLOB_SKIP_DIRS.has(entry.name) && mayHoldStrykerConfig(entry.path)
+      : STRYKER_CONFIG.test(entry.name));
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Whether a knip configuration at one of `dirs`, or above it up to the repository boundary, could list a folder as a knip
  * workspace that no package manager declares. A configuration that is there counts whatever it says.
@@ -386,7 +397,7 @@ export function mayConfigureKnip(dirs: readonly string[]): boolean {
  * folders are not counted. `stopped` says why the search did not finish.
  */
 export function findUndeclaredPackages(repoRoot: string): { packages: UndeclaredPackage[]; stopped?: string } {
-  const walk = findEntriesNamed(repoRoot, ["package.json", ...LOCKFILES], { also: STRYKER_CONFIG, skipFolders: TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS)) });
+  const walk = findEntriesNamed(repoRoot, ["package.json", ...LOCKFILES], { skipFolders: TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS)) });
   const found = new Set(walk.found);
   const declared = new Set(discoverWorkspaceInventory(repoRoot).packages.map((entry) => entry.dir));
   const packages = walk.found
@@ -395,8 +406,7 @@ export function findUndeclaredPackages(repoRoot: string): { packages: Undeclared
     .filter((dir) => dir !== "." && !declared.has(dir) && !dir.split("/").some((segment) => segment.startsWith(".")))
     .flatMap((dir) => {
       const lockfile = LOCKFILES.find((name) => found.has(`${dir}/${name}`));
-      const ownMutationConfig = walk.found.some((path) => path.startsWith(`${dir}/`) && STRYKER_CONFIG.test(posix.basename(path)));
-      return lockfile ? [{ dir, lockfile, ownMutationConfig }] : [];
+      return lockfile ? [{ dir, lockfile, ownMutationConfig: mayHoldStrykerConfig(join(repoRoot, dir)) }] : [];
     })
     .sort((a, b) => (a.dir < b.dir ? -1 : 1));
   return { packages, ...(walk.complete || !existsSync(repoRoot) ? {} : { stopped: walk.stopped }) };

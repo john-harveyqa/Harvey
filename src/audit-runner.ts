@@ -184,7 +184,7 @@ const NAMES_LISTED = 5;
 
 type FoldedPackages = ReturnType<typeof findUndeclaredPackages> & { knipMayList: boolean };
 
-// A folder name is the audited repository's text: redacted first, then encoded, so it cannot restyle or forge a row.
+// A folder name is the audited repository's text: redacted first, then encoded, so it stays one plain word in its row.
 function printedDir(dir: string, held: readonly string[]): string {
   return encodedTargetPath(redactSecrets(dir, held));
 }

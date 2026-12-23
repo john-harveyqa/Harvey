@@ -435,9 +435,9 @@ interface NamedEntryWalk {
  * recognises on NTFS and HFS+ (short names, ignorable characters) are not modelled beyond what the volume's own lstat answers.
  * A folder the process is refused a listing of, a folder wider than the per-directory bound or a tree past `limit` entries ends the walk as
  * incomplete instead of being skipped, so "none found" is only read from a walk that finished. A folder called one of `skipFolders` is
- * not entered (its own name still matches when it is one of `names`). Entries whose name matches `also` are found too.
+ * not entered (its own name still matches when it is one of `names`).
  */
-export function findEntriesNamed(root: string, names: readonly string[], options: { limit?: number; skipFolders?: readonly string[]; also?: RegExp } = {}): NamedEntryWalk {
+export function findEntriesNamed(root: string, names: readonly string[], options: { limit?: number; skipFolders?: readonly string[] } = {}): NamedEntryWalk {
   const limit = options.limit ?? NAMED_ENTRY_WALK_LIMIT;
   const skip = new Set(options.skipFolders ?? []);
   const found: string[] = [];
@@ -467,7 +467,6 @@ export function findEntriesNamed(root: string, names: readonly string[], options
         listed.add(lower);
         continue;
       }
-      if (options.also?.test(entry.name)) found.push(path);
       // A link is not entered, whether or not it resolves: the type comes from the entry itself, not from following it.
       if (entry.isDirectory() && !skip.has(entry.name)) pending.push(path);
     }
