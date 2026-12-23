@@ -53,7 +53,7 @@ const SOURCE_READ = "JavaScript and TypeScript files included in this scan go to
 // checks switched off (mechanical-configuration-registry.ts `supabaseSurface`). Say that, never that there is none. A
 // layer other than Prisma keeps its own impact and fix: its tenant-scope limit holds with or without the Supabase one.
 // Nothing is read back off the other rows here: the source-text discovery check (GitLab #1959) follows property names.
-function supabaseSignsNote(orm: Exclude<TargetOrm, "unknown" | "supabase">, signs: readonly ScannedSupabaseSign[]): Finding {
+function withSupabaseSigns(note: Finding, orm: Exclude<TargetOrm, "unknown" | "supabase">, signs: readonly ScannedSupabaseSign[]): Finding {
   const label = ORM_LABELS[orm];
   const tenantScope = orm === "prisma"
     ? "The Prisma app-layer checks of source code are separate and are not affected."
@@ -74,7 +74,7 @@ function supabaseSignsNote(orm: Exclude<TargetOrm, "unknown" | "supabase">, sign
   const ownImpact = orm === "prisma" ? "" : `${orm === "drizzle" ? DRIZZLE_IMPACT : unsupportedImpact(label)} `;
   const ownFix = orm === "prisma" ? "" : `${orm === "drizzle" ? DRIZZLE_FIX : unsupportedFix(label)} `;
   return {
-    id: `M1-ARCH-${orm.toUpperCase()}`, severity: "Info", confidence: "N/A", category: "Multi-tenant isolation", location: "(repo-wide)", status: "Open", value: 1, ease: 5, safety: 5, mechanical: true,
+    ...note,
     title,
     taxonomy: `Architecture — ${label} at the root (Supabase database checks not run)`,
     evidence: `The data layer is read from the audited root, which reads as ${label}. A Supabase project may also sit in this tree: ${listed(signs.map((sign) => sign.signPhrase))}. Not read for it: the checks of committed Supabase files (migration row-level security and policies, SECURITY DEFINER functions, dynamic SQL, storage buckets, auth settings in config.toml, Edge Function JWT settings) did not run on this target, so its migrations, schema files and config.toml were not judged by those checks. ${read} ${tenantScope}`,
@@ -85,6 +85,6 @@ function supabaseSignsNote(orm: Exclude<TargetOrm, "unknown" | "supabase">, sign
 
 export function architectureFindings(orm: TargetOrm, signs: readonly ScannedSupabaseSign[] = []): Finding[] {
   if (orm === "supabase" || orm === "unknown") return [];
-  if (signs.length) return [supabaseSignsNote(orm, signs)];
-  return [orm === "prisma" ? prismaArchitectureNote() : orm === "drizzle" ? drizzleArchitectureNote() : unsupportedDataLayerNote(orm)];
+  const note = orm === "prisma" ? prismaArchitectureNote() : orm === "drizzle" ? drizzleArchitectureNote() : unsupportedDataLayerNote(orm);
+  return [signs.length ? withSupabaseSigns(note, orm, signs) : note];
 }
