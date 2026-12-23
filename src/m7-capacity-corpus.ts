@@ -154,7 +154,9 @@ export function scoreM7CapacityCorpus(options: { readonly capturesDir?: string; 
       replays.set(name, replay);
       problems.push(...replay.problems);
     } catch (error) {
-      problems.push(`capture ${name}: not readable as capacity evidence at this revision (${error instanceof Error ? error.message : "unknown error"}) — its rows are scored as failing, never dropped`);
+      // The error's own message can hold the absolute path of the checkout, and this text is printed and stored: name the code and the tracked path only.
+      const code = (error as NodeJS.ErrnoException | undefined)?.code ?? (error instanceof Error ? error.name : "unknown error");
+      problems.push(`capture ${name}: not readable as capacity evidence at this revision (${code} reading ${M7_CAPACITY_CAPTURES}/${name}) — its rows are scored as failing, never dropped`);
     }
   }
 

@@ -6,7 +6,7 @@
 // implementation the clean run uses, so a ratchet softened in production turns a control red.
 
 import { createHash } from "node:crypto";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -212,7 +212,6 @@ describe("effectiveness result — the clean build (#1167)", () => {
       expect(cell.venue.cadence, id).toContain(".gitlab-ci.yml job heavy:connected (daily on main from the HARVEY_SCHEDULE_KIND=connected pipeline schedule");
       expect(cell.venue.cadence, id).not.toContain("[GitLab");
       expect(cell.population.positives, id).toBeGreaterThan(0);
-      expect(cell.population.negatives, id).toBeGreaterThan(0);
     }
     const m10 = notAssessed(clean, "M10/connected/live-data-map");
     expect(m10.reason.kind).toBe("structural");
@@ -227,6 +226,96 @@ describe("effectiveness result — the clean build (#1167)", () => {
     for (const id of ["M1/connected/live-tier-corpus", "M7/connected/live-advisor-corpus", "M10/connected/live-data-map"]) {
       expect(notAssessed(before, id).reason.claim, id).toContain("runs on no CI cadence (#887)");
     }
+  });
+
+  // PR 244 review, 244-R1-1. The scheduled heavy:connected run (GitLab job 19210721165) printed
+  // "Scored 20/24; 0 failing; 4 not scored." and listed three M7 rows, all positives. The first
+  // version of the registration credited the venue with 27 rows.
+  describe("a venue is credited only with the rows its own run scores", () => {
+    const HOSTED = ["P-EMAIL-CONFIRM-OFF", "P-LEAKED-PW-OFF", "P-OAUTH-REDIRECT-WILD", "P-OTP-LONG-EXPIRY"];
+    const TWINS = ["M7-N-INDEXED-FK", "M7-N-USED-INDEX", "M7-N-WRAPPED-RLS"];
+    const tierOf = (id: string) => CORPUS.find((e) => e.id === id)?.expectedTier;
+    const withRows = (observationId: string, extra: readonly string[]): EffectivenessResult => ({
+      ...clean,
+      observations: clean.observations.map((o) => (o.id === observationId && o.state === "scored-by-venue" ? { ...o, rowIds: [...o.rowIds, ...extra], population: { ...o.population, positives: o.population.positives + extra.length } } : o)),
+    });
+
+    it("credits validate-connected with the 20 rows of local and connected tier, and gives the other seven their own tested reasons", () => {
+      const m1 = byVenue(clean, "M1/connected/live-tier-corpus");
+      const m7 = byVenue(clean, "M7/connected/live-advisor-corpus");
+      expect(m1.population).toEqual({ positives: 14, negatives: 3 });
+      expect(m7.population).toEqual({ positives: 3, negatives: 0 });
+      expect(m1.rowIds.length + m7.rowIds.length).toBe(20);
+      // Every credited row is one the gate reads (a live tier) at a venue its job stands up.
+      for (const id of [...m1.rowIds, ...m7.rowIds]) expect(["local", "connected"], id).toContain(tierOf(id));
+      // And no row of those tiers is left out: the selection is the gate's, not a shorter list.
+      const live = CORPUS.filter((e) => e.expectedTier === "local" || e.expectedTier === "connected").map((e) => e.id).sort();
+      expect([...m1.rowIds, ...m7.rowIds].sort()).toEqual(live);
+
+      const hosted = notAssessed(clean, "M1/connected/hosted-venue-rows");
+      expect([...hosted.rowIds].sort()).toEqual(HOSTED);
+      for (const id of HOSTED) expect(tierOf(id), id).toBe("hosted");
+      expect(hosted.reason.claim).toContain("has no hosted venue");
+      expect(hosted.reason.provenance).toMatch(/^MEASURED \d{4}-\d{2}-\d{2} — src\/cli\/validate-connected\.ts adds the venues connected and local to its run and no other/);
+      expect(hosted.reason.falsifier).toBe(`test -f src/cli/validate-connected.ts || exit 127; grep -q 'venues.add("hosted")' src/cli/validate-connected.ts && exit 0; exit 1`);
+
+      const twins = notAssessed(clean, "M7/connected/advisor-benign-twins-no-live-tier");
+      expect([...twins.rowIds].sort()).toEqual(TWINS);
+      for (const id of TWINS) expect(tierOf(id), id).toBeUndefined();
+      expect(twins.population).toMatchObject({ positives: 0, negatives: 3 });
+      expect(twins.reason.claim).toContain("the connected M7 venue is recall only");
+      expect(twins.reason.falsifier).toContain("|| exit 127");
+      expect(twins.reason.falsifier).toContain("&& exit 0; exit 1");
+
+      // The M7 venue row says it is one-sided, and neither cell reads as wholly venue-scored.
+      expect(m7.observation).toContain("3 positive and 0 negative answer-key rows; not established: precision");
+      expect(m7.doesNotEstablish[0]).toBe("precision — the venue scores no benign twin of this cell, so its verdict is recall only");
+      expect(m1.doesNotEstablish.some((d) => d.startsWith("precision"))).toBe(false);
+      for (const module of ["M1", "M7"]) expect(clean.cells.find((c) => c.module === module && c.tier === "connected")?.state, module).toBe("partially-scored-by-venue");
+    });
+
+    it("fails when the venue is credited with a row its run prints NOT SCORED, or a row it never reads", () => {
+      const hostedCredited = validateEffectivenessResult(withRows("M1/connected/live-tier-corpus", ["P-LEAKED-PW-OFF"]), { bindings });
+      expect(hostedCredited.join("\n")).toContain("M1/connected/live-tier-corpus: 1 row(s) credited to src/cli/validate-connected.ts that its run does not score (P-LEAKED-PW-OFF)");
+      const twinCredited = validateEffectivenessResult(withRows("M7/connected/live-advisor-corpus", ["M7-N-USED-INDEX"]), { bindings });
+      expect(twinCredited.join("\n")).toContain("M7/connected/live-advisor-corpus: 1 row(s) credited to src/cli/validate-connected.ts that its run does not score (M7-N-USED-INDEX)");
+      // Several rows at once, across both cells of one result: each cell names its own.
+      const twinsCredited = withRows("M7/connected/live-advisor-corpus", TWINS);
+      const both = validateEffectivenessResult({ ...twinsCredited, observations: twinsCredited.observations.map((o) => (o.id === "M1/connected/live-tier-corpus" && o.state === "scored-by-venue" ? { ...o, rowIds: [...o.rowIds, ...HOSTED], population: { ...o.population, positives: o.population.positives + HOSTED.length } } : o)) }, { bindings });
+      expect(both.join("\n")).toContain("M1/connected/live-tier-corpus: 4 row(s) credited");
+      expect(both.join("\n")).toContain("M7/connected/live-advisor-corpus: 3 row(s) credited");
+      // A population that counts rows the row list does not hold is refused too.
+      const padded: EffectivenessResult = { ...clean, observations: clean.observations.map((o) => (o.id === "M7/connected/live-advisor-corpus" && o.state === "scored-by-venue" ? { ...o, population: { positives: 3, negatives: 3 } } : o)) };
+      expect(validateEffectivenessResult(padded, { bindings }).join("\n")).toContain("M7/connected/live-advisor-corpus: population 3+3 does not close on its 3 credited row(s)");
+      // The clean result carries none of these.
+      expect(clean.problems.filter((p) => p.includes("credited") || p.includes("does not close on its"))).toEqual([]);
+    });
+
+    it("fails a one-sided venue population that does not say so", () => {
+      const silent: EffectivenessResult = { ...clean, observations: clean.observations.map((o) => (o.id === "M7/connected/live-advisor-corpus" ? { ...o, doesNotEstablish: o.doesNotEstablish.slice(1) } : o)) };
+      expect(validateEffectivenessResult(silent, { bindings }).join("\n")).toContain("M7/connected/live-advisor-corpus: a one-sided venue population (3 positive, 0 negative) must say what it does not establish");
+    });
+
+    it("fails when the gate's source stands up a venue this result does not credit it with", () => {
+      // A checkout in which the gate has gained the hosted venue and the credited list has not moved.
+      const root = mkdtempSync(join(tmpdir(), "harvey-venue-drift-"));
+      try {
+        const source = readFileSync(fileURLToPath(new URL("./cli/validate-connected.ts", import.meta.url)), "utf8");
+        expect(source).toContain('venues.add("connected");');
+        mkdirSync(join(root, "src", "cli"), { recursive: true });
+        writeFileSync(join(root, "src", "cli", "validate-connected.ts"), source.replace('venues.add("connected");', 'venues.add("connected");\n  venues.add("hosted");'));
+        const drift = validateEffectivenessResult(clean, { bindings, root }).filter((p) => p.includes("adds the venue(s)"));
+        expect(drift).toEqual([
+          "M1/connected/live-tier-corpus: src/cli/validate-connected.ts adds the venue(s) [connected, hosted, local] to its run but this result credits it with [connected, local] — update GATE_LIVE_VENUES with the gate",
+          "M7/connected/live-advisor-corpus: src/cli/validate-connected.ts adds the venue(s) [connected, hosted, local] to its run but this result credits it with [connected, local] — update GATE_LIVE_VENUES with the gate",
+        ]);
+        // With the gate's source as it is in the tree, the same check is silent.
+        writeFileSync(join(root, "src", "cli", "validate-connected.ts"), source);
+        expect(validateEffectivenessResult(clean, { bindings, root }).filter((p) => p.includes("adds the venue(s)"))).toEqual([]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
   });
 
   it("gives the paid M10 tier a tested reason instead of the generic no-scorer row (GitLab #1118)", () => {
