@@ -34,6 +34,8 @@ export interface ImporterDeclaration {
   specifiers: readonly string[];
   /** The declaring package's own name, which a pnpm `parent>name` override is keyed by. */
   importerName?: string;
+  /** The declaring package's name is not known, so every `parent>name` override is taken as one that may be its own. */
+  anyParent?: true;
 }
 
 export interface LockfileImporters {
@@ -103,7 +105,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
     }
     if (!isRecord(lock)) return unknown;
     const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
-    return { recordFor: ({ dir, name, specifiers, importerName }, copies) => {
+    return { recordFor: ({ dir, name, specifiers, importerName, anyParent }, copies) => {
       const importer = importers[dir === "" ? "." : dir] ?? importers[`./${dir}`];
       let locked: unknown;
       let selected: unknown;
@@ -126,7 +128,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
       const uncertain: ImporterRecord = { state: "uncertain", ...(listed ? {} : { unlisted: true as const }) };
       if (lock.pnpmfileChecksum !== undefined) return uncertain;
       // A `parent>name` override reaches a direct dependency only of the package named `parent`.
-      const applicable = overridesOf(lock.overrides, name).filter((entry) => entry.parent === undefined || entry.parent === importerName);
+      const applicable = overridesOf(lock.overrides, name).filter((entry) => anyParent || entry.parent === undefined || entry.parent === importerName);
       if (applicable.length === 0) {
         // pnpm leaves a name matched by `ignoredOptionalDependencies` out of the importer's entry on purpose.
         const ignored = Array.isArray(lock.ignoredOptionalDependencies) && lock.ignoredOptionalDependencies.some((pattern) => typeof pattern !== "string" || pattern.includes("*") || pattern === name);

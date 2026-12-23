@@ -33,7 +33,8 @@ import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.
 import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { type ImporterDeclaration, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import type { CuratedSourceGap } from "./curated-source-gaps.js";
-import { checkManifestOsvAdvisories, declaredRangeAdmits, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
+import semver from "semver";
+import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 import type { RegistryIntegritySource } from "./registry-integrity.js";
 
 interface MechanicalPackageJson {
@@ -449,6 +450,7 @@ const unreadableNestedManifests = (nested: readonly NestedSupply[]): string[] =>
 // GitLab #3279: lockfileSyncUnits asks whether a lockfile records a name. This asks, of the units it calls recorded,
 // whether the declaring manifest's own entry lists the name at all.
 function judgeByImporter(context: DependencyInput["context"], units: readonly LockfileSyncUnit[]): JudgedSyncUnit[] {
+  const names = new Map(context.workspace.manifests.map((manifest) => [manifest.label, manifest.name]));
   const read = new Map<string, LockfileImporters>();
   const unlisted = (unit: LockfileSyncUnit): boolean => {
     // Reading a client's files must never end the scan: a failure leaves the name-level answer.
@@ -456,11 +458,12 @@ function judgeByImporter(context: DependencyInput["context"], units: readonly Lo
       const records = read.get(unit.lockfile) ?? readLockfileImporters(context.legacyAdapterRoot(), unit.lockfile);
       read.set(unit.lockfile, records);
       const from = posix.relative(posix.dirname(unit.lockfile), posix.dirname(unit.manifest));
-      const importerName: unknown = (JSON.parse(context.readAdmittedText(unit.manifest) ?? "") as { name?: unknown }).name;
+      // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own.
+      const importerName = names.get(unit.manifest);
       // An importer's entry may list a `jsr:` alias under either name.
       const jsrName = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1];
       return [unit.name, ...(jsrName ? [jsrName] : [])].every((name) => {
-        const answer = records.recordFor({ dir: from, name, specifiers: [unit.range], ...(typeof importerName === "string" ? { importerName } : {}) }, []);
+        const answer = records.recordFor({ dir: from, name, specifiers: [unit.range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) }, []);
         return answer.state === "unrecorded" && answer.unlisted === true;
       });
     } catch {
@@ -515,7 +518,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
       const own = manifests.find((candidate) => candidate.label === label);
       const copies = lock.candidates.get(name);
       // recordOf answers nothing for a peer-only declaration, and only for one.
-      if (!copies || own?.peerDependencies?.[name] === undefined || recordOf(lock, manifest, manifests, label, name) !== undefined || copies.some((copy) => declaredRangeAdmits(specifier, copy))) return [];
+      if (!copies || own?.peerDependencies?.[name] === undefined || recordOf(lock, manifest, manifests, label, name) !== undefined || copies.some((copy) => semver.satisfies(copy, specifier))) return [];
       const record = importers(lock, manifest, { name, specifiers: [specifier], ...(own.name === undefined ? {} : { importerName: own.name }) });
       if (record.state !== "unrecorded" && record.state !== "uncertain") return [];
       const gap = (why: string, remedy: string): CuratedPlan["unjudged"] => [{ manifest, lockfile: lock.source, name, specifier, why, remedy }];

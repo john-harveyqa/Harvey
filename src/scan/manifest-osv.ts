@@ -197,23 +197,6 @@ function parseDeclaredRange(spec: string): DeclaredRange | { reason: string } {
   return { spec: trimmed, intervals, ...(exact ? { exact } : {}) };
 }
 
-/**
- * GitLab #3286: whether the declared range admits `version`. A specifier this module reads no range from admits
- * nothing, and a prerelease is admitted only by a bound naming a prerelease of the same release, as npm does.
- */
-export function declaredRangeAdmits(spec: string, version: string): boolean {
-  // Read here rather than by parseVersion: a lockfile's version passed through the parser the advisory ranges use
-  // makes the source-text walk (src/evidence-source-text.test.ts) treat every advisory bound as lockfile text.
-  const found = VERSION.exec(version.trim());
-  if (!found) return false;
-  const installed: Version = { core: [Number(found[1]), Number(found[2]), Number(found[3])], pre: found[4]?.split(".") ?? [] };
-  if (/^\s*[xX*]?\s*$/.test(spec)) return installed.pre.length === 0;
-  const range = parseDeclaredRange(spec);
-  if ("reason" in range) return false;
-  const namesItsPrerelease = (bound: Bound | undefined): boolean => bound !== undefined && bound.version.pre.length > 0 && bound.version.core.every((part, i) => part === installed.core[i]);
-  return range.intervals.some((interval) => inInterval(installed, interval) && (installed.pre.length === 0 || namesItsPrerelease(interval.lo) || namesItsPrerelease(interval.hi)));
-}
-
 // The lowest release a declared range admits — the version whose own manifest the transitive check
 // reads. Undefined when the range admits no release.
 function declaredFloor(range: DeclaredRange): Version | undefined {

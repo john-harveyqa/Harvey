@@ -109,6 +109,7 @@
     "@supabase/ssr": "0.12.7",
     "@supabase/supabase-js": "^2.120.0",
     "@types/node": "^24.19.2",
+    "@types/semver": "^7.8.0",
     "@vitest/browser": "3.2.7",
     "@vitest/coverage-istanbul": "3.2.7",
     "ajv": "8.18.0",
@@ -132,6 +133,7 @@
     "chrome-launcher": "^1.2.1",
     "lighthouse": "^13.7.0",
     "postcss": "^8.5.34",
+    "semver": "^7.8.6",
     "spdx-expression-parse": "4.0.0"
   }
 }
