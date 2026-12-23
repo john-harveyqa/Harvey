@@ -1166,10 +1166,6 @@ const M1_PASS_TIERS: { pass: string; label: string; notApplicable?: (orm: Target
   { pass: "connected", label: "connected Supabase (`tools/harvey-tsx src/cli/scan.ts --supabase <ref|local> --migrations <dir>`)", notApplicable: connectedTierNotApplicable },
 ];
 
-// GitLab #3284: a live or connected pass is proven by the findings list it carries. Recorded without one, its results never
-// reach the report, so it is not counted as run.
-const lacksFindings = (pass: RecordedPass): boolean => (pass.pass === "live" || pass.pass === "connected") && !Array.isArray(pass.findings);
-
 // #1556: split M1's out-of-orchestrator tiers into the ones this ARCHITECTURE could run and the ones
 // that are not applicable here. The N/A half never holds M1 at `partial` and is never listed as
 // missing — but it is always STATED, on the `detail` side of the row rather than the `reason` side,
@@ -1272,8 +1268,10 @@ const m1: ModuleRunner = {
     const pass = findFreshPass(ctx, "M1");
     if (pass.fresh) {
       const now = ctx.now ?? Date.now();
-      // Only for a tier that applies here: one that is N/A by architecture reads as it does with a list (review 233-R1-2).
-      const notProven = (p: RecordedPass): boolean => lacksFindings(p) && tierScope.applicable.some((tier) => tier.pass === p.pass);
+      // GitLab #3284, #3298: a tier's pass is proven by the findings list it carries. Recorded without one, its results never
+      // reach the report, so it is not counted as run. Only for a tier that applies here: one that is N/A by architecture
+      // reads as it does with a list (review 233-R1-2).
+      const notProven = (p: RecordedPass): boolean => !Array.isArray(p.findings) && tierScope.applicable.some((tier) => tier.pass === p.pass);
       const ran = ranFromPass(pass.artifact, "pnpm quick-scan (mechanical tier)", now, (p) => !notProven(p));
       const fresh = passSlotCensus(pass.artifact, now).fresh;
       const recorded = fresh.filter((p) => !notProven(p));
