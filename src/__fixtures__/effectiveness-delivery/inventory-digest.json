@@ -1,6 +1,6 @@
 {
- "sha256": "9f43f3a92a218db0e14060e16690cc60d4ea5a37f125443d0d0b644cefe0f40c",
- "registryProjectionSha256": "f50dd51e923811c45a54220e6b6a35e0ce0cd98006a2794d8a93a79e9aff66bd",
- "seal": "b682ef3bddd83e15fb049c5a80a9a3be379e85b1f897bf23c91a2adc44dc67e7",
- "movedBy": "GitLab#3249 (branch feature/sweep-3249-cover-tenant-isolation-evidence rebased on origin/main 9ae34e32c): MEASURED 2026-12-22. Re-pinned after the rebase. The branch's own delta, measured on origin/main 8e66da3fd by a jq -S line diff of `tools/harvey-tsx src/cli/detector-census.ts --effectiveness-json`: three disclosure-only producers, disclosure:m1-live-checks-not-run, disclosure:m1-connected-checks-not-run and disclosure:m1-policy-review-not-run, and detector:deeper-policy-review gains the coverage-disclosure family of the taxonomy written in src/rls-policy-review.ts. No scored binding or corpus id moved. The rest of the movement since main's pin is main's own, recorded in its pull requests."
+ "sha256": "abe5bf3be6dc75a4d3f0ac0e4a25bb30b8bbc608979879584a063e1b52501fda",
+ "registryProjectionSha256": "94bc9fa1cdbd2e94b2d0bbe0895076143c76ffeece0c5c35adc5f14ebfa7b8bc",
+ "seal": "0050236eaa987e888ff223d9888f7da4ec2a37aa81ed95c485b1675c4b8765cb",
+ "movedBy": "GitLab#3294 (branch feature/sweep-3294-m7-unreadable-next-row on origin/main 7535af5e1): MEASURED 2026-12-22. The registry delta is one row: detector:perf-code gains the coverage-disclosure family of the taxonomy 'M7 — Barrel-import check next version unread' written in src/detectors/perf-code.ts, so disclosure families move 71 to 72 and finding families stay 438 (src/effectiveness-pin.test.ts). Re-pinned with `detector-census --write-effectiveness-pin`; no full-inventory line diff against main was taken."
 }

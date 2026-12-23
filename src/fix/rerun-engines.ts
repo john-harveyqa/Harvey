@@ -62,9 +62,9 @@ export const AST_ENGINES: readonly AstEngine[] = [
       "M7 — Sort in render body", "M7 — State sprawl", "M7 — Await in loop (N+1)", "M7 — Unbounded select", "M7 — Client fetch in useEffect",
       "M7 — Whole-library import", "M7 — Heavy import in client bundle", "M7 — Unoptimized barrel import", "M7 — Manual font stylesheet",
       "M7 — Fetch in middleware hot path", "M7 — Blocking sync I/O in request handler", "M7 — JSON deep-clone", "M7 — Nested-loop join",
-      "M7 — Eager import.meta.glob", "M7 — Route not code-split",
+      "M7 — Eager import.meta.glob", "M7 — Route not code-split", "M7 — Barrel-import check next version unread",
     ],
-    disclosures: [],
+    disclosures: ["M7 — Barrel-import check next version unread"],
     run: (s, dir) => detectPerfCodeFindings(s, detectTargetFramework(dir)),
   },
   {

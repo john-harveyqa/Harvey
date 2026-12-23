@@ -1658,25 +1658,66 @@ const AUTO_OPTIMIZED_BARRELS = new Set([
 ]);
 
 // Lowest `next` version across every package.json in the source set (a monorepo can pin
-// different versions per app — the worst one is the honest gate), as [major, minor].
-function lowestNextVersion(files: SourceInput[]): [number, number] | undefined {
+// different versions per app — the worst one is the honest gate), as [major, minor], plus the
+// manifests that declare `next` and yield no version. devDependencies is read before
+// dependencies; a value that is not a version falls through to the other section.
+function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; unread: string[] } {
   let lowest: [number, number] | undefined;
+  const unread: string[] = [];
   for (const f of files) {
     if (!/(^|\/)package\.json$/.test(f.path)) continue;
-    let deps: Record<string, string>;
+    let declared: unknown[];
     try {
-      const pkg = JSON.parse(f.text) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
-      deps = { ...pkg.dependencies, ...pkg.devDependencies };
+      const pkg = JSON.parse(f.text) as { dependencies?: unknown; devDependencies?: unknown };
+      declared = [pkg.devDependencies, pkg.dependencies].flatMap((section) =>
+        typeof section === "object" && section !== null && Object.hasOwn(section, "next") ? [(section as { next: unknown }).next] : [],
+      );
     } catch {
       continue;
     }
-    const raw = typeof deps.next !== "string" ? undefined : deps.next.replace(/^[\^~>=\s]+/, "");
-    const m = raw?.match(/^(\d+)\.(\d+)/);
-    if (!m) continue;
-    const v: [number, number] = [Number(m[1]), Number(m[2])];
-    if (!lowest || v[0] < lowest[0] || (v[0] === lowest[0] && v[1] < lowest[1])) lowest = v;
+    if (declared.length === 0) continue;
+    const read = declared.some((value) => {
+      const raw = typeof value === "string" ? value.replace(/^[\^~>=\s]+/, "") : "";
+      const m = raw.match(/^(\d+)\.(\d+)/);
+      // A bare major from 14 up ("^14", "15.x") is past the 13.5 floor whatever its minor is.
+      if (!m) return Number(raw.match(/^(\d+)(?:\.[x*])*$/)?.[1]) >= 14;
+      const v: [number, number] = [Number(m[1]), Number(m[2])];
+      if (!lowest || v[0] < lowest[0] || (v[0] === lowest[0] && v[1] < lowest[1])) lowest = v;
+      return true;
+    });
+    if (!read) unread.push(f.path);
   }
-  return lowest;
+  return { lowest, unread: unread.sort() };
+}
+
+// The M7 coverage row for manifests whose `next` value was not read. The value itself is never
+// quoted: a git URL there can carry a credential.
+function unreadNextVersionRow(unread: string[], checkedOn: string | undefined): Finding {
+  const count = `${unread.length} package.json file${unread.length === 1 ? "" : "s"}`;
+  const read = `${unread.join(", ")} ${unread.length === 1 ? "declares" : "declare"} \`next\`, and no value under \`dependencies\` or \`devDependencies\` there reads as a version (major.minor).`;
+  const source = `Provenance: MEASURED from this scan's own read of ${unread.length === 1 ? "that manifest" : "those manifests"}. Falsifier: set \`next\` in ${unread[0]} to a version such as "14.2.0" and rerun.`;
+  return {
+    id: "M7C-00",
+    coverageClass: checkedOn ? "method-limit" : "core-not-run",
+    status: "Open",
+    category: "Coverage",
+    title: checkedOn ? `Barrel-import check ran on Next ${checkedOn}; no version read from ${count}` : `Barrel imports not assessed: no Next version read from ${count}`,
+    severity: "Info",
+    confidence: "N/A",
+    taxonomy: "M7 — Barrel-import check next version unread",
+    location: unread.slice(0, 5).join(", ") + (unread.length > 5 ? `, +${unread.length - 5} more` : ""),
+    evidence: checkedOn
+      ? `${read} The check ran on the lowest version read elsewhere, Next ${checkedOn}, which is below 13.5, so this is a limit of the method and the module stays assessed. ${source}`
+      : `${read} The barrel-import check applies below Next 13.5 and no version below that was read from another manifest, so it was not run and the module reads partial. ${source}`,
+    impact: checkedOn
+      ? "The Next version cited by barrel-import findings is the lowest one read; an unread manifest may name an older one."
+      : "Named imports from barrel packages that this Next version may not optimize are NOT assessed.",
+    fix: "State the installed Next version as a version or version range under `dependencies` and rerun, or check by hand that the installed Next is 13.5 or newer.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  };
 }
 
 function configOptimizesPackage(files: SourceInput[], pkg: string): boolean {
@@ -1689,11 +1730,12 @@ function configOptimizesPackage(files: SourceInput[], pkg: string): boolean {
 }
 
 function detectUnoptimizedBarrelImports(files: SourceInput[], sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
-  const nextVersion = lowestNextVersion(files);
-  // No Next manifest found (unknown version) or new enough to auto-optimize → nothing to say.
-  if (!nextVersion || nextVersion[0] > 13 || (nextVersion[0] === 13 && nextVersion[1] >= 5)) return [];
+  const { lowest: nextVersion, unread } = lowestNextVersion(files);
+  const belowFloor = nextVersion !== undefined && (nextVersion[0] < 13 || (nextVersion[0] === 13 && nextVersion[1] < 5));
+  const findings: Finding[] = unread.length ? [unreadNextVersionRow(unread, belowFloor ? nextVersion.join(".") : undefined)] : [];
+  // No version read, or new enough to auto-optimize → no barrel finding to raise.
+  if (!belowFloor) return findings;
 
-  const findings: Finding[] = [];
   for (const [path, sf] of sources) {
     const barrels = new Set<string>();
     let firstStmt: ts.ImportDeclaration | undefined;
