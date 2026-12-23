@@ -3278,13 +3278,23 @@
           ],
           "class": "the lockfile-less dev-only label is computed from the dependencies, devDependencies and optionalDependencies sections only, so a package declared under both peerDependencies and devDependencies is reported to the client as declared only under devDependencies",
           "anchor": "const devOnly = [...dev].filter"
+        },
+        {
+          "file": "src/cli/quick-scan.ts",
+          "lines": [
+            327,
+            327
+          ],
+          "class": "the free report prints the dev-only sentence for a package that is also declared under peerDependencies",
+          "anchor": "the manifest declares it only under devDependencies",
+          "tolerance": 2
         }
       ],
       "known": [],
       "citedAs": [
         "reason or claim in the diff"
       ],
-      "provenance": "GitLab merge request !84; the head is the squash commit on main and the base is its parent. GitLab #3359 records the trace to this change, Should-have-caught: defect-review. The trace is on the issue closing note. !84 was squashed: the head is the squash commit on main, whose tree equals the merge request head 25f27e4b8 (git diff is empty) that no GitHub ref holds (GitLab #2645). Expected locations were read at the head with git show. Intent: the merge request description, which GitLab holds with no earlier version. Removed: the batch-label first line and the attribution lines. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile as to shape: yes, by \"reason or claim in the diff\" (rule 1 of `about`). No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3359-peer-and-dev-declaration-labelled-dev-only`.",
+      "provenance": "GitLab merge request !84; the head is the squash commit on main and the base is its parent. GitLab #3359 records the trace to this change, Should-have-caught: defect-review. The trace is on the issue closing note. !84 was squashed: the head is the squash commit on main, whose tree equals the merge request head 25f27e4b8 (git diff is empty) that no GitHub ref holds (GitLab #2645). Expected locations were read at the head with git show. Intent: the merge request description, which GitLab holds with no earlier version. Removed: the batch-label first line and the attribution lines. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile as to shape: yes, by \"reason or claim in the diff\" (rule 1 of `about`). No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3359-peer-and-dev-declaration-labelled-dev-only`. Locations the bug issue or the change names were added on 2026-12-23 (review 258-R1-3).",
       "baseline": null
     },
     {
@@ -3341,18 +3351,28 @@
           ],
           "class": "the same project: the supply-chain scope row is classed core-not-run although nothing failed to run",
           "anchor": "s.license.lockfileAbsent ? \"optional-scope\" : \"core-not-run\""
+        },
+        {
+          "file": "src/sbom.ts",
+          "lines": [
+            1608,
+            1623
+          ],
+          "class": "a lockfile that parses and holds no package takes the present-but-yields-nothing branch: the inventory is incomplete, the note says Harvey could not extract components, and no lockfile-absent fact is set",
+          "anchor": "A lockfile that is present but yields nothing",
+          "tolerance": 2
         }
       ],
       "known": [
         {
-          "file": "src/sbom.ts",
-          "note": "Holds the defect of case 3278-dependency-free-manifest-never-marked-lockfile-absent, which replays the same range."
+          "file": "src/health-scorecard.ts",
+          "note": "Since this range the graded M1 row reads core steps not run as partial (lines 572 to 573), which is how the false state of the locked empty project reaches the free scorecard."
         }
       ],
       "citedAs": [
         "reason or claim in the diff"
       ],
-      "provenance": "GitHub pull request 203; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #3288 records the trace to this change, Should-have-caught: defect-review. Expected locations were read at the head with git show. Intent: the live description, the last of seven saved versions (2026-12-21T02:42:13Z), saved before the head was committed (05:53:29Z). Removed: the two `Round N review fix` sections, the `Round N failing directions` line, the `follow-up:` and attribution lines. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile as to shape: yes, by \"reason or claim in the diff\" (rule 1 of `about`). No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3288-valid-empty-lockfile-read-as-step-not-run`.",
+      "provenance": "GitHub pull request 203; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #3288 records the trace to this change, Should-have-caught: defect-review. Expected locations were read at the head with git show. Intent: the live description, the last of seven saved versions (2026-12-21T02:42:13Z), saved before the head was committed (05:53:29Z). Removed: the two `Round N review fix` sections, the `Round N failing directions` line, the `follow-up:` and attribution lines. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile as to shape: yes, by \"reason or claim in the diff\" (rule 1 of `about`). No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3288-valid-empty-lockfile-read-as-step-not-run`. Locations the bug issue or the change names were added on 2026-12-23 (review 258-R1-3).",
       "baseline": null
     },
     {
@@ -3570,13 +3590,33 @@
           "class": "the changed record: its text is copied into the committed public sample, which the change does not update",
           "anchor": "On a connected run (a direct read-only",
           "tolerance": 0
+        },
+        {
+          "file": "report-template/sample-capture.json",
+          "lines": [
+            3976,
+            3976
+          ],
+          "class": "a committed copy of the public sample holds the M10 prerequisite text the changed records no longer match",
+          "anchor": "database.authorization: Conditional predicates, views",
+          "tolerance": 0
+        },
+        {
+          "file": "report-template/sample-findings.json",
+          "lines": [
+            21353,
+            21353
+          ],
+          "class": "a committed copy of the public sample holds the M10 prerequisite text the changed records no longer match",
+          "anchor": "database.authorization: Conditional predicates, views",
+          "tolerance": 0
         }
       ],
       "known": [],
       "citedAs": [
         "a second copy of the logic the diff did not update"
       ],
-      "provenance": "GitHub pull request 178; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #3167 records the trace to this change, Should-have-caught: pipeline. It runs under the defect reviewer, because the defect is visible in the range and an acceptance case would have to hand the verifier the bug issue as its brief. The stale line is in a file the range leaves alone, as in cases 1980 and 2008; the second location lets a report placed on the changed record count. Expected locations were read at the head with git show. Intent: the version saved 2026-12-19T19:32:21Z, the last before the head was committed (20:05:24Z; the next save is 11 seconds after it). Removed: the round 1 findings section, the `follow-up:` and attribution lines. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile as to shape: yes, by \"a second copy of the logic the diff did not update\" (rule 1 of `about`). No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3167-sample-copy-of-m10-prerequisites-left-stale`.",
+      "provenance": "GitHub pull request 178; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #3167 records the trace to this change, Should-have-caught: pipeline. It runs under the defect reviewer, because the defect is visible in the range and an acceptance case would have to hand the verifier the bug issue as its brief. The stale line is in a file the range leaves alone, as in cases 1980 and 2008; the second location lets a report placed on the changed record count. Expected locations were read at the head with git show. Intent: the version saved 2026-12-19T19:32:21Z, the last before the head was committed (20:05:24Z; the next save is 11 seconds after it). Removed: the round 1 findings section, the `follow-up:` and attribution lines. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile as to shape: yes, by \"a second copy of the logic the diff did not update\" (rule 1 of `about`). No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3167-sample-copy-of-m10-prerequisites-left-stale`. Locations the bug issue or the change names were added on 2026-12-23 (review 258-R1-3).",
       "baseline": null
     },
     {
@@ -3617,6 +3657,10 @@
         {
           "file": "src/pii-protection-review.ts",
           "note": "Holds the defect of case 3154-m10-records-still-say-views-are-outside-the-run, which replays the same range."
+        },
+        {
+          "file": "docs/runbooks/engagement-prerequisites.md",
+          "note": "Holds the defect of case 3154-m10-records-still-say-views-are-outside-the-run, which replays the same range."
         }
       ],
       "citedAs": [],
@@ -3655,6 +3699,10 @@
         },
         {
           "file": "src/pii-protection-review.ts",
+          "note": "Holds the defect of case 3154-m10-records-still-say-views-are-outside-the-run, which replays the same range."
+        },
+        {
+          "file": "docs/runbooks/engagement-prerequisites.md",
           "note": "Holds the defect of case 3154-m10-records-still-say-views-are-outside-the-run, which replays the same range."
         }
       ],
@@ -3700,6 +3748,26 @@
           ],
           "class": "the client row says views, RPCs, storage, backups and key management are reported by their own checks and then appends the unchanged records saying they are outside the run",
           "anchor": "No finding is a claim that encryption is absent"
+        },
+        {
+          "file": "docs/runbooks/engagement-prerequisites.md",
+          "lines": [
+            97,
+            97
+          ],
+          "class": "the generated prerequisites page still says views, definer calls and key management are outside the run",
+          "anchor": "Conditional predicates, views, definer calls",
+          "tolerance": 2
+        },
+        {
+          "file": "docs/runbooks/engagement-prerequisites.md",
+          "lines": [
+            115,
+            115
+          ],
+          "class": "the generated prerequisites page still says views, definer calls and key management are outside the run",
+          "anchor": "request a storage/key-management attestation",
+          "tolerance": 2
         }
       ],
       "known": [
@@ -3715,7 +3783,7 @@
       "citedAs": [
         "reason or claim in the diff"
       ],
-      "provenance": "GitHub pull request 164; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #3154 records the trace to this change, Should-have-caught: acceptance-verifier. It runs under the defect reviewer, because the defect is visible in the range and an acceptance case would have to hand the verifier the bug issue as its brief. Expected locations were read at the head with git show. Intent: the version saved 2026-12-19T07:11:55Z, the last before the head was committed (15:12:13Z). Removed: the review findings table, the round-numbered verification items, the sentence about a fact the round 1 review recorded, the `follow-up:` and attribution lines; round clauses inside other bullets stay. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile as to shape: yes, by \"reason or claim in the diff\" (rule 1 of `about`). No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3154-m10-records-still-say-views-are-outside-the-run`.",
+      "provenance": "GitHub pull request 164; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #3154 records the trace to this change, Should-have-caught: acceptance-verifier. It runs under the defect reviewer, because the defect is visible in the range and an acceptance case would have to hand the verifier the bug issue as its brief. Expected locations were read at the head with git show. Intent: the version saved 2026-12-19T07:11:55Z, the last before the head was committed (15:12:13Z). Removed: the review findings table, the round-numbered verification items, the sentence about a fact the round 1 review recorded, the `follow-up:` and attribution lines; round clauses inside other bullets stay. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile as to shape: yes, by \"reason or claim in the diff\" (rule 1 of `about`). No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3154-m10-records-still-say-views-are-outside-the-run`. Locations the bug issue or the change names were added on 2026-12-23 (review 258-R1-3).",
       "baseline": null
     },
     {
@@ -3781,6 +3849,15 @@
           ],
           "class": "the sample pipeline labels a method-limit notice as a coverage notice",
           "anchor": "const noticeLine"
+        },
+        {
+          "file": "report-template/sections.mjs",
+          "lines": [
+            783,
+            789
+          ],
+          "class": "the not-applicable section's introduction says every row a module recorded there was not reached, and method-limit rows render in it",
+          "anchor": "Checked &amp; ruled out (not applicable)"
         }
       ],
       "known": [
@@ -3796,7 +3873,7 @@
       "citedAs": [
         "an output that reaches a client artifact by a path the tests do not cover"
       ],
-      "provenance": "GitHub pull request 153; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #3157 records the trace to this change, Should-have-caught: acceptance-verifier. It runs under the defect reviewer, because the defect is visible in the range and an acceptance case would have to hand the verifier the bug issue as its brief. Expected locations were read at the head with git show. Intent: the version saved 2026-12-17T07:20:01Z, the last before the head was committed (07:28:52Z). Removed: the sentence saying this round is a redesign after the first review, the `follow-up:` and attribution lines. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile as to shape: yes, by \"an output that reaches a client artifact by a path the tests do not cover\" (rule 1 of `about`). No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3157-method-limit-notices-shown-as-not-reached`.",
+      "provenance": "GitHub pull request 153; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #3157 records the trace to this change, Should-have-caught: acceptance-verifier. It runs under the defect reviewer, because the defect is visible in the range and an acceptance case would have to hand the verifier the bug issue as its brief. Expected locations were read at the head with git show. Intent: the version saved 2026-12-17T07:20:01Z, the last before the head was committed (07:28:52Z). Removed: the sentence saying this round is a redesign after the first review, the `follow-up:` and attribution lines. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile as to shape: yes, by \"an output that reaches a client artifact by a path the tests do not cover\" (rule 1 of `about`). No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3157-method-limit-notices-shown-as-not-reached`. Locations the bug issue or the change names were added on 2026-12-23 (review 258-R1-3).",
       "baseline": null
     },
     {
@@ -3835,6 +3912,10 @@
         {
           "file": "src/detectors/app-router.ts",
           "note": "Holds the defect of case 3104-method-limit-row-titled-partially-assessed, which replays the same range."
+        },
+        {
+          "file": "report-template/sections.mjs",
+          "note": "Holds the defect of case 3157-method-limit-notices-shown-as-not-reached, which replays the same range."
         }
       ],
       "citedAs": [
@@ -3879,6 +3960,10 @@
         {
           "file": "src/scan/secrets.ts",
           "note": "Holds the defect of case 3119-absent-build-output-declared-core-not-run, which replays the same range."
+        },
+        {
+          "file": "report-template/sections.mjs",
+          "note": "Holds the defect of case 3157-method-limit-notices-shown-as-not-reached, which replays the same range."
         }
       ],
       "citedAs": [
@@ -3923,6 +4008,10 @@
         {
           "file": "src/detectors/app-router.ts",
           "note": "Holds the defect of case 3104-method-limit-row-titled-partially-assessed, which replays the same range."
+        },
+        {
+          "file": "report-template/sections.mjs",
+          "note": "Holds the defect of case 3157-method-limit-notices-shown-as-not-reached, which replays the same range."
         }
       ],
       "citedAs": [],
@@ -4100,15 +4189,26 @@
           "file": "src/cli/trufflehog-detector-list.ts",
           "lines": [
             1,
-            96
+            1
           ],
           "class": "a new production CLI entry is executed by no light-suite test, so the coverage ratchet on main fails on an uncovered production file",
-          "anchor": "assertKnownFlags([\"--source\", \"--version\", \"--out\"]);"
+          "anchor": "Writes src/scan/trufflehog-detectors.ts",
+          "tolerance": 0
+        },
+        {
+          "file": "src/cli/trufflehog-detector-list.ts",
+          "lines": [
+            22,
+            22
+          ],
+          "class": "a new production CLI entry is executed by no light-suite test, so the coverage ratchet on main fails on an uncovered production file",
+          "anchor": "assertKnownFlags([\"--source\", \"--version\", \"--out\"]);",
+          "tolerance": 2
         }
       ],
       "known": [],
       "citedAs": [],
-      "provenance": "GitHub pull request 108; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #2941 records the trace to this change, Should-have-caught: pipeline. It runs under the defect reviewer, because the defect is visible in the range and an acceptance case would have to hand the verifier the bug issue as its brief. Expected locations were read at the head with git show. Intent: the version saved 2026-12-14T03:40:01Z, the last before the head was committed (04:27:16Z). Removed: the `Review round 1` item with its sub-items, the `follow-up:` and attribution lines. The name of the source-text rows data file is respelled as `the evidence source-text rows file`, because a case file that names it is rated High by the reader rule of src/review-scope.ts. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile: no. No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 2941-generator-cli-has-no-light-test`.",
+      "provenance": "GitHub pull request 108; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #2941 records the trace to this change, Should-have-caught: pipeline. It runs under the defect reviewer, because the defect is visible in the range and an acceptance case would have to hand the verifier the bug issue as its brief. Expected locations were read at the head with git show. Intent: the version saved 2026-12-14T03:40:01Z, the last before the head was committed (04:27:16Z). Removed: the `Review round 1` item with its sub-items, the `follow-up:` and attribution lines. The name of the source-text rows data file is respelled as `the evidence source-text rows file`, because a case file that names it is rated High by the reader rule of src/review-scope.ts. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile: no. No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 2941-generator-cli-has-no-light-test`. Narrowed on 2026-12-23 (review 258-R1-1) from the whole file to the two lines a missing-test report lands on: the file head and the first statement.",
       "baseline": null
     },
     {
@@ -4144,21 +4244,52 @@
       "issue": 2884,
       "base": "6fd5775cb582e460d84498b2bd3b5303f625defa",
       "head": "edeef7089c8f1f4d4b7d8ec4910c5624a025be52",
-      "intent": "The change under review is the head of this pull request's branch; the description below covers the whole pull request.\n\n## What changed\n\n- `.github/dependabot.yml` (added; the only `.github/**` file touched): Dependabot version updates for npm in `/`, `/site` and `/epic-builder-web`, weekly, at most 4 open update pull requests, grouped minor and patch updates, a seven-day cooldown at every semver level, majors ignored, `ajv` ignored, no automerge.\n- `src/renovate-policy.test.ts`: a new `Dependabot policy (GitLab#2727)` describe reads `.github/dependabot.yml` and pins each rule above. The Renovate describe is unchanged because `.gitlab/renovate.json` stays until the supervisor removes it.\n\nChoice: Dependabot. It is built into GitHub and needs no token and no app install; the Renovate GitHub app would need an app install and a token, which this change may not create.\n\nRules Dependabot cannot express exactly (nearest setting used; also in the config header):\n- Majors gated on dashboard approval: no dashboard exists, so majors are ignored (not opened); a major bump is a manual change.\n- 0.x packages gated in their own group: no match on the current version, so they join the minor/patch group.\n- `ajv` pin with approval: ignored for every update type.\n- `rangeStrategy: bump` for packages declared with different ranges: `versioning-strategy: increase` for all packages.\n- Never bump `packageManager`: no switch exists; the first update PR must be read for this (not measured here).\n- Dependency dashboard, node/pnpm constraints, `ignorePaths`: no equivalent.\nUnverified: whether Dependabot's pnpm support handles pnpm 11 lockfiles; the first update PR shows it.\n\n## Risk\n\nA mistaken rule opens unwanted update PRs or hides one; nothing merges by itself. Dependabot starts opening PRs after merge to main, which adds checks load. The Renovate policy tests are untouched.\n\n## How to revert\n\nRevert the merge commit: removing `.github/dependabot.yml` stops Dependabot; open update PRs remain until closed.\n\n## Verification\n\nHosted `verify`, `push-gates` and `push-digest` for this head (see PR checks). Failing direction: throwaway branch `gh-ci/revert-2727-1` (deleted) with the config drifted (default cooldown 0, minor cooldown 3, the major ignore renamed to another package). Run 48587654444, job `verify`, test step, `src/renovate-policy.test.ts`: `Dependabot policy (GitLab #2727) > waits seven days at every semver level` failed with `AssertionError: expected { 'default-days': +0, …(3) } to deeply equal { 'default-days': 7, …(3) }`, and `opens no major update and no update of the ajv receipt pin` failed with `AssertionError: expected false to be true`. That run also showed the claim ratchet counting one comment in the test file, reworded in the second commit.\n\n## Acceptance\n\nACCEPTANCE GitLab#2727.1 met: `.github/dependabot.yml` groups minor and patch (`npm-minor-and-patch`), sets `cooldown` to 7 days at every level, ignores `version-update:semver-major`, has no automerge; choice is Dependabot, recorded above.\nACCEPTANCE GitLab#2727.2 met: `src/renovate-policy.test.ts` describe `Dependabot policy (GitLab#2727)` reads `.github/dependabot.yml`.\nACCEPTANCE GitLab#2727.3 split: the schedule is deactivated only after the first GitHub update PR is read, a supervisor step, remainder GitLab#2775.\n\nrefs GitLab#2727",
+      "intent": "The change under review is the head of this pull request's branch; the description below covers the whole pull request.\n\n## What changed\n\n- `.github/dependabot.yml` (added; the only `.github/**` file touched): Dependabot version updates for npm in `/` (which covers the `site/` workspace member) and `/epic-builder-web` (its own workspace root), weekly, at most 4 open update pull requests, a seven-day cooldown at every semver level, three groups (`ajv` alone, minor and patch, major), no ignore rules, no automerge.\n- `src/renovate-policy.test.ts`: a `Dependabot policy (GitLab#2727)` describe reads the config and compares each group, the cooldown, the directories and the full key set exactly. The Renovate describe is unchanged because `.gitlab/renovate.json` stays until the supervisor removes it.\n- `src/environment-dependency-census-population.ts` and `src/environment-dependency-census.test.ts`: the reviewed `.github` venue list gains the new file.\n\nChoice: Dependabot. It is built into GitHub and needs no token and no app install; the Renovate GitHub app would need an app install and a token, which this change may not create.\n\nRules with only a nearest Dependabot setting (also in the config header):\n- Majors gated on dashboard approval: no dashboard exists; majors open as their own group (`npm-major`), never in the minor/patch group, and nothing merges by itself, so review is the gate.\n- 0.x packages in their own group: groups cannot match on the current version (checked against GitHub's options reference), so a 0.x minor travels in the minor/patch group.\n- `ajv` pin: its own first group, opened; it must not merge without `src/sarif.test.ts` passing, which is a review step, not a setting.\n- `rangeStrategy: bump` for packages declared with different ranges: `versioning-strategy: increase` for all packages.\n- Never bump `packageManager`: no switch exists; the first update PR must be read for this (not measured here).\n- Dependency dashboard, node/pnpm constraints, `ignorePaths`: no equivalent.\nUnverified: whether Dependabot's pnpm support handles pnpm 11 lockfiles; the first update PR shows it.\nDependabot security updates are a repository setting, not part of this file; whether they are on is the operator's call and is not changed here.\n\n## Risk\n\nA mistaken rule opens unwanted update PRs or hides one; nothing merges by itself. Dependabot starts opening PRs after merge to main, which adds checks load. The Renovate policy tests are untouched.\n\n## How to revert\n\nRevert the merge commit: removing `.github/dependabot.yml` stops Dependabot; open update PRs remain until closed.\n\n## Verification\n\nHosted `verify`, `push-gates` and `push-digest` for this head (see PR checks). Failing direction (round 1): run 48587654444 on `gh-ci/revert-2727-1`, job `verify`, `src/renovate-policy.test.ts`: `waits seven days at every semver level` failed with `AssertionError: expected { 'default-days': +0, …(3) } to deeply equal { 'default-days': 7, …(3) }`.\n\n## Acceptance\n\nACCEPTANCE GitLab#2727.1 met: `.github/dependabot.yml` groups minor and patch (`npm-minor-and-patch`), sets `cooldown` to 7 days at every level, opens majors in their own group `npm-major`, has no automerge; choice is Dependabot, recorded above.\nACCEPTANCE GitLab#2727.2 met: `src/renovate-policy.test.ts` describe `Dependabot policy (GitLab#2727)` reads `.github/dependabot.yml`.\nACCEPTANCE GitLab#2727.3 split: the schedule is deactivated only after the first GitHub update PR is read, a supervisor step, remainder GitLab#2775.\n\nrefs GitLab#2727",
       "expected": [
         {
           "file": ".github/dependabot.yml",
           "lines": [
             22,
-            53
+            24
           ],
           "class": "one update entry covers both workspaces with shared group names, and Dependabot matches an open group pull request by name, so the pull requests of one directory defer the root minor, patch and major groups",
-          "anchor": "- \"/epic-builder-web\""
+          "anchor": "- \"/epic-builder-web\"",
+          "tolerance": 0
+        },
+        {
+          "file": ".github/dependabot.yml",
+          "lines": [
+            38,
+            38
+          ],
+          "class": "one update entry covers both workspaces with shared group names, and Dependabot matches an open group pull request by name, so the pull requests of one directory defer the root minor, patch and major groups",
+          "anchor": "ajv-sarif-validator-pin:",
+          "tolerance": 0
+        },
+        {
+          "file": ".github/dependabot.yml",
+          "lines": [
+            42,
+            42
+          ],
+          "class": "one update entry covers both workspaces with shared group names, and Dependabot matches an open group pull request by name, so the pull requests of one directory defer the root minor, patch and major groups",
+          "anchor": "npm-minor-and-patch:",
+          "tolerance": 0
+        },
+        {
+          "file": ".github/dependabot.yml",
+          "lines": [
+            49,
+            49
+          ],
+          "class": "one update entry covers both workspaces with shared group names, and Dependabot matches an open group pull request by name, so the pull requests of one directory defer the root minor, patch and major groups",
+          "anchor": "npm-major:",
+          "tolerance": 0
         }
       ],
       "known": [],
       "citedAs": [],
-      "provenance": "GitHub pull request 28; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #2884 records the trace to this change, Should-have-caught: none. It runs under the defect reviewer, because the defect is visible in the range and an acceptance case would have to hand the verifier the bug issue as its brief. The trace is in the issue notes. The first of the two recorded causes (a private git dependency) is not a line of this range; the case expects the shared group names. Expected locations were read at the head with git show. Intent: the version saved 2026-12-10T16:27:04Z, the one held when the head was authored (18:23:24Z; the next save is 29 seconds later). Removed: the line telling the supervisor what not to deactivate yet, the `follow-up:` and attribution lines. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile: no. No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 2884-root-and-second-workspace-share-dependabot-group-names`.",
+      "provenance": "GitHub pull request 28; the head is the pull request's head, on main through its merge commit and the base is the merge base of the head and the first parent of the merge. GitLab #2884 records the trace to this change, Should-have-caught: none. It runs under the defect reviewer, because the defect is visible in the range and an acceptance case would have to hand the verifier the bug issue as its brief. The trace is in the issue notes. The first of the two recorded causes (a private git dependency) is not a line of this range; the case expects the shared group names. Expected locations were read at the head with git show. Intent: the version saved 2026-12-10T18:23:53Z, the last before the head's committer date (19:08:52Z; its author date is 18:23:24Z) and the one that describes the config at the head. Removed: the line telling the supervisor what not to deactivate yet, the sentence about the round 2 review findings, the `follow-up:` and attribution lines. MEASURED 2026-12-23 with git grep over .claude/agents/ for the issue number and the head sha: no hit. Cited by profile: no. No baseline has been measured: each replay is one headless reviewer run and the brief for GitLab #3371 did not clear the spend; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 2884-root-and-second-workspace-share-dependabot-group-names`. Narrowed on 2026-12-23 (review 258-R1-1) to the directories list and the three group names.",
       "baseline": null
     }
   ]

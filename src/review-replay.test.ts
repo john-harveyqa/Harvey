@@ -27,6 +27,44 @@ const gitOracle: RangeGit = {
 const { set, errors } = parseCaseSet(committed, gitOracle);
 const byId = (id: string): ReplayCase => set.cases.find((c) => c.id === id)!;
 
+// A window over most of its file scores every report there as CAUGHT (review 258-R1-1). Counted: one case's expected
+// lines in one file, plus any tolerance beyond the default 5. The default is left out, or every location in a short
+// file would be refused. The widest case when this was set covered 23 per cent.
+const MAX_WINDOW_SHARE = 0.25;
+function wideWindows(cases: ReplayCase[], fileAt: RangeGit["fileAt"]): string[] {
+  return cases.filter((c) => c.kind === "positive" && c.reviewer !== "acceptance").flatMap((c) => [...new Set(c.expected.map((e) => e.file))].flatMap((file) => {
+    const text = fileAt(c.head, file);
+    if (text === undefined) return [`${c.id}: ${file} is not at the head`];
+    const length = text.replace(/\n$/, "").split("\n").length;
+    const covered = new Set<number>();
+    for (const e of c.expected.filter((x) => x.file === file && x.lines)) {
+      const extra = Math.max(0, (e.tolerance ?? 5) - 5);
+      for (let n = Math.max(1, e.lines![0] - extra); n <= Math.min(length, e.lines![1] + extra); n++) covered.add(n);
+    }
+    return covered.size > length * MAX_WINDOW_SHARE ? [`${c.id}: ${covered.size} of the ${length} lines of ${file}`] : [];
+  }));
+}
+
+describe("no expected window covers most of its file (review 258-R1-1)", () => {
+  const found = (expected: { lines: [number, number]; tolerance?: number }[], length = 100): string[] =>
+    wideWindows([{ id: "unit", kind: "positive", reviewer: "defect", head: "h", expected: expected.map((e) => ({ file: "w.ts", class: "c", ...e })) } as unknown as ReplayCase], () => "line\n".repeat(length));
+
+  it("holds every committed case to a quarter of each file", () => {
+    expect(wideWindows(set.cases, gitOracle.fileAt)).toEqual([]);
+  });
+
+  it("refuses one wide entry, several that add up, and a tolerance that widens a narrow one", () => {
+    expect(found([{ lines: [1, 26] }])).toEqual(["unit: 26 of the 100 lines of w.ts"]);
+    expect(found([{ lines: [1, 13] }, { lines: [50, 62] }])).toHaveLength(1);
+    expect(found([{ lines: [50, 50], tolerance: 60 }])).toHaveLength(1);
+  });
+
+  it("accepts a quarter of the file, and leaves the default tolerance out of the count", () => {
+    expect(found([{ lines: [1, 25] }])).toEqual([]);
+    expect(found([{ lines: [12, 12] }], 22)).toEqual([]);
+  });
+});
+
 describe("the committed case set (GitLab #1923 criterion 1)", () => {
   it("parses with no error", () => {
     expect(errors).toEqual([]);
