@@ -1452,13 +1452,9 @@ if (stubCheck) {
     // failed the unmutated run on a missing module.
     // 239-S1-3: judged against the target's root (`againstRoot`), so a workspace package's node_modules is mirrored in the
     // copy and never reached through a link into the client's own folder.
-    const unresolved = mirrorEveryNodeModules(targetDir, copyDir, [], true);
-    // 239-R1-3: the walk mirrors only a node_modules that is a real folder. A root node_modules that is a link to one
-    // is mirrored here, as it was before the walk replaced the root-only call.
-    const rootModules = join(targetDir, "node_modules");
-    if (lstatSync(rootModules, { throwIfNoEntry: false })?.isSymbolicLink() && existsSync(rootModules)) {
-      unresolved.push(...mirrorNodeModules(targetDir, copyDir, { source: targetDir, copy: copyDir }).unresolvedWorkspacePkgs);
-    }
+    // 239-R1-3, 239-R2-2: a node_modules that is a link to a folder is mirrored too, as the root-only call did for the
+    // root's. 239-R2-3: one the auditor may not list is recorded as unread and left out.
+    const unresolved = mirrorEveryNodeModules(targetDir, copyDir, [], true, { linked: true, unreadable: (folder) => { recordUnreadable(targetDir, folder, true); } });
     if (unresolved.length) throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy: ${unresolved.join(", ")}`);
     console.error(`M8 stub-check: mutating a disposable copy at ${copyDir} — ${targetDir} is never opened for writing (#600)`);
 
@@ -1479,7 +1475,7 @@ if (stubCheck) {
     const unreachable = sandbox.kind === "seatbelt" ? packagesOutsideAccess(targetDir, access) : undefined;
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
     // GitLab #3307: the suite's stdout goes to a file Harvey opens outside the copy, never a pipe, so a chatty suite
-    // cannot reach the output limit; only its end is read back, for a failure that says nothing on stderr. 239-S1-2: a
+    // stays under the output limit; only its end is read back, for a failure that says nothing on stderr. 239-S1-2: a
     // new file for every run, closed after it, so no run writes at an earlier run's offset or into a later run's tail.
     const STUB_STDOUT_WINDOW = 1024 * 1024;
     const runSuite = (args: string[]): StubRunReceipt => {

@@ -469,6 +469,43 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     expect(mirrorEveryNodeModules(source, copy, [], true)).toEqual([join("packages", "core", "node_modules", "@repo", "kit")]);
   });
 
+  // 239-R2-2: judged against the root, a member's node_modules is no longer linked from the original, so one that is
+  // itself a link must be mirrored by the walk or the member loses its packages.
+  it("mirrors a node_modules that is a link to a folder, the root's and a member's, only when asked", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    for (const dir of ["installed/root-dep", "shared/member-dep", "packages/foo"]) mkdirSync(join(source, dir), { recursive: true });
+    symlinkSync("installed", join(source, "node_modules"));
+    symlinkSync("../../shared", join(source, "packages", "foo", "node_modules"));
+    const asked = join(base, "asked");
+    mirrorEveryNodeModules(source, asked, [], true, { linked: true });
+    expect(lstatSync(join(asked, "node_modules")).isDirectory()).toBe(true);
+    expect(lstatSync(join(asked, "node_modules", "root-dep")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(asked, "packages", "foo", "node_modules", "member-dep")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(asked, "installed", "node_modules"))).toBe(false);
+    const plain = join(base, "plain");
+    mirrorEveryNodeModules(source, plain, [], true);
+    expect(existsSync(join(plain, "node_modules"))).toBe(false);
+  });
+
+  // 239-R2-3: an unreadable node_modules is not in the source copy's record, so the caller is told of it by name.
+  it("hands a node_modules it may not list to the caller's recorder, and throws without one", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    for (const dir of ["packages/locked/node_modules/dep", "open/node_modules/dep"]) mkdirSync(join(source, dir), { recursive: true });
+    const locked = join(source, "packages", "locked", "node_modules");
+    chmodSync(locked, 0o000);
+    const seen: string[] = [];
+    try {
+      mirrorEveryNodeModules(source, join(base, "copy"), [], true, { unreadable: (folder) => seen.push(folder) });
+      expect(() => mirrorEveryNodeModules(source, join(base, "copy2"), [], true)).toThrow(/EACCES/);
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+    expect(seen).toEqual([locked]);
+    expect(lstatSync(join(base, "copy", "open", "node_modules", "dep")).isSymbolicLink()).toBe(true);
+  });
+
   // 239-R1-4: one folder the auditor may not list used to end the walk with EACCES and the stub check with no artifact.
   it("skips a folder it may not list", () => {
     const { base } = fresh();

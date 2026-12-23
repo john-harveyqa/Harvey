@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { coveringTests, runStubCheck, STDOUT_LINE_TOO_LONG, stdoutWindowText, stubCheckInterruptedModuleRecord, stubExportedFunctions, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "./stub-check.js";
+import { coveringTests, runStubCheck, STDOUT_NOT_QUOTED, stdoutWindowText, stubCheckInterruptedModuleRecord, stubExportedFunctions, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "./stub-check.js";
 import type { SourceInput } from "./detectors/common.js";
 
 // A COMPLETED child run: the only receipt shape that carries a verdict (#1357).
@@ -157,10 +157,27 @@ describe("interrupted stubbed runs are not caught deletions (#1357)", () => {
     for (const line of body) expect(block.stdoutTail).not.toContain(line);
   });
 
+  // 239-S2-1: a cut that keeps the END of the text removes a label and keeps its value, so every rule, the quoted and
+  // assigned value rules among them, must have read the whole text before the cut.
+  it("hides a quoted or assigned value whose label the length cap or the four-line cut removes", () => {
+    const words = "correct horse" + " battery staple";
+    const token = "Zx9" + "Kq7Lm2Pw4Rt6Vb8Nc1";
+    for (const line of [`{"password": "${words}"}`, `DB_PASS=${token}`, `passphrase: '${token}'`]) {
+      for (let pad = 4_050; pad < 4_100; pad += 7) {
+        const tail = stubRunReceipt({ status: 1, signal: null, stderr: `${line}${"x".repeat(pad)}\n` }).stderrTail ?? "";
+        for (const part of [...words.split(" "), token]) expect(tail).not.toContain(part);
+      }
+    }
+    const nextLine = stubRunReceipt({ status: 1, signal: null, stderr: "", stdout: `password:\n"${words}"\na\nb\nc\n` });
+    expect(nextLine.stdoutTail).not.toContain("battery");
+  });
+
   it("drops what a stdout window cut at its start cannot be trusted to show", () => {
     expect(stdoutWindowText(Buffer.from("whole\nlines\n"), false)).toBe("whole\nlines\n");
     expect(stdoutWindowText(Buffer.from("ue-of-a-token\nnot ok 1\n"), true)).toBe("not ok 1\n");
-    expect(stdoutWindowText(Buffer.from("one-long-line-with-no-break"), true)).toBe(STDOUT_LINE_TOO_LONG);
+    expect(stdoutWindowText(Buffer.from("one-long-line-with-no-break"), true)).toBe(STDOUT_NOT_QUOTED);
+    expect(stdoutWindowText(Buffer.from("one-long-line-ending-in-a-break\n"), true)).toBe(STDOUT_NOT_QUOTED);
+    expect(stdoutWindowText(Buffer.from("keybody\n-----END " + "PRIVATE KEY-----\n"), true)).toBe(STDOUT_NOT_QUOTED);
     expect(stdoutWindowText(Buffer.from("frag\nkeybody1\nkeybody2\n-----END " + "PRIVATE KEY-----\nnot ok 2\n"), true)).toBe("not ok 2\n");
     expect(stdoutWindowText(Buffer.from("frag\n-----BEGIN X-----\nb\n-----END X-----\nok\n"), true)).toBe("-----BEGIN X-----\nb\n-----END X-----\nok\n");
   });

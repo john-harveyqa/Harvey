@@ -397,11 +397,12 @@ export function strykerRulesVersion(): string {
  * cache or a bundled config next to its packages then writes into the copy's mirror, not through a link into the
  * client's node_modules. Returns the root mirror's workspace-package links whose source is absent from the copy, which
  * still lead to the original source (mirrorNodeModules `unresolvedWorkspacePkgs`), for the caller to disclose. With
- * `againstRoot` the members' unresolved links are returned as well, each by its path from `source`. GitLab
+ * `againstRoot` the members' unresolved links are returned as well, each by its path from `source`. `also.linked` and
+ * `also.unreadable` are the stub check's (GitLab #3307): see the walk. GitLab
  * #2450: `mirrored` collects each node_modules folder of `source` it mirrored, the folders the mirror's links lead into;
  * `againstRoot` judges every link against `source` itself (mirrorNodeModules `workspace`, 448-R2-1).
  */
-export function mirrorEveryNodeModules(source: string, copy: string, mirrored: string[] = [], againstRoot = false): string[] {
+export function mirrorEveryNodeModules(source: string, copy: string, mirrored: string[] = [], againstRoot = false, also: { linked?: boolean; unreadable?: (folder: string) => void } = {}): string[] {
   const unresolved: string[] = [];
   // 239-R1-4: a folder the auditor may not list holds nothing to mirror; the copy step has already recorded it as unread.
   const list = (dir: string): ReturnType<typeof readEntriesSafe>["entries"] => {
@@ -414,10 +415,22 @@ export function mirrorEveryNodeModules(source: string, copy: string, mirrored: s
   };
   const walk = (rel: string): void => {
     for (const entry of list(join(source, rel))) {
-      if (entry.name === ".git" || kindOf(entry.path) !== "folder") continue;
+      // 239-R1-3, 239-R2-2: with `also.linked`, a node_modules that is a link to a folder, the root's or a member's, is
+      // mirrored like a real one (mirrorNodeModules reads through it); it is never descended into.
+      const linkedModules = also.linked === true && entry.name === "node_modules" && entry.isLink === true;
+      if (entry.name === ".git" || (kindOf(entry.path) !== "folder" && !linkedModules)) continue;
       if (entry.name === "node_modules") {
         mirrored.push(entry.path);
-        const mirror = mirrorNodeModules(join(source, rel), join(copy, rel), againstRoot ? { source, copy } : undefined);
+        let mirror: ReturnType<typeof mirrorNodeModules>;
+        try {
+          mirror = mirrorNodeModules(join(source, rel), join(copy, rel), againstRoot ? { source, copy } : undefined);
+        } catch (error) {
+          // 239-R2-3: a node_modules, or a scope folder in it, the auditor may not list. The source copy leaves
+          // node_modules out and so never records it; the caller that passes `also.unreadable` records it here.
+          if (also.unreadable === undefined || !isPermissionError(error)) throw error;
+          also.unreadable(entry.path);
+          continue;
+        }
         if (rel === "") unresolved.push(...mirror.unresolvedWorkspacePkgs);
         // 239-S1-3: judged against the root, a member's link can be unresolved too, and the caller must hear of it.
         else if (againstRoot) unresolved.push(...mirror.unresolvedWorkspacePkgs.map((pkg) => join(rel, "node_modules", pkg)));
