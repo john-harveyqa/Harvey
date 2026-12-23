@@ -1229,8 +1229,7 @@ export function pnpmRegistryKey(line: string, lockfileVersion: number | undefine
 // Parsed by line rather than with a YAML dependency (adding one is an operator decision, and the
 // section's grammar is this narrow). pnpm carries no license field, but every entry's
 // `resolution: {integrity: …}` is the same SRI hash package-lock records (#1079).
-/** `onImporter` is told each importer key whose entry is a map, as the parsed document spells it. */
-export function parsePnpmLock(text: string, onImporter?: (importer: string) => void): ParsedLock {
+export function parsePnpmLock(text: string): ParsedLock {
   const out = new Map<string, SbomComponent>();
   const installations = new Map<string, DependencyInstallation>();
   const selectedPackages = new Map<string, { name: string; selected: string; declaredAliasName?: string; malformedAlias: boolean }>();
@@ -1246,7 +1245,6 @@ export function parsePnpmLock(text: string, onImporter?: (importer: string) => v
       const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
       for (const [importerPath, rawImporter] of Object.entries(importers)) {
         if (!isRecord(rawImporter)) continue;
-        onImporter?.(importerPath);
         const ownerDir = importerPath === "." ? "" : importerPath.replace(/^\.\//, "");
         for (const section of RANGE_SECTIONS) {
           const dependencies = rawImporter[section];

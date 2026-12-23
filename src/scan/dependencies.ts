@@ -35,6 +35,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 import { collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmRegistryKey, reportVersions } from "../sbom.js";
+import { pnpmImporterKeys } from "./importer-declarations.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -1432,15 +1433,9 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
     if (!prior || OSV_LOCKFILES.indexOf(basename(path)) < OSV_LOCKFILES.indexOf(basename(prior))) selected.set(dirname(path), path);
   }
   const workspaceSources = new Map<string, string>();
-  const parsedPnpm = new Map<string, ReturnType<typeof parsePnpmLock>>();
   for (const path of selected.values()) {
     const text = textByPath.get(path)!;
     if (basename(path) === "pnpm-lock.yaml") {
-      // GitLab #3322: the parsed document names an importer however it is written (`apps/a: {}`, a flow map, a
-      // trailing comment). The line pattern stays for a lockfile whose YAML does not parse.
-      try {
-        parsedPnpm.set(path, parsePnpmLock(text, (importer) => workspaceSources.set(join(dirname(path), importer, "package.json"), path)));
-      } catch { /* The selected input below retains its failed invocation and reason. */ }
       const importers = /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
       for (const match of importers.matchAll(/^ {2}['"]?([^'"\n]+?)['"]?:\s*$/gm)) workspaceSources.set(join(dirname(path), match[1]!, "package.json"), path);
     } else if (basename(path) === "package-lock.json") {
@@ -1450,6 +1445,14 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
       } catch { /* The invocation reports an unreadable selected lockfile below. */ }
     }
   }
+  // The line pattern above reads a key only where its line ends at the colon. The document is parsed for the rest only
+  // when a manifest is otherwise unaccounted for, once for each pnpm lockfile.
+  let writtenInline: Map<string, string> | undefined;
+  const inlineImporter = (manifest: string): string | undefined => {
+    writtenInline ??= new Map([...selected.values()].filter((lock) => basename(lock) === "pnpm-lock.yaml")
+      .flatMap((lock) => pnpmImporterKeys(textByPath.get(lock)!).map((key): [string, string] => [join(dirname(lock), key, "package.json"), lock])));
+    return writtenInline.get(manifest);
+  };
   const inputs: OsvInputInventory["inputs"] = candidates.map((path) => {
     const text = textByPath.get(path)!;
     const own = selected.get(dirname(path));
@@ -1460,7 +1463,7 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
       let unresolvedPackages: string[] = [];
       const workspacePackages: string[] = [];
       try {
-        const parsed = basename(path) === "pnpm-lock.yaml" ? parsedPnpm.get(path) ?? parsePnpmLock(text) : basename(path) === "yarn.lock" ? parseYarnLock(text) : parsePackageLock(text);
+        const parsed = basename(path) === "pnpm-lock.yaml" ? parsePnpmLock(text) : basename(path) === "yarn.lock" ? parseYarnLock(text) : parsePackageLock(text);
         resolvedPackages = parsed.components.filter((component) => OSV_RESOLVED_VERSION.test(component.version)).map((component) => packageIdentity(component.name, component.version)).sort();
         unresolvedPackages = parsed.components.filter((component) => !OSV_RESOLVED_VERSION.test(component.version)).map((component) => packageIdentity(component.name, component.version));
         if (basename(path) === "package-lock.json") {
@@ -1502,7 +1505,7 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
     }
     if (basename(path) === "pnpm-workspace.yaml") return { ...base, disposition: own ? "covered" : "not-applicable", ...(own ? { selectedBy: own } : {}), reason: `Supporting pnpm workspace metadata; not passed to OSV --lockfile and contributes zero resolved examined units. ${own ? `Resolved packages and workspace importers are assessed through ${own}.` : "No selected supported lockfile belongs to this metadata root."}` };
     if (basename(path) !== "package.json") return { ...base, disposition: "unsupported", reason: "Not assessed: this input format is outside Harvey's pnpm/package-lock/yarn OSV invocation policy." };
-    const source = own ?? workspaceSources.get(path);
+    const source = own ?? workspaceSources.get(path) ?? inlineImporter(path);
     if (source) return { ...base, disposition: "covered", selectedBy: source, reason: `Resolved package assessment uses ${source}; declared ranges are not counted as resolved packages.` };
     const notRead = (what: string): OsvInputInventory["inputs"][number] => ({ ...base, disposition: "missing-input", reason: `Not assessed: this manifest ${what}, so its dependency declarations could not be read and no dependency was checked against advisories. Fix the manifest and re-run.` });
     let pkg: unknown;
@@ -1572,11 +1575,9 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
   const readPnpm = new Map<string, boolean>();
   const pnpmWasRead = (path: string): boolean => {
     const known = readPnpm.get(path) ?? (() => {
-      let importers = 0;
       try {
-        if (basename(path) === "pnpm-lock.yaml") parsePnpmLock(readFileInside(dir, join(dir, path)), () => importers++);
+        return basename(path) === "pnpm-lock.yaml" && pnpmImporterKeys(readFileInside(dir, join(dir, path))).length > 0;
       } catch { return false; }
-      return importers > 0;
     })();
     readPnpm.set(path, known);
     return known;

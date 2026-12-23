@@ -101,6 +101,19 @@ function pnpmSelection(selected: string, name: string): string {
   return unprefixed.split("_")[0]!;
 }
 
+/**
+ * GitLab #3322: the importers a pnpm lockfile's document holds an entry map for, however each is written (`apps/a: {}`,
+ * a flow map, a trailing comment). Empty where the YAML does not parse or has no `importers` map.
+ */
+export function pnpmImporterKeys(text: string): string[] {
+  try {
+    const lock: unknown = parseYaml(text);
+    return isRecord(lock) && isRecord(lock.importers) ? Object.entries(lock.importers).filter(([, entry]) => isRecord(entry)).map(([key]) => key) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** The per-importer records of the lockfile at `lockfile`, whose text is `text`. */
 export function lockfileImporters(lockfile: string, text: string | undefined): LockfileImporters {
   const unknown: LockfileImporters = { recordFor: () => ({ state: "unknown" }) };
