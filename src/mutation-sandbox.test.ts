@@ -592,6 +592,23 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     expect(mirrorEveryNodeModules(source, copy).sort()).toEqual([join("node_modules", "kit"), join("packages", "core", "node_modules", "@repo", "kit")]);
   });
 
+  // 260-R1-1, 260-R1-2: a mirror made in a left-out folder gave it a place in the copy, so a link to it read as staged,
+  // depending on which the walk met first; and a link inside it was reported although nothing in the copy reaches it.
+  it("neither mirrors nor enters a folder the copy left out, and reports each link to one, met before it or after", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    for (const dir of ["packages/a-web/node_modules", "packages/ui/node_modules/dep", "packages/web/node_modules", ".next/standalone/node_modules", ".next/standalone/shared"]) mkdirSync(join(source, dir), { recursive: true });
+    for (const member of ["a-web", "web"]) symlinkSync("../../ui", join(source, "packages", member, "node_modules", "ui"));
+    symlinkSync("../shared", join(source, ".next", "standalone", "node_modules", "shared"));
+    const copy = join(base, "copy");
+    for (const dir of ["packages/a-web", "packages/web"]) mkdirSync(join(copy, dir), { recursive: true });
+    const mirrored: string[] = [];
+    expect(mirrorEveryNodeModules(source, copy, mirrored).sort()).toEqual(["a-web", "web"].map((member) => join("packages", member, "node_modules", "ui")));
+    expect(mirrored.sort()).toEqual(["a-web", "web"].map((member) => join(source, "packages", member, "node_modules")));
+    expect(readNamesSafe(copy)).toEqual(["packages"]);
+    expect(readNamesSafe(join(copy, "packages")).sort()).toEqual(["a-web", "web"]);
+  });
+
   // 239-R2-2: judged against the root, a member's node_modules is no longer linked from the original, so one that is
   // itself a link must be mirrored by the walk or the member loses its packages.
   it("mirrors a node_modules that is a link to a folder, the root's and a member's, only when asked", () => {
@@ -601,6 +618,7 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     symlinkSync("installed", join(source, "node_modules"));
     symlinkSync("../../shared", join(source, "packages", "foo", "node_modules"));
     const asked = join(base, "asked");
+    mkdirSync(join(asked, "packages", "foo"), { recursive: true });
     mirrorEveryNodeModules(source, asked, [], { linked: true });
     expect(lstatSync(join(asked, "node_modules")).isDirectory()).toBe(true);
     expect(lstatSync(join(asked, "node_modules", "root-dep")).isSymbolicLink()).toBe(true);
@@ -618,6 +636,7 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     for (const dir of ["packages/locked/node_modules/dep", "open/node_modules/dep"]) mkdirSync(join(source, dir), { recursive: true });
     const locked = join(source, "packages", "locked", "node_modules");
     chmodSync(locked, 0o000);
+    for (const copy of ["copy", "copy2"]) for (const dir of ["packages/locked", "open"]) mkdirSync(join(base, copy, dir), { recursive: true });
     const seen: string[] = [];
     try {
       mirrorEveryNodeModules(source, join(base, "copy"), [], { unreadable: (folder) => seen.push(folder) });
@@ -639,6 +658,7 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     chmodSync(locked, 0o000);
     const seen: string[] = [];
     const copy = join(base, "copy");
+    mkdirSync(join(copy, "packages", "foo"), { recursive: true });
     try {
       mirrorEveryNodeModules(source, copy, [], { unreadable: (folder) => seen.push(folder) });
     } finally {
@@ -658,6 +678,7 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     symlinkSync(join(base, "elsewhere"), join(source, "packages", "foo", "node_modules"));
     symlinkSync(join(base, "elsewhere"), join(source, "node_modules"));
     const copy = join(base, "copy");
+    for (const dir of ["packages/foo", "packages/bar"]) mkdirSync(join(copy, dir), { recursive: true });
     const outside: string[] = [];
     mirrorEveryNodeModules(source, copy, [], { linked: true, outside: (folder) => outside.push(folder) });
     expect(outside.sort()).toEqual([join(source, "node_modules"), join(source, "packages", "foo", "node_modules")]);
@@ -709,6 +730,7 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     symlinkSync(join(base, "elsewhere"), join(source, "packages", "bar", "node_modules"));
     const outside: string[] = [];
     const sandboxed = join(base, "sandboxed");
+    for (const copy of ["sandboxed", "open"]) for (const dir of ["packages/foo", "packages/bar"]) mkdirSync(join(base, copy, dir), { recursive: true });
     mirrorEveryNodeModules(source, sandboxed, [], { linked: true, outside: (folder) => outside.push(folder) });
     expect(lstatSync(join(sandboxed, "packages", "foo", "node_modules", "hoisted-dep")).isSymbolicLink()).toBe(true);
     expect(outside).toEqual([join(source, "packages", "bar", "node_modules")]);
@@ -731,6 +753,7 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     for (const folder of ["node_modules", "packages/foo/node_modules"]) expect(readNamesSafe(join(source, folder))).toContain("private-name");
     const outside: string[] = [];
     const copy = join(base, "copy");
+    mkdirSync(join(copy, "packages", "foo"), { recursive: true });
     mirrorEveryNodeModules(source, copy, [], { linked: true, outside: (folder) => outside.push(folder) });
     expect(outside.sort()).toEqual([join(source, "node_modules"), join(source, "packages", "foo", "node_modules")]);
     for (const folder of ["node_modules", "packages/foo/node_modules"]) expect(existsSync(join(copy, folder))).toBe(false);
@@ -748,6 +771,7 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
       expect(() => realpathSync(join(source, "packages", "foo", "node_modules"))).toThrow(/ENAMETOOLONG/);
       const outside: string[] = [];
       const copy = join(base, "copy");
+      mkdirSync(join(copy, "packages", "foo"), { recursive: true });
       mirrorEveryNodeModules(source, copy, [], { linked: true, outside: (folder) => outside.push(folder) });
       expect(outside.sort()).toEqual([join(source, "node_modules"), join(source, "packages", "foo", "node_modules")]);
       for (const folder of ["node_modules", "packages/foo/node_modules"]) expect(existsSync(join(copy, folder))).toBe(false);
@@ -761,6 +785,7 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     for (const dir of ["private", "open/node_modules/dep"]) mkdirSync(join(source, dir), { recursive: true });
     chmodSync(join(source, "private"), 0o000);
     const copy = join(base, "copy");
+    mkdirSync(join(copy, "open"), { recursive: true });
     try {
       mirrorEveryNodeModules(source, copy);
     } finally {

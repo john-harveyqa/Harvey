@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { clientSandbox } from "./client-sandbox.js";
+import { readNamesSafe } from "./fs-walk.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
@@ -309,6 +310,13 @@ writeFileSync(process.argv[process.argv.indexOf("--out") + 1], JSON.stringify({ 
     expect(reason).toBe(clientSandbox().kind === "none"
       ? "inner,k,payroll-names.txt dep inner,k,payroll-names.txt"
       : "ENOENT dep ENOENT. Not mirrored into the copy the tests run in, because these node_modules links lead outside what the client-code sandbox opens, or their real path does not resolve: packages/a/node_modules, packages/c/node_modules.");
+  });
+
+  // GitLab #3386: its place in the copy is a link to the installed package, so a mirror of its own packages has no place there.
+  it("runs beside a workspace package that lies in node_modules and has packages of its own, changing nothing in it", () => {
+    const root = client({ "package.json": { name: "client", workspaces: ["node_modules/y", "packages/*"], devDependencies: { jest: "29.0.0" } }, "node_modules/k/index.js": "", "node_modules/y/package.json": { name: "y" }, "node_modules/y/node_modules/dep/index.js": "", "packages/a/package.json": { name: "a" }, "packages/a/node_modules/dep/index.js": "" });
+    expect(run(root, 'const list = (path) => readdirSync(path).join(","); const note = [list("node_modules"), list("node_modules/y/node_modules"), list("packages/a/node_modules")].join(" ");')).toBe("k,y dep dep");
+    expect(readNamesSafe(join(root, "node_modules", "y", "node_modules"))).toEqual(["dep"]);
   });
 
   // The path-length limit this needs is macOS's (1024 bytes); Linux resolves the same chain.

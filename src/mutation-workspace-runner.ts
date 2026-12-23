@@ -63,7 +63,8 @@ function dependencies(root: string, copy: string, directories: string[]): string
   for (const directory of directories) {
     const source = join(root, directory, "node_modules");
     const dest = join(copy, directory, "node_modules");
-    if (!existsSync(source)) continue;
+    // GitLab #3386: a workspace package listed inside node_modules is an installed one here: the copy holds a link to it.
+    if (excludedCopy(directory) || !existsSync(source)) continue;
     if (opened !== undefined && !opensInside(opened, source)) {
       outside.push(posix(join(directory, "node_modules")));
       continue;

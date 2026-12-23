@@ -934,6 +934,97 @@ fs.writeFileSync(cfg.jsonReporter.fileName, JSON.stringify(report));
     expect((JSON.parse(out) as Output).moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("packages/foo/node_modules/old") });
   });
 
+  // 260-R1-1: a link in a folder Stryker's copy never receives is reachable from no test there.
+  it.each([
+    { folder: ".next/standalone", ignorePatterns: [] },
+    { folder: "demo", ignorePatterns: ["demo"] },
+  ])("measures a target with a workspace link inside $folder, which Stryker's copy leaves out", async ({ folder, ignorePatterns }) => {
+    const repo = fixtureRepo({ ...SOURCES, [`${folder}/packages/shared/index.js`]: "" });
+    link(repo, `${folder}/node_modules/shared`, "../packages/shared");
+    strykerIn(repo, "node_modules", `lists(${JSON.stringify(folder.split("/")[0])})`);
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/add.ts"], ignorePatterns }));
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as Output).moduleRecord?.note ?? "").not.toContain("Cannot stage");
+    expect(seen(out)).toBe("ENOENT");
+  });
+
+  // 260-R1-2: the sibling's own node_modules, met first, must not give it a place in the copy.
+  it("stops Stryker's run on a member's link to a left-out sibling that has a node_modules of its own, naming the link", async () => {
+    const repo = fixtureRepo({ ...SOURCES, "packages/ui/index.js": "module.exports = 'ui';\n", "packages/ui/node_modules/dep/index.js": "", "packages/web/index.js": "" });
+    link(repo, "packages/web/node_modules/ui", "../../ui");
+    strykerIn(repo, "node_modules", `lists("packages/ui")`);
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/add.ts"], ignorePatterns: ["packages/ui"] }));
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as Output).moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("packages/web/node_modules/ui") });
+  });
+
+  // GitLab #3386: a rewritten tsconfig goes into the copy only where the copy holds its folder, never through node_modules.
+  it("writes rewritten tsconfigs into Stryker's copy only, and names each one it leaves as it is", async () => {
+    const outside = outsideFolder();
+    const kept = JSON.stringify({ extends: "../../../shared.json" });
+    writeFileSync(join(outside, "tsconfig.json"), kept);
+    const repo = fixtureRepo({ ...SOURCES, "demo/tsconfig.json": JSON.stringify({ extends: "../../shared.json" }), "packages/member/tsconfig.json": kept });
+    link(repo, "node_modules/base", outside);
+    link(repo, "node_modules/member", "../packages/member");
+    const named = ["node_modules/base", "node_modules/member", "demo"].map((folder) => `${folder}/tsconfig.json`);
+    writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ extends: [...named.map((path) => `./${path}`), "../shared.json"] }));
+    strykerIn(repo, "node_modules", `JSON.parse(fs.readFileSync("tsconfig.json", "utf8")).extends`);
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/add.ts"], ignorePatterns: ["demo"] }));
+    const { status, out } = await runCli(repo, []);
+    expect(readFileSync(join(outside, "tsconfig.json"), "utf8")).toBe(kept);
+    expect(status).toBe(0);
+    expect(seen(out)).toEqual([...named.map((path) => `./${path}`), join(dirname(repo), "shared.json")]);
+    expect((JSON.parse(out) as { tsconfigsNotRewritten?: string[] }).tsconfigsNotRewritten).toEqual([...named].sort());
+  });
+
+  // GitLab #3386: the same on a disk that ignores letter case.
+  it.runIf(existsSync(join(REPO_ROOT, "SRC")))("leaves an installed package's tsconfig as it is when the chain spells node_modules in capitals", async () => {
+    const kept = JSON.stringify({ extends: "../../../shared.json" });
+    const repo = fixtureRepo({ ...SOURCES, "node_modules/installed/tsconfig.json": kept, "tsconfig.json": JSON.stringify({ extends: "./NODE_MODULES/installed/tsconfig.json" }) });
+    strykerIn(repo, "node_modules", "[]");
+    const { status, out } = await runCli(repo, []);
+    expect(readFileSync(join(repo, "node_modules", "installed", "tsconfig.json"), "utf8")).toBe(kept);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as Output).moduleRecord?.note).toContain("NODE_MODULES/installed/tsconfig.json");
+  });
+
+  // GitLab #3386: a report entry outside the target's sources is refused before a comparison starts.
+  it("compares only the report entries that are the target's own sources, whatever their order", async () => {
+    const outside = outsideFolder();
+    const kept = "module.exports = 1 + 1;\n";
+    writeFileSync(join(outside, "tool.js"), kept);
+    // The comparison's copy leaves declared build output out, so an entry there has no file to change.
+    const repo = fixtureRepo({ ...SOURCES, "notes.txt": "1 + 1\n", "vite.config.ts": "export default { build: { outDir: 'excluded' } };\n", "excluded/index.js": kept });
+    link(repo, "node_modules/base", outside);
+    strykerIn(repo, "node_modules", `(() => {
+      const mutant = (line, column, end) => ({ mutants: [{ id: "1", mutatorName: "ArithmeticOperator", replacement: "REPLACED", status: "Survived", testsCompleted: 0, coveredBy: ["t1"], location: { start: { line, column }, end: { line, column: end } } }] });
+      report.config = { testRunner: "vitest" };
+      report.testFiles = { "src/add.test.ts": { tests: [{ id: "t1", name: "adds" }] } };
+      report.files = { "node_modules/base/tool.js": mutant(1, 18, 23), "src/add.ts": mutant(2, 10, 15), "notes.txt": mutant(1, 1, 6), "excluded/index.js": mutant(1, 18, 23), "./node_modules/../node_modules/base/tool.js": mutant(1, 18, 23) };
+    })()`);
+    const vitest = join(repo, "node_modules", ".bin", "vitest");
+    writeFileSync(vitest, `#!/usr/bin/env node
+const fs = require("node:fs");
+const output = process.argv.find((a) => a.startsWith("--outputFile="));
+if (output) fs.writeFileSync(output.slice("--outputFile=".length), JSON.stringify({ numPassedTests: 0, numFailedTests: 0, testResults: [{ message: "RAN " + fs.readFileSync("src/add.ts", "utf8").split("\\n")[1].trim() }] }));
+process.exit(1);
+`);
+    chmodSync(vitest, 0o755);
+    const { status, out } = await runCli(repo, []);
+    expect(readFileSync(join(outside, "tool.js"), "utf8")).toBe(kept);
+    expect(status).toBe(0);
+    const { issues } = (JSON.parse(out) as { runnerValidity: { issues: { file: string; effectiveStatus: string; suiteErrors: string[]; nativeComparison?: unknown }[] } }).runnerValidity;
+    expect(issues.map((issue) => [issue.file, issue.effectiveStatus, issue.suiteErrors, issue.nativeComparison !== undefined])).toEqual([
+      ["node_modules/base/tool.js", "RuntimeError", [], false],
+      ["src/add.ts", "RuntimeError", ["RAN return REPLACED;"], true],
+      ["notes.txt", "RuntimeError", [], false],
+      ["excluded/index.js", "RuntimeError", [], false],
+      ["./node_modules/../node_modules/base/tool.js", "RuntimeError", [], false],
+    ]);
+  });
+
   it.runIf(SEATBELT)("names a member's link that leads outside the target in Stryker's artifact and does not mirror it", async () => {
     const outside = outsideFolder();
     const repo = fixtureRepo({ ...SOURCES, "packages/foo/index.js": "" });

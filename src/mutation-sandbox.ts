@@ -435,6 +435,10 @@ export function mirrorEveryNodeModules(source: string, copy: string, mirrored: s
   let trees: string[] | undefined;
   const opened = (): string[] => (trees ??= suiteReadAccess([source]).readTrees);
   const walk = (rel: string): void => {
+    // 260-R1-1, 260-R1-2: a folder the copy left out is neither entered nor mirrored. Nothing in the copy reaches a link
+    // inside it, and a mirror there would give the folder a place in the copy, so a link to it would read as staged. The
+    // source copy makes a folder for every one it took, an empty one too, so a missing folder is one it left out.
+    if (rel !== "" && !existsSync(join(copy, rel))) return;
     for (const entry of list(join(source, rel))) {
       // 239-R1-3, 239-R2-2: with `also.linked`, a node_modules that is a link to a folder, the root's or a member's, is
       // mirrored like a real one (mirrorNodeModules reads through it); it is never descended into.

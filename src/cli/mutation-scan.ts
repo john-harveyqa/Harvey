@@ -118,7 +118,7 @@ import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
-import { checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
@@ -270,18 +270,28 @@ function recordWide(root: string, path: string, reason: string): void {
 // target-relative. Every artifact written after that names them, and a record that says why M8 fell short says it too,
 // since a package missing from the copy can be the cause.
 const linksNotMirrored = new Set<string>();
-function withLinksNotMirrored<T extends Record<string, unknown>>(output: T): T {
-  if (linksNotMirrored.size === 0) return output;
-  const names = [...linksNotMirrored].sort();
+// GitLab #3386: the tsconfigs stageStrykerSource left as they are, target-relative, named the same way.
+const tsconfigsNotRewritten = new Set<string>();
+function withCopyGaps<T extends Record<string, unknown>>(output: T): T {
+  const links = [...linksNotMirrored].sort();
+  const tsconfigs = [...tsconfigsNotRewritten].sort();
+  const notes = [
+    ...(links.length ? [linksNotMirroredNote(links)] : []),
+    ...(tsconfigs.length ? [`Not rewritten in the copy the tests run in, so a relative path in them that leaves the target may not resolve there, because they lie in a node_modules folder or in a folder the copy leaves out: ${encodedNames(tsconfigs)}.`] : []),
+  ];
+  if (notes.length === 0) return output;
   const record = output.moduleRecord as { note?: unknown } | undefined;
-  const note = typeof record?.note === "string"
-    ? `${record.note.replace(/\.?\s*$/, ".")} ${linksNotMirroredNote(names)}`
-    : undefined;
-  return { ...output, nodeModulesLinksNotMirrored: names, ...(note ? { moduleRecord: { ...record, note } } : {}) };
+  const note = typeof record?.note === "string" ? [record.note.replace(/\.?\s*$/, "."), ...notes].join(" ") : undefined;
+  return {
+    ...output,
+    ...(links.length ? { nodeModulesLinksNotMirrored: links } : {}),
+    ...(tsconfigs.length ? { tsconfigsNotRewritten: tsconfigs } : {}),
+    ...(note ? { moduleRecord: { ...record, note } } : {}),
+  };
 }
 
 function withUnreadable<T extends Record<string, unknown>>(unnoted: T): T {
-  const output = withLinksNotMirrored(unnoted);
+  const output = withCopyGaps(unnoted);
   const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
   const wide = wideDirectoryDisclosure([...wideFolders].map(([path, reason]) => ({ path, reason })));
   if (disclosure === undefined && wide === undefined) return output;
@@ -663,6 +673,17 @@ const mirrorForSuite = (root: string, destination: string): void => {
   refuseUnstagedLinks(mirrorInstalledPackages(root, destination).filter((link) => link.split(sep)[0] === "node_modules" || realPathOf(join(root, link)) === undefined));
 };
 
+/** GitLab #3386: writes `text` at `path` in `copy` through the run-folder guard; false when the guard refuses it or the copy holds no such folder. */
+function writeInCopy(copy: string, path: string, text: string): boolean {
+  try {
+    replaceChildFile(copy, path, text);
+    return true;
+  } catch (error) {
+    if (error instanceof RefusedTargetFileError || ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
+  }
+}
+
 // GitLab #2448 (431-R1-1): Stryker runs from a disposable copy of `dir` inside its work folder, not from `dir`. Stryker
 // links every real node_modules folder of its working directory into its own sandbox, and a tool started there writes
 // next to those packages: Vite writes an ESM config's bundle to <nearest node_modules>/.vite-temp (vite 7.3.7
@@ -715,9 +736,17 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   // The same disclosure every disposable copy makes (refuseUnstagedLinks): a workspace package whose source the
   // copy left out would be tested as the original, so the run stops and says so.
   refuseUnstagedLinks(mirrorInstalledPackages(dir, copy));
-  const rewrites = tsconfigChainRewrites(dir);
-  for (const r of rewrites) writeFileSync(join(copy, relative(dir, r.path)), r.text);
-  if (rewrites.length) console.error(`#773: ${rewrites.length} tsconfig(s) under ${dir} reach outside it via extends/references — rewrote them to absolute paths in Stryker's disposable copy at ${copy}, so the target's test-runner transform pipeline still resolves them there`);
+  let rewritten = 0;
+  for (const { path, text } of tsconfigChainRewrites(dir)) {
+    const rel = relative(dir, path);
+    // One the chain names by an absolute path outside `dir` is read where it is, not in the copy.
+    if (rel.split(sep)[0] === ".." || isAbsolute(rel)) continue;
+    // GitLab #3386: a path through node_modules leads to an installed package, not to the copy's own file.
+    if (!rel.split(sep).includes("node_modules") && writeInCopy(copy, join(copy, rel), text)) rewritten += 1;
+    else tsconfigsNotRewritten.add(relative(targetDir, path).split(sep).join("/"));
+  }
+  if (tsconfigsNotRewritten.size) console.error(`⚠ #773: ${tsconfigsNotRewritten.size} tsconfig(s) reach outside ${dir} and were left as they are, because they lie in a node_modules folder or in a folder the copy leaves out: ${encodedNames([...tsconfigsNotRewritten].sort())}`);
+  if (rewritten) console.error(`#773: ${rewritten} tsconfig(s) under ${dir} reach outside it via extends/references — rewrote them to absolute paths in Stryker's disposable copy at ${copy}, so the target's test-runner transform pipeline still resolves them there`);
   return copy;
 }
 
@@ -2084,6 +2113,16 @@ function installedPackageVersion(root: string, packageName: string): string {
   }
 }
 
+// What Stryker 9.6.1's instrumenter parses (getFormat, @stryker-mutator/instrumenter dist/src/parsers/create-parser.js).
+const MUTABLE_SOURCE = /\.(?:[cm]?[jt]s|[jt]sx|vue|html?|svelte)$/i;
+const ownSources = new Map<string, Set<string>>();
+/** GitLab #3386: whether `rel` is a source file of `root` itself, in no node_modules folder. */
+function isOwnSource(root: string, rel: string): boolean {
+  let own = ownSources.get(root);
+  if (own === undefined) ownSources.set(root, own = new Set(walkRelPaths(root, true).filter((path) => MUTABLE_SOURCE.test(path) && !path.split("/").includes("node_modules"))));
+  return own.has(rel.split(sep).join("/"));
+}
+
 /** Re-run a suspect zero-completed survivor through native Vitest in a disposable copy. This is
  * a comparison oracle, not a reclassification as Killed: a suite-load error completed no tests,
  * so the effective report remains explicit RuntimeError/uncheckable. */
@@ -2091,7 +2130,12 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
   if (report.config?.testRunner !== "vitest") return undefined;
   const sourcePath = resolve(comparisonRoot, file);
   const rel = relative(comparisonRoot, sourcePath);
-  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || !existsSync(sourcePath)) return undefined;
+  const notCompared = (why: string): undefined => {
+    console.error(`⚠ M8: a surviving mutant of ${encodedTargetPath(file)} was not compared under native vitest: ${why}`);
+    return undefined;
+  };
+  // GitLab #3386: only a source of the target itself is compared; any other entry is refused before anything is staged.
+  if (!isOwnSource(comparisonRoot, rel)) return notCompared("the file Stryker's report names is not one of the target's own source files");
 
   // GitLab #2448: one folder Harvey made holds the mutated copy (`run`) and vitest's result (`result`); it is the only
   // folder the sandboxed vitest may write. The result stays when no retained artifact took a copy of it.
@@ -2156,7 +2200,8 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     if (fromCopy) mirrorCopyPackages(fromCopy, runDir, workDir);
     else mirrorForSuite(comparisonRoot, runDir);
     const staged = join(runDir, rel);
-    writeFileSync(staged, applyReportedMutation(readFileSync(staged, "utf8"), mutant));
+    // GitLab #2521 (item 6): the source is the target's, so the bound the operator may lower for a child's files is not its.
+    replaceChildFile(workDir, staged, applyReportedMutation(readChildFile(workDir, staged, CHILD_FILE_BYTE_LIMIT), mutant));
     const child = spawnSync(launch.file, launch.args, { cwd: runDir, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
     exitCode = child.status;
     signal = child.signal;
@@ -2164,6 +2209,11 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     stdout = child.stdout ?? "";
     stderr = child.stderr ?? "";
   } catch (error) {
+    if (error instanceof RefusedTargetFileError) {
+      launch.cleanup();
+      removeRunFolder(workDir);
+      return notCompared("the copy the comparison runs in does not hold it");
+    }
     const failure = error as { code?: string; status?: number; signal?: string; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
     exitCode = typeof failure.status === "number" ? failure.status : null;
     signal = failure.signal ?? null;
