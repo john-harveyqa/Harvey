@@ -47,7 +47,7 @@ const RESULT_COMMAND = "tools/harvey-tsx src/cli/effectiveness-result.ts --json"
 // would hide every measured row behind a vocabulary change.
 const ROW_STATES = ["scored", "scored-by-venue", "not-assessed", "not-applicable", "unrecognised"] as const;
 // A cell's state is derived here from its delivered rows (cellStateOf), never copied from the result,
-// so a cell state word the result adds later cannot make this delivery misread a cell.
+// so a cell state word the result adds later does not change how a cell is read.
 const CELL_STATES = ["scored", "partially-scored", "scored-by-venue", "partially-scored-by-venue", "not-assessed", "not-applicable", "unrecognised"] as const;
 const RATE_NAMES = ["recall", "precision", "specificity"] as const;
 type RowState = (typeof ROW_STATES)[number];
@@ -193,7 +193,7 @@ const EMPTY_SIDE: Record<RateName, string> = {
 };
 
 const KNOWN_METRICS = ["precision-recall-f1", "recall-only", "specificity-only"];
-/** A scored row whose metric this version cannot state is read like a row in an unknown state: delivered, with no score. */
+/** A scored row with a metric outside KNOWN_METRICS is read like a row in an unknown state: delivered, with no score. */
 const stateRead = (o: Record<string, unknown>): unknown => (o.state === "scored" && !KNOWN_METRICS.includes(String(o.metric)) ? "scored with a metric this report does not know" : o.state);
 
 /** Shape problems of one upstream observation. Anything here withholds the whole artifact. */
