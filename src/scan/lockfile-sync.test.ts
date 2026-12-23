@@ -7,7 +7,8 @@ import { assembleEngagementDocument } from "../audit-report.js";
 import { conservationLedger } from "../conservation-ledger.js";
 import { renderFidelityBreaches } from "../render-fidelity.js";
 import { inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
-import { DEPENDENCY_DETECTORS } from "./mechanical-dependency-registry.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { DEPENDENCY_DETECTORS, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 import { checkLockfileSync } from "./supply-chain.js";
 
 // GitLab #1719: a direct dependency the manifest declares and the covering lockfile does not record.
@@ -179,41 +180,49 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
   const stale: Member = { declared: { ...ms, axios: "^1.0.0" }, locked: ms };
   const holder: Member = { declared: { ...ms, axios: "^1.22.0" }, locked: { ...ms, axios: "^1.22.0" } };
   const ID = "SUP-LOCKFILE-DRIFT-apps/a/package.json#axios";
+  // Through the registry, which is where a scan asks the declaring importer's entry.
+  const judged = async (files: Record<string, string | object>) => {
+    const dir = target(files);
+    const context = new MechanicalScanContext(dir);
+    const all = await runRegisteredDependencyDetectors({ context, pkg: files["package.json"] as never, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+    return all.findingsByDetector["lockfile-sync"] ?? [];
+  };
+  const ids = async (files: Record<string, string | object>): Promise<string[]> => (await judged(files)).map((row) => row.id).sort();
 
-  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("draws the drift row in a %s lockfile, whichever member comes first", (manager, files) => {
-    const [row, ...rest] = rows(files({ a: stale, b: holder }));
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("draws the drift row in a %s lockfile, whichever member comes first", async (manager, files) => {
+    const [row, ...rest] = await judged(files({ a: stale, b: holder }));
     expect(rest).toEqual([]);
     const lockfile = manager === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json";
     expect(row).toMatchObject({ id: ID, location: "apps/a/package.json", title: "Lockfile does not record axios for apps/a/package.json, which declares it" });
     expect(row!.evidence).toContain(`but ${lockfile} does not record this declaration for this manifest, although it records axios elsewhere`);
     expect(row!.impact).not.toContain("no version of it was assessed");
     expect(row!.impact.includes("refuses to install")).toBe(manager === "pnpm");
-    expect(names(files({ c: holder, a: stale }))).toEqual([ID]);
+    expect(await ids(files({ c: holder, a: stale }))).toEqual([ID]);
   });
 
-  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("draws one row each, with main's wording for a name no %s entry records", (_manager, files) => {
-    const found = rows(files({ a: { declared: { ...stale.declared, ghost: "^1.0.0" }, locked: ms }, b: holder, c: stale }));
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("draws one row each, with main's wording for a name no %s entry records", async (_manager, files) => {
+    const found = await judged(files({ a: { declared: { ...stale.declared, ghost: "^1.0.0" }, locked: ms }, b: holder, c: stale }));
     expect(found.map((row) => row.id).sort()).toEqual([ID, "SUP-LOCKFILE-DRIFT-apps/a/package.json#ghost", "SUP-LOCKFILE-DRIFT-apps/c/package.json#axios"]);
     expect(found.find((row) => row.id.endsWith("#ghost"))!.title).toBe("Lockfile does not record ghost, which apps/a/package.json declares");
   });
 
-  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("is silent where each %s entry records its own declaration, at any specifier", (_manager, files) => {
-    expect(names(files({ a: { declared: stale.declared, locked: stale.declared }, b: holder }))).toEqual([]);
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("is silent where each %s entry records its own declaration, at any specifier", async (_manager, files) => {
+    expect(await ids(files({ a: { declared: stale.declared, locked: stale.declared }, b: holder }))).toEqual([]);
     // The name is in this importer's entry at another specifier: the name-level answer stands.
-    expect(names(files({ a: { declared: stale.declared, locked: { ...ms, axios: "^0.21.0" } }, b: holder }))).toEqual([]);
-    expect(names(files({ a: { declared: stale.declared, locked: stale.declared, section: "devDependencies" }, b: holder }))).toEqual([]);
+    expect(await ids(files({ a: { declared: stale.declared, locked: { ...ms, axios: "^0.21.0" } }, b: holder }))).toEqual([]);
+    expect(await ids(files({ a: { declared: stale.declared, locked: stale.declared, section: "devDependencies" }, b: holder }))).toEqual([]);
   });
 
-  it("draws no row where an override, a pnpmfile or an ignored optional dependency may account for it", () => {
+  it("draws no row where an override, a pnpmfile or an ignored optional dependency may account for it", async () => {
     const moved = { a: stale, b: holder };
     for (const extra of ["overrides:\n  axios: '-'\n", "overrides:\n  'axios@>=1.0.0': 1.22.0\n", "overrides:\n  'a>axios': '-'\n", "pnpmfileChecksum: sha256-abc\n", "ignoredOptionalDependencies:\n  - axios\n", "ignoredOptionalDependencies:\n  - 'ax*'\n"]) {
-      expect(names(pnpmFiles(moved, extra)), extra).toEqual([]);
+      expect(await ids(pnpmFiles(moved, extra)), extra).toEqual([]);
     }
-    expect(names(pnpmFiles(moved, "overrides:\n  'other>axios': '-'\n"))).toEqual([ID]);
+    expect(await ids(pnpmFiles(moved, "overrides:\n  'other>axios': '-'\n"))).toEqual([ID]);
   });
 
-  it("delivers the row to the document and the rendered page", () => {
-    const found = rows(pnpmFiles({ a: stale, b: holder }));
+  it("delivers the row to the document and the rendered page", async () => {
+    const found = await judged(pnpmFiles({ a: stale, b: holder }));
     const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, found, {
       client: "Fixture", subtitle: "Audit", date: "2026-12-22", commit: "fixture", auditor: "Harvey", confidential: true,
       overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Drift", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",

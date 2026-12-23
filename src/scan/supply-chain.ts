@@ -1538,7 +1538,10 @@ function frozenInstall(lockfile: string): { refuses: string; regenerate: string 
   return { refuses: "`npm ci`", regenerate: "`npm install`" };
 }
 
-export function checkLockfileSync(units: readonly LockfileSyncUnit[]): Finding[] {
+/** GitLab #3279: `elsewhere` when the lockfile records the name, but not in the entry of the manifest declaring it. */
+export type JudgedSyncUnit = LockfileSyncUnit & { elsewhere?: true };
+
+export function checkLockfileSync(units: readonly JudgedSyncUnit[]): Finding[] {
   // One row for a name declared in two sections of the manifest whose entry lists it in neither.
   const elsewhere = new Map(units.filter((unit) => unit.elsewhere).map((unit) => [`${unit.manifest}#${unit.name}`, unit] as const));
   return [...units.filter((unit) => !unit.recorded), ...elsewhere.values()].map((unit) => { const frozen = frozenInstall(unit.lockfile); return mechanicalFinding({

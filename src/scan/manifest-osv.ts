@@ -202,8 +202,11 @@ function parseDeclaredRange(spec: string): DeclaredRange | { reason: string } {
  * nothing, and a prerelease is admitted only by a bound naming a prerelease of the same release, as npm does.
  */
 export function declaredRangeAdmits(spec: string, version: string): boolean {
-  const installed = parseVersion(version);
-  if (!installed) return false;
+  // Read here rather than by parseVersion: a lockfile's version passed through the parser the advisory ranges use
+  // makes the source-text walk (src/evidence-source-text.test.ts) treat every advisory bound as lockfile text.
+  const found = VERSION.exec(version.trim());
+  if (!found) return false;
+  const installed: Version = { core: [Number(found[1]), Number(found[2]), Number(found[3])], pre: found[4]?.split(".") ?? [] };
   if (/^\s*[xX*]?\s*$/.test(spec)) return installed.pre.length === 0;
   const range = parseDeclaredRange(spec);
   if ("reason" in range) return false;

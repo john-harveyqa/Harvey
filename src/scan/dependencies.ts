@@ -32,7 +32,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, posix } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 import { collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmRegistryKey, reportVersions } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
@@ -943,16 +943,13 @@ interface UnjudgedDeclaration {
   remedy: string;
 }
 
-// pnpm can be set to record no peer at all, so "update the lockfile" alone may change nothing for one.
-const PEER_REMEDY = "declare it in devDependencies as well and update the lockfile, so the lockfile records a version installed for this manifest";
-
 /**
  * GitLab #3268: one manifest's curated declarations, sorted by what the lockfile covering it records for that
  * manifest (no record asked for a peer-only one). `judge` is judged as before (against the lockfile's copies, or as declared where it records none),
  * `declared` is judged as written because the lockfile records no install of it for this manifest, and `unjudged`
  * is neither, so it is named. A name the lockfile records for this manifest is left to the copies' own rows.
  */
-export function sortByImporter(declarations: Readonly<Record<string, string>>, resolved: ResolvedTree | undefined, manifest: string, recordOf: (name: string) => ImporterRecord | undefined, copiesDrawnHere = false, peerGapOf: (name: string) => ImporterRecord | undefined = () => undefined): { judge: Record<string, string>; declared: Record<string, string>; unjudged: UnjudgedDeclaration[] } {
+export function sortByImporter(declarations: Readonly<Record<string, string>>, resolved: ResolvedTree | undefined, manifest: string, recordOf: (name: string) => ImporterRecord | undefined, copiesDrawnHere = false): { judge: Record<string, string>; declared: Record<string, string>; unjudged: UnjudgedDeclaration[] } {
   const verdicts = Object.entries(declarations).map((entry) => {
     const [name, specifier] = entry;
     const copies = resolved?.candidates.get(name);
@@ -965,11 +962,6 @@ export function sortByImporter(declarations: Readonly<Record<string, string>>, r
     const answered = copies?.some((copy) => admits(specifier, copy)) === true;
     if (record?.state === "unrecorded" && !(copiesDrawnHere && answered)) return comparable ? sorted("declared") : unjudged("does not record this declaration for this manifest", "update the lockfile so it records the declaration");
     if (copies === undefined) return sorted("judge");
-    // GitLab #3286: a peer declaration this manifest's lockfile entry does not record, outside every recorded copy.
-    const peerGap = record === undefined ? peerGapOf(name) : undefined;
-    if (peerGap?.state === "uncertain" && !peerGap.unlisted) return unjudged("records a different specifier for it, and whether an override accounts for that was not established", "change the declaration to the specifier the lockfile records for this manifest");
-    if (peerGap?.state === "uncertain") return unjudged("does not record this declaration for this manifest, and whether an override accounts for that was not established", PEER_REMEDY);
-    if (peerGap?.state === "unrecorded") return unjudged("does not record this declaration for this manifest", PEER_REMEDY);
     if (record?.state === "uncertain" && record.unlisted) return unjudged("does not record this declaration for this manifest, and whether an override accounts for that was not established", "update the lockfile so it records the declaration, or remove the declaration if an override removes the package");
     if (record?.state === "uncertain") return unjudged("records a different specifier for it, and whether an override accounts for that was not established", "change the declaration to the specifier the lockfile records for this manifest");
     if (record?.state === "unknown" && comparable && !answered) return unjudged("holds no record of that declaration that Harvey reads, and no version it records falls in the declared range", "align the declaration with the resolution or override that replaces it, or update the lockfile so it records the declaration");
@@ -1537,8 +1529,6 @@ export interface LockfileSyncUnit {
   range: string;
   /** False when the lockfile records neither the declared name nor, for an `npm:` alias, the real one. */
   recorded: boolean;
-  /** GitLab #3279: the lockfile records the name, but not in the entry of the manifest declaring it. */
-  elsewhere?: true;
 }
 
 // A specifier the registry does not resolve by name: a lockfile records these under a source, not the
@@ -1571,19 +1561,6 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
   const parsed = new Map(manifests.map((input) => [input.path, read(input.path)] as const));
   const siblings = new Set([...parsed.values()].flatMap((manifest) => typeof manifest?.name === "string" ? [manifest.name] : []));
   const units: LockfileSyncUnit[] = [];
-  const importers = new Map<string, LockfileImporters>();
-  const unlistedFor = (lockfile: string, manifest: string, name: string, range: string, importerName: unknown): boolean => {
-    // Reading a client's lockfile must never end the scan: a failure leaves the name-level answer.
-    try {
-      const records = importers.get(lockfile) ?? readLockfileImporters(dir, lockfile);
-      importers.set(lockfile, records);
-      const from = posix.relative(posix.dirname(lockfile), posix.dirname(manifest));
-      const answer = records.recordFor({ dir: from, name, specifiers: [range], ...(typeof importerName === "string" ? { importerName } : {}) }, []);
-      return answer.state === "unrecorded" && answer.unlisted === true;
-    } catch {
-      return false;
-    }
-  };
   for (const input of manifests) {
     const lockfile = input.disposition === "covered" ? input.selectedBy : undefined;
     const names = lockfile ? recorded.get(lockfile) : undefined;
@@ -1615,10 +1592,7 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
         const jsrSpec = /^jsr:(.*)$/.exec(range.trim())?.[1];
         const jsrName = jsrSpec === undefined ? undefined : /^(@[^/@]+\/[^@/]+)(?:@|$)/.exec(jsrSpec)?.[1] ?? name;
         const jsrMapped = jsrName && /^@[^/]+\/[^/]+$/.test(jsrName) ? `@jsr/${jsrName.slice(1).replace("/", "__")}` : undefined;
-        const recorded = names.has(name) || (real !== undefined && names.has(real)) || (jsrMapped !== undefined && names.has(jsrMapped));
-        const unit: LockfileSyncUnit = { manifest: input.path, lockfile, name, section, range, recorded };
-        // The importer's entry may list a `jsr:` alias under either name.
-        units.push(recorded && [name, ...(jsrName ? [jsrName] : [])].every((listedAs) => unlistedFor(lockfile, input.path, listedAs, range, manifest.name)) ? { ...unit, elsewhere: true } : unit);
+        units.push({ manifest: input.path, lockfile, name, section, range, recorded: names.has(name) || (real !== undefined && names.has(real)) || (jsrMapped !== undefined && names.has(jsrMapped)) });
       }
     }
   }
