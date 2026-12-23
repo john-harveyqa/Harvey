@@ -1015,3 +1015,97 @@ describe("text quoted in escaped form (GitLab #3271)", () => {
     for (const body of ["run/tmp/x is a relative path", "the amount/home figure", "a\\x/tmp/y"]) expect(publishable([{ id: "9-R1-1", body }], []).sent[0], body).toBe(body);
   });
 });
+
+// GitLab #3287: two quoted forms of a path were sent unchanged, and three refusal messages could show
+// part of a value the other reading had recognised.
+describe("paths in quoted log lines, and excerpts of a refused body (GitLab #3287)", () => {
+  const user = "/home/" + "someone";
+  it.each([["one backslash before each slash", "\\/"], ["two backslashes before each slash", "\\\\/"]])("replaces a user-directory path written with %s", (_name, sep) => {
+    const path = `${user}/work/x.log`.replaceAll("/", sep);
+    const r = publishable([{ id: "9-R1-1", body: `the report held {"file":"${path}"} and stopped` }], []);
+    expect(r.sent[0]).toBe('the report held {"file":"[local path]"} and stopped');
+    expect(r.rewritten).toHaveLength(1);
+  });
+
+  it.each([["a raw colour sequence", "\u001b[31m"], ["a raw sequence of two codes", "\u001b[1;31m"], ["backslash-u001b", "\\u001b[31m"], ["backslash-x1b", "\\x1b[0m"], ["backslash-033", "\\033[36m"], ["backslash-e", "\\e[2m"]])("replaces a user-directory path directly after %s", (_name, colour) => {
+    const r = publishable([{ id: "9-R1-1", body: `FAIL ${colour}${user}/work/x.test.ts done` }], []);
+    expect(r.sent[0]).toBe(`FAIL ${colour}[local path] done`);
+  });
+
+  it.each(["v", "0", "x0a"])("replaces a user-directory path that follows a written-out backslash-%s", (letter) => {
+    expect(publishable([{ id: "9-R1-1", body: `first\\${letter}${user}/x.log end` }], []).sent[0]).toBe(`first\\${letter}[local path] end`);
+  });
+
+  // 238-S1-1: with a backslash shut out of the account name, a path that ended there was sent whole.
+  it.each([["a written-out line break", "\\n"], ["a written-out colour reset", "\\u001b[0m"], ["a trailing backslash", "\\"], ["an escaped space", "\\ "]])("replaces a path that ends at the account name and is followed by %s", (_name, tail) => {
+    for (const path of [user, user.replaceAll("/", "\\/"), "/Users/" + "someone"]) {
+      const r = publishable([{ id: "9-R1-1", body: `{"cwd":"${path}${tail}"} done` }], []);
+      expect(r.sent[0]).toBe(`{"cwd":"[local path]${tail.endsWith(" ") ? " " : tail.endsWith("[0m") ? "[0m" : ""}"} done`);
+    }
+  });
+
+  it("replaces a bare user directory closed by an escaped quote, with plain and with backslashed slashes", () => {
+    for (const path of [user, user.replaceAll("/", "\\/")]) expect(publishable([{ id: "9-R1-1", body: `"{\\"cwd\\":\\"${path}\\"}" done` }], []).sent[0]).toBe('"{\\"cwd\\":\\"[local path]"}" done');
+  });
+
+  // 238-R1-1: main refused this on the text as it would be sent; with the path not recognised it was sent.
+  it("still refuses a short password before a written-out line break and a bare user directory", () => {
+    expect(() => publishable([{ id: "9-R1-1", body: `psql -p` + `ab1\\n${user}\\" x` }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
+  });
+
+  // 238-R2-1: a root with its trailing slash and a backslash where the account name would start.
+  it("replaces a home root followed by a written-out line break and an account name, as before", () => {
+    expect(publishable([{ id: "9-R1-1", body: `{"ls":"/home/\\n` + `someone\\nother"} done` }], []).sent[0]).toBe('{"ls":"[local path]"} done');
+  });
+  it("still refuses a short password before a written-out line break and a home root with nothing after it", () => {
+    expect(() => publishable([{ id: "9-R1-1", body: `psql -p` + `ab1\\n/home/\\" x` }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
+  });
+
+  // 238-S2-1: tools write an account name whose first letter is not ASCII with an escape in front.
+  it.each([["a four-hex-digit escape", "\\u00e9"], ["a two-hex-digit escape", "\\xc3\\xa9"], ["an octal escape", "\\303\\251"]])("replaces a user directory whose name starts with %s, as before", (_name, first) => {
+    expect(publishable([{ id: "9-R1-1", body: `{"cwd":"/Users/${first}` + `milie/work"} done` }], []).sent[0]).toBe('{"cwd":"[local path]"} done');
+  });
+  it("still refuses a short password before a written-out line break and a user directory whose name starts with an escape", () => {
+    expect(() => publishable([{ id: "9-R1-1", body: `psql -p` + `ab1\\n/Users/\\u00e9` + `milie x` }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
+  });
+
+  it("reads a long run of backslashes in time linear in its length", () => {
+    const started = performance.now();
+    publishable([{ id: "9-R1-1", body: "\\".repeat(60_000) }], []);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it.each(["C:\\new\\tmp\\x stays", "the film/home cinema, the alarm/tmp switch and from/tmp", "and\\/or, [31m/home is not a colour code", "a term/home/thing and item[0m/tmp/x"])("leaves ordinary text alone: %s", (body) => {
+    expect(publishable([{ id: "9-R1-1", body }], [])).toEqual({ sent: [body], rewritten: [] });
+  });
+
+  // 226-R3-1: the invisible character kept the held value from matching as written, and the path rule cut it.
+  it.each(["\u200b", "\u00ad"])("refuses a held value with a path-shaped piece and an invisible character inside it: %#", (invisible) => {
+    const held = "abcdef:/tmp/" + "zzzz9999";
+    const body = `the probe printed "${held.slice(0, 3)}${invisible}${held.slice(3)}" once`;
+    let message = "";
+    try { publishable([{ id: "9-R1-1", body }], [held]); } catch (e) { message = String(e); }
+    expect(message).toContain("this environment's credential value, in text a local-path replacement had cut; no excerpt is shown");
+    expect(message).not.toContain("zzzz9999");
+  });
+
+  // 226-R3-2: an excerpt for another hit on the line showed the part of the cut held value outside the path.
+  it("prints one line and no excerpt for a body whose held value the path rule cut", () => {
+    const held = "abcdef99:/tmp/" + "zzzz9999";
+    let message = "";
+    try { publishable([{ id: "9-R1-1", body: `saw ${held} and DB_AUTH=` + "hunter2xyz here" }], [held]); } catch (e) { message = String(e); }
+    expect(message.split("\n").slice(1)).toEqual(["  9-R1-1: this environment's credential value, in text a local-path replacement had cut; no excerpt is shown"]);
+  });
+
+  // 226-R5-1: the as-written excerpt hid only what the as-written reading recognised.
+  it("names an as-written hit by rule alone when the reading without invisible characters finds a match too", () => {
+    const split = "API\u200b_KEY=" + "wxyz1234wxyz";
+    let message = "";
+    try { publishable([{ id: "9-R1-1", body: `DB_AUTH=` + `hunter2xyz then ${split}` }], []); } catch (e) { message = String(e); }
+    const lines = message.split("\n").slice(1);
+    expect(lines[0]).toMatch(/^ {2}9-R1-1: credential-named value(?:, [a-z -]+)*, in the text as written; no excerpt is shown$/);
+    expect(lines[1]).toMatch(/^ {2}9-R1-1: \(invisible characters taken out\) credential-named value[a-z, -]*: /);
+    expect(message).not.toContain("wxyz1234wxyz");
+    expect(message).not.toContain("hunter2xyz");
+  });
+});
