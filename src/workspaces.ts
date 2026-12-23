@@ -349,46 +349,52 @@ const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnp
 // GitLab#3308: beside build output, dependencies and the implicit workspace excludes, test and vendored folders.
 const TEST_AND_VENDORED_DIRS = ["test", "tests", "__tests__", "__fixtures__", "vendored", "third_party"];
 
-const STRYKER_CONFIG = /^stryker(?:\.[^.]+)*\.(?:json|jsonc|[cm]?[jt]s)$/;
-const KNIP_CONFIGS = ["knip.json", "knip.jsonc", ".knip.json", ".knip.jsonc", "knip.ts", "knip.js", "knip.config.ts", "knip.config.js"];
+const KNIP_EXECUTABLE_CONFIGS = ["knip.ts", "knip.js", "knip.config.ts", "knip.config.js"];
+const KNIP_JSON_CONFIGS = ["knip.json", "knip.jsonc", ".knip.json", ".knip.jsonc"];
 
 interface UndeclaredPackage {
   dir: string;
   lockfile: string;
-  /** A Stryker configuration sits at or below the folder, so the mutation plan may run from it. */
-  ownMutationConfig: boolean;
-}
-
-// A folder that does not list counts: whether it holds a configuration is then not known.
-function mayHoldStrykerConfig(dir: string): boolean {
-  try {
-    return readEntriesSafe(dir).entries.some((entry) => entry.isDirectory
-      ? !entry.isLink && !GLOB_SKIP_DIRS.has(entry.name) && mayHoldStrykerConfig(entry.path)
-      : STRYKER_CONFIG.test(entry.name));
-  } catch {
-    return true;
-  }
 }
 
 /**
- * Whether a knip configuration at one of `dirs`, or above it up to the repository boundary, could list a folder as a knip
- * workspace that no package manager declares. A configuration that is there counts whatever it says.
+ * Whether the knip configuration that governs a run on `from` lists `folder` under `workspaces` by its literal path,
+ * read without running anything and without expanding a pattern. The nearest folder with a configuration, from `from`
+ * up to the repository boundary, decides. "unknown": that configuration is executable or unreadable.
  */
-export function mayConfigureKnip(dirs: readonly string[]): boolean {
-  return dirs.some((start) => {
-    for (let dir = resolve(start); ; dir = dirname(dir)) {
-      if (KNIP_CONFIGS.some((name) => existsSync(join(dir, name)))) return true;
+export function knipLists(from: string, folder: string): "listed" | "not-listed" | "unknown" {
+  try {
+    for (let dir = resolve(from); ; dir = dirname(dir)) {
+      if (KNIP_EXECUTABLE_CONFIGS.some((name) => existsSync(join(dir, name)))) return "unknown";
+      const read = (path: string): Record<string, unknown> => {
+        const value = parseJsonObject(readFileInside(dir, path));
+        if (!value) throw new Error("not a JSON object");
+        return value;
+      };
       const manifest = join(dir, "package.json");
-      if (existsSync(manifest)) {
-        try {
-          if (parseJsonObject(readFileInside(dir, manifest))?.knip !== undefined) return true;
-        } catch {
-          return true;
-        }
+      const file = KNIP_JSON_CONFIGS.map((name) => join(dir, name)).find((path) => existsSync(path));
+      const packaged = existsSync(manifest) ? read(manifest).knip as Record<string, unknown> | undefined : undefined;
+      if (file || packaged) {
+        const config = { ...packaged, ...(file ? read(file) : {}) } as { workspaces?: unknown; ignoreWorkspaces?: unknown };
+        const key = relative(dir, folder).split(sep).join("/");
+        const named = (entry: string): boolean => entry.replace(/^\.\//, "").replace(/\/$/, "") === key;
+        const ignored = Array.isArray(config.ignoreWorkspaces) && config.ignoreWorkspaces.some((entry) => typeof entry === "string" && named(entry));
+        return !ignored && Object.keys(config.workspaces ?? {}).some(named) ? "listed" : "not-listed";
       }
-      if (existsSync(join(dir, ".git")) || dirname(dir) === dir) return false;
+      if (existsSync(join(dir, ".git")) || dirname(dir) === dir) return "not-listed";
     }
-  });
+  } catch {
+    return "unknown";
+  }
+}
+
+/** Whether `dir` declares workspaces of its own, by the key alone: its patterns are not expanded. Unreadable counts. */
+export function declaresWorkspaces(dir: string): boolean {
+  try {
+    return existsSync(join(dir, "pnpm-workspace.yaml")) || parseJsonObject(readFileInside(dir, join(dir, "package.json")))?.workspaces !== undefined;
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -406,7 +412,7 @@ export function findUndeclaredPackages(repoRoot: string): { packages: Undeclared
     .filter((dir) => dir !== "." && !declared.has(dir) && !dir.split("/").some((segment) => segment.startsWith(".")))
     .flatMap((dir) => {
       const lockfile = LOCKFILES.find((name) => found.has(`${dir}/${name}`));
-      return lockfile ? [{ dir, lockfile, ownMutationConfig: mayHoldStrykerConfig(join(repoRoot, dir)) }] : [];
+      return lockfile ? [{ dir, lockfile }] : [];
     })
     .sort((a, b) => (a.dir < b.dir ? -1 : 1));
   return { packages, ...(walk.complete || !existsSync(repoRoot) ? {} : { stopped: walk.stopped }) };
