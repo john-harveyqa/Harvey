@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { coveringTests, runStubCheck, stubCheckInterruptedModuleRecord, stubExportedFunctions, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "./stub-check.js";
+import { coveringTests, runStubCheck, STDOUT_NOT_QUOTED, stdoutWindowText, stubCheckInterruptedModuleRecord, stubExportedFunctions, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "./stub-check.js";
 import type { SourceInput } from "./detectors/common.js";
 
 // A COMPLETED child run: the only receipt shape that carries a verdict (#1357).
@@ -123,6 +123,9 @@ describe("interrupted stubbed runs are not caught deletions (#1357)", () => {
 
   it("builds the receipt from a spawnSync result the way the Stryker rung does, keeping the stderr tail", () => {
     expect(stubRunReceipt({ status: 1, signal: null, stderr: "a\nb\nc\nd\ne\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stderrTail: "b | c | d | e" });
+    // GitLab #3307: a runner that reports its failure on stdout (node:test, npm) leaves stderr empty; stdout is the fallback, never both.
+    expect(stubRunReceipt({ status: 1, signal: null, stderr: "", stdout: "x\nnot ok 1\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stdoutTail: "x | not ok 1" });
+    expect(stubRunReceipt({ status: 1, signal: null, stderr: "boom\n", stdout: "chatter\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stderrTail: "boom" });
     expect(stubRunReceipt({ status: null, signal: "SIGKILL", stderr: "" })).toEqual({ state: "signaled", exitCode: null, signal: "SIGKILL" });
     expect(stubRunReceipt({ status: null, signal: "SIGTERM", error: Object.assign(new Error("t"), { code: "ETIMEDOUT" }) })).toMatchObject({ state: "timed-out", errorCode: "ETIMEDOUT", signal: "SIGTERM" });
     expect(stubRunReceipt({ status: 0, signal: null, error: Object.assign(new Error("b"), { code: "ENOBUFS" }) })).toMatchObject({ state: "output-limit-exceeded", exitCode: null });
@@ -139,6 +142,44 @@ describe("interrupted stubbed runs are not caught deletions (#1357)", () => {
     expect(receipt.stderrTail).not.toContain(labelled);
     expect(receipt.stderrTail).toContain("FAIL src/api.test.ts > fetches");
     expect(receipt.stderrTail).toBe("FAIL src/api.test.ts > fetches | Authorization: Bearer [REDACTED] | password: | [REDACTED]");
+  });
+
+  // 239-S1-1: the cut to the last four lines used to come first, so a label above the cut left its value unhidden and a
+  // key block longer than four lines printed its body.
+  it("redacts the whole output before cutting it to its last lines", () => {
+    const labelled = "s3cr3t" + "Value99";
+    const fifthLast = stubRunReceipt({ status: 1, signal: null, stderr: `password:\n${labelled}\na\nb\nc\n` });
+    expect(fifthLast.stderrTail).not.toContain(labelled);
+    expect(fifthLast.stderrTail).toMatch(/ \| a \| b \| c$/);
+    const body = Array.from({ length: 6 }, (_, i) => `MIIEvQIBADANBgkqhkiG9w0BAQEFAASC${i}abcdefghijklmnopqrstuvwxyzABCDEF`);
+    const key = ["-----BEGIN " + "PRIVATE KEY-----", ...body, "-----END " + "PRIVATE KEY-----"].join("\n");
+    const block = stubRunReceipt({ status: 1, signal: null, stderr: "", stdout: `failing\n${key}\n` });
+    for (const line of body) expect(block.stdoutTail).not.toContain(line);
+  });
+
+  // 239-S2-1: a cut that keeps the END of the text removes a label and keeps its value, so every rule, the quoted and
+  // assigned value rules among them, must have read the whole text before the cut.
+  it("hides a quoted or assigned value whose label the length cap or the four-line cut removes", () => {
+    const words = "correct horse" + " battery staple";
+    const token = "Zx9" + "Kq7Lm2Pw4Rt6Vb8Nc1";
+    for (const line of [`{"password": "${words}"}`, `DB_PASS=${token}`, `passphrase: '${token}'`]) {
+      for (let pad = 4_050; pad < 4_100; pad += 7) {
+        const tail = stubRunReceipt({ status: 1, signal: null, stderr: `${line}${"x".repeat(pad)}\n` }).stderrTail ?? "";
+        for (const part of [...words.split(" "), token]) expect(tail).not.toContain(part);
+      }
+    }
+    const nextLine = stubRunReceipt({ status: 1, signal: null, stderr: "", stdout: `password:\n"${words}"\na\nb\nc\n` });
+    expect(nextLine.stdoutTail).not.toContain("battery");
+  });
+
+  it("drops what a stdout window cut at its start cannot be trusted to show", () => {
+    expect(stdoutWindowText(Buffer.from("whole\nlines\n"), false)).toBe("whole\nlines\n");
+    expect(stdoutWindowText(Buffer.from("ue-of-a-token\nnot ok 1\n"), true)).toBe("not ok 1\n");
+    expect(stdoutWindowText(Buffer.from("one-long-line-with-no-break"), true)).toBe(STDOUT_NOT_QUOTED);
+    expect(stdoutWindowText(Buffer.from("one-long-line-ending-in-a-break\n"), true)).toBe(STDOUT_NOT_QUOTED);
+    expect(stdoutWindowText(Buffer.from("keybody\n-----END " + "PRIVATE KEY-----\n"), true)).toBe(STDOUT_NOT_QUOTED);
+    expect(stdoutWindowText(Buffer.from("frag\nkeybody1\nkeybody2\n-----END " + "PRIVATE KEY-----\nnot ok 2\n"), true)).toBe("not ok 2\n");
+    expect(stdoutWindowText(Buffer.from("frag\n-----BEGIN X-----\nb\n-----END X-----\nok\n"), true)).toBe("-----BEGIN X-----\nb\n-----END X-----\nok\n");
   });
 
   it("an interrupted run is neither a survival nor a catch, and emits no finding", () => {

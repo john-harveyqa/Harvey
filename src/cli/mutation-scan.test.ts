@@ -928,6 +928,180 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
     expect(parsed.moduleRecord?.note).toMatch(/UNMUTATED baseline/);
   });
 
+  // GitLab #3307: a nested package the root manifest does not declare as a workspace keeps its own node_modules. With
+  // only the root's mirrored into the copy, its suite failed the unmutated run on a missing module and nothing was measured.
+  it("runs a nested package's suite against that package's own installed dependencies", async () => {
+    const repo = fixtureRepo({
+      "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST,
+      "server/node_modules/nested-dep/index.js": "module.exports = 1;\n",
+      "server/suite.cjs": "require('nested-dep');\nrequire('node:test')('loads its dependency', () => {});\n",
+    });
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node --test server/suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { runs: unknown[]; baselineFailed: boolean; baselineReceipt: { stderrTail?: string } };
+    expect(parsed.baselineReceipt.stderrTail).toBeUndefined();
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.runs).toHaveLength(1);
+  });
+
+  // GitLab #3307: node:test and npm report a failing suite on stdout, which the stub check discarded, so the artifact
+  // read "exit 1, no output" and the cause could not be told from it.
+  it("keeps the last stdout lines of a suite that fails its unmutated baseline without writing to stderr", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "suite.cjs": "console.log('SUITE-SAID missing module');\nprocess.exit(1);\n" });
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineFailed: boolean; baselineReceipt: { stdoutTail?: string }; moduleRecord?: { note: string } };
+    expect(parsed.baselineFailed).toBe(true);
+    expect(parsed.baselineReceipt.stdoutTail).toBe("SUITE-SAID missing module");
+    expect(parsed.moduleRecord?.note).toContain("SUITE-SAID missing module");
+    expect(parsed.moduleRecord?.note).not.toContain("no output");
+  });
+
+  // 239-R1-1, 239-S1-3: an npm-style workspace whose root links a member that has its own node_modules. The first
+  // version of the every-folder mirror tried to write the member's mirror through a link into the target and exited 1.
+  it("measures a workspace whose root-linked member has its own node_modules, writing nothing into it", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "packages/foo/index.js": "module.exports = 1;\n", "packages/foo/node_modules/dep/index.js": "module.exports = 1;\n" });
+    mkdirSync(join(repo, "node_modules"));
+    symlinkSync("../packages/foo", join(repo, "node_modules", "foo"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "true"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { runs: unknown[]; baselineFailed: boolean };
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.runs).toHaveLength(1);
+    expect(readNamesSafe(join(repo, "packages", "foo", "node_modules"))).toEqual(["dep"]);
+  });
+
+  // 239-R1-3: the every-folder walk mirrors only real folders, so a root node_modules that is a link lost its packages.
+  it("still mirrors a root node_modules that is a link to a folder", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "installed/root-dep/index.js": "module.exports = 1;\n", "suite.cjs": "require('root-dep');\n" });
+    symlinkSync("installed", join(repo, "node_modules"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as { baselineFailed: boolean }).baselineFailed).toBe(false);
+  });
+
+  // 239-R2-2: the member form of the linked node_modules. Judged against the root, the member's node_modules is not
+  // linked from the original, so the walk has to mirror the link or the member's suite loses its packages.
+  it("mirrors a workspace member's node_modules that is a link to a folder", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "shared/member-dep/index.js": "module.exports = 1;\n", "packages/foo/suite.cjs": "require('member-dep');\n" });
+    mkdirSync(join(repo, "node_modules"));
+    symlinkSync("../packages/foo", join(repo, "node_modules", "foo"));
+    symlinkSync("../../shared", join(repo, "packages", "foo", "node_modules"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node packages/foo/suite.cjs"]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as { baselineFailed: boolean }).baselineFailed).toBe(false);
+  });
+
+  // 239-R2-3: an unreadable member node_modules ended the stub check with EACCES and no artifact.
+  it("completes and names a member node_modules it may not list", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "packages/locked/node_modules/dep/index.js": "module.exports = 1;\n" });
+    const locked = join(repo, "packages", "locked", "node_modules");
+    chmodSync(locked, 0o000);
+    try {
+      const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "true"]);
+      expect(status).toBe(0);
+      expect((JSON.parse(out) as { runs: unknown[] }).runs).toHaveLength(1);
+      expect(out).toContain("packages/locked/node_modules");
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+  });
+
+  // 239-S3-1: a member link that leads outside the target must not put that folder's names where the suite can list
+  // them. The suite here prints whatever it finds at the mirror's place; the artifact names the link instead.
+  it("does not mirror a member's node_modules link that leads outside the target, and names it", async () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), "harvey-m8-outside-"));
+    dirs.push(outsideDir);
+    writeFileSync(join(outsideDir, "payroll-names.txt"), "x");
+    const suite = `let seen; try { seen = require("node:fs").readdirSync("packages/foo/node_modules").join(","); } catch (e) { seen = e.code; }\nconsole.error("SEEN " + seen);\nprocess.exit(1);\n`;
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "packages/foo/index.js": "module.exports = 1;\n", "suite.cjs": suite });
+    symlinkSync(outsideDir, join(repo, "packages", "foo", "node_modules"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineReceipt: { stderrTail?: string }; nodeModulesLinksNotMirrored?: string[] };
+    expect(parsed.baselineReceipt.stderrTail).toBe("SEEN ENOENT");
+    expect(out).not.toContain("payroll-names");
+    expect(parsed.nodeModulesLinksNotMirrored).toEqual(["packages/foo/node_modules"]);
+  });
+
+  // 239-R4-1: with the sandbox off there is no read boundary to keep, so a member link outside the target is mirrored
+  // and the suite finds its packages, as on main.
+  it("mirrors a member's node_modules link that leads outside the target when the suite is not sandboxed", async () => {
+    sandboxOff();
+    const outsideDir = mkdtempSync(join(tmpdir(), "harvey-m8-outside-"));
+    dirs.push(outsideDir);
+    mkdirSync(join(outsideDir, "outside-dep"));
+    writeFileSync(join(outsideDir, "outside-dep", "index.js"), "module.exports = 1;\n");
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "packages/foo/suite.cjs": "require('outside-dep');\n" });
+    symlinkSync(outsideDir, join(repo, "packages", "foo", "node_modules"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node packages/foo/suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineFailed: boolean; nodeModulesLinksNotMirrored?: string[] };
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.nodeModulesLinksNotMirrored).toBeUndefined();
+  });
+
+  // 239-R4-1: a target inside a larger workspace, whose member links to that workspace's node_modules, which the
+  // sandbox opens to the suite.
+  it("mirrors a member link to the node_modules of a folder above the target, sandboxed", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "harvey-m8-workspace-"));
+    dirs.push(workspace);
+    mkdirSync(join(workspace, "node_modules", "hoisted-dep"), { recursive: true });
+    writeFileSync(join(workspace, "node_modules", "hoisted-dep", "index.js"), "module.exports = 1;\n");
+    const repo = join(workspace, "app");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, "packages", "foo"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" } }));
+    writeFileSync(join(repo, "src", "add.ts"), SUBJECT);
+    writeFileSync(join(repo, "src", "add.test.ts"), COVERING_TEST);
+    writeFileSync(join(repo, "packages", "foo", "suite.cjs"), "require('hoisted-dep');\n");
+    symlinkSync("../../../node_modules", join(repo, "packages", "foo", "node_modules"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node packages/foo/suite.cjs"]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as { baselineFailed: boolean }).baselineFailed).toBe(false);
+  });
+
+  // 239-R3-1: an unreadable scope folder in a member's node_modules must not cost the member its other packages.
+  it("keeps a member's packages when one scope folder beside them may not be listed", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "packages/foo/node_modules/dep/index.js": "module.exports = 1;\n", "packages/foo/node_modules/@locked/pkg/index.js": "", "packages/foo/suite.cjs": "require('dep');\n" });
+    mkdirSync(join(repo, "node_modules"));
+    symlinkSync("../packages/foo", join(repo, "node_modules", "foo"));
+    const locked = join(repo, "packages", "foo", "node_modules", "@locked");
+    chmodSync(locked, 0o000);
+    try {
+      const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node packages/foo/suite.cjs"]);
+      expect(status).toBe(0);
+      expect((JSON.parse(out) as { baselineFailed: boolean }).baselineFailed).toBe(false);
+      expect(out).toContain("packages/foo/node_modules/@locked");
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+  });
+
+  // 239-R2-4: a last line longer than the read-back window, ending in a line break, left nothing to quote and the note
+  // read "no output" for a suite that printed.
+  it("says the suite printed when its last stdout line is too long to quote", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "suite.cjs": "console.log('x'.repeat(1_200_000));\nprocess.exit(1);\n" });
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineReceipt: { stdoutTail?: string }; moduleRecord?: { note: string } };
+    expect(parsed.baselineReceipt.stdoutTail).toMatch(/wrote to stdout/);
+    expect(parsed.moduleRecord?.note).not.toContain("no output");
+  });
+
+  // 239-S1-2, 239-R1-6: one shared stdout file, truncated between runs, left each later run writing after a hole of
+  // NUL bytes. The baseline prints more than the old 8 KB window and passes; the stubbed run prints one line and fails.
+  it("gives each run its own stdout, so a later run's tail is exactly what that run printed", async () => {
+    const suite = `const stubbed = !require("node:fs").readFileSync("src/add.ts", "utf8").includes("return a + b");\nif (!stubbed) { console.log("x".repeat(9000)); process.exit(0); }\nconsole.log("REAL FAILURE");\nprocess.exit(1);\n`;
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "suite.cjs": suite });
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineFailed: boolean; runs: { receipt: { stdoutTail?: string } }[] };
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.runs.map((run) => run.receipt.stdoutTail)).toEqual(["REAL FAILURE"]);
+    expect(out).not.toContain("\\u0000");
+  });
+
   it("a run killed (SIGTERM) mid-mutation leaves the target checkout byte-identical", async () => {
     sandboxOff();
     const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST });

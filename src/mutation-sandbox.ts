@@ -11,7 +11,7 @@ import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
 import { ClientSandboxRefusal, realOrSelf } from "./client-sandbox.js";
-import { readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
+import { isPermissionError, readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
 function within(parent: string, child: string): boolean {
@@ -396,19 +396,70 @@ export function strykerRulesVersion(): string {
  * link), mirrored into the same place in `copy` by mirrorNodeModules, which leaves tool caches out. A runner that writes a
  * cache or a bundled config next to its packages then writes into the copy's mirror, not through a link into the
  * client's node_modules. Returns the root mirror's workspace-package links whose source is absent from the copy, which
- * still lead to the original source (mirrorNodeModules `unresolvedWorkspacePkgs`), for the caller to disclose. GitLab
+ * still lead to the original source (mirrorNodeModules `unresolvedWorkspacePkgs`), for the caller to disclose. With
+ * `againstRoot` the members' unresolved links are returned as well, each by its path from `source`. `also.linked` and
+ * `also.unreadable` are the stub check's (GitLab #3307): see the walk. GitLab
  * #2450: `mirrored` collects each node_modules folder of `source` it mirrored, the folders the mirror's links lead into;
  * `againstRoot` judges every link against `source` itself (mirrorNodeModules `workspace`, 448-R2-1).
  */
-export function mirrorEveryNodeModules(source: string, copy: string, mirrored: string[] = [], againstRoot = false): string[] {
+export function mirrorEveryNodeModules(source: string, copy: string, mirrored: string[] = [], againstRoot = false, also: { linked?: boolean; unreadable?: (folder: string) => void; outside?: (folder: string) => void } = {}): string[] {
   const unresolved: string[] = [];
+  // 239-R1-4: a folder the auditor may not list holds nothing to mirror; the copy step has already recorded it as unread.
+  const list = (dir: string): ReturnType<typeof readEntriesSafe>["entries"] => {
+    try {
+      return readEntriesSafe(dir).entries;
+    } catch (error) {
+      if (!isPermissionError(error)) throw error;
+      return [];
+    }
+  };
+  const nativeReal = (path: string): string | undefined => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return undefined;
+    }
+  };
+  let trees: string[] | undefined;
+  const opened = (): string[] => (trees ??= suiteReadAccess([source]).readTrees);
   const walk = (rel: string): void => {
-    for (const entry of readEntriesSafe(join(source, rel)).entries) {
-      if (entry.name === ".git" || kindOf(entry.path) !== "folder") continue;
+    for (const entry of list(join(source, rel))) {
+      // 239-R1-3, 239-R2-2: with `also.linked`, a node_modules that is a link to a folder, the root's or a member's, is
+      // mirrored like a real one (mirrorNodeModules reads through it); it is never descended into.
+      let linkedModules = also.linked === true && entry.name === "node_modules" && entry.isLink === true;
+      // 239-S3-1, 239-R4-1: with `also.outside` (the caller's suite runs sandboxed), a member's link whose real path
+      // the suite's sandbox does not open is never listed: this process is not sandboxed, and its mirror would show the
+      // suite the names in a folder closed to it. It is handed to `also.outside` and left out. A link into what the
+      // sandbox opens (the target, or the node_modules of a folder above it) is mirrored, and so is every link when the
+      // caller passes no `outside`. The root's link is mirrored wherever it leads, as before this walk existed; the
+      // sandboxed run refuses one that leads outside before any suite starts (packagesOutsideAccess).
+      // 239-S4-1, 239-S5-1: the link is judged by the operating system's own answer (`realpathSync.native`), which is
+      // the folder a listing would read. Node's own resolver collapses `..` as text before following the link in front
+      // of it, so `<link>/..` read as inside while the system listed the parent of wherever the link led. A link that
+      // does not resolve (a chain through a path longer than the system allows still lists) is judged outside.
+      if (linkedModules && rel !== "" && also.outside !== undefined) {
+        const real = nativeReal(entry.path);
+        if (real === undefined || !opened().some((tree) => within(nativeReal(tree) ?? tree, real))) {
+          also.outside(entry.path);
+          linkedModules = false;
+        }
+      }
+      if (entry.name === ".git" || (kindOf(entry.path) !== "folder" && !linkedModules)) continue;
       if (entry.name === "node_modules") {
         mirrored.push(entry.path);
-        const mirror = mirrorNodeModules(join(source, rel), join(copy, rel), againstRoot ? { source, copy } : undefined);
+        let mirror: ReturnType<typeof mirrorNodeModules>;
+        try {
+          mirror = mirrorNodeModules(join(source, rel), join(copy, rel), againstRoot ? { source, copy } : undefined, also.unreadable);
+        } catch (error) {
+          // 239-R2-3: a node_modules, or a scope folder in it, the auditor may not list. The source copy leaves
+          // node_modules out and so never records it; the caller that passes `also.unreadable` records it here.
+          if (also.unreadable === undefined || !isPermissionError(error)) throw error;
+          also.unreadable(entry.path);
+          continue;
+        }
         if (rel === "") unresolved.push(...mirror.unresolvedWorkspacePkgs);
+        // 239-S1-3: judged against the root, a member's link can be unresolved too, and the caller must hear of it.
+        else if (againstRoot) unresolved.push(...mirror.unresolvedWorkspacePkgs.map((pkg) => join(rel, "node_modules", pkg)));
       } else walk(rel === "" ? entry.name : join(rel, entry.name));
     }
   };
