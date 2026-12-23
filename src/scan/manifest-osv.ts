@@ -32,7 +32,7 @@ import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { declaredSpecForReport } from "../sbom.js";
 import { curatedAdvisoryIds, osvImpact, osvVulnerableFunctions, relateMaliciousRecords, resolveOsvSeverity, upstreamRefs, type OsvInputInventory, type OsvVulnerability } from "./dependencies.js";
-import { DEV_ONLY_DECLARED, osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
+import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
 
 // ---- version algebra (npm semver, the subset a manifest specifier and an OSV event can carry) ----
 
@@ -541,7 +541,26 @@ interface ManifestOsvInput {
   curatedFindings: readonly Finding[];
 }
 
+// GitLab #3260: the free report's rollup reads both properties from each row. This producer is the one that knows a
+// manifest has no lockfile, so it states them on that manifest's curated rows, in the sentences its own rows carry. A
+// curated row drawn for another version than the pin in force (a second section's) gets no pin sentence.
+function stateManifestClaims(manifests: readonly DeclaredManifest[], curatedFindings: readonly Finding[]): void {
+  const state = (row: Finding, sentence: string): void => {
+    if (!row.evidence.includes(sentence)) row.evidence += ` ${sentence}`;
+  };
+  for (const manifest of manifests) {
+    for (const [name, spec] of Object.entries(manifest.dependencies)) {
+      const pinned = `Installed ${name}@${spec.trim().replace(/^v/, "")} falls in `;
+      for (const row of curatedFindings.filter((f) => f.dependency === name && f.location === `${manifest.path} (${name})`)) {
+        if (manifest.devOnly?.includes(name)) state(row, DEV_ONLY_DECLARED);
+        if (row.evidence.startsWith(pinned)) state(row, EXACT_PIN_UNCHECKED);
+      }
+    }
+  }
+}
+
 export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promise<Finding[]> {
+  stateManifestClaims(input.manifests, input.curatedFindings);
   const declared = input.manifests.flatMap((manifest) => Object.entries(manifest.dependencies).map(([name, raw]) => {
     // An npm alias ("npm:real-name@^1.2.3") installs the aliased package, so that is what is queried.
     // The target name is what the OSV query sends, so only a name with no scheme, path or space is read as one (GitLab #2700).

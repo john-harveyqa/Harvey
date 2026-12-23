@@ -373,6 +373,8 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // premise, not the symptom: these names are not registry packages, so the registry cannot
     // #1351 — the resolved-tree half checkInstallScripts cannot see (a dependency's OWN install
     const supplyDependency = await runRegisteredDependencyDetectors({ ...dependencyInput, priorFindings: earlyDependency.findingsByDetector }, "supply");
+    // The supply stage adds sentences to the early curated rows, and stablePaths gave the list copies of them.
+    stablePaths(earlyDependency.findings).forEach((row, at) => Object.assign(dependencyFindings[at]!, row));
     const supplyFindings = stablePaths(supplyDependency.findings);
     dependencyFindings.push(...supplyFindings);
     findings.push(...supplyFindings);

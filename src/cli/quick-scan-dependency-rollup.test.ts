@@ -225,19 +225,12 @@ describe("dependency advisories in the free report (#1543)", () => {
       const pinnedRows = freeAdvisories.filter((f) => f.evidence.includes(EXACT_PIN_UNCHECKED));
       expect(pinnedRows.length).toBeGreaterThan(0);
       const pinned = report.dependencyRollups.filter((r) => r.provenanceCaveats.some((c) => c.kind === "exact-pin-no-provenance-check"));
-      // A curated row of the same package and root carries no such sentence (GitLab #3255 curated next advisories, drawn
-      // at exact pins with no lockfile), so it sits in the rollup beside the caveat and the caveat counts only the rows
-      // that carry the sentence.
-      const pinnedIds = pinned.flatMap((r) => r.advisories.map((a) => a.id)).sort();
-      const sentenceIds = new Set(pinnedRows.map((f) => f.id));
-      const extra = pinnedIds.filter((id) => !sentenceIds.has(id));
-      expect([...sentenceIds].filter((id) => !pinnedIds.includes(id))).toEqual([]);
-      expect(extra.filter((id) => !/^DEP-(CVE|GHSA)-/.test(id))).toEqual([]);
-      const pinnedPackages = new Set(pinnedRows.map((f) => `${f.location}`));
-      expect(freeAdvisories.filter((f) => extra.includes(f.id)).filter((f) => !pinnedPackages.has(f.location))).toEqual([]);
+      // Every row of a pinned rollup carries the sentence, curated ones included (GitLab #3260).
+      expect(pinned.flatMap((r) => r.advisories.map((a) => a.id)).sort()).toEqual(pinnedRows.map((f) => f.id).sort());
+      expect(pinnedRows.some((f) => /^DEP-(CVE|GHSA)-/.test(f.id))).toBe(true);
       for (const rollup of pinned) {
         const caveat = rollup.provenanceCaveats.find((c) => c.kind === "exact-pin-no-provenance-check");
-        expect(caveat, `${rollup.package}@${rollup.version} ${rollup.source}`).toMatchObject({ rows: rollup.advisories.filter((a) => sentenceIds.has(a.id)).length });
+        expect(caveat, `${rollup.package}@${rollup.version} ${rollup.source}`).toMatchObject({ rows: rollup.advisoryCount });
       }
       const block = renderDependencyRollups(pinned).join("\n").replace(/\s+/g, " ");
       expect(block).toContain("pinned version, no provenance check possible");
