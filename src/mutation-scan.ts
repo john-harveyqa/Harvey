@@ -1558,9 +1558,13 @@ export function usesCommandRunner(config: Record<string, unknown>): boolean {
 export function perTestCoverageGap(report: StrykerReport): { status: "not-assessed"; note: string } | undefined {
   // Stryker records its resolved options, so a report that names no runner is not one Stryker wrote for this one.
   if (report.config?.testRunner === undefined || !usesCommandRunner(report.config)) return undefined;
+  // Harvey's own runs are never incremental under this runner (strykerCommandInGroup); a report handed to --report can be.
+  const ran = report.config.incremental === true && report.config.force !== true
+    ? "The report was made in Stryker's incremental mode, which under this runner repeats the earlier result of every mutant whose source did not change, whatever changed in the tests, so the score may be out of date"
+    : "Every mutant ran the whole test suite, which is slower";
   return {
     status: "not-assessed",
-    note: "The mutation score comes from Stryker's command test runner, the one that drives a node:test suite, and that runner has no per-test coverage analysis. Every mutant ran the whole test suite, which is slower; no surviving mutant is tied to a test; and code that no test reaches counts as survived, not as uncovered. Harvey's checks for never-executed code and for tests that detect nothing, and the score over covered code only, were therefore not assessed. Provenance: MEASURED, the Stryker report's own configuration. Falsifier: a mutation run under a Stryker runner that records per-test coverage (Vitest, Jest or Mocha)",
+    note: `The mutation score comes from Stryker's command test runner, the one that drives a node:test suite, and that runner has no per-test coverage analysis. ${ran}; no surviving mutant is tied to a test; and code that no test reaches counts as survived, not as uncovered. Harvey's checks for never-executed code and for tests that detect nothing, and the score over covered code only, were therefore not assessed. Provenance: MEASURED, the Stryker report's own configuration. Falsifier: a mutation run under a Stryker runner that records per-test coverage (Vitest, Jest or Mocha)`,
   };
 }
 
@@ -1568,15 +1572,18 @@ export function perTestCoverageGap(report: StrykerReport): { status: "not-assess
  * GitLab #3312: the command runner reports a mutant as survived whenever the command exits 0, also when the suite never
  * loads the mutated source (tests that run built files). A report in which nothing was detected is that case or a suite
  * that catches nothing, and holds no evidence of which, so M8 gives no score from it. Undefined when any was detected.
+ * The artifact carries Stryker's own report (`original`, the workspace root's in a root-scoped run) beside the record:
+ * with a break threshold Stryker exits 1 here, and only that report shows its readers that the run completed (247-R1-2).
  */
-export function commandRunnerNothingDetectedRecord(report: StrykerReport): { status: "partial"; note: string } | undefined {
+export function commandRunnerNothingDetected(report: StrykerReport, original: StrykerReport = report): { moduleRecord: { status: "partial"; note: string }; rawReport: StrykerReport } | undefined {
   if (perTestCoverageGap(report) === undefined) return undefined;
   const valid = validMutants(Object.values(report.files).flatMap((file) => file.mutants));
   if (valid.length === 0 || valid.some((mutant) => DETECTED.has(mutant.status))) return undefined;
-  return {
-    status: "partial",
+  const moduleRecord = {
+    status: "partial" as const,
     note: `Mutation testing gave no score: the test suite passed with every one of the ${valid.length} mutants in place. The suite ran through Stryker's command test runner, which has no per-test coverage analysis, so this result does not tell a suite that catches nothing from one that never loads the mutated source, for example tests that run built files. Provenance: MEASURED, the Stryker report. Falsifier: rerun M8 with tests that import the source files; one detected mutant gives a score`,
   };
+  return { moduleRecord, rawReport: original };
 }
 
 // Where a target's product code usually lives. Only dirs that actually exist go into the

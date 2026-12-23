@@ -7,7 +7,7 @@ import {
   applyReportedMutation,
   clientSandboxState,
   combineClientSandboxStates,
-  commandRunnerNothingDetectedRecord,
+  commandRunnerNothingDetected,
   coveredScopeLine,
   compareMutationRuns,
   detectDryRunFailure,
@@ -1096,14 +1096,23 @@ describe("node:test through Stryker's command test runner (GitLab #3312)", () =>
     expect(quality).not.toHaveProperty("mutationScoreBasedOnCoveredCode");
   });
 
+  // 247-R1-1: Harvey's own runs are never incremental here; a report handed to --report may be.
+  it("says every mutant ran only for a report that did not reuse earlier results", () => {
+    const measured = report("command", ["Killed"]);
+    const noteWith = (config: Record<string, unknown>) => perTestCoverageGap({ ...measured, config: { ...measured.config, ...config } })!.note;
+    for (const config of [{}, { incremental: false }, { incremental: true, force: true }]) expect(noteWith(config)).toContain("Every mutant ran the whole test suite");
+    expect(noteWith({ incremental: true })).not.toContain("Every mutant ran");
+    expect(noteWith({ incremental: true })).toContain("repeats the earlier result of every mutant whose source did not change");
+  });
+
   it("gives no score when no mutant in any file was detected, and one as soon as any was, in either order", () => {
-    expect(commandRunnerNothingDetectedRecord(report("command", ["Survived"], ["Survived", "Ignored"]))).toMatchObject({ status: "partial", note: expect.stringContaining("every one of the 2 mutants") });
+    expect(commandRunnerNothingDetected(report("command", ["Survived"], ["Survived", "Ignored"]))?.moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("every one of the 2 mutants") });
     for (const detected of ["Killed", "Timeout"] as const) {
-      expect(commandRunnerNothingDetectedRecord(report("command", ["Survived"], [detected]))).toBeUndefined();
-      expect(commandRunnerNothingDetectedRecord(report("command", [detected], ["Survived"]))).toBeUndefined();
+      expect(commandRunnerNothingDetected(report("command", ["Survived"], [detected]))).toBeUndefined();
+      expect(commandRunnerNothingDetected(report("command", [detected], ["Survived"]))).toBeUndefined();
     }
-    expect(commandRunnerNothingDetectedRecord(report("command", ["Ignored"]))).toBeUndefined();
-    expect(commandRunnerNothingDetectedRecord(report("vitest", ["Survived"]))).toBeUndefined();
+    expect(commandRunnerNothingDetected(report("command", ["Ignored"]))).toBeUndefined();
+    expect(commandRunnerNothingDetected(report("vitest", ["Survived"]))).toBeUndefined();
   });
 
   it.each([

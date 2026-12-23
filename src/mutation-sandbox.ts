@@ -556,11 +556,13 @@ export const STRYKER_COMMAND_PROGRAM = [
 /**
  * `config` with its command runner's command run through STRYKER_COMMAND_PROGRAM. The program is named by the variable the
  * Stryker run is given, not by its path, so the configuration two runs are compared by does not change with the run folder.
+ * Incremental mode is off whatever the client set (247-R1-1): the command runner reports no coverage, and Stryker then
+ * repeats every earlier result on unchanged source, whatever changed in the tests.
  */
 export function strykerCommandInGroup(config: Record<string, unknown>): Record<string, unknown> {
   const own = (config.commandRunner ?? {}) as { command?: unknown };
   const command = typeof own.command === "string" ? own.command : "npm test";
-  return { ...config, commandRunner: { ...own, command: `node "$HARVEY_STRYKER_COMMAND" '${command.replaceAll("'", "'\\''")}'` } };
+  return { ...config, incremental: false, commandRunner: { ...own, command: `node "$HARVEY_STRYKER_COMMAND" '${command.replaceAll("'", "'\\''")}'` } };
 }
 
 /**

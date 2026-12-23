@@ -61,10 +61,10 @@ const MUTATION_CLI_WALL_CEILING_MS = 150_000;
 const MUTATION_CLI_TEST_MS = MUTATION_CLI_WALL_CEILING_MS + 60_000;
 const mutationCliBoundCap = createBoundHitCap(1, "mutation CLI invocations");
 
-async function runMutationCli(dir: string, artifactPath: string) {
+async function runMutationCli(dir: string, artifactPath: string, flags: readonly string[] = []) {
   mutationCliBoundCap.assertRoom();
   const owned = startCpuBoundedChild({
-    command: join(ROOT, "node_modules", ".bin", "tsx"), args: [join(ROOT, "src", "cli", "mutation-scan.ts"), dir, "--out", artifactPath],
+    command: join(ROOT, "node_modules", ".bin", "tsx"), args: [join(ROOT, "src", "cli", "mutation-scan.ts"), dir, "--out", artifactPath, ...flags],
     cwd: ROOT, stallMs: MUTATION_CLI_STALL_MS, wallCeilingMs: MUTATION_CLI_WALL_CEILING_MS,
   });
   const result = await owned.result;
@@ -108,11 +108,10 @@ describe("a node:test suite through the installed Stryker's command runner (GitL
     }
     return dir;
   }
-  interface CommandRunArtifact { summary?: { overall: Record<string, number> }; findings?: unknown[]; moduleRecord: { status: string; note: string }; rawReport?: StrykerReport }
-  async function scan(dir: string): Promise<{ artifact: CommandRunArtifact; captureDir: string; stdout: string }> {
-    const captureDir = mkdtempSync(join(tmpdir(), "harvey-node-test-artifact-"));
+  interface CommandRunArtifact { summary?: { overall: Record<string, number> }; findings?: unknown[]; moduleRecord: { status: string; note: string }; rawReport?: StrykerReport; executionReceipt?: CommandExecutionReceipt }
+  async function scan(dir: string, flags: readonly string[] = [], captureDir = mkdtempSync(join(tmpdir(), "harvey-node-test-artifact-"))): Promise<{ artifact: CommandRunArtifact; captureDir: string; stdout: string }> {
     dirs.push(captureDir);
-    const cli = await runMutationCli(dir, join(captureDir, "m8.json"));
+    const cli = await runMutationCli(dir, join(captureDir, "m8.json"), flags);
     expect(cli.killed, `mutation-scan stopped for ${cli.killed}: ${cli.cause}`).toBeNull();
     expect(cli.status, cli.stderr.slice(-4000)).toBe(0);
     return { artifact: JSON.parse(readFileSync(join(captureDir, "m8.json"), "utf8")) as CommandRunArtifact, captureDir, stdout: cli.stdout };
@@ -149,8 +148,27 @@ describe("a node:test suite through the installed Stryker's command runner (GitL
     expect(html).not.toContain("% of COVERED code");
   }, MUTATION_CLI_TEST_MS);
 
-  it("gives no score and no finding for tests that run built files, where every mutant survives", async () => {
-    const { artifact } = await scan(nodeTestFixture("ESM", "../dist/sum.js"));
+  // 247-R1-1: the runner reports no coverage, so an incremental Stryker run repeats every old result on unchanged source.
+  // Asked for both ways here, by the flag and by the client's own configuration.
+  it("measures again after the tests changed, although incremental mode was asked for", async () => {
+    const dir = nodeTestFixture("ESM");
+    writeFileSync(join(dir, "stryker.config.json"), JSON.stringify({ testRunner: "command", mutate: ["src/**/*.js"], concurrency: 1, incremental: true }));
+    const before = await scan(dir, ["--incremental"]);
+    writeFileSync(join(dir, "test", "never.test.js"), 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { neverRun } from "../src/sum.js";\ntest("bounds", () => { assert.deepEqual([0, 1, 2].map(neverRun), [false, false, true]); });\n');
+    // The same output folder, where Harvey keeps the incremental file between runs.
+    const { artifact } = await scan(dir, ["--incremental"], before.captureDir);
+    expect(artifact.summary!.overall.mutationScore).toBeGreaterThan(before.artifact.summary!.overall.mutationScore!);
+    expect(artifact.rawReport?.config).toMatchObject({ incremental: false });
+    expect(JSON.stringify(artifact.executionReceipt?.command)).not.toContain("--incremental");
+    expect(artifact.moduleRecord.note).toContain("Every mutant ran the whole test suite");
+  }, MUTATION_CLI_TEST_MS * 2);
+
+  it("gives no score and no finding for tests that run built files, where every mutant survives, and keeps the report a break threshold's exit 1 is judged by (247-R1-2)", async () => {
+    const dir = nodeTestFixture("ESM", "../dist/sum.js");
+    writeFileSync(join(dir, "stryker.config.json"), JSON.stringify({ testRunner: "command", mutate: ["src/**/*.js"], concurrency: 1, thresholds: { high: 80, low: 60, break: 50 } }));
+    const { artifact } = await scan(dir);
+    expect(artifact.executionReceipt?.outcome).toMatchObject({ state: "exited", exitCode: 1 });
+    expect(artifact.rawReport?.files).toBeDefined();
     expect(artifact.moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("tests that run built files") });
     expect(artifact.summary).toBeUndefined();
     expect(artifact.findings).toBeUndefined();

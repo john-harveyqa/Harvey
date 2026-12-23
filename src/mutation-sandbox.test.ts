@@ -156,8 +156,8 @@ describe("the program that runs the command of Stryker's command runner (GitLab 
     expect(run.status).toBe(7);
   });
 
-  it("wraps Stryker's default command when the configuration names none, and keeps the other options", () => {
-    expect(strykerCommandInGroup({ mutate: ["src/a.js"] })).toEqual({ mutate: ["src/a.js"], commandRunner: { command: `node "$HARVEY_STRYKER_COMMAND" 'npm test'` } });
+  it("wraps Stryker's default command when the configuration names none, keeps the other options and turns incremental mode off (247-R1-1)", () => {
+    expect(strykerCommandInGroup({ mutate: ["src/a.js"], incremental: true })).toEqual({ mutate: ["src/a.js"], incremental: false, commandRunner: { command: `node "$HARVEY_STRYKER_COMMAND" 'npm test'` } });
   });
 });
 

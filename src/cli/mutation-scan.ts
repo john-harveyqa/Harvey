@@ -139,7 +139,7 @@ import {
   applyReportedMutation,
   clientSandboxState,
   combineClientSandboxStates,
-  commandRunnerNothingDetectedRecord,
+  commandRunnerNothingDetected,
   detectDryRunFailure,
   detectNoTestSuite,
   detectRootWorkspaceTestSuite,
@@ -946,6 +946,7 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   // GitLab #3312: the scaffold's node:test command and a client's own command-runner configuration alike.
   const command = usesCommandRunner(cfg);
   if (command) writeFileSync(join(root, STRYKER_COMMAND_FILE), STRYKER_COMMAND_PROGRAM);
+  if (command && (incremental || cfg.incremental === true)) console.error("⚠ M8: incremental mode is off for this run. Stryker's command test runner reports no coverage, so an incremental run would repeat old results whatever changed in the tests; every mutant runs again (GitLab #3312)");
   writeFileSync(redirectedPath, JSON.stringify(command ? strykerCommandInGroup(redirected) : redirected, null, 2) + "\n");
   return { cfgPath: redirectedPath, scratchRoot: root };
 }
@@ -1751,11 +1752,14 @@ interface StrykerRunResult {
 function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string, protectedRoot: string, extraArgs: readonly string[] = []): StrykerRunResult {
   originalStrykerReportPath = undefined;
   strykerWorkFolder = workFolder;
+  const commandProgram = join(workFolder, STRYKER_COMMAND_FILE);
+  // 247-R1-1: never incremental under the command runner (strykerCommandInGroup), so the flag is not passed on either.
+  const incrementalRun = incremental && !existsSync(commandProgram);
   const strykerArgs = ["run"];
   if (cfgPath) strykerArgs.push(cfgPath);
   strykerArgs.push(...extraArgs);
   if (concurrency) strykerArgs.push("--concurrency", concurrency);
-  if (incremental) strykerArgs.push("--incremental");
+  if (incrementalRun) strykerArgs.push("--incremental");
 
   if (cfgPath) warnIfNotPerTest(cfgPath);
 
@@ -1782,7 +1786,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter"]) delete selectionConfig[key];
   const comparisonIdentity = {
     sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readFileSync(resolve(cwd, path))) ?? "unreadable")]))),
-    selectionSha256: sha256Text(JSON.stringify({ config: selectionConfig, concurrency: concurrency ?? null, incremental, timeout: "no-parent-timeout" })),
+    selectionSha256: sha256Text(JSON.stringify({ config: selectionConfig, concurrency: concurrency ?? null, incremental: incrementalRun, timeout: "no-parent-timeout" })),
     toolchainSha256: sha256Text(JSON.stringify({ node: process.version, stryker: installedPackageVersion(cwd, "@stryker-mutator/core"), vitest: installedPackageVersion(cwd, "vitest"), executableSha256: existsSync(strykerBin) ? sha256Text(readFileSync(strykerBin)) : null })),
   };
   const toolchainVersions = { stryker: installedPackageVersion(cwd, "@stryker-mutator/core"), vitest: installedPackageVersion(cwd, "vitest") };
@@ -1796,7 +1800,6 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   const access = suiteReadAccess([protectedRoot, cwd]);
   let network: ClientNetwork = "none";
   let loggingGrants: Record<string, string> = {};
-  const commandProgram = join(workFolder, STRYKER_COMMAND_FILE);
   const commandGrants: Record<string, string> = existsSync(commandProgram) ? { HARVEY_STRYKER_COMMAND: commandProgram } : {};
   let loggingFd: number | undefined;
   const preloadToken = randomUUID();
@@ -1833,7 +1836,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   } finally {
     launch.cleanup();
   }
-  if (incremental && launch.sandboxed) {
+  if (incrementalRun && launch.sandboxed) {
     // 431-S1-1: the run may have left a link to any file at the staged path; only a regular file in the work folder is
     // copied back to the store.
     let bytes: Buffer | undefined;
@@ -2541,8 +2544,8 @@ if (strykerExecution) {
   if (executionFailure) degradeExit(executionFailure);
 }
 // GitLab #3312: before any score or finding is shaped, because this report supports neither.
-const nothingDetected = commandRunnerNothingDetectedRecord(rawReport);
-if (nothingDetected) emitAndExit({ moduleRecord: nothingDetected }, `✗ M8: ${nothingDetected.note}`);
+const nothingDetected = commandRunnerNothingDetected(rawReport, rootScopedComparison?.report);
+if (nothingDetected) emitAndExit(nothingDetected, `✗ M8: ${nothingDetected.moduleRecord.note}`);
 const nativeComparisons = new Map<string, NativeMutationComparison>();
 // A replay proves only what its bound report contains. A live run can additionally reproduce a
 // suspect mutant with the native runner against an isolated copy of the same target and selection.

@@ -41,7 +41,7 @@ import { parseAdvisorFindings } from "./perf-scan.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { detectDryRunFailure, dryRunFailureFinding, dryRunFailureModuleRecord } from "./mutation-scan.js";
+import { commandRunnerNothingDetected, detectDryRunFailure, dryRunFailureFinding, dryRunFailureModuleRecord } from "./mutation-scan.js";
 import { runStubCheck, stubCheckInterruptedModuleRecord, stubSurvivalFindings, type StubRunReceipt } from "./stub-check.js";
 import { toSarif } from "./sarif.js";
 import { knipNoJavaScriptSourceFinding, knipUnavailableFinding } from "./quality-scan.js";
@@ -1385,6 +1385,19 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     const m8 = recorded.find((r) => r.module === "M8");
     expect(m8?.status).toBe("ran");
     expect(findings.map((f) => f.id)).toContain("M8-00");
+  });
+
+  // 247-R1-2: a client's own `thresholds.break` makes Stryker exit 1 on a 0% score, and the row takes that exit for a
+  // completed run only from the report the artifact carries.
+  it("M8 — a command-runner run in which nothing was detected leads with that reason, also when a break threshold made Stryker exit 1", async () => {
+    const survivor = (id: string) => ({ id, mutatorName: "BooleanLiteral", status: "Survived" as const, testsCompleted: 1, location: { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } } });
+    const output = commandRunnerNothingDetected({ config: { testRunner: "command", thresholds: { break: 50 } }, files: { "src/a.js": { mutants: [survivor("1"), survivor("2")] } } })!;
+    const executionReceipt = createCommandExecutionReceipt({ invocationId: "break", command: { executable: "stryker", argv: ["run"], cwd: "/target" }, target: { identity: "target", value: "snapshot" }, toolchain: [{ name: "StrykerJS", version: "9.6.1" }], configuration: { identity: "selection", value: "src/a.js" }, startedAt: "2026-12-23T00:00:00.000Z", finishedAt: "2026-12-23T00:00:01.000Z", stdout: "", stderr: "", outcome: { state: "exited", exitCode: 1, signal: null } });
+    const artifact = { ...output, executionReceipt };
+    const { recorded } = await runAudit(AUDIT_RUNNERS, ctx({ captureDir: "/capture", readArtifact: () => artifact, exec: async (_c, argv) => (argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv)) }));
+    const m8 = recorded.find((r) => r.module === "M8");
+    expect(m8).toMatchObject({ status: "partial", reason: expect.stringContaining("Mutation testing gave no score") });
+    expect(m8?.reason).not.toContain("did not complete an accepted execution");
   });
 
   // #504: the coverage-honesty guard — a scoped mutation run emits its summary AND a partial
