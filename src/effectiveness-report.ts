@@ -16,8 +16,26 @@
 // rendered report (report-template/sections.mjs). Rows are compared by identity and content.
 
 import { createHash } from "node:crypto";
-import { AUDIT_MODULES, MODULES, type AuditModule } from "./audit-coverage.js";
+import type { AuditModule } from "./audit-coverage.js";
 import { PRODUCER_TIERS, type ProducerTier } from "./effectiveness-schema.js";
+
+// The ten modules in report order, with the names of the coverage ledger (MODULES in
+// src/audit-coverage.ts). They are repeated here because src/findings.ts admits this section, and
+// audit-coverage.ts reads the repository's execution log when it loads: a copy of src/ alone must
+// still be able to load the findings schema. src/effectiveness-report.test.ts fails when the two differ.
+const MODULE_NAMES: Record<AuditModule, string> = {
+  M1: "Multi-tenant security",
+  M2: "Local pen-test (dynamic)",
+  M3: "Hotspot analysis",
+  M4: "Duplication",
+  M5: "Slop / dead code",
+  M6: "Simplification / maintainability",
+  M7: "Performance",
+  M8: "Test quality",
+  M9: "App Router boundary/rendering",
+  M10: "Data classification (PII/PHI/PCI)",
+};
+const AUDIT_MODULES = Object.keys(MODULE_NAMES) as AuditModule[];
 
 /** The upstream artifact schema this delivery understands (EFFECTIVENESS_RESULT_SCHEMA). */
 const SUPPORTED_RESULT_SCHEMA = 1;
@@ -470,9 +488,9 @@ const percent = (numerator: number, denominator: number): string => (numerator =
 const TIER_LABEL: Record<ProducerTier, string> = { free: "free tier", connected: "connected tier", dynamic: "dynamic tier", paid: "paid tier" };
 
 export const EFFECTIVENESS_CELL_LABEL: Record<CellState, string> = { scored: "Scored", "partially-scored": "Partly scored", "scored-by-venue": "Scored elsewhere, no rate here", "not-assessed": "Not assessed", "not-applicable": "Not applicable" };
-export const EFFECTIVENESS_MODULES = AUDIT_MODULES;
+export const EFFECTIVENESS_MODULES: readonly AuditModule[] = AUDIT_MODULES;
 export const EFFECTIVENESS_TIERS = PRODUCER_TIERS;
-export const effectivenessModuleTitle = (module: AuditModule): string => `${module} ${MODULES[module].name}`;
+export const effectivenessModuleTitle = (module: AuditModule): string => `${module} ${MODULE_NAMES[module]}`;
 
 /** The one line a reader scans: the state, and for a score every rate with the counts behind it. */
 export function effectivenessHeadline(row: EffectivenessRowV1): string {

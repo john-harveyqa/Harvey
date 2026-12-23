@@ -7,7 +7,7 @@
 // delivered or accounted for, and the report says so.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -322,6 +322,21 @@ describe("effectiveness summary printed by the audit run", () => {
     expect(lines).toContain(`    ${effectivenessHeadline(section.rows.find((row) => row.id === "M6/connected/seeded-gap")!)}`);
     expect(lines.filter((line) => line.startsWith(" "))).toHaveLength(section.rows.filter((row) => row.state !== "not-applicable").length);
     expect(formatEffectivenessSummary(withheld(sectionOf((a) => { a.schema = 2; })))).toEqual(EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (effectiveness-result-schema-unsupported)`));
+  });
+
+  it("names the ten modules as the coverage ledger does, in its order", () => {
+    expect(EFFECTIVENESS_MODULES).toEqual(AUDIT_MODULES);
+    expect(EFFECTIVENESS_MODULES.map(effectivenessModuleTitle)).toEqual(AUDIT_MODULES.map((module) => `${module} ${MODULES[module].name}`));
+  });
+
+  // src/cli/dry-run-registry-input-cli.test.ts runs the dry-run from a copy of src/ with no
+  // execution log beside it; a value import of audit-coverage.ts from the findings schema broke it.
+  it("keeps the findings schema loadable from a copy of src/ alone: no value import of the coverage ledger", () => {
+    const source = readFileSync(new URL("./effectiveness-report.ts", import.meta.url), "utf8");
+    const valueImports = [...source.matchAll(/^import (?!type )[^;]*from "(\.[^"]+)";$/gm)].map((match) => match[1]);
+    expect(valueImports).toEqual(["./effectiveness-schema.js"]);
+    const schema = readFileSync(new URL("./effectiveness-schema.ts", import.meta.url), "utf8");
+    expect([...schema.matchAll(/^import (?!type )[^;]*from "(\.[^"]+)";$/gm)].map((match) => match[1])).toEqual([]);
   });
 
   it("compares rows whatever order their keys are written in", () => {
