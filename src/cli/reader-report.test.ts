@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./ci-context-test-support.js";
 import { storedObjectsGit } from "../client-git.js";
-import { runningCodeRefusal, runReaderReport, type ReaderReportDeps } from "../reader-report.js";
+import { runningCodeRefusal, runReaderReport, type FileReaders, type ReaderReportDeps } from "../reader-report.js";
 import { importClosure } from "../review-scope.js";
 import { parseManifest, type Manifest } from "../test-deps.js";
 
@@ -133,6 +133,37 @@ describe("reader-report run (GitLab #2695)", () => {
     const none = await check(registryHead, [{ file: REGISTRY, readers: [] }], { manifest: "no credential" });
     expect(none.code).toBe(2);
     expect(none.stderr.join("\n")).toContain("no manifest: no credential");
+  });
+});
+
+describe("the template names every reader the check requires (GitLab #3330)", () => {
+  const WHOLE = "src/whole-tree.test.ts";
+  const SPAWNER = "src/python-child.test.ts";
+  const LISTER = "src/scan/lister.test.ts";
+  const wide: Manifest = parseManifest(JSON.stringify({ ...manifest, tests: { ...manifest.tests, [WHOLE]: row({ content: ["src"] }), [SPAWNER]: row({ opaque: ["python3"] }), [LISTER]: row({ lists: ["src/scan"] }) } }));
+
+  async function run(mode: "check" | "template", head: string, report = "") {
+    return runReaderReport({ mode, base, head, main: "main", report: "report.json" }, { git: storedObjectsGit(repo), manifest: async () => ({ manifest: wide }), readReport: () => report });
+  }
+
+  it("lists under readers or broadReaders exactly what an empty report is failed for, and the filled skeleton passes", async () => {
+    for (const head of [registryHead, addsHead, deletesHead]) {
+      const printed = await run("template", head);
+      const rows = (JSON.parse(printed.stdout.join("\n")) as { reader_report: FileReaders[] }).reader_report;
+      const listed = rows.flatMap((r) => [...r.readers.map((e) => e.test), ...(r.broadReaders ?? [])].map((test) => `${r.file} <- ${test}`));
+      const required = (await run("check", head, JSON.stringify(rows.map((r) => ({ file: r.file, readers: [] }))))).stderr.map((line) => line.slice("FAIL     ".length).split(":")[0]!);
+      expect(listed.sort()).toEqual(required.sort());
+      expect(rows.flatMap((r) => r.broadReaders ?? [])).toContain(WHOLE);
+      const left = rows.reduce((sum, r) => sum + (r.broadReaders ?? []).length, 0);
+      expect(printed.stderr.join("\n")).toContain(`${left} broad reader(s) left under`);
+      const filled = rows.map((r) => ({ ...r, broadReason: "hosted", readers: r.readers.map((e) => ({ ...e, reason: "hosted" })) }));
+      expect((await run("check", head, JSON.stringify(filled))).code).toBe(0);
+    }
+  });
+
+  it("requires the test that lists a deleted file's directory", async () => {
+    const without = await run("check", deletesHead, JSON.stringify([{ file: REGISTRY, readers: [ok(MEMBRANE)], broadReason: "hosted" }]));
+    expect(without.stderr).toEqual([`FAIL     ${REGISTRY} <- ${LISTER}: reader not in the report`]);
   });
 });
 

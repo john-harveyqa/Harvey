@@ -612,12 +612,13 @@ export function selectTests(
  * The light-suite files whose measured inputs include `path`, with why (GitLab #2375): the same edges
  * the selection reads, without its always-FULL rules, so an executor can run exactly the readers of a
  * toolchain file such as package.json one at a time instead of the whole suite. A path the trace
- * never saw is a new file, so the tests that list its directory read it too. `everyChange` is false
- * to leave out the rows that depend on every change (`repo` and `opaque` markers).
+ * never saw is a new file, so the tests that list its directory read it too; so do they when `removed`
+ * says the path no longer exists (GitLab #3330). `everyChange` is false to leave out the rows that
+ * depend on every change (`repo` and `opaque` markers).
  */
-export function testReaders(manifest: Manifest, path: string, everyChange = true): Map<string, string[]> {
+export function testReaders(manifest: Manifest, path: string, everyChange = true, removed = false): Map<string, string[]> {
   const out = new Map<string, string[]>();
-  const status = Object.hasOwn(manifest.paths, path) ? "M" : "A";
+  const status = removed ? "D" : Object.hasOwn(manifest.paths, path) ? "M" : "A";
   for (const [test, reasons] of dependents(manifest, [{ path, status }]).files) {
     const kept = reasons.filter((reason) => everyChange || reason.path !== "*");
     if (kept.length > 0) out.set(test, kept.map((reason) => reason.why));
