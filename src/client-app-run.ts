@@ -12,8 +12,8 @@ import { closeSync, existsSync, openSync, rmSync } from "node:fs";
 import { readEntriesLstatSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { clientChildEnv } from "./client-child-env.js";
 import { copyBuildRoot, type InstallBound, InstallCopyError, type InstallCopyReach, isWorkspacePackage, ownedPrefix, registerCopy, releaseCopy, sweepDeadOwnerCopies } from "./client-install.js";
-import { type ClientSandbox, ClientSandboxRefusal, type LocalPorts, realOrSelf, sandboxedClientRun } from "./client-sandbox.js";
-import { checkoutMarkerFiles, findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, readChildFile, runFolderIntact, suiteReadAccess } from "./mutation-sandbox.js";
+import { type ClientSandbox, ClientSandboxRefusal, type LocalPorts, realOrSelf, realPathOf, sandboxedClientRun } from "./client-sandbox.js";
+import { checkoutMarkerFiles, encodedNames, findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, readChildFile, runFolderIntact, suiteReadAccess } from "./mutation-sandbox.js";
 import { judgeServiceBinds, type ListenRead } from "./pentest/app-bind.js";
 import type { PortHolder } from "./port-hold.js";
 import { relativizeRunPaths } from "./terminal-text.js";
@@ -248,7 +248,10 @@ export function stageBuildCopy(target: string, bound: InstallBound, prefix: stri
     const above = suiteReadAccess([staged.root]).readTrees.filter((tree) => tree !== staged.root);
     const outside = packagesOutsideAccess(staged.root, { readTrees: [join(staged.root, "node_modules"), ...above] });
     if (outside !== undefined) throw new BuildCopyError(outside.replace("so the client's tests were not run", `so the ${step} was not run`));
-    mirrorEveryNodeModules(staged.root, copy, mirrored, true);
+    // GitLab #3317: a link that opens but does not resolve is left out of the copy, so the step stops and names it. One to
+    // workspace source the copy leaves out still leads to the original, as it did (workspacePackageTargets).
+    const leftOut = mirrorEveryNodeModules(staged.root, copy, mirrored).filter((link) => realPathOf(join(staged.root, link)) === undefined);
+    if (leftOut.length) throw new BuildCopyError(`the target's node_modules holds ${leftOut.length} link(s) whose real path the operating system does not resolve (${encodedNames(leftOut)}), which Harvey does not follow, so the ${step} was not run`);
     const packages = workspacePackageTargets(staged.root, mirrored);
     const trees = [...new Set([...mirrored, ...packages, ...above, ...checkoutMarkerFiles(staged.root, mirrored)])];
     // The original workspace package folders are read for their code only: their .git, package-manager state and .env

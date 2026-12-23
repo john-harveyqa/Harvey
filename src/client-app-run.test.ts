@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
 import { assignServicePorts, BuildCopyError, describeStepNetwork, loopbackUrlPorts, runClientStep, sandboxDenialLine, sandboxStepNote, settleServicePorts, stageBuildCopy, startClientApp } from "./client-app-run.js";
 import { releaseCopy } from "./client-install.js";
 import { type ClientSandbox, clientSandbox } from "./client-sandbox.js";
@@ -264,6 +265,34 @@ describe.runIf(SEATBELT)("the stand-ups' and Lighthouse's app steps, enforced (G
       expect(token.output).not.toContain("glpat-FAKE2450TOKEN");
       expect(cat(clientSandbox(), join(staged.appDir, "node_modules", "left-pad", "package.json"))).toEqual({ ok: true, output: '{"name":"left-pad"}' });
       expect(cat(NONE, join(target, ".git", "config")).output).toContain("glpat-FAKE2450TOKEN");
+    } finally {
+      releaseCopy(staged.copy);
+    }
+  });
+
+  // GitLab #3317: a package the system opens but does not resolve is not in the copy, so the step is refused, naming it,
+  // rather than failing on a missing module. The path-length limit this needs is macOS's; Linux resolves the same chain.
+  it.runIf(process.platform === "darwin")("refuses a copy whose installed links do not resolve, naming the root's and a member's", () => {
+    const target = fresh("harvey-2450-target-");
+    writeFileSync(join(target, "package.json"), '{"name":"client"}');
+    for (const dir of ["node_modules/left-pad", "packages/a/node_modules", "vendor/node_modules"]) mkdirSync(join(target, dir), { recursive: true });
+    withOverlongPath(join(target, "vendor", "node_modules"), join(target, "vendor"), (via) => {
+      symlinkSync(`../vendor/node_modules/${via}`, join(target, "node_modules", "far"));
+      symlinkSync(`../../../vendor/node_modules/${via}`, join(target, "packages", "a", "node_modules", "far away"));
+      expect(() => stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-2450-build-", "build")).toThrow(
+        "the target's node_modules holds 2 link(s) whose real path the operating system does not resolve (node_modules/far, packages/a/node_modules/far%20away), which Harvey does not follow, so the build was not run");
+    });
+  });
+
+  // GitLab #3324.
+  it("finishes on a link pair in the root's and a member's node_modules", () => {
+    const target = fresh("harvey-2450-target-");
+    writeFileSync(join(target, "package.json"), '{"name":"client"}');
+    for (const dir of ["node_modules", "packages/a/node_modules"]) plantLinkPair(join(target, dir), join(target, "x"));
+    for (const dir of ["k", "y"]) writeFileSync(join(target, "x", dir, "index.js"), "module.exports = 1;\n");
+    const staged = finishes(() => stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-2450-build-", "build"));
+    try {
+      for (const dir of ["node_modules", "packages/a/node_modules"]) expect(realpathSync.native(join(staged.copy, dir, "k"))).toBe(join(staged.copy, "x", "k"));
     } finally {
       releaseCopy(staged.copy);
     }

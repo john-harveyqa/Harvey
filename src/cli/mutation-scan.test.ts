@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Finding, ReportMeta } from "../findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
+import { plantLinkPair, withOverlongPath } from "../__tests__/client-links.js";
 import { readNamesSafe, statSafe } from "../fs-walk.js";
 import { clientSandbox } from "../client-sandbox.js";
 import { sandboxNotAssessedModuleRecord, testQualityFromArtifact, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
@@ -865,6 +866,185 @@ fs.writeFileSync(cfg.jsonReporter.fileName, ${MINIMAL_REPORT_JSON});
     if (mode === "stub") expect(parsed).toMatchObject({ runs: [], moduleRecord: { status: "partial", note: expect.stringContaining("workspace") } });
     else if (mode === "ts7") expect(parsed).toMatchObject({ moduleRecord: { status: "partial", note: expect.stringContaining("workspace") } });
     else expect(parsed.lineCoverage).toMatchObject({ status: "partial", reason: expect.stringContaining("workspace") });
+  });
+});
+
+// GitLab #3313, #3315, #3317, #3323: the node_modules links of the target in the copies the stub check and Stryker run in.
+describe("node_modules links in M8's copies (GitLab #3313, child process)", () => {
+  const SEATBELT = clientSandbox().kind === "seatbelt";
+  const SOURCES = { "src/add.ts": "export function add(a: number, b: number): number {\n  return a + b;\n}\n", "src/add.test.ts": REAL_SPEC };
+  type Output = { runs: { receipt: { state: string; exitCode: number | null; stderrTail?: string } }[]; findings: unknown[]; baselineFailed: boolean; moduleRecord?: { status: string; note: string }; nodeModulesLinksNotMirrored?: string[]; lineCoverage?: { status: string } };
+
+  function link(repo: string, path: string, leadsTo: string): void {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    symlinkSync(leadsTo, join(repo, path));
+  }
+
+  function outsideFolder(): string {
+    const folder = mkdtempSync(join(tmpdir(), "harvey-m8-outside-"));
+    dirs.push(folder);
+    mkdirSync(join(folder, "inner"));
+    writeFileSync(join(folder, "payroll-names.txt"), "x");
+    return folder;
+  }
+
+  // A stand-in Stryker that puts what `probe` evaluates to in the report's projectRoot, which reaches the artifact.
+  function strykerIn(repo: string, modules: string, probe: string): void {
+    mkdirSync(join(repo, modules, ".bin"), { recursive: true });
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/add.ts"] }));
+    const binary = join(repo, modules, ".bin", "stryker");
+    writeFileSync(binary, `#!/usr/bin/env node
+const fs = require("node:fs"), path = require("node:path");
+const lists = (folder) => { try { return fs.readdirSync(folder).sort().join(","); } catch (error) { return error.code; } };
+const report = JSON.parse(${MINIMAL_REPORT_JSON});
+report.projectRoot = "SEEN " + JSON.stringify(${probe});
+const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+fs.mkdirSync(path.dirname(cfg.jsonReporter.fileName), { recursive: true });
+fs.writeFileSync(cfg.jsonReporter.fileName, JSON.stringify(report));
+`);
+    chmodSync(binary, 0o755);
+  }
+  const seen = (out: string): unknown => JSON.parse((JSON.parse(out) as { rawReport: { projectRoot: string } }).rawReport.projectRoot.replace("SEEN ", ""));
+
+  it("mirrors a root-linked member's own node_modules in Stryker's copy, writing nothing into the target", async () => {
+    const repo = fixtureRepo({ ...SOURCES, "packages/foo/index.js": "module.exports = require('dep');\n", "packages/foo/node_modules/dep/index.js": "module.exports = 'foo-dep';\n" });
+    link(repo, "node_modules/foo", "../packages/foo");
+    strykerIn(repo, "node_modules", `[require(path.resolve("node_modules/foo")), fs.realpathSync("node_modules/foo") === path.join(fs.realpathSync("."), "packages/foo"), fs.lstatSync("packages/foo/node_modules").isDirectory()]`);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    expect(seen(out)).toEqual(["foo-dep", true, true]);
+    expect(readNamesSafe(join(repo, "packages", "foo", "node_modules"))).toEqual(["dep"]);
+  });
+
+  it("mirrors a root node_modules that is a link to a folder in Stryker's copy", async () => {
+    const repo = fixtureRepo({ ...SOURCES, "installed/root-dep/index.js": "module.exports = 'root-dep';\n" });
+    link(repo, "node_modules", "installed");
+    strykerIn(repo, "installed", `[lists("node_modules"), fs.lstatSync("node_modules").isDirectory()]`);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    expect(seen(out)).toEqual([".bin,root-dep", true]);
+  });
+
+  it("stops Stryker's run on a member's link to source its copy leaves out, naming the link", async () => {
+    const repo = fixtureRepo({ ...SOURCES, ".stryker-tmp/old/index.js": "", "packages/foo/index.js": "" });
+    link(repo, "packages/foo/node_modules/old", "../../../.stryker-tmp/old");
+    strykerIn(repo, "node_modules", "[]");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as Output).moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("packages/foo/node_modules/old") });
+  });
+
+  it.runIf(SEATBELT)("names a member's link that leads outside the target in Stryker's artifact and does not mirror it", async () => {
+    const outside = outsideFolder();
+    const repo = fixtureRepo({ ...SOURCES, "packages/foo/index.js": "" });
+    link(repo, "packages/foo/node_modules", outside);
+    link(repo, "packages/zoo/node_modules", "../foo/node_modules/inner/..");
+    writeFileSync(join(repo, "packages/zoo/index.js"), "");
+    strykerIn(repo, "node_modules", `[lists("packages/foo/node_modules"), lists("packages/zoo/node_modules")]`);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    expect(seen(out)).toEqual(["ENOENT", "ENOENT"]);
+    expect((JSON.parse(out) as Output).nodeModulesLinksNotMirrored).toEqual(["packages/foo/node_modules", "packages/zoo/node_modules"]);
+    expect(out).not.toContain("payroll-names");
+  });
+
+  // With no sandbox to refuse it, the write through a root link to a member reached the client's own folder.
+  it("keeps what the line-coverage run writes beside a member's packages out of the target", async () => {
+    sandboxOff();
+    const repo = fixtureRepo({ ...SOURCES, "packages/foo/index.js": "", "packages/foo/node_modules/dep/index.js": "", "packages/gone/index.js": "", "vite.config.ts": "export default { build: { outDir: 'excluded' } };\n", "excluded/index.ts": "export const excluded = true;\n" });
+    link(repo, "node_modules/foo", "../packages/foo");
+    // GitLab #3316 is open: a member's link to source the copy leaves out does not stop this run.
+    link(repo, "packages/gone/node_modules/out", "../../../excluded");
+    mkdirSync(join(repo, "node_modules", ".bin"));
+    const vitest = join(repo, "node_modules", ".bin", "vitest");
+    writeFileSync(vitest, `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.writeFileSync("node_modules/foo/node_modules/.runner-cache", fs.readdirSync("node_modules/foo/node_modules").join(","));
+const dir = process.argv.find((a) => a.includes("Directory=")).split("=")[1];
+fs.writeFileSync(dir + "/coverage-summary.json", JSON.stringify({ total: { lines: { total: 10, covered: 8, skipped: 0, pct: 80 } } }));
+`);
+    chmodSync(vitest, 0o755);
+    const report = join(repo, "raw.json");
+    writeFileSync(report, `{ "schemaVersion": "1", "files": { "src/add.ts": { "mutants": [] } } }`);
+    const { status, out } = await runCli(repo, ["--report", report]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as Output).lineCoverage).toEqual({ status: "ran" });
+    expect(readNamesSafe(join(repo, "packages", "foo", "node_modules"))).toEqual(["dep"]);
+  });
+
+  it("catches a deletion the test reaches through a package that links back to the root", async () => {
+    const repo = fixtureRepo({ ...SOURCES, "packages/testkit/index.js": "module.exports = require('node:fs').readFileSync(require.resolve('mylib/src/add.ts'), 'utf8');\n", "suite.cjs": "if (!require('testkit').includes('return a + b')) { console.error('add is broken'); process.exit(1); }\n" });
+    link(repo, "node_modules/testkit", "../packages/testkit");
+    link(repo, "packages/testkit/node_modules/mylib", "../../..");
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.runs.map((run) => run.receipt)).toEqual([expect.objectContaining({ exitCode: 1, stderrTail: "add is broken" })]);
+    expect(parsed.findings).toEqual([]);
+  });
+
+  it.runIf(SEATBELT)("measures a target named by a link, sandboxed: the stub check, Stryker and line coverage", async () => {
+    const repo = fixtureRepo({ ...SOURCES, "node_modules/root-dep/index.js": "module.exports = 'root-dep';\n", "suite.cjs": "require('root-dep');\n" });
+    strykerIn(repo, "node_modules", `require(path.resolve("node_modules/root-dep"))`);
+    const vitest = join(repo, "node_modules", ".bin", "vitest");
+    writeFileSync(vitest, `#!/usr/bin/env node
+require(require("node:path").resolve("node_modules/root-dep"));
+const dir = process.argv.find((a) => a.includes("Directory=")).split("=")[1];
+require("node:fs").writeFileSync(dir + "/coverage-summary.json", JSON.stringify({ total: { lines: { total: 10, covered: 8, skipped: 0, pct: 80 } } }));
+`);
+    chmodSync(vitest, 0o755);
+    const named = `${repo}-link`;
+    symlinkSync(repo, named);
+    dirs.push(named);
+    const stub = JSON.parse((await runCli(named, ["--stub-check", "--test-cmd", "node suite.cjs"])).out) as Output;
+    expect(stub.moduleRecord?.note).toBeUndefined();
+    expect(stub.runs).toHaveLength(1);
+    const { out } = await runCli(named, []);
+    expect(seen(out)).toBe("root-dep");
+    expect((JSON.parse(out) as Output).lineCoverage).toEqual({ status: "ran" });
+  });
+
+  // The CLI in one process that is killed when it has not finished: a link pair that loops holds it past any signal handler.
+  function runKilledLate(repo: string): { finished: boolean; out: string } {
+    const result = join(repo, "m8-out.json");
+    const child = spawnSync(process.execPath, ["--import", "tsx", CLI, repo, "--stub-check", "--test-cmd", "node suite.cjs", "--out", result], { cwd: REPO_ROOT, stdio: "ignore", timeout: 20_000, killSignal: "SIGKILL" });
+    return { finished: child.status === 0, out: existsSync(result) ? readFileSync(result, "utf8") : "" };
+  }
+
+  // GitLab #3324: before, the stub check never ended and wrote no artifact.
+  it.each([["the root's", "node_modules"], ["a member's", "packages/foo/node_modules"]])("finishes on a link pair in %s node_modules", (_whose, folder) => {
+    const repo = fixtureRepo({ ...SOURCES, "x/y/index.js": "", "x/k/index.js": "module.exports = 1;\n", "packages/foo/index.js": "", "suite.cjs": `require("./${folder}/k");\n` });
+    plantLinkPair(join(repo, folder), join(repo, "x"));
+    const { finished, out } = runKilledLate(repo);
+    expect(finished).toBe(true);
+    expect(JSON.parse(out) as Output).toMatchObject({ baselineFailed: false, runs: [expect.anything()] });
+  });
+
+  // GitLab #3317: the path-length limit this needs is macOS's (1024 bytes); Linux resolves the same chain.
+  it.runIf(SEATBELT)("refuses a root node_modules link whose real path does not resolve, showing none of its names", () => {
+    const outside = outsideFolder();
+    const repo = fixtureRepo({ ...SOURCES, "vendor/node_modules/real/index.js": "", "suite.cjs": "console.error('SEEN ' + require('node:fs').readdirSync('node_modules'));\nprocess.exit(1);\n" });
+    withOverlongPath(join(repo, "vendor", "node_modules"), outside, (via) => {
+      link(repo, "node_modules", `vendor/node_modules/${via}`);
+      expect(readNamesSafe(join(repo, "node_modules"))).toContain("payroll-names.txt");
+      const { out } = runKilledLate(repo);
+      expect(out).toContain("whose real path the operating system does not resolve");
+      expect(out).not.toContain("payroll-names");
+    });
+  });
+
+  // GitLab #3317: `<link>/..` in the root's place, judged by its text as inside the target.
+  it.runIf(SEATBELT).each(["--stub-check", "Stryker"])("refuses a root node_modules the system follows out of the target, showing none of its names (%s)", async (mode) => {
+    const outside = outsideFolder();
+    const repo = fixtureRepo({ ...SOURCES, "suite.cjs": "console.error('SEEN ' + require('node:fs').readdirSync('node_modules'));\nprocess.exit(1);\n" });
+    link(repo, "vendor/node_modules/hop", join(outside, "inner"));
+    link(repo, "node_modules", "vendor/node_modules/hop/..");
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/add.ts"] }));
+    const { status, out } = await runCli(repo, mode === "Stryker" ? [] : ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    expect(out).toContain("is a link to a folder outside the target");
+    expect(out).not.toContain("payroll-names");
   });
 });
 

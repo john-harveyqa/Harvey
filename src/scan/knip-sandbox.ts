@@ -26,10 +26,10 @@
 // code and which of its TypeScript settings and imports name a file outside the audited folder (outwardKnipReferences).
 // On a host with no sandbox the client's configuration is not run at all: quality-scan falls back to the reduced
 // tier (plugins off, Harvey's own static configuration), unless the operator declared the checkout trusted.
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import ts from "typescript";
-import { type ClientSandbox, OPENSSL_CONF, detectClientSandbox, packageClosure, realOrSelf } from "../client-sandbox.js";
+import { type ClientSandbox, OPENSSL_CONF, detectClientSandbox, packageClosure, realOrSelf, realPathOf } from "../client-sandbox.js";
 import { isDirectorySafe, readEntriesLstatSafe, readFileInside } from "../fs-walk.js";
 
 const PASSED_VARIABLES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
@@ -161,20 +161,18 @@ function readEntriesLstatSafeOrEmpty(dir: string): ReturnType<typeof readEntries
  */
 export function outwardKnipLinks(root: string, boundary: string, ignored: (path: string) => boolean = () => false): string[] {
   const realBoundary = realOrSelf(boundary);
-  if (outside(realBoundary, realOrSelf(root))) return [""];
+  const realRoot = realPathOf(root);
+  // GitLab #3317: a member or a link that opens but whose real path does not resolve is one knip could follow anywhere.
+  if (realRoot === undefined ? existsSync(root) : outside(realBoundary, realRoot)) return [""];
   const found: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of readEntriesLstatSafeOrEmpty(dir)) {
       if (entry.name === "node_modules" || entry.name === ".git" || ignored(entry.path)) continue;
       if (entry.isSymbolicLink) {
-        let real: string;
-        try {
-          real = realpathSync(entry.path);
-        } catch {
-          continue;
-        }
-        if (!isDirectorySafe(real) && !LOADABLE_FILE.test(entry.name)) continue;
-        if (outside(realBoundary, real)) found.push(relative(root, entry.path));
+        const real = realPathOf(entry.path);
+        if (real === undefined && !existsSync(entry.path)) continue;
+        if (!isDirectorySafe(real ?? entry.path) && !LOADABLE_FILE.test(entry.name)) continue;
+        if (real === undefined || outside(realBoundary, real)) found.push(relative(root, entry.path));
       } else if (entry.isDirectory) walk(entry.path);
     }
   };

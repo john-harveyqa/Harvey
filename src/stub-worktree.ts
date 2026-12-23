@@ -11,6 +11,7 @@
 
 import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { realPathOf } from "./client-sandbox.js";
 import { isPermissionError, readNamesSafe } from "./fs-walk.js";
 
 // Callers receive this as the inferred return of mirrorNodeModules — no name needs exporting.
@@ -19,18 +20,22 @@ interface NodeModulesMirror {
   repointed: string[];
   // Workspace-package symlinks whose source was NOT in the copy, so they still resolve to the
   // ORIGINAL source — a stub in them can be bypassed. Disclosed to the caller, never silent.
+  // GitLab #3317: also a link that opens but whose real path does not resolve, which may lead to
+  // first-party source or anywhere else; it is left out of the mirror.
   unresolvedWorkspacePkgs: string[];
 }
 
 const TOOL_CACHE = /^\.(?:cache|vite|vite-temp)$/;
 
 // A symlink is a workspace package when its real path lives inside the target tree but outside
-// node_modules — i.e. it points at first-party source the copy already mirrors.
+// node_modules — i.e. it points at first-party source the copy already mirrors. GitLab #3315: the
+// target's root is one too (a helper package that links back to the package under test), whose copy is the
+// copy itself; linked to the original root, a test that went through it never met the stub.
 // GitLab #2450 (448-R2-1): `anyDepth` reads a path with a node_modules folder anywhere in it as a package, not only one
 // under the base's own node_modules (a member's nested node_modules, when the base is the workspace root).
 function classifyLink(real: string, targetDir: string, anyDepth = false): { workspaceRel: string } | undefined {
   const relFromTarget = relative(targetDir, real);
-  const insideTarget = relFromTarget !== "" && !relFromTarget.startsWith("..") && !isAbsolute(relFromTarget);
+  const insideTarget = relFromTarget !== ".." && !relFromTarget.startsWith(`..${sep}`) && !isAbsolute(relFromTarget);
   const parts = relFromTarget.split(sep);
   const insideNodeModules = anyDepth ? parts.includes("node_modules") : parts[0] === "node_modules";
   return insideTarget && !insideNodeModules ? { workspaceRel: relFromTarget } : undefined;
@@ -46,14 +51,19 @@ function classifyLink(real: string, targetDir: string, anyDepth = false): { work
 export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?: { source: string; copy: string }, unreadable?: (folder: string) => void): NodeModulesMirror {
   const targetNM = join(targetDir, "node_modules");
   const copyNM = join(copyDir, "node_modules");
-  // realpathSync (below, on each symlink) canonicalizes through OS-level symlinks (e.g. macOS
+  // realPathOf (below, on each symlink) canonicalizes through OS-level symlinks (e.g. macOS
   // /var → /private/var), so the base we measure "inside the target?" against must be canonical too.
-  const realTargetDir = realpathSync(workspace?.source ?? targetDir);
+  // GitLab #3324: both sides are the operating system's own answer; a committed link pair kept Node's resolver looping.
+  const realTargetDir = realpathSync.native(workspace?.source ?? targetDir);
+  // GitLab #3323: the links are written from the folder's real path. The client-code sandbox opens only real paths, so
+  // through a target named by a link every package lookup in the copy was refused.
+  const linkNM = join(realpathSync.native(targetDir), "node_modules");
   const mirror: NodeModulesMirror = { repointed: [], unresolvedWorkspacePkgs: [] };
   mkdirSync(copyNM, { recursive: true });
 
   const linkEntry = (rel: string) => {
     const src = join(targetNM, rel);
+    const link = join(linkNM, rel);
     const dest = join(copyNM, rel);
     let stat;
     try {
@@ -62,11 +72,10 @@ export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?
       return;
     }
     if (stat.isSymbolicLink()) {
-      let real: string;
-      try {
-        real = realpathSync(src);
-      } catch {
-        symlinkSync(src, dest); // broken link — mirror it as-is, resolution stays the original's problem
+      const real = realPathOf(src);
+      if (real === undefined) {
+        // The lister drops a link that leads nowhere, so this one opens: its real path is longer than the system allows.
+        mirror.unresolvedWorkspacePkgs.push(rel);
         return;
       }
       const local = classifyLink(real, realTargetDir, workspace !== undefined);
@@ -81,12 +90,12 @@ export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?
           const copyPkgNM = join(copyPath, "node_modules");
           if (workspace === undefined && existsSync(realNM) && !existsSync(copyPkgNM)) symlinkSync(realNM, copyPkgNM, "dir");
         } else {
-          symlinkSync(src, dest, "dir"); // copy missing (excluded dir?) — fall back to original, disclosed below
+          symlinkSync(link, dest, "dir"); // copy missing (excluded dir?) — fall back to original, disclosed below
           mirror.unresolvedWorkspacePkgs.push(rel);
         }
         return;
       }
-      symlinkSync(src, dest, "dir"); // ordinary symlink (pnpm store link, etc.) — resolve through the original
+      symlinkSync(link, dest, "dir"); // ordinary symlink (pnpm store link, etc.) — resolve through the original
       return;
     }
     if (stat.isDirectory() && rel.startsWith("@") && !rel.includes(sep)) {
@@ -106,7 +115,7 @@ export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?
       for (const child of children) linkEntry(join(rel, child));
       return;
     }
-    symlinkSync(src, dest, stat.isDirectory() ? "dir" : "file");
+    symlinkSync(link, dest, stat.isDirectory() ? "dir" : "file");
   };
 
   // GitLab #2448: the folders Vite and other tools write their caches and bundled configs into are left out, as the

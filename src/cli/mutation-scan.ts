@@ -116,11 +116,12 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
-import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
+import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
-import { checkRunFolder, childFileRefusal, findOnPath, installCopyModules, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
+import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { isPermissionError, readBytesInside, readEntriesLstatSafe, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
@@ -265,7 +266,22 @@ function recordWide(root: string, path: string, reason: string): void {
   wideFolders.set(rel === "" ? "./" : `${rel}/`, reason);
 }
 
-function withUnreadable<T extends Record<string, unknown>>(output: T): T {
+// 239-S3-1, GitLab #3313: the node_modules links left out of the copy a sandboxed suite ran in (mirrorInstalledPackages),
+// target-relative. Every artifact written after that names them, and a record that says why M8 fell short says it too,
+// since a package missing from the copy can be the cause.
+const linksNotMirrored = new Set<string>();
+function withLinksNotMirrored<T extends Record<string, unknown>>(output: T): T {
+  if (linksNotMirrored.size === 0) return output;
+  const names = [...linksNotMirrored].sort();
+  const record = output.moduleRecord as { note?: unknown } | undefined;
+  const note = typeof record?.note === "string"
+    ? `${record.note.replace(/\.?\s*$/, ".")} ${linksNotMirroredNote(names)}`
+    : undefined;
+  return { ...output, nodeModulesLinksNotMirrored: names, ...(note ? { moduleRecord: { ...record, note } } : {}) };
+}
+
+function withUnreadable<T extends Record<string, unknown>>(unnoted: T): T {
+  const output = withLinksNotMirrored(unnoted);
   const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
   const wide = wideDirectoryDisclosure([...wideFolders].map(([path, reason]) => ({ path, reason })));
   if (disclosure === undefined && wide === undefined) return output;
@@ -354,7 +370,7 @@ const protectedInputPaths = new Set<string>();
 
 function registerProtectedRoot(root: string): void {
   const logical = resolve(root);
-  const physical = realpathSync(logical);
+  const physical = realpathSync.native(logical);
   protectedRoots.add(physical);
   const aliases = protectedRootAliases.get(physical) ?? new Set<string>();
   aliases.add(logical);
@@ -393,7 +409,7 @@ function physicalDestination(destination: string, links = new Set<string>()): st
     links.add(absolute);
     return physicalDestination(resolve(dirname(absolute), readlinkSync(absolute)), links);
   }
-  if (existsSync(absolute)) return realpathSync(absolute);
+  if (existsSync(absolute)) return realpathSync.native(absolute);
   const ancestor = dirname(absolute);
   return resolve(physicalDestination(ancestor, links), relative(ancestor, absolute));
 }
@@ -439,7 +455,7 @@ function assertOwnedAllocationDestination(destination: string, label: string): v
 }
 
 function temporaryPrefix(prefix: string): string {
-  const root = realpathSync(tmpdir());
+  const root = realpathSync.native(tmpdir());
   assertOwnedAllocationDestination(root, "temporary allocation root");
   return join(root, prefix);
 }
@@ -489,8 +505,8 @@ function resolveReportPath(cfgPath: string | undefined, cwd: string, searchRoot:
   const expected = resolve(cwd, reporterFileNameFromConfig(cfgPath) ?? "reports/mutation/mutation.json");
   if (!existsSync(expected)) return expected;
   const stat = lstatSync(expected);
-  const root = realpathSync(searchRoot);
-  const resolved = realpathSync(expected);
+  const root = realpathSync.native(searchRoot);
+  const resolved = realpathSync.native(expected);
   const rel = relative(root, resolved);
   if (!stat.isFile() || stat.isSymbolicLink() || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw new Error(`Mutation report is foreign to the invocation capture: ${expected}`);
@@ -613,12 +629,38 @@ const copySource = (root: string, destination: string): void => {
     undefined, (path, reason) => recordWide(root, path, reason));
 };
 
-const mirrorSourceDependencies = (root: string, destination: string) => {
-  const mirror = mirrorNodeModules(root, destination);
-  if (mirror.unresolvedWorkspacePkgs.length) {
-    throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy: ${mirror.unresolvedWorkspacePkgs.join(", ")}`);
-  }
-  return mirror;
+const refuseUnstagedLinks = (names: readonly string[]): void => {
+  if (names.length) throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy, or links whose real path does not resolve: ${encodedNames(names)}`);
+};
+
+// Every copy a suite of the target runs in: every node_modules folder of `root`, not only its own (GitLab #3307, #3313).
+// A nested package the root manifest does not declare as a workspace keeps its own install, and with only the root's
+// mirrored its tests failed the unmutated run on a missing module.
+// 239-S1-3: judged against `root`, so a workspace package's node_modules is mirrored in the copy and never reached
+// through a link into the client's own folder.
+// 239-R1-3, 239-R2-2: a node_modules that is a link to a folder is mirrored too. 239-R2-3: one the auditor may not list
+// is recorded as unread and left out.
+// 239-S3-1: a link that leads outside what the suite's sandbox opens is not mirrored and is named in the artifact.
+// 239-R4-1, 239-S5-2: only a host with a sandbox has a read boundary to keep, and one whose sandbox did not start keeps
+// it too; with no sandbox every link is mirrored.
+// Returns the links the copy could not stage, by their paths from `root`, for the caller to refuse.
+const mirrorInstalledPackages = (root: string, destination: string): string[] => {
+  const outside: string[] = [];
+  const unresolved = mirrorEveryNodeModules(root, destination, [], {
+    linked: true,
+    unreadable: (folder) => { recordUnreadable(root, folder, true); },
+    ...(clientSandbox().kind !== "none" ? { outside: (folder: string) => { outside.push(relative(targetDir, folder).split(sep).join("/")); } } : {}),
+  });
+  for (const name of outside) linksNotMirrored.add(name);
+  if (outside.length) console.error(`⚠ M8: ${outside.length} node_modules link(s) lead outside what the client-code sandbox opens, or their real path does not resolve, and were not mirrored into the copy: ${outside.map(encodedTargetPath).join(", ")}`);
+  return unresolved;
+};
+
+// GitLab #3313: the line-coverage run's and the native vitest comparison's copies, where a root link to a member with a
+// node_modules of its own led the runner's writes into the client's folder. A member's link to source the copy leaves out
+// does not stop these two, as before; whether it should stop a run at all is GitLab #3316.
+const mirrorForSuite = (root: string, destination: string): void => {
+  refuseUnstagedLinks(mirrorInstalledPackages(root, destination).filter((link) => link.split(sep)[0] === "node_modules" || realPathOf(join(root, link)) === undefined));
 };
 
 // GitLab #2448 (431-R1-1): Stryker runs from a disposable copy of `dir` inside its work folder, not from `dir`. Stryker
@@ -670,10 +712,9 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   // place, and following it would copy a file from outside the checkout; main ran Stryker in place, where the link led out.
   copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config), undefined, (path) => { recordUnreadable(dir, join(dir, path), path.endsWith("/")); },
     undefined, (path, reason) => recordWide(dir, path, reason));
-  // The same disclosure every disposable copy makes (mirrorSourceDependencies): a workspace package whose source the
+  // The same disclosure every disposable copy makes (refuseUnstagedLinks): a workspace package whose source the
   // copy left out would be tested as the original, so the run stops and says so.
-  const unresolved = mirrorEveryNodeModules(dir, copy);
-  if (unresolved.length) throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy: ${unresolved.join(", ")}`);
+  refuseUnstagedLinks(mirrorInstalledPackages(dir, copy));
   const rewrites = tsconfigChainRewrites(dir);
   for (const r of rewrites) writeFileSync(join(copy, relative(dir, r.path)), r.text);
   if (rewrites.length) console.error(`#773: ${rewrites.length} tsconfig(s) under ${dir} reach outside it via extends/references — rewrote them to absolute paths in Stryker's disposable copy at ${copy}, so the target's test-runner transform pipeline still resolves them there`);
@@ -721,7 +762,7 @@ function copyPackagesFor(dir: string): { folder: string; modules: string[] } | {
  */
 function mirrorCopyPackages(packages: { folder: string; modules: string[] }, runDir: string, workDir: string): void {
   for (const modules of packages.modules) {
-    if (dirname(modules) === packages.folder) mirrorSourceDependencies(packages.folder, runDir);
+    if (dirname(modules) === packages.folder) refuseUnstagedLinks(mirrorNodeModules(packages.folder, runDir).unresolvedWorkspacePkgs);
     else mirrorNodeModules(dirname(modules), workDir);
   }
 }
@@ -876,7 +917,7 @@ function scratchRoot(): string {
     }
     // 438-R3-2: the name carries this process's id, the owner record sweepDeadOwnerCopies reads.
     const prefix = storage ? join(storage, ownedPrefix(CAPTURE_PREFIX)) : temporaryPrefix(ownedPrefix(CAPTURE_PREFIX));
-    const root = realpathSync(mkdtempSync(prefix));
+    const root = realpathSync.native(mkdtempSync(prefix));
     strykerScratchRoot = root;
     process.on("exit", () => {
       // The mutant sandboxes, and the copy Stryker ran from (431-R1-1), are disposable; the reports and receipts stay.
@@ -895,7 +936,7 @@ function scratchRoot(): string {
 }
 
 function incrementalFileFor(dir: string): string {
-  const storage = receiptArtifactBesideOutput("stryker") ?? join(realpathSync(tmpdir()), "harvey-m8-incremental");
+  const storage = receiptArtifactBesideOutput("stryker") ?? join(realpathSync.native(tmpdir()), "harvey-m8-incremental");
   const destination = join(storage, `incremental-${createHash("sha256").update(dir).digest("hex").slice(0, 16)}.json`);
   assertOwnedAllocationDestination(destination, "incremental report");
   return destination;
@@ -1458,29 +1499,12 @@ if (stubCheck) {
   // process.exit() does NOT run pending finally blocks (it terminates before the stack unwinds),
   // so the copyDir cleanup is a real try/finally and the exit happens AFTER it, not inside it.
   let stubOutput: Record<string, unknown>;
-  const linksNotMirrored: string[] = [];
   try {
     copySource(targetDir, copyDir);
     // #607: mirror node_modules as a real dir, re-pointing workspace-package symlinks at the copy
     // so a stub in packages/* is honored across package boundaries instead of resolving to the
     // original (unstubbed) source through a wholesale node_modules symlink.
-    // GitLab #3307: every node_modules folder of the target, as Stryker's copy does. A nested package the root
-    // manifest does not declare as a workspace keeps its own install, and with only the root's mirrored its tests
-    // failed the unmutated run on a missing module.
-    // 239-S1-3: judged against the target's root (`againstRoot`), so a workspace package's node_modules is mirrored in the
-    // copy and never reached through a link into the client's own folder.
-    // 239-R1-3, 239-R2-2: a node_modules that is a link to a folder is mirrored too, as the root-only call did for the
-    // root's. 239-R2-3: one the auditor may not list is recorded as unread and left out.
-    // 239-S3-1: a member's link that leads outside what the suite's sandbox opens is not mirrored and is named in the artifact.
-    const unresolved = mirrorEveryNodeModules(targetDir, copyDir, [], true, {
-      linked: true,
-      unreadable: (folder) => { recordUnreadable(targetDir, folder, true); },
-      // 239-R4-1, 239-S5-2: only a host with a sandbox has a read boundary to keep, and one whose sandbox did not start
-      // keeps it too; with no sandbox every link is mirrored, as on main.
-      ...(clientSandbox().kind !== "none" ? { outside: (folder: string) => { linksNotMirrored.push(relative(targetDir, folder).split(sep).join("/")); } } : {}),
-    });
-    if (linksNotMirrored.length) console.error(`M8 stub-check: ${linksNotMirrored.length} node_modules link(s) lead outside what the client-code sandbox opens and were not mirrored into the copy: ${linksNotMirrored.join(", ")}`);
-    if (unresolved.length) throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy: ${unresolved.join(", ")}`);
+    refuseUnstagedLinks(mirrorInstalledPackages(targetDir, copyDir));
     console.error(`M8 stub-check: mutating a disposable copy at ${copyDir} — ${targetDir} is never opened for writing (#600)`);
 
     // In-place stub with backup/restore on the COPY. The finally here is about correctness
@@ -1557,9 +1581,8 @@ if (stubCheck) {
       stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord };
     } else if (baselineVerdict === "caught") {
       const failure = baseline.stderrTail ?? (baseline.stdoutTail ? `exit ${baseline.exitCode}, stdout: ${baseline.stdoutTail}` : `exit ${baseline.exitCode}, no output`);
-      // 239-R4-1: a link left out of the copy can be why the suite failed, so the client-facing note names it.
-      const leftOut = linksNotMirrored.length ? ` Not mirrored into the copy, because they lead outside what the sandbox opens: ${linksNotMirrored.join(", ")}.` : "";
-      const detail = sandbox.kind === "seatbelt" ? `${failure}. ${SANDBOXED_SUITE_NOTE}${leftOut}` : failure;
+      // 239-R4-1: a link left out of the copy can be why the suite failed; withLinksNotMirrored names it in the note.
+      const detail = sandbox.kind === "seatbelt" ? `${failure}. ${SANDBOXED_SUITE_NOTE}` : failure;
       console.error(`✗ M8 stub-check: the target suite FAILED its own UNMUTATED run under \`${testCmd}\` — nothing was measured. ${detail}`);
       stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord: stubCheckBaselineModuleRecord(testCmd, detail) };
     } else {
@@ -1597,7 +1620,7 @@ if (stubCheck) {
     if (runFolderIntact(copyDir)) rmSync(copyDir, { recursive: true, force: true });
   }
   // GitLab #2522: the sandbox state of the stub check's test command, when it ran.
-  const stubJson = JSON.stringify(withClientSandboxState(withUnreadable({ ...stubOutput, ...(linksNotMirrored.length ? { nodeModulesLinksNotMirrored: linksNotMirrored } : {}) }), suiteSandbox()), null, 2);
+  const stubJson = JSON.stringify(withClientSandboxState(withUnreadable(stubOutput), suiteSandbox()), null, 2);
   if (outPath) {
     writeResultFile(outPath, stubJson + "\n");
     console.error(`wrote stub-check results to ${outPath}`);
@@ -1978,7 +2001,8 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
     cleanUp();
     return { status: "partial", reason: `${runner.runner} --coverage was not run: ${fromCopy.refused}` };
   }
-  const localBin = (fromCopy ? fromCopy.modules : [join(cwd, "node_modules")]).map((modules) => join(modules, ".bin", runner.runner)).find(existsSync);
+  // GitLab #3323: at the folder's real path, the only one the sandbox opens when the target is named by a link.
+  const localBin = (fromCopy ? fromCopy.modules : [join(realOrSelf(cwd), "node_modules")]).map((modules) => join(modules, ".bin", runner.runner)).find(existsSync);
   const bin = localBin ?? runner.runner;
   const runArgs =
     runner.runner === "vitest"
@@ -1988,7 +2012,7 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
   try {
     copySource(cwd, runDir);
     if (fromCopy) mirrorCopyPackages(fromCopy, runDir, workDir);
-    else if (existsSync(join(cwd, "node_modules"))) mirrorSourceDependencies(cwd, runDir);
+    else mirrorForSuite(cwd, runDir);
   } catch (err) {
     cleanUp();
     return { status: "partial", reason: `could not stage a disposable copy of the suite folder to run the coverage tool in (#1285 forbids running it in the target's own tree): ${(err as Error).message.slice(0, 200)}` };
@@ -2102,7 +2126,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
   // GitLab #2525: the vitest --install put in the install copy, for a checkout folder with no packages of its own.
   const copied = copyPackagesFor(comparisonRoot);
   const fromCopy = copied && !("refused" in copied) ? copied : undefined;
-  const localBin = (fromCopy ? fromCopy.modules : [join(comparisonRoot, "node_modules")]).map((modules) => join(modules, ".bin", "vitest")).find(existsSync);
+  const localBin = (fromCopy ? fromCopy.modules : [join(realOrSelf(comparisonRoot), "node_modules")]).map((modules) => join(modules, ".bin", "vitest")).find(existsSync);
   const bin = localBin ?? "vitest";
   const sandbox = clientSandbox();
   noteUnsandboxed(sandbox, "M8's native vitest comparison");
@@ -2130,7 +2154,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
   try {
     copySource(comparisonRoot, runDir);
     if (fromCopy) mirrorCopyPackages(fromCopy, runDir, workDir);
-    else if (existsSync(join(comparisonRoot, "node_modules"))) mirrorSourceDependencies(comparisonRoot, runDir);
+    else mirrorForSuite(comparisonRoot, runDir);
     const staged = join(runDir, rel);
     writeFileSync(staged, applyReportedMutation(readFileSync(staged, "utf8"), mutant));
     const child = spawnSync(launch.file, launch.args, { cwd: runDir, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
