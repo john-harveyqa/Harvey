@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import {
   M2_DYNAMIC_CAPTURE,
@@ -43,7 +43,9 @@ type RecordedCapture = Omit<M2DynamicCapture, "passes"> & { passes: CapturedPass
 
 const ROOT = process.cwd();
 const TARGET = resolve(ROOT, M2_DYNAMIC_TARGET);
-const CONTROLS = JSON.parse(readFileSync(join(TARGET, "harvey-controls.json"), "utf8")) as Record<string, string>;
+// Read on first use, never while the file is collected: a throw at collection leaves no test to fail (#1490).
+let controlMap: Record<string, string> | undefined;
+const controls = (): Record<string, string> => (controlMap ??= JSON.parse(readFileSync(join(TARGET, "harvey-controls.json"), "utf8")) as Record<string, string>);
 
 // What a live stand-up hands the probes: run-scoped ports and real-looking credentials. None of it may reach a recording.
 const LIVE = {
@@ -100,11 +102,11 @@ async function record(order: readonly CapturePass[]): Promise<string> {
   const passes: CapturedPass[] = [];
   for (const pass of order) {
     if (pass === "verify-controls") {
-      const narrowed = applyControlRoutes(profile, LIVE.appUrl, CONTROLS);
+      const narrowed = applyControlRoutes(profile, LIVE.appUrl, controls());
       const cfg = liveConfig(narrowed);
       const recorder = createHttpRecorder({ pass, cfg, privilegedRpcs: [] });
-      recorder.note({ ids: Object.keys(CONTROLS) });
-      await runVerify(recorder.wrap(handlerClient(profile)), cfg, Object.keys(CONTROLS));
+      recorder.note({ ids: Object.keys(controls()) });
+      await runVerify(recorder.wrap(handlerClient(profile)), cfg, Object.keys(controls()));
       passes.push(recorder.read());
     } else if (pass === "verify") {
       const cfg = liveConfig(profile);
@@ -129,7 +131,7 @@ const sha = (text: string): string => createHash("sha256").update(text).digest("
 
 async function score(captureText: string, overrides: Partial<Parameters<typeof scoreM2Dynamic>[0]> = {}) {
   const replay = await replayM2Capture(captureText, ROOT);
-  return scoreM2Dynamic({ capture: JSON.parse(captureText) as M2DynamicCapture, captureSha256: sha(captureText), replay, targetDigests: m2TargetDigests(), controlMap: CONTROLS, inputs: [{ path: "test recording", sha256: sha(captureText) }], cadence: "test", ...overrides });
+  return scoreM2Dynamic({ capture: JSON.parse(captureText) as M2DynamicCapture, captureSha256: sha(captureText), replay, targetDigests: m2TargetDigests(), controlMap: controls(), inputs: [{ path: "test recording", sha256: sha(captureText) }], cadence: "test", ...overrides });
 }
 
 /** Rewrites every recorded answer of one pass for one route. */
@@ -149,9 +151,13 @@ function answer(captureText: string, pass: CapturePass, route: string, response:
 }
 
 const ORDER: readonly CapturePass[] = ["verify", "verify-controls", "upload-attack"];
+// A file-level beforeEach that records once (#1490): a failure here fails every test, where a file-level beforeAll's would fail none.
 let recorded: string;
-beforeAll(async () => {
+let recordedOnce = false;
+beforeEach(async () => {
+  if (recordedOnce) return;
   recorded = await record(ORDER);
+  recordedOnce = true;
 });
 
 describe("M2 dynamic effectiveness — the answer key", () => {
@@ -163,8 +169,8 @@ describe("M2 dynamic effectiveness — the answer key", () => {
     }
     expect(new Set(M2_DYNAMIC_KEY.map((r) => r.id)).size).toBe(M2_DYNAMIC_KEY.length);
     // The control pass requests the routes the target's own map names; the key must name the same ones.
-    for (const row of M2_DYNAMIC_KEY) if (row.controlClass) expect(CONTROLS[row.controlClass], row.id).toBe(row.route);
-    expect(Object.keys(CONTROLS).sort()).toEqual(M2_DYNAMIC_KEY.flatMap((r) => (r.controlClass ? [r.controlClass] : [])).sort());
+    for (const row of M2_DYNAMIC_KEY) if (row.controlClass) expect(controls()[row.controlClass], row.id).toBe(row.route);
+    expect(Object.keys(controls()).sort()).toEqual(M2_DYNAMIC_KEY.flatMap((r) => (r.controlClass ? [r.controlClass] : [])).sort());
   });
 
   it("names producers the effectiveness inventory registers for M2 at the dynamic tier", () => {

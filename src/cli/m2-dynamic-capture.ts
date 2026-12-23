@@ -4,11 +4,11 @@
 //   1. Record (needs Docker and the Supabase CLI; boots targets/vuln-seam-app and probes it):
 //        HARVEY_M2_HTTP_CAPTURE=<empty directory> tools/harvey-tsx src/cli/dynamic-validate.ts targets/vuln-seam-app --execute
 //      Each recorded pentest pass writes <directory>/<pass>.json (src/pentest/http-capture.ts).
-//   2. tools/harvey-tsx src/cli/m2-dynamic-capture.ts assemble --from <directory> [--recorded-on YYYY-MM-DD]
+//   2. tools/harvey-tsx src/cli/m2-dynamic-capture.ts --mode assemble --from <directory> [--recorded-on YYYY-MM-DD]
 //      Writes the committed recording and its replay, and prints the score.
-//   3. tools/harvey-tsx src/cli/m2-dynamic-capture.ts replay
+//   3. tools/harvey-tsx src/cli/m2-dynamic-capture.ts --mode replay
 //      After a probe change: re-derives the replay from the committed recording.
-//   4. tools/harvey-tsx src/cli/m2-dynamic-capture.ts check
+//   4. tools/harvey-tsx src/cli/m2-dynamic-capture.ts --mode check
 //      Changes nothing; fails when the committed replay is not what the probes make of the recording.
 //
 // Exit code: 0 the recording scores with no problem; 1 a pass file is missing, the replay differs
@@ -20,21 +20,20 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { arg, assertKnownFlags, positionalArgs } from "./args.js";
+import { arg, assertKnownFlags } from "./args.js";
 import { M2_DYNAMIC_CAPTURE, M2_DYNAMIC_RECORD_COMMAND, M2_DYNAMIC_REPLAY, M2_DYNAMIC_TARGET, m2TargetDigests, scoreM2Dynamic, type M2DynamicCapture } from "../effectiveness-m2-dynamic.js";
 import { CAPTURE_PASSES, HTTP_CAPTURE_SCHEMA, type CapturedPass } from "../pentest/http-capture.js";
 import { replayM2Capture, serializeM2Replay } from "../pentest/m2-dynamic-replay.js";
 import { formatMetrics } from "../scan/detection-metrics.js";
 
-const FLAGS = ["--from", "--recorded-on"];
-assertKnownFlags(FLAGS, process.argv.slice(2), { positionals: 1 });
-const command = positionalArgs(FLAGS, process.argv.slice(2))[0];
+assertKnownFlags(["--mode", "--from", "--recorded-on"]);
+const command = arg("--mode");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const capturePath = join(root, M2_DYNAMIC_CAPTURE);
 const replayPath = join(root, M2_DYNAMIC_REPLAY);
 
 function usage(): never {
-  console.error("usage: m2-dynamic-capture assemble --from <directory of pass files> [--recorded-on YYYY-MM-DD] | replay | check");
+  console.error("usage: m2-dynamic-capture --mode assemble --from <directory of pass files> [--recorded-on YYYY-MM-DD] | --mode replay | --mode check");
   process.exit(2);
 }
 
@@ -57,7 +56,7 @@ async function report(captureText: Buffer, write: boolean): Promise<number> {
   console.log(`${scored.id}\n  ${formatMetrics(scored.confusion)}`);
   for (const r of scored.rows) console.log(`  ${r.pass ? "ok  " : "FAIL"} ${r.kind.padEnd(8)} ${r.id} — ${r.detail}`);
   for (const p of scored.problems) console.log(`  PROBLEM: ${p}`);
-  if (drift) console.log(`  PROBLEM: ${M2_DYNAMIC_REPLAY} is not what the probes make of the recording at this revision; run this command with "replay"`);
+  if (drift) console.log(`  PROBLEM: ${M2_DYNAMIC_REPLAY} is not what the probes make of the recording at this revision; run this command with --mode replay`);
   return scored.problems.length > 0 || drift ? 1 : 0;
 }
 
