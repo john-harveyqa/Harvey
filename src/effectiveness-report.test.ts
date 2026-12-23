@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, MODULES } from "./audit-coverage.js";
 import { engagementEffectiveness } from "./effectiveness-engagement.js";
-import { buildEffectivenessSection, clientReferenceText, effectivenessHeadline, effectivenessLedger, validateEffectivenessSectionV1, type EffectivenessRowV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
+import { EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, clientReferenceText, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, formatEffectivenessSummary, validateEffectivenessSectionV1, type EffectivenessRowV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import { buildEffectivenessResult, serializeEffectivenessResult } from "./effectiveness-result.js";
 import { PRODUCER_TIERS } from "./effectiveness-schema.js";
 import { validateFindings, type CoverageRow, type FindingsDocument, type ReportMeta } from "./findings.js";
@@ -310,6 +310,22 @@ describe("effectiveness section: the rendered client report", () => {
     const broken = clone(section);
     broken.rows = broken.rows.filter((row) => row.module !== "M9");
     expect(() => buildHtml(doc({ effectiveness: broken }))).toThrow(/Invalid effectiveness section/);
+  });
+});
+
+describe("effectiveness summary printed by the audit run", () => {
+  it("names all ten modules with the state of each tier, and every populated row with its counts", () => {
+    const section = delivered(sectionOf());
+    const lines = formatEffectivenessSummary(section);
+    expect(lines.filter((line) => !line.startsWith(" "))).toEqual(EFFECTIVENESS_MODULES.map((module, index) => `${effectivenessModuleTitle(module)} | free: ${EFFECTIVENESS_CELL_LABEL.scored} | connected: ${EFFECTIVENESS_CELL_LABEL[index % 2 === 0 ? "scored-by-venue" : "not-assessed"]} | dynamic: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]} | paid: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]}`));
+    expect(EFFECTIVENESS_TIERS).toEqual(PRODUCER_TIERS);
+    expect(lines).toContain(`    ${effectivenessHeadline(section.rows.find((row) => row.id === "M6/connected/seeded-gap")!)}`);
+    expect(lines.filter((line) => line.startsWith(" "))).toHaveLength(section.rows.filter((row) => row.state !== "not-applicable").length);
+    expect(formatEffectivenessSummary(withheld(sectionOf((a) => { a.schema = 2; })))).toEqual(EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (effectiveness-result-schema-unsupported)`));
+  });
+
+  it("compares rows whatever order their keys are written in", () => {
+    expect(effectivenessJson({ b: 1, a: [{ d: 2, c: 3 }] })).toBe('{"a":[{"c":3,"d":2}],"b":1}');
   });
 });
 

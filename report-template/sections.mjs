@@ -27,7 +27,7 @@ const { assembleReadinessBuiltBundleDocumentV1, resolveReadinessBuiltBundleSourc
 const { parseReadinessBuiltBundleAssessmentV1 } = await loadTs("../src/audit-readiness-bundles.ts", import.meta.url);
 const { BUILT_BUNDLE_SCAN_LIMITS } = await loadTs("../src/scan/built-bundle-secrets.ts", import.meta.url);
 const { JOURNEY_QUALITY_OWNERSHIP, validateJourneyCoverageV1 } = await loadTs("../src/journey-grade-schema.ts", import.meta.url);
-const { EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, effectivenessFieldAbsent, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, validateEffectivenessSectionV1 } = await loadTs("../src/effectiveness-report.ts", import.meta.url);
+const { EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, validateEffectivenessSectionV1 } = await loadTs("../src/effectiveness-report.ts", import.meta.url);
 const { JOURNEY_CANDIDATE_ROW_CAP, JOURNEY_COVERAGE_POPULATIONS, journeyCoverageJson, journeyCoverageLedger, journeyCoveragePopulations, journeyCoverageUnit, planJourneyCoverageDelivery } = await loadTs("../src/journey-coverage-delivery.ts", import.meta.url);
 
 export const esc = (s) => String(s ?? "").replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]);
@@ -705,7 +705,7 @@ function effectivenessInput(input, coverage) {
   }
   // A document assembled before this section existed has no record. Beside a coverage ledger that is
   // a gap to state; a hand-authored document with no ledger makes no per-module claim to qualify.
-  return (coverage ?? []).length ? effectivenessFieldAbsent() : undefined;
+  return (coverage ?? []).length ? buildEffectivenessSection(undefined) : undefined;
 }
 
 const effectivenessCellText = (cell) => `${EFFECTIVENESS_CELL_LABEL[cell.state]} (${cell.producers} producer${cell.producers === 1 ? "" : "s"})`;

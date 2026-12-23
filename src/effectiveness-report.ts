@@ -268,6 +268,11 @@ function projectRow(o: Record<string, unknown>): EffectivenessRowV1 {
   return { ...base, state: "not-applicable", metric: "none: no finding producer is registered here", rates: [], notMeasured: [], population: counted, reason: reasonOf(o.reason, "not-applicable"), substitutes: [], provenance: null, cadence: null };
 }
 
+/** Field order is what the report prints: what the row is, its numbers, then why and from where. */
+function inReadingOrder(row: EffectivenessRowV1): EffectivenessRowV1 {
+  return { id: row.id, module: row.module, tier: row.tier, state: row.state, metric: row.metric, rates: row.rates, notMeasured: row.notMeasured, population: row.population, observation: row.observation, reason: row.reason, substitutes: row.substitutes, provenance: row.provenance, cadence: row.cadence, limitations: row.limitations };
+}
+
 function withheld(reasonCode: string, reason: string, falsifier: string, source: EffectivenessSourceV1 | null, produced: { rows: number; cells: number }): EffectivenessSectionV1 {
   return {
     schemaVersion: 1, kind: "harvey-effectiveness", state: "not-assessed", reasonCode, reason, provenance: "MEASURED", falsifier, source,
@@ -278,11 +283,14 @@ function withheld(reasonCode: string, reason: string, falsifier: string, source:
 const NO_SCORES = "No effectiveness score is shown for any module, and none of the ten modules should be read as measured or as clean on the strength of this section.";
 
 /**
- * The engagement's effectiveness section, from the upstream artifact as its producer serialized it.
+ * The engagement's effectiveness section, from the upstream artifact as its producer serialized it,
+ * or the stated gap when there is no artifact (`undefined`).
  * `expectedRevision` is the revision of the Harvey checkout assembling the engagement: a result
  * measured at another revision describes other detectors, so it is withheld as stale.
  */
-export function buildEffectivenessSection(serialized: string, options: { expectedRevision?: string } = {}): EffectivenessSectionV1 {
+export function buildEffectivenessSection(serialized: string | undefined, options: { expectedRevision?: string } = {}): EffectivenessSectionV1 {
+  // No result at all: a document assembled from a recorded bundle, or written before this section existed.
+  if (serialized === undefined) return withheld("effectiveness-field-absent", `This document carries no effectiveness record. ${NO_SCORES}`, "Produce the engagement with a fresh run, `run-audit <target> --findings-out engagement.json`; `jq -e 'has(\"effectiveness\")' engagement.json` then exits 0. A document assembled from a recorded bundle, or written before this section existed, carries no record.", null, { rows: 0, cells: 0 });
   const rerun = `Run \`${RESULT_COMMAND}\` at the revision that produces the report; it exits 0 when the result is current and complete, and the engagement then carries it.`;
   let artifact: unknown;
   try { artifact = JSON.parse(serialized); } catch { artifact = undefined; }
@@ -298,7 +306,7 @@ export function buildEffectivenessSection(serialized: string, options: { expecte
     return withheld("effectiveness-result-failed", `The effectiveness result failed its own checks (${upstream.length} problem(s)${upstream.length ? `; first: ${upstream.slice(0, 3).join("; ")}` : ""}). Scores from a failed measurement are withheld. ${NO_SCORES}`, rerun, source, produced);
   }
   const denominator = artifact.denominator as Record<string, number>;
-  const rows = (artifact.observations as Record<string, unknown>[]).map(projectRow);
+  const rows = (artifact.observations as Record<string, unknown>[]).map(projectRow).map(inReadingOrder);
   const cells = (artifact.cells as Record<string, unknown>[]).map((cell): EffectivenessCellV1 => ({ module: cell.module as AuditModule, tier: cell.tier as ProducerTier, state: cell.state as CellState, producers: cell.producers as number, rowIds: (cell.observationIds as unknown[]).map(String) }));
   return {
     schemaVersion: 1, kind: "harvey-effectiveness", state: "delivered", source,
@@ -306,11 +314,6 @@ export function buildEffectivenessSection(serialized: string, options: { expecte
     cells, rows,
     accounting: { rows: { produced: rows.length, delivered: rows.length, withheld: 0 }, cells: { produced: cells.length, delivered: cells.length, withheld: 0 } },
   };
-}
-
-/** The section a document with a coverage ledger and no effectiveness record is rendered with. */
-export function effectivenessFieldAbsent(): EffectivenessSectionV1 {
-  return withheld("effectiveness-field-absent", `This document carries no effectiveness record. ${NO_SCORES}`, "Reassemble the engagement with run-audit --findings-out engagement.json; `jq -e 'has(\"effectiveness\")' engagement.json` then exits 0.", null, { rows: 0, cells: 0 });
 }
 
 function cellStateOf(states: readonly RowState[]): CellState {
@@ -482,4 +485,19 @@ export function effectivenessHeadline(row: EffectivenessRowV1): string {
   if (row.state === "scored-by-venue") return `${where}. Scored elsewhere, no rate quoted here: ${row.population.positives} planted defect(s) and ${row.population.negatives} benign lookalike(s)`;
   if (row.state === "not-assessed") return `${where}. Not assessed: ${row.population.producers ?? 0} producer(s), ${row.population.positives} planted defect(s) and ${row.population.negatives} benign lookalike(s) with no score. A gap, not a clean result`;
   return `${where}. Not applicable: no finding producer is registered here`;
+}
+
+/**
+ * What run-audit prints beside the ledger: each of the ten modules with the state of its four tiers,
+ * then every row that has a population, with the counts behind any rate.
+ */
+export function formatEffectivenessSummary(section: EffectivenessSectionV1): string[] {
+  if (section.state === "not-assessed") return EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (${section.reasonCode})`);
+  return EFFECTIVENESS_MODULES.flatMap((module) => {
+    const tiers = EFFECTIVENESS_TIERS.map((tier) => {
+      const cell = section.cells.find((candidate) => candidate.module === module && candidate.tier === tier);
+      return `${tier}: ${cell ? EFFECTIVENESS_CELL_LABEL[cell.state] : "missing"}`;
+    });
+    return [`${effectivenessModuleTitle(module)} | ${tiers.join(" | ")}`, ...section.rows.filter((row) => row.module === module && row.state !== "not-applicable").map((row) => `    ${effectivenessHeadline(row)}`)];
+  });
 }

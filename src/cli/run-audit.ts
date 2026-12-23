@@ -127,7 +127,7 @@ import { discloseReadinessSetupFailure, executeBoundReadinessPlan, parseReadines
 import { captureSourceSentinel, type SourceSentinelV1 } from "../disposable-target.js";
 import { baselineLedger, conservationLedger, formatBaselineLedger, formatLedger } from "../conservation-ledger.js";
 import { journeyCoverageAssemblyLedger, planJourneyCoverageDelivery } from "../journey-coverage-delivery.js";
-import { effectivenessLedger } from "../effectiveness-report.js";
+import { effectivenessLedger, formatEffectivenessSummary } from "../effectiveness-report.js";
 import { buildExecutionPlan, formatExecutionPlan } from "../audit-plan.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage } from "../audit-coverage.js";
 import { applyBaseline } from "../audit-diff.js";
@@ -815,6 +815,7 @@ if (findingsOut || sarifOut) {
   }
   if (producedEffectiveness.state === "delivered") console.log(`EFFECTIVENESS LEDGER PASS — rows ${effectivenessCheck.rows.delivered}/${effectivenessCheck.rows.produced}, module/tier cells ${effectivenessCheck.cells.delivered}/${effectivenessCheck.cells.produced}; result sha256 ${producedEffectiveness.source.sha256.slice(0, 12)}`);
   else console.error(`\n⚠ EFFECTIVENESS WITHHELD — ${producedEffectiveness.reasonCode}: the report states "not assessed" for all ten modules in its effectiveness section. ${producedEffectiveness.reason}`);
+  console.log(`Effectiveness of the detectors that produced this report, per module and tier (answer-key rates, never a detector count):\n${formatEffectivenessSummary(producedEffectiveness).map((line) => `  ${line}`).join("\n")}`);
 
   // An assembled document that fails the report schema is not a deliverable in ANY format, so this
   // stops both exports — a SARIF built from a set that could not be validated would carry the same
