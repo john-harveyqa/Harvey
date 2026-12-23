@@ -4,7 +4,7 @@
 
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import { isPermissionError, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
+import { isPermissionError, readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { productSourceInventoryForTarget, type ProductSourceInventory } from "../source-inventory.js";
 import type { SourceInput } from "./common.js";
 import { folderLinkLeavesTarget } from "../scan/folder-link-outside-target.js";
@@ -150,13 +150,36 @@ export interface SourceInventoryScope {
    * leaves these out instead of failing (GitLab #2152). Any other path it may not read still throws.
    */
   disclosedUnreadable?: ReadonlySet<string>;
+  /**
+   * Paths the audited tree has and this copy of it does not hold. A pnpm-workspace.yaml among them still stands between
+   * a manifest and any file higher up (GitLab #3305).
+   */
+  unheldPaths?: ReadonlySet<string>;
 }
+
+type Workspace = () => SourceInput["pnpmWorkspace"];
 
 /** A loaded population and the JS/TS files left out of it because their trees are too deep to walk. */
 interface ScreenedSources {
   sources: SourceInput[];
   unwalkable: UnwalkableSource[];
 }
+
+const PNPM_WORKSPACE = "pnpm-workspace.yaml";
+// pnpm lets these rewrite any manifest, so a catalog beside one is left unresolved.
+const PNPMFILES = [".pnpmfile.cjs", ".pnpmfile.mjs"];
+// Signs that another package manager, with its own catalogs, installs this folder.
+const OTHER_LOCKFILES = ["yarn.lock", "bun.lock", "bun.lockb"];
+// pnpm takes these as the root manifest where there is no package.json; this loader does not read them.
+const OTHER_ROOT_MANIFESTS = ["package.json5", "package.yaml"];
+// An .npmrc line that names a pnpmfile. Only this test is made of the file; none of its text is kept.
+// The leading blanks stay on their line: \s also takes line breaks, which made a file of blank lines quadratic.
+export const NPMRC_PNPMFILE = /^[^\S\r\n\u2028\u2029]*["']?(?:global-)?pnpmfile/im;
+// A catalog list and a root manifest are a few kilobytes. The bounds keep the parse of a client's files short and the
+// text held for them small, per file and across one load.
+export const PNPM_WORKSPACE_MAX_BYTES = 64 * 1024;
+export const PNPM_ROOT_MANIFEST_MAX_BYTES = 256 * 1024;
+export const PNPM_WORKSPACES_MAX_TOTAL_BYTES = 512 * 1024;
 
 // GitLab !324 324-R1-1, 324-R2-1: every file the loader keeps that a TypeScript parse reads (JS/TS sources and
 // CONFIG_FILE entries, JSON ones included: app-router parses every loaded source, and the path-alias reader
@@ -173,7 +196,36 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
   }
   const inventory = scope?.inventory ?? productSourceInventoryForTarget(root);
   const walked = new WalkedFolders(root);
-  const walk = (dir: string) => {
+  let workspaceBytes = 0;
+  // What a manifest's `catalog:` resolves against in the folder that holds a pnpm-workspace.yaml, read at most once.
+  // Any doubt (a file too large, linked out of the root, not regular, not permitted or not held by this copy, a
+  // pnpmfile, the per-load total) leaves the reference unresolved, never a failed load.
+  const workspaceAt = (listing: ReturnType<typeof readEntriesSafe>, prefix: string): Workspace => {
+    let read: { value: SourceInput["pnpmWorkspace"] } | undefined;
+    const held = (name: string) => listing.entries.some((item) => item.name === name) || listing.dangling.includes(name) || scope?.unheldPaths?.has(`${prefix}${name}`) === true;
+    const bytes = (name: string, limit: number): Buffer => {
+      const entry = listing.entries.find((item) => item.name === name);
+      if (!entry || inventory.excludedDirectoryFor(`${prefix}${name}`)) throw new RefusedTargetFileError("not read: not held by this scan");
+      // Every byte read counts towards the per-load total, and a file larger than what is left is not read.
+      const read = readBytesInside(root, entry.path, Math.min(limit, PNPM_WORKSPACES_MAX_TOTAL_BYTES - workspaceBytes));
+      workspaceBytes += read.length;
+      return read;
+    };
+    const load = (): SourceInput["pnpmWorkspace"] => {
+      if (PNPMFILES.some(held) || held(".yarnrc.yml") || (OTHER_LOCKFILES.some(held) && !held("pnpm-lock.yaml"))) return undefined;
+      try {
+        const yaml = bytes(PNPM_WORKSPACE, PNPM_WORKSPACE_MAX_BYTES);
+        if (held(".npmrc") && NPMRC_PNPMFILE.test(bytes(".npmrc", PNPM_WORKSPACE_MAX_BYTES).toString("utf8"))) return undefined;
+        if (!held("package.json") && OTHER_ROOT_MANIFESTS.some(held)) return undefined;
+        const manifest = held("package.json") ? bytes("package.json", PNPM_ROOT_MANIFEST_MAX_BYTES) : undefined;
+        return { text: yaml.toString("utf8"), ...(manifest ? { rootManifest: manifest.toString("utf8") } : {}) };
+      } catch {
+        return undefined;
+      }
+    };
+    return () => (read ??= { value: load() }).value;
+  };
+  const walk = (dir: string, inherited?: Workspace) => {
     let listing: ReturnType<typeof readEntriesSafe>;
     try {
       listing = readEntriesSafe(dir);
@@ -181,12 +233,17 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
       if (disclosed(`${relative(root, dir).split(sep).join("/")}/`, error)) return;
       throw error;
     }
+    // The nearest one wins even when it is not readable, so a catalog higher up is never read in its place.
+    const here = relative(root, dir).split(sep).join("/");
+    const prefix = here ? `${here}/` : "";
+    const shadows = listing.entries.some((item) => item.name === PNPM_WORKSPACE) || listing.dangling.includes(PNPM_WORKSPACE) || scope?.unheldPaths?.has(`${prefix}${PNPM_WORKSPACE}`) === true;
+    const workspace = shadows ? workspaceAt(listing, prefix) : inherited;
     for (const item of listing.entries) {
       const { name: entry, path: full, isDirectory } = item;
       const path = relative(root, full).split(sep).join("/");
       // GitLab #2618, defensive: the inventory exclusion already skips such a link, so this check is the loader's own guard if that changes.
       if (isDirectory) {
-        if (!inventory.excludedDirectoryFor(path) && !folderLinkLeavesTarget(root, item) && walked.enter(item)) walk(full);
+        if (!inventory.excludedDirectoryFor(path) && !folderLinkLeavesTarget(root, item) && walked.enter(item)) walk(full, workspace);
       } else if (include(entry)) {
         if (inventory.excludedDirectoryFor(path)) continue;
         let text: string;
@@ -209,7 +266,8 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
             continue;
           }
         }
-        files.push({ path, text });
+        const pnpmWorkspace = entry === "package.json" && text.includes('"catalog:') ? workspace?.() : undefined;
+        files.push({ path, text, ...(pnpmWorkspace ? { pnpmWorkspace } : {}) });
       }
     }
   };

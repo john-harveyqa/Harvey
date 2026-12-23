@@ -1,0 +1,319 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { parse as parseYaml } from "yaml";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadSources, loadSourcesScreened, NPMRC_PNPMFILE, PNPM_ROOT_MANIFEST_MAX_BYTES, PNPM_WORKSPACE_MAX_BYTES, PNPM_WORKSPACES_MAX_TOTAL_BYTES } from "./detectors/load-sources.js";
+import { detectPerfCodeFindings } from "./detectors/perf-code.js";
+import type { Finding } from "./findings.js";
+import { rerunDetector } from "./fix/detector-rerun.js";
+import { AST_ENGINES } from "./fix/rerun-engines.js";
+import { productSourceInventoryForTarget } from "./source-inventory.js";
+
+// GitLab#3305: a `next` or `react` version stated as a pnpm catalog reference, a bare major or a range is read, and
+// wherever the files do not settle it the barrel-import check stays withheld and disclosed.
+
+vi.mock("yaml", async (importOriginal) => {
+  const real = await importOriginal<typeof import("yaml")>();
+  return { ...real, parse: vi.fn(real.parse) };
+});
+
+const made: string[] = [];
+afterEach(() => {
+  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function tree(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), "harvey-next-catalog-"));
+  made.push(root);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+
+const PAGE = 'import { debounce } from "lodash-es";\nexport default function P() { return <div>{typeof debounce}</div>; }\n';
+const pkg = (next: unknown, rest: Record<string, unknown> = {}) => JSON.stringify({ dependencies: { next }, ...rest });
+const WORKSPACE = "pnpm-workspace.yaml";
+const summary = (rows: Finding[]) =>
+  rows
+    .filter((f) => /barrel/i.test(f.taxonomy))
+    .map((f) => (f.id === "M7C-00" ? `${f.coverageClass} ${f.location}` : f.title.replace(/^.*on Next (\S+).*$/, "finding $1")))
+    .sort();
+const scan = (root: string) => summary(detectPerfCodeFindings(loadSources(root), "next"));
+const app = (next: unknown, workspace?: string, rest?: Record<string, unknown>) =>
+  scan(tree({ "package.json": pkg(next, rest), "app/page.tsx": PAGE, ...(workspace === undefined ? {} : { [WORKSPACE]: workspace }) }));
+const WITHHELD = ["core-not-run package.json"];
+
+describe("a bare major or a range states which side of 13.5 it is on", () => {
+  it.each([
+    ["12", "12.0"], ["^12", "12.0"], ["12.x", "12.0"], ["~12", "12.0"], [" 12 ", "12.0"], ["=11.X", "11.0"],
+  ])("runs the check on %j", (value, version) => {
+    expect(app(value)).toEqual([`finding ${version}`]);
+  });
+
+  it.each(["^14 || ^15", ">=14 <16", "14 - 15", "15.X", "v14.1.0", " 14 ", ">= 13.5.0", "^13.5 || 14.0.0-canary.1"])("is silent on %j, at or above 13.5", (value) => {
+    expect(app(value)).toEqual([]);
+  });
+
+  it.each([">=12", ">12", "<=12", "13", "^13", "13.x", "14 || 12", "12 || 14", "^14.0.0 || ^12.0.0", ">=13 <15", "13 - 15", "15 - x", "<15", ">13", "latest", `${"^14 || ".repeat(40)}^14`])(
+    "withholds and discloses %j",
+    (value) => {
+      expect(app(value)).toEqual(WITHHELD);
+    },
+  );
+});
+
+describe("a catalog reference is read from pnpm-workspace.yaml", () => {
+  it.each([
+    ["catalog:", 'catalog:\n  next: "12.3.4"\n', ["finding 12.3"]],
+    ["catalog:default", 'catalogs:\n  default:\n    next: ^13.4.0\n', ["finding 13.4"]],
+    ["catalog:", "catalog:\n  next: ^12\n", ["finding 12.0"]],
+    ["catalog:legacy", "catalog:\n  next: 15.0.0\ncatalogs:\n  legacy:\n    next: 12.3.4\n", ["finding 12.3"]],
+    ["catalog:", "catalog:\n  next: 14.2.0\n", []],
+    ["catalog:", "catalog:\n  next: 12.3.4\noverrides:\n  'next>postcss': 8.0.0\n", ["finding 12.3"]],
+  ])("%s resolves", (ref, workspace, expected) => {
+    expect(app(ref, workspace)).toEqual(expected);
+  });
+
+  it.each([
+    ["no workspace file", "catalog:", undefined],
+    ["a catalog name the file does not hold", "catalog:legacy", "catalog:\n  next: 12.3.4\n"],
+    ["next absent from the catalog", "catalog:", "catalog:\n  react: 18.0.0\n"],
+    ["a named catalog only, default asked", "catalog:", "catalogs:\n  legacy:\n    next: 12.3.4\n"],
+    ["two default catalogs", "catalog:", "catalog:\n  next: 12.3.4\ncatalogs:\n  default:\n    next: 12.3.4\n"],
+    ["a tag in the catalog", "catalog:", "catalog:\n  next: latest\n"],
+    ["a number in the catalog", "catalog:", "catalog:\n  next: 12\n"],
+    ["a catalog pointing at a catalog", "catalog:", "catalog:\n  next: 'catalog:'\n"],
+    ["invalid YAML", "catalog:", "catalog:\n  next: [\n"],
+    ["a duplicate key", "catalog:", "catalog:\n  next: 12.3.4\n  next: 14.0.0\n"],
+    ["a YAML alias", "catalog:", "x: &v 12.3.4\ncatalog:\n  next: *v\n"],
+    ["an override of next", "catalog:", "catalog:\n  next: 12.3.4\noverrides:\n  next@>=12: 15.0.0\n"],
+    ["a file over the size bound", "catalog:", `catalog:\n  next: 12.3.4\n#${"x".repeat(PNPM_WORKSPACE_MAX_BYTES)}\n`],
+  ])("withholds and discloses on %s", (_name, ref, workspace) => {
+    expect(app(ref, workspace)).toEqual(WITHHELD);
+  });
+
+  it.each([
+    ["a yarn packageManager", { packageManager: "yarn@4.10.0" }],
+    ["a bun-style workspaces catalog", { workspaces: { packages: ["apps/*"], catalog: { next: "15.0.0" } } }],
+  ])("does not trust a pnpm catalog beside %s", (_name, rest) => {
+    expect(app("catalog:", "catalog:\n  next: 12.3.4\n", rest)).toEqual(WITHHELD);
+  });
+
+  it("reads each member from its own nearest workspace file, in either order of the manifests", () => {
+    const sources = loadSources(
+      tree({
+        [WORKSPACE]: "catalog:\n  next: 12.3.4\n",
+        "apps/a/package.json": pkg("catalog:"),
+        "apps/b/package.json": pkg("catalog:"),
+        "apps/a/app/page.tsx": PAGE,
+        "apps/own/package.json": pkg("catalog:"),
+        "apps/own/pnpm-workspace.yaml": "catalog:\n  next: 11.1.0\n",
+      }),
+    );
+    for (const order of [sources, [...sources].reverse()]) expect(summary(detectPerfCodeFindings(order, "next"))).toEqual(["finding 11.1"]);
+  });
+
+  it("never falls back past a nearer workspace file it did not read", () => {
+    const outside = join(tree({ "elsewhere.yaml": "catalog:\n  next: 14.0.0\n" }), "elsewhere.yaml");
+    const root = tree({ [WORKSPACE]: "catalog:\n  next: 12.3.4\n", "linked/package.json": pkg("catalog:"), "folder/package.json": pkg("catalog:"), "folder/pnpm-workspace.yaml/x.txt": "x", "app/page.tsx": PAGE });
+    symlinkSync(outside, join(root, "linked", WORKSPACE));
+    expect(scan(root)).toEqual(["core-not-run folder/package.json, linked/package.json"]);
+  });
+
+  it("counts a workspace file a scan copy does not hold as standing in the way", () => {
+    const root = tree({ [WORKSPACE]: "catalog:\n  next: 12.3.4\n", "apps/a/package.json": pkg("catalog:"), "app/page.tsx": PAGE });
+    const scope = { root, inventory: productSourceInventoryForTarget(root), unheldPaths: new Set([`apps/a/${WORKSPACE}`]) };
+    expect(summary(detectPerfCodeFindings(loadSourcesScreened(root, scope).sources, "next"))).toEqual(["core-not-run apps/a/package.json"]);
+    expect(scan(root)).toEqual(["finding 12.3"]);
+  });
+
+  it("does not add the workspace file to the loaded population", () => {
+    const root = tree({ [WORKSPACE]: "catalog:\n  next: 12.3.4\n", "package.json": pkg("catalog:"), "app/page.tsx": PAGE });
+    expect(loadSources(root).map((f) => f.path).sort()).toEqual(["app/page.tsx", "package.json"]);
+  });
+
+  it("the registered M7 engine and fix replay see the same catalog version", async () => {
+    const root = tree({ [WORKSPACE]: "catalog:\n  next: 12.3.4\n", "package.json": pkg("catalog:"), "app/page.tsx": PAGE });
+    const engine = AST_ENGINES.find((e) => e.id === "perf-code")!;
+    const finding = engine.run(loadSources(root), root).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
+    expect(finding.title).toContain("on Next 12.3");
+    expect((await rerunDetector(finding, root)).fired).toBe(true);
+  });
+});
+
+describe("what pnpm applies over a catalog leaves it unresolved", () => {
+  const CATALOG = (next: string) => `catalog:\n  next: ${next}\n  react: ^17.0.0\n`;
+
+  it.each([
+    ["pnpm.overrides", { pnpm: { overrides: { next: "12.3.4" } } }],
+    ["a ranged pnpm.overrides key", { pnpm: { overrides: { "next@>=13": "12.3.4" } } }],
+    ["a parent selector", { pnpm: { overrides: { "foo>next": "12.3.4" } } }],
+    ["resolutions", { resolutions: { next: "12.3.4" } }],
+    ["a globbed resolution", { resolutions: { "**/next": "12.3.4" } }],
+    ["a scoped resolution", { resolutions: { "foo/next": "12.3.4" } }],
+  ])("%s in the root manifest, for a root or a member reference", (_name, rest) => {
+    for (const catalog of ["15.0.0", "12.3.4"]) {
+      expect(app("catalog:", CATALOG(catalog), rest)).toEqual(WITHHELD);
+      const member = tree({ [WORKSPACE]: CATALOG(catalog), "package.json": JSON.stringify(rest), "apps/a/package.json": pkg("catalog:"), "apps/a/app/page.tsx": PAGE });
+      expect(scan(member)).toEqual(["core-not-run apps/a/package.json"]);
+    }
+  });
+
+  it("leaves a catalog alone when the root overrides something else", () => {
+    expect(app("catalog:", CATALOG("12.3.4"), { pnpm: { overrides: { "next-auth": "5.0.0", "next>postcss": "8.0.0" } } })).toEqual(["finding 12.3"]);
+  });
+
+  it.each([
+    ["a .yarnrc.yml", { ".yarnrc.yml": "nodeLinker: node-modules\n" }, ""],
+    ["a yarn.lock and no pnpm lockfile", { "yarn.lock": "" }, ""],
+    ["a bun.lock and no pnpm lockfile", { "bun.lock": "" }, ""],
+    ["a .pnpmfile.cjs", { ".pnpmfile.cjs": "module.exports = {}" }, ""],
+    ["a .pnpmfile.mjs", { ".pnpmfile.mjs": "export const hooks = {}" }, ""],
+    ["a pnpmfile setting", {}, "pnpmfile: hooks.cjs\n"],
+    ["configDependencies", {}, "configDependencies:\n  x: 1.0.0\n"],
+  ])("%s beside the workspace file", (_name, files, extra) => {
+    expect(scan(tree({ [WORKSPACE]: CATALOG("12.3.4") + extra, "package.json": pkg("catalog:"), "app/page.tsx": PAGE, ...files }))).toEqual(WITHHELD);
+  });
+
+  it("keeps reading a catalog where a pnpm lockfile sits beside another one", () => {
+    expect(scan(tree({ [WORKSPACE]: CATALOG("12.3.4"), "package.json": pkg("catalog:"), "app/page.tsx": PAGE, "pnpm-lock.yaml": "", "yarn.lock": "" }))).toEqual(["finding 12.3"]);
+  });
+
+  it("a root manifest too large or not JSON", () => {
+    for (const root of [`{"name":"${"x".repeat(PNPM_ROOT_MANIFEST_MAX_BYTES)}"}`, "{"]) {
+      expect(scan(tree({ [WORKSPACE]: CATALOG("12.3.4"), "package.json": root, "apps/a/package.json": pkg("catalog:"), "apps/a/app/page.tsx": PAGE }))).toEqual(["core-not-run apps/a/package.json"]);
+    }
+  });
+});
+
+describe("settings pnpm reads from other root files leave a catalog unresolved", () => {
+  const CATALOG = (next: string) => `catalog:\n  next: ${next}\n`;
+  const member = (files: Record<string, string>, next: string) =>
+    scan(tree({ [WORKSPACE]: CATALOG(next), "apps/a/package.json": pkg("catalog:"), "apps/a/app/page.tsx": PAGE, ...files }));
+
+  it.each([
+    ["pnpm.configDependencies in the root manifest", { "package.json": JSON.stringify({ pnpm: { configDependencies: { "pnpm-plugin-x": "1.0.0" } } }) }],
+    ["a package.yaml root manifest", { "package.yaml": "pnpm:\n  overrides:\n    next: 12.3.4\n" }],
+    ["a package.json5 root manifest", { "package.json5": "{ pnpm: { overrides: { next: '12.3.4' } } }" }],
+    ["a pnpmfile named in .npmrc", { ".npmrc": "registry=https://example.invalid/\npnpmfile=hooks.cjs\n" }],
+    ["a global pnpmfile named in .npmrc", { ".npmrc": "global-pnpmfile = hooks.cjs\n" }],
+  ])("%s", (_name, files) => {
+    for (const next of ["15.0.0", "12.3.4"]) expect(member(files, next)).toEqual(["core-not-run apps/a/package.json"]);
+  });
+
+  it("reads a catalog beside an .npmrc that names no pnpmfile", () => {
+    expect(member({ ".npmrc": "registry=https://example.invalid/\n" }, "12.3.4")).toEqual(["finding 12.3"]);
+  });
+});
+
+describe("a devDependencies value does not hide the version pnpm installs", () => {
+  it.each(["^14 || ^15", ">=14 <16", "15.X", "v15.1.0", "catalog:", "^14", "14.0.0"])("devDependencies %j beside dependencies 12.3.4", (dev) => {
+    expect(app("12.3.4", "catalog:\n  next: 15.0.0\n", { devDependencies: { next: dev } })).toEqual(["finding 12.3"]);
+  });
+});
+
+describe("the cost of workspace files is bounded per load", () => {
+  const BIG = (i: number) => `catalog:\n  next: 12.3.4\n  react: 18.0.0\n#${String(i).padEnd(60_000, "x")}\n`;
+  const member = JSON.stringify({ dependencies: { next: "catalog:", react: "catalog:" } });
+
+  it("shares one workspace object among its members and parses it once for both packages", () => {
+    const files: Record<string, string> = { "app/page.tsx": PAGE };
+    for (const ws of ["a", "b", "c"]) {
+      files[`${ws}/pnpm-workspace.yaml`] = BIG(ws.charCodeAt(0));
+      for (const m of ["1", "2", "3"]) files[`${ws}/${m}/package.json`] = member;
+    }
+    const sources = loadSources(tree(files));
+    const attached = sources.flatMap((f) => (f.pnpmWorkspace ? [f.pnpmWorkspace] : []));
+    expect(attached).toHaveLength(9);
+    expect(new Set(attached).size).toBe(3);
+    vi.mocked(parseYaml).mockClear();
+    for (const order of [sources, [...sources].reverse()]) expect(summary(detectPerfCodeFindings(order, "next"))).toEqual(["finding 12.3"]);
+    expect(parseYaml).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves references past the total unresolved and disclosed", () => {
+    const files: Record<string, string> = { "app/page.tsx": PAGE };
+    for (let i = 10; i < 30; i++) {
+      files[`w${i}/pnpm-workspace.yaml`] = BIG(i);
+      files[`w${i}/package.json`] = member;
+    }
+    const sources = loadSources(tree(files));
+    const held = sources.flatMap((f) => (f.pnpmWorkspace ? [f.pnpmWorkspace.text.length + (f.pnpmWorkspace.rootManifest?.length ?? 0)] : []));
+    expect(held.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(PNPM_WORKSPACES_MAX_TOTAL_BYTES);
+    expect(held.length).toBeGreaterThan(0);
+    expect(held.length).toBeLessThan(20);
+    const rows = detectPerfCodeFindings(sources, "next").filter((f) => f.id === "M7C-00");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.title).toContain(`${20 - held.length} package.json files`);
+  });
+});
+
+describe("the .npmrc beside a workspace file", () => {
+  const WS = "catalog:\n  next: 12.3.4\n";
+  const withNpmrc = (npmrc: string) => scan(tree({ [WORKSPACE]: WS, ".npmrc": npmrc, "package.json": pkg("catalog:"), "app/page.tsx": PAGE }));
+
+  it("is matched one line at a time", () => {
+    for (const blank of ["\n", "\r\n", "\r", " \n", "\u2028"]) {
+      const text = `${blank.repeat(3)}  pnpmfile=hooks.cjs`;
+      const match = NPMRC_PNPMFILE.exec(text)!;
+      expect(match[0]).toBe("  pnpmfile");
+    }
+  });
+
+  it.each(["\n", "\r\n"])("of 64 KiB of blank lines ending %j is read", (end) => {
+    expect(withNpmrc(end.repeat(PNPM_WORKSPACE_MAX_BYTES / end.length))).toEqual(["finding 12.3"]);
+  });
+
+  it.each(["a=1\r\n \t pnpmfile=hooks.cjs\r\n", "\n\n  global-pnpmfile=hooks.cjs\n"])("withholds on %j", (npmrc) => {
+    expect(withNpmrc(npmrc)).toEqual(WITHHELD);
+  });
+
+  it("reads past a commented line", () => {
+    expect(withNpmrc("# pnpmfile=hooks.cjs\r\n ; global-pnpmfile=hooks.cjs\n")).toEqual(["finding 12.3"]);
+  });
+
+  it.each([["names no pnpmfile", ""], ["names one", "\npnpmfile=hooks.cjs"]])("counts towards the per-load total when it %s", (_name, tail) => {
+    // z is walked last and needs more than is left once the .npmrc files are counted.
+    const files: Record<string, string> = { "z/pnpm-workspace.yaml": `${WS}#${"x".repeat(60_000)}`, "z/package.json": pkg("catalog:") };
+    for (let i = 10; i < 30; i++) {
+      files[`w${i}/pnpm-workspace.yaml`] = WS;
+      files[`w${i}/.npmrc`] = "\n".repeat(60_000) + tail;
+      files[`w${i}/package.json`] = pkg("catalog:");
+    }
+    const read = loadSources(tree(files)).filter((f) => f.pnpmWorkspace).map((f) => f.path);
+    expect(read).toHaveLength(tail ? 0 : Math.floor(PNPM_WORKSPACES_MAX_TOTAL_BYTES / 60_000));
+    expect(read).not.toContain("z/package.json");
+  });
+});
+
+describe("the state-sprawl text and a react version that was not read", () => {
+  const PANEL = `'use client';\nimport { useState } from "react";\nexport function Panel() { ${[1, 2, 3, 4, 5, 6, 7, 8].map((i) => `const [s${i}] = useState(${i});`).join(" ")} return <div>{s1}</div>; }\n`;
+  const sprawl = (react: unknown, workspace?: string) => {
+    const root = tree({ "package.json": JSON.stringify({ dependencies: react === undefined ? {} : { react } }), "app/panel.tsx": PANEL, ...(workspace === undefined ? {} : { [WORKSPACE]: workspace }) });
+    const rows = detectPerfCodeFindings(loadSources(root), "next").filter((f) => f.taxonomy === "M7 — State sprawl");
+    expect(rows).toHaveLength(1);
+    return rows[0]!;
+  };
+
+  it.each([["latest", undefined], ["workspace:*", undefined], ["catalog:", undefined], ["catalog:react18", undefined], ["catalog:", "catalog:\n  react: canary\n"]])(
+    "says %j is declared and unread",
+    (react, workspace) => {
+      const evidence = sprawl(react, workspace).evidence;
+      expect(evidence).toContain("a manifest in the scanned tree declares react, but no major version was read from it, so the modern default is assumed");
+      expect(evidence).not.toContain("no manifest in the scanned tree declares a react version");
+    },
+  );
+
+  it("keeps the undeclared sentence when nothing declares react", () => {
+    expect(sprawl(undefined).evidence).toContain("no manifest in the scanned tree declares a react version");
+  });
+
+  it("reads a react catalog reference as that version", () => {
+    const row = sprawl("catalog:", "catalog:\n  react: ^17.0.2\n");
+    expect(row.severity).toBe("Low");
+    expect(row.evidence).toContain("this project declares react 17");
+  });
+});
