@@ -342,13 +342,15 @@ function detectInlinePropLiterals(
 function reactMajorVersion(files: SourceInput[]): { major?: number; declared: boolean } {
   let best: number | undefined;
   let declared = false;
+  const overridden = overriddenFolders(files, "react");
   for (const f of files) {
     if (!/(^|\/)package\.json$/.test(f.path)) continue;
-    const pkg = parseJsonObject(f.text) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; peerDependencies?: Record<string, string> } | undefined;
+    const pkg = parseJsonObject(f.text) as { optionalDependencies?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; peerDependencies?: Record<string, string> } | undefined;
     if (!pkg) continue;
-    const range = pkg.dependencies?.react ?? pkg.devDependencies?.react ?? pkg.peerDependencies?.react;
+    const range = pkg.optionalDependencies?.react ?? pkg.dependencies?.react ?? pkg.devDependencies?.react ?? pkg.peerDependencies?.react;
     if (range === undefined) continue;
     declared = true;
+    if (overridden(f)) continue;
     // `^18.3.1`, `~19.0.0`, `>=18`, `18.x`. A tag (`latest`, `canary`, a workspace ref) yields no major and is left
     // undefined rather than guessed at; a catalog ref is read through the catalog, never from digits in its name.
     const spec = isCatalogRef(range) ? catalogSpec(f, range, "react") : range;
@@ -372,8 +374,61 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 const own = (record: Record<string, unknown> | undefined, key: string): unknown => (record && Object.hasOwn(record, key) ? record[key] : undefined);
 
-// The packages a catalog reference is read for.
+// The packages whose version a check depends on.
 type CatalogPackage = "next" | "react";
+
+// Whether an override or resolution section may change the version of `name`: a key `next`, `next@<13`, `foo>next`,
+// `foo/next` or `**/next`, at any depth of npm's nested form. A scoped `@x/next` is another package, and an npm object
+// with no "." entry overrides only what `next` depends on. The value is never applied, so any form of it counts.
+function overrides(section: unknown, name: CatalogPackage): boolean {
+  const names = new RegExp(`(^|[>/])${name}(@|$)`);
+  const pending = [section];
+  while (pending.length > 0) {
+    for (const [key, value] of Object.entries(asRecord(pending.pop()) ?? {})) {
+      const nested = asRecord(value);
+      if (names.test(key.replace(/(?<=^|[>/])@[^@/>]+\/[^@/>]+/g, "@")) && (!nested || Object.hasOwn(nested, "."))) return true;
+      if (nested) pending.push(nested);
+    }
+  }
+  return false;
+}
+
+// Each workspace file is parsed once: the loader hands every reader the same object. `doc` is undefined where the file
+// was not read or does not parse to a mapping. No aliases: neither catalogs nor overrides need one, and they are how a small YAML file
+// expands without limit.
+const workspaceDocs = new WeakMap<object, { doc: Record<string, unknown> | undefined }>();
+
+function workspaceDoc(holder: { text?: string }): Record<string, unknown> | undefined {
+  let read = workspaceDocs.get(holder);
+  if (!read) {
+    let doc: Record<string, unknown> | undefined;
+    try {
+      // An empty or comment-only file parses to null: a mapping that states nothing.
+      doc = holder.text === undefined ? undefined : asRecord(parseYaml(holder.text, { maxAliasCount: 0, logLevel: "error" }) ?? {});
+    } catch {
+      doc = undefined;
+    }
+    workspaceDocs.set(holder, (read = { doc }));
+  }
+  return read.doc;
+}
+
+// GitLab #3357: whether the version of `name` a manifest states may not be the one installed, by an override in a
+// package.json at or above it or in its pnpm-workspace.yaml. A workspace file that was not read may hold one.
+function overriddenFolders(files: SourceInput[], name: CatalogPackage): (manifest: SourceInput) => boolean {
+  const folders = files.flatMap((f) => {
+    if (!/(^|\/)package\.json$/.test(f.path)) return [];
+    const pkg = parseJsonObject(f.text) as Record<string, unknown> | undefined;
+    const sections = [own(pkg, "overrides"), own(pkg, "resolutions"), own(asRecord(own(pkg, "pnpm")), "overrides")];
+    return sections.some((section) => overrides(section, name)) ? [f.path.slice(0, -"package.json".length)] : [];
+  });
+  return (manifest) => {
+    if (folders.some((folder) => manifest.path.startsWith(folder))) return true;
+    if (!manifest.pnpmOverrides) return false;
+    const doc = workspaceDoc(manifest.pnpmOverrides);
+    return !doc || overrides(own(doc, "overrides"), name);
+  };
+}
 interface WorkspaceSettings {
   catalog: unknown;
   catalogs: unknown;
@@ -384,28 +439,20 @@ interface WorkspaceSettings {
 const workspaceSettings = new WeakMap<object, { value: WorkspaceSettings | undefined }>();
 
 // Undefined wherever the workspace files leave doubt about what a catalog reference installs.
-function readWorkspaceSettings({ text, rootManifest }: NonNullable<SourceInput["pnpmWorkspace"]>): WorkspaceSettings | undefined {
+function readWorkspaceSettings({ rootManifest }: NonNullable<SourceInput["pnpmWorkspace"]>, doc: Record<string, unknown> | undefined): WorkspaceSettings | undefined {
   const root = rootManifest === undefined ? {} : parseJsonObject(rootManifest);
   if (!root) return undefined;
   // Yarn and Bun keep catalogs elsewhere, so a pnpm-workspace.yaml beside their manifest may be a leftover.
   const manager = own(root, "packageManager");
   if (typeof manager === "string" && !manager.startsWith("pnpm")) return undefined;
   if ([root, asRecord(own(root, "workspaces"))].some((at) => own(at, "catalog") !== undefined || own(at, "catalogs") !== undefined)) return undefined;
-  let doc: Record<string, unknown> | undefined;
-  try {
-    // No aliases: a catalog needs none, and they are how a small YAML file expands without limit.
-    doc = asRecord(parseYaml(text, { maxAliasCount: 0, logLevel: "error" }));
-  } catch {
-    return undefined;
-  }
   if (!doc || ["pnpmfile", "globalPnpmfile", "configDependencies"].some((key) => own(doc, key) !== undefined)) return undefined;
   // pnpm also takes config dependencies, which can carry a pnpmfile, from the root manifest.
   if (own(asRecord(own(root, "pnpm")), "configDependencies") !== undefined) return undefined;
   // pnpm installs an override over the catalog's version, from the workspace file or from the root manifest.
-  const keys = [own(doc, "overrides"), own(asRecord(own(root, "pnpm")), "overrides"), own(root, "resolutions")].flatMap((section) => Object.keys(asRecord(section) ?? {}));
+  const sections = [own(doc, "overrides"), own(asRecord(own(root, "pnpm")), "overrides"), own(root, "resolutions")];
   const names: CatalogPackage[] = ["next", "react"];
-  // `next`, `next@<13`, `foo>next`, `foo/next` and `**/next` all override next.
-  const overridden = new Set(names.filter((name) => keys.some((key) => new RegExp(`(^|[>/])${name}(@|$)`).test(key))));
+  const overridden = new Set(names.filter((name) => sections.some((section) => overrides(section, name))));
   return { catalog: own(doc, "catalog"), catalogs: own(doc, "catalogs"), overridden };
 }
 
@@ -415,7 +462,7 @@ function catalogSpec(manifest: SourceInput, ref: string, name: CatalogPackage): 
   const workspace = manifest.pnpmWorkspace;
   if (!workspace) return undefined;
   let read = workspaceSettings.get(workspace);
-  if (!read) workspaceSettings.set(workspace, (read = { value: readWorkspaceSettings(workspace) }));
+  if (!read) workspaceSettings.set(workspace, (read = { value: readWorkspaceSettings(workspace, workspaceDoc(manifest.pnpmOverrides ?? workspace)) }));
   const settings = read.value;
   if (!settings || settings.overridden.has(name)) return undefined;
   const catalog = ref.slice("catalog:".length).trim() || "default";
@@ -1773,24 +1820,31 @@ const belowBarrelFloor = ([major, minor]: [number, number]): boolean => major < 
 
 // Lowest `next` version across every package.json in the source set (a monorepo can pin
 // different versions per app — the worst one is the honest gate), as [major, minor], plus the
-// manifests whose installed `next` value yields no version. Every declaring section counts towards the lowest; the
-// installed one is `dependencies` where it declares `next`, else `devDependencies`.
+// manifests whose installed `next` value yields no version or may be overridden. Every declaring section counts towards
+// the lowest; the installed one is `optionalDependencies` where it declares `next` (it replaces `dependencies`), else
+// `dependencies`, else `devDependencies`.
 function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; unread: string[]; otherRead: boolean } {
   let lowest: [number, number] | undefined;
   const unread: string[] = [];
   let otherRead = false;
+  const overridden = overriddenFolders(files, "next");
   for (const f of files) {
     if (!/(^|\/)package\.json$/.test(f.path)) continue;
     let declared: unknown[];
     try {
-      const pkg = JSON.parse(f.text) as { dependencies?: unknown; devDependencies?: unknown };
-      declared = [pkg.dependencies, pkg.devDependencies].flatMap((section) =>
-        typeof section === "object" && section !== null && Object.hasOwn(section, "next") ? [(section as { next: unknown }).next] : [],
-      );
+      const pkg = JSON.parse(f.text) as { optionalDependencies?: unknown; dependencies?: unknown; devDependencies?: unknown };
+      const nextIn = (section: unknown): unknown[] =>
+        typeof section === "object" && section !== null && Object.hasOwn(section, "next") ? [(section as { next: unknown }).next] : [];
+      const optional = nextIn(pkg.optionalDependencies);
+      declared = [...(optional.length > 0 ? optional : nextIn(pkg.dependencies)), ...nextIn(pkg.devDependencies)];
     } catch {
       continue;
     }
     if (declared.length === 0) continue;
+    if (overridden(f)) {
+      unread.push(redactedPath(f.path));
+      continue;
+    }
     let installedRead: boolean | undefined;
     let anyRead = false;
     for (const value of declared) {

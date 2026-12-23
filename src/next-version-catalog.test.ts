@@ -317,3 +317,88 @@ describe("the state-sprawl text and a react version that was not read", () => {
     expect(row.evidence).toContain("this project declares react 17");
   });
 });
+
+describe("an override of a directly written version withholds the checks that read it (GitLab #3357)", () => {
+  const PANEL = `'use client';\nimport { useState } from "react";\nexport function Panel() { ${[1, 2, 3, 4, 5, 6, 7, 8].map((i) => `const [s${i}] = useState(${i});`).join(" ")} return <div>{s1}</div>; }\n`;
+  const rows = (files: Record<string, string>) => {
+    const found = detectPerfCodeFindings(loadSources(tree(files)), "next");
+    const react = found.filter((f) => f.taxonomy === "M7 — State sprawl").map((f) => `${f.severity} ${/declares react \d+|no major version was read/.exec(f.evidence)?.[0]}`);
+    return { next: summary(found), react };
+  };
+  const manifest = (version: { next: string; react: string }, rest: Record<string, unknown> = {}) => JSON.stringify({ dependencies: version, ...rest });
+  const OLD = { next: "12.3.4", react: "17.0.2" };
+  const NEW = { next: "14.2.0", react: "18.2.0" };
+  const SOURCES = { "app/page.tsx": PAGE, "app/panel.tsx": PANEL };
+  const UNREAD = { next: WITHHELD, react: ["Info no major version was read"] };
+
+  it.each<[string, (to: Record<string, string>) => { rest?: Record<string, unknown>; workspace?: string }]>([
+    ["pnpm.overrides", (to) => ({ rest: { pnpm: { overrides: to } } })],
+    ["resolutions", (to) => ({ rest: { resolutions: to } })],
+    ["npm overrides", (to) => ({ rest: { overrides: to } })],
+    ["overrides in pnpm-workspace.yaml", (to) => ({ workspace: `overrides:\n${Object.entries(to).map(([k, v]) => `  "${k}": "${v}"\n`).join("")}` })],
+  ])("%s, over a version below and above the floor", (_name, form) => {
+    for (const [declared, to] of [[OLD, NEW], [NEW, OLD]] as const) {
+      const { rest, workspace } = form(to);
+      expect(rows({ "package.json": manifest(declared, rest), ...SOURCES, ...(workspace ? { [WORKSPACE]: workspace } : {}) })).toEqual(UNREAD);
+    }
+  });
+
+  it.each(["^14.0.0", "$next", "npm:next-fork@14.2.0", "workspace:*", "catalog:", "-"])("withholds on an override written %j", (value) => {
+    expect(app("12.3.4", undefined, { overrides: { next: value } })).toEqual(WITHHELD);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a versioned key", { pnpm: { overrides: { "next@14": "14.2.0" } } }],
+    ["a parent selector", { pnpm: { overrides: { "parent>next": "14.2.0" } } }],
+    ["a yarn path", { resolutions: { "**/next": "14.2.0" } }],
+    ["a scoped parent", { resolutions: { "@acme/app/next": "14.2.0" } }],
+    ["an npm parent object", { overrides: { parent: { next: "14.2.0" } } }],
+    ["an npm \".\" entry", { overrides: { next: { ".": "14.2.0" } } }],
+  ])("reads %s as naming next", (_name, rest) => {
+    expect(app("12.3.4", undefined, rest)).toEqual(WITHHELD);
+  });
+
+  it("keeps both checks where the overrides name other packages", () => {
+    const other = {
+      pnpm: { overrides: { "next>postcss": "8.0.0", "next-auth": "5.0.0", "@types/react": "18.0.0" } },
+      resolutions: { "@acme/next": "1.0.0", "next/postcss": "8.0.0", "react-dom": "18.0.0" },
+      overrides: { next: { postcss: "8.0.0" }, "@acme/react": "1.0.0" },
+    };
+    for (const workspace of ["", "# settings only\n", "packages:\n  - apps/*\noverrides:\n  postcss: 8.0.0\n"]) {
+      expect(rows({ "package.json": manifest(OLD, other), ...SOURCES, [WORKSPACE]: workspace })).toEqual({ next: ["finding 12.3"], react: ["Low declares react 17"] });
+    }
+  });
+
+  it("applies a root override to each member, and a member override to nothing outside it", () => {
+    const member = { "apps/a/package.json": manifest(OLD), "apps/a/app/page.tsx": PAGE };
+    const workspace = { [WORKSPACE]: "overrides:\n  next: 15.0.0\n" };
+    for (const root of [{ "package.json": JSON.stringify({ resolutions: { next: "15.0.0" } }) }, workspace]) {
+      expect(scan(tree({ ...root, ...member }))).toEqual(["core-not-run apps/a/package.json"]);
+    }
+    const sibling = { "apps/b/package.json": JSON.stringify({ overrides: { next: "15.0.0" }, dependencies: { next: "13.4.0" } }) };
+    const sources = loadSources(tree({ ...member, ...sibling }));
+    for (const order of [sources, [...sources].reverse()]) expect(summary(detectPerfCodeFindings(order, "next"))).toEqual(["finding 12.3", "method-limit apps/b/package.json"]);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["is not YAML", { [WORKSPACE]: "overrides:\n  next: [\n" }],
+    ["uses an alias", { [WORKSPACE]: "a: &v 1\nb: *v\n" }],
+    ["is over the size bound", { [WORKSPACE]: `#${"x".repeat(PNPM_WORKSPACE_MAX_BYTES)}\n` }],
+    ["sits beside a package.yaml root manifest", { [WORKSPACE]: "", "package.yaml": "pnpm: {}\n" }],
+  ])("withholds where pnpm-workspace.yaml %s", (_name, files) => {
+    expect(scan(tree({ ...files, "apps/a/package.json": manifest(OLD), "apps/a/app/page.tsx": PAGE }))).toEqual(["core-not-run apps/a/package.json"]);
+  });
+
+  it("reads overrides beside a pnpmfile and beside another package manager's files", () => {
+    for (const beside of [".pnpmfile.cjs", "yarn.lock", ".yarnrc.yml"]) {
+      expect(scan(tree({ "package.json": pkg("12.3.4"), "app/page.tsx": PAGE, [WORKSPACE]: "overrides:\n  next: 15.0.0\n", [beside]: "" }))).toEqual(WITHHELD);
+    }
+  });
+
+  it("judges optionalDependencies, which replaces dependencies", () => {
+    const optional = (declared: typeof OLD, installed: typeof OLD) => rows({ "package.json": manifest(declared, { optionalDependencies: installed }), ...SOURCES });
+    expect(optional(NEW, OLD)).toEqual({ next: ["finding 12.3"], react: ["Low declares react 17"] });
+    expect(optional(OLD, NEW)).toEqual({ next: [], react: ["Info declares react 18"] });
+    expect(scan(tree({ "package.json": JSON.stringify({ optionalDependencies: { next: "12.3.4" } }), "app/page.tsx": PAGE }))).toEqual(["finding 12.3"]);
+  });
+});

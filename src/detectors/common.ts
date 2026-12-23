@@ -16,6 +16,11 @@ export interface SourceInput {
    * Absent when the loader did not read what settles the reference.
    */
   pnpmWorkspace?: { text: string; rootManifest?: string };
+  /**
+   * The text of that pnpm-workspace.yaml, set on a package.json that names `next` or `react`, for its `overrides`
+   * (GitLab #3357). `text` is absent when the file is there and the loader did not read it. One object per workspace.
+   */
+  pnpmOverrides?: { text?: string };
 }
 
 export type NextId = () => string;

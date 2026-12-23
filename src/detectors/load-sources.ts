@@ -157,7 +157,10 @@ export interface SourceInventoryScope {
   unheldPaths?: ReadonlySet<string>;
 }
 
-type Workspace = () => SourceInput["pnpmWorkspace"];
+interface Workspace {
+  catalog: () => SourceInput["pnpmWorkspace"];
+  overrides: () => NonNullable<SourceInput["pnpmOverrides"]>;
+}
 
 /** A loaded population and the JS/TS files left out of it because their trees are too deep to walk. */
 interface ScreenedSources {
@@ -175,6 +178,7 @@ const OTHER_ROOT_MANIFESTS = ["package.json5", "package.yaml"];
 // An .npmrc line that names a pnpmfile. Only this test is made of the file; none of its text is kept.
 // The leading blanks stay on their line: \s also takes line breaks, which made a file of blank lines quadratic.
 export const NPMRC_PNPMFILE = /^[^\S\r\n\u2028\u2029]*["']?(?:global-)?pnpmfile/im;
+const NAMES_NEXT_OR_REACT = /"(?:next|react)"\s*:/;
 // A catalog list and a root manifest are a few kilobytes. The bounds keep the parse of a client's files short and the
 // text held for them small, per file and across one load.
 export const PNPM_WORKSPACE_MAX_BYTES = 64 * 1024;
@@ -211,19 +215,33 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
       workspaceBytes += read.length;
       return read;
     };
+    // Read once for both readers, so its bytes count once towards the per-load total.
+    let yamlRead: { text?: string } | undefined;
+    const yamlText = (): { text?: string } => {
+      if (yamlRead) return yamlRead;
+      try {
+        yamlRead = { text: bytes(PNPM_WORKSPACE, PNPM_WORKSPACE_MAX_BYTES).toString("utf8") };
+      } catch {
+        yamlRead = {};
+      }
+      return yamlRead;
+    };
     const load = (): SourceInput["pnpmWorkspace"] => {
       if (PNPMFILES.some(held) || held(".yarnrc.yml") || (OTHER_LOCKFILES.some(held) && !held("pnpm-lock.yaml"))) return undefined;
       try {
-        const yaml = bytes(PNPM_WORKSPACE, PNPM_WORKSPACE_MAX_BYTES);
+        const { text } = yamlText();
+        if (text === undefined) return undefined;
         if (held(".npmrc") && NPMRC_PNPMFILE.test(bytes(".npmrc", PNPM_WORKSPACE_MAX_BYTES).toString("utf8"))) return undefined;
         if (!held("package.json") && OTHER_ROOT_MANIFESTS.some(held)) return undefined;
         const manifest = held("package.json") ? bytes("package.json", PNPM_ROOT_MANIFEST_MAX_BYTES) : undefined;
-        return { text: yaml.toString("utf8"), ...(manifest ? { rootManifest: manifest.toString("utf8") } : {}) };
+        return { text, ...(manifest ? { rootManifest: manifest.toString("utf8") } : {}) };
       } catch {
         return undefined;
       }
     };
-    return () => (read ??= { value: load() }).value;
+    // pnpm reads a package.json5 or package.yaml root manifest, with its own overrides, where there is no package.json.
+    const overrides = () => (!held("package.json") && OTHER_ROOT_MANIFESTS.some(held) ? {} : yamlText());
+    return { catalog: () => (read ??= { value: load() }).value, overrides };
   };
   const walk = (dir: string, inherited?: Workspace) => {
     let listing: ReturnType<typeof readEntriesSafe>;
@@ -266,8 +284,9 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
             continue;
           }
         }
-        const pnpmWorkspace = entry === "package.json" && text.includes('"catalog:') ? workspace?.() : undefined;
-        files.push({ path, text, ...(pnpmWorkspace ? { pnpmWorkspace } : {}) });
+        const pnpmWorkspace = entry === "package.json" && text.includes('"catalog:') ? workspace?.catalog() : undefined;
+        const pnpmOverrides = entry === "package.json" && NAMES_NEXT_OR_REACT.test(text) ? workspace?.overrides() : undefined;
+        files.push({ path, text, ...(pnpmWorkspace ? { pnpmWorkspace } : {}), ...(pnpmOverrides ? { pnpmOverrides } : {}) });
       }
     }
   };
