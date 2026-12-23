@@ -127,6 +127,7 @@ import { discloseReadinessSetupFailure, executeBoundReadinessPlan, parseReadines
 import { captureSourceSentinel, type SourceSentinelV1 } from "../disposable-target.js";
 import { baselineLedger, conservationLedger, formatBaselineLedger, formatLedger } from "../conservation-ledger.js";
 import { journeyCoverageAssemblyLedger, planJourneyCoverageDelivery } from "../journey-coverage-delivery.js";
+import { engagementTextClaims } from "../effectiveness-claims.js";
 import { effectivenessLedger, formatEffectivenessSummary } from "../effectiveness-report.js";
 import { buildExecutionPlan, formatExecutionPlan } from "../audit-plan.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage } from "../audit-coverage.js";
@@ -321,6 +322,20 @@ const registryFlags = args.filter((value) => value === "--semgrep-registry-dir" 
 if (registryFlags.length > 1 || registryFlags.some((value) => value !== "--semgrep-registry-dir")) {
   console.error("--semgrep-registry-dir requires one explicit snapshot directory as a separate argument.");
   process.exit(2);
+}
+
+// GitLab #1168: the operator's own words are client text too, and a count of Harvey's detectors is not
+// a score. The --meta wording is read here, before any module runs and before a recorded bundle is
+// assembled, so a wording problem costs seconds and no finished audit. Nothing later refuses a
+// document on this: a file this read does not parse is left to the step that reads it as before.
+if (metaPath) {
+  let metaText: unknown;
+  try { metaText = JSON.parse(readFileSync(metaPath, "utf8")); } catch { metaText = undefined; }
+  const metaClaims = engagementTextClaims(metaText);
+  if (metaClaims.length) {
+    console.error(`--meta wording refused before the audit starts (nothing has run yet):\n${metaClaims.map((claim) => `  - meta.${claim}`).join("\n")}\nEdit the --meta file and run the same command again.`);
+    process.exit(2);
+  }
 }
 
 // The assembly branch is before discovery, probing and execution. Tier flags authorize fresh

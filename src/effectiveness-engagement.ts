@@ -16,14 +16,17 @@ function currentArtifact(root: string, revision: string | undefined): string {
 }
 
 /**
- * The effectiveness section for an engagement assembled by this checkout. A producer that throws
+ * The effectiveness section for an engagement assembled by this checkout. A producer or a revision read that throws
  * yields a section that says so for all ten modules: the audit's own findings are still delivered,
  * and the report never shows a score that was not measured for it.
  */
 export function engagementEffectiveness(produce: (root: string, revision: string | undefined) => string = currentArtifact, root: string = REPO_ROOT): EffectivenessSectionV1 {
-  const revision = readSourceRevision(root);
+  let revision: string | undefined;
   let serialized: string;
   try {
+    // Inside the handling too: a checkout whose HEAD does not read as a revision must cost the
+    // section, with its reason, and not the export of a finished audit.
+    revision = readSourceRevision(root);
     serialized = produce(root, revision);
   } catch (error) {
     // The message can name local paths, so only the error's class reaches the document.

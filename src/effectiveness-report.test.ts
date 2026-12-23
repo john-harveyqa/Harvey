@@ -403,8 +403,95 @@ describe("a state this report version was not written for", () => {
   });
 });
 
+// The answer key records planted defects that no rule catches, and rows only a live run can score.
+// The result leaves both out of its rates; the report must say so beside the rate (PR 246 review, 246-R1-2).
+describe("what a rate leaves out is said beside it", () => {
+  const withOutside = (noRuleGaps: number, liveNotScored: number) => delivered(sectionOf((a) => {
+    // M2 (index 1): tp 4, fn 0 would read "4 of 4"; the seeded pair is [4, 1, 1, 3], so make it a full catch.
+    a.observations[a.observations.findIndex((o) => o.id === "M2/free/seeded-pair")] = scored("M2", "free", "seeded-pair", [5, 0, 1, 3], { population: { positives: 5, negatives: 4, liveNotScored, noRuleGaps } });
+  }));
+  const m2 = (section: ReturnType<typeof delivered>) => section.rows.find((row) => row.id === "M2/free/seeded-pair")!;
+
+  it("a full recall over a population with recorded gaps says how many planted defects it leaves out", () => {
+    const section = withOutside(9, 21);
+    const row = m2(section);
+    expect(row.population).toMatchObject({ positives: 5, recordedGaps: 9, listedNotScored: 21 });
+    expect(effectivenessHeadline(row)).toBe("M2, free tier. Scored: recall 5 of 5 planted defects caught (100%); precision 5 of 6 flagged rows were planted defects (83.3%); specificity 3 of 4 benign lookalikes left unflagged (75.0%). Outside these rates: 9 further planted defect(s) that no rule catches are not counted in the recall (recorded gaps: known misses, or classes left out by design); 21 answer-key row(s) that only a live run can score are not scored here");
+    expect(row.limitations).toContain('The answer key holds 9 further planted defect(s) for this module and tier that no rule catches (recorded gaps). They are left out of the counts above, so a recall of "N of N caught" here does not mean every planted defect was caught. The result counts them together and does not separate a defect measured as missed from a class left out by design.');
+    expect(row.limitations).toContain("21 answer-key row(s) for this module and tier can only be scored by a live run. They are listed here and are not part of the counts above.");
+    expect(validateFindings(doc({ effectiveness: section }))).toEqual({ ok: true, errors: [] });
+    const html = buildHtml(doc({ effectiveness: section }));
+    expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true, errors: [] });
+    const text = visible(sectionHtml(html));
+    expect(text).toContain("recall 5 of 5 planted defects caught (100%)");
+    expect(text).toContain("Outside these rates: 9 further planted defect(s) that no rule catches are not counted in the recall");
+    expect(text).toContain("does not mean every planted defect was caught");
+    expect(formatEffectivenessSummary(section).join("\n")).toContain("Outside these rates: 9 further planted defect(s)");
+  });
+
+  for (const [gaps, live] of [[9, 0], [0, 21]] as const) {
+    it(`states only what is there (${gaps} recorded gap(s), ${live} live-only row(s))`, () => {
+      const row = m2(withOutside(gaps, live));
+      expect(effectivenessHeadline(row).includes("planted defect(s) that no rule catches")).toBe(gaps > 0);
+      expect(effectivenessHeadline(row).includes("only a live run can score")).toBe(live > 0);
+      expect(row.limitations.some((line) => line.includes("recorded gaps"))).toBe(gaps > 0);
+      expect(row.limitations.some((line) => line.includes("only be scored by a live run"))).toBe(live > 0);
+    });
+  }
+
+  it("a row with nothing left out says nothing about it", () => {
+    const row = m2(withOutside(0, 0));
+    expect(effectivenessHeadline(row)).not.toContain("Outside");
+    expect(row.limitations).toEqual(["field rates for M2"]);
+  });
+
+  it("refuses a section whose row keeps the gap count and drops the words for it", () => {
+    const section = clone(withOutside(9, 21));
+    const row = m2(section);
+    row.limitations = row.limitations.filter((line) => !line.includes("recorded gaps"));
+    expect(validateEffectivenessSectionV1(section).join("\n")).toMatch(/M2\/free\/seeded-pair\)\.limitations: the planted defects and rows left out of this row's counts \(9 recorded gap\(s\), 21 live-only row\(s\)\) must be stated in words/);
+    const page = buildHtml(doc({ effectiveness: withOutside(9, 21) }));
+    expect(reconcileEffectivenessHtml(withOutside(9, 21), coverage, page.replace(/\. Outside these rates: [^<]*/, "")).ok).toBe(false);
+  });
+
+  it("says it on every row of the real result that leaves something out, whatever its state", () => {
+    const section = buildEffectivenessSection(serializeEffectivenessResult(buildEffectivenessResult({})));
+    if (section.state !== "delivered") return;
+    for (const row of section.rows) {
+      const leftOut = row.population.recordedGaps > 0 || row.population.listedNotScored > 0;
+      expect(row.limitations.some((line) => /recorded gaps|only be scored by a live run/.test(line)), row.id).toBe(leftOut);
+      if (row.state === "scored" || row.state === "scored-by-venue") expect(effectivenessHeadline(row).includes("Outside"), row.id).toBe(leftOut);
+    }
+  });
+});
+
+describe("a projection this report's own checks refuse is withheld, not delivered invalid", () => {
+  it("a one-sided score with no reason for its empty side costs the section, with the reason", () => {
+    const section = withheld(sectionOf((a) => { delete (a.observations.find((o) => o.id === "M3/free/seeded-recall-only")!.pairing as Record<string, unknown>).unpaired; }));
+    expect(section.reasonCode).toBe("effectiveness-section-invalid");
+    expect(section.reason).toMatch(/a one-sided score needs the reason its other side is empty/);
+    expect(section.accounting).toEqual({ rows: { produced: artifact().observations.length, delivered: 0, withheld: artifact().observations.length }, cells: { produced: 40, delivered: 0, withheld: 40 } });
+    expect(validateFindings(doc({ effectiveness: section }))).toEqual({ ok: true, errors: [] });
+  });
+});
+
 describe("a path on the measuring machine does not reach the client", () => {
-  const PATHS = ["/Users/operator/Harvey/src/x.ts", "/home/runner/work/capture.json", "/private/tmp/run-1/capture.json", "/var/folders/ab/T/capture.json", "/tmp/harvey-capture/capture.json", "C:\\Users\\operator\\capture.json"];
+  it("removes it from a row's id and the fields that are not prose, and keeps the cell pointing at the row", () => {
+    const section = delivered(sectionOf((a) => {
+      const row = a.observations.find((o) => o.id === "M6/connected/seeded-gap")!;
+      row.id = "M6/connected/file:///Users/operator/capture.json";
+      (row.reason as Record<string, unknown>).kind = "unreadable /opt/harvey/capture.json";
+      a.cells.find((cell) => cell.module === "M6" && cell.tier === "connected")!.observationIds = [row.id];
+      a.measuredAt = "2026-12-01 on /Volumes/work/harvey";
+    }));
+    const json = JSON.stringify(section);
+    for (const leaked of ["operator", "/opt/harvey", "/Volumes/work"]) expect(json).not.toContain(leaked);
+    expect(section.rows.map((row) => row.id)).toContain("M6/connected/[machine path removed]");
+    expect(section.cells.find((cell) => cell.module === "M6" && cell.tier === "connected")!.rowIds).toEqual(["M6/connected/[machine path removed]"]);
+    expect(validateFindings(doc({ effectiveness: section }))).toEqual({ ok: true, errors: [] });
+  });
+
+  const PATHS = ["file:///Users/operator/Harvey/src/x.ts", "/opt/harvey-ci/bin/capture.json", "/Volumes/work/Harvey/capture.json", "/Users/operator/Harvey/src/x.ts", "/home/runner/work/capture.json", "/private/tmp/run-1/capture.json", "/var/folders/ab/T/capture.json", "/tmp/harvey-capture/capture.json", "C:\\Users\\operator\\capture.json"];
   for (const path of PATHS) {
     it(`removes ${path.slice(0, 12)}... from a delivered row and from a withheld reason`, () => {
       const section = delivered(sectionOf((a) => {
@@ -459,12 +546,19 @@ describe("effectiveness summary printed by the audit run", () => {
   });
 });
 
-describe("an engagement's free text may not state effectiveness from an inventory count", () => {
-  it("refuses the claim, and admits the same count beside a measured score or a denial", () => {
-    const errorsFor = (methodology: string): string[] => validateFindings(doc({ meta: meta({ methodology }) })).errors;
-    expect(errorsFor("Harvey's 439 detectors give comprehensive coverage of the codebase.")).toEqual(['meta.methodology: states comprehensive from an inventory count alone ("439 detectors"); quote a measured score with its numerator and denominator, or drop the claim']);
-    expect(errorsFor("Recall 633 of 634 planted defects across 439 detectors.")).toEqual([]);
-    expect(errorsFor("The 439 detectors are an inventory, not a measure of coverage.")).toEqual([]);
+// The wording guard runs on the --meta file before the audit starts (src/cli/run-audit.ts,
+// engagementTextClaims). Admission does not run it: a stored engagement file that the previous
+// version admitted is never refused on its wording (PR 246 review, 246-R1-1).
+describe("document admission does not refuse an engagement on its wording", () => {
+  it.each([
+    "The suite has 240 test cases but line coverage is 31%.",
+    "Test coverage is thin, and 3 authorization checks are missing on the admin routes.",
+    "The app has 412 test cases with 38% line coverage.",
+    "Row-level security coverage is incomplete, with 4 permission checks missing.",
+    "Harvey's 439 detectors give comprehensive coverage of the codebase.",
+  ])("admits a document whose headline is %j", (headline) => {
+    expect(validateFindings(doc({ meta: meta({ headline }) }))).toEqual({ ok: true, errors: [] });
+    expect(validateFindings(doc({ meta: meta({ methodology: headline }), effectiveness: sectionOf() }))).toEqual({ ok: true, errors: [] });
   });
 });
 
@@ -480,6 +574,16 @@ describe("the engagement asks the upstream producer and never shows a score it d
     const root = checkout(REVISION);
     expect(engagementEffectiveness(() => serialize(artifact()), root).state).toBe("delivered");
     expect(withheld(engagementEffectiveness(() => serialize(artifact()), checkout("d".repeat(40)))).reasonCode).toBe("effectiveness-result-stale");
+  });
+
+  it("a checkout whose HEAD does not read as a revision costs the section, not the export", () => {
+    const root = checkout("not a revision");
+    let asked = 0;
+    const section = withheld(engagementEffectiveness(() => { asked += 1; return serialize(artifact()); }, root));
+    expect(section.reasonCode).toBe("effectiveness-result-unreadable");
+    expect(asked).toBe(0);
+    expect(JSON.stringify(section)).not.toContain(root);
+    expect(validateFindings(doc({ effectiveness: section }))).toEqual({ ok: true, errors: [] });
   });
 
   it("a producer that throws yields a section that says so, without the error's text", () => {

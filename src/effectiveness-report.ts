@@ -169,9 +169,26 @@ export function clientReferenceText(original: string): string {
 
 // A path on the machine that measured the result says nothing to a client and names the operator's
 // account, so it is cut out of every text this section carries. Repository-relative paths are kept.
-const MACHINE_PATH = /(?:(?<![\w.~/-])\/(?:Users|home|private|var\/folders|tmp|root)\/|(?<![A-Za-z])[A-Za-z]:\\)[^\s"'`)\],;]*/g;
+const MACHINE_PATH = /(?:\bfile:\/\/|(?<![\w.~/-])\/(?:Users|home|private|var|tmp|root|opt|Volumes|mnt|srv|usr|etc)\/|(?<![A-Za-z])[A-Za-z]:\\)[^\s"'`)\],;]*/g;
 const withoutMachinePaths = (text: string): string => text.replace(MACHINE_PATH, "[machine path removed]");
 const worded = (value: unknown): string => withoutMachinePaths(clientReferenceText(String(value)));
+/** Every string of a section, identifiers included: ids, kinds, dates and revisions are client text too. */
+const withoutMachinePathsDeep = <T>(value: T): T => (typeof value === "string" ? withoutMachinePaths(value) : Array.isArray(value) ? value.map(withoutMachinePathsDeep) : isObject(value) ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, withoutMachinePathsDeep(entry)])) : value) as T;
+
+// A recall of "N of N planted defects caught" is over the planted defects a rule exists for. The
+// answer key also records planted defects that no rule catches, and rows only a live run can score;
+// the result leaves both out of the rates and counts them beside the population. A reader who is
+// shown the rate without them reads "every planted defect was caught", which the key contradicts
+// (PR 246 review, 246-R1-2). The result counts the recorded gaps together: it does not say which were
+// measured as missed and which were left out by design, so neither does this text.
+const outsideRateWords = (population: { recordedGaps: number; listedNotScored: number }): string[] => [
+  ...(population.recordedGaps > 0 ? [`${population.recordedGaps} further planted defect(s) that no rule catches are not counted in the recall (recorded gaps: known misses, or classes left out by design)`] : []),
+  ...(population.listedNotScored > 0 ? [`${population.listedNotScored} answer-key row(s) that only a live run can score are not scored here`] : []),
+];
+const outsideRateLimitations = (population: { recordedGaps: number; listedNotScored: number }): string[] => [
+  ...(population.recordedGaps > 0 ? [`The answer key holds ${population.recordedGaps} further planted defect(s) for this module and tier that no rule catches (recorded gaps). They are left out of the counts above, so a recall of "N of N caught" here does not mean every planted defect was caught. The result counts them together and does not separate a defect measured as missed from a class left out by design.`] : []),
+  ...(population.listedNotScored > 0 ? [`${population.listedNotScored} answer-key row(s) for this module and tier can only be scored by a live run. They are listed here and are not part of the counts above.`] : []),
+];
 const wordedList = (value: unknown): string[] => (Array.isArray(value) ? value.map(worded) : []);
 
 function reasonOf(value: unknown, fallbackKind: string): EffectivenessReasonV1 | null {
@@ -273,9 +290,9 @@ function artifactProblems(artifact: Record<string, unknown>): string[] {
 
 function projectRow(o: Record<string, unknown>): EffectivenessRowV1 {
   const population = (isObject(o.population) ? o.population : {}) as Record<string, number | undefined>;
-  const base = { id: String(o.id), module: o.module as AuditModule, tier: o.tier as ProducerTier, observation: worded(o.observation), limitations: wordedList(o.doesNotEstablish) };
   const count = (value: unknown): number => (isCount(value) ? value : 0);
   const counted = { positives: count(population.positives), negatives: count(population.negatives), producers: isCount(population.producers) ? population.producers : null, listedNotScored: count(population.liveNotScored), recordedGaps: count(population.noRuleGaps) };
+  const base = { id: String(o.id), module: o.module as AuditModule, tier: o.tier as ProducerTier, observation: worded(o.observation), limitations: [...wordedList(o.doesNotEstablish), ...outsideRateLimitations(counted)] };
   if (stateRead(o) === "scored") {
     const confusion = o.confusion as Record<string, number>;
     const provenance = o.provenance as Record<string, unknown>;
@@ -328,6 +345,16 @@ const NO_SCORES = "No effectiveness score is shown for any module, and none of t
  * measured at another revision describes other detectors, so it is withheld as stale.
  */
 export function buildEffectivenessSection(serialized: string | undefined, options: { expectedRevision?: string } = {}): EffectivenessSectionV1 {
+  const section = withoutMachinePathsDeep(projectSection(serialized, options));
+  // The run that assembles the engagement refuses a document whose section is invalid, after every
+  // module has run. A projection this file's own validator would refuse is therefore withheld here,
+  // with the reason, so a fault in this delivery costs the section and not the audit.
+  const problems = validateEffectivenessSectionV1(section);
+  if (problems.length === 0) return section;
+  return withheld("effectiveness-section-invalid", `The effectiveness section built from the result did not pass this report's own checks (${problems.length} problem(s); first: ${withoutMachinePaths(problems.slice(0, 3).join("; "))}). ${NO_SCORES}`, `Run \`${RESULT_COMMAND}\` and \`pnpm test:file src/effectiveness-report.test.ts\` at the revision that produces the report; both exit 0 when the result and its delivery agree.`, section.source, { rows: section.accounting.rows.produced, cells: section.accounting.cells.produced });
+}
+
+function projectSection(serialized: string | undefined, options: { expectedRevision?: string }): EffectivenessSectionV1 {
   // No result at all: a document assembled from a recorded bundle, or written before this section existed.
   if (serialized === undefined) return withheld("effectiveness-field-absent", `This document carries no effectiveness record. ${NO_SCORES}`, "Produce the engagement with a fresh run, `run-audit <target> --findings-out engagement.json`; `jq -e 'has(\"effectiveness\")' engagement.json` then exits 0. A document assembled from a recorded bundle, or written before this section existed, carries no record.", null, { rows: 0, cells: 0 });
   const rerun = `Run \`${RESULT_COMMAND}\` at the revision that produces the report; it exits 0 when the result is current and complete, and the engagement then carries it.`;
@@ -376,6 +403,9 @@ function rowProblems(row: unknown, index: number): string[] {
   if (!Array.isArray(row.limitations) || !row.limitations.every(isText)) out.push(`${at}.limitations: expected an array of strings`);
   const population = isObject(row.population) ? row.population : {};
   if (!["positives", "negatives", "listedNotScored", "recordedGaps"].every((key) => isCount(population[key])) || !(population.producers === null || isCount(population.producers))) out.push(`${at}.population: the assessed population must be counted`);
+  if (isCount(population.recordedGaps) && isCount(population.listedNotScored) && Array.isArray(row.limitations)) {
+    for (const sentence of outsideRateLimitations({ recordedGaps: population.recordedGaps, listedNotScored: population.listedNotScored })) if (!row.limitations.includes(sentence)) out.push(`${at}.limitations: the planted defects and rows left out of this row's counts (${population.recordedGaps} recorded gap(s), ${population.listedNotScored} live-only row(s)) must be stated in words, or its rate reads as covering them`);
+  }
   const rates = Array.isArray(row.rates) ? row.rates : null;
   const notMeasured = Array.isArray(row.notMeasured) ? row.notMeasured : null;
   if (!rates || !notMeasured) return [...out, `${at}: rates and notMeasured must be arrays`];
@@ -519,12 +549,13 @@ export const effectivenessModuleTitle = (module: AuditModule): string => `${modu
 /** The one line a reader scans: the state, and for a score every rate with the counts behind it. */
 export function effectivenessHeadline(row: EffectivenessRowV1): string {
   const where = `${row.module}, ${TIER_LABEL[row.tier]}`;
+  const outside = outsideRateWords(row.population);
   if (row.state === "scored") {
     const quoted = row.rates.map((rate) => `${RATE_WORDS[rate.name](rate.numerator, rate.denominator)} (${percent(rate.numerator, rate.denominator)})`);
     const unquoted = row.notMeasured.map((entry) => `${entry.name} not measured`);
-    return `${where}. Scored: ${[...quoted, ...unquoted].join("; ")}`;
+    return `${where}. Scored: ${[...quoted, ...unquoted].join("; ")}${outside.length ? `. Outside these rates: ${outside.join("; ")}` : ""}`;
   }
-  if (row.state === "scored-by-venue") return `${where}. Scored elsewhere, no rate quoted here: ${row.population.positives} planted defect(s) and ${row.population.negatives} benign lookalike(s)`;
+  if (row.state === "scored-by-venue") return `${where}. Scored elsewhere, no rate quoted here: ${row.population.positives} planted defect(s) and ${row.population.negatives} benign lookalike(s)${outside.length ? `. Outside that population: ${outside.join("; ")}` : ""}`;
   if (row.state === "not-assessed") return `${where}. Not assessed: ${row.population.producers ?? 0} producer(s), ${row.population.positives} planted defect(s) and ${row.population.negatives} benign lookalike(s) with no score. A gap, not a clean result`;
   if (row.state === "unrecognised") return `${where}. State not recognised by this report version: no score is shown for this row. A gap, not a clean result`;
   return `${where}. Not applicable: no finding producer is registered here`;

@@ -23,8 +23,9 @@ nothing about how well the module detects. Two commands give the two different t
 - **Effectiveness** (what was measured, per module and per tier): `tools/harvey-tsx
   src/cli/effectiveness-result.ts`. Every rate is printed with its numerator and denominator, and a
   module and tier with no measurement is listed as not assessed with its reason. The same result
-  is carried into every engagement's `findings.json` (`effectiveness`) and rendered in the client
-  report under "Detection effectiveness by module and tier".
+  is carried into the `findings.json` of every fresh `run-audit` export (`effectiveness`) and
+  rendered in that client report under "Detection effectiveness by module and tier". A report
+  assembled from a recorded bundle states that it carries no effectiveness record.
 
 Run the command and read its output; a number copied into this file goes stale with the next
 detector that lands.

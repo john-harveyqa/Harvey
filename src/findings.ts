@@ -10,7 +10,6 @@ import { validateReadinessDiffV1 } from "./audit-diff.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
 import { validateJourneyCoverageV1, type JourneyCoverageV1 } from "./journey-grade-schema.js";
 import { validateEffectivenessSectionV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
-import { countAsEffectivenessClaims } from "./effectiveness-claims.js";
 import { assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 
 export const SEVERITIES = ["Critical", "High", "Medium", "Low", "Perf", "Info", "Watch"] as const;
@@ -1469,8 +1468,6 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
   } else {
     for (const k of META_STRING_FIELDS) {
       if (typeof data.meta[k] !== "string") errors.push(`meta.${k}: expected string`);
-      // GitLab #1168: the operator's own words are client text too. A count of detectors is not a score.
-      else for (const claim of countAsEffectivenessClaims(data.meta[k])) errors.push(`meta.${k}: states ${claim.term} from an inventory count alone ("${claim.count}"); quote a measured score with its numerator and denominator, or drop the claim`);
     }
     if (data.meta.tenantIsolationStatement !== undefined && typeof data.meta.tenantIsolationStatement !== "string") errors.push("meta.tenantIsolationStatement: expected string");
     if (typeof data.meta.confidential !== "boolean") errors.push("meta.confidential: expected boolean");
