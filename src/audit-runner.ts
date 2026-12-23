@@ -207,7 +207,7 @@ function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], fold
       const into = pkg.parent === undefined ? "inside no enumerated package" : `folded into ${pkg.parent === "root" ? "the root package" : `\`${printedDir(pkg.parent, held)}\``}`;
       return `${name(pkg.dir)} (${pkg.lockfile}, ${into})`;
     });
-    sentences.push(`Not enumerated as ${one ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and no workspace declaration at the repository root names it: ${listed(entries)}.`);
+    sentences.push(`Not enumerated as ${one ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it: ${listed(entries)}.`);
     if (PER_APP_MODULES.includes(module)) sentences.push(`No separate ${module} pass was run on ${one ? "it" : "any of them"}.`);
     if (module === "M5") {
       sentences.push(`${one ? "Unless" : "For each of them: unless"} the project's knip configuration, or a workspace declaration in a package that contains it, lists it as a workspace, no knip workspace scope was taken from its package.json, so its own dependencies and entry points may not have been assessed.`);

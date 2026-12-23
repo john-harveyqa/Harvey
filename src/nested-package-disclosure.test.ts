@@ -85,7 +85,7 @@ async function auditDir(targetDir: string) {
 const audit = (files: Record<string, string>) => auditDir(makeTarget(files));
 const textOf = (row: { reason?: string; notes?: string[] }): string => [row.reason, ...(row.notes ?? [])].filter(Boolean).join(" ");
 
-const ONE = "Not enumerated as a target of its own, because it has its own package.json and lockfile and no workspace declaration at the repository root names it:";
+const ONE = "Not enumerated as a target of its own, because it has its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it:";
 const M5_UNRUN = "Unless the project's knip configuration, or a workspace declaration in a package that contains it, lists it as a workspace, no knip workspace scope was taken from its package.json, so its own dependencies and entry points may not have been assessed.";
 const M8_UNRUN = "Not run for it: mutation-testing runner detection from its package.json. A mutation run started from its folder only if a multi-workspace mutation plan selected a Stryker configuration there.";
 
@@ -153,7 +153,12 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
     const perApp = runners.map((runner) => runner.module === "M5" ? { ...runner, run: (): ProbeResult[] => apps.map((app) => ({ kind: "examined", instance: app.name, unitsExamined: 1, scope: "workspace scopes analysed by knip", detail: "probe M5", findings: [] })) } : runner);
     const { recorded } = await runAudit(perApp, { targetDir, env: ENV, apps, exec: async () => ({ ok: true, output: "" }), exists: () => false });
     const web = recorded.find((r) => r.module === "M5" && r.instance === "apps/web")!;
-    expect(web).toMatchObject({ status: "partial", reason: "Not enumerated as a target of its own, because it has its own package.json and lockfile and no workspace declaration at the repository root names it: `apps/web/jobs/` (package-lock.json, folded into `apps/web`). Unless the project's knip configuration, or a workspace declaration in a package that contains it, lists it as a workspace, no knip workspace scope was taken from its package.json, so its own dependencies and entry points may not have been assessed." });
+    expect(web).toMatchObject({ status: "partial", reason: "Not enumerated as a target of its own, because it has its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it: `apps/web/jobs/` (package-lock.json, folded into `apps/web`). Unless the project's knip configuration, or a workspace declaration in a package that contains it, lists it as a workspace, no knip workspace scope was taken from its package.json, so its own dependencies and entry points may not have been assessed." });
+  });
+
+  it("words the cause for a folder a root declaration names only to exclude it", async () => {
+    const { row } = await audit({ "package.json": pkg("mono", { workspaces: ["packages/*", "!packages/server"] }), "packages/web/package.json": pkg("web"), ...owned("packages/server") });
+    expect(textOf(row("M2"))).toContain("Not enumerated as a target of its own, because it has its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it: `packages/server/` (package-lock.json, ");
   });
 
   const BAD_GLOB = ["a/[z-a]*"];
