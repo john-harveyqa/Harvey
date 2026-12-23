@@ -26,7 +26,7 @@ import {
 } from "./effectiveness-result.js";
 import type { Finding } from "./findings.js";
 import { CORPUS, mechanicalCorpus, type CorpusEntry } from "./scan/calibration.js";
-import { M7_CAPACITY_CAPTURES, M7_CAPACITY_CORPUS, scoreM7CapacityCorpus } from "./scan/m7-capacity-corpus.js";
+import { M7_CAPACITY_CAPTURES, M7_CAPACITY_CORPUS, scoreM7CapacityCorpus } from "./m7-capacity-corpus.js";
 import { SCORED_GATES } from "./scored-gates.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
 

@@ -27,13 +27,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeCapacityEvidence, type CapacityRawEvidence, type CapacityVerdictRow } from "../capacity-artifact.js";
-import { capacityContractTrace, parseCapacityContract } from "../capacity-contract.js";
-import { capacityEvidenceFindings, readCapacityEvidenceDirectory } from "../capacity-findings.js";
-import { summarizeCapacitySamples } from "../capacity-metrics.js";
-import type { Finding } from "../findings.js";
+import { normalizeCapacityEvidence, type CapacityRawEvidence, type CapacityVerdictRow } from "./capacity-artifact.js";
+import { capacityContractTrace, parseCapacityContract } from "./capacity-contract.js";
+import { capacityEvidenceFindings, readCapacityEvidenceDirectory } from "./capacity-findings.js";
+import { summarizeCapacitySamples } from "./capacity-metrics.js";
+import type { Finding } from "./findings.js";
 
-const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 export const M7_CAPACITY_CAPTURES = "src/scan/__fixtures__/m7-capacity";
 const OVER_BUDGET_TAXONOMY = "M7 — Capacity budget exceeded";
 const SCOPE_ROW_ID = "M7CAP-SCOPE-00";

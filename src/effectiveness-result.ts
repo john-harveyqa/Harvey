@@ -51,7 +51,7 @@ import { m8VacuousPolyglotEntries } from "./scan/calibration/m8-vacuous-polyglot
 import { detectionMetrics, type DetectionMetrics } from "./scan/detection-metrics.js";
 import { HEURISTIC_CORPUS, measureHeuristicPrecision } from "./scan/heuristic-precision.js";
 import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
-import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./scan/m7-capacity-corpus.js";
+import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./m7-capacity-corpus.js";
 import { scoreM9Corpus } from "./scan/m9-corpus.js";
 import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
@@ -723,9 +723,9 @@ function m7CapacityObservation(capturesDir: string | undefined): ScoredObservati
     population: { positives: positives.length, negatives: negatives.length, liveNotScored: 0, noRuleGaps: 0 },
     confusion: detectionMetrics({ tp: caught, fn: positives.length - caught, fp: negatives.length - cleared, tn: cleared }),
     rows: score.rows.map((r) => ({ id: r.id, kind: r.kind, pass: r.pass, detail: r.detail })),
-    pairing: { masking: { state: "excluded", reason: "each row is scored on one measurement of one capture: a finding counts for a row only when its location is that row's subject and its evidence cites the place the contract states that metric's budget (src/scan/m7-capacity-corpus.ts#overBudgetFinding), so no finding is relevant to two rows, and an over-budget finding no row claims is reported as a problem" } },
+    pairing: { masking: { state: "excluded", reason: "each row is scored on one measurement of one capture: a finding counts for a row only when its location is that row's subject and its evidence cites the place the contract states that metric's budget (src/m7-capacity-corpus.ts#overBudgetFinding), so no finding is relevant to two rows, and an over-budget finding no row claims is reported as a problem" } },
     provenance: {
-      producer: "src/capacity-findings.ts#capacityEvidenceFindings over src/capacity-artifact.ts#normalizeCapacityEvidence, via src/scan/m7-capacity-corpus.ts#scoreM7CapacityCorpus",
+      producer: "src/capacity-findings.ts#capacityEvidenceFindings over src/capacity-artifact.ts#normalizeCapacityEvidence, via src/m7-capacity-corpus.ts#scoreM7CapacityCorpus",
       tool: "Harvey's capacity collectors against the loopback fixture (recorded captures, src/scan/__fixtures__/m7-capacity/PROVENANCE.md); verdict rule and finding converter at this revision",
       inputs: [digestTree(M7_CAPACITY_CAPTURES), digestFile("src/capacity-artifact.ts"), digestFile("src/capacity-findings.ts")],
       command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json",

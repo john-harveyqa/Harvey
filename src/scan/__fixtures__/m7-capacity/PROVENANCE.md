@@ -7,7 +7,7 @@ against the disposable loopback fixture in `src/cli/capacity-fixture-test-suppor
 `contract.json`, the engagement contract the run was started with, and `fixture-options.json`, what
 the fixture was told to do wrong.
 
-`src/scan/m7-capacity-corpus.ts` scores them for the M7/dynamic cell of the effectiveness result
+`src/m7-capacity-corpus.ts` scores them for the M7/dynamic cell of the effectiveness result
 (GitLab #1118). It does not trust the recorded verdicts: it recomputes the verdict table from the raw
 files with the code in the tree and reports any row that no longer comes out as recorded.
 
