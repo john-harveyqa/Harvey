@@ -57,6 +57,8 @@ interface DependencyInput {
   targetLockfiles?: "none" | "present";
   /** GitLab#3278: `lonePackageTree` of the DELIVERED target. A manifest that declares no dependency reads "no lockfile was supplied" only when true. */
   targetLonePackage?: boolean;
+  /** GitLab#3288: `provenEmptyLockfile` of the DELIVERED target. The scratch copy's empty lockfile reads as a complete inventory only when true. */
+  targetEmptyLockfile?: boolean;
   /** Rows the "early" stage emitted, for "supply" producers that must not repeat them. */
   priorFindings?: Readonly<Record<string, Finding[]>>;
 }
@@ -426,7 +428,7 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
     const dir = join(input.context.legacyAdapterRoot(), prefix);
     const manifests = nestedManifestsAt(nestedManifests, dir).map((manifest) => ({ ...manifest, label: at(manifest.label) })).filter((manifest) => !claimed.has(manifest.label));
     for (const manifest of manifests) claimed.add(manifest.label);
-    const scope = licenseScope(dir);
+    const scope = licenseScope(dir, false); // a nested root is not a lone package
     delete scope.lockfileAbsent; // a nested root's lockfile is not read from the delivered target: main's class
     const relabel = (edge: DependencyRangeEdge): DependencyRangeEdge => dependencyRangeEdge({
       source: at(edge.source), format: edge.format, sourceVersion: edge.sourceVersion, ownerPath: edge.direct ? at(edge.ownerPath) : edge.ownerPath,
@@ -446,7 +448,7 @@ const unreadableNestedManifests = (nested: readonly NestedSupply[]): string[] =>
 
 function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
   const workspace = input.context.workspace;
-  const license = licenseScope(input.context.legacyAdapterRoot());
+  const license = licenseScope(input.context.legacyAdapterRoot(), input.targetEmptyLockfile === true);
   // "(none)" is the empty inventory: its flag rests on the whole tree, and the scratch copy leaves parts of the target out.
   if (input.targetLockfiles !== "none" || (license.source === "(none)" && input.targetLonePackage !== true)) delete license.lockfileAbsent;
   const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames, curatedClaims } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));

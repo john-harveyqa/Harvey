@@ -1354,8 +1354,14 @@ describe("completeness is always stated", () => {
     { shape: "unchanged: shrinkwrap.yaml", files: { "package.json": dependencyFree, "shrinkwrap.yaml": "" }, rows: ["core-not-run", "core-not-run"] },
     { shape: "unchanged: a root file named like a lockfile", files: { "package.json": dependencyFree, "My.Lock": "" }, rows: ["core-not-run", "core-not-run"] },
     { shape: "changed: a nested folder with no package.json", files: { "package.json": dependencyFree, "p/x/index.ts": "", "locks/a.ts": "" }, rows: ["optional-scope", "optional-scope"] },
-    { shape: "changed: a package.json inside node_modules only", files: { "package.json": dependencyFree, "node_modules/a/package.json": '{"name":"a"}' }, rows: ["optional-scope", "optional-scope"] },
-  ])("both coverage rows for $shape", async ({ files, links, rows }) => {
+    // GitLab#3304 moves the next rows back to the answer from before GitLab#3278.
+    { shape: "moved back: a package.json inside node_modules only", files: { "package.json": dependencyFree, "node_modules/a/package.json": '{"name":"a"}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "moved back: a package in a nested node_modules", files: { "package.json": dependencyFree, "src/node_modules/@s/a/package.json": '{"name":"@s/a"}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "moved back: an install record naming a package", files: { "package.json": dependencyFree, "node_modules/.package-lock.json": '{"packages":{"node_modules/a":{"version":"1.0.0"}}}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "moved back: a folder link inside node_modules", files: { "package.json": dependencyFree, "node_modules/.keep": "", "../outside/package.json": "{}" }, links: { "node_modules/o": "../outside" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "moved back: node_modules that is a folder link", files: { "package.json": dependencyFree, "../outside/a/package.json": "{}" }, links: { node_modules: "../outside" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "changed: a node_modules folder holding no package", files: { "package.json": dependencyFree, "node_modules/.modules.yaml": "" }, rows: ["optional-scope", "optional-scope"] },
+  ])("both coverage rows for $shape", async ({ shape, files, links, rows }) => {
     const root = join(dir, "audited");
     for (const [file, text] of Object.entries(files)) {
       mkdirSync(dirname(join(root, file)), { recursive: true });
@@ -1366,6 +1372,26 @@ describe("completeness is always stated", () => {
       symlinkSync(join(root, target), join(root, link), "dir");
     }
     expect(await coverageRows(root)).toEqual([`SUP-LICENSE-00 ${rows[0]}`, `SUP-SCOPE-00 ${rows[1]}`]);
+    // 235-R2-1: a moved-back row changes its class only; package.json was read, so the note still says what it holds.
+    if (shape.startsWith("moved back")) expect(collectDependencies(root).note).toBe(listsNothing());
+  });
+
+  const listsNothing = (notListed = ""): string => `package.json lists nothing under dependencies or devDependencies that this inventory reads, and no supported lockfile was read, so the dependency inventory is empty.${notListed} This is an empty BOM, not proof of a dependency-free project.`;
+  const installed = { "node_modules/a/package.json": '{"name":"a"}' };
+  it.each<{ shape: string; files: Record<string, string>; notListed?: string }>([
+    { shape: "an installed package", files: { "package.json": '{"name":"root"}', ...installed } },
+    { shape: "an installed package beside an optional dependency", files: { "package.json": '{"optionalDependencies":{"a":"1.0.0"}}', ...installed }, notListed: " Present in package.json and not listed: optionalDependencies (1 entry)." },
+    { shape: "an undeclared nested package", files: { "package.json": '{"name":"root"}', "p/x/package.json": '{"name":"x"}' } },
+    { shape: "a lerna.json repository", files: { "package.json": '{"name":"root"}', "lerna.json": "{}", "packages/a/package.json": '{"name":"a"}' } },
+    { shape: "deno.lock", files: { "package.json": '{"name":"root"}', "deno.lock": "{}" } },
+    { shape: "bun.lock", files: { "package.json": '{"name":"root"}', "bun.lock": "" } },
+  ])("the SBOM note says package.json was read beside $shape", ({ files, notListed }) => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    }
+    expect(bomOf(dir).metadata.properties.find((property: { name: string }) => property.name === "harvey:note").value).toBe(listsNothing(notListed));
+    expect(collectDependencies(dir).lockfileAbsent).toBeUndefined();
   });
 
   // 225-R1-1: only dependencies and devDependencies are listed, so the note may not say the manifest declares nothing.
@@ -1392,6 +1418,145 @@ describe("completeness is always stated", () => {
   it("an unreadable package.json is not reported as a lockfile never supplied", () => {
     writeFileSync(join(dir, "package.json"), "{ not json");
     expect(collectDependencies(dir).lockfileAbsent).toBeUndefined();
+  });
+});
+
+// GitLab#3288: a lockfile that records no package, beside a manifest that declares nothing, is a whole inventory of nothing.
+describe("an empty lockfile of a lone dependency-free package (GitLab#3288)", () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "harvey-empty-lock-")); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const manifest = '{"name":"x","version":"1.0.0"}';
+  const npmLock = (root: object = { name: "x", version: "1.0.0" }, more: object = {}, version = 3): string =>
+    JSON.stringify({ name: "x", version: "1.0.0", lockfileVersion: version, requires: true, packages: { "": root, ...more } });
+  const pnpmLock = "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .: {}\n";
+  const yarnHeader = "# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\n# yarn lockfile v1\n\n\n";
+  const npm = { "package.json": manifest, "package-lock.json": npmLock() };
+  const pnpm = { "package.json": manifest, "pnpm-lock.yaml": pnpmLock };
+  const yarn = { "package.json": manifest, "yarn.lock": yarnHeader };
+  const nested = { "p/x/package.json": '{"name":"n","dependencies":{"a":"1.0.0"}}' };
+
+  const read = async (root: string): Promise<string> => {
+    const license = licenseScope(root);
+    const findings = await checkLicenseCompliance(license, { fetchImpl: vi.fn(async () => new Response('{"license":"MIT","version":"1.0.0"}')) });
+    const scope = supplyChainScopeFinding({ license, treeNames: 0, declaredNames: 0, workspaceInternalNames: [] });
+    const { completeness, source, components } = collectDependencies(root);
+    return `${completeness} ${source} ${components.length} license=${findings.map((finding) => finding.coverageClass).join() || "none"} scope=${scope.coverageClass}`;
+  };
+  const write = (files: Record<string, string>, links: Record<string, string> = {}): string => {
+    const root = join(dir, "audited");
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
+    }
+    for (const [link, target] of Object.entries(links)) symlinkSync(join(root, target), join(root, link));
+    return root;
+  };
+  const whole = (lockfile: string): string => `complete ${lockfile} 0 license=none scope=method-limit`;
+
+  // A yarn lockfile of exactly `bytes`, valid at any size: comment lines only.
+  const yarnOfSize = (bytes: number): string => `${yarnHeader}#${"x".repeat(bytes - yarnHeader.length - 2)}\n`;
+  it.each<{ shape: string; files: Record<string, string>; links?: Record<string, string>; lockfile: string }>([
+    { shape: "npm lockfile 3", files: npm, lockfile: "package-lock.json" },
+    { shape: "npm lockfile 2", files: { ...npm, "package-lock.json": npmLock({ name: "x" }, {}, 2) }, lockfile: "package-lock.json" },
+    { shape: "pnpm 9", files: pnpm, lockfile: "pnpm-lock.yaml" },
+    { shape: "yarn v1", files: yarn, lockfile: "yarn.lock" },
+    { shape: "yarn v1 with CRLF line ends", files: { ...yarn, "yarn.lock": yarnHeader.replaceAll("\n", "\r\n") }, lockfile: "yarn.lock" },
+    { shape: "empty sections written out, with sources and an installed lockfile", files: { ...npm, "package.json": '{"name":"x","dependencies":{},"devDependencies":{},"optionalDependencies":{},"peerDependencies":{}}', "src/a.ts": "", "node_modules/.package-lock.json": "{}" }, lockfile: "package-lock.json" },
+    { shape: "bundleDependencies as an empty array", files: { ...npm, "package.json": '{"name":"x","bundleDependencies":[]}' }, lockfile: "package-lock.json" },
+    { shape: "bundledDependencies false", files: { ...yarn, "package.json": '{"name":"x","bundledDependencies":false}' }, lockfile: "yarn.lock" },
+    { shape: "a node_modules folder holding no package", files: { ...pnpm, "node_modules/.modules.yaml": "" }, lockfile: "pnpm-lock.yaml" },
+    { shape: "a link to a file", files: { ...npm, "src/a.ts": "" }, links: { "src/b.ts": "src/a.ts" }, lockfile: "package-lock.json" },
+    { shape: "a lockfile of exactly 8192 bytes", files: { ...yarn, "yarn.lock": yarnOfSize(8192) }, lockfile: "yarn.lock" },
+    { shape: "a .zip outside .yarn", files: { ...npm, "dist/app.zip": "" }, lockfile: "package-lock.json" },
+    { shape: "a file named tarball.txt", files: { ...yarn, "docs/tarball.txt": "" }, lockfile: "yarn.lock" },
+    { shape: "a vendor folder holding plain source", files: { ...pnpm, "vendor/lib.js": "export const one = 1;", "third_party/x.js": "" }, lockfile: "pnpm-lock.yaml" },
+  ])("reads $shape as a complete inventory of zero packages", async ({ files, links, lockfile }) => {
+    const root = write(files, links);
+    expect(await read(root)).toBe(whole(lockfile));
+    const bom = bomOf(root);
+    expect(bom.compositions[0].aggregate).toBe("complete");
+    expect(bom.components).toEqual([]);
+  });
+
+  // Each value below is what src/sbom.ts gave before GitLab#3288, read by running this table against that file.
+  const stepNotRun = "incomplete package.json 0 license=core-not-run scope=core-not-run";
+  const oneDeclared = "incomplete package.json 1 license=core-not-run scope=core-not-run";
+  const otherLockfile = (lockfile: string): Record<string, string> => ({ [lockfile]: "{}" });
+  it.each<{ shape: string; files: Record<string, string>; links?: Record<string, string>; main: string }>([
+    { shape: "a package inside node_modules", files: { ...npm, "node_modules/left-pad/package.json": '{"name":"left-pad","version":"1.3.0"}', "src/a.js": 'require("left-pad");' }, main: stepNotRun },
+    { shape: "a package inside a nested node_modules", files: { ...yarn, "src/node_modules/evil/package.json": '{"name":"evil","dependencies":{"a":"1.0.0"}}' }, main: stepNotRun },
+    { shape: "a package inside Node_Modules, in that letter case", files: { ...pnpm, "a/Node_Modules/b/c/package.json": "{}" }, main: stepNotRun },
+    { shape: "an install record naming a package", files: { ...npm, "node_modules/.package-lock.json": '{"lockfileVersion":3,"packages":{"node_modules/a":{"version":"1.0.0"}}}' }, main: stepNotRun },
+    { shape: "bundleDependencies naming a package", files: { ...npm, "package.json": '{"name":"x","bundleDependencies":["left-pad"]}' }, main: stepNotRun },
+    { shape: "bundledDependencies naming a package", files: { ...yarn, "package.json": '{"name":"x","bundledDependencies":["left-pad"]}' }, main: stepNotRun },
+    { shape: "bundleDependencies true", files: { ...pnpm, "package.json": '{"name":"x","bundleDependencies":true}' }, main: stepNotRun },
+    { shape: "a folder link into the tree", files: { ...npm, "src/a.ts": "" }, links: { alias: "src" }, main: stepNotRun },
+    { shape: "a folder link leaving the tree", files: { ...npm, "../outside/package.json": '{"name":"o","dependencies":{"a":"1.0.0"}}' }, links: { vendor: "../outside" }, main: stepNotRun },
+    { shape: "a folder link inside node_modules", files: { ...npm, "node_modules/.keep": "", "../outside/package.json": "{}" }, links: { "node_modules/o": "../outside" }, main: stepNotRun },
+    { shape: "a link to nothing", files: npm, links: { gone: "nowhere" }, main: stepNotRun },
+    { shape: "deno.json beside it", files: { ...npm, "deno.json": "{}" }, main: stepNotRun },
+    { shape: "deno.jsonc in a subfolder", files: { ...yarn, "a/deno.jsonc": "{}" }, main: stepNotRun },
+    { shape: "bower.json beside it", files: { ...pnpm, "bower.json": "{}" }, main: stepNotRun },
+    { shape: ".gitmodules beside it", files: { ...npm, ".gitmodules": "" }, main: stepNotRun },
+    { shape: "a vendored .tgz", files: { ...yarn, "vendor/a-1.0.0.tgz": "" }, main: stepNotRun },
+    { shape: ".pnp.cjs beside it", files: { ...yarn, ".pnp.cjs": "" }, main: stepNotRun },
+    { shape: ".pnp.js beside it", files: { ...yarn, ".pnp.js": "" }, main: stepNotRun },
+    { shape: ".pnp.data.json in a subfolder", files: { ...yarn, "a/.pnp.data.json": "{}" }, main: stepNotRun },
+    { shape: ".pnp.loader.mjs beside it", files: { ...yarn, ".pnp.loader.mjs": "" }, main: stepNotRun },
+    { shape: "a Yarn cache zip", files: { ...yarn, ".yarn/cache/left-pad-npm-1.3.0-0123456789.zip": "" }, main: stepNotRun },
+    { shape: "a .Yarn folder in a subfolder", files: { ...npm, "a/.Yarn/releases/y.cjs": "" }, main: stepNotRun },
+    { shape: "a vendored .tar.gz", files: { ...yarn, "vendor/left-pad-1.3.0.tar.gz": "" }, main: stepNotRun },
+    { shape: "a vendored .tar", files: { ...npm, "vendor/left-pad-1.3.0.tar": "" }, main: stepNotRun },
+    { shape: "a .tgz inside node_modules", files: { ...npm, "node_modules/.cache/left-pad-1.3.0.tgz": "" }, main: stepNotRun },
+    { shape: "a Bower install record", files: { ...pnpm, "public/jquery/.bower.json": "{}" }, main: stepNotRun },
+    { shape: "a bower_components folder", files: { ...pnpm, "bower_components/jquery/jquery.js": "" }, main: stepNotRun },
+    { shape: "a jspm_packages folder", files: { ...npm, "jspm_packages/npm/a@1.0.0/a.js": "" }, main: stepNotRun },
+    { shape: "a web_modules folder in a subfolder", files: { ...npm, "public/web_modules/a.js": "" }, main: stepNotRun },
+    { shape: "a lockfile of 8193 bytes", files: { ...yarn, "yarn.lock": yarnOfSize(8193) }, main: stepNotRun },
+    { shape: "a nested package nothing declares", files: { ...npm, ...nested }, main: stepNotRun },
+    { shape: "a workspaces key", files: { ...npm, "package.json": '{"name":"x","workspaces":[]}' }, main: stepNotRun },
+    { shape: "an empty workspaces object", files: { ...yarn, "package.json": '{"name":"x","workspaces":{}}' }, main: stepNotRun },
+    { shape: "a pnpm-workspace.yaml", files: { ...pnpm, "pnpm-workspace.yaml": "packages:\n  - p/*\n" }, main: stepNotRun },
+    { shape: "a second lockfile (yarn)", files: { ...npm, "yarn.lock": yarnHeader }, main: stepNotRun },
+    { shape: "a second lockfile (bun)", files: { ...npm, ...otherLockfile("bun.lock") }, main: stepNotRun },
+    { shape: "npm-shrinkwrap.json beside it", files: { ...npm, ...otherLockfile("npm-shrinkwrap.json") }, main: stepNotRun },
+    { shape: "deno.lock beside it", files: { ...npm, ...otherLockfile("deno.lock") }, main: stepNotRun },
+    { shape: "a lockfile in a folder with no package.json", files: { ...npm, "api/yarn.lock": yarnHeader }, main: stepNotRun },
+    { shape: "npm: a package the manifest does not declare", files: { ...npm, "package-lock.json": npmLock({ name: "x" }, { "node_modules/a": { version: "1.0.0" } }) }, main: "complete package-lock.json 1 license=none scope=method-limit" },
+    { shape: "npm: the root entry records a dependency", files: { ...npm, "package-lock.json": npmLock({ dependencies: { a: "1.0.0" } }) }, main: stepNotRun },
+    { shape: "npm: a link entry", files: { ...npm, "package-lock.json": npmLock({ name: "x" }, { "node_modules/a": { link: true, resolved: "a" } }) }, main: "complete package-lock.json 0 license=none scope=method-limit" },
+    { shape: "npm: a key this reader does not know", files: { ...npm, "package-lock.json": '{"lockfileVersion":3,"packages":{"":{}},"other":1}' }, main: stepNotRun },
+    { shape: "npm: lockfile 1", files: { ...npm, "package-lock.json": '{"lockfileVersion":1}' }, main: stepNotRun },
+    { shape: "npm: lockfile 4", files: { ...npm, "package-lock.json": npmLock({}, {}, 4) }, main: stepNotRun },
+    { shape: "npm: no packages map", files: { ...npm, "package-lock.json": '{"lockfileVersion":3}' }, main: stepNotRun },
+    { shape: "npm: not JSON", files: { ...npm, "package-lock.json": "{ not json" }, main: stepNotRun },
+    { shape: "npm: zero bytes", files: { ...npm, "package-lock.json": "" }, main: stepNotRun },
+    { shape: "pnpm: lockfile 6", files: { ...pnpm, "pnpm-lock.yaml": pnpmLock.replace("9.0", "6.0") }, main: stepNotRun },
+    { shape: "pnpm: cut off after the importer's key", files: { ...pnpm, "pnpm-lock.yaml": pnpmLock.replace(" {}", "") }, main: stepNotRun },
+    { shape: "pnpm: cut off before the importers", files: { ...pnpm, "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" }, main: stepNotRun },
+    { shape: "pnpm: a second importer", files: { ...pnpm, "pnpm-lock.yaml": `${pnpmLock}\n  p/x: {}\n` }, main: stepNotRun },
+    { shape: "pnpm: a key this reader does not know", files: { ...pnpm, "pnpm-lock.yaml": `${pnpmLock}\noverrides:\n  a: 1.0.0\n` }, main: stepNotRun },
+    { shape: "pnpm: not YAML", files: { ...pnpm, "pnpm-lock.yaml": "importers: [\n" }, main: stepNotRun },
+    { shape: "pnpm: zero bytes", files: { ...pnpm, "pnpm-lock.yaml": "" }, main: stepNotRun },
+    { shape: "yarn: zero bytes", files: { ...yarn, "yarn.lock": "" }, main: stepNotRun },
+    { shape: "yarn: cut off inside the header", files: { ...yarn, "yarn.lock": yarnHeader.slice(0, 80) }, main: stepNotRun },
+    { shape: "yarn: comments without the version line", files: { ...yarn, "yarn.lock": "# nothing\n" }, main: stepNotRun },
+    { shape: "yarn: a line that is no comment", files: { ...yarn, "yarn.lock": `${yarnHeader}<<<<<<< HEAD\n` }, main: stepNotRun },
+    { shape: "yarn: Berry metadata with no entry", files: { ...yarn, "yarn.lock": "__metadata:\n  version: 8\n" }, main: stepNotRun },
+    { shape: "a declared dependency the lockfile lacks", files: { ...npm, "package.json": '{"dependencies":{"a":"1.0.0"}}' }, main: oneDeclared },
+    { shape: "a declared devDependency the lockfile lacks", files: { ...yarn, "package.json": '{"devDependencies":{"a":"1.0.0"}}' }, main: oneDeclared },
+    { shape: "a declared optionalDependency the lockfile lacks", files: { ...npm, "package.json": '{"optionalDependencies":{"a":"1.0.0"}}' }, main: stepNotRun },
+    { shape: "a declared peerDependency the lockfile lacks", files: { ...pnpm, "package.json": '{"peerDependencies":{"a":"1.0.0"}}' }, main: stepNotRun },
+    { shape: "a dependency section that is not an object", files: { ...npm, "package.json": '{"dependencies":[]}' }, main: stepNotRun },
+    { shape: "a manifest that is not JSON", files: { ...npm, "package.json": "{ not json" }, main: stepNotRun },
+    { shape: "no manifest", files: { "package-lock.json": npmLock() }, main: stepNotRun },
+    { shape: "a lockfile that is a link inside the tree", files: { "package.json": manifest, "kept/lock.json": npmLock() }, links: { "package-lock.json": "kept/lock.json" }, main: stepNotRun },
+    { shape: "a lockfile link that leaves the tree", files: { "package.json": manifest, "../outside.json": npmLock() }, links: { "package-lock.json": "../outside.json" }, main: stepNotRun },
+    { shape: "a dangling lockfile link", files: { "package.json": manifest }, links: { "package-lock.json": "gone.json" }, main: "unknown (none) 0 license=core-not-run scope=core-not-run" },
+  ])("leaves the earlier answer for $shape", async ({ files, links, main }) => {
+    expect(await read(write(files, links))).toBe(main);
   });
 });
 

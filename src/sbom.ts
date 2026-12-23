@@ -29,13 +29,13 @@
 // components, 390 with `license`, 395 with `integrity` — the single entry carrying neither is
 // #1231's deliberately name-only `crossenv` IOC plant), so they cost nothing and require no network.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
-import { findEntriesNamed, readEntriesSafe, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
@@ -1566,25 +1566,146 @@ export function targetLockfileEntries(targetDir: string): "none" | "present" {
   return walk.complete && walk.found.length === 0 ? "none" : "present";
 }
 
+// A written empty lockfile is a few hundred bytes. A larger file keeps the earlier answer before any parse of it here.
+const MAX_EMPTY_LOCKFILE_BYTES = 8 * 1024;
+// Declarations or installs of another manager, or vendored code, that no dependency reader here lists. GitLab#3302 owns
+// the disclosure for them in general; here each one only keeps an empty lockfile from reading as the whole inventory.
+// An archive is judged inside node_modules too. `.yarn` covers Yarn's zipped packages under `.yarn/cache`.
+const PACKAGE_ARCHIVES = /\.(?:tgz|tar|tar\.gz)$/i;
+const UNLISTED_DEPENDENCY_FILES = /^(?:deno\.jsonc?|\.?bower\.json|\.gitmodules|\.pnp\..*)$/i;
+const UNLISTED_DEPENDENCY_FOLDERS: ReadonlySet<string> = new Set([".yarn", "bower_components", "jspm_packages", "web_modules"]);
+const MAX_TREE_ENTRIES = 500_000;
+
+function smallFileText(root: string, path: string): string | undefined {
+  const entry = lstatSync(path);
+  return entry.isFile() && entry.size <= MAX_EMPTY_LOCKFILE_BYTES ? readBytesInside(root, path, MAX_EMPTY_LOCKFILE_BYTES).toString("utf8") : undefined;
+}
+
+// npm's install record inside node_modules: true when it reads as recording no package.
+function installRecordIsEmpty(root: string, path: string): boolean {
+  try {
+    const text = smallFileText(root, path);
+    const record: unknown = text === undefined ? undefined : JSON.parse(text);
+    return isRecord(record) && hasOnlyKeys(record, ["name", "version", "lockfileVersion", "requires", "packages"])
+      && (record.packages === undefined || isEmptyRecord(record.packages));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * GitLab#3288, #3304: a walk of the whole tree, node_modules included, that follows no link. True only when it finishes
+ * and meets, inside a node_modules folder, no package.json, no install record that names a package and no link to a
+ * folder or to nothing (a node_modules that is itself such a link counts). `refused` adds a caller's own rule for any
+ * entry. It reads the folder itself, so what git does not track or ignores counts. A listing
+ * that fails answers no.
+ */
+function holdsNoInstalledPackage(root: string, refused?: (name: string, entry: { folder: boolean; linkedFolder: boolean; installed: boolean }) => boolean): boolean {
+  const pending = [{ dir: root, installed: false }];
+  let visited = 0;
+  try {
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      const entries = readEntriesLstatSafe(next.dir);
+      visited += entries.length;
+      if (entries.length > DIRECTORY_ENTRY_LIMIT || visited > MAX_TREE_ENTRIES) return false;
+      for (const entry of entries) {
+        const name = entry.name.toLowerCase();
+        const installed = next.installed || name === "node_modules";
+        const target = entry.isSymbolicLink ? statSafe(entry.path) : undefined;
+        const linkedFolder = entry.isSymbolicLink && (target === undefined || target.isDirectory());
+        if (installed && linkedFolder) return false;
+        if (next.installed && name === "package.json") return false;
+        if (next.installed && name === ".package-lock.json" && !installRecordIsEmpty(root, entry.path)) return false;
+        if (refused?.(name, { folder: entry.isDirectory, linkedFolder, installed: next.installed })) return false;
+        if (entry.isDirectory) pending.push({ dir: entry.path, installed });
+      }
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 /**
  * GitLab#3278: whether `root` is a lone package: no pnpm-workspace.yaml, no root entry that may be a lockfile (of any
- * package manager, so any non-folder named like one), and no package.json below it outside node_modules. A listing or
- * a walk that does not finish answers no.
+ * package manager, so any non-folder named like one), no package.json below it outside node_modules, and no package
+ * inside a node_modules folder (GitLab#3304, holdsNoInstalledPackage). A listing or a walk that does not finish
+ * answers no. `lockfile` names the one root entry the caller has judged itself.
  */
-export function lonePackageTree(root: string): boolean {
+export function lonePackageTree(root: string, lockfile?: string): boolean {
   if (existsSync(join(root, "pnpm-workspace.yaml"))) return false;
   try {
     const { entries, dangling } = readEntriesSafe(root);
     const names = [...entries.filter((entry) => !entry.isDirectory).map((entry) => entry.name), ...dangling];
-    if (names.some((name) => /lock|shrinkwrap/i.test(name))) return false;
+    if (names.some((name) => name !== lockfile && /lock|shrinkwrap/i.test(name))) return false;
   } catch {
     return false;
   }
   const walk = findEntriesNamed(root, ["package.json"], { skipFolders: ["node_modules"] });
-  return walk.complete && walk.found.every((path) => path === "package.json");
+  return walk.complete && walk.found.every((path) => path === "package.json") && holdsNoInstalledPackage(root);
 }
 
-export function collectDependencies(dir: string, only?: string): DependencySource {
+const isEmptyRecord = (value: unknown): boolean => isRecord(value) && Object.keys(value).length === 0;
+const hasOnlyKeys = (value: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(value).every((key) => keys.includes(key));
+
+// GitLab#3288: what each package manager writes for a project with no dependency (MEASURED 2026-12-22 with npm 11.17.0
+// at lockfile versions 2 and 3, pnpm 11.18.0 and yarn 1.22.22). Each is a whitelist: the line-based parsers read unrecognised text as zero entries,
+// so finding no package is no proof. A key that is not listed here keeps the lockfile unproven.
+const EMPTY_LOCKFILE: Record<string, (text: string) => boolean> = {
+  "package-lock.json": (text) => {
+    let lock: unknown;
+    try { lock = JSON.parse(text); } catch { return false; }
+    if (!isRecord(lock) || !hasOnlyKeys(lock, ["name", "version", "lockfileVersion", "requires", "packages"])) return false;
+    if (lock.lockfileVersion !== 2 && lock.lockfileVersion !== 3) return false;
+    const packages = lock.packages;
+    if (!isRecord(packages) || Object.keys(packages).length !== 1) return false;
+    const root = packages[""];
+    const sections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta"];
+    return isRecord(root) && hasOnlyKeys(root, ["name", "version", "license", "engines", "bin", "funding", "os", "cpu", "hasInstallScript", ...sections])
+      && sections.every((section) => root[section] === undefined || isEmptyRecord(root[section]));
+  },
+  "pnpm-lock.yaml": (text) => {
+    const lock: unknown = parseYaml(text);
+    return isRecord(lock) && hasOnlyKeys(lock, ["lockfileVersion", "settings", "importers"]) && lock.lockfileVersion === "9.0"
+      && (lock.settings === undefined || isRecord(lock.settings))
+      && isRecord(lock.importers) && Object.keys(lock.importers).join() === "." && isEmptyRecord(lock.importers["."]);
+  },
+  // Yarn 1 writes its header and no entry. A file cut off before the header line ends, a zero-byte file included, is
+  // refused. A file cut off after it looks the same, so the caller also requires a manifest that declares nothing.
+  "yarn.lock": (text) => {
+    const lines = text.split(/\r?\n/);
+    return text.endsWith("\n") && lines.includes("# yarn lockfile v1") && lines.every((line) => line === "" || line.startsWith("#"));
+  },
+};
+
+/**
+ * GitLab#3288 (fail-safe first): true only when `dir` is a lone package whose manifest was read in full and declares
+ * nothing in any of its four dependency sections or as bundled, its one lockfile is a small regular file at the root
+ * that records no package, and the tree holds no folder link and nothing the three lists above name. Optional and peer dependencies
+ * count: npm and pnpm record the first and by default install the second, so a lockfile without them holds less than
+ * the manifest declares; npm records the bundled list too. Anything else, a failed read included, answers no.
+ */
+export function provenEmptyLockfile(dir: string): boolean {
+  try {
+    const manifest = manifestComponents(dir);
+    if (manifest.declaresNothing?.notListed !== "" || manifest.components.length > 0 || manifest.unreadable) return false;
+    const declared: unknown = JSON.parse(readFileInside(dir, join(dir, "package.json")));
+    const bundled = isRecord(declared) ? [declared.bundleDependencies, declared.bundledDependencies] : [null];
+    if (!bundled.every((value) => value === undefined || value === false || (Array.isArray(value) && value.length === 0))) return false;
+    const walk = findEntriesNamed(dir, LOCKFILE_NAMES, { skipFolders: ["node_modules"] });
+    const [file, ...others] = walk.found;
+    if (!walk.complete || file === undefined || others.length > 0 || !Object.hasOwn(EMPTY_LOCKFILE, file)) return false;
+    const text = smallFileText(dir, join(dir, file));
+    return text !== undefined && EMPTY_LOCKFILE[file]!(text) && lonePackageTree(dir, file)
+      && holdsNoInstalledPackage(dir, (name, { folder, linkedFolder, installed }) => (folder && UNLISTED_DEPENDENCY_FOLDERS.has(name))
+        || PACKAGE_ARCHIVES.test(name) || (!installed && (linkedFolder || UNLISTED_DEPENDENCY_FILES.test(name))));
+  } catch {
+    return false;
+  }
+}
+
+/** `judgeEmpty`: whether a lockfile proven empty (provenEmptyLockfile) may read as a complete inventory of nothing. */
+export function collectDependencies(dir: string, only?: string, judgeEmpty = only === undefined): DependencySource {
   for (const { file, parse } of PARSERS) {
     // `only` names the one lockfile to read (GitLab#2776): a caller that already chose it does not let this ranking choose again.
     if (only !== undefined && file !== only) continue;
@@ -1635,6 +1756,11 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
       }
       return { components, installations, licenseOrigins, unresolvedLockAliases, source: file, completeness: "complete", note: `Resolved dependency tree parsed from ${file}.${sourceNote ? ` ${sourceNote}` : ""}`, rangeScopes };
     }
+    if (judgeEmpty && provenEmptyLockfile(dir)) {
+      // The Yarn range reader calls any lockfile with no selector unreadable; this one holds no range to read.
+      const read = rangeScopes.map((scope) => ({ ...scope, status: "read" as const, examined: 0, unread: 0, unsupported: 0 }));
+      return { components: [], installations: [], licenseOrigins: [], unresolvedLockAliases: [], source: file, completeness: "complete", note: `Resolved dependency tree parsed from ${file}.`, rangeScopes: read };
+    }
     // A lockfile that is present but yields nothing is the dangerous case: it looks like a clean
     // parse. Degrade to the manifest and say the lockfile was not understood.
     const { components: fallback, unreadable } = manifestComponents(dir);
@@ -1662,16 +1788,16 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
   const lockfileAbsent = unsupportedLockfiles === undefined && only === undefined && !["bun.lockb", "bun.lock"].some((file) => existsSync(join(dir, file)));
   if (fallback.length === 0) {
     // GitLab#3278: with no lockfile, a lone package whose manifest declares no dependency is missing the same input as
-    // one that declares some. Every other shape keeps its earlier answer; the others are GitLab#3288.
-    const nothingDeclared = lockfileAbsent && !unreadable && declaresNothing && lonePackageTree(dir) ? declaresNothing : undefined;
+    // one that declares some. GitLab#3304: the note says what package.json holds whether or not the package is alone.
+    const notSupplied = lockfileAbsent && !unreadable && declaresNothing !== undefined && lonePackageTree(dir);
     return { components: [], installations: [], licenseOrigins: [], unresolvedLockAliases: [], source: "(none)", completeness: "unknown", note: unreadable
       ? `${unsupportedLockfiles ? `${unsupportedLockfiles} ` : ""}${unreadable}, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.`
       : unsupportedLockfiles
       ? `${unsupportedLockfiles} No manifest dependency inventory was available. This is an empty BOM, not a dependency-free project.`
-      : nothingDeclared
-      ? `package.json lists nothing under dependencies or devDependencies that this inventory reads, and no supported lockfile was read, so the dependency inventory is empty.${nothingDeclared.notListed ? ` Present in package.json and not listed: ${nothingDeclared.notListed}.` : ""} This is an empty BOM, not proof of a dependency-free project.`
+      : declaresNothing
+      ? `package.json lists nothing under dependencies or devDependencies that this inventory reads, and no supported lockfile was read, so the dependency inventory is empty.${declaresNothing.notListed ? ` Present in package.json and not listed: ${declaresNothing.notListed}.` : ""} This is an empty BOM, not proof of a dependency-free project.`
       : "No lockfile and no package.json were found, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.", rangeScopes,
-      ...(nothingDeclared ? { lockfileAbsent: true as const } : {}) };
+      ...(notSupplied ? { lockfileAbsent: true as const } : {}) };
   }
   return {
     components: fallback,
@@ -1771,8 +1897,8 @@ export interface LicenseScope {
 // registry population is processed declared-first, so a monorepo's own dependencies are recorded
 // before the transitive tail, and a copyleft row no longer tells a client a package they
 // directly chose was "reached only through the resolved dependency tree".
-export function licenseScope(dir: string): LicenseScope {
-  const deps = collectDependencies(dir);
+export function licenseScope(dir: string, judgeEmpty = true): LicenseScope {
+  const deps = collectDependencies(dir, undefined, judgeEmpty);
   const workspace = collectWorkspaceManifests(dir);
   const installations = new Map(deps.installations.map((installation) => [installation.path, installation]));
   const componentsByName = new Map<string, SbomComponent[]>();
