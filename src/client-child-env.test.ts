@@ -88,6 +88,9 @@ const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandb
   // checkout) and sandboxes the client children it starts at their own spawns, runStryker and compareMutantWithNativeVitest.
   "src/cli/mutation-scan.ts#runSuite": { runs: "the client's test runner (stub check)", grants: "the TZ/LANG/LC_ALL values the target declares for its suite (detectTestEnv)", sandbox: "seatbelt" },
   "src/cli/mutation-scan.ts#runStryker": { runs: "Stryker from the client's node_modules, running its suite", grants: "the target-declared test values", sandbox: "seatbelt" },
+  // GitLab #3312: program text Stryker starts, so the checks below, which read this repository's own calls, do not read it.
+  // It starts the suite inside the run of the row above, with that run's environment less its own variable.
+  "src/mutation-sandbox.ts#template:STRYKER_COMMAND_PROGRAM": { runs: "the test command of Stryker's command runner, started by Stryker", grants: "nothing beyond what runStryker's child was given", sandbox: "seatbelt" },
   "src/cli/mutation-scan.ts#runLineCoverage": { runs: "the client's test runner under coverage", grants: "the target-declared test values", sandbox: "seatbelt" },
   "src/cli/mutation-scan.ts#compareMutantWithNativeVitest": { runs: "the client's vitest", grants: "the target-declared test values", sandbox: "seatbelt" },
   "src/mutation-workspace-runner.ts#command": { runs: "a workspace's vitest discovery and baseline, and Harvey's mutation CLI that runs its tests", grants: "the workspace-declared test values, CI=true, and TSX_TSCONFIG_PATH for Harvey's own CLI", sandbox: "seatbelt" },

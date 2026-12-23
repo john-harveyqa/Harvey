@@ -593,6 +593,7 @@ export function testQualityFromArtifact(artifact: unknown): TestQuality | undefi
     mutationStability?: MutationStability;
     clientSandbox?: { note?: unknown };
     installCopy?: { packages?: unknown };
+    perTestCoverage?: { note?: unknown };
   };
   if (!a.summary?.overall || !Array.isArray(a.reportRows)) return undefined;
   // GitLab #2522, #2525: whether the client's tests ran sandboxed, and where --install put their runner, said in the scope
@@ -604,13 +605,14 @@ export function testQualityFromArtifact(artifact: unknown): TestQuality | undefi
     mutationScore: a.summary.overall.mutationScore,
     // #1076: absent ⇒ this artifact predates the metric (an older run's JSON) rather than a value
     // invented here — same optional-when-not-computed convention as cwe/owasp/references elsewhere.
-    ...(a.summary.overall.mutationScoreBasedOnCoveredCode !== undefined
+    // GitLab #3312: with no coverage analysis nothing is known to be uncovered, so the covered-code score is not shown.
+    ...(a.summary.overall.mutationScoreBasedOnCoveredCode !== undefined && a.perTestCoverage === undefined
       ? { mutationScoreBasedOnCoveredCode: a.summary.overall.mutationScoreBasedOnCoveredCode }
       : {}),
     coveredScope: a.summary.coveredScope ?? [],
     // An UNVERIFIABLE scope is not a whole-repo claim: only a verified, unscoped run earns `true`.
     wholeRepo: Boolean(a.scope?.verified && !a.scope.scoped && !runnerReason && a.mutationStability?.status !== "unstable"),
-    scopeNote: [a.scope?.note ?? "the scan reported no mutate-scope verdict — treat the score as covering only the listed files", runnerReason, a.mutationStability?.reason, told(a.installCopy?.packages), told(a.clientSandbox?.note)].filter(Boolean).join(". "),
+    scopeNote: [a.scope?.note ?? "the scan reported no mutate-scope verdict — treat the score as covering only the listed files", runnerReason, told(a.perTestCoverage?.note), a.mutationStability?.reason, told(a.installCopy?.packages), told(a.clientSandbox?.note)].filter(Boolean).join(". "),
     rows: a.reportRows,
     lineCoverage: a.lineCoverage ?? { status: "partial", reason: "the scan reported no line-coverage verdict (#819)" },
     survivors: survivors.slice(0, SURVIVOR_LIST_MAX).map((s) => ({ file: s.file, line: s.line, mutator: s.mutatorName, hotspot: s.hotspot })),
@@ -1138,8 +1140,10 @@ export function detectDryRunFailure(output: string): { failed: boolean; detail?:
   // Only Stryker's own output is evidence: Harvey's mutation child ends its output with an echo of its own verdict, carrying a
   // failure mark, which is neither a test nor an error and must not be read back as one.
   const text = stripVTControlCharacters(output).split("\n").filter((line) => !/^[✗✖×✘]\s*(?:Stryker's initial dry run failed|M8 mutation tier did not run)/.test(line)).join("\n");
-  // Stryker's own list of failed tests, or of tests that errored, first.
-  const failing = text.match(/tests failed in the initial test run:[ \t]*\n[ \t]*(\S[^\n]*)\n[ \t]*(\S[^\n]*)?/)?.slice(1).filter(Boolean).join(": ")
+  // Stryker's own list of failed tests, or of tests that errored, first. GitLab #3312: its command runner names every suite
+  // "All tests", so there the first test the suite's own output marks as failed (node:test's spec or TAP line) is named.
+  const failing = (/tests failed in the initial test run:[ \t]*\n[ \t]*All tests[ \t]*\n/.test(text) ? text.match(/^.*(?:✖|\bnot ok \d+ - ).*$/m)?.[0].trim() : undefined)
+    ?? text.match(/tests failed in the initial test run:[ \t]*\n[ \t]*(\S[^\n]*)\n[ \t]*(\S[^\n]*)?/)?.slice(1).filter(Boolean).join(": ")
     ?? text.match(/tests resulted in an error:[ \t]*\n[ \t]*(\S[^\n]*)/)?.[1]
     ?? text.match(FAILING_TEST_LINE)?.[0].trim();
   const configError = text.match(/^(?!.*\bINFO\b).*initial test run.*$/im)?.[0].trim();
@@ -1485,13 +1489,101 @@ export function unverifiableScopeModuleRecord(scope: MutationScope): { status: "
 // detects the target's test runner and scaffolds a minimal, off-tree Stryker config for it.
 // Test-runner choice IS still client-specific — which is why this detects rather than assumes,
 // and degrades loudly (mutationNotRunModuleRecord) when it cannot detect one.
-type ScaffoldRunner = "vitest" | "jest" | "mocha";
-const SCAFFOLD_RUNNERS: readonly ScaffoldRunner[] = ["vitest", "jest", "mocha"];
+// GitLab #3312: node:test has no Stryker plugin (`plugin` absent); it runs through Stryker's own command test runner.
+type PluginRunner = "vitest" | "jest" | "mocha";
+type ScaffoldRunner = PluginRunner | "node:test";
+const PLUGIN_RUNNERS: readonly PluginRunner[] = ["vitest", "jest", "mocha"];
 
-export function detectTestRunner(pkg: PackageJsonForTestDetection | undefined): { runner: ScaffoldRunner; plugin: string } | undefined {
+export function detectTestRunner(pkg: PackageJsonForTestDetection | undefined): { runner: ScaffoldRunner; plugin?: string } | undefined {
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
-  const runner = SCAFFOLD_RUNNERS.find((r) => r in deps);
-  return runner ? { runner, plugin: `@stryker-mutator/${runner}-runner` } : undefined;
+  const runner = PLUGIN_RUNNERS.find((r) => r in deps);
+  if (runner) return { runner, plugin: `@stryker-mutator/${runner}-runner` };
+  return nodeTestScript(pkg) === "driven" ? { runner: "node:test" } : undefined;
+}
+
+/** Why no runner was detected `purpose`, client-facing; it names a node:test suite Harvey found but does not drive. */
+export function noTestRunnerReason(pkg: PackageJsonForTestDetection | undefined, purpose: string): string {
+  const nodeTest = nodeTestScript(pkg);
+  const found = typeof nodeTest === "object" ? `; the test script runs node:test, which was not driven because ${nodeTest.notDriven}` : "";
+  return `no recognized test runner (vitest/jest/mocha, or node:test through a plain \`node --test\` test script) ${purpose}${found}`;
+}
+
+// The Node options that take their value as the next word, so `node --import tsx --test` is not read as running a file `tsx`.
+const NODE_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set(["--import", "--require", "-r", "--loader", "--experimental-loader", "--conditions", "-C", "--env-file", "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern", "--test-concurrency", "--test-timeout", "--test-shard"]);
+
+/**
+ * GitLab #3312: whether scripts.test is a node:test suite Stryker's command runner can judge by exit code alone. Stryker
+ * runs that one command per mutant on instrumented source, so only a script that is `node --test` and nothing else is
+ * driven: a pipe hides the suite's exit code, and a lint or build step beside it would fail on the instrumented source or
+ * run once per mutant. Undefined when the script is not node:test at all.
+ */
+function nodeTestScript(pkg: PackageJsonForTestDetection | undefined): "driven" | { notDriven: string } | undefined {
+  const script: unknown = pkg?.scripts?.test;
+  if (typeof script !== "string") return undefined;
+  const all = script.trim().split(/\s+/);
+  const program = all.findIndex((word) => /(?:^|\/)(?:node|tsx)$/.test(word));
+  if (program < 0 || !all.includes("--test", program)) return undefined;
+  if (/[&|;`\n]/.test(script)) return { notDriven: "the script holds more than one command, and Stryker would run all of them for every mutant and read only the last exit code" };
+  if (all[program] !== "node" || !all.slice(0, program).every((word, i) => (i === 0 && word === "cross-env") || /^\w+=/.test(word))) return { notDriven: "the script starts it through a program other than `node`" };
+  const words = all.slice(program + 1);
+  const mode = words.findIndex((word, i) => word === "--test" || (!word.startsWith("-") && !NODE_OPTIONS_WITH_VALUE.has(words[i - 1] ?? "")));
+  if (words[mode] !== "--test") return undefined;
+  if (words.some((word) => word.startsWith("--watch"))) return { notDriven: "the script runs it in watch mode, which does not end" };
+  const hook = ["pretest", "posttest"].find((name) => pkg?.scripts?.[name]);
+  if (hook) return { notDriven: `package.json declares a \`${hook}\` script, which npm would run again for every mutant` };
+  return "driven";
+}
+
+/**
+ * The Stryker options that select `runner`. For node:test, Stryker's command runner starts `npm test` for each mutant and
+ * reads its exit code. `coverageAnalysis: "off"` states what that runner does whatever is configured (it returns no
+ * coverage), and it needs no plugin. One mutant at a time, because `node --test` already runs its test files in parallel:
+ * several suites side by side run slower than the dry run Stryker derives its timeout from, and a mutant that times out
+ * counts as detected. --concurrency overrides it.
+ */
+export function strykerRunnerOptions(runner: string): Record<string, unknown> {
+  if (runner === "node:test") return { testRunner: "command", commandRunner: { command: "npm test" }, plugins: [], coverageAnalysis: "off", concurrency: 1 };
+  return { testRunner: runner, plugins: [`@stryker-mutator/${runner}-runner`], coverageAnalysis: "perTest" };
+}
+
+/** Whether `config` selects Stryker's command test runner, which is also Stryker's default when it names none. */
+export function usesCommandRunner(config: Record<string, unknown>): boolean {
+  return config.testRunner === undefined || (typeof config.testRunner === "string" && config.testRunner.toLowerCase() === "command");
+}
+
+/**
+ * GitLab #3312 (operator ruling 2026-12-22): what a run under Stryker's command test runner did not measure, client-facing,
+ * for a report whose own recorded configuration names that runner. The module record carries it, so M8's row does.
+ */
+export function perTestCoverageGap(report: StrykerReport): { status: "not-assessed"; note: string } | undefined {
+  // Stryker records its resolved options, so a report that names no runner is not one Stryker wrote for this one.
+  if (report.config?.testRunner === undefined || !usesCommandRunner(report.config)) return undefined;
+  // Harvey's own runs are never incremental under this runner (strykerCommandInGroup); a report handed to --report can be.
+  const ran = report.config.incremental === true && report.config.force !== true
+    ? "The report was made in Stryker's incremental mode, which under this runner repeats the earlier result of every mutant whose source did not change, whatever changed in the tests, so the score may be out of date"
+    : "Every mutant ran the whole test suite, which is slower";
+  return {
+    status: "not-assessed",
+    note: `The mutation score comes from Stryker's command test runner, the one that drives a node:test suite, and that runner has no per-test coverage analysis. ${ran}; no surviving mutant is tied to a test; and code that no test reaches counts as survived, not as uncovered. Harvey's checks for never-executed code and for tests that detect nothing, and the score over covered code only, were therefore not assessed. Provenance: MEASURED, the Stryker report's own configuration. Falsifier: a mutation run under a Stryker runner that records per-test coverage (Vitest, Jest or Mocha)`,
+  };
+}
+
+/**
+ * GitLab #3312: the command runner reports a mutant as survived whenever the command exits 0, also when the suite never
+ * loads the mutated source (tests that run built files). A report in which nothing was detected is that case or a suite
+ * that catches nothing, and holds no evidence of which, so M8 gives no score from it. Undefined when any was detected.
+ * The artifact carries Stryker's own report (`original`, the workspace root's in a root-scoped run) beside the record:
+ * with a break threshold Stryker exits 1 here, and only that report shows its readers that the run completed (247-R1-2).
+ */
+export function commandRunnerNothingDetected(report: StrykerReport, original: StrykerReport = report): { moduleRecord: { status: "partial"; note: string }; rawReport: StrykerReport } | undefined {
+  if (perTestCoverageGap(report) === undefined) return undefined;
+  const valid = validMutants(Object.values(report.files).flatMap((file) => file.mutants));
+  if (valid.length === 0 || valid.some((mutant) => DETECTED.has(mutant.status))) return undefined;
+  const moduleRecord = {
+    status: "partial" as const,
+    note: `Mutation testing gave no score: the test suite passed with every one of the ${valid.length} mutants in place. The suite ran through Stryker's command test runner, which has no per-test coverage analysis, so this result does not tell a suite that catches nothing from one that never loads the mutated source, for example tests that run built files. Provenance: MEASURED, the Stryker report. Falsifier: rerun M8 with tests that import the source files; one detected mutant gives a score`,
+  };
+  return { moduleRecord, rawReport: original };
 }
 
 // Where a target's product code usually lives. Only dirs that actually exist go into the
@@ -1513,7 +1605,6 @@ export function scaffoldStrykerConfig(runner: ScaffoldRunner, presentDirs: reado
       ]
     : undefined;
   return {
-    testRunner: runner,
     // #1284: Stryker's own default plugin discovery (`plugins: ["@stryker-mutator/*"]`) resolves
     // the glob relative to wherever @stryker-mutator/core's OWN module lives (MEASURED against the
     // installed 9.6.1 source, di/plugin-loader.js's globPluginModules) — under pnpm, core resolves
@@ -1521,8 +1612,7 @@ export function scaffoldStrykerConfig(runner: ScaffoldRunner, presentDirs: reado
     // installed as a separate top-level dependency, so the glob finds nothing even though
     // node_modules/@stryker-mutator/<runner>-runner exists and resolves fine as a bare import.
     // Naming the plugin explicitly skips the glob (and the symlink layout it depends on) entirely.
-    plugins: [`@stryker-mutator/${runner}-runner`],
-    coverageAnalysis: "perTest",
+    ...strykerRunnerOptions(runner),
     reporters: ["json", "progress"],
     // Stryker's own defaults for these two are both cwd-relative, i.e. inside the target tree.
     // withOffTreeScratch below overwrites BOTH before any real invocation (#1285) — a config that

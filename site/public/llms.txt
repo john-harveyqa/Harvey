@@ -106,6 +106,7 @@ Mutation testing breaks your code on purpose and reports which tests still pass.
 - Vitest: Supported. Harvey writes the mutation-testing setup for your suite and runs it.
 - Jest: Supported. Harvey writes the mutation-testing setup for your suite and runs it.
 - Mocha: Supported. Harvey writes the mutation-testing setup for your suite and runs it.
+- Node's built-in test runner (node:test): Partly covered. Harvey runs a project whose test script is a plain node --test command. Every change it makes runs your whole suite, so the run is slower, and the report does not say which test reached which line.
 - AVA, tape, Jasmine, Karma, uvu, node-tap and Japa: Named in the report, not assessed. Harvey does not set up a mutation run for these. The report says the mutation score was not measured, and why.
 
 ### End-to-end suites graded (Journey Coverage)

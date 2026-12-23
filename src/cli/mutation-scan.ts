@@ -13,7 +13,7 @@
 // under it (the config SHOULD set `coverageAnalysis: "perTest"` and enable the `json` reporter —
 // a JSON config missing perTest draws a warning). A target with a suite but NO config — most
 // third-party clients — gets a minimal config SCAFFOLDED for its detected test runner
-// (vitest/jest/mocha) into an off-tree temp dir. When the Stryker packages are absent too, they
+// (vitest/jest/mocha, or node:test through a plain `node --test` test script, GitLab #3312) into an off-tree temp dir. When the Stryker packages are absent too, they
 // are installed into the target via `npm install --no-save` ONLY under --install (an implicit
 // install runs package lifecycle scripts inside a client repo — operator consent, not a default);
 // without --install the run degrades loudly, naming the exact command. The M8 degradation ladder
@@ -118,7 +118,7 @@ import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
-import { checkRunFolder, childFileRefusal, findOnPath, installCopyModules, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { checkRunFolder, childFileRefusal, findOnPath, installCopyModules, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
@@ -139,6 +139,7 @@ import {
   applyReportedMutation,
   clientSandboxState,
   combineClientSandboxStates,
+  commandRunnerNothingDetected,
   detectDryRunFailure,
   detectNoTestSuite,
   detectRootWorkspaceTestSuite,
@@ -157,6 +158,9 @@ import {
   testCensusGapModuleRecord,
   isIncompatibleTypeScript7,
   mutationNotRunModuleRecord,
+  noTestRunnerReason,
+  perTestCoverageGap,
+  usesCommandRunner,
   mutationRunnerValidityReason,
   mutationCommandFailureReason,
   noTestSuiteFinding,
@@ -453,8 +457,10 @@ function writeResultFile(destination: string, contents: string): void {
 function warnIfNotPerTest(cfgPath: string): void {
   if (!cfgPath.endsWith(".json")) return; // .mjs/.cjs configs aren't statically inspectable here
   try {
-    const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { coverageAnalysis?: string };
-    if (cfg.coverageAnalysis !== "perTest") {
+    const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { coverageAnalysis?: string; testRunner?: string };
+    if (usesCommandRunner(cfg)) {
+      console.error("⚠ M8: Stryker's command test runner has no per-test coverage analysis, so every mutant runs the whole suite; the M8 record says so (GitLab #3312)");
+    } else if (cfg.coverageAnalysis !== "perTest") {
       console.error(`⚠ ${cfgPath}: coverageAnalysis is "${cfg.coverageAnalysis ?? "unset"}", expected "perTest" — this scan will be slower and less precise than intended.`);
     }
   } catch {
@@ -936,7 +942,12 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   mkdirSync(dirname(stored), { recursive: true });
   if (staged && existsSync(stored)) copyFileSync(stored, staged);
   const redirectedPath = join(root, "stryker.offtree-scratch.config.json");
-  writeFileSync(redirectedPath, JSON.stringify(withOffTreeScratch(cfg, paths), null, 2) + "\n");
+  const redirected = withOffTreeScratch(cfg, paths);
+  // GitLab #3312: the scaffold's node:test command and a client's own command-runner configuration alike.
+  const command = usesCommandRunner(cfg);
+  if (command) writeFileSync(join(root, STRYKER_COMMAND_FILE), STRYKER_COMMAND_PROGRAM);
+  if (command && (incremental || cfg.incremental === true)) console.error("⚠ M8: incremental mode is off for this run. Stryker's command test runner reports no coverage, so an incremental run would repeat old results whatever changed in the tests; every mutant runs again (GitLab #3312)");
+  writeFileSync(redirectedPath, JSON.stringify(command ? strykerCommandInGroup(redirected) : redirected, null, 2) + "\n");
   return { cfgPath: redirectedPath, scratchRoot: root };
 }
 
@@ -1109,6 +1120,11 @@ function rootScopeRefusal(root: string, ancestors: readonly AncestorTestSignals[
   return refuse(listed === false ? "does not list the target among its workspaces (package.json workspaces, pnpm-workspace.yaml packages, a vitest workspace or projects list)" : `may not list the target: ${listed}`);
 }
 
+/** The packages a scaffolded run needs; node:test needs Stryker's core alone, whose command runner drives it. */
+function strykerPackages(runner: { plugin?: string }): string[] {
+  return ["@stryker-mutator/core", ...(runner.plugin ? [runner.plugin] : [])];
+}
+
 // #655: given a detected workspace-root suite, try to actually MEASURE this app by invoking the
 // root's own runner with mutate globs scoped to this app — the #623 gap disclosure is the fallback
 // when that isn't possible, not the only outcome. Never called under --detect-only (which must
@@ -1118,12 +1134,12 @@ function attemptRootScopedRun(rootSuite: { root: string; reason: string }, ances
   for (const destination of [outPath, scopeOutPath]) if (destination) assertOutputDoesNotAliasTarget(destination);
   const rootPkg = ancestors.find((a) => a.dir === rootSuite.root)?.pkg;
   const runner = detectTestRunner(rootPkg);
-  if (!runner) return { degradeReason: `no recognized test runner (vitest/jest/mocha) detected in the root package.json at ${rootSuite.root} to scaffold a Stryker config for` };
+  if (!runner) return { degradeReason: noTestRunnerReason(rootPkg, `detected in the root package.json at ${rootSuite.root} to scaffold a Stryker config for`) };
 
   const presentDirs = SCAFFOLD_SOURCE_DIRS.filter((d) => existsSync(join(targetDir, d)));
   if (presentDirs.length === 0) return { degradeReason: `no recognized source directory (${SCAFFOLD_SOURCE_DIRS.join(", ")}) under ${targetDir} to scope root-scoped mutate globs to` };
 
-  const missingPkgs = ["@stryker-mutator/core", runner.plugin].filter((p) => !existsSync(join(rootSuite.root, "node_modules", ...p.split("/"))));
+  const missingPkgs = strykerPackages(runner).filter((p) => !existsSync(join(rootSuite.root, "node_modules", ...p.split("/"))));
   // #1284/#1268: the package manager the ROOT's own lockfile implies, not a hardcoded npm — see
   // src/package-manager.ts's header for why npm was never a safe default for a pnpm/yarn tree.
   const rootPm = detectPackageManager(rootSuite.root);
@@ -1736,11 +1752,14 @@ interface StrykerRunResult {
 function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string, protectedRoot: string, extraArgs: readonly string[] = []): StrykerRunResult {
   originalStrykerReportPath = undefined;
   strykerWorkFolder = workFolder;
+  const commandProgram = join(workFolder, STRYKER_COMMAND_FILE);
+  // 247-R1-1: never incremental under the command runner (strykerCommandInGroup), so the flag is not passed on either.
+  const incrementalRun = incremental && !existsSync(commandProgram);
   const strykerArgs = ["run"];
   if (cfgPath) strykerArgs.push(cfgPath);
   strykerArgs.push(...extraArgs);
   if (concurrency) strykerArgs.push("--concurrency", concurrency);
-  if (incremental) strykerArgs.push("--incremental");
+  if (incrementalRun) strykerArgs.push("--incremental");
 
   if (cfgPath) warnIfNotPerTest(cfgPath);
 
@@ -1767,7 +1786,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter"]) delete selectionConfig[key];
   const comparisonIdentity = {
     sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readFileSync(resolve(cwd, path))) ?? "unreadable")]))),
-    selectionSha256: sha256Text(JSON.stringify({ config: selectionConfig, concurrency: concurrency ?? null, incremental, timeout: "no-parent-timeout" })),
+    selectionSha256: sha256Text(JSON.stringify({ config: selectionConfig, concurrency: concurrency ?? null, incremental: incrementalRun, timeout: "no-parent-timeout" })),
     toolchainSha256: sha256Text(JSON.stringify({ node: process.version, stryker: installedPackageVersion(cwd, "@stryker-mutator/core"), vitest: installedPackageVersion(cwd, "vitest"), executableSha256: existsSync(strykerBin) ? sha256Text(readFileSync(strykerBin)) : null })),
   };
   const toolchainVersions = { stryker: installedPackageVersion(cwd, "@stryker-mutator/core"), vitest: installedPackageVersion(cwd, "vitest") };
@@ -1781,6 +1800,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   const access = suiteReadAccess([protectedRoot, cwd]);
   let network: ClientNetwork = "none";
   let loggingGrants: Record<string, string> = {};
+  const commandGrants: Record<string, string> = existsSync(commandProgram) ? { HARVEY_STRYKER_COMMAND: commandProgram } : {};
   let loggingFd: number | undefined;
   const preloadToken = randomUUID();
   checkRunFolder(workFolder);
@@ -1812,11 +1832,11 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   try {
     child = launchBin === undefined
       ? { status: null, signal: null, error: notFound }
-      : spawnSync(launch.file, launch.args, { cwd, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env, ...loggingGrants }), stdio: loggingFd === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", loggingFd], maxBuffer: 64 * 1024 * 1024 });
+      : spawnSync(launch.file, launch.args, { cwd, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env, ...loggingGrants, ...commandGrants }), stdio: loggingFd === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", loggingFd], maxBuffer: 64 * 1024 * 1024 });
   } finally {
     launch.cleanup();
   }
-  if (incremental && launch.sandboxed) {
+  if (incrementalRun && launch.sandboxed) {
     // 431-S1-1: the run may have left a link to any file at the staged path; only a regular file in the work folder is
     // copied back to the store.
     let bytes: Buffer | undefined;
@@ -1922,7 +1942,10 @@ interface LineCoverageResult {
 function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: string): LineCoverageResult {
   const runner = detectTestRunner(pkg);
   if (!runner) {
-    return { status: "partial", reason: "no recognized test runner (vitest/jest/mocha) detected to invoke a coverage tool for" };
+    return { status: "partial", reason: noTestRunnerReason(pkg, "detected to invoke a coverage tool for") };
+  }
+  if (runner.runner === "node:test") {
+    return { status: "partial", reason: "node:test has no coverage report in the json-summary form Harvey reads (Node's own is experimental and has no such reporter) — line coverage was not auto-pulled" };
   }
   if (runner.runner === "mocha") {
     return { status: "partial", reason: "mocha has no built-in coverage tool (nyc/c8 wrapping is target-specific and was not auto-detected) — line coverage was not auto-pulled" };
@@ -2321,9 +2344,9 @@ let scaffolded: { runner: string } | undefined;
 if (!reportPath && !effectiveConfigPath) {
   const runner = detectTestRunner(readTargetPackageJson());
   if (!runner) {
-    degradeExit("target has no Stryker config and no recognized test runner (vitest/jest/mocha) to scaffold one for");
+    degradeExit(`target has no Stryker config and ${noTestRunnerReason(readTargetPackageJson(), "to scaffold one for")}`);
   }
-  const missingPkgs = ["@stryker-mutator/core", runner.plugin].filter((p) => !existsSync(join(targetDir, "node_modules", ...p.split("/"))));
+  const missingPkgs = strykerPackages(runner).filter((p) => !existsSync(join(targetDir, "node_modules", ...p.split("/"))));
   // #1284/#1268: the package manager the target's lockfile implies, not a hardcoded npm — a
   // pnpm-workspace target's `npm install --no-save` here resolved only root packages (or, for a
   // pnpm-catalog dependency, failed outright with EUNSUPPORTEDPROTOCOL). GitLab #2530: the lockfile is its install
@@ -2520,6 +2543,9 @@ if (strykerExecution) {
   const executionFailure = mutationCommandFailureReason(finalizeStrykerReceipt(originalReport), originalReport);
   if (executionFailure) degradeExit(executionFailure);
 }
+// GitLab #3312: before any score or finding is shaped, because this report supports neither.
+const nothingDetected = commandRunnerNothingDetected(rawReport, rootScopedComparison?.report);
+if (nothingDetected) emitAndExit(nothingDetected, `✗ M8: ${nothingDetected.moduleRecord.note}`);
 const nativeComparisons = new Map<string, NativeMutationComparison>();
 // A replay proves only what its bound report contains. A live run can additionally reproduce a
 // suspect mutant with the native runner against an isolated copy of the same target and selection.
@@ -2558,7 +2584,8 @@ console.error(`M8 mutation score: ${summary.overall.mutationScore}% (${summary.o
 // #1076: Stryker's OTHER published score — detected/(detected+survived), i.e. over only the code
 // the suite actually reached. Printed alongside so "your tests are bad" and "your tests are decent
 // but reach half the code" don't collapse into one number.
-console.error(`M8 mutation score (based on covered code only, excluding NoCoverage): ${summary.overall.mutationScoreBasedOnCoveredCode}%`);
+const coverageGap = perTestCoverageGap(rawReport);
+if (!coverageGap) console.error(`M8 mutation score (based on covered code only, excluding NoCoverage): ${summary.overall.mutationScoreBasedOnCoveredCode}%`);
 // #319: never print the score without its scope — a high percentage over a scoped `mutate` set is
 // "the covered files are tested well", not "the repo is tested".
 console.error(`  ${coveredScopeLine(summary)}`);
@@ -2663,7 +2690,8 @@ if (compareRunPath) {
 const scopeModuleRecord = scope.scoped ? scopedRunModuleRecord(scope) : !scope.verified ? unverifiableScopeModuleRecord(scope) : undefined;
 const runnerReason = mutationRunnerValidityReason({ runnerValidity });
 const stabilityReason = mutationStability.status === "unstable" || (compareRunPath && mutationStability.status === "not-assessed") ? mutationStability.reason : undefined;
-const moduleRecord = runnerReason || stabilityReason ? { status: "partial" as const, note: [scopeModuleRecord?.note, runnerReason, stabilityReason].filter(Boolean).join(" ") } : scopeModuleRecord;
+// GitLab #3312: a run with no per-test coverage analysis is partial, since M8's row says a reason only for a module that is.
+const moduleRecord = runnerReason || stabilityReason || coverageGap ? { status: "partial" as const, note: [scopeModuleRecord?.note, coverageGap && `${coverageGap.note}.`, runnerReason, stabilityReason].filter(Boolean).join(" ") } : scopeModuleRecord;
 const output = {
   summary,
   reportRows: toReportRows(summary, lineCoverage.byModule),
@@ -2694,6 +2722,7 @@ const output = {
   // fixture/regression capture can now be pulled straight from a real --out artifact instead of
   // reconstructed by hand.
   runnerValidity,
+  ...(coverageGap ? { perTestCoverage: coverageGap } : {}),
   mutationStability,
   ...(comparisonRun ? { comparisonRun } : {}),
   executionReceipt,
@@ -2704,6 +2733,7 @@ const output = {
   ...(rootScopedComparison ? { appScopedReport: rawReport } : {}),
   effectiveReport: report,
 };
+if (coverageGap) console.error("⚠ M8 coverage: partial (no per-test coverage analysis under Stryker's command test runner, GitLab #3312)");
 if (scope.scoped) console.error(`⚠ M8 coverage: partial (scoped mutation run, #504) — this score is a subset measurement, not the module's result.`);
 else if (!scope.verified) console.error(`⚠ M8 coverage: partial (mutate scope unverifiable, #1309) — this score cannot be confirmed to cover the target's full configured mutate scope.`);
 // #1285: the whole-run re-check. The assertion after Stryker covers the mutation step (and has to,

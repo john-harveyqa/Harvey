@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { readEntriesSafe } from "./fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
-import { detectTestRunner, verifyMutationScope } from "./mutation-scan.js";
+import { detectTestRunner, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope } from "./mutation-scan.js";
 import type { Finding } from "./findings.js";
 
 const sourcePattern = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
@@ -49,6 +49,8 @@ export interface MutationWorkspace {
   invocationDirectory: string;
   configurationDirectory: string;
   runnerConfig?: string;
+  /** Why no runner was found, for a workspace whose `runner` is "unknown". */
+  noRunnerReason?: string;
   runnerConfigurations: string[];
   strykerConfigurations: Array<{ path: string; sha256: string; configuredSources: string[]; error?: string }>;
   selectedConfiguration?: string;
@@ -108,6 +110,9 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   });
   const allTests = allSource.filter(file => !file.inventoryExcluded && testPattern.test(file.path)).map(file => file.path);
   const rootManifest = readManifestObject(join(root, "package.json")).manifest;
+  // 247-R1-3: a runner installed at the root serves its members; a node:test script there is the root's own suite alone.
+  const installedAtRoot = detectTestRunner(rootManifest);
+  const rootRunner = installedAtRoot?.plugin ? installedAtRoot.runner : undefined;
   const workspaces = inventory.packages.flatMap(pkg => {
     const manifestRead = readManifestObject(join(root, pkg.manifestPath));
     const manifest = manifestRead.manifest;
@@ -117,7 +122,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     const groups = new Map<string, typeof configs>();
     const orderedConfigurations = [...relevantConfigurations].sort((a, b) => b.sources.filter(path => owner(path) === pkg.id).length - a.sources.filter(path => owner(path) === pkg.id).length || a.file.path.localeCompare(b.file.path));
     for (const config of orderedConfigurations.filter(row => row.sources.some(path => owner(path) === pkg.id) || (row.error && row.directory === pkg.dir))) {
-      const runner = typeof config.value?.testRunner === "string" ? config.value.testRunner : localRunner?.runner ?? detectTestRunner(rootManifest)?.runner ?? "unknown";
+      const runner = typeof config.value?.testRunner === "string" ? config.value.testRunner : localRunner?.runner ?? rootRunner ?? "unknown";
       const settings = { ...(config.value?.[runner] as Record<string, unknown> | undefined ?? {}) };
       if (typeof settings.configFile === "string") settings.configFile = posix(join(config.directory, settings.configFile));
       // Only source selection is unioned; every other declared execution input keeps its own contract.
@@ -130,9 +135,9 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       const relevant = ordered.length ? ordered : relevantConfigurations;
       const selected = ordered.find(config => config.value && !config.error);
       const configuredSources = [...new Set(relevant.flatMap(config => config.sources).filter(path => owner(path) === pkg.id && !testPattern.test(path)))].sort();
-      const runner = typeof selected?.value?.testRunner === "string" ? selected.value.testRunner : localRunner?.runner ?? detectTestRunner(rootManifest)?.runner ?? "unknown";
+      const runner = typeof selected?.value?.testRunner === "string" ? selected.value.testRunner : localRunner?.runner ?? rootRunner ?? "unknown";
       const invocationDirectory = selected?.directory ?? (localRunner ? pkg.dir : ".");
-      const config = structuredClone(selected?.value ?? { testRunner: runner, plugins: [`@stryker-mutator/${runner}-runner`], coverageAnalysis: "perTest", reporters: ["json"], thresholds: { break: null } });
+      const config = structuredClone(selected?.value ?? { ...strykerRunnerOptions(runner), reporters: ["json"], thresholds: { break: null } });
       const runnerConfigurations = files.filter(file => runnerPattern.test(basename(file.path)) && (dirname(file.path) === pkg.dir || dirname(file.path) === invocationDirectory)).map(file => file.path);
       const runnerOptions = config[runner] as { configFile?: unknown } | undefined;
       const explicitRunnerConfig = typeof runnerOptions?.configFile === "string" ? posix(join(invocationDirectory, runnerOptions.configFile)) : undefined;
@@ -152,6 +157,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       return {
         id: groupIndex === 0 ? pkg.id : `${pkg.id}:configuration-${createHash("sha256").update(ordered[0]!.file.path).digest("hex").slice(0, 12)}`, directory: pkg.dir, manifest: pkg.manifestPath, runner, configurationDirectory: invocationDirectory, invocationDirectory: runner === "vitest" ? "." : invocationDirectory, runnerConfigurations,
         ...(runnerConfig ? { runnerConfig } : {}),
+        ...(runner === "unknown" ? { noRunnerReason: noTestRunnerReason(manifest, "in this package's own package.json") } : {}),
         strykerConfigurations: relevant.map(row => ({ path: row.file.path, sha256: row.file.sha256, configuredSources: row.sources.filter(path => owner(path) === pkg.id), ...(row.error ? { error: row.error } : {}) })),
         ...(selected ? { selectedConfiguration: selected.file.path } : {}), configuration: config,
         productionSources, configuredSources, selectedSources,
