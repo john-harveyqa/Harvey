@@ -127,7 +127,7 @@ describe("a two-document pnpm lockfile in the delivered report (GitLab#3367)", (
     ["documents of two lockfile formats", written.replace(/9\.0(?![\s\S]*9\.0)/, "6.0")],
   ];
   it.each(unidentified)("discloses a file with %s as not read, and judges no declaration by it", async (_shape, lockfile) => {
-    expect(pnpmLockfileDocuments(lockfile)).toEqual({ project: "" });
+    expect(pnpmLockfileDocuments(lockfile)).toEqual([""]);
     const report = await delivered(lockfile);
     expect(scanned).toEqual([]);
     expect(report.osv.assessment.status).toBe("not-assessed");
@@ -142,7 +142,7 @@ describe("a two-document pnpm lockfile in the delivered report (GitLab#3367)", (
 describe("the readers of a pnpm lockfile agree on the project's document (GitLab#3367)", () => {
   it("reads a one-document file exactly as given", () => {
     for (const text of [projectDocument, projectDocument.replace(/\n/g, "\r\n"), `\uFEFF${projectDocument}`, `---\n${projectDocument}`, "not: [yaml", ""]) {
-      expect(pnpmLockfileDocuments(text)).toEqual({ project: text });
+      expect(pnpmLockfileDocuments(text)).toEqual([text]);
     }
   });
 

@@ -220,7 +220,7 @@ export function devOnlyIdentities(path: string, text: string): Set<string> | und
     return new Set([...dev].filter(([, only]) => only).map(([identity]) => identity));
   }
   if (!path.endsWith("pnpm-lock.yaml")) return undefined;
-  const lock = parseYaml(pnpmLockfileDocuments(text).project) as {
+  const lock = parseYaml(pnpmLockfileDocuments(text)[0]) as {
     importers?: Record<string, Record<string, Record<string, { version?: string } | string> | undefined>>;
     packages?: Record<string, { dev?: boolean } | null>;
     snapshots?: Record<string, { dependencies?: Record<string, string>; optionalDependencies?: Record<string, string> } | null>;
@@ -934,7 +934,7 @@ function directnessOf(read: (path: string) => string | undefined): (instance: Ad
       return specifiers.some((specifier) => lookup.versions.get(`${instance.package}@${lookup.npmPrefix}${specifier as string}`) === instance.version);
     }
     if (file === "pnpm-lock.yaml") {
-      const importer = once(instance.source, (text) => (parseYaml(pnpmLockfileDocuments(text).project) as { importers?: Record<string, PnpmImporter | undefined> }).importers?.["."]) as PnpmImporter | undefined;
+      const importer = once(instance.source, (text) => (parseYaml(pnpmLockfileDocuments(text)[0]) as { importers?: Record<string, PnpmImporter | undefined> }).importers?.["."]) as PnpmImporter | undefined;
       for (const section of DIRECT_SECTIONS) {
         const dep = importer?.[section]?.[instance.package];
         const version = typeof dep === "string" ? dep : dep?.version;

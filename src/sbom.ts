@@ -1234,82 +1234,76 @@ function isPnpmEnvDocument(lock: unknown): boolean {
 }
 
 /**
- * GitLab#3367: the documents of a pnpm-lock.yaml. pnpm 11 writes two when the project has `configDependencies` or a
+ * GitLab#3367: the documents of a pnpm-lock.yaml, `[project, env]`. pnpm 11 writes two when the project has `configDependencies` or a
  * `devEngines.packageManager` pin: `env`, the packages pnpm installs for itself, then `project`, the only one that
  * records what a manifest declares. They are cut where pnpm cuts them (its extractMainDocument). `project` is empty
  * text when the file does not show for certain which document is the project's (another count or order, a document that
  * does not parse), so every reader finds nothing in it and says so instead of answering from the wrong document. Blank
  * lines stand in for the text before each document, so a line number still names the client's line.
  */
-export function pnpmLockfileDocuments(text: string): { project: string; env?: string } {
+export function pnpmLockfileDocuments(text: string): [project: string, env?: string] {
   const plain = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
   const starts = plain.match(/^---(?=\s|$)/gm)?.length ?? 0;
-  if (starts === 0) return { project: text };
+  if (starts === 0) return [text];
   const cut = plain.startsWith("---\n") ? plain.indexOf("\n---\n", 4) : -1;
   if (starts === 1 && plain.startsWith("---")) {
     // One document behind a start marker. pnpm 11 takes it for its own; older versions read it as the project's.
     try {
-      return { project: isPnpmEnvDocument(parseYaml(plain)) ? "" : text };
+      return [isPnpmEnvDocument(parseYaml(plain)) ? "" : text];
     } catch {
-      return { project: text };
+      return [text];
     }
   }
-  if (starts !== 2 || cut === -1) return { project: "" };
+  if (starts !== 2 || cut === -1) return [""];
   const env = `\n${plain.slice(4, cut)}\n`;
   const project = `${"\n".repeat(plain.slice(0, cut + 5).split("\n").length - 1)}${plain.slice(cut + 5)}`;
   try {
     const [own, lock]: unknown[] = [parseYaml(env), parseYaml(project)];
     const identified = isRecord(own) && isPnpmEnvDocument(own) && isRecord(lock) && isRecord(lock.importers) && !isPnpmEnvDocument(lock)
       && own.lockfileVersion === lock.lockfileVersion && (pnpmLockfileVersion(lock, "") ?? 0) >= 9;
-    return identified ? { project, env } : { project: "" };
+    return identified ? [project, env] : [""];
   } catch {
-    return { project: "" };
+    return [""];
   }
 }
 
 /** A two-document lockfile's packages as one document, for a reader that stops at the first; undefined for any other file. */
-export function pnpmLockfileAsOneDocument(text: string): { text: string; entries: number } | undefined {
-  const { project, env } = pnpmLockfileDocuments(text);
+export function pnpmLockfileAsOneDocument(text: string): [text: string, entries: number] | undefined {
+  const [project, env] = pnpmLockfileDocuments(text);
   if (env === undefined) return undefined;
   const [own, lock] = [parseYaml(env), parseYaml(project)] as Record<string, unknown>[];
   const packages = { ...(isRecord(own!.packages) ? own!.packages : {}), ...(isRecord(lock!.packages) ? lock!.packages : {}) };
-  return { text: stringifyYaml({ ...lock, packages }), entries: Object.keys(packages).length };
+  return [stringifyYaml({ ...lock, packages }), Object.keys(packages).length];
 }
 
 const componentIdentity = (component: SbomComponent): string => `${component.name}@${component.version}`;
 
 /** The `name@version` of each package only pnpm's own document records: no importer's dependency graph holds it. */
 export function pnpmOwnPackages(text: string): Set<string> {
-  const { project, env } = pnpmLockfileDocuments(text);
+  const [project, env] = pnpmLockfileDocuments(text);
   if (env === undefined) return new Set();
-  const held = new Set(parsePnpmDocument(project).components.map(componentIdentity));
-  return new Set(parsePnpmDocument(env).components.map(componentIdentity).filter((identity) => !held.has(identity)));
+  const held = new Set(parsePnpmLock(project).components.map(componentIdentity));
+  return new Set(parsePnpmLock(env).components.map(componentIdentity).filter((identity) => !held.has(identity)));
 }
 
-/** Every package the lockfile records, pnpm's own included; importers, links and declared ranges come from the project's document alone. */
-export function parsePnpmLock(text: string): ParsedLock {
-  const { project, env } = pnpmLockfileDocuments(text);
-  const lock = parsePnpmDocument(project);
-  if (env === undefined) return lock;
-  const own = parsePnpmDocument(env);
-  const held = new Set(lock.components.map(componentIdentity));
-  const added = own.components.filter((component) => !held.has(componentIdentity(component)));
-  return {
-    ...lock,
-    components: [...lock.components, ...added],
-    licenseOrigins: [...lock.licenseOrigins, ...added.map((component) => ({ component, explicitName: true }))],
-    unmatched: lock.unmatched + own.unmatched,
-    uncomparable: [...lock.uncomparable, ...own.uncomparable],
-    sourceComponents: lock.sourceComponents + own.sourceComponents,
-  };
+/** The lines under one document's `packages:` key, each with its index in the document. */
+function pnpmPackageLines(text: string): [number, string][] {
+  const lines = [...text.split("\n").entries()];
+  const start = lines.findIndex(([, line]) => /^packages:\s*$/.test(line)) + 1;
+  if (start === 0) return [];
+  // Any other column-0 key ends the section.
+  const end = lines.findIndex(([index, line]) => index >= start && /^\S/.test(line) && !/^packages:\s*$/.test(line));
+  return lines.slice(start, end === -1 ? undefined : end);
 }
 
-// One document of a pnpm-lock.yaml, `packages:` section only. Three key shapes across lockfile versions:
+// pnpm-lock.yaml, `packages:` section only. Three key shapes across lockfile versions:
 //   v5: /braces/2.3.2:      v6: /braces@2.3.2:      v9: 'braces@2.3.2':
 // Parsed by line rather than with a YAML dependency (adding one is an operator decision, and the
 // section's grammar is this narrow). pnpm carries no license field, but every entry's
 // `resolution: {integrity: …}` is the same SRI hash package-lock records (#1079).
-function parsePnpmDocument(text: string): ParsedLock {
+// pnpm's own packages are listed with the project's; importers, links and ranges come from the project's document alone.
+export function parsePnpmLock(text: string): ParsedLock {
+  const [project, env = ""] = pnpmLockfileDocuments(text);
   const out = new Map<string, SbomComponent>();
   const installations = new Map<string, DependencyInstallation>();
   const selectedPackages = new Map<string, { name: string; selected: string; declaredAliasName?: string; malformedAlias: boolean }>();
@@ -1319,7 +1313,7 @@ function parsePnpmDocument(text: string): ParsedLock {
   // The parsed document, or undefined when the YAML does not parse (pnpmLockfileVersion then scans the lines).
   let document: unknown;
   try {
-    const lock: unknown = parseYaml(text);
+    const lock: unknown = parseYaml(project);
     document = lock;
     if (isRecord(lock)) {
       const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
@@ -1360,7 +1354,6 @@ function parsePnpmDocument(text: string): ParsedLock {
   } catch {
     // The range parser records malformed YAML in completeness; no link is proved here.
   }
-  let inPackages = false;
   let unmatched = unresolvedSelections;
   let current: SbomComponent | undefined;
   // A git, tarball or file entry has a key that holds its source (`undici@https://codeload…`) and states its
@@ -1397,16 +1390,8 @@ function parsePnpmDocument(text: string): ParsedLock {
   // 17-S3-1: with no stated version, the document's shape decides. pnpm 9 always writes `snapshots:` and pnpm 7 and 8
   // never do (MEASURED 2026-12-09 on lockfiles pnpm 7.33.7, 8.15.9 and 9.15.9 wrote); YAML that does not parse has no
   // shape and is read as below 9, so a pnpm 5 or 6 tarball key whose path is one segment is not read as `@scope/name`.
-  const lockfileVersion = pnpmLockfileVersion(document, text) ?? (isRecord(document) && Object.hasOwn(document, "snapshots") ? 9 : 0);
-  for (const [index, line] of text.split("\n").entries()) {
-    if (/^packages:\s*$/.test(line)) {
-      inPackages = true;
-      continue;
-    }
-    // Any other column-0 key ends the section.
-    if (inPackages && /^\S/.test(line)) break;
-    if (!inPackages) continue;
-
+  const lockfileVersion = pnpmLockfileVersion(document, project) ?? (isRecord(document) && Object.hasOwn(document, "snapshots") ? 9 : 0);
+  for (const [index, line] of [project, env].flatMap(pnpmPackageLines)) {
     if (sourceEntry && /^\s{4}\S/.test(line)) {
       sourceEntry.version = /^\s{4}version:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line)?.[1] ?? sourceEntry.version;
       const named = /^\s{4}name:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line)?.[1];
@@ -1454,7 +1439,7 @@ function parsePnpmDocument(text: string): ParsedLock {
   }
   const printed = reportVersions(copies);
   for (const copy of copies) copy.component.version = printed(copy.name, copy.raw);
-  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(text), uncomparable, sourceComponents };
+  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(project), uncomparable, sourceComponents };
 }
 
 // yarn.lock — both the v1 format (`braces@^2.3.1:` / `  version "2.3.2"`) and Berry's

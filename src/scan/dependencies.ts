@@ -1353,7 +1353,7 @@ interface NormalizedPnpmInput {
 // 2026-12-23), which in pnpm 11's two-document file is pnpm's own packages. It is handed the packages of both as one.
 function normalizePnpmForOsv(text: string): NormalizedPnpmInput {
   const single = pnpmLockfileAsOneDocument(text);
-  return single ? { kind: "pnpm-two-documents", text: single.text, normalizedEntries: single.entries, normalizedSha256: inputHash(single.text) } : normalizePnpmV6ForOsv(text);
+  return single ? { kind: "pnpm-two-documents", text: single[0], normalizedEntries: single[1], normalizedSha256: inputHash(single[0]) } : normalizePnpmV6ForOsv(text);
 }
 
 // osv-scanner 2.3.8 embeds scalibr's pre-v9 pnpm parser at 9293bfa4f86f. That parser splits a
@@ -1447,7 +1447,7 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
   for (const path of selected.values()) {
     const text = textByPath.get(path)!;
     if (basename(path) === "pnpm-lock.yaml") {
-      const importers = /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(pnpmLockfileDocuments(text).project)?.[1] ?? "";
+      const importers = /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(pnpmLockfileDocuments(text)[0])?.[1] ?? "";
       for (const match of importers.matchAll(/^ {2}['"]?([^'"\n]+?)['"]?:\s*$/gm)) workspaceSources.set(join(dirname(path), match[1]!, "package.json"), path);
     } else if (basename(path) === "package-lock.json") {
       try {
