@@ -67,16 +67,14 @@ interface DependencyInput {
 /** Bind live and replayed observations to the same prepared dependency population. */
 export function observeOsvInputs(context: MechanicalScanContext, snapshot?: { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt }, paritySnapshot?: { result: OsvScanResult; assessment: OsvAssessment }): { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt; failure?: string } {
   const scanDir = context.legacyAdapterRoot();
-  const inventory = contextInventory(context);
+  const inventory = inventoryOsvInputs(scanDir, context.paths, unreadPaths(context));
   if (snapshot) validateOsvAssessment(snapshot.assessment, snapshot.result, inventory);
   if (paritySnapshot) validateOsvAssessment(paritySnapshot.assessment, paritySnapshot.result, inventory);
   return snapshot ?? runOsvScanner(scanDir, inventory);
 }
 
-// The paths the scan could not read go with the listing: a settings file among them may name a pnpm hook.
-function contextInventory(context: MechanicalScanContext): OsvInputInventory {
-  return inventoryOsvInputs(context.legacyAdapterRoot(), context.paths, [...context.unadmittedPaths, ...context.unreadablePaths, ...context.unassessedAliases.map((alias) => alias.path)]);
-}
+// The paths the scan could not read go to the inventory with the listing: a settings file among them may name a hook.
+const unreadPaths = (context: MechanicalScanContext): string[] => [...context.unadmittedPaths, ...context.unreadablePaths, ...context.unassessedAliases.map((alias) => alias.path)];
 
 // GitLab #1542: a dependency root other than the scanned root, which the curated producers check the
 // same way they check the root. Two kinds, the same two the OSV passes examine: a nested lockfile
@@ -125,6 +123,9 @@ function unassessedPackages(dir: string, lockfile: string): string[] {
   const tree = resolvedTree(dir, lockfile);
   return tree ? [...tree.candidates].flatMap(([name, versions]) => versions.map((version) => `npm:${name}@${version}`)) : [];
 }
+
+// The tree of one named lockfile, whatever else sits beside it.
+const selectedTree = (dir: string, lockfile: string): ResolvedTree | undefined => resolvedTree(dir, lockfile);
 
 // 219-R1-2: also returns the manifests below the scanned root that no curated root and no root workspace member stands
 // for: a nested lockfile root's workspace members, and a manifest whose only declarations are peers, which the OSV
@@ -203,7 +204,7 @@ function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory
   // The context's tree is the first lockfile by another precedence, so it serves only when it is the selected one.
   const selectedTrees = new Map<string, ResolvedTree | undefined>(lockRoots.map((root) => [root.tree!.source, root.tree]));
   const treeOf = (lockfile: string): ResolvedTree | undefined => {
-    if (!selectedTrees.has(lockfile)) selectedTrees.set(lockfile, input.context.dependencyTree?.source === lockfile ? input.context.dependencyTree : resolvedTree(input.context.legacyAdapterRoot(), lockfile));
+    if (!selectedTrees.has(lockfile)) selectedTrees.set(lockfile, input.context.dependencyTree?.source === lockfile ? input.context.dependencyTree : selectedTree(join(input.context.legacyAdapterRoot(), dirname(lockfile)), basename(lockfile)));
     return selectedTrees.get(lockfile);
   };
   const outside = inventory.inputs.filter((entry) => entry.kind === "manifest" && entry.disposition === "covered" && basename(entry.path) === "package.json" && entry.path !== "package.json")
@@ -474,7 +475,7 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
   const names = new Map(context.workspace.manifests.map((manifest) => [manifest.label, manifest.name]));
   const recorded = new Map(inventory.inputs.map((input) => [input.path, new Set([...(input.resolvedPackages ?? []), ...(input.unresolvedPackages ?? []), ...(input.workspacePackages ?? [])]
     .map((identity) => /^npm:((?:@[^/@]+\/)?[^@]+)@/.exec(identity)?.[1]))]));
-  // The inventory's answer, so that it and this check cannot decide it differently.
+  // The inventory's answer, so that the two steps share one.
   const hooked = (lockfile: string): boolean => inventory.inputs.some((input) => input.path === lockfile && input.hookMayApply === true);
   // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own. A
   // quiet unit is asked with its own name, as the inventory asked when it counted the importer.
@@ -545,7 +546,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   // "(none)" is the empty inventory: its flag rests on the whole tree, and the scratch copy leaves parts of the target out.
   if (input.targetLockfiles !== "none" || (license.source === "(none)" && input.targetLonePackage !== true)) delete license.lockfileAbsent;
   const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames, curatedClaims } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));
-  const inventory = input.osv.assessment?.inventory ?? contextInventory(input.context);
+  const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths, unreadPaths(input.context));
   const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);
   const importers = lockfileRecords(input.context.legacyAdapterRoot());
   const lockfileSync = judgeByImporter(input.context, importers, inventory, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
@@ -838,7 +839,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     applicableFiles: population("direct dependencies of manifests a selected lockfile covers (peerDependencies only for npm lockfile v2+ without legacy-peer-deps; pnpm and Yarn peers are not checked)", ({ lockfileSync }) => [...new Map(lockfileSync.map((unit) => [`${unit.manifest}#${unit.name}`, { manifest: unit.manifest, name: unit.name }])).values()]),
     enabled: ({ lockfileSync }) => lockfileSync.length > 0,
     invoke: ({ lockfileSync }) => checkLockfileSync(lockfileSync) }),
-  definition({ id: "lockfile-presence", order: 130, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfilePresence" }, taxonomies: ["Missing lockfile"], applicableFiles: population("supported lockfile paths", ({ context }) => context.paths.filter((path) => /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json)$/.test(path))), countExaminedUnits: () => 1, examinedUnitIdentities: () => semanticExaminedUnits("lockfile-presence", "semantic-check", ["supported-lockfile-presence"]), invoke: ({ osv, context }) => checkLockfilePresence(context.legacyAdapterRoot(), context.legacyAdapterRoot(), osv.assessment?.inventory ?? contextInventory(context)) }),
+  definition({ id: "lockfile-presence", order: 130, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfilePresence" }, taxonomies: ["Missing lockfile"], applicableFiles: population("supported lockfile paths", ({ context }) => context.paths.filter((path) => /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json)$/.test(path))), countExaminedUnits: () => 1, examinedUnitIdentities: () => semanticExaminedUnits("lockfile-presence", "semantic-check", ["supported-lockfile-presence"]), invoke: ({ osv, context }) => checkLockfilePresence(context.legacyAdapterRoot(), context.legacyAdapterRoot(), osv.assessment?.inventory ?? inventoryOsvInputs(context.legacyAdapterRoot(), context.paths, unreadPaths(context))) }),
 ]);
 
 export async function runRegisteredDependencyDetectors(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): Promise<{
@@ -846,7 +847,7 @@ export async function runRegisteredDependencyDetectors(input: DependencyInput, s
   findingsByDetector: Record<string, Finding[]>;
   records: MechanicalProducerRecord[];
 }> {
-  if (input.osv.assessment) validateOsvAssessment(input.osv.assessment, input.osv.result ?? {}, contextInventory(input.context));
+  if (input.osv.assessment) validateOsvAssessment(input.osv.assessment, input.osv.result ?? {}, inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths, unreadPaths(input.context)));
   const state = dependencyState(input, stage);
   const findings: Finding[] = [];
   const findingsByDetector = state.emittedFindings;
