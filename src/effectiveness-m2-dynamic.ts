@@ -212,6 +212,9 @@ export function m2ProducerCoverage(input: { producers: readonly M2ProducerRegist
 
 const partNames = (parts: readonly M2Part[], kind: M2PartKind): string => parts.filter((p) => p.kind === kind).map((p) => p.name).join(", ");
 
+/** The scored row's statement that nothing registered is left out; the unscored-parts falsifier exits 0 on it alone. */
+const NO_PART_UNSCORED = "No registered part of them is left unscored";
+
 /** One sentence per covered producer: exactly what of it the rows score. */
 function scoredPartsText(coverage: readonly M2ProducerCoverage[]): string {
   return coverage
@@ -313,7 +316,7 @@ export function scoreM2Dynamic(input: { capture: M2DynamicCapture; captureSha256
     id: M2_SCORED_ROW,
     module: "M2",
     tier: "dynamic",
-    observation: `${positives.length} planted route defects and ${negatives.length} benign twins on ${M2_DYNAMIC_TARGET}, scored from the HTTP exchanges of a live dynamic-validate run recorded on ${capture.recordedAt} and replayed through the app-route replays, the isolated control pass and the upload suite at this revision${controlFinding ? ` (${controlFinding.title})` : ""}. The rows run through ${coverage.length} of the M2 producers, and score these parts of them and no other: ${scoredPartsText(coverage)}. ${unscoredParts.length ? `Not scored, and listed with reasons in ${M2_UNSCORED_PARTS_ROW}: ${unscoredParts.map((p) => `${p.kind} ${p.name}`).join(", ")}` : "No registered part of them is left unscored"}. Every other M2 producer is in ${M2_UNCOVERED_PRODUCERS_ROW}`,
+    observation: `${positives.length} planted route defects and ${negatives.length} benign twins on ${M2_DYNAMIC_TARGET}, scored from the HTTP exchanges of a live dynamic-validate run recorded on ${capture.recordedAt} and replayed through the app-route replays, the isolated control pass and the upload suite at this revision${controlFinding ? ` (${controlFinding.title})` : ""}. The rows run through ${coverage.length} of the M2 producers, and score these parts of them and no other: ${scoredPartsText(coverage)}. ${unscoredParts.length ? `Not scored, and listed with reasons in ${M2_UNSCORED_PARTS_ROW}: ${unscoredParts.map((p) => `${p.kind} ${p.name}`).join(", ")}` : NO_PART_UNSCORED}. Every other M2 producer is in ${M2_UNCOVERED_PRODUCERS_ROW}`,
     metric: "precision-recall-f1",
     population: { positives: positives.length, negatives: negatives.length, liveNotScored: 0, noRuleGaps: 0 },
     confusion: detectionMetrics({ tp, fn: positives.length - tp, fp: negatives.length - tn, tn }),
@@ -329,6 +332,7 @@ export function scoreM2Dynamic(input: { capture: M2DynamicCapture; captureSha256
     doesNotEstablish: [
       "how often a live defect of these classes is caught in a client's application: one planted route and one twin per class is the answer key's ratio, not a field rate",
       "that the probes still reach a verdict against a running application: the recording is replayed, and only the record command makes a new one",
+      "which Next.js version answered the recorded run: the target has no lockfile, each run installs what the registry resolves that day, and the installed version was not recorded",
       `anything about the M2 producers with no row here (RLS and PostgREST, storage, Realtime, guest, invitation, share link, token identity, GraphQL, auth and session, race, business logic, webhook replay, active exploitation, client surface, data residue and the rest), which ${M2_UNCOVERED_PRODUCERS_ROW} lists`,
       ...(unscoredParts.length ? [`anything about the parts of the covered producers that no row exercises (${unscoredParts.map((p) => `${p.kind} ${p.name}`).join(", ")}), which ${M2_UNSCORED_PARTS_ROW} lists with the reason for each`] : []),
       "anything about M2 at another tier, or about another module",
@@ -350,10 +354,12 @@ const NOT_RECORDED_REASON = (measuredAt: string): NotAssessedReason => ({
 });
 
 /**
- * Exits 0 when the row is gone, which is when every registered part of the covered producers has a row; 127 when the
- * result could not be built. The row is emitted exactly when m2ProducerCoverage returns an unscored part.
+ * Exits 1 while the row is in the result. Exits 0 only on the scored row's own statement that no registered part is left
+ * unscored: the row is also absent when a recording file is missing and nothing is scored at all, and that is not the
+ * blocker being gone (PR 243, 243-R2-2). Exits 127 when it could not look: a recording file is missing, the result could
+ * not be built, or it holds neither the row nor that statement.
  */
-const UNSCORED_PARTS_FALSIFIER = `out=$(tools/harvey-tsx src/cli/effectiveness-result.ts --json 2>/dev/null </dev/null) || exit 127; printf '%s' "$out" | grep -q '"id": "${M2_UNSCORED_PARTS_ROW}"' && exit 1; exit 0`;
+const UNSCORED_PARTS_FALSIFIER = `test -f ${M2_DYNAMIC_CAPTURE} && test -f ${M2_DYNAMIC_REPLAY} || exit 127; out=$(tools/harvey-tsx src/cli/effectiveness-result.ts --json 2>/dev/null </dev/null) || exit 127; case "$out" in *'"id": "${M2_UNSCORED_PARTS_ROW}"'*) exit 1;; *'${NO_PART_UNSCORED}'*) exit 0;; esac; exit 127`;
 
 function unscoredPartsObservation(unscored: readonly M2ProducerCoverage[], inputs: { readonly substituteGates: readonly { readonly what: string; readonly cadence: string }[]; readonly measuredAt: string }): NotAssessedObservation {
   const parts = unscored.flatMap((c) => c.notScored);

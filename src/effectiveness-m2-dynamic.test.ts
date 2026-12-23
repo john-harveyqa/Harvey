@@ -432,8 +432,7 @@ describe("M2 dynamic effectiveness — accounting below the producer", () => {
     expect([...row.producerIds].sort()).toEqual([...M2_DYNAMIC_SCORED_PRODUCERS]);
     expect(row.reason.kind).toBe("structural");
     expect(row.reason.provenance).toMatch(/^MEASURED 2026-12-22 /);
-    expect(row.reason.falsifier).toContain(`grep -q '"id": "${M2_UNSCORED_PARTS_ROW}"'`);
-    expect(row.reason.falsifier).toContain("|| exit 127");
+    expect(row.reason.falsifier).toBe(`test -f ${M2_DYNAMIC_CAPTURE} && test -f ${M2_DYNAMIC_REPLAY} || exit 127; out=$(tools/harvey-tsx src/cli/effectiveness-result.ts --json 2>/dev/null </dev/null) || exit 127; case "$out" in *'"id": "${M2_UNSCORED_PARTS_ROW}"'*) exit 1;; *'No registered part of them is left unscored'*) exit 0;; esac; exit 127`);
     for (const name of ["src/pentest/external-target.ts#runExternalTarget", "src/pentest/external-target.ts#externalFinding", "M2-EXT-*", "UPLOAD-SIZE-LIMIT", "UPLOAD-STORED-XSS", "upload transport raw", "MISSING-AUTH-SWEEP"]) expect(row.reason.claim).toContain(name);
     expect(result.problems.filter((p) => p.startsWith("M2/"))).toEqual([]);
   });
@@ -529,6 +528,17 @@ describe("M2 recording — nothing but stand-ins in a credential's place", () =>
   });
 });
 
+describe("M2 dynamic effectiveness — a recording made with another class list", () => {
+  it("is stale, and says to record again, when its verify pass ran other replay classes than the stand-up runs today", async () => {
+    const older = JSON.parse(recorded) as RecordedCapture;
+    const verify = older.passes.find((p) => p.pass === "verify")!;
+    verify.ids = verify.ids!.filter((id) => id !== "CSRF");
+    const o = await score(JSON.stringify(older));
+    expect(o.problems.filter((p) => /the verify pass was recorded with the replay classes .*and the stand-up now runs .*CSRF.*; record the run again/.test(p))).toHaveLength(1);
+    expect((await score(recorded)).problems).toEqual([]);
+  });
+});
+
 describe.runIf(existsSync(join(ROOT, M2_DYNAMIC_CAPTURE)))("M2 dynamic effectiveness — the committed live recording", () => {
   it("replays, at this revision, to exactly the committed replay", async () => {
     const replay = await replayM2Capture(readFileSync(join(ROOT, M2_DYNAMIC_CAPTURE)), ROOT);
@@ -538,6 +548,8 @@ describe.runIf(existsSync(join(ROOT, M2_DYNAMIC_CAPTURE)))("M2 dynamic effective
   it("holds every pass and was recorded against the target as it is now", () => {
     const capture = JSON.parse(readFileSync(join(ROOT, M2_DYNAMIC_CAPTURE), "utf8")) as RecordedCapture;
     expect(capture.passes.map((p) => p.pass).sort()).toEqual(["upload-attack", "verify", "verify-controls"]);
+    // The published class lists come from these ids, so they must be the classes the stand-up runs today (243-R2-1).
+    expect(capture.passes.find((p) => p.pass === "verify")!.ids).toEqual([...APP_ROUTE_REPLAY_IDS]);
     expect(capture.targetDigests).toEqual(m2TargetDigests());
   });
 });
