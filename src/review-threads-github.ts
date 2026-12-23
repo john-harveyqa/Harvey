@@ -118,13 +118,19 @@ const PATH_STOP = "<>()\\[\\]{},;|`'\"\\s";
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function localPathRe(afterEscape: boolean): RegExp {
-  const own = [homedir(), tmpdir()].filter((root) => root.length > 1).map(escapeRe);
-  const roots = [...own, `/(?:Users|home|Volumes)/[^/${PATH_STOP}]+`, "/root", "/private/(?:tmp|var)", "/tmp", "/var/(?:folders|tmp)", "~(?=/)"];
-  // A path may also open right after a written-out escape (a backslash and n, r, t, b or f, or a
-  // \\uXXXX): quoted JSON and test assertions carry line breaks that way, and the escape's letters are
-  // not part of a word (GitLab #3271, 226-R1-3).
-  const open = afterEscape ? "(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbf]|u[0-9a-fA-F]{4})))" : "(?<![\\w.~-])";
-  return new RegExp(`${open}(?:${roots.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
+  // Quoted JSON may write each slash of a path with backslashes before it (`\\/home\\/name`); the
+  // wide form reads those as slashes, and a backslash then ends a directory name (GitLab #3287).
+  const sep = afterEscape ? "\\\\*/" : "/";
+  const name = afterEscape ? `[^/\\\\${PATH_STOP}]+` : `[^/${PATH_STOP}]+`;
+  const own = [homedir(), tmpdir()].filter((root) => root.length > 1).map((root) => escapeRe(root).replaceAll("/", sep));
+  const roots = [...own, `${sep}(?:Users|home|Volumes)${sep}${name}`, `${sep}root`, `${sep}private${sep}(?:tmp|var)`, `${sep}tmp`, `${sep}var${sep}(?:folders|tmp)`, `~(?=${sep})`];
+  // A path may also open right after a written-out escape (a backslash and n, r, t, b, f, v or 0, a
+  // \\xXX or a \\uXXXX): quoted JSON and test assertions carry line breaks that way, and the escape's
+  // letters are not part of a word (GitLab #3271, 226-R1-3). Likewise right after a terminal colour
+  // sequence, raw or written out, whose closing `m` is not part of a word either (GitLab #3287).
+  const colour = "(?<=(?:\\x1b|\\\\(?:u001[bB]|x1[bB]|033|e))\\[[0-9;]*m)";
+  const open = afterEscape ? `(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbfv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}))|${colour})` : "(?<![\\w.~-])";
+  return new RegExp(`${open}(?:${roots.join("|")})(?=${sep}|[${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
 function replaceLocalPaths(text: string, afterEscape = true): { text: string; count: number } {
@@ -326,13 +332,25 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     // one recognised after a written-out escape takes a credential name with it, and the value behind
     // it then reads as plain text (226-S3-1, 226-S4-1). Excerpts are cut from these readings alone.
     const read = replaceLocalPaths(body, false).text;
-    const { hits, shown } = credentialHits(read, secrets);
-    if (hits.length) refused.push(...excerpts(read, hits, shown).map((line) => `  ${id}: ${line}`));
     const seen = strippedView(read);
-    if (seen) {
-      const again = credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean);
-      if (again.hits.length) refused.push(...excerpts(seen.text, again.hits, again.shown).map((line) => `  ${id}: (invisible characters taken out) ${line}`));
+    // A held value with a path-shaped piece is cut by the path replacement and no longer matches
+    // below (226-S1-3). Found by plain containment in the body as written, whatever pattern also
+    // covers it (226-S2-2), and again with invisible characters taken out of both (226-R3-1). Such a
+    // body gets this one line and no excerpt: around another hit, an excerpt would show the part of
+    // the held value the replacement left (226-S2-1, 226-R3-2).
+    const bare = strippedView(body)?.text ?? body;
+    const bareRead = seen?.text ?? read;
+    if (secrets.some((s) => s !== "" && body.includes(s) && !read.includes(s)) || withStrippedHeld(secrets, true).some((s) => s !== "" && bare.includes(s) && !bareRead.includes(s))) {
+      refused.push(`  ${id}: ${HELD_VALUE}, in text a local-path replacement had cut; no excerpt is shown`);
+      return text;
     }
+    const { hits, shown } = credentialHits(read, secrets);
+    const again = seen ? credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean) : undefined;
+    // An as-written excerpt hides only what the as-written reading recognised. When the reading
+    // without invisible characters recognises something too, the as-written hits are named by rule
+    // alone (226-R5-1).
+    if (hits.length) refused.push(...(again?.hits.length ? [`${[...new Set(hits.map((h) => h.rule))].join(", ")}, in the text as written; no excerpt is shown`] : excerpts(read, hits, shown)).map((line) => `  ${id}: ${line}`));
+    if (seen && again?.hits.length) refused.push(...excerpts(seen.text, again.hits, again.shown).map((line) => `  ${id}: (invisible characters taken out) ${line}`));
     // What is sent has more replaced than what was read. A hit that shows only there is named by
     // its rule, with no excerpt: around it, a name the replacement took no longer hides its value (226-S4-2).
     if (text !== read) {
@@ -340,10 +358,6 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
       const late = [...credentialHits(text, secrets).hits, ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean).hits : [])];
       if (late.length && !hits.length) refused.push(`  ${id}: ${[...new Set(late.map((h) => h.rule))].join(", ")}, in the text as it would be sent; no excerpt is shown`);
     }
-    // A held value with a path-shaped piece is cut by the path replacement and no longer matches
-    // above (226-S1-3). Found by plain containment in the body as written, whatever pattern also
-    // covers it (226-S2-2), and reported without an excerpt (226-S2-1).
-    if (secrets.some((s) => s !== "" && body.includes(s) && !read.includes(s))) refused.push(`  ${id}: ${HELD_VALUE}, in text a local-path replacement had cut; no excerpt is shown`);
     return text;
   });
   if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names a finding, the rule that fired and the text around the match with the match hidden; reword those findings and run again:\n${refused.join("\n")}`);
