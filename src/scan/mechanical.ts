@@ -330,9 +330,8 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
         );
       }
     }
-    // The early rows keep this place in the list but are copied into it only after the supply stage, which adds
-    // sentences to the curated ones (stablePaths returns copies, so an earlier copy would deliver without them).
-    const dependencyAt = findings.length;
+    const dependencyFindings = stablePaths(earlyDependency.findings);
+    findings.push(...dependencyFindings);
 
     // Semgrep footguns + missing-CSP config check. #950 — a missing/crashing binary degrades to
     // the SEM-00 disclosure instead of an uncaught ENOENT (mirrors osv-scanner, #512).
@@ -374,8 +373,8 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // premise, not the symptom: these names are not registry packages, so the registry cannot
     // #1351 — the resolved-tree half checkInstallScripts cannot see (a dependency's OWN install
     const supplyDependency = await runRegisteredDependencyDetectors({ ...dependencyInput, priorFindings: earlyDependency.findingsByDetector }, "supply");
-    const dependencyFindings = stablePaths(earlyDependency.findings);
-    findings.splice(dependencyAt, 0, ...dependencyFindings);
+    // The supply stage adds sentences to the early curated rows, and stablePaths gave the list copies of them.
+    stablePaths(earlyDependency.findings).forEach((row, at) => Object.assign(dependencyFindings[at]!, row));
     const supplyFindings = stablePaths(supplyDependency.findings);
     dependencyFindings.push(...supplyFindings);
     findings.push(...supplyFindings);
