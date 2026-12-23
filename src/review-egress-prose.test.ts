@@ -392,3 +392,38 @@ describe("a release seen only in the text as sent", () => {
     expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [sentAs] })).toMatchObject({ sent: [sentAs], lifted: [[sentAs]] });
   });
 });
+
+// 253-S3-1: main hid the whole of the construct's line, so a random token anywhere on it stays refused.
+const LATE: [string, string][] = [
+  ["a dated log line", `\`${HEADER}\` 2026-12-23 10:15:02 INFO sent ${TOKEN}`],
+  ["a sentence that puts the token fifth", `the ?token= parameter was set to ${TOKEN}`],
+  ["a redaction sentence", `secret redaction did not hide this one ${TOKEN}`],
+  ["a sentence on the next line", `${HEADER}\nthe value it printed was ${TOKEN}`],
+  ["bracketed counters as filler", `\`${HEADER}\` [1] [2] [3] [4] ${TOKEN}`],
+  ["a token after a review sentence", `the first ${PASS}: "every one of them is met" and it then printed ${TOKEN}`],
+];
+
+// 253-S3-2: a number is prose as a whole token, never joined to a word or to more numbers.
+const JOINED: [string, string][] = [
+  ["a word joined to a year", "Swordfish-2026"],
+  ["a passphrase holding numbers", "Correct-42-Horse-1987-Battery"],
+  ["four-digit groups", "4815-1623-4215-1088"],
+];
+
+describe("the rest of the line is still read for a random-looking token", () => {
+  it.each([...LATE, ...JOINED.map(([name, word]): [string, string] => [name, `\`${HEADER}\` ${word}`])])("refuses %s", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(summary), [])).toThrow(/refusing to publish/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it("passes names, ranges, ids and lower-case paths after the fourth word", () => {
+    const summary = `\`${HEADER}\` is only an example: readSourceRevision, 6c491d77..ff85a072, 253-S3-1, ${ROW_A}, src/pentest/m2-dynamic-replay.ts:63-64 and GitLab#3355`;
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it("reads a module range and one number with a unit as whole tokens", () => {
+    const summary = `\`${HEADER}\` on M1-M10 in 1.5s`;
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+});

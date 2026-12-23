@@ -45,6 +45,9 @@ const FUNCTION_WORD = /(?:^|\s)(?:is|are|was|were|the|of|to|and|not|no|every|all
 // words after the construct on its line, and, when the line ends there, the next line that holds a letter
 // or digit. Four because `= query params: <value>` puts a value third, and a linking word makes it
 // fourth. A word is a whitespace-free run with a letter or digit in it, so separators cost nothing.
+// Later words on the same line are read only for a random-looking one (253-S3-1): 12 characters or more,
+// past `GitLab#3355` and shorter than a generated token, holding lower case, upper case and a digit, which
+// a camel-case name, a commit range, a finding id, a lower-case path or a row id does not hold together.
 const WINDOW = 4;
 const TAIL_TOKEN = /[^\s"'`()[\]{}<>,;:+|=&?#\\/]+/g;
 const EDGE_MARKS = /^[.!*_…-]+|[.!*_…-]+$/g;
@@ -53,8 +56,10 @@ const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{7,12})$/;
 const NUMBER = /^(?:\d{1,12}|\d{1,6}[.,]\d{1,6})%?$/;
 // Words a review uses that mix case or digits: a closed list. Other camelCase names are left off it on
 // purpose: a mixed-case secret has the same shape.
-const REVIEW_PIECE = /^(?:GitHub|GitLab|TypeScript|JavaScript|macOS|base64(?:url)?|sha256|sha512|(?:CLI|PR|MR|ID|API|URL|SHA)s|M(?:10|[1-9])|P[0-4]|\d{1,4}(?:ms|s|m|h|x|K|KB|MB|GB)?)$/;
-const REVIEW_TOKEN = /^(?:\d{1,5}-[RS]\d{1,2}-\d{1,3}|20\d\d-[01]\d-[0-3]\d)$/;
+const REVIEW_PIECE = /^(?:GitHub|GitLab|TypeScript|JavaScript|macOS|base64(?:url)?|sha256|sha512|(?:CLI|PR|MR|ID|API|URL|SHA)s|M(?:10|[1-9])|P[0-4])$/;
+// A number is prose only as the whole token (253-S3-2): joined to a word or to more numbers it is how a
+// passphrase or a recovery code is written.
+const REVIEW_TOKEN = /^(?:\d{1,5}-[RS]\d{1,2}-\d{1,3}|20\d\d-[01]\d-[0-3]\d|\d{1,4}(?:\.\d{1,3})?(?:ms|s|m|h|x|K|KB|MB|GB))$/;
 function isPlainToken(raw: string): boolean {
   if (!/[\p{L}\p{N}]/u.test(raw)) return raw.length <= 3 || /^(?:[.*…-])+$/.test(raw);
   const token = raw.replace(EDGE_MARKS, "");
@@ -65,16 +70,26 @@ function isPlainToken(raw: string): boolean {
 const LINE_BREAK = /[\n\r\u2028\u2029]/g;
 const LETTER_OR_DIGIT = /[\p{L}\p{N}]/gu;
 
-// The first `limit` words of text[from, to).
-function words(text: string, from: number, to: number, limit: number): string[] {
+// Marks at either end are not counted: a laid-out verdict closes a string with a quote and a comma.
+const EDGES = /^[^\p{L}\p{Nd}]+|[^\p{L}\p{Nd}]+$/gu;
+function looksRandom(run: string): boolean {
+  const word = run.replace(EDGES, "");
+  return word.length >= 12 && /\p{Ll}/u.test(word) && /\p{Lu}/u.test(word) && /\p{Nd}/u.test(word);
+}
+
+// The first `limit` words of text[from, to), and where the last of them ends.
+function words(text: string, from: number, to: number, limit: number): { found: string[]; end: number } {
   const found: string[] = [];
+  let end = from;
   const re = /\S+/g;
   re.lastIndex = from;
   for (let m = re.exec(text); m && m.index < to && found.length < limit; m = re.exec(text)) {
     const word = m[0].slice(0, to - m.index);
-    if (/[\p{L}\p{N}]/u.test(word)) found.push(word);
+    if (!/[\p{L}\p{N}]/u.test(word)) continue;
+    found.push(word);
+    end = m.index + word.length;
   }
-  return found;
+  return { found, end };
 }
 
 const lineEndAt = (text: string, from: number): number => {
@@ -88,22 +103,24 @@ const plainWords = (found: readonly string[]): boolean => found.every((word) => 
 // construct spaced out, so one construct standing after another is not counted against it. A line holding
 // one word and nothing else is where a wrapped value lands, whatever its alphabet, so it is never prose.
 // `below` is off for a laid-out verdict, whose next line is the next field: each string was read alone.
-function plainAfter(text: string, end: number, below: boolean): boolean {
+function plainAfter(text: string, random: readonly number[], end: number, below: boolean): boolean {
   const lineEnd = lineEndAt(text, end);
-  let found = words(text, end, lineEnd, WINDOW);
+  let readTo = lineEnd;
+  let { found, end: windowEnd } = words(text, end, lineEnd, WINDOW);
   if (!found.length && below) {
     LETTER_OR_DIGIT.lastIndex = lineEnd;
     const next = LETTER_OR_DIGIT.exec(text);
     if (next) {
       let start = next.index;
       while (start > lineEnd && !/[\n\r\u2028\u2029]/.test(text[start - 1]!)) start--;
-      found = words(text, start, lineEndAt(text, next.index), WINDOW);
+      readTo = lineEndAt(text, next.index);
+      ({ found, end: windowEnd } = words(text, start, readTo, WINDOW));
       if (found.length === 1) return false;
     }
   }
   // A sha standing where the value would, first after the construct, is not taken as a git sha.
   const first = found[0]?.match(TAIL_TOKEN)?.[0]?.replace(EDGE_MARKS, "") ?? "";
-  return plainWords(found) && !(SHA.test(first) && /\d/.test(first));
+  return plainWords(found) && !(SHA.test(first) && /\d/.test(first)) && !random.some((at) => at >= windowEnd && at < readTo);
 }
 
 const blank = (text: string, spans: readonly (readonly [number, number])[], filler: string): string =>
@@ -120,7 +137,9 @@ export function blankProse(text: string, below = true): string {
   for (const m of text.matchAll(REVIEW_PASS)) if (FUNCTION_WORD.test(m[3]!)) spans.push([...m.indices![1]!]);
   if (!spans.length) return text;
   const spaced = blank(text, spans, " ");
-  return blank(text, spans.filter(([, to]) => plainAfter(spaced, to, below)), ".");
+  // Found once, since one long line may hold many constructs.
+  const random = [...spaced.matchAll(/\S+/g)].filter((m) => looksRandom(m[0])).map((m) => m.index);
+  return blank(text, spans.filter(([, to]) => plainAfter(spaced, random, to, below)), ".");
 }
 
 // An answer-key row id (`P-SECRET-ROUTE-CONFIG-NUXT-SERVER-NOCONFIG-LOW`): capitals in words of
