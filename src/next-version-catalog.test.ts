@@ -404,41 +404,131 @@ describe("an override of a directly written version withholds the checks that re
     expect(sprawl({ dependencies: { react: "18.2.0" } }, "18.2.0")).toEqual(["Info declares react 18"]);
   });
 
-  const coverage = (files: Record<string, string>) =>
-    detectPerfCodeFindings(loadSources(tree(files)), "next").filter((f) => f.id.startsWith("M7C-00")).map(({ id, evidence, fix }) => ({ id, evidence, fix }));
-  const APPROVED = "the version installed may differ from the one written there: an override or resolution names `next`, or `pnpm-workspace.yaml` could not be read. The written value was not used.";
-  const NOT_RUN = "The barrel-import check applies below Next 13.5 and no version below that was read from another manifest, so it was not run and the module reads partial.";
-  const UNREADABLE = "no value under `dependencies` or `devDependencies` there reads as a version (major.minor).";
-  const overrideRow = (paths: string, one: boolean) => ({
-    id: "M7C-00-OVR",
-    evidence: `${paths} ${one ? "declares" : "declare"} \`next\`, and ${APPROVED} ${NOT_RUN} Provenance: MEASURED from this scan's own read of ${one ? "that manifest" : "those manifests"}. Falsifier: remove the override or resolution that names \`next\` and rerun.`,
-    fix: "Check by hand that the installed Next is 13.5 or newer, or remove the override or resolution that names `next` and rerun.",
-  });
-  const unreadableRow = (path: string) => ({
-    id: "M7C-00",
-    evidence: `${path} declares \`next\`, and ${UNREADABLE} ${NOT_RUN} Provenance: MEASURED from this scan's own read of that manifest. Falsifier: set \`next\` in ${path} to a version such as "14.2.0" and rerun.`,
-    fix: "State the installed Next version as a version or version range under `dependencies` and rerun, or check by hand that the installed Next is 13.5 or newer.",
-  });
+  const rowsOf = (found: Finding[]) =>
+    found.filter((f) => f.id.startsWith("M7C-00")).map(({ id, title, evidence, impact, fix, location }) => ({ id, title, evidence, impact, fix, location }));
+  const coverage = (files: Record<string, string>) => rowsOf(detectPerfCodeFindings(loadSources(tree(files)), "next"));
+
+  // The row text as approved, spelled out apart from the detector's own strings.
+  const BY_HAND = "check by hand that the installed Next is 13.5 or newer";
+  const TEXT = {
+    "M7C-00": {
+      why: "no value under `dependencies` or `devDependencies` there reads as a version (major.minor).",
+      falsifier: (path: string) => `set \`next\` in ${path} to a version such as "14.2.0" and rerun.`,
+      fix: `State the installed Next version as a version or version range under \`dependencies\` and rerun, or ${BY_HAND}.`,
+    },
+    "M7C-00-OVR": {
+      why: "the version installed may differ from the one written there: an override or resolution names `next`, or `pnpm-workspace.yaml` could not be read. The written value was not used.",
+      falsifier: () => "remove the override or resolution that names `next` and rerun.",
+      fix: "Check by hand that the installed Next is 13.5 or newer, or remove the override or resolution that names `next` and rerun.",
+    },
+    "M7C-00-ROOT": {
+      why: "the workspace root manifest is a `package.json5` or `package.yaml` file, which was not read and may override it. The written value was not used.",
+      falsifier: () => "state the root manifest as `package.json` and rerun.",
+      fix: "Check by hand that the installed Next is 13.5 or newer, or state the root manifest as `package.json` and rerun.",
+    },
+    "M7C-00-OPT": {
+      why: "the value under `optionalDependencies`, which replaces `dependencies`, does not read as a version (major.minor).",
+      falsifier: (path: string) => `set \`next\` under \`optionalDependencies\` in ${path} to a version such as "14.2.0" and rerun.`,
+      fix: `State the installed Next version as a version or version range under \`optionalDependencies\` and rerun, or ${BY_HAND}.`,
+    },
+  };
+  const row = (id: keyof typeof TEXT, paths: string[], checkedOn?: string) => {
+    const one = paths.length === 1;
+    const count = `${paths.length} package.json file${one ? "" : "s"}`;
+    const superseded = id === "M7C-00-OVR" || id === "M7C-00-ROOT";
+    const ran = checkedOn
+      ? `The check ran on the lowest version read elsewhere, Next ${checkedOn}, which is below 13.5, so this is a limit of the method and the module stays assessed.`
+      : "The barrel-import check applies below Next 13.5 and no version below that was read from another manifest, so it was not run and the module reads partial.";
+    const title = checkedOn
+      ? `Barrel-import check ran on Next ${checkedOn}; ${superseded ? "installed version not settled for" : "no version read from"} ${count}`
+      : `Barrel imports not assessed: ${superseded ? "installed Next version not settled for" : "no Next version read from"} ${count}`;
+    const impact = !checkedOn
+      ? "Named imports from barrel packages that this Next version may not optimize are NOT assessed."
+      : `The Next version cited by barrel-import findings is the lowest one read; ${superseded ? "a manifest listed here may install" : "an unread manifest may name"} an older one.`;
+    return {
+      id,
+      title,
+      evidence: `${paths.join(", ")} ${one ? "declares" : "declare"} \`next\`, and ${TEXT[id].why} ${ran} Provenance: MEASURED from this scan's own read of ${one ? "that manifest" : "those manifests"}. Falsifier: ${TEXT[id].falsifier(paths[0]!)}`,
+      impact,
+      fix: TEXT[id].fix,
+      location: paths.join(", "),
+    };
+  };
 
   it("states the override as the cause, for an override and for an unread workspace file", () => {
-    expect(coverage({ "package.json": manifest(OLD, { resolutions: { next: "15.0.0" } }) })).toEqual([overrideRow("package.json", true)]);
-    expect(coverage({ "package.json": manifest(OLD), [WORKSPACE]: "overrides:\n  next: [\n" })).toEqual([overrideRow("package.json", true)]);
+    expect(coverage({ "package.json": manifest(OLD, { resolutions: { next: "15.0.0" } }) })).toEqual([row("M7C-00-OVR", ["package.json"])]);
+    expect(coverage({ "package.json": manifest(OLD), [WORKSPACE]: "overrides:\n  next: [\n" })).toEqual([row("M7C-00-OVR", ["package.json"])]);
     const two = { "a/package.json": manifest(OLD, { overrides: { next: "15.0.0" } }), "b/package.json": manifest(OLD, { overrides: { next: "15.0.0" } }) };
-    expect(coverage(two)).toEqual([overrideRow("a/package.json, b/package.json", false)]);
+    expect(coverage(two)).toEqual([row("M7C-00-OVR", ["a/package.json", "b/package.json"])]);
   });
 
-  it("gives each manifest the text of its own cause, in either order", () => {
-    const sources = loadSources(tree({ "a/package.json": pkg("latest"), "b/package.json": manifest(OLD, { overrides: { next: "15.0.0" } }) }));
-    for (const order of [sources, [...sources].reverse()]) {
-      const rows = detectPerfCodeFindings(order, "next").filter((f) => f.id.startsWith("M7C-00"));
-      expect(rows.map(({ id, evidence, fix }) => ({ id, evidence, fix }))).toEqual([unreadableRow("a/package.json"), overrideRow("b/package.json", true)]);
+  it.each(["package.yaml", "package.json5"])("states an unread %s root manifest as the cause, whatever the member writes", (rootManifest) => {
+    for (const next of ["12.3.4", "14.2.0", "latest"]) {
+      const files = { [WORKSPACE]: "", [rootManifest]: "", "apps/a/package.json": pkg(next), "apps/a/app/page.tsx": PAGE };
+      expect(coverage(files)).toEqual([row("M7C-00-ROOT", ["apps/a/package.json"])]);
+      expect(scan(tree(files))).toEqual(["core-not-run apps/a/package.json"]);
     }
   });
 
-  it("does not name an override where only the root manifest is one that was not read", () => {
-    const files = { [WORKSPACE]: "", "package.yaml": "pnpm: {}\n", "apps/a/package.json": manifest(OLD) };
-    expect(coverage(files).map((row) => row.id)).toEqual(["M7C-00"]);
-    expect(coverage({ ...files, [WORKSPACE]: "overrides:\n  next: 15.0.0\n" }).map((row) => row.id)).toEqual(["M7C-00-OVR"]);
+  it("names the override where the workspace file beside an unread root manifest states one", () => {
+    const files = { [WORKSPACE]: "overrides:\n  next: 15.0.0\n", "package.yaml": "", "apps/a/package.json": manifest(OLD) };
+    expect(coverage(files)).toEqual([row("M7C-00-OVR", ["apps/a/package.json"])]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["no other value", {}],
+    ["a readable dependencies value", { dependencies: { next: "12.3.4" } }],
+    ["a dependencies value at 14", { dependencies: { next: "14.2.0" } }],
+    ["a readable devDependencies value above the floor", { devDependencies: { next: "14.2.0" } }],
+  ])("names optionalDependencies where its value is not a version, beside %s", (_name, rest) => {
+    expect(coverage({ "package.json": JSON.stringify({ optionalDependencies: { next: "latest" }, ...rest }) })).toEqual([row("M7C-00-OPT", ["package.json"])]);
+  });
+
+  it("cites a devDependencies version below the floor beside an unread optionalDependencies value", () => {
+    const text = JSON.stringify({ optionalDependencies: { next: "latest" }, devDependencies: { next: "12.3.4" } });
+    expect(coverage({ "package.json": text })).toEqual([row("M7C-00-OPT", ["package.json"], "12.3")]);
+  });
+
+  it("gives each of the four causes its own row, each manifest once, in either order", () => {
+    const sources = loadSources(
+      tree({
+        "value/package.json": pkg("latest"),
+        "override/package.json": manifest(OLD, { overrides: { next: "15.0.0" } }),
+        "root/pnpm-workspace.yaml": "",
+        "root/package.yaml": "",
+        "root/apps/a/package.json": manifest(OLD),
+        "optional/package.json": JSON.stringify({ dependencies: { next: "14.2.0" }, optionalDependencies: { next: "latest" } }),
+        "old/package.json": pkg("12.3.4"),
+        "old/app/page.tsx": PAGE,
+      }),
+    );
+    for (const order of [sources, [...sources].reverse()]) {
+      const found = detectPerfCodeFindings(order, "next");
+      expect(rowsOf(found)).toEqual([
+        row("M7C-00", ["value/package.json"], "12.3"),
+        row("M7C-00-OVR", ["override/package.json"], "12.3"),
+        row("M7C-00-ROOT", ["root/apps/a/package.json"], "12.3"),
+        row("M7C-00-OPT", ["optional/package.json"], "12.3"),
+      ]);
+      const unreadRows = found.filter((f) => f.id.startsWith("M7C-00"));
+      expect(new Set(unreadRows.map((f) => `${f.category} ${f.taxonomy} ${f.coverageClass}`))).toEqual(new Set(["Coverage M7 — Barrel-import check next version unread method-limit"]));
+      expect(new Set(found.map((f) => f.id)).size).toBe(found.length);
+    }
+  });
+
+  it("reads each new row as a check that did not run when a fix is replayed", async () => {
+    const before = tree({ "package.json": pkg("12.3.4"), "app/page.tsx": PAGE });
+    const engine = AST_ENGINES.find((e) => e.id === "perf-code")!;
+    const finding = engine.run(loadSources(before), before).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
+    const afters: [string, Record<string, string>][] = [
+      ["M7C-00-OVR", { "package.json": pkg("12.3.4", { resolutions: { next: "15.0.0" } }) }],
+      ["M7C-00-ROOT", { [WORKSPACE]: "", "package.yaml": "", "apps/a/package.json": pkg("12.3.4") }],
+      ["M7C-00-OPT", { "package.json": pkg("12.3.4", { optionalDependencies: { next: "latest" } }) }],
+    ];
+    for (const [id, files] of afters) {
+      const replay = await rerunDetector(finding, tree({ "app/page.tsx": PAGE, ...files }));
+      expect(JSON.stringify(replay)).toContain(`${id}: Barrel imports not assessed`);
+    }
   });
 
   it("applies a root override to each member, and a member override to nothing outside it", () => {

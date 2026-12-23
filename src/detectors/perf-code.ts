@@ -437,8 +437,8 @@ function workspaceDoc(holder: { text?: string }): Record<string, unknown> | unde
 
 // GitLab #3357: why the version of `name` a manifest states may not be the one installed. "override": an override in a
 // package.json at or above it or in its pnpm-workspace.yaml, or that file was not read and may hold one.
-// "other-root-manifest": only that the root manifest is one the loader does not read.
-function overriddenFolders(files: SourceInput[], name: CatalogPackage): (manifest: SourceInput) => "override" | "other-root-manifest" | undefined {
+// "root-manifest": only that the root manifest is one the loader does not read.
+function overriddenFolders(files: SourceInput[], name: CatalogPackage): (manifest: SourceInput) => "override" | "root-manifest" | undefined {
   const folders = files.flatMap((f) => {
     if (!/(^|\/)package\.json$/.test(f.path)) return [];
     const pkg = parseJsonObject(f.text) as Record<string, unknown> | undefined;
@@ -450,7 +450,7 @@ function overriddenFolders(files: SourceInput[], name: CatalogPackage): (manifes
     if (!manifest.pnpmOverrides) return undefined;
     const doc = workspaceDoc(manifest.pnpmOverrides);
     if (!doc || overrides(own(doc, "overrides"), name)) return "override";
-    return manifest.pnpmOverrides.otherRootManifest ? "other-root-manifest" : undefined;
+    return manifest.pnpmOverrides.otherRootManifest ? "root-manifest" : undefined;
   };
 }
 interface WorkspaceSettings {
@@ -1844,23 +1844,24 @@ const belowBarrelFloor = ([major, minor]: [number, number]): boolean => major < 
 
 // Lowest `next` version across every package.json in the source set (a monorepo can pin
 // different versions per app — the worst one is the honest gate), as [major, minor], plus the
-// manifests whose installed `next` value yields no version or may be overridden. Every declaring section counts towards
+// manifests whose installed `next` value yields no version or may be overridden, listed by why. Every declaring section counts towards
 // the lowest; the installed one is `optionalDependencies` where it declares `next` (it replaces `dependencies`), else
 // `dependencies`, else `devDependencies`.
-function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; unread: string[]; overriddenIn: string[]; otherRead: boolean } {
+function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; unread: Record<UnreadCause, string[]>; otherRead: boolean } {
   let lowest: [number, number] | undefined;
-  const unread: string[] = [];
-  const overriddenIn: string[] = [];
+  const unread: Record<UnreadCause, string[]> = { value: [], override: [], "root-manifest": [], optional: [] };
   let otherRead = false;
   const overridden = overriddenFolders(files, "next");
   for (const f of files) {
     if (!/(^|\/)package\.json$/.test(f.path)) continue;
     let declared: unknown[];
+    let fromOptional: boolean;
     try {
       const pkg = JSON.parse(f.text) as { optionalDependencies?: unknown; dependencies?: unknown; devDependencies?: unknown };
       const nextIn = (section: unknown): unknown[] =>
         typeof section === "object" && section !== null && Object.hasOwn(section, "next") ? [(section as { next: unknown }).next] : [];
       const optional = nextIn(pkg.optionalDependencies);
+      fromOptional = optional.length > 0;
       declared = [...(optional.length > 0 ? optional : nextIn(pkg.dependencies)), ...nextIn(pkg.devDependencies)];
     } catch {
       continue;
@@ -1868,7 +1869,7 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
     if (declared.length === 0) continue;
     const cause = overridden(f);
     if (cause) {
-      (cause === "override" ? overriddenIn : unread).push(redactedPath(f.path));
+      unread[cause].push(redactedPath(f.path));
       continue;
     }
     let installedRead: boolean | undefined;
@@ -1881,32 +1882,63 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
       anyRead ||= spec !== undefined;
     }
     if (installedRead) continue;
-    otherRead ||= anyRead;
-    // Masked here: every later use of the list is text a client reads.
-    unread.push(redactedPath(f.path));
+    otherRead ||= !fromOptional && anyRead;
+    // Masked here: every later use of the lists is text a client reads.
+    unread[fromOptional ? "optional" : "value"].push(redactedPath(f.path));
   }
-  return { lowest, unread: unread.sort(), overriddenIn: overriddenIn.sort(), otherRead };
+  for (const paths of Object.values(unread)) paths.sort();
+  return { lowest, unread, otherRead };
 }
 
-// The M7 coverage row for manifests whose `next` value was not read, or not used because it may be overridden. The value
-// itself is never quoted: a git URL there can carry a credential.
-function unreadNextVersionRow(unread: string[], checkedOn: string | undefined, otherRead: boolean, overridden = false): Finding {
+// Why a manifest's `next` version was not used: each cause has its own row, with text that is true for it.
+type UnreadCause = "value" | "override" | "root-manifest" | "optional";
+
+// The M7 coverage row for the manifests of one cause. The value itself is never quoted: a git URL there can carry a
+// credential.
+function unreadNextVersionRow(cause: UnreadCause, unread: string[], checkedOn: string | undefined, otherRead: boolean): Finding {
   const count = `${unread.length} package.json file${unread.length === 1 ? "" : "s"}`;
+  const checkByHand = "check by hand that the installed Next is 13.5 or newer";
   const notRead = otherRead
     ? "the value there that would be installed (`dependencies` before `devDependencies`) does not read as a version (major.minor)"
     : "no value under `dependencies` or `devDependencies` there reads as a version (major.minor)";
-  const why = overridden
-    ? "the version installed may differ from the one written there: an override or resolution names `next`, or `pnpm-workspace.yaml` could not be read. The written value was not used"
-    : notRead;
-  const read = `${unread.join(", ")} ${unread.length === 1 ? "declares" : "declare"} \`next\`, and ${why}.`;
-  const falsifier = overridden ? "remove the override or resolution that names `next` and rerun." : `set \`next\` in ${unread[0]} to a version such as "14.2.0" and rerun.`;
-  const source = `Provenance: MEASURED from this scan's own read of ${unread.length === 1 ? "that manifest" : "those manifests"}. Falsifier: ${falsifier}`;
+  // Read, and not used: something else may decide what is installed there.
+  const superseded = cause === "override" || cause === "root-manifest";
+  const text = {
+    value: {
+      id: "M7C-00",
+      why: notRead,
+      falsifier: `set \`next\` in ${unread[0]} to a version such as "14.2.0" and rerun.`,
+      fix: `State the installed Next version as a version or version range under \`dependencies\` and rerun, or ${checkByHand}.`,
+    },
+    override: {
+      id: "M7C-00-OVR",
+      why: "the version installed may differ from the one written there: an override or resolution names `next`, or `pnpm-workspace.yaml` could not be read. The written value was not used",
+      falsifier: "remove the override or resolution that names `next` and rerun.",
+      fix: "Check by hand that the installed Next is 13.5 or newer, or remove the override or resolution that names `next` and rerun.",
+    },
+    "root-manifest": {
+      id: "M7C-00-ROOT",
+      why: "the workspace root manifest is a `package.json5` or `package.yaml` file, which was not read and may override it. The written value was not used",
+      falsifier: "state the root manifest as `package.json` and rerun.",
+      fix: "Check by hand that the installed Next is 13.5 or newer, or state the root manifest as `package.json` and rerun.",
+    },
+    optional: {
+      id: "M7C-00-OPT",
+      why: "the value under `optionalDependencies`, which replaces `dependencies`, does not read as a version (major.minor)",
+      falsifier: `set \`next\` under \`optionalDependencies\` in ${unread[0]} to a version such as "14.2.0" and rerun.`,
+      fix: `State the installed Next version as a version or version range under \`optionalDependencies\` and rerun, or ${checkByHand}.`,
+    },
+  }[cause];
+  const read = `${unread.join(", ")} ${unread.length === 1 ? "declares" : "declare"} \`next\`, and ${text.why}.`;
+  const source = `Provenance: MEASURED from this scan's own read of ${unread.length === 1 ? "that manifest" : "those manifests"}. Falsifier: ${text.falsifier}`;
+  const checkedTitle = superseded ? "installed version not settled for" : "no version read from";
+  const uncheckedTitle = superseded ? "installed Next version not settled for" : "no Next version read from";
   return {
-    id: overridden ? "M7C-00-OVR" : "M7C-00",
+    id: text.id,
     coverageClass: checkedOn ? "method-limit" : "core-not-run",
     status: "Open",
     category: "Coverage",
-    title: checkedOn ? `Barrel-import check ran on Next ${checkedOn}; no version read from ${count}` : `Barrel imports not assessed: no Next version read from ${count}`,
+    title: checkedOn ? `Barrel-import check ran on Next ${checkedOn}; ${checkedTitle} ${count}` : `Barrel imports not assessed: ${uncheckedTitle} ${count}`,
     severity: "Info",
     confidence: "N/A",
     taxonomy: "M7 — Barrel-import check next version unread",
@@ -1915,11 +1947,9 @@ function unreadNextVersionRow(unread: string[], checkedOn: string | undefined, o
       ? `${read} The check ran on the lowest version read elsewhere, Next ${checkedOn}, which is below 13.5, so this is a limit of the method and the module stays assessed. ${source}`
       : `${read} The barrel-import check applies below Next 13.5 and no version below that was read from another manifest, so it was not run and the module reads partial. ${source}`,
     impact: checkedOn
-      ? "The Next version cited by barrel-import findings is the lowest one read; an unread manifest may name an older one."
+      ? `The Next version cited by barrel-import findings is the lowest one read; ${superseded ? "a manifest listed here may install" : "an unread manifest may name"} an older one.`
       : "Named imports from barrel packages that this Next version may not optimize are NOT assessed.",
-    fix: overridden
-      ? "Check by hand that the installed Next is 13.5 or newer, or remove the override or resolution that names `next` and rerun."
-      : "State the installed Next version as a version or version range under `dependencies` and rerun, or check by hand that the installed Next is 13.5 or newer.",
+    fix: text.fix,
     value: 1,
     ease: 4,
     safety: 5,
@@ -1937,13 +1967,12 @@ function configOptimizesPackage(files: SourceInput[], pkg: string): boolean {
 }
 
 function detectUnoptimizedBarrelImports(files: SourceInput[], sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
-  const { lowest: nextVersion, unread, overriddenIn, otherRead } = lowestNextVersion(files);
+  const { lowest: nextVersion, unread, otherRead } = lowestNextVersion(files);
   const belowFloor = nextVersion !== undefined && belowBarrelFloor(nextVersion);
   const checkedOn = belowFloor ? nextVersion.join(".") : undefined;
-  const findings: Finding[] = [
-    ...(unread.length ? [unreadNextVersionRow(unread, checkedOn, otherRead)] : []),
-    ...(overriddenIn.length ? [unreadNextVersionRow(overriddenIn, checkedOn, false, true)] : []),
-  ];
+  const findings: Finding[] = Object.entries(unread).flatMap(([cause, paths]) =>
+    paths.length ? [unreadNextVersionRow(cause as UnreadCause, paths, checkedOn, otherRead)] : [],
+  );
   // No version read, or new enough to auto-optimize → no barrel finding to raise.
   if (!belowFloor) return findings;
 
