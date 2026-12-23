@@ -332,6 +332,7 @@
         "src/corpus-scanner-scope.ts",
         "src/socket-safe-tmpdir.ts",
         "src/corpus-scanner-scope.test.ts",
+        "src/__tests__/client-links.ts",
         "src/__tests__/mutation-runner-validity.ts",
         "src/__fixtures__/mutation-runner-validity/",
         "src/producer-execution-receipt.ts",
