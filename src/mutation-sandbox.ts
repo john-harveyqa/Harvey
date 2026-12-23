@@ -536,9 +536,11 @@ export const STRYKER_LOGGING_PRELOAD = [
  * mutant which loops for ever is ended with everything it started. Stryker ends a timed-out command with tree-kill, which
  * lists the command's child processes with pgrep. MEASURED 2026-12-22 (Stryker 9.6.1, macOS): the client-code sandbox
  * refuses that listing, so only the outer shell was killed; the looping `node --test` kept running at full CPU and held
- * Stryker's output pipe open, and M8 never ended. This program starts the command in a process group of its own, beside a
- * shell that waits on a pipe from it: when this program ends, by Stryker's SIGKILL too, the pipe closes and the shell
- * kills the whole group.
+ * Stryker's output pipe open, and M8 never ended. This program starts the command in a process group of its own. The
+ * group's shell first starts a watchdog that waits on a pipe from this program, and only then becomes the command: when
+ * this program ends, by Stryker's SIGKILL too, the pipe closes and the watchdog kills the whole group. The order matters:
+ * a kill that landed between the command's start and a watchdog started after it left the command running (seen on a
+ * loaded hosted runner, 2026-12-23).
  */
 export const STRYKER_COMMAND_FILE = "harvey-stryker-command.cjs";
 export const STRYKER_COMMAND_PROGRAM = [
@@ -546,8 +548,8 @@ export const STRYKER_COMMAND_PROGRAM = [
   "// Harvey (GitLab #3312): runs the test command of Stryker's command runner in a process group that ends with it.",
   "const { spawn } = require(\"node:child_process\");",
   "delete process.env.HARVEY_STRYKER_COMMAND;",
-  "const suite = spawn(process.argv[2], { shell: true, detached: true, stdio: [\"ignore\", \"inherit\", \"inherit\"] });",
-  "if (suite.pid !== undefined) spawn(\"/bin/sh\", [\"-c\", `read _; kill -s KILL -- -${suite.pid}`], { detached: true, stdio: [\"pipe\", \"ignore\", \"ignore\"] });",
+  "const group = '{ read _ <&3; kill -s KILL 0; } >/dev/null 2>&1 & exec 3<&-; exec /bin/sh -c \"$1\"';",
+  "const suite = spawn(\"/bin/sh\", [\"-c\", group, \"sh\", process.argv[2]], { detached: true, stdio: [\"ignore\", \"inherit\", \"inherit\", \"pipe\"] });",
   "suite.on(\"error\", () => process.exit(1));",
   "suite.on(\"exit\", (code) => process.exit(code ?? 1));",
   "",

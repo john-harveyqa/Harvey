@@ -136,9 +136,10 @@ describe("the program that runs the command of Stryker's command runner (GitLab 
     return { line: commandRunner.command, env: { PATH: process.env.PATH, HARVEY_STRYKER_COMMAND: program } };
   }
 
-  it("ends everything the command started when it is killed itself", async () => {
+  /** What the command printed before the kill, and after it if it outlived the program. */
+  async function outputWhenKilled(nodeOptions?: string): Promise<string> {
     const { line, env } = commandIn(fresh().run, "echo started; sleep 10; echo ended-by-itself");
-    const child = spawn(`exec ${line}`, { shell: true, env, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(`exec ${line}`, { shell: true, env: { ...env, ...(nodeOptions ? { NODE_OPTIONS: nodeOptions } : {}) }, stdio: ["ignore", "pipe", "ignore"] });
     let output = "";
     child.stdout.on("data", (chunk: Buffer) => {
       output += chunk.toString();
@@ -146,7 +147,19 @@ describe("the program that runs the command of Stryker's command runner (GitLab 
     });
     // The pipe ends once no process holds it: at the kill, or, when the command outlives it, after its last line.
     await new Promise((done) => child.stdout.on("end", done));
-    expect(output).toBe("started\n");
+    return output;
+  }
+
+  it("ends everything the command started when it is killed itself", async () => {
+    expect(await outputWhenKilled()).toBe("started\n");
+  });
+
+  // The program is held for a moment after each child it starts, as a loaded host can hold it, so the kill lands before
+  // anything the program would do next.
+  it("ends the command also when the kill lands right after the command started", async () => {
+    const hold = join(fresh().run, "hold.cjs");
+    writeFileSync(hold, 'const cp = require("node:child_process"); const { spawn } = cp; cp.spawn = (...args) => { const child = spawn(...args); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000); return child; };\n');
+    expect(await outputWhenKilled(`--require=${hold}`)).toBe("started\n");
   });
 
   it("hands the command over unchanged, returns its exit code and keeps its own variable from the suite", () => {
