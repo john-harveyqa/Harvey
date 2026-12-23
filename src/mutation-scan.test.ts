@@ -253,6 +253,15 @@ describe("completed-test mutation validity (#2089)", () => {
     expect(result.validity.issues[0]).toMatchObject({ mutantId: "zero", testsCompleted: 0, suiteErrors: ["dimension metadata failed to load"] });
   });
 
+  it("gives each survivor its own reason: why it was not compared, or that the report is a replayed one", () => {
+    const input = reportWith([arithmetic("declined", "Survived", 0), arithmetic("replayed", "Survived", 0)]);
+    const { issues } = validateMutationRunnerReport(input, new Map([["src/subject.ts\0declined", { declined: "it is not a source." }]])).validity;
+    expect(issues.map((issue) => [issue.mutantId, issue.reason.split("at least one completed test. ")[1], "nativeComparison" in issue])).toEqual([
+      ["declined", "It was not compared under native Vitest: it is not a source.", false],
+      ["replayed", "No native comparison was bound to this replayed report.", false],
+    ]);
+  });
+
   it("NEGATIVE CONTROL: restoring positive completed-test evidence makes the same survivor measured again", () => {
     const result = validateMutationRunnerReport(reportWith([arithmetic("same", "Survived", 1)]));
     expect(result.validity).toMatchObject({ status: "valid", issues: [], completedTestEvidence: { survived: 1, zeroCompletedSurvivors: 0 } });

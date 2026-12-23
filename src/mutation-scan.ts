@@ -248,7 +248,8 @@ export function compareMutationRuns(current: { rawReport: StrykerReport; executi
  */
 export function validateMutationRunnerReport(
   report: StrykerReport,
-  nativeComparisons: ReadonlyMap<string, NativeMutationComparison> = new Map(),
+  /** By `<file>\0<mutant id>`. A live run gives each such survivor its comparison, or why there is none (260-R2-1); a replayed report has neither. */
+  nativeComparisons: ReadonlyMap<string, NativeMutationComparison | { declined: string }> = new Map(),
 ): { report: StrykerReport; validity: MutationRunnerValidity } {
   const effective = structuredClone(report);
   const issues: MutationRunnerValidityIssue[] = [];
@@ -268,12 +269,15 @@ export function validateMutationRunnerReport(
       }
       if (completed === 0) zeroCompletedSurvivors++;
       else missingCompletedCountSurvivors++;
-      const nativeComparison = nativeComparisons.get(`${file}\0${mutant.id}`);
+      const bound = nativeComparisons.get(`${file}\0${mutant.id}`);
+      const nativeComparison = bound && !("declined" in bound) ? bound : undefined;
       const suiteErrors = nativeComparison?.suiteErrors ?? [];
       const count = completed === undefined ? "no completed-test count" : `${completed} completed tests`;
       const comparison = nativeComparison
         ? ` Native ${nativeComparison.command[0]} exited ${nativeComparison.exitCode ?? nativeComparison.signal ?? "without status"} after ${nativeComparison.completedTests} completed tests${suiteErrors.length ? `: ${suiteErrors.join(" | ")}` : "."}`
-        : " No native comparison was bound to this replayed report.";
+        : bound && "declined" in bound
+          ? ` It was not compared under native Vitest: ${bound.declined.replace(/\.?\s*$/, ".")}`
+          : " No native comparison was bound to this replayed report.";
       const reason = `Runner reported Survived with ${count}; the result is uncheckable because survival requires at least one completed test.${comparison}`;
       mutant.status = "RuntimeError";
       mutant.statusReason = reason;

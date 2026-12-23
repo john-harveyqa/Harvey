@@ -996,33 +996,55 @@ fs.writeFileSync(cfg.jsonReporter.fileName, JSON.stringify(report));
     const kept = "module.exports = 1 + 1;\n";
     writeFileSync(join(outside, "tool.js"), kept);
     // The comparison's copy leaves declared build output out, so an entry there has no file to change.
-    const repo = fixtureRepo({ ...SOURCES, "notes.txt": "1 + 1\n", "vite.config.ts": "export default { build: { outDir: 'excluded' } };\n", "excluded/index.js": kept });
+    const repo = fixtureRepo({ ...SOURCES, "notes.txt": "1 + 1\n", "vite.config.ts": "export default { build: { outDir: 'excluded' } };\n", "excluded/index.js": kept, "shared/real.ts": "export const both = 1 + 1;\n" });
+    link(repo, "src/linked.ts", "../shared/real.ts");
     link(repo, "node_modules/base", outside);
     strykerIn(repo, "node_modules", `(() => {
       const mutant = (line, column, end) => ({ mutants: [{ id: "1", mutatorName: "ArithmeticOperator", replacement: "REPLACED", status: "Survived", testsCompleted: 0, coveredBy: ["t1"], location: { start: { line, column }, end: { line, column: end } } }] });
       report.config = { testRunner: "vitest" };
       report.testFiles = { "src/add.test.ts": { tests: [{ id: "t1", name: "adds" }] } };
-      report.files = { "node_modules/base/tool.js": mutant(1, 18, 23), "src/add.ts": mutant(2, 10, 15), "notes.txt": mutant(1, 1, 6), "excluded/index.js": mutant(1, 18, 23), "./node_modules/../node_modules/base/tool.js": mutant(1, 18, 23) };
+      report.files = { "node_modules/base/tool.js": mutant(1, 18, 23), "src/add.ts": mutant(2, 10, 15), "notes.txt": mutant(1, 1, 6), "excluded/index.js": mutant(1, 18, 23), "src/linked.ts": mutant(1, 21, 26), "./node_modules/../node_modules/base/tool.js": mutant(1, 18, 23) };
     })()`);
     const vitest = join(repo, "node_modules", ".bin", "vitest");
     writeFileSync(vitest, `#!/usr/bin/env node
 const fs = require("node:fs");
 const output = process.argv.find((a) => a.startsWith("--outputFile="));
-if (output) fs.writeFileSync(output.slice("--outputFile=".length), JSON.stringify({ numPassedTests: 0, numFailedTests: 0, testResults: [{ message: "RAN " + fs.readFileSync("src/add.ts", "utf8").split("\\n")[1].trim() }] }));
+if (output) fs.writeFileSync(output.slice("--outputFile=".length), JSON.stringify({ numPassedTests: 0, numFailedTests: 0, testResults: [{ message: "RAN " + fs.readFileSync("src/add.ts", "utf8").split("\\n")[1].trim() + fs.readFileSync("src/linked.ts", "utf8").trim() }] }));
 process.exit(1);
 `);
     chmodSync(vitest, 0o755);
     const { status, out } = await runCli(repo, []);
     expect(readFileSync(join(outside, "tool.js"), "utf8")).toBe(kept);
     expect(status).toBe(0);
-    const { issues } = (JSON.parse(out) as { runnerValidity: { issues: { file: string; effectiveStatus: string; suiteErrors: string[]; nativeComparison?: unknown }[] } }).runnerValidity;
-    expect(issues.map((issue) => [issue.file, issue.effectiveStatus, issue.suiteErrors, issue.nativeComparison !== undefined])).toEqual([
-      ["node_modules/base/tool.js", "RuntimeError", [], false],
-      ["src/add.ts", "RuntimeError", ["RAN return REPLACED;"], true],
-      ["notes.txt", "RuntimeError", [], false],
-      ["excluded/index.js", "RuntimeError", [], false],
-      ["./node_modules/../node_modules/base/tool.js", "RuntimeError", [], false],
+    const artifact = JSON.parse(out) as Output & { runnerValidity: { issues: { file: string; effectiveStatus: string; suiteErrors: string[]; reason: string; nativeComparison?: unknown }[] } };
+    const notOwn = "It was not compared under native Vitest: the file Stryker's report names is not one of the target's own source files.";
+    const notHeld = "It was not compared under native Vitest: the copy the comparison runs in holds no file there that Harvey may change.";
+    // 260-R2-1: a source committed as a link to another file of the repository is compared, through the file it leads to.
+    const compared = (ran: string): string => `Native vitest exited 1 after 0 completed tests: ${ran}`;
+    expect(artifact.runnerValidity.issues.map((issue) => [issue.file, issue.effectiveStatus, issue.nativeComparison !== undefined, issue.reason.split("at least one completed test. ")[1]])).toEqual([
+      ["node_modules/base/tool.js", "RuntimeError", false, notOwn],
+      ["src/add.ts", "RuntimeError", true, compared("RAN return REPLACED;export const both = 1 + 1;")],
+      ["notes.txt", "RuntimeError", false, notOwn],
+      ["excluded/index.js", "RuntimeError", false, notHeld],
+      ["src/linked.ts", "RuntimeError", true, compared("RAN return a + b;export const both = REPLACED;")],
+      ["./node_modules/../node_modules/base/tool.js", "RuntimeError", false, notOwn],
     ]);
+    for (const reason of [notOwn, notHeld]) expect(artifact.moduleRecord?.note).toContain(reason);
+  });
+
+  // 260-R2-1: only a report given with --report is a replayed one.
+  it.each([
+    { how: "a run with another test runner", args: () => [], says: "It was not compared under native Vitest: that comparison is made for a Vitest suite only, and Stryker's report does not name Vitest as its test runner." },
+    { how: "a replayed report", args: (report: string) => ["--report", report], says: "No native comparison was bound to this replayed report." },
+  ])("says why a survivor with no completed test has no native comparison: $how", async ({ args, says }) => {
+    const repo = fixtureRepo(SOURCES);
+    const survivor = { schemaVersion: "1", config: { testRunner: "jest" }, files: { "src/add.ts": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", replacement: "a - b", status: "Survived", testsCompleted: 0, location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } } }] } } };
+    strykerIn(repo, "node_modules", `Object.assign(report, ${JSON.stringify(survivor)}) && null`);
+    const report = join(repo, "raw.json");
+    writeFileSync(report, JSON.stringify(survivor));
+    const { status, out } = await runCli(repo, args(report));
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as Output).moduleRecord?.note).toContain(`at least one completed test. ${says}`);
   });
 
   it.runIf(SEATBELT)("names a member's link that leads outside the target in Stryker's artifact and does not mirror it", async () => {
@@ -3506,6 +3528,49 @@ process.exit(1);
     expect(artifact.installCopy?.packages).toContain("Stryker, the native vitest comparison and the line-coverage run read the client's test runner from that copy");
     expect(existsSync(join(target, "node_modules"))).toBe(false);
     expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
+  });
+
+  // GitLab #3386: the copy's top packages are mirrored beside the step's copy, so their links stay as the install left them.
+  it("writes only inside the step's own folder when a workspace member's packages come from the install copy", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-top-")));
+    dirs.push(base);
+    const kept = join(base, "kept");
+    mkdirSync(join(kept, "own"), { recursive: true });
+    mkdirSync(join(base, "other-engagement"));
+    const root = join(base, "client-a");
+    const app = join(root, "apps", "web");
+    mkdirSync(join(app, "src"), { recursive: true });
+    mkdirSync(join(root, ".git"));
+    writeFileSync(join(app, "src", "add.ts"), "export const add = (a, b) => a + b;\n");
+    writeFileSync(join(app, "src", "add.test.ts"), REAL_SPEC);
+    const vitestBin = `#!/usr/bin/env node
+const fs = require("node:fs"); const path = require("node:path");
+const top = ["alpha", "beta"].map((name) => { const link = fs.readlinkSync(path.join("..", "node_modules", name)); return path.relative(path.resolve(__dirname, "..", ".."), path.resolve("..", "node_modules", link)); });
+const directory = process.argv.find((a) => a.includes("Directory="));
+if (directory) { fs.writeFileSync(path.join(directory.split("=")[1], "coverage-summary.json"), JSON.stringify({ total: { lines: { total: 4, covered: 4, skipped: 0, pct: 100 } } })); process.exit(0); }
+fs.writeFileSync(process.argv.find((a) => a.startsWith("--outputFile=")).slice("--outputFile=".length), JSON.stringify({ numPassedTests: 0, numFailedTests: 0, testResults: [{ message: "TOP " + top.join(" ") }] }));
+process.exit(1);
+`;
+    const layout = `const fs = require("node:fs"), path = require("node:path");
+const top = path.resolve(process.cwd(), "..", "..", "..");
+const link = (to, at) => { fs.mkdirSync(path.dirname(path.join(top, at)), { recursive: true }); fs.symlinkSync(to, path.join(top, at)); };
+fs.mkdirSync(path.join(top, "run/node_modules/pkg/node_modules"), { recursive: true });
+fs.mkdirSync(path.join(top, "run/node_modules/@scope/node_modules"), { recursive: true });
+fs.mkdirSync(path.join(top, "apps/web/node_modules/@scope"), { recursive: true });
+link(${JSON.stringify(kept)}, "apps/web/node_modules/pkg");
+link("../run/node_modules/pkg", "node_modules/alpha");
+link("../run/node_modules/@scope", "node_modules/beta");`;
+    const devDependencies = strykerTarballs(app, base, app, "src/add.ts", { vitestBin, survivor: true, postinstall: `node -e ${JSON.stringify(layout.replaceAll("\n", " ")).replaceAll("$", "\\$")}` });
+    writeFileSync(join(app, "package.json"), JSON.stringify({ name: "web", scripts: { test: "vitest run" }, devDependencies }));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"] }));
+    expect(spawnSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--offline"], { cwd: root, encoding: "utf8" }).status).toBe(0);
+    const { status, out } = await runCli(app, ["--install", "--checkout-root", root]);
+    // By its own entry: a link the run left would lead nowhere now, and a listing drops one that does.
+    expect(() => lstatSync(join(kept, "node_modules"))).toThrow(/ENOENT/);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { lineCoverage: { status: string }; runnerValidity: { issues: { nativeComparison?: { suiteErrors: string[] } }[] } };
+    expect(artifact.lineCoverage).toEqual({ status: "ran" });
+    expect(artifact.runnerValidity.issues[0]?.nativeComparison?.suiteErrors).toEqual(["TOP node_modules/alpha node_modules/beta"]);
   });
 
   // 438-S1-2: an install script prints the engagement's token bare and fails. The token is held by value, so it is in

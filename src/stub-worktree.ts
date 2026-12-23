@@ -27,6 +27,12 @@ interface NodeModulesMirror {
 
 const TOOL_CACHE = /^\.(?:cache|vite|vite-temp)$/;
 
+/** Whether `path` is `folder` or below it, both real paths. */
+function inside(folder: string, path: string): boolean {
+  const rel = relative(folder, path);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 // A symlink is a workspace package when its real path lives inside the target tree but outside
 // node_modules — i.e. it points at first-party source the copy already mirrors. GitLab #3315: the
 // target's root is one too (a helper package that links back to the package under test), whose copy is the
@@ -35,10 +41,9 @@ const TOOL_CACHE = /^\.(?:cache|vite|vite-temp)$/;
 // under the base's own node_modules (a member's nested node_modules, when the base is the workspace root).
 function classifyLink(real: string, targetDir: string, anyDepth = false): { workspaceRel: string } | undefined {
   const relFromTarget = relative(targetDir, real);
-  const insideTarget = relFromTarget !== ".." && !relFromTarget.startsWith(`..${sep}`) && !isAbsolute(relFromTarget);
   const parts = relFromTarget.split(sep);
   const insideNodeModules = anyDepth ? parts.includes("node_modules") : parts[0] === "node_modules";
-  return insideTarget && !insideNodeModules ? { workspaceRel: relFromTarget } : undefined;
+  return inside(targetDir, real) && !insideNodeModules ? { workspaceRel: relFromTarget } : undefined;
 }
 
 /**
@@ -60,6 +65,8 @@ export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?
   const linkNM = join(realpathSync.native(targetDir), "node_modules");
   const mirror: NodeModulesMirror = { repointed: [], unresolvedWorkspacePkgs: [] };
   mkdirSync(copyNM, { recursive: true });
+  const copyRoot = workspace?.copy ?? copyDir;
+  const realCopyRoot = realpathSync.native(copyRoot);
 
   const linkEntry = (rel: string) => {
     const src = join(targetNM, rel);
@@ -80,8 +87,10 @@ export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?
       }
       const local = classifyLink(real, realTargetDir, workspace !== undefined);
       if (local) {
-        const copyPath = join(workspace?.copy ?? copyDir, local.workspaceRel);
-        if (existsSync(copyPath)) {
+        const copyPath = join(copyRoot, local.workspaceRel);
+        // GitLab #3386: only a place whose real path is inside the copy is the copy's own.
+        const realCopyPath = realPathOf(copyPath);
+        if (realCopyPath !== undefined && inside(realCopyRoot, realCopyPath)) {
           symlinkSync(copyPath, dest, "dir");
           mirror.repointed.push(rel);
           // The copied workspace package has no node_modules of its own (excluded from the copy);

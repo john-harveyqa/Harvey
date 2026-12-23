@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync,
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
-import { isDirectorySafe } from "./fs-walk.js";
+import { isDirectorySafe, readNamesSafe } from "./fs-walk.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
@@ -111,6 +111,20 @@ describe("mirrorNodeModules (#607)", () => {
     symlinkSync("../..lib", join(target, "node_modules", "lib"));
     mirrorNodeModules(target, copy);
     expect(realpathSync(join(copy, "node_modules", "lib"))).toBe(realpathSync(join(copy, "..lib")));
+  });
+
+  // GitLab #3386: a place in the copy counts as the copy's own only when it is inside it.
+  it("writes only inside the copy, and treats a package whose place in the copy leads elsewhere as not in the copy", () => {
+    const { target, copy } = buildMonorepo();
+    const elsewhere = mkdtempSync(join(tmpdir(), "harvey-ws-elsewhere-"));
+    dirs.push(elsewhere);
+    rmSync(join(copy, "packages", "foo"), { recursive: true });
+    symlinkSync(elsewhere, join(copy, "packages", "foo"));
+    const mirror = mirrorNodeModules(target, copy);
+    expect(readNamesSafe(elsewhere)).toEqual([]);
+    expect(mirror.unresolvedWorkspacePkgs).toEqual(["@scope/foo"]);
+    expect(mirror.repointed.sort()).toEqual(["bar", "baz"]);
+    expect(realpathSync(join(copy, "node_modules", "@scope", "foo"))).toBe(realpathSync(join(target, "packages", "foo")));
   });
 
   // GitLab #3323: the client-code sandbox opens real paths only, so a link written through the target's own link is refused.

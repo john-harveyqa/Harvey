@@ -788,11 +788,12 @@ function copyPackagesFor(dir: string): { folder: string; modules: string[] } | {
  * GitLab #2525: the install copy's packages mirrored into a step's work folder `workDir`, whose `runDir` holds the copy of
  * the checkout folder: the folder's own node_modules into `runDir`, the copy's top one into `workDir`, where Node looks
  * next. A workspace link in the top one that leads to the copy's own source stays as it is, outside what the step may read.
+ * GitLab #3386: a package in a node_modules folder at any depth of the copy is a package, not its source.
  */
 function mirrorCopyPackages(packages: { folder: string; modules: string[] }, runDir: string, workDir: string): void {
   for (const modules of packages.modules) {
     if (dirname(modules) === packages.folder) refuseUnstagedLinks(mirrorNodeModules(packages.folder, runDir).unresolvedWorkspacePkgs);
-    else mirrorNodeModules(dirname(modules), workDir);
+    else mirrorNodeModules(dirname(modules), workDir, { source: dirname(modules), copy: workDir });
   }
 }
 
@@ -2125,17 +2126,14 @@ function isOwnSource(root: string, rel: string): boolean {
 
 /** Re-run a suspect zero-completed survivor through native Vitest in a disposable copy. This is
  * a comparison oracle, not a reclassification as Killed: a suite-load error completed no tests,
- * so the effective report remains explicit RuntimeError/uncheckable. */
-function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["files"][string]["mutants"][number], report: StrykerReport, receiptArtifactPath?: string, comparisonRoot = targetDir): NativeMutationComparison | undefined {
-  if (report.config?.testRunner !== "vitest") return undefined;
+ * so the effective report remains explicit RuntimeError/uncheckable. 260-R2-1: `declined` is why no comparison was made,
+ * client-facing. */
+function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["files"][string]["mutants"][number], report: StrykerReport, receiptArtifactPath?: string, comparisonRoot = targetDir): NativeMutationComparison | { declined: string } {
+  if (report.config?.testRunner !== "vitest") return { declined: "that comparison is made for a Vitest suite only, and Stryker's report does not name Vitest as its test runner" };
   const sourcePath = resolve(comparisonRoot, file);
   const rel = relative(comparisonRoot, sourcePath);
-  const notCompared = (why: string): undefined => {
-    console.error(`⚠ M8: a surviving mutant of ${encodedTargetPath(file)} was not compared under native vitest: ${why}`);
-    return undefined;
-  };
   // GitLab #3386: only a source of the target itself is compared; any other entry is refused before anything is staged.
-  if (!isOwnSource(comparisonRoot, rel)) return notCompared("the file Stryker's report names is not one of the target's own source files");
+  if (!isOwnSource(comparisonRoot, rel)) return { declined: "the file Stryker's report names is not one of the target's own source files" };
 
   // GitLab #2448: one folder Harvey made holds the mutated copy (`run`) and vitest's result (`result`); it is the only
   // folder the sandboxed vitest may write. The result stays when no retained artifact took a copy of it.
@@ -2164,7 +2162,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
   const configOperand = typeof vitestConfig === "string" ? sourceOperand(vitestConfig) : undefined;
   if (testOperands.some((path) => !path) || (typeof vitestConfig === "string" && !configOperand)) {
     removeRunFolder(workDir);
-    return undefined;
+    return { declined: "a test file or the Vitest configuration Stryker's report names is not a file of the target" };
   }
   const args = ["run", ...(configOperand ? ["--config", configOperand] : []), ...(testOperands as string[]), "--reporter=json", `--outputFile=${resultPath}`];
   // GitLab #2525: the vitest --install put in the install copy, for a checkout folder with no packages of its own.
@@ -2186,7 +2184,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
   } catch (error) {
     removeRunFolder(workDir);
     // The comparison is an oracle beside Stryker's own result; without it the survivor keeps Stryker's report.
-    if (error instanceof ClientSandboxRefusal) return undefined;
+    if (error instanceof ClientSandboxRefusal) return { declined: error.message };
     throw error;
   }
   let exitCode: number | null = 0;
@@ -2199,7 +2197,8 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     copySource(comparisonRoot, runDir);
     if (fromCopy) mirrorCopyPackages(fromCopy, runDir, workDir);
     else mirrorForSuite(comparisonRoot, runDir);
-    const staged = join(runDir, rel);
+    // 260-R2-1: the copy recreates a link between two of the target's files, so the file it leads to is the one changed.
+    const staged = realPathOf(join(runDir, rel)) ?? join(runDir, rel);
     // GitLab #2521 (item 6): the source is the target's, so the bound the operator may lower for a child's files is not its.
     replaceChildFile(workDir, staged, applyReportedMutation(readChildFile(workDir, staged, CHILD_FILE_BYTE_LIMIT), mutant));
     const child = spawnSync(launch.file, launch.args, { cwd: runDir, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
@@ -2212,7 +2211,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     if (error instanceof RefusedTargetFileError) {
       launch.cleanup();
       removeRunFolder(workDir);
-      return notCompared("the copy the comparison runs in does not hold it");
+      return { declined: "the copy the comparison runs in holds no file there that Harvey may change" };
     }
     const failure = error as { code?: string; status?: number; signal?: string; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
     exitCode = typeof failure.status === "number" ? failure.status : null;
@@ -2620,7 +2619,7 @@ if (strykerExecution) {
 // GitLab #3312: before any score or finding is shaped, because this report supports neither.
 const nothingDetected = commandRunnerNothingDetected(rawReport, rootScopedComparison?.report);
 if (nothingDetected) emitAndExit(nothingDetected, `✗ M8: ${nothingDetected.moduleRecord.note}`);
-const nativeComparisons = new Map<string, NativeMutationComparison>();
+const nativeComparisons = new Map<string, NativeMutationComparison | { declined: string }>();
 // A replay proves only what its bound report contains. A live run can additionally reproduce a
 // suspect mutant with the native runner against an isolated copy of the same target and selection.
 if (strykerExecution) {
@@ -2628,10 +2627,9 @@ if (strykerExecution) {
     for (const mutant of fileReport.mutants) {
       if (mutant.status !== "Survived" || (Number.isSafeInteger(mutant.testsCompleted) && Number(mutant.testsCompleted) > 0)) continue;
       const nativeReportArtifact = receiptArtifactBesideOutput(`native-${sha256Text(`${file}\0${mutant.id}`).slice(0, 12)}.vitest.json`);
-      const comparison = rootScopedComparison
+      nativeComparisons.set(`${file}\0${mutant.id}`, rootScopedComparison
         ? compareMutantWithNativeVitest(`${rootScopedComparison.appRelative}/${file}`, mutant, rootScopedComparison.report, nativeReportArtifact, rootScopedComparison.root)
-        : compareMutantWithNativeVitest(file, mutant, rawReport, nativeReportArtifact);
-      if (comparison) nativeComparisons.set(`${file}\0${mutant.id}`, comparison);
+        : compareMutantWithNativeVitest(file, mutant, rawReport, nativeReportArtifact));
     }
   }
 }
