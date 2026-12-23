@@ -131,7 +131,7 @@ describe("curated rows delivered by the mechanical scan (#3260)", () => {
       expect(flat(text)).toContain("jsonwebtoken@8.5.1 (dev dependency)");
       expect(flat(text)).toContain("pinned version, no provenance check possible (1 of 1)");
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  }, 60_000);
+  });
 });
 
 // A Berry checksum is a property of the lockfile entry, which a curated row and an OSV row of one rollup share.
