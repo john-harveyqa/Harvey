@@ -119,29 +119,92 @@ describe("M9 not-assessed rows through the gate", () => {
   });
 
   const opaque = 'import { unstable_cache } from "next/cache";\nimport { load } from "./load";\nexport const get = unstable_cache(load, ["k"]);\n';
+  const leak = `export const mine = unstable_cache(async () => {
+  const supabase = createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  return supabase.from("notes").select("id").eq("user_id", user.id);
+}, ["notes"]);
+`;
+  const imports = 'import { unstable_cache } from "next/cache";\nimport { load } from "./load";\nimport { createClient } from "./db";\n';
+  const beside = 'export const other = unstable_cache(load, ["o"]);\n';
 
-  it("is unverifiable for cache bleed when the file's cached work became an imported callback", async () => {
-    const files = app(supabase, { "app/data.ts": opaque });
-    expect((await gate(finding("M9 — Cross-user cache bleed", "app/data.ts"), files)).status).toBe("unverifiable");
+  // A finding the engine really raised, with the report that carried it.
+  function raised(files: Record<string, string>, taxonomy: string): { found: Finding; report: Finding[] } {
+    const emitted = rows(files, "next");
+    const found = emitted.find((f) => f.taxonomy === taxonomy)!;
+    return { found, report: emitted.filter((f) => f !== found) };
+  }
+
+  it("closes a fixed cache leak beside an undecided call the report already listed in the same file", async () => {
+    const { found, report } = raised(app(supabase, { "app/data.ts": imports + leak + beside }), "M9 — Cross-user cache bleed");
+    expect(report.map((f) => f.taxonomy)).toContain("M9 — Cross-user cache bleed — not assessed");
+    expect((await gate(found, app(supabase, { "app/data.ts": imports + leak + beside }), report)).status).toBe("persistent");
+    expect((await gate(found, app(supabase, { "app/data.ts": imports + beside }), report)).status).toBe("resolved");
   });
 
-  it("closes cache bleed when the only undecided call was already delivered in another file", async () => {
+  it("is unverifiable for cache bleed when the finding's own cached work became an imported callback", async () => {
+    const { found, report } = raised(app(supabase, { "app/data.ts": imports + leak + beside }), "M9 — Cross-user cache bleed");
+    const moved = app(supabase, { "app/data.ts": imports + 'export const mine = unstable_cache(load, ["notes"]);\n' + beside });
+    expect((await gate(found, moved, report)).status).toBe("unverifiable");
+  });
+
+  it("closes cache bleed when the only undecided call is in another file", async () => {
     const files = app(supabase, { "app/other.ts": opaque, "app/data.ts": "export const a = 1;\n" });
-    const delivered = rows(files, "next");
-    expect((await gate(finding("M9 — Cross-user cache bleed", "app/data.ts"), files, delivered)).status).toBe("resolved");
-    expect((await gate(finding("M9 — Cross-user cache bleed", "app/data.ts"), files)).status).toBe("unverifiable");
+    expect((await gate(finding("M9 — Cross-user cache bleed", "app/data.ts"), files, rows(files, "next"))).status).toBe("resolved");
   });
 
-  const library = 'import retry from "p-retry";\nexport async function GET() { return retry(() => fetch("https://a.example")) }\n';
-  const plain = 'export async function GET() { return new Response("ok") }\n';
+  const route = "app/api/a/route.ts";
+  const handler = (loop: string, extra = "") => `import { ids } from "./ids";
+export async function POST() {
+  ${extra}
+  ${loop} {
+    try { return await fetch("https://a.example"); } catch {}
+  }
+}
+`;
+  const fanOut = "await Promise.all(ids.map((id) => fetch(id)));";
+  const library = 'import retry from "p-retry";\nexport async function POST() { return retry(() => fetch("https://a.example")) }\n';
 
-  it("is unverifiable for uncapped retry when the finding's own handler now delegates to a retry library", async () => {
-    const files = app(supabase, { "app/api/a/route.ts": library });
-    expect((await gate(finding("M9 — Uncapped retry/fan-out", "app/api/a/route.ts"), files)).status).toBe("unverifiable");
+  it("closes a capped retry loop beside a fan-out the report already counted", async () => {
+    const before = app(supabase, { [route]: handler("while (true)", fanOut) });
+    const { found, report } = raised(before, "M9 — Uncapped retry/fan-out");
+    expect(report.find((f) => f.taxonomy === "M9 — Uncapped retry/fan-out — scope")?.coverageClass).toBe("core-not-run");
+    expect((await gate(found, before, report)).status).toBe("persistent");
+    expect((await gate(found, app(supabase, { [route]: handler("for (let i = 0; i < 3; i++)", fanOut) }), report)).status).toBe("resolved");
   });
 
-  it("closes uncapped retry when the undecided handler is a different file", async () => {
-    const files = app(supabase, { "app/api/a/route.ts": plain, "app/api/b/route.ts": library });
-    expect((await gate(finding("M9 — Uncapped retry/fan-out", "app/api/a/route.ts"), files)).status).toBe("resolved");
+  it("is unverifiable for uncapped retry when a report with no gap gets a retry library in the finding's handler", async () => {
+    const { found, report } = raised(app(supabase, { [route]: handler("while (true)") }), "M9 — Uncapped retry/fan-out");
+    expect((await gate(found, app(supabase, { [route]: library }), report)).status).toBe("unverifiable");
+  });
+
+  it("closes uncapped retry when the new undecided handler is a different file", async () => {
+    const { found, report } = raised(app(supabase, { [route]: handler("while (true)") }), "M9 — Uncapped retry/fan-out");
+    const after = app(supabase, { [route]: handler("for (let i = 0; i < 3; i++)"), "app/api/b/route.ts": library });
+    expect((await gate(found, after, report)).status).toBe("resolved");
+  });
+});
+
+describe("M9 rows of one scope in a monorepo (245-R1-1)", () => {
+  const next = JSON.stringify({ name: "web", dependencies: { next: "14.2.0", "@supabase/supabase-js": "2.0.0" } });
+  const page = (dynamic: string) => `import { cookies } from "next/headers";
+export const dynamic = "${dynamic}";
+export default function Page() { return <p>{cookies().get("a")?.value}</p> }
+`;
+  const roots: [string, Record<string, string>][] = [["vite", { vite: "5.0.0" }], ["remix", { "@remix-run/react": "2.0.0" }], ["astro", { astro: "4.0.0" }]];
+  const repo = (dependencies: Record<string, string>, dynamic: string) => ({
+    "package.json": JSON.stringify({ name: "root", workspaces: ["apps/*"], devDependencies: dependencies }),
+    "apps/web/package.json": next,
+    "apps/web/app/page.tsx": page(dynamic),
+    "src/main.tsx": clean,
+  });
+  const taxonomy = "M9 — Unsafe route segment config";
+
+  it.each(roots)("closes a real fix in a Next workspace under a %s root, and still withholds a root file", async (_name, dependencies) => {
+    const found = detectAppRouterFindings(sources({ "app/page.tsx": page("force-static") }), "next").find((f) => f.taxonomy === taxonomy)!;
+    const inWeb = { ...found, location: `apps/web/${found.location}` };
+    expect((await gate(inWeb, repo(dependencies, "force-static"))).status).toBe("persistent");
+    expect((await gate(inWeb, repo(dependencies, "force-dynamic"))).status).toBe("resolved");
+    expect((await gate(finding(taxonomy, "src/main.tsx"), repo(dependencies, "force-dynamic"))).status).toBe("unverifiable");
   });
 });

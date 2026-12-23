@@ -18,7 +18,7 @@
 // withheld with the producer named — `unverifiable`, never `resolved`.
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
-import { detectAppRouterFindings } from "../detectors/app-router.js";
+import { detectAppRouterFindings, owningWorkspace } from "../detectors/app-router.js";
 import { detectPerfCodeFindings, reactCompilerEnabled } from "../detectors/perf-code.js";
 import { notAssessedCheckNote, type BoundaryAdapter, type M9Check } from "../detectors/boundary-model.js";
 import { fileOfLocation } from "./produce-plan.js";
@@ -46,11 +46,12 @@ interface UncheckedInput {
   emitted: readonly Finding[];
   sources: SourceInput[];
   targetDir: string;
-  delivered: readonly Pick<Finding, "taxonomy" | "location">[];
+  /** Empty for a lone re-run, which has no report to compare with. */
+  delivered: readonly Pick<Finding, "taxonomy" | "location" | "coverageClass">[];
 }
 
 // A `method-limit` row states what a check that ran does not reach; every other class, and no class, is a check that did not run.
-const notRunRows = (rows: readonly Finding[]): Finding[] => rows.filter((f) => f.coverageClass !== "method-limit");
+const notRunRows = <R extends Pick<Finding, "coverageClass">>(rows: readonly R[]): R[] => rows.filter((f) => f.coverageClass !== "method-limit");
 const named = (rows: readonly Finding[]): string[] => rows.map((f) => `${f.id}: ${f.title}`);
 
 // perf-code emits these only with React Compiler confirmed on; a flag turned off, or set from a variable, silences them.
@@ -95,19 +96,21 @@ function appRouterRowCovers(row: Finding, taxonomy: string): boolean {
 function appRouterUnchecked({ taxonomy, file, emitted, sources, targetDir, delivered }: UncheckedInput): readonly string[] {
   return named(notRunRows(emitted).filter((row) => {
     if (!appRouterRowCovers(row, taxonomy)) return false;
-    // This row lists the call sites it could not decide. It covers this file, or a file no delivered row of it named.
+    // This row lists the call sites it could not decide. Only a site the report did not already list in this file is a new gap.
     if (row.taxonomy === "M9 — Cross-user cache bleed — not assessed") {
-      const sites = (location: string): string[] => location.split(", ").map(fileOfLocation);
-      const before = new Set(delivered.filter((d) => d.taxonomy === row.taxonomy).flatMap((d) => sites(d.location)));
-      return sites(row.location).some((at) => at === file || !before.has(at));
+      const here = (rows: typeof delivered): number =>
+        rows.filter((r) => r.taxonomy === row.taxonomy).flatMap((r) => r.location.split(", ")).filter((at) => fileOfLocation(at) === file).length;
+      return delivered.length > 0 && here([row]) > here(delivered);
     }
-    // This row counts the whole target's handlers, and each is judged from its own file: ask about this one.
+    // This row's counts are target-wide, so a new gap shows only where the report counted none and this file alone now has one.
     if (row.taxonomy === "M9 — Uncapped retry/fan-out — scope") {
+      if (delivered.length === 0 || notRunRows(delivered).some((d) => d.taxonomy === row.taxonomy)) return false;
       return notRunRows(runAppRouter(sources.filter((s) => s.path === file), targetDir)).some((f) => f.taxonomy === row.taxonomy);
     }
-    // Next's return-value leak check runs on every data layer, so a finding delivered beside this row did not come from the skipped one.
-    if (row.taxonomy === "M9 — Server→client data leak — not assessed" && delivered.some((d) => d.taxonomy === row.taxonomy && d.location === row.location)) return false;
-    return row.location === "(whole target)" || file.startsWith(`${row.location}/`);
+    // Next's return-value leak check runs on every data layer: only a report without this row shows the finding came from the skipped one.
+    if (row.taxonomy === "M9 — Server→client data leak — not assessed" && (delivered.length === 0 || delivered.some((d) => d.taxonomy === row.taxonomy && d.location === row.location))) return false;
+    // A row's scope is the workspace whose own pass emitted it; "(whole target)" covers only the files no such workspace owns.
+    return row.location === (owningWorkspace(nonNextWorkspaces(targetDir), file)?.rel ?? "(whole target)");
   }));
 }
 
