@@ -1139,4 +1139,27 @@ describe("the remaining quoted path forms (GitLab #3314)", () => {
       else process.env.HOME = home;
     }
   });
+
+  // 240-R1-1, 240-S1-1: the same home directory written with a backslash before each slash, reached
+  // by a run that opened at an earlier root, was cut at the space.
+  it.each([
+    ["a bare user-directory root and a written-out line break", "\\/home\\n"],
+    ["a bare user-directory root", "\\/home"],
+    ["an escaped-slash user directory that starts with an escape, in a path list", "\\/Users\\/\\u00e9" + "milie\\/bin:"],
+    ["a temp file after an erase-line sequence, in a path list", "\u001b[2K/tmp/x.log:"],
+    ["an escaped-slash temp root", "\\/tmp"],
+  ])("takes this machine's home directory whole when its name holds a space, written with escaped slashes after %s", (_name, before) => {
+    const home = process.env.HOME;
+    process.env.HOME = "/Users/" + "Some One";
+    try {
+      const own = process.env.HOME.replaceAll("/", "\\/");
+      const sent = publishable([{ id: "9-R1-1", body: `{"out":"${before}${own}\\/work"} done` }], []).sent[0];
+      expect(sent).not.toContain("One");
+      expect(sent).not.toContain("work");
+      expect(sent.endsWith('"} done')).toBe(true);
+    } finally {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
+  });
 });

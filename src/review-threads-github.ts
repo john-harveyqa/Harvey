@@ -142,10 +142,14 @@ function localPathRe(afterEscape: boolean): RegExp {
   const open = `(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbfv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}))|${control})`;
   // A run ends at a stop character, but this machine's own home or temp root may hold one (a space
   // in an account name). Met inside a run that opened earlier, such a root is taken whole, as the
-  // narrow form takes it when the run opens there (GitLab #3314).
-  const whole = [homedir(), tmpdir()].filter((root) => root.length > 1 && new RegExp(`[${PATH_STOP}]`).test(root)).map(escapeRe);
+  // narrow form takes it when the run opens there, in either spelling of its slashes (GitLab #3314,
+  // 240-R1-1, 240-S1-1).
+  const whole = [homedir(), tmpdir()].filter((root) => root.length > 1 && new RegExp(`[${PATH_STOP}]`).test(root)).map((root) => escapeRe(root).replaceAll("/", "\\\\{0,8}/"));
   const rest = whole.length ? `(?:${whole.join("|")}|[^${PATH_STOP}])*` : `[^${PATH_STOP}]*`;
-  return new RegExp(`${open}(?:${[...plain, ...escaped].join("|")})(?=[/\\\\${PATH_STOP}]|$)${rest}`, "g");
+  // A bare `/home` or `/Users` directly before such a root must not take the root's first piece as
+  // its own directory name, or the run would again end at the stop character.
+  const bare = whole.length ? [`\\\\{0,8}/(?:Users|home|Volumes)(?=${whole.join("|")})`] : [];
+  return new RegExp(`${open}(?:${[...bare, ...plain, ...escaped].join("|")})(?=[/\\\\${PATH_STOP}]|$)${rest}`, "g");
 }
 
 function replaceLocalPaths(text: string, afterEscape = true): { text: string; count: number } {
