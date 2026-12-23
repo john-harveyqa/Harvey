@@ -353,14 +353,14 @@ describe("cover tenant-isolation pill (#1067)", () => {
       : { module: "M2", name: "Local pen-test", status, reason: "no local stack was stood up" },
   ];
 
-  it("claims verified only when M2 actually ran", () => {
-    expect(tenantIsolationPill(ledger("ran"))).toContain(">verified<");
+  it("says the checks ran in full only when M2 actually ran", () => {
+    expect(tenantIsolationPill(ledger("ran"))).toBe('<span class="pill">tenant-isolation checks ran in full</span>');
   });
 
   for (const status of ["partial", "requires-live-run"] as const) {
     it(`withdraws the claim and names the reason when M2 is ${status}`, () => {
       const pill = tenantIsolationPill(ledger(status));
-      expect(pill).not.toContain(">verified<");
+      expect(pill).not.toContain("ran in full");
       expect(pill).toContain("NOT verified this engagement");
       expect(pill).toContain(`M2 ${status}`);
       expect(pill).toContain("see Module coverage");

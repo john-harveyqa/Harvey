@@ -418,7 +418,7 @@ export function reconcileReadinessDiffHtml(input, current, html) {
 // (a hand-authored legacy doc) means no basis for the claim, so it is not made.
 export function tenantIsolationPill(coverage) {
   const short = shortTenantScope(coverage);
-  if (short.length === 0) return '<span class="pill">verified</span>';
+  if (short.length === 0) return '<span class="pill">tenant-isolation checks ran in full</span>';
   return `<span class="pill pill-unverified">NOT verified this engagement — ${esc(short.map((entry) => entry.why).join("; "))}; see Module coverage</span>`;
 }
 
