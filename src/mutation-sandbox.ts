@@ -413,6 +413,13 @@ export function mirrorEveryNodeModules(source: string, copy: string, mirrored: s
       return [];
     }
   };
+  const nativeReal = (path: string): string | undefined => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return undefined;
+    }
+  };
   let trees: string[] | undefined;
   const opened = (): string[] => (trees ??= suiteReadAccess([source]).readTrees);
   const walk = (rel: string): void => {
@@ -426,11 +433,13 @@ export function mirrorEveryNodeModules(source: string, copy: string, mirrored: s
       // sandbox opens (the target, or the node_modules of a folder above it) is mirrored, and so is every link when the
       // caller passes no `outside`. The root's link is mirrored wherever it leads, as before this walk existed; the
       // sandboxed run refuses one that leads outside before any suite starts (packagesOutsideAccess).
-      // 239-S4-1: `entry.path` is itself a link, so a real path equal to it is one that did not resolve (a chain through
-      // a path longer than the system allows still lists). Such a link is judged outside, never inside.
+      // 239-S4-1, 239-S5-1: the link is judged by the operating system's own answer (`realpathSync.native`), which is
+      // the folder a listing would read. Node's own resolver collapses `..` as text before following the link in front
+      // of it, so `<link>/..` read as inside while the system listed the parent of wherever the link led. A link that
+      // does not resolve (a chain through a path longer than the system allows still lists) is judged outside.
       if (linkedModules && rel !== "" && also.outside !== undefined) {
-        const real = realOrSelf(entry.path);
-        if (real === entry.path || !opened().some((tree) => within(tree, real))) {
+        const real = nativeReal(entry.path);
+        if (real === undefined || !opened().some((tree) => within(nativeReal(tree) ?? tree, real))) {
           also.outside(entry.path);
           linkedModules = false;
         }

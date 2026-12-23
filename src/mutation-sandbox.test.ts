@@ -562,7 +562,24 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
 
   // 239-S4-1: a link whose chain passes through a folder with an absolute path over the system's limit still lists,
   // but its real path does not resolve. Judging it by its own path, which is inside the source, would mirror it.
-  it("treats a member's node_modules link whose real path does not resolve as outside", () => {
+  // 239-S5-1: Node's own resolver reads `<link>/..` as the link's parent folder, inside the source; the system follows
+  // the link first, so a listing reads the parent of wherever it leads.
+  it("judges a member's node_modules link by where the system follows it, not by its text", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    for (const dir of ["source/packages/foo", "source/vendor/node_modules", "elsewhere/inner", "elsewhere/private-name"]) mkdirSync(join(base, dir), { recursive: true });
+    symlinkSync(join(base, "elsewhere", "inner"), join(source, "vendor", "node_modules", "hop"));
+    symlinkSync("../../vendor/node_modules/hop/..", join(source, "packages", "foo", "node_modules"));
+    expect(readNamesSafe(join(source, "packages", "foo", "node_modules"))).toContain("private-name");
+    const outside: string[] = [];
+    const copy = join(base, "copy");
+    mirrorEveryNodeModules(source, copy, [], true, { linked: true, outside: (folder) => outside.push(folder) });
+    expect(outside).toEqual([join(source, "packages", "foo", "node_modules")]);
+    expect(existsSync(join(copy, "packages", "foo", "node_modules"))).toBe(false);
+  });
+
+  // The path-length limit this needs is macOS's (1024 bytes); Linux resolves the same chain.
+  it.runIf(process.platform === "darwin")("treats a member's node_modules link whose real path does not resolve as outside", () => {
     const { base } = fresh();
     const source = join(base, "source");
     mkdirSync(join(source, "packages", "foo"), { recursive: true });

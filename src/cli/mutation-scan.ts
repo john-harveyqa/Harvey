@@ -1459,8 +1459,9 @@ if (stubCheck) {
     const unresolved = mirrorEveryNodeModules(targetDir, copyDir, [], true, {
       linked: true,
       unreadable: (folder) => { recordUnreadable(targetDir, folder, true); },
-      // 239-R4-1: only a sandboxed suite has a read boundary to keep; with the sandbox off every link is mirrored, as on main.
-      ...(clientSandbox().kind === "seatbelt" ? { outside: (folder: string) => { linksNotMirrored.push(relative(targetDir, folder).split(sep).join("/")); } } : {}),
+      // 239-R4-1, 239-S5-2: only a host with a sandbox has a read boundary to keep, and one whose sandbox did not start
+      // keeps it too; with no sandbox every link is mirrored, as on main.
+      ...(clientSandbox().kind !== "none" ? { outside: (folder: string) => { linksNotMirrored.push(relative(targetDir, folder).split(sep).join("/")); } } : {}),
     });
     if (linksNotMirrored.length) console.error(`M8 stub-check: ${linksNotMirrored.length} node_modules link(s) lead outside what the client-code sandbox opens and were not mirrored into the copy: ${linksNotMirrored.join(", ")}`);
     if (unresolved.length) throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy: ${unresolved.join(", ")}`);
