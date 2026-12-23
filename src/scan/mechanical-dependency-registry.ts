@@ -449,26 +449,17 @@ const unreadableNestedManifests = (nested: readonly NestedSupply[]): string[] =>
 
 // GitLab #3279: lockfileSyncUnits asks whether a lockfile records a name. This asks, of the units it calls recorded,
 // whether the declaring manifest's own entry lists the name at all.
-function judgeByImporter(context: DependencyInput["context"], units: readonly LockfileSyncUnit[]): JudgedSyncUnit[] {
+function judgeByImporter(context: DependencyInput["context"], importers: ReturnType<typeof lockfileRecords>, units: readonly LockfileSyncUnit[]): JudgedSyncUnit[] {
   const names = new Map(context.workspace.manifests.map((manifest) => [manifest.label, manifest.name]));
-  const read = new Map<string, LockfileImporters>();
   const unlisted = (unit: LockfileSyncUnit): boolean => {
-    // Reading a client's files must never end the scan: a failure leaves the name-level answer.
-    try {
-      const records = read.get(unit.lockfile) ?? readLockfileImporters(context.legacyAdapterRoot(), unit.lockfile);
-      read.set(unit.lockfile, records);
-      const from = posix.relative(posix.dirname(unit.lockfile), posix.dirname(unit.manifest));
-      // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own.
-      const importerName = names.get(unit.manifest);
-      // An importer's entry may list a `jsr:` alias under either name.
-      const jsrName = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1];
-      return [unit.name, ...(jsrName ? [jsrName] : [])].every((name) => {
-        const answer = records.recordFor({ dir: from, name, specifiers: [unit.range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) }, []);
-        return answer.state === "unrecorded" && answer.unlisted === true;
-      });
-    } catch {
-      return false;
-    }
+    // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own.
+    const importerName = names.get(unit.manifest);
+    // An importer's entry may list a `jsr:` alias under either name.
+    const jsrName = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1];
+    return [unit.name, ...(jsrName ? [jsrName] : [])].every((name) => {
+      const answer = importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers: [unit.range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) });
+      return answer.state === "unrecorded" && answer.unlisted === true;
+    });
   };
   return units.map((unit) => (unit.recorded && unlisted(unit) ? { ...unit, elsewhere: true } : unit));
 }
@@ -484,7 +475,8 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames, curatedClaims } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));
   const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths);
   const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);
-  const lockfileSync = judgeByImporter(input.context, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
+  const importers = lockfileRecords(input.context.legacyAdapterRoot());
+  const lockfileSync = judgeByImporter(input.context, importers, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
   const nestedManifests: NestedManifests = new Map();
   const { roots: curatedRoots, unrooted } = nestedCuratedRoots(input, inventory, nestedManifests, lockfileLess.manifests, rootLabels);
@@ -502,7 +494,6 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   for (const manifest of unreadableNestedManifests(nested)) if (!license.declaredFrom.unreadable.includes(manifest)) license.declaredFrom.unreadable.push(manifest);
   // A member that is also a lockfile root is judged by that root's call, from its own lockfile.
   const owned = new Set(curatedRoots.map((root) => root.manifest));
-  const importers = lockfileRecords(input.context.legacyAdapterRoot());
   const tree = input.context.dependencyTree;
   // What the lockfile records for `name` as `label` declares it; nothing for a declaration only a peer section holds.
   const recordOf = (lock: ResolvedTree, manifest: string, manifests: WorkspaceManifests, label: string, name: string): ImporterRecord | undefined => {
@@ -583,7 +574,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
 
 // GitLab #3268: what each lockfile records per importer, read once per lockfile. `lock.source` is the lockfile's path
 // from the scanned root, and a manifest's importer is its directory relative to the lockfile's.
-function lockfileRecords(scanRoot: string): (lock: ResolvedTree, manifest: string, declaration: Omit<ImporterDeclaration, "dir">) => ImporterRecord {
+function lockfileRecords(scanRoot: string): (lock: Pick<ResolvedTree, "source" | "candidates">, manifest: string, declaration: Omit<ImporterDeclaration, "dir">) => ImporterRecord {
   const read = new Map<string, LockfileImporters>();
   return (lock, manifest, declaration) => {
     // Reading a client's lockfile must never end the scan: a failure leaves the declaration named, not judged.
