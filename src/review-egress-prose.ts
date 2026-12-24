@@ -126,6 +126,53 @@ function plainAfter(text: string, random: readonly number[], end: number, below:
   return plainWords(found) && !(SHA.test(first) && /\d/.test(first)) && !random.some((at) => at >= windowEnd && at < readTo);
 }
 
+// GitLab #3402 (operator ruling 2026-12-23): `src/secret-spawn-policy.json: read the diff only` names a
+// file, not a key and its value. A repository file is recognised by its spelling alone, with no read of the
+// disk: path segments of letters, digits, `_`, `-` and `.`, ending in one of these source, config, doc or
+// data extensions. `.env`, key and certificate extensions are absent, and so is a backslash or a drive
+// letter. The name must open the text or follow a space, a bracket or a quote, so no part of a URL counts.
+const FILE_TYPE = "(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonl|ndjson|md|mdx|yml|yaml|toml|txt|csv|sql|sh|py|rb|go|rs|java|kt|cs|php|swift|html|css|scss|xml|tf|vue|svelte|astro|prisma|snap|lock|svg)";
+const SEGMENT = "\\.?[A-Za-z0-9_][\\w-]*(?:\\.[\\w-]+)*";
+const FILE_COLON = new RegExp(`(?<![^\\s("'\`\\[])((?:${SEGMENT}/)*${SEGMENT}\\.${FILE_TYPE})(:)(?=[ \\t\\r\\n]|$)`, "dg");
+const DOTENV = /(?:^|[/.])env(?:[/.]|$)/i;
+// A longer remainder is left refused, which also keeps one long line of many names linear.
+const LONGEST_REMAINDER = 4000;
+
+// A sentence, not a value: it opens on a word, its first four words are plain and hold a function word, and
+// nothing on the rest of the line is spelled the way a password or a token is.
+function isSentence(line: string): boolean {
+  const { found } = words(line, 0, line.length, WINDOW);
+  const first = found[0] ?? "";
+  return found.length === WINDOW && /^[A-Za-z]/.test(first) && !(SHA.test(first) && /\d/.test(first))
+    && FUNCTION_WORD.test(found.join(" ")) && plainWords(found) && readsAsProse(line) && !line.split(/\s+/).some(looksRandom);
+}
+
+// Whether the text from `from`, just past a file name's colon, is a sentence or nothing. A YAML block or a
+// wrapped value shows as an indented next line, a line of one word or a line that is not prose, so all stay
+// refused. When the colon
+// ends its line, the sentence is looked for on the next one.
+function saysProse(text: string, from: number, below: boolean): boolean {
+  const ahead = text.slice(from, from + LONGEST_REMAINDER + 1);
+  const [line = "", ...later] = ahead.split(/\r\n|[\n\r\u2028\u2029]/);
+  const next = later.find((l) => /[\p{L}\p{N}]/u.test(l));
+  if (ahead.length > LONGEST_REMAINDER && !later.length) return false;
+  if (!line.trim()) return next === undefined || (!/^[ \t]/.test(next) && isSentence(next));
+  if (below && next !== undefined && (/^[ \t]/.test(next) || words(next, 0, next.length, 2).found.length === 1 || !readsAsProse(next))) return false;
+  return isSentence(line);
+}
+
+// The colon of each file name that a sentence follows. A name that opens an indented line reads as a key
+// in a quoted block, so it stays refused.
+function fileColons(text: string, below: boolean): [number, number][] {
+  return [...text.matchAll(FILE_COLON)].flatMap((m) => {
+    const [from, to] = m.indices![2]!;
+    let start = m.index;
+    while (start > 0 && (text[start - 1] === " " || text[start - 1] === "\t")) start--;
+    const indentedKey = start < m.index && (start === 0 ? false : /[\n\r\u2028\u2029]/.test(text[start - 1]!));
+    return !DOTENV.test(m[1]!) && !indentedKey && saysProse(text, to, below) ? [[from, to] as [number, number]] : [];
+  });
+}
+
 const blank = (text: string, spans: readonly (readonly [number, number])[], filler: string): string =>
   spans.reduce((out, [from, to]) => out.slice(0, from) + filler.repeat(to - from) + out.slice(to), text);
 
@@ -138,11 +185,12 @@ export function blankProse(text: string, below = true): string {
   const spans: [number, number][] = [];
   for (const re of PROSE) for (const m of text.matchAll(re)) spans.push([...m.indices![1]!]);
   for (const m of text.matchAll(REVIEW_PASS)) if (FUNCTION_WORD.test(m[3]!)) spans.push([...m.indices![1]!]);
-  if (!spans.length) return text;
+  const colons = fileColons(text, below);
+  if (!spans.length) return blank(text, colons, ".");
   const spaced = blank(text, spans, " ");
   // Found once, since one long line may hold many constructs.
   const random = [...spaced.matchAll(/\S+/g)].filter((m) => looksRandom(m[0])).map((m) => m.index);
-  return blank(text, spans.filter(([, to]) => plainAfter(spaced, random, to, below)), ".");
+  return blank(text, [...spans.filter(([, to]) => plainAfter(spaced, random, to, below)), ...colons], ".");
 }
 
 // An answer-key row id (`P-SECRET-ROUTE-CONFIG-NUXT-SERVER-NOCONFIG-LOW`): capitals in words of

@@ -451,3 +451,99 @@ describe("token prefixes before JWT or PEM", () => {
     expect(comments).toHaveLength(0);
   });
 });
+
+// GitLab #3402: a repository file name before a colon names a file. Each row below is released only by
+// the file-name rule, and its neighbour in the second table differs where a value would show.
+const POLICY = "src/secret-spawn-policy.json";
+const SECRETS = "config/secrets.yml";
+const WORDS = "the value of it is";
+
+const FILE_HARMLESS: [string, string][] = [
+  ["a path, a colon and a sentence", `${POLICY}: read the re-stamped rows and visible reasons only; the fingerprints were not recomputed.`],
+  ["a bare file name", `secrets.yml: read in the diff only`],
+  ["a file in a dot directory", `.github/secrets-check.yml: read the diff and nothing else`],
+  ["a sentence citing a command and a short sha", `${POLICY}: only the two rows of \`git diff\` at 6c491d77 changed`],
+  ["a name in backticks before the colon's sentence", `(\`${POLICY}: not read line by line.\`)`],
+  ["a name that opens a list item", `- ${POLICY}: not read line by line.`],
+  ["a colon that ends its line before a sentence", `both rows are in ${POLICY}:\nthe reasons and the dispositions did not change`],
+  ["two files in one string", `${POLICY}: read in the diff only. ${SECRETS}: not read at all.`],
+  ["two files in one string, reversed", `${SECRETS}: not read at all. ${POLICY}: read in the diff only.`],
+  ["a line number", `the row is at ${POLICY}:2865 and was read`],
+  ["a line range", `the rows at ${POLICY}:2865-2870 were read`],
+];
+
+const YAML_BLOCK = "```yaml\nconfig:\n";
+const FILE_REFUSED: [string, string][] = [
+  ["a long unbroken token", `${SECRETS}: ${TOKEN}`],
+  ["a base64 value of secret length", `${SECRETS}: ${"QUJDREVGR0hJSktMTU5PUFFS" + "U1RVVldYWVo0"}`],
+  ["a hex value of secret length", `${SECRETS}: ${"0f9a3c5e7b1d".repeat(3)}`],
+  ["a quoted string", `${SECRETS}: "correct horse battery staple of mine"`],
+  ["an assignment after the colon", `${SECRETS}: ${PASS}word=${TOKEN}`],
+  ["one lower-case word", `${SECRETS}: sunshine`],
+  ["a sentence of three words", `${SECRETS}: the old one`],
+  ["a passphrase with no function word", `${SECRETS}: correct horse battery staple`],
+  ["a short sha where the value would stand", `${SECRETS}: ${"de4db33" + "f0"} is the value of it`],
+  ["a number where the value would stand", `${SECRETS}: 48151623 is the value of it`],
+  ["a short number where the value would stand", `${SECRETS}: 4815 is the value of it`],
+  ["a camel-case word among the first four words", `${SECRETS}: the ${"correct" + "Horse"} of it`],
+  ["words and numbers joined at random-token length", `${SECRETS}: ${WORDS} ${"Correct" + "Horse-Battery-42"}`],
+  ["a mixed token among the first four words", `${SECRETS}: the ${TOKEN} of it`],
+  ["a short mixed token later in the sentence", `${SECRETS}: ${WORDS} ${"hun" + "ter2xy"} today`],
+  ["a word holding symbols later in the sentence", `${SECRETS}: ${WORDS} ${"p@ss" + "w!rd"} today`],
+  ["a random-looking token at the end of the sentence", `${SECRETS}: ${WORDS} ${"Zq8x" + "Y2wVuT6s"}`],
+  ["a URL with credentials in the sentence", `${SECRETS}: ${WORDS} postgres://admin:${"hun" + "ter2xy"}@db:5432/app`],
+  ["a sentence with a one-word line after it", `${SECRETS}: ${WORDS}\nsunshine`],
+  ["a sentence with a wrapped value on the next line", `${SECRETS}: ${WORDS}\nnow ${"hun" + "ter2xy"}`],
+  ["a sentence with an indented line after it", `${SECRETS}: ${WORDS}\n  folded onto this line`],
+  ["a colon ending its line before one word", `${SECRETS}:\nsunshine`],
+  ["a colon ending its line before an indented sentence", `${SECRETS}:\n  ${WORDS} sunshine`],
+  ["a YAML key in a quoted block", `${YAML_BLOCK}  secrets.yml: the quick brown fox of\n\`\`\``],
+  ["a YAML block scalar in a code block", "```yaml\nsecrets.yml: |\n  sunshine and roses\n```"],
+  ["a dotenv file", `config/secrets.env: ${WORDS} sunshine`],
+  ["a dotenv name with a data extension", `config/secrets.env.json: ${WORDS} sunshine`],
+  ["a dot-env directory", `.env/secrets.json: ${WORDS} sunshine`],
+  ["an extension that is not on the list", `config/secrets.prod: ${WORDS} sunshine`],
+  ["a Windows drive path", `C:\\cfg\\secrets.json: ${WORDS} sunshine`],
+  ["a Windows drive path with forward slashes", `C:/cfg/secrets.json: ${WORDS} sunshine`],
+  ["a URL ending in a file name", `https://host.example/secrets.json: ${WORDS} sunshine`],
+  ["a space before the colon", `${SECRETS} : ${WORDS} sunshine`],
+  ["an equals sign in place of the colon", `${SECRETS}= ${WORDS} sunshine`],
+  ["a credential name after a released file name", `${POLICY}: read in the diff only. api_key: ${TOKEN}`],
+  ["a credential name in front of the file name", `api_key: ${POLICY}: read in the diff only`],
+  ["a sentence too long to read whole", `${SECRETS}: ${"the rows and reasons ".repeat(200)}`],
+];
+
+describe("a repository file name before a colon (GitLab #3402)", () => {
+  it.each(FILE_HARMLESS)("posts %s unchanged", (_name, summary) => {
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it.each(FILE_REFUSED)("refuses %s", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(summary), [])).toThrow(/refusing to publish/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it("releases the file name in a thread body as well", () => {
+    const body = `not examined:\n\n${POLICY}: read in the diff only\n${SECRETS}: not read at all`;
+    expect(publishable([{ id: "x", body }], []).sent).toEqual([body]);
+  });
+
+  it("still refuses a held value in the sentence", () => {
+    const held = "sun" + "shine-and-roses";
+    expect(() => publishable([{ id: "x", body: `${POLICY}: ${WORDS} ${held}` }], [held])).toThrow(/this environment's credential value/);
+  });
+
+  it("still refuses a file name used as a verdict key", () => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, { ...verdict("clean"), [SECRETS]: "read in the diff only" }, [])).toThrow(/credential-named key/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it("leaves a shape the rule does not release to the recorded override", () => {
+    const phrase = "369 tests passed";
+    const body = `${POLICY}: ${phrase}`;
+    expect(() => publishable([{ id: "x", body }], [])).toThrow(/credential-named value/);
+    expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] })).toMatchObject({ sent: [body], lifted: [[phrase]] });
+  });
+});
