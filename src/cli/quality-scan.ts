@@ -432,6 +432,11 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
     if (inside.length + notRead < dirs.length) {
       refusal ??= "the knip setting workspaces matches a folder that links outside the project, which this scan does not apply, so the dead-code pass was not run; remove the link or the key in the project's knip configuration";
     }
+    // A configuration above the target with a match not read takes no members, as a failed expansion does.
+    if (!quote && notRead > 0) {
+      knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed`);
+      return { dirs: [], ...(refusal ? { refusal } : {}) };
+    }
     return { dirs: inside.map((dir) => resolve(root, dir)), ...(refusal ? { refusal } : {}) };
   } catch (err) {
     // GitLab #3379: an expansion a long path cut short has matches nobody judged, so the configuration is refused.

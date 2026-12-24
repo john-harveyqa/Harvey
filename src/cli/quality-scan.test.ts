@@ -2507,6 +2507,22 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     }
   }, 180_000);
 
+  it.skipIf(process.platform !== "darwin")("assesses a member on its own when a configuration above it has a folder that is not read", async () => {
+    const { fixture, repo, sibling } = knipFixture("knip.json", { workspaces: { "pkgs/*": {}, "deep/*/*/*/*/*": {} } });
+    const member = join(repo, "pkgs", "a");
+    write(member, "package.json", JSON.stringify({ name: "member", private: true }));
+    write(member, "src/index.ts", "export const a = 1;\n");
+    write(member, "src/dead.ts", "export const dead = 1;\n");
+    mkdirSync(join(repo, "deep"));
+    const remove = plantOverlongFolders(join(repo, "deep"));
+    try {
+      const { findings } = await scan(member, fixture, watchedKnip(fixture, sibling).preload);
+      expect(findings).toContainEqual(expect.objectContaining({ id: "M5-01", location: expect.stringMatching(/src\/dead\.ts$/) }));
+    } finally {
+      remove();
+    }
+  }, 180_000);
+
   async function plainScan(target: string, fixture: string, extra: string[] = []): Promise<Finding[]> {
     const output = join(fixture, "findings.json");
     await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", ...extra, TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
