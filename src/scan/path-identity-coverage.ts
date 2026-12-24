@@ -13,6 +13,7 @@
 // TOUCHES: src/scan/target-path-identity.ts, src/scan/mechanical-context.ts
 
 import type { Finding } from "../findings.js";
+import { SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import type { ContextAlias } from "./mechanical-context.js";
 import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
 
@@ -137,6 +138,33 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
     evidence: `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system did not let it read these paths (access was refused, or a path is longer than the system allows), so they were left out of the copy:"} ${listed}${more}.`,
     impact: words?.impact ?? "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a directory it could not list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.",
     fix: "Grant the audit read access to these paths (for example `chmod u+r`), or shorten a path that is longer than the system allows, then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  }];
+}
+
+// GitLab #3428 — the oversize half: a settings file over the bound every reader in src/fs-walk.ts refuses it at. Its row
+// shares M1-UNREAD-00's family, and its own id and words, because nothing refused the audit permission.
+export function checkOversizeSettingsFiles(paths: readonly string[]): Finding[] {
+  if (paths.length === 0) return [];
+  const bound = `${SETTINGS_FILE_BYTE_LIMIT / (1024 * 1024)} MiB`;
+  const listed = [...paths].sort().slice(0, SHOWN).map((path) => encodedTargetPath(path)).join("; ");
+  const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
+  return [{
+    id: "M1-UNREAD-SIZE-00",
+    title: `${paths.length} package-manager settings file${paths.length === 1 ? "" : "s"} larger than the ${bound} bound not assessed`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — file or directory the audit could not read not assessed",
+    coverageClass: "core-not-run",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `The checks that read package-manager settings stop at ${bound} a file. These files are larger, so those checks did not read them: ${listed}${more}.`,
+    impact: "What these files set was not assessed: workspace members, legacy-peer-deps, pnpmfile and store-directory settings, and patched dependencies declared in them. The lockfile sync check compared peerDependencies as it does where legacy-peer-deps is not set.",
+    fix: "Reduce each file to the settings it needs, then rerun the audit; or review its settings by hand.",
     value: 1,
     ease: 4,
     safety: 5,

@@ -36,7 +36,7 @@ import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { lazyFetchRefusal } from "../client-git.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
-import { readEntriesSafe, statSafe } from "../fs-walk.js";
+import { readEntriesSafe, readRegularFileText, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { auditedFolderPlace, auditedFolderSpellings, mechanicalFinding } from "./common.js";
 import { gitHistoryInput, gitRepoRootStatus, type GitHistoryInput } from "./git-probe.js";
@@ -157,7 +157,7 @@ const PATCH_FILE = /\.(?:patch|diff)$/i;
 
 function readText(path: string): string | undefined {
   try {
-    return readFileSync(path, "utf8");
+    return readRegularFileText(path);
   } catch {
     return undefined;
   }
