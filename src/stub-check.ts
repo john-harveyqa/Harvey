@@ -348,7 +348,7 @@ export function stubCheckUnresolvedModuleRecord(runs: StubCheckRun[], testCmd: s
   };
 }
 
-// An import of one of these is not followed and cannot run code.
+// An import of one of these is data.
 const ASSET = /\.(?:json|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|txt|md|html|snap)$/i;
 // Each of these can load code by a path no import names.
 const LOADS_BY_PATH = /^(?:node:)?(?:child_process|worker_threads|module|vm|cluster)$/;

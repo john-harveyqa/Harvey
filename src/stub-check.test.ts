@@ -388,7 +388,7 @@ describe("reach of a left-out member link (#3316)", () => {
   it("reports a passing run that reaches a link as unresolved, never as an M8-01 finding, and keeps a failing one as caught", () => {
     const files: SourceInput[] = [calc, { path: "src/calc.test.ts", text: `import { add } from "./calc.js";` }];
     const runs = runStubCheck(files, (stub) => completed(stub.exportName !== "add"), () => [link.path]);
-    expect(runs.map((r) => [r.exportName, r.verdict])).toEqual([["add", "caught"], ["double", "unresolved"], ["triple", "unresolved"]]);
+    expect(runs.map((r) => `${r.exportName} ${r.verdict}`)).toEqual(["add caught", "double unresolved", "triple unresolved"]);
     expect(stubSurvivalFindings(runs)).toEqual([]);
     const record = stubCheckUnresolvedModuleRecord(runs, "npm test --")!;
     expect(record.status).toBe("partial");

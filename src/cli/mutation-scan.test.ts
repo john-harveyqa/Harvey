@@ -1032,7 +1032,7 @@ process.exit(1);
     for (const reason of [notOwn, notHeld]) expect(artifact.moduleRecord?.note).toContain(reason);
   });
 
-  // GitLab #3400: the comparison's copy cannot be prepared (a root link to source it leaves out), so vitest never starts.
+  // GitLab #3400: a root link to source the comparison's copy leaves out stops its preparation; the reason is carried.
   it("carries the reason the comparison's copy could not be prepared, never that vitest exited", async () => {
     sandboxOff();
     const repo = fixtureRepo({ ...SOURCES, "packages/ui/vite.config.ts": "export default { build: { outDir: 'dist' } };\n", "packages/ui/dist/index.js": "", "packages/ui/package.json": "{}", "node_modules/.keep": "" });
