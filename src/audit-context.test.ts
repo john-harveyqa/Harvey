@@ -168,7 +168,7 @@ describe("fresh audit execution context", () => {
     const capture = beginFreshAuditContext(fixture());
     capture.observeModule("M7", [{ kind: "examined", unitsExamined: 1, scope: "source files", instance: "apps/owned-secret-fixture", detail: "fixture", findings: [] }]);
     const context = capture.finish([]);
-    expect(context.provenance?.moduleObservations[0]?.instance).toBe("apps/[REDACTED]");
+    expect(context.provenance?.moduleObservations[0]?.instance).toBe("apps/%5BREDACTED%5D");
     expect(context.provenance?.observedScopesSha256).toBe(auditContextDigest([["M7", "apps/owned-secret-fixture"]]));
     expect(JSON.stringify(context)).not.toContain("owned-secret-fixture");
   });

@@ -130,7 +130,7 @@ import { journeyCoverageAssemblyLedger, planJourneyCoverageDelivery } from "../j
 import { engagementTextClaims } from "../effectiveness-claims.js";
 import { effectivenessLedger, formatEffectivenessSummary } from "../effectiveness-report.js";
 import { buildExecutionPlan, formatExecutionPlan } from "../audit-plan.js";
-import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage } from "../audit-coverage.js";
+import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage, printedTreeName } from "../audit-coverage.js";
 import { applyBaseline } from "../audit-diff.js";
 import { briefFreshnessBanner } from "../brief-freshness.js";
 import { EXECUTION_LOG_PATH, readExecutionLog, recordExecutions } from "../audit-execution-log.js";
@@ -138,7 +138,7 @@ import { formatFailures, formatIdCollisions, runAudit, type RunContext } from ".
 import { createAuditReplayBinding, replayClientPaths, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
 import { deliverAuditReplay, readBaselinePrior } from "../audit-replay-delivery.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "../audit-runners.js";
-import { declareCredentialNamesToChildren } from "../secret-redact.js";
+import { declareCredentialNamesToChildren, heldCredentials } from "../secret-redact.js";
 import { discoverSchemaFiles } from "../dynamic-validate.js";
 import { probeExec } from "../probe-exec.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
@@ -570,7 +570,7 @@ const ctx: RunContext = {
 
 console.log(`\nFull audit — ${targetDir}`);
 console.log(`Tiers in scope: source${env.connected ? " + connected" : ""}${env.dynamic ? " + dynamic" : ""}${env.llm ? " + llm" : ""}`);
-if (appList.length > 1) console.log(`Monorepo apps enumerated (per-app tiers fan out): ${appList.map((a) => a.name).join(", ")}`);
+if (appList.length > 1) console.log(`Monorepo apps enumerated (per-app tiers fan out): ${appList.map((a) => printedTreeName(a.name, heldCredentials())).join(", ")}`);
 if (supabaseRefsArg.length > 1) console.log(`Supabase projects enumerated (M7 advisors fan out): ${supabaseRefsArg.join(", ")}`);
 if (Object.keys(schemaHints).length) console.log(`Per-app schema hints (M10, #538): ${Object.entries(schemaHints).map(([app, path]) => `${app}=${path}`).join(", ")}`);
 

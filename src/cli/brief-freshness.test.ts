@@ -268,6 +268,20 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
     expect(out).toContain(STOPPED_AFTER_CHECK);
   });
 
+  // GitLab#3369: the console line naming the enumerated apps prints folder names the audited repository chose.
+  it("encodes the app folder names on the console", async () => {
+    const target = targetShippingCatalog("");
+    writeFileSync(join(target, "package.json"), '{"name":"t","workspaces":["apps/*"]}\n');
+    for (const app of ["api", "w\u202E\u001b[2Jb"]) {
+      mkdirSync(join(target, "apps", app), { recursive: true });
+      writeFileSync(join(target, "apps", app, "package.json"), '{"name":"app"}\n');
+    }
+    const { out } = await runAudit(target);
+    expect(out).toContain("apps/w%E2%80%AE%1B%5B2Jb");
+    expect(out).not.toContain("\u202E");
+    expect(out).not.toContain("\u001b[2J");
+  });
+
   // The seam ends a run before any module, so outside vitest it must refuse rather than exit as if the audit finished.
   it("refuses HARVEY_STOP_AFTER outside vitest: exit 2, stderr names the variable, no seam line", async () => {
     const env: NodeJS.ProcessEnv = { ...process.env, HARVEY_STOP_AFTER: "brief-check" };
