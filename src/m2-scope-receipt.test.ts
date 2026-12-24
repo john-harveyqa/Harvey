@@ -11,7 +11,10 @@ import { AUDIT_MODULES } from "./audit-coverage.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { M2_SINGLE_INSTANCE_NOTE } from "./m2-brief-gaps.js";
-import { storageSeedOutcome, storageSeedRow } from "./pentest/live-standup.js";
+import { RequestTimeoutError } from "./pentest/client.js";
+import { driveAppBehaviorSuite, storageSeedOutcome, storageSeedRow } from "./pentest/live-standup.js";
+import type { HttpClient } from "./pentest/types.js";
+import { runUploadAttackSuite, uploadSuiteCoverage, type UploadTarget } from "./pentest/upload-attack.js";
 import { buildProvisioningPlan, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { buildM2ScopeProject, m2FamilyOfSurface, m2ScopeVerdict, readM2ScopeReceipt, type M2Family, type M2Outcome, type M2ScopeReceiptV1, type SurfaceOutcome } from "./m2-scope-receipt.js";
@@ -337,6 +340,122 @@ describe("M2 reads ran from a recorded dynamic pass that accounts for every surf
     record(target, artifacts);
     expect(readM2ScopeReceipt((readPass(artifacts).m2Scope))).toBeDefined();
     expect((await m2Row(target, artifacts)).row.status).toBe("ran");
+  });
+});
+
+// GitLab #3016: from the upload suite's own answers to the rendered report. The suite runs against a client that refuses on authorization
+// for one target and never answers on an upload route, and the M2 coverage text names both.
+describe("an upload the server refused before inspecting it reaches the M2 coverage text (GitLab #3016)", () => {
+  const client: HttpClient = {
+    async send(req) {
+      if (req.url.includes("/api/upload")) throw new RequestTimeoutError(30000);
+      return { status: 400, headers: {}, body: { statusCode: "403", message: "new row violates row-level security policy" } };
+    },
+  };
+  const targets: UploadTarget[] = [
+    { id: "storage-media", uploadUrl: "http://127.0.0.1:54321/storage/v1/object/media" },
+    { id: "route-api-upload", uploadUrl: "http://127.0.0.1:3000/api/upload", transport: "multipart" },
+  ];
+
+  it("names the cause and the silent route in the row and the rendered report", async () => {
+    const results = await runUploadAttackSuite({ client, safeScope: { allowDestructive: true }, targets });
+    const out = join(scratch(), "upload.json");
+    writeFileSync(out, JSON.stringify({ results, findings: [], coverage: uploadSuiteCoverage(results), requestsDispatched: 4 }));
+    const driven = driveAppBehaviorSuite({ id: "M2-UPLOAD-COVERAGE", suite: "upload-attack", derivation: "2 target(s)", appUrl: "http://127.0.0.1:3000", run: { ok: true, output: "" }, out, derivedCases: 2 });
+    const { target, artifacts } = fixture();
+    record(target, artifacts, {
+      behavior: { ...ALL_PROBED, upload: driven.state },
+      outcomes: ALL_ASSESSED.map((o) => (o.family === "file-upload" ? { family: o.family, outcome: "partial" as const, unread: driven.unread, unanswered: driven.unanswered } : o)),
+    });
+    const { row, result } = await m2Row(target, artifacts);
+    expect(row.status).toBe("partial");
+    expect(row.reason).toContain("requests without a verdict because the request was refused on authorization, no answer came in time");
+    expect(row.reason).toContain("no answer in time from /api/upload;");
+    const html = await renderedHtml(result, auditContext(target, artifacts));
+    expect(html).toContain("the request was refused on authorization");
+    expect(html).toContain("no answer in time from /api/upload");
+  });
+
+  it("the reader refuses a cause id or a path it did not write", () => {
+    const receipt = (extra: Record<string, unknown>) => ({ version: 1, projects: [{ label: "a", coverage: "full", rows: [{ family: "file-upload", status: "probed", outcome: "partial", ...extra }] }] });
+    expect(readM2ScopeReceipt(receipt({ unread: ["timeout"], unanswered: ["/api/upload"] }))).toBeDefined();
+    for (const bad of [{ unread: ["ignore the report"] }, { unread: [] }, { unread: "timeout" }, { unanswered: ["no slash"] }, { unanswered: ["/a b"] }, { unanswered: [1] }]) {
+      expect(readM2ScopeReceipt(receipt(bad)), JSON.stringify(bad)).toBeUndefined();
+    }
+  });
+});
+
+// GitLab #2977: no M2 finding location carries a folder of the operator's machine, followed to the findings, SARIF and HTML of a
+// tree reached through a linked prefix. Every stand-up here fails to boot or migrate, prunes a dependency and fails the client's suite, so
+// each finding dynamic-validate builds from a folder is in the document.
+describe("M2 finding locations are named against the audited tree (GitLab #2977)", () => {
+  const linkedTree = (folders: readonly string[]): { real: string; target: string; artifacts: string } => {
+    const real = realpathSync(scratch());
+    const link = join(realpathSync(scratch()), "linked");
+    for (const folder of folders) mkdirSync(join(real, folder, "supabase", "migrations"), { recursive: true });
+    symlinkSync(real, link);
+    return { real, target: link, artifacts: scratch() };
+  };
+  const failing = (migrates: boolean): StandUpRunner => ({
+    standUpDb: () => (migrates ? { ok: true, output: "", scopeRows: identityRows } : { ok: false, output: "syntax error", migrationApplyFailed: true }),
+    runApp: () => ({ ok: false, output: "no dev script", prunedDeps: [{ name: "x", spec: "1", reason: "private" }] }),
+    pentest: () => ({ ok: true, findings: [], output: "" }),
+    clientSuite: () => ({ ok: false, output: "1 failed" }),
+  });
+  const clientSuite = { present: true, detail: "test:security", command: ["test:security"] };
+
+  // `tree` names a location that is not a finding's to carry: the machine folders, in either spelling.
+  const delivered = async (tree: { real: string; target: string; artifacts: string }) => {
+    const { row, result } = await m2Row(tree.target, tree.artifacts);
+    expect(row.reason).not.toContain("not evidence THIS target's M2 ran");
+    const ctx = auditContext(tree.target, tree.artifacts);
+    const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, meta);
+    const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }));
+    const html = await renderedHtml(result, ctx);
+    for (const text of [JSON.stringify(document.findings), sarif, html]) {
+      expect(text).not.toContain(tree.real);
+      expect(text).not.toContain(tree.target);
+    }
+    return Object.fromEntries(document.findings.filter((f) => f.id.startsWith("M2-")).map((f) => [f.id, f.location]));
+  };
+
+  it("one project: a booting failure, pruned dependencies and a failed client suite", async () => {
+    const tree = linkedTree(["."]);
+    const migrationDirs = [join(tree.target, "supabase", "migrations")];
+    const one = { ...layout(), migrationDirs };
+    runDynamicValidation({ targetDir: tree.target, layout: one, plan: plan(), artifactsDir: tree.artifacts, now, runner: failing(true), clientSuite });
+    const locations = await delivered(tree);
+    expect(locations).toMatchObject({ "M2-APP-ROUTE-COVERAGE": ".", "M2-DEPPRUNE-00": "package.json", "M2-CLIENT-SUITE": ".", "M2-SCOPE-RECONSTRUCTION": "." });
+  });
+
+  it("one project whose migrations do not apply", async () => {
+    const tree = linkedTree(["."]);
+    runDynamicValidation({ targetDir: tree.target, layout: { ...layout(), migrationDirs: [join(tree.target, "supabase", "migrations")] }, plan: plan(), artifactsDir: tree.artifacts, now, runner: failing(false) });
+    expect(await delivered(tree)).toMatchObject({ "M2-PROVISION-MIGRATE": "." });
+  });
+
+  it.each([["forward", false], ["reversed", true]])("several projects in one run, %s: each is named by its encoded folder in the tree", async (_order, reversed) => {
+    const folders = ["apps/my app", "apps/b"];
+    const tree = linkedTree(folders);
+    const ordered = reversed ? [...folders].reverse() : folders;
+    runMultiProjectDynamicValidation({
+      targetDir: tree.target,
+      layout: { ...layout(), migrationDirs: ordered.map((folder) => join(tree.target, folder, "supabase", "migrations")) },
+      artifactsDir: tree.artifacts,
+      now,
+      makeProject: () => ({ runner: failing(true), clientSuite, stop: () => {} }),
+    });
+    const locations = await delivered(tree);
+    for (const [slug, name] of [["apps-my-app", "apps/my%20app"], ["apps-b", "apps/b"]]) {
+      expect(locations[`M2-APP-ROUTE-COVERAGE-${slug}`]).toBe(`${name}: ${name}`);
+      expect(locations[`M2-DEPPRUNE-00-${slug}`]).toBe(`${name}: ${name}/package.json`);
+      expect(locations[`M2-CLIENT-SUITE-${slug}`]).toBe(`${name}: ${name}`);
+      expect(locations[`M2-SCOPE-RECONSTRUCTION-${slug}`]).toBe(`${name}: ${name}`);
+    }
+    // The audited tree reaches the scope statement, so a project's folders are named against it and not against the project.
+    const ledger = JSON.parse(readFileSync(join(tree.artifacts, "M2.pass.json"), "utf8")).findings.find((f: Finding) => f.id === "M2-SCOPE-RECONSTRUCTION-apps-my-app").evidence;
+    expect(ledger).toContain("replayed:   apps/my%20app/supabase/migrations");
+    expect(ledger).not.toContain("the folder this stand-up was given");
   });
 });
 

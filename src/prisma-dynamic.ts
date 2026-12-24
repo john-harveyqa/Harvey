@@ -188,14 +188,14 @@ export interface PrismaStandUpRunner {
 
 // A Prisma schema that won't reproduce on a fresh Postgres is a real M2 finding (the app is not
 // reproducibly provisionable), captured with the failure — never swallowed as an environment gap.
-function prismaMigrateFinding(targetDir: string, output: string): Finding {
+function prismaMigrateFinding(output: string): Finding {
   return mechanicalFinding({
     id: "M2-PRISMA-MIGRATE",
     title: "Prisma schema does not apply cleanly to a fresh Postgres database",
     severity: "Medium",
     category: "Dynamic pen-test (M2)",
     taxonomy: "M2 — Provisioning / reproducibility",
-    location: targetDir,
+    location: ".", // the Prisma path's audited tree is the folder itself (GitLab #2977)
     evidence: `Applying the Prisma schema (\`prisma migrate deploy\`/\`db push\`) to a fresh Postgres failed:\n${output.slice(0, 500)}`,
     impact: "The schema is not reproducibly provisionable from its own migrations, so a from-scratch environment (CI, a new engineer, disaster recovery, or this pen-test) cannot be stood up. It also blocks dynamic app-route probing.",
     fix: "Make `prisma migrate deploy` (or `prisma db push`) apply cleanly to an empty database — resolve failed/ordering migrations, missing extensions, or environment-specific objects.",
@@ -238,7 +238,7 @@ function prismaOutcome(opts: {
   const db = runner.standUpDb();
   if (!db.ok) {
     if (db.migrationApplyFailed) {
-      const finding = prismaMigrateFinding(targetDir, redactChildOutput(db.output, standUpCredentials(runner)));
+      const finding = prismaMigrateFinding(redactChildOutput(db.output, standUpCredentials(runner)));
       const artifact = buildPassArtifact({
         module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
         summary: "Prisma schema did not apply cleanly to a fresh Postgres — recorded as an M2 finding",
