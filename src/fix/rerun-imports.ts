@@ -365,7 +365,7 @@ export function importReader(files: readonly SourceInput[], targetDir: string, r
       for (let path = queue.pop(); path !== undefined; path = queue.pop()) {
         for (const literal of specifiers(path)) {
           const target = resolve(path, literal.text);
-          // A target the check did not select is one it cannot follow, whatever resolves it here.
+          // The check follows only targets among the files it selected, wherever else they resolve.
           const unselected = target !== undefined && reads !== undefined && SOURCE_FILE.test(target) && !reads.has(target);
           const why = target === undefined ? gap(path, literal) : unselected ? "unread" : undefined;
           if (why !== undefined) {
