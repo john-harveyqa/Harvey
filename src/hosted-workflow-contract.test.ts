@@ -47,6 +47,8 @@ interface Mirror {
   readonly step: string;
   /** The job's reviewed timeout-minutes. */
   readonly timeout: number;
+  /** The reviewed `container.options`, where the job needs more than `--init`. */
+  readonly containerOptions?: string;
   /** Reviewed lines the hosted heredoc runs before GitLab's commands to resolve the base GitLab's pipeline supplies. */
   readonly baseLines?: readonly string[];
   /** The job's reviewed `permissions:`, where it needs more than the workflow's. */
@@ -90,6 +92,8 @@ const MIRRORS: readonly Mirror[] = [
     gitlab: "light:verify",
     step: "pnpm verify",
     timeout: 75,
+    // GitLab #3296: without the memory, swap and process caps a runaway test takes the runner and the log with it.
+    containerOptions: "--init --memory=14g --memory-swap=14g --pids-limit=8192",
     // GitLab #2722: the test selection lists and downloads main's manifest artifact, which takes `actions: read`.
     permissions: { contents: "read", actions: "read" },
     // GitLab #2722: the read-only token for that fetch; src/cli/test-deps.ts removes it from the test processes.
@@ -327,7 +331,7 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
       if: mirror.jobIf,
       "runs-on": "ubuntu-24.04",
       "timeout-minutes": mirror.timeout,
-      container: { image, options: "--init" },
+      container: { image, options: mirror.containerOptions ?? "--init" },
       steps: job.steps,
       ...(mirror.permissions ? { permissions: mirror.permissions } : {}),
     });
@@ -493,6 +497,11 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       ["an unknown job key that no earlier check names (services)", (g, h, a) => [g, mutate(h, "  policy:\n    runs-on: ubuntu-24.04\n", "  policy:\n    services: {}\n    runs-on: ubuntu-24.04\n"), a], /hosted job policy[^]*unreviewed key\(s\) services/],
       ["an unknown top-level workflow key", (g, h, a) => [g, mutate(h, "defaults:\n  run:\n    shell: bash\n", "defaults:\n  run:\n    shell: bash\n  # reviewed\nrun-name: x\n"), a], /unreviewed top-level key run-name/],
       ["a changed workflow permission", (g, h, a) => [g, mutate(h, "permissions:\n  contents: read\n", "permissions:\n  contents: write\n"), a], /hosted workflow `permissions:` is not the reviewed one/],
+      ...["--memory=14g", "--memory-swap=14g", "--pids-limit=8192"].map((limit): (typeof cases)[number] => [
+        `verify's container without ${limit} (GitLab #3296)`,
+        (g, h, a) => [g, mutate(h, ` ${limit}`, ""), a],
+        /hosted job verify[^]*differs from the reviewed shape at `container`/,
+      ]),
       ["a changed timeout", (g, h, a) => [g, mutate(h, "  site-build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30", "  site-build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 1"), a], /hosted job site-build[^]*timeout-minutes/],
       ["an extra step in a job", (g, h, a) => [g, mutate(h, "      - name: Site build\n", "      - name: Extra\n        run: true\n      - name: Site build\n"), a], /hosted job site-build[^]*steps, the reviewed job has/],
       ["a key added to the prepare action's step", (g, h, a) => [g, h, mutate(a, "    - shell: bash\n      run: |", "    - shell: bash\n      working-directory: /tmp\n      run: |")], /prepare action's step is not the reviewed one/],
