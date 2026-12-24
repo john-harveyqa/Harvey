@@ -402,7 +402,7 @@ describe("M2 finding locations are named against the audited tree (GitLab #2977)
     pentest: () => ({ ok: true, findings: [], output: "" }),
     clientSuite: () => ({ ok: false, output: "1 failed" }),
   });
-  const clientSuite = { present: true, detail: "test:security", command: "test:security" };
+  const clientSuite = { present: true, detail: "test:security", command: ["test:security"] };
 
   // `tree` names a location that is not a finding's to carry: the machine folders, in either spelling.
   const delivered = async (tree: { real: string; target: string; artifacts: string }) => {
