@@ -407,6 +407,8 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
     expect(m1.grade).toBe("F");
     expect(m1.score).toBe(50);
     expect(m1.scope).toContain("one Critical is an F");
+    // GitLab #2898: the count holds credentials no run tested, so nothing calls it verified.
+    expect(`${m1.measure} ${m1.scope}`).not.toMatch(/\bverified\b/);
   });
 });
 
