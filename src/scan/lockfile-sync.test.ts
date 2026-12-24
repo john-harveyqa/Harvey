@@ -7,7 +7,7 @@ import { assembleEngagementDocument } from "../audit-report.js";
 import { conservationLedger } from "../conservation-ledger.js";
 import { renderFidelityBreaches } from "../render-fidelity.js";
 import { inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
-import { lockfileImporters } from "./importer-declarations.js";
+import { lockfileImporters, pnpmSettings } from "./importer-declarations.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { DEPENDENCY_DETECTORS, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 import { resolveScanScope } from "./scan-scope.js";
@@ -496,12 +496,70 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     }
   });
 
-  it.each(["axios", "axios@^1", "axios@~1.0.0", "axios@>=0.5.0"])("looks up nothing an override of '-' keyed %s is shown to remove, and discloses it", async (key) => {
-    for (const [shape, files] of Object.entries(shapes(`overrides:\n  '${key}': '-'\n\n`, {}, { axios: "1.0.0" }))) {
+  const settings = (yaml: string) => ({ "pnpm-workspace.yaml": `packages:\n  - apps/*\n${yaml}` });
+  // Every shape names its manifest on the disclosure row; `looks` is whether axios is also looked up.
+  const lookedUp = async (header: string, extra: Readonly<Record<string, string>>, looks: boolean, section?: string) => {
+    for (const [shape, files] of Object.entries(shapes(header, extra, { axios: "1.0.0" }, section))) {
       const found = await looked(files, stubbed);
       expect(found.map((row) => row.id), shape).toContain(LEFT);
-      expect(found.filter((row) => row.id.startsWith("DEP-OSVQ")), shape).toEqual([]);
+      expect(found.filter((row) => row.id.startsWith("DEP-OSVQ")).map((row) => row.dependency), shape).toEqual(looks ? ["axios"] : []);
     }
+  };
+
+  it.each(["axios", "axios@^1", "axios@~1.0.0", "axios@>=0.5.0"])("looks up nothing an override of '-' keyed %s is shown to remove, and discloses it", async (key) => {
+    const overrides = `overrides:\n  '${key}': '-'\n`;
+    await lookedUp(`${overrides}\n`, settings(overrides), false);
+  });
+
+  // 271-R3-1.
+  it("looks up nothing an ignore pattern in both the lockfile and the current settings takes from optionalDependencies", async () => {
+    const ignored = "ignoredOptionalDependencies:\n  - axios\n";
+    await lookedUp(`${ignored}\n`, settings(ignored), false);
+  });
+
+  // 271-S3-1, 271-R3-1: in each, a plain install puts the package on disk, or nothing shows that it does not.
+  const removal = "overrides:\n  axios: '-'\n";
+  const ignoring = "ignoredOptionalDependencies:\n  - axios\n";
+  it.each([
+    ["an override of '-' the current settings no longer hold", `${removal}\n`, settings("")],
+    ["a version override beside the '-' one in the current settings", `${removal}\n`, settings(`${removal}  'axios@^1': 1.6.0\n`)],
+    ["a version override beside the '-' one in the lockfile", `${removal}  'axios@^1': 1.6.0\n\n`, settings(removal)],
+    ["an ignore pattern the current settings no longer hold", `${ignoring}\n`, settings("")],
+    ["an ignore pattern a later current one takes back", `${ignoring}\n`, settings(`${ignoring}  - '!axios'\n`)],
+    ["an override in force beside a pnpmfile", `${removal}\n`, { ...settings(removal), ".pnpmfile.cjs": "module.exports = {}" }],
+    ["an override in force beside a pnpmfile checksum", `pnpmfileChecksum: sha256-abc\n\n${removal}\n`, settings(removal)],
+    ["current settings that do not parse", `${removal}\n`, settings(`${removal}  : [\n`)],
+  ])("keeps the advisory row under %s", async (_case, header, extra) => {
+    await lookedUp(header, extra, true);
+  });
+
+  it("keeps the advisory row under an override of '-' keyed by a parent the current settings and lockfile both name", async () => {
+    for (const parent of ["a", "a@2", "root", "root@2"]) {
+      const overrides = `overrides:\n  '${parent}>axios': '-'\n`;
+      const files = shapes(`${overrides}\n`, settings(overrides), { axios: "1.0.0" })[parent.startsWith("a") ? "a block member" : "the root"];
+      const found = await looked(files, stubbed);
+      expect(found.filter((row) => row.id.startsWith("DEP-OSVQ")).map((row) => row.dependency), parent).toEqual(["axios"]);
+    }
+  });
+
+  it("keeps the advisory row of an ignored name that another section also declares", async () => {
+    const files = shapes(`${ignoring}\n`, settings(ignoring), { axios: "1.0.0" })["a block member"];
+    const found = await looked({ ...files, "apps/a/package.json": { name: "a", dependencies: { axios: "1.0.0" }, optionalDependencies: { axios: "1.0.0" } } }, stubbed);
+    expect(found.filter((row) => row.id.startsWith("DEP-OSVQ")).map((row) => row.dependency)).toEqual(["axios"]);
+  });
+
+  it("counts a current setting only where the pinned pnpm reads it", () => {
+    const manifest = (packageManager?: string) => JSON.stringify({ ...(packageManager ? { packageManager } : {}), pnpm: { overrides: { axios: "-" } } });
+    const inForce = (packageManager?: string, workspace?: string) => pnpmSettings(manifest(packageManager), workspace)?.overrides;
+    expect(inForce("pnpm@10.33.4")).toEqual({ axios: "-" });
+    expect(inForce("pnpm@9.15.9", "overrides:\n  ms: '-'\n")).toEqual({ axios: "-" });
+    // pnpm 11 ignores the `pnpm` field, and an unpinned project may be installed by it.
+    expect(inForce("pnpm@11.18.0")).toBeUndefined();
+    expect(inForce()).toBeUndefined();
+    expect(inForce("pnpm@11.18.0", "overrides:\n  ms: '-'\n")).toEqual({ ms: "-" });
+    expect(inForce("pnpm@10.33.4", "overrides:\n  ms: '-'\n")).toEqual({ ms: "-" });
+    expect(pnpmSettings("{", undefined)).toBeUndefined();
+    expect(pnpmSettings("{}", ": [")).toBeUndefined();
   });
 
   // 271-R2-1: PROPOSED wording for a manifest that has a lockfile.

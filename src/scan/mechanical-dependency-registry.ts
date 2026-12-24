@@ -515,10 +515,10 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
   // GitLab #3374: a pnpm declaration is judged by `syncVerdict`, the answer the inventory counted an importer by.
   return units.flatMap((unit): JudgedSyncUnit[] => {
     if (posix.basename(unit.lockfile) !== "pnpm-lock.yaml") return [withElsewhere(unit)];
-    const said = entryAnswer({ recordFor: ({ name, specifiers, importerName, anyParent, optional }) => importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers, ...(optional ? { optional } : {}), ...(anyParent ? { anyParent } : { importerName }) }) },
-      { dir: "", name: unit.name, specifiers: ranges.get(`${unit.manifest}#${unit.name}`)!, importerName: nameOf(unit), optional: optional.has(`${unit.manifest}#${unit.name}`) });
+    const said = entryAnswer({ recordFor: ({ name, specifiers, importerName, anyParent, optional, onlyOptional }) => importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers, ...(optional ? { optional } : {}), ...(onlyOptional ? { onlyOptional } : {}), ...(anyParent ? { anyParent } : { importerName }) }) },
+      { dir: "", name: unit.name, specifiers: ranges.get(`${unit.manifest}#${unit.name}`)!, importerName: nameOf(unit), optional: optional.has(`${unit.manifest}#${unit.name}`), onlyOptional: unit.onlyOptional === true });
     const verdict = syncVerdict(said, { hooked: hooked(unit.lockfile), compared: !unit.uncompared, recorded: unit.recorded, quiet: unit.quietWhenExplained === true });
-    if (verdict === "left-out") return [{ ...unit, leftOut: true, ...(said.dropped ? { dropped: true as const } : {}) }];
+    if (verdict === "left-out") return [{ ...unit, leftOut: true, ...(said.dropped && !hooked(unit.lockfile) ? { dropped: true as const } : {}) }];
     if (unit.uncompared) return [];
     if (verdict === "elsewhere") return [{ ...unit, elsewhere: { recordedAs: heldAs(unit, jsrOf(unit)) ?? unit.name, refusesFrozen: said.refusesFrozen } }];
     return [verdict === "drift" ? unit : { ...unit, recorded: true }];
@@ -558,7 +558,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const importers = lockfileRecords(input.context.legacyAdapterRoot());
   const lockfileSync = judgeByImporter(input.context, importers, inventory, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
   // GitLab #3374: what a covered manifest's lockfile entry leaves out is queried by declared range, as a manifest
-  // with no lockfile is, except what an override of `-` is shown to remove: nothing installs it. Kept apart from `lockfileLess`, which also roots the curated and supply-chain checks.
+  // with no lockfile is, except what the lockfile and the current settings show is not installed. Kept apart from `lockfileLess`, which also roots the curated and supply-chain checks.
   const leftOut = new Map(inventory.inputs.flatMap((entry) => entry.unlisted?.length ? [[entry.path, new Set(entry.unlisted)] as const] : []));
   for (const unit of lockfileSync.filter((each) => each.leftOut && !each.dropped)) leftOut.set(unit.manifest, (leftOut.get(unit.manifest) ?? new Set()).add(unit.name));
   const advisoryTargets = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory, leftOut);

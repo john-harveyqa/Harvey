@@ -27,7 +27,7 @@
 // independently confirms exploitability in the scanned codebase (not just a version overlap), set
 // exploitabilityVerified: true on that finding so it grades correctly.
 
-import { entryAnswer, syncVerdict, lockfileImporters, namesPnpmfile, pnpmImporterKeys, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
+import { entryAnswer, syncVerdict, lockfileImporters, namesPnpmfile, pnpmImporterKeys, pnpmSettings, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -930,7 +930,29 @@ export function readLockfileImporters(dir: string, lockfile: string): LockfileIm
   } catch {
     text = undefined;
   }
-  return lockfileImporters(lockfile, text);
+  return lockfileImporters(lockfile, text, currentSettings(dir, lockfile));
+}
+
+// The settings pnpm reads beside `lockfile` now. A file that is there and not read leaves them unanswered.
+function currentSettings(dir: string, lockfile: string): ReturnType<typeof pnpmSettings> {
+  const read = (name: string): string => readFileInside(dir, join(dir, dirname(lockfile), name));
+  let workspace: string | undefined;
+  try {
+    workspace = read("pnpm-workspace.yaml");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+  }
+  try {
+    return pnpmSettings(read("package.json"), workspace);
+  } catch {
+    return undefined;
+  }
+}
+
+// Whether `name` is declared under `optionalDependencies` and in no other section of `manifest`.
+function onlyOptional(manifest: Record<string, unknown>, name: string): boolean {
+  const declares = (section: string): boolean => { const found = manifest[section]; return record(found) && Object.hasOwn(found, name); };
+  return declares("optionalDependencies") && !["dependencies", "devDependencies", "peerDependencies"].some(declares);
 }
 
 interface UnjudgedDeclaration {
@@ -1552,7 +1574,7 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
   for (const input of inputs) {
     if (input.disposition === "selected" && basename(input.path) === "pnpm-lock.yaml" && pnpmHookMayApply(dir, paths, unread, input.path)) input.hookMayApply = true;
   }
-  countInlineImporters(inputs, textByPath, inlineImporter);
+  countInlineImporters(dir, inputs, textByPath, inlineImporter);
   return { schema: 1, inputs, sha256: inputHash(JSON.stringify(inputs)) };
 }
 
@@ -1563,7 +1585,7 @@ const NO_LOCKFILE_REASON = "Not assessed: this manifest has no selected supporte
  * lacks (GitLab #3374: a drift row or the left-out disclosure). Where it draws none, the manifest keeps its
  * missing-lockfile row.
  */
-function countInlineImporters(inputs: OsvInputInventory["inputs"], textByPath: ReadonlyMap<string, string>, inlineImporter: (manifest: string) => string | undefined): void {
+function countInlineImporters(dir: string, inputs: OsvInputInventory["inputs"], textByPath: ReadonlyMap<string, string>, inlineImporter: (manifest: string) => string | undefined): void {
   const candidates = inputs.flatMap((input, index) => {
     const lockfile = input.disposition === "missing-input" && input.reason === NO_LOCKFILE_REASON ? inlineImporter(input.path) : undefined;
     return lockfile ? [{ index, path: input.path, lockfile, before: input }] : [];
@@ -1587,13 +1609,13 @@ function countInlineImporters(inputs: OsvInputInventory["inputs"], textByPath: R
     let known = read.get(lockfile);
     if (!known) {
       const lock = inputs.find((input) => input.path === lockfile)!;
-      read.set(lockfile, known = { records: lockfileImporters(lockfile, textByPath.get(lockfile)), names: recordedNames(lock), hooked: lock.hookMayApply === true });
+      read.set(lockfile, known = { records: lockfileImporters(lockfile, textByPath.get(lockfile), currentSettings(dir, lockfile)), names: recordedNames(lock), hooked: lock.hookMayApply === true });
     }
     const { records, names, hooked } = known;
     const pkg = manifestOf(path);
     if (!pkg) { inputs[index] = before; continue; }
     const at = posix.relative(posix.dirname(lockfile), posix.dirname(path));
-    const answer = (name: string, specifiers: readonly string[]) => entryAnswer(records, { dir: at, name, specifiers, optional: record(pkg.optionalDependencies) && Object.hasOwn(pkg.optionalDependencies, name), ...(typeof pkg.name === "string" ? { importerName: pkg.name } : {}) });
+    const answer = (name: string, specifiers: readonly string[]) => entryAnswer(records, { dir: at, name, specifiers, optional: record(pkg.optionalDependencies) && Object.hasOwn(pkg.optionalDependencies, name), onlyOptional: onlyOptional(pkg, name), ...(typeof pkg.name === "string" ? { importerName: pkg.name } : {}) });
     // Each declaration as the lockfile-sync check would judge it: no drift is drawn for a local or source range or a
     // workspace sibling.
     const declared = ["dependencies", "devDependencies", "optionalDependencies"].flatMap((section) => Object.entries(record(pkg[section]) ? pkg[section] : {}))
@@ -1604,7 +1626,8 @@ function countInlineImporters(inputs: OsvInputInventory["inputs"], textByPath: R
       const unaccounted = !said.linked && !(said.listed && (!compared || said.packaged || recordsName(names, name, range)));
       const verdict = syncVerdict(said, { hooked, compared, recorded: recordsName(names, name, range), quiet: true });
       // An override of `-` keyed past the declared range: that declaration alone leaves the importer uncounted, as before.
-      return { name, unlisted: !said.listed && !said.dropped, unaccounted, drawn: verdict !== undefined && !said.inert };
+      // A hook may put back what the settings leave out, so it is looked up.
+      return { name, unlisted: !said.listed && !(said.dropped && !hooked), unaccounted, drawn: verdict !== undefined && !said.inert };
     });
     if (judged.some((each) => each.unaccounted) && !judged.some((each) => each.drawn)) inputs[index] = before;
     else inputs[index] = { ...inputs[index]!, unlisted: [...new Set(judged.filter((each) => each.unlisted).map((each) => each.name))] };
@@ -1665,6 +1688,8 @@ export interface LockfileSyncUnit {
    * so it draws a row only as a declaration the lockfile leaves out.
    */
   uncompared?: true;
+  /** GitLab #3374: declared under `optionalDependencies` and no other section. */
+  onlyOptional?: true;
   /** The declaring package's name, set beside `quietWhenExplained`. */
   importerName?: string;
 }
@@ -1740,7 +1765,7 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
         const uncompared = LOCAL_OR_SOURCE_SPEC.test(range.trim()) || siblings.has(name);
         if (uncompared && basename(lockfile) !== "pnpm-lock.yaml") continue;
         if (section === "peerDependencies" && record(optionalPeers[name]) && optionalPeers[name].optional === true) continue;
-        units.push({ manifest: input.path, lockfile, name, section, range, ...(input.inlineImporter || names.size === 0 ? { quietWhenExplained: true as const, ...(typeof manifest.name === "string" ? { importerName: manifest.name } : {}) } : {}), ...(uncompared ? { uncompared: true as const } : {}), recorded: uncompared || recordsName(names, name, range) });
+        units.push({ manifest: input.path, lockfile, name, section, range, ...(input.inlineImporter || names.size === 0 ? { quietWhenExplained: true as const, ...(typeof manifest.name === "string" ? { importerName: manifest.name } : {}) } : {}), ...(uncompared ? { uncompared: true as const } : {}), ...(onlyOptional(manifest, name) ? { onlyOptional: true as const } : {}), recorded: uncompared || recordsName(names, name, range) });
       }
     }
   }
