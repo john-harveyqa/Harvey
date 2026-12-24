@@ -615,6 +615,14 @@ function pinName(p: Pin): string {
 
 const PROVENANCE = `Harvey's runtime advisory table is dated ${RUNTIME_TABLE_AS_OF}; this compares the version the repository DECLARES, and says nothing about the interpreter actually running in production, which Harvey does not inspect.`;
 
+// GitLab#3309: two pins can earn the same verdict (two FROM lines, or a Dockerfile beside .nvmrc), so the id names the pin:
+// its file, plus the line or manifest field where the file can hold more than one.
+function findingId(kind: "CVE" | "EOL", p: Pin): string {
+  const line = /^line (\d+):/.exec(p.key)?.[1];
+  const anchor = line ?? (/(?:^|\/)(?:package|composer)\.json$/.test(p.file) ? p.key : undefined);
+  return `RUNTIME-${p.runtime.toUpperCase()}-${kind}#${p.file}${anchor ? `:${anchor}` : ""}`;
+}
+
 function subject(p: Pin, label: string, exact: Version | undefined): string {
   return exact ? `${locationOf(p)} pins ${label} ${show(exact)}` : `${locationOf(p)} declares \`${p.spec}\`, which allows`;
 }
@@ -639,7 +647,7 @@ function cveFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: 
   const ids = applicable.map((a) => `${a.id} (${a.severity})`).join(", ");
   const urls = [...new Set(applicable.map((a) => a.url))];
   return mechanicalFinding({
-    id: `RUNTIME-${runtime.toUpperCase()}-CVE`,
+    id: findingId("CVE", p),
     title: exact
       ? `${table.label} ${show(exact)} pinned in ${p.file} is below the ${rows[0]!.line.fixed} security fix`
       : `${pinName(p)} \`${p.spec}\` allows a ${table.label} version with unpatched runtime CVEs`,
@@ -661,7 +669,7 @@ function eolFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: 
   const allowed = spans.map(([label, version]) => exact ? `(${label})` : `${table.label} ${show(version)} (${label})`).join("; ");
   const urls = [...new Set([table.supportSource, ...table.advisories.map((a) => a.url)])];
   return mechanicalFinding({
-    id: `RUNTIME-${runtime.toUpperCase()}-EOL`,
+    id: findingId("EOL", p),
     title: exact
       ? `${table.label} ${show(exact)} pinned in ${p.file} is end-of-life`
       : `${pinName(p)} \`${p.spec}\` allows an end-of-life ${table.label} version`,

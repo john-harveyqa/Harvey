@@ -17,7 +17,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
-import { readEntriesSafe, readFileInside } from "./fs-walk.js";
+import { findEntriesNamed, readEntriesSafe, readFileInside } from "./fs-walk.js";
 
 interface WorkspaceManifest {
   /** Path relative to the target root — "package.json" for the root manifest. */
@@ -344,6 +344,36 @@ const GLOB_SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "build", ".next", "coverage", ".turbo", ".vercel",
 ]);
 const IMPLICIT_WORKSPACE_EXCLUDE_DIRS = new Set(["generated", "vendor", "fixtures", "fixture", "examples"]);
+
+const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
+// GitLab#3308: beside build output, dependencies and the implicit workspace excludes, test and vendored folders.
+const TEST_AND_VENDORED_DIRS = ["test", "tests", "__tests__", "__fixtures__", "vendored", "third_party"];
+
+interface UndeclaredPackage {
+  dir: string;
+  lockfile: string;
+}
+
+/**
+ * GitLab#3308: folders below the root that hold their own package.json and lockfile and that no workspace declaration
+ * names, so nothing enumerates them as a target. Build, dependency, fixture, example, test, vendored, dot and linked
+ * folders are not counted. `stopped` says why the search did not finish.
+ */
+export function findUndeclaredPackages(repoRoot: string): { packages: UndeclaredPackage[]; stopped?: string } {
+  const walk = findEntriesNamed(repoRoot, ["package.json", ...LOCKFILES], { skipFolders: TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS)) });
+  const found = new Set(walk.found);
+  const declared = new Set(discoverWorkspaceInventory(repoRoot).packages.map((entry) => entry.dir));
+  const packages = walk.found
+    .filter((path) => posix.basename(path) === "package.json")
+    .map((path) => posix.dirname(path))
+    .filter((dir) => dir !== "." && !declared.has(dir) && !dir.split("/").some((segment) => segment.startsWith(".")))
+    .flatMap((dir) => {
+      const lockfile = LOCKFILES.find((name) => found.has(`${dir}/${name}`));
+      return lockfile ? [{ dir, lockfile }] : [];
+    })
+    .sort((a, b) => (a.dir < b.dir ? -1 : 1));
+  return { packages, ...(walk.complete || !existsSync(repoRoot) ? {} : { stopped: walk.stopped }) };
+}
 
 function physicalPathWithin(root: string, candidate: string): string | undefined {
   try {

@@ -85173,7 +85173,7 @@
     }
   },
   {
-    "id": "RUNTIME-NODE-EOL",
+    "id": "RUNTIME-NODE-EOL#fixtures/b28-node-eol-pin/.nvmrc",
     "title": "Node.js 20.11.1 pinned in fixtures/b28-node-eol-pin/.nvmrc is end-of-life",
     "severity": "High",
     "confidence": "Confirmed",
@@ -85197,7 +85197,7 @@
     ]
   },
   {
-    "id": "RUNTIME-PHP-CVE",
+    "id": "RUNTIME-PHP-CVE#fixtures/b28-php-vulnerable-pin/.php-version",
     "title": "PHP 8.4.20 pinned in fixtures/b28-php-vulnerable-pin/.php-version is below the 8.4.29 security fix",
     "severity": "Critical",
     "confidence": "Confirmed",

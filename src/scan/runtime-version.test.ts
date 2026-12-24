@@ -26,8 +26,10 @@ function makeTarget(files: Record<string, string>): string {
 
 const scan = (dir: string): Finding[] => checkRuntimeVersions(dir, readRecursiveSafe(dir));
 const scanFiles = (files: Record<string, string>): Finding[] => scan(makeTarget(files));
-const ids = (findings: Finding[]): string[] => findings.map((f) => f.id).sort();
-const byId = (findings: Finding[], id: string): Finding | undefined => findings.find((f) => f.id === id);
+// The verdict without the pin it is anchored to; the anchors are asserted on their own below (GitLab#3309).
+const verdictId = (f: Finding): string => f.id.split("#")[0]!;
+const ids = (findings: Finding[]): string[] => findings.map(verdictId).sort();
+const byId = (findings: Finding[], id: string): Finding | undefined => findings.find((f) => verdictId(f) === id);
 const FIXTURES = "targets/calibration/fixtures";
 
 // The table's staleness gate (#1498) is deliberately NOT here. A date assertion in the light suite
@@ -407,9 +409,9 @@ describe("pin sources and range honesty (#1498)", () => {
       "docker/web.dockerfile": "FROM docker.io/library/node:26.15.0@sha256:abc123\n",
     });
     const node = findings.find((f) => f.location === "Dockerfile (line 1: FROM node:22.11.0-alpine)")!;
-    expect(node).toMatchObject({ id: "RUNTIME-NODE-CVE", precisionTier: "high" });
+    expect(node).toMatchObject({ id: "RUNTIME-NODE-CVE#Dockerfile:1", precisionTier: "high" });
     const php = findings.find((f) => f.location === "Dockerfile (line 2: FROM php:8.3-fpm)")!;
-    expect(php).toMatchObject({ id: "RUNTIME-PHP-CVE", precisionTier: "review" });
+    expect(php).toMatchObject({ id: "RUNTIME-PHP-CVE#Dockerfile:2", precisionTier: "review" });
     expect(php.evidence).toContain("declares `8.3`, which allows PHP 8.3.0");
     expect(byId(findings, "RUNTIME-VERSION-00")!.evidence).toContain("Dockerfile (line 3: FROM node:${NODE_VERSION}) — the image tag `${NODE_VERSION}` names no version");
     expect(findings.some((f) => f.location.includes("ubuntu") || f.location.includes("web.dockerfile"))).toBe(false);
@@ -435,6 +437,26 @@ describe("pin sources and range honesty (#1498)", () => {
     ["ARG NODE_VERSION=20\nARG NODE_VERSION\nFROM node:${NODE_VERSION}\n", "RUNTIME-VERSION-00"],
   ])("Dockerfile ARG resolution: %j -> %s", (dockerfile, expected) => {
     expect(ids(scanFiles({ Dockerfile: dockerfile })).join(",") || "none").toBe(expected);
+  });
+
+  // GitLab#3309: two pins that earn the same verdict are two findings, each under its own id.
+  it("a two-stage Dockerfile on one end-of-life base mints one id per FROM line", () => {
+    const findings = scanFiles({ Dockerfile: "FROM node:20-alpine AS build\nRUN true\nFROM node:20-alpine\n" });
+    expect(findings.map((f) => f.id)).toEqual(["RUNTIME-NODE-EOL#Dockerfile:1", "RUNTIME-NODE-EOL#Dockerfile:3"]);
+  });
+
+  it("every other place a pin can repeat a verdict has its own id too", () => {
+    const findings = scanFiles({
+      ".nvmrc": "20.11.1\n",
+      "package.json": JSON.stringify({ engines: { node: "20.x" } }),
+      "composer.json": JSON.stringify({ require: { php: "8.1.0" }, config: { platform: { php: "8.1.0" } } }),
+    });
+    expect(findings.map((f) => f.id).sort()).toEqual([
+      "RUNTIME-NODE-EOL#.nvmrc",
+      "RUNTIME-NODE-EOL#package.json:engines.node",
+      "RUNTIME-PHP-EOL#composer.json:config.platform.php",
+      "RUNTIME-PHP-EOL#composer.json:require.php",
+    ]);
   });
 
   it("ignores pins inside dependency and build trees", () => {
@@ -464,6 +486,6 @@ describe("runtime-interpreter-version registry producer (#1498)", () => {
     const record = records.find((r) => r.detector === "runtime-interpreter-version")!;
     expect(record).toMatchObject({ status: "ran", unitsExamined: 1, findings: 1 });
     expect(record.examinedUnitIdentities).toEqual([{ producer: "runtime-interpreter-version", kind: "target-path", identity: ".php-version" }]);
-    expect(findings.map((f) => f.id)).toContain("RUNTIME-PHP-CVE");
+    expect(findings.map((f) => f.id)).toContain("RUNTIME-PHP-CVE#.php-version");
   });
 });

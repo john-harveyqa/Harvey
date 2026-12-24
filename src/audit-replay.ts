@@ -759,7 +759,7 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
     },
   }));
   const env: EngagementEnv = { connected: false, dynamic: false, llm: false };
-  const result: AuditRunResult = await runAudit(runners, { targetDir: target, recordedClientPaths: (manifest.binding.effectiveConfig as { clientPaths?: { target: string[]; checkout: string[] } }).clientPaths, env, exists: existsSync, exec: async () => { throw new Error("Replay cannot execute commands"); } });
+  const result: AuditRunResult = await runAudit(runners, { targetDir: target, retainedEvidence: true, recordedClientPaths: (manifest.binding.effectiveConfig as { clientPaths?: { target: string[]; checkout: string[] } }).clientPaths, env, exists: existsSync, exec: async () => { throw new Error("Replay cannot execute commands"); } });
   if (original.builtBundleOwnership && original.builtBundleOwnership.ownerReceiptIds.some((id) => !current.some((receipt) => receipt.id === id))) throw new Error("Current replay does not select every retained built-bundle owner; select compatible original receipts in a recipe");
   reconcileReadinessBuiltBundleFindingsV1(builtBundle, result.findings, readiness);
   // runAudit preserves production order while namespacing and disambiguating IDs. Associate
