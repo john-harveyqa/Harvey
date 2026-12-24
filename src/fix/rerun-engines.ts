@@ -429,6 +429,8 @@ interface ProducerGateInput {
   selected: readonly SourceInput[];
   finding: Finding;
   file: string;
+  /** The source files an import of this producer can be followed to. */
+  reads: ReadonlySet<string>;
   /** The producer over other input files, with this run's context. */
   invoke: (files: readonly SourceInput[]) => readonly Finding[];
   /** The checkout's product sources, tsconfig and manifests included. */
@@ -438,8 +440,8 @@ interface ProducerGateInput {
 type ProducerGate = (input: ProducerGateInput) => readonly string[];
 
 // GitLab #3389: `deep` for a producer that follows imports of imports, else the finding file's own.
-const producerLost = (deep: boolean): ProducerGate => ({ file, sources, targetDir }) =>
-  importReasons(importReader(sources(), targetDir).lost([file], deep).gaps);
+const producerLost = (deep: boolean): ProducerGate => ({ file, sources, targetDir, reads }) =>
+  importReasons(importReader(sources(), targetDir, reads).lost([file], deep).gaps);
 
 // These two resolve from their own input, which holds no tsconfig or manifest: beside a lost import, read the
 // finding's file with its imports placed as the checkout's configuration places them.

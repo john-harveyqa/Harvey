@@ -13,14 +13,51 @@ import { SOURCE_FILE } from "../detectors/load-sources.js";
 import { findEntriesNamed, readCitedTextInside } from "../fs-walk.js";
 import { parseJsonObject } from "../workspaces.js";
 
-// Specifiers no file in the tree answers to: a URL-like scheme, a framework's virtual module, an asset.
-const NEVER_A_MODULE = /^(?:[a-z][\w+.-]*:|\$(?:app|env|service-worker)(?:\/|$)|(?:server-only|client-only)$)|\?|\.(?:css|scss|sass|less|styl|svg|png|jpe?g|gif|webp|avif|ico|bmp|mp[34]|webm|woff2?|ttf|otf|eot|json|md|mdx|txt|html|wasm|ya?ml|toml|graphql|gql|sql|vue|svelte|astro)$/i;
+// Specifiers no file in the tree answers to: a runtime's or bundler's own scheme, a framework's virtual module, an asset.
+// Any other `name:` prefix may be a path alias, so it is not listed (GitLab #3434).
+const NEVER_A_MODULE = /^(?:(?:https?|data|virtual|astro|cloudflare|bun|npm|jsr|workerd):|\$(?:app|env|service-worker)(?:\/|$)|(?:server-only|client-only)$)/i;
+// Read without the query: `./icon.svg?react` is an asset, `./key?raw` is a module the check does not follow.
+const ASSET = /\.(?:css|scss|sass|less|styl|svg|png|jpe?g|gif|webp|avif|ico|bmp|mp[34]|webm|woff2?|ttf|otf|eot|json|md|mdx|txt|html|wasm|ya?ml|toml|graphql|gql|sql|vue|svelte|astro)$/i;
 // Build output a checkout need not hold.
 const GENERATED = /(?<=^|\/)(?:generated|__generated__|\.prisma|\.next|\.svelte-kit)(?=\/|$)/g;
 // The extensions resolveImport tries, to find a source file that shares a Node built-in's name.
 const MODULE_EXTS = ["tsx", "ts", "jsx", "js", "mjs", "cjs", "mts", "cts"];
 // A bound on what one probe or lockfile read holds; a larger file counts as not there.
 const PROBE_MAX_BYTES = 32 * 1024 * 1024;
+const bare = (specifier: string): string => specifier.split("?", 1)[0]!;
+
+/** The names an import takes from its module; undefined when it takes the module whole. */
+function importedNames(literal: ts.StringLiteralLike): string[] | undefined {
+  const node = literal.parent;
+  if (ts.isExportDeclaration(node)) return node.exportClause && ts.isNamedExports(node.exportClause) ? node.exportClause.elements.map((e) => (e.propertyName ?? e.name).text) : undefined;
+  if (!ts.isImportDeclaration(node) || !node.importClause) return undefined;
+  const { name, namedBindings } = node.importClause;
+  if (namedBindings && !ts.isNamedImports(namedBindings)) return undefined;
+  return [...(name ? ["default"] : []), ...(namedBindings?.elements.map((e) => (e.propertyName ?? e.name).text) ?? [])];
+}
+
+/** The names a module exports; undefined when its statements do not list them (`export *`, CommonJS, a destructured export). */
+function exportedNames(sf: ts.SourceFile): Set<string> | undefined {
+  if (sf.text.includes("module.exports") || sf.text.includes("exports.")) return undefined;
+  const names = new Set<string>();
+  for (const statement of sf.statements) {
+    if (ts.isExportAssignment(statement)) names.add("default");
+    else if (ts.isExportDeclaration(statement)) {
+      const clause = statement.exportClause;
+      if (!clause) return undefined;
+      for (const e of ts.isNamedExports(clause) ? clause.elements : [clause]) names.add(e.name.text);
+    } else if (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+      if (ts.getModifiers(statement)!.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) names.add("default");
+      const declared = ts.isVariableStatement(statement) ? statement.declarationList.declarations.map((d) => d.name) : [(statement as ts.DeclarationStatement).name];
+      for (const name of declared) {
+        if (name && !ts.isIdentifier(name) && !ts.isStringLiteral(name)) return undefined;
+        if (name) names.add(name.text);
+      }
+    }
+  }
+  return names;
+}
+
 // A dependency version that names a directory in the tree rather than a registry release.
 const LOCAL_VERSION = /^(?:workspace|file|link|portal):/;
 // The same, or `*`, which a workspace tree also writes for a member.
@@ -229,7 +266,8 @@ function registryEvidence(targetDir: string): (from: string, name: string) => bo
 /** Why the check's resolver has no file for an import: none answers it, or one does that this check does not read. */
 export type ImportGap = "absent" | "unread";
 
-export function importReader(files: readonly SourceInput[], targetDir: string) {
+/** `reads`: the source files the check selected, when it reads fewer than `files` (GitLab #3434). */
+export function importReader(files: readonly SourceInput[], targetDir: string, reads?: ReadonlySet<string>) {
   const texts = new Map(files.map((f) => [f.path, f.text]));
   const paths = new Set(texts.keys());
   const aliases = collectPathAliases([...files]);
@@ -260,27 +298,53 @@ export function importReader(files: readonly SourceInput[], targetDir: string) {
     }
     return declared.names.has(name) && (!declared.workspace || fromRegistry(from, name));
   };
-  const classify = (from: string, specifier: string): ImportGap | undefined => {
-    if (resolve(from, specifier) !== undefined || NEVER_A_MODULE.test(specifier)) return undefined;
+  // Whether a configured alias places `specifier` in the tree. The built-in `@/` fallback declares nothing, and a
+  // baseUrl places a bare name only where its first folder is there.
+  const mapped = (from: string, specifier: string): boolean =>
+    own(from).some((a) => {
+      if (a.kind !== "base-url") return a.kind !== "fallback" && specifier.startsWith(a.prefix);
+      const first = `${posix.join(a.baseDir, specifier.split("/")[0]!)}/`;
+      return [...paths].some((path) => path.startsWith(first));
+    });
+  // A declared package's subpath is also what a lost alias of the same first name looks like. It counts as lost when a
+  // file of the tree sits at that subpath and exports a name the import takes.
+  const exportsOf = new Map<string, Set<string> | undefined>();
+  const inTree = (literal: ts.StringLiteralLike, subpath: string): boolean => {
+    const wanted = importedNames(literal);
+    return [...paths].some((path) => {
+      if (!SOURCE_FILE.test(path)) return false;
+      const stem = path.replace(SOURCE_FILE, "").replace(/(?:\.d)?$/, "");
+      if (![stem, stem.replace(/\/index$/, "")].some((s) => s === subpath || s.endsWith(`/${subpath}`))) return false;
+      if (!exportsOf.has(path)) exportsOf.set(path, exportedNames(parse(path, texts.get(path)!)));
+      const held = exportsOf.get(path);
+      return wanted === undefined || held === undefined || wanted.some((name) => held.has(name));
+    });
+  };
+  const classify = (from: string, literal: ts.StringLiteralLike): ImportGap | undefined => {
+    const specifier = literal.text;
+    if (NEVER_A_MODULE.test(specifier) || ASSET.test(bare(specifier)) || (specifier.startsWith("node:") && isBuiltin(specifier))) return undefined;
     const dotted = specifier.startsWith(".");
     const beside = posix.join(posix.dirname(from), specifier);
     // A specifier climbing out of the checkout is not probed: nothing outside it is part of the audit.
     if (dotted && (beside === ".." || beside.startsWith("../"))) return "absent";
     if (resolveImport(from, specifier, onDisk, own(from)) !== undefined) return "unread";
     const generated = specifier.match(GENERATED);
-    if (generated && entries(generated, ["node_modules", ".git"])?.length === 0) return undefined;
+    // Only a path the configuration still places, or a relative one, shows the folder is missing build output.
+    if (generated && (dotted || mapped(from, specifier)) && entries(generated, ["node_modules", ".git"])?.length === 0) return undefined;
     if (dotted) return "absent";
     if (isBuiltin(specifier)) {
       const name = specifier.split("/")[0]!;
       const found = entries([name, ...MODULE_EXTS.map((ext) => `${name}.${ext}`)], ["node_modules", ".git"]);
       return found?.every((path) => !bases.has(posix.dirname(path))) ? undefined : "absent";
     }
-    return isExternal(from, packageOf(specifier)) ? undefined : "absent";
+    const name = packageOf(specifier);
+    const subpath = bare(specifier).slice(name.length + 1);
+    return isExternal(from, name) && !(subpath && inTree(literal, subpath)) ? undefined : "absent";
   };
   // A probe that fails (a name too long for the file system, a NUL, no permission) proves nothing, so the import is lost.
-  const gap = (from: string, specifier: string): ImportGap | undefined => {
+  const gap = (from: string, literal: ts.StringLiteralLike): ImportGap | undefined => {
     try {
-      return classify(from, specifier);
+      return classify(from, literal);
     } catch {
       return "absent";
     }
@@ -301,12 +365,13 @@ export function importReader(files: readonly SourceInput[], targetDir: string) {
       for (let path = queue.pop(); path !== undefined; path = queue.pop()) {
         for (const literal of specifiers(path)) {
           const target = resolve(path, literal.text);
-          if (target === undefined) {
-            const why = gap(path, literal.text);
-            if (why === undefined) continue;
+          // A target the check did not select is one it cannot follow, whatever resolves it here.
+          const unselected = target !== undefined && reads !== undefined && SOURCE_FILE.test(target) && !reads.has(target);
+          const why = target === undefined ? gap(path, literal) : unselected ? "unread" : undefined;
+          if (why !== undefined) {
             gaps.add(why);
             at.set(path, [...(at.get(path) ?? []), literal]);
-          } else if (deep && !seen.has(target)) {
+          } else if (target !== undefined && deep && !seen.has(target)) {
             seen.add(target);
             queue.push(target);
           }

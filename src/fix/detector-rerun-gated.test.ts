@@ -3,7 +3,7 @@
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
@@ -689,7 +689,7 @@ describe("the lost-import filter withholds on doubt (#3389)", () => {
     expect(await statuses(raisedOn(raised, KEYED), [raised, lost])).toEqual(["persistent", "unverifiable"]);
   });
 
-  it.each([["a generated folder the tree does not hold", "~/generated/client"], ["a node: built-in", "node:constants"], ["a built-in no file is named for", "constants"]])("closes a real fix beside an import of %s", async (_name, specifier) => {
+  it.each([["a generated folder the tree does not hold", "./generated/client"], ["a node: built-in", "node:constants"], ["a built-in no file is named for", "constants"]])("closes a real fix beside an import of %s", async (_name, specifier) => {
     const fixed = under(noPaths, { "src/c.ts": `import x from ${JSON.stringify(specifier)};\n${keyed["src/c.ts"]!.replace('"~/key"', '"./key"')}`, "src/key.ts": cleanKey });
     expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
   });
@@ -804,5 +804,109 @@ describe("every replayed producer that reads a framework, a manifest or import a
   it("decides each one, and names no producer that reads none", () => {
     expect(reading).toContain("handrolled-indicators");
     expect(Object.keys(PRODUCER_GATES).sort()).toEqual([...reading].sort());
+  });
+});
+
+// GitLab #3434: the defect is still there, and its module sits where the check does not read it.
+describe("a module moved where the check does not read it is not a fix (#3434)", () => {
+  interface Follower {
+    check: string;
+    taxonomy: string;
+    importer: string;
+    /** The importer, importing the module by `from`. */
+    code: (from: string) => string;
+    module: string;
+    body: string;
+    extra?: Files;
+    /** These two resolve from their own input, which holds no tsconfig: only the `@/` fallback or a relative path. */
+    ownResolver?: boolean;
+  }
+  const followers: Follower[] = [
+    { check: "service-role literal", taxonomy: KEYED, importer: "src/c.ts", code: (from) => keyed["src/c.ts"]!.replace("~/key", from), module: "src/key.ts", body: keyed["src/key.ts"]! },
+    { check: "SSRF wrapper", taxonomy: "M1 — SSRF via an uncurated cross-file fetch wrapper", importer: "pages/api/x.ts", code: (from) => ssrf["pages/api/x.ts"]!.replace("@/lib/get", from), module: "lib/get.ts", body: fetcher, ownResolver: true },
+    { check: "BOLA across a module", taxonomy: "Object-level authorization gap across a module boundary", importer: "pages/api/o.js", code: (from) => orders["pages/api/o.js"]!.replace("@/lib/repo", from), module: "lib/repo.js", body: repo, ownResolver: true },
+    { check: "sole middleware", taxonomy: "Middleware is the sole authorization layer for a privileged route", importer: "app/admin/page.tsx", code: (from) => metricsPage("").replace("~/lib/admin", from), module: "src/lib/admin.ts", body: metrics["src/lib/admin.ts"]!, extra: { "middleware.ts": middleware } },
+    { check: "admin route", taxonomy: "Unauthenticated debug/admin route", importer: "app/api/admin/users/route.ts", code: (from) => adminRoute.replace("~/auth/stub", from), module: "src/noop/stub.ts", body: "export const authz = { requireAdmin(_r: Request) {} };\n" },
+    { check: "server-to-client leak", taxonomy: LEAK, importer: "app/page.tsx", code: (from) => leakPage.replace("~/view", from), module: "src/view.tsx", body: view },
+  ];
+
+  const folderOf = (f: Follower): string => posix.dirname(f.module);
+  const nameOf = (f: Follower): string => posix.basename(f.module).replace(/\.\w+$/, "");
+  const extOf = (f: Follower): string => posix.extname(f.module);
+  const working = (f: Follower): string => (f.ownResolver ? `@/lib/${nameOf(f)}` : f.check === "admin route" ? "~/auth/stub" : `~/${nameOf(f)}`);
+  const aliasing = (f: Follower, key: string): string => paths({ [`${key}/*`]: [`${folderOf(f)}/*`] });
+  const workingConfig = (f: Follower): string => (f.ownResolver ? noPaths : aliasing(f, f.check === "admin route" ? "~/auth" : "~"));
+  const relativeTo = (f: Follower, target: string): string => {
+    const path = posix.relative(posix.dirname(f.importer), target);
+    return path.startsWith(".") ? path : `./${path}`;
+  };
+  const at = (f: Follower, config: string, from: string, module: string): Files => under(config, { [f.importer]: f.code(from), [module]: f.body, ...f.extra });
+
+  type Shape = [string, (f: Follower) => { raised: Files; moved: Files }, string, Follower[]];
+  const renamed = (ext: string): Shape[1] => (f) => ({ raised: at(f, workingConfig(f), working(f), f.module), moved: at(f, workingConfig(f), working(f), f.module.replace(/\.\w+$/, ext)) });
+  const relocated = (folder: string, suffix: (f: Follower) => string): Shape[1] => (f) => {
+    // The folders the guard is judged by stay in the path, so the moved module is the same one.
+    const target = `${folder}/${working(f).replace(/^(?:~|@)\//, "")}`;
+    return { raised: at(f, workingConfig(f), working(f), f.module), moved: at(f, workingConfig(f), `${relativeTo(f, target)}${suffix(f)}`, `${target}${extOf(f)}`) };
+  };
+  /** An alias `key` the finding is raised under, then gone from the configuration with the code unchanged. */
+  const lostAlias = (key: (f: Follower) => string): Shape[1] => (f) => {
+    const from = `${key(f)}/${nameOf(f)}`;
+    return { raised: at(f, aliasing(f, key(f)), from, f.module), moved: at(f, noPaths, from, f.module) };
+  };
+  const auth = (f: Follower): string => (f.check === "admin route" ? "/auth" : "");
+
+  const configured = followers.filter((f) => !f.ownResolver);
+
+  const shapes: Shape[] = [
+    ["renamed to .mts", renamed(".mts"), IMPORT_UNREAD, followers],
+    ["renamed to .cts", renamed(".cts"), IMPORT_UNREAD, followers],
+    ["moved to dist", relocated("dist", () => ""), IMPORT_UNREAD, followers],
+    ["under node_modules by a relative path with its extension", relocated("node_modules/moved", extOf), IMPORT_UNREAD, followers],
+    ["imported with a query suffix", (f) => ({ raised: at(f, workingConfig(f), working(f), f.module), moved: at(f, workingConfig(f), `${working(f)}?v=2`, f.module) }), IMPORT_LOST, followers],
+    ["behind a lost alias that looks like a URL scheme", lostAlias((f) => `lib:${auth(f)}`), IMPORT_LOST, configured],
+    ["behind a lost alias path holding a generated folder", lostAlias((f) => `~${auth(f)}/generated`), IMPORT_LOST, configured],
+    ["behind a lost alias whose first segment is a declared dependency", lostAlias((f) => `zod${auth(f)}`), IMPORT_LOST, configured],
+  ];
+
+  it.each(shapes)("%s: withheld by every check that follows the import", async (_name, shape, reason, checks) => {
+    const got: Record<string, string> = {};
+    const want: Record<string, string> = {};
+    for (const follower of checks) {
+      const { raised, moved: after } = shape(follower);
+      const found = raisedOn(raised, follower.taxonomy);
+      expect(found, `${follower.check} is not raised before the move`).toBeDefined();
+      const [before] = await statuses(found, [raised]);
+      const row = await judged(found, after);
+      got[follower.check] = `${before}, ${row.status}${row.status === "unverifiable" && ![IMPORT_LOST, IMPORT_UNREAD].some((r) => row.detail.includes(r)) ? ` (${row.detail})` : ""}`;
+      // An engine that reads the moved file itself still reports the defect.
+      want[follower.check] = row.status === "persistent" ? "persistent, persistent" : "persistent, unverifiable";
+      if (row.status === "unverifiable") expect.soft(row.detail, follower.check).toContain(reason);
+    }
+    expect(got).toEqual(want);
+  });
+
+  // The other direction: these name nothing the check fails to read, so a real fix still closes.
+  it.each<[string, string, Files]>([
+    ["a generated client a configured alias places", 'import { db } from "~/generated/client";', {}],
+    ["a generated client at a relative path", 'import { db } from "./generated/client";', {}],
+    ["a package subpath beside a file of that name with other exports", 'import { NextResponse } from "next/server";', { "src/utils/server.ts": "export const createClient = 1;\n" }],
+    ["a package subpath beside a default export it does not take", 'import { NextResponse } from "next/server";', { "src/server.ts": "export default function start() {}\n" }],
+    ["an asset with a query suffix", 'import Logo from "./logo.svg?react";', {}],
+    ["a runtime's own scheme", 'import { z } from "npm:zod@3";', {}],
+    ["the project's package.json", 'import pkg from "../package.json";', {}],
+  ])("closes a real fix beside %s", async (_name, line, extra) => {
+    const fixed = under(tilde, { "src/c.ts": `${line}\n${keyed["src/c.ts"]!.replace("~/key", "./key")}`, "src/key.ts": cleanKey, ...extra });
+    expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
+  });
+
+  it.each<[string, string, string]>([
+    ["a named import of an export the file has", 'import { createClient } from "next/server";', "export function createClient() {}\n"],
+    ["a namespace import", 'import * as server from "next/server";', "export const other = 1;\n"],
+    ["a file that re-exports everything", 'import { NextResponse } from "next/server";', 'export * from "./other";\n'],
+    ["a CommonJS file", 'import { NextResponse } from "next/server";', "module.exports = {};\n"],
+  ])("withholds a package subpath that a tree file could answer: %s", async (_name, line, text) => {
+    const tree = under(tilde, { "src/c.ts": `${line}\n${keyed["src/c.ts"]!.replace("~/key", "./key")}`, "src/key.ts": cleanKey, "src/server.ts": text });
+    expect((await judged(raisedOn(under(tilde, keyed), KEYED), tree)).detail).toContain(IMPORT_LOST);
   });
 });
