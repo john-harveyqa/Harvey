@@ -4,9 +4,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
 import { isMainThread } from "node:worker_threads";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TestModule } from "vitest/node";
-import { infrastructureVerdict, type RunTally, tallyRun, workerDeathVerdict } from "../vitest.infrastructure-errors.js";
+import InfrastructureErrorReporter, { infrastructureVerdict, type RunTally, startResourceLog, tallyRun, workerDeathVerdict } from "../vitest.infrastructure-errors.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -165,5 +165,45 @@ describe("tallyRun counts failed tests, failed modules, and pending tests (GitLa
     const tally = tallyRun([fakeModule({ state: "failed", errors: 0, tests: ["failed"] })]);
     expect(tally.failedModules).toBe(0);
     expect(tally.failedTests).toBe(1);
+  });
+});
+
+// GitLab #3296: three hosted runs were killed with no failed test, and nothing recorded memory or the files running.
+describe("recording what a CI run had left when it was killed (GitLab #3296)", () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+  const GiB = 1024 ** 3;
+
+  it("prints available memory, its low point, the thread count and the running files until stopped", () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    const samples = [{ availableBytes: 9 * GiB, totalBytes: 16 * GiB, threads: 400 }, { availableBytes: 2 * GiB, totalBytes: 16 * GiB, threads: 3000 }, { availableBytes: 5 * GiB, totalBytes: 16 * GiB, threads: null }];
+    const stop = startResourceLog(() => ["src/b.test.ts", "src/a.test.ts"], (line) => lines.push(line), () => samples.shift()!, 1000);
+    vi.advanceTimersByTime(3000);
+    stop();
+    vi.advanceTimersByTime(5000);
+    expect(lines).toEqual([
+      "harvey-resources: 9.0 of 16.0 GiB available (lowest 9.0), 400 threads; running: src/a.test.ts, src/b.test.ts\n",
+      "harvey-resources: 2.0 of 16.0 GiB available (lowest 2.0), 3000 threads; running: src/a.test.ts, src/b.test.ts\n",
+      "harvey-resources: 5.0 of 16.0 GiB available (lowest 2.0), unknown threads; running: src/a.test.ts, src/b.test.ts\n",
+    ]);
+  });
+
+  it.each([["1", 1], ["", 0]])("is started by the reporter when CI=%j (%i timer) and stopped when the run ends", (ci, timers) => {
+    vi.useFakeTimers();
+    vi.stubEnv("CI", ci);
+    const emitter: NodeJS.EventEmitter = process;
+    const events = ["unhandledRejection", "exit"];
+    const before = events.map((event) => emitter.listeners(event));
+    const reporter = new InfrastructureErrorReporter();
+    try {
+      reporter.onInit();
+      expect(vi.getTimerCount()).toBe(timers);
+      reporter.onTestRunEnd([], []);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      events.forEach((event, index) => {
+        for (const listener of emitter.listeners(event)) if (!before[index]!.includes(listener)) emitter.off(event, listener as () => void);
+      });
+    }
   });
 });
