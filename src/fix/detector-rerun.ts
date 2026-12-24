@@ -33,7 +33,8 @@ import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { isStackOverflow } from "../json-nesting.js";
 import type { MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
 import { fileOfLocation } from "./produce-plan.js";
-import { PRODUCER_GATES, globMatch, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, rerunOwner } from "./rerun-engines.js";
+import { redactSecrets } from "../secret-redact.js";
+import { PRODUCER_GATES, globMatch, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, rerunOwner, type AstEngine } from "./rerun-engines.js";
 import type { DetectorRun, RegistryReplayReceipt, RegistryReplaySide, RegistryReplaySideStatus } from "./verify.js";
 
 // A semgrep finding's taxonomy IS its check_id, and semgrep derives that id from how the rules were
@@ -79,7 +80,6 @@ const shownFile = (file: string, targetDir: string): string => {
   const inside = relative(resolve(targetDir), resolve(file));
   return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside) ? inside : "(a path outside the checkout)";
 };
-const withoutCheckout = (text: string, targetDir: string): string => text.split(resolve(targetDir)).join("<checkout>");
 
 const fileScopedBound = (file: string): string =>
   `this replay reads only ${file}, so the same defect moved to another file would also read clean here (GitLab #1953)`;
@@ -422,13 +422,15 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
       const reason = notExaminedReason(file, targetDir, examined, unexamined, `producer ${owner.producer.id} (${owner.producer.applicableFiles.description})`, replay.syntaxVerdicts);
       if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
       const gate = PRODUCER_GATES[owner.producer.id];
-      const gated = typeof gate === "function" ? gate({ selected, finding, file, invoke: (files) => replay.invoke(owner.producer, files) }) : [];
+      const gated = typeof gate === "function"
+        ? gate({ selected, finding, file, targetDir, invoke: (files) => replay.invoke(owner.producer, files), sources: () => (sources ?? loadSources(targetDir)).filter((f) => !NON_PRODUCT.test(f.path)) })
+        : [];
       if (gated.length > 0) return unverifiable(didNotJudge(finding, `producer ${owner.producer.id}`, file, gated));
       const moved = possibleMoves(findings, finding, file, options.delivered ?? [finding], m1);
       if (moved.length > 0) return unverifiable(movedReason(finding, file, `producer ${owner.producer.id}`, moved, m1));
       return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file} (producer ${owner.producer.id} re-run over the checkout)` };
     } catch (error) {
-      return unverifiable(`${finding.taxonomy} cannot be scored fixed: producer ${owner.producer.id} could not be re-run over the checkout: ${withoutCheckout(error instanceof Error ? error.message : String(error), targetDir)}`);
+      return unverifiable(failedReason(finding, `producer ${owner.producer.id}`, error, targetDir));
     } finally {
       if (options.replay === undefined) replay.dispose();
     }
@@ -440,19 +442,35 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
     const ruleId = harveyRuleOf(finding.taxonomy);
     return ruleId !== undefined ? rerunSemgrep(finding, ruleId, targetDir) : rerunRegistryPack(finding, targetDir, options.registry);
   }
+  try {
+    return rerunEngine(finding, owner.engine, file, targetDir, sources, options);
+  } catch (error) {
+    return unverifiable(failedReason(finding, `engine ${owner.engine.id}`, error, targetDir));
+  }
+}
+
+// An error's message can quote the audited project's own text or a local path, so it is redacted, stripped and capped.
+function failedReason(finding: Finding, by: string, error: unknown, targetDir: string): string {
+  const message = (error instanceof Error ? error.message : String(error)).split(resolve(targetDir)).join("the checkout");
+  const shown = redactSecrets(message).replace(/[<>\p{Cc}]/gu, " ").slice(0, 200);
+  return `${finding.taxonomy} cannot be scored fixed: ${by} could not be re-run over the checkout: ${shown}`;
+}
+
+function rerunEngine(finding: Finding, engine: AstEngine, file: string, targetDir: string, sources: SourceInput[] | undefined, options: RerunOptions): DetectorRun {
+  const unverifiable = (reason: string): DetectorRun => ({ detectorId: finding.taxonomy, fired: false, output: "", notRun: reason });
   const srcs = (sources ?? loadSources(targetDir)).filter((f) => !NON_PRODUCT.test(f.path));
-  const emitted = owner.engine.run(srcs, targetDir);
+  const emitted = engine.run(srcs, targetDir);
   const hits = emitted.filter((f) => fileOfLocation(f.location) === file && f.taxonomy === finding.taxonomy);
   if (hits.length > 0) return { detectorId: finding.taxonomy, fired: true, output: `still firing at ${hits.map((h) => h.location).join(", ")}` };
-  const reason = notExaminedReason(file, targetDir, new Set(srcs.map((f) => f.path)), new Map(), `engine ${owner.engine.id} (${owner.engine.implementation.file})`);
+  const reason = notExaminedReason(file, targetDir, new Set(srcs.map((f) => f.path)), new Map(), `engine ${engine.id} (${engine.implementation.file})`);
   if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
-  const check = Object.entries(owner.engine.checks).find(([taxonomy]) => globMatch(taxonomy, finding.taxonomy))?.[1];
+  const check = Object.entries(engine.checks).find(([taxonomy]) => globMatch(taxonomy, finding.taxonomy))?.[1];
   const unchecked = typeof check === "function"
     ? check({ taxonomy: finding.taxonomy, evidence: finding.evidence, file, emitted, sources: srcs, targetDir, delivered: options.delivered ?? [] })
     : [];
-  if (unchecked.length > 0) return unverifiable(didNotJudge(finding, `engine ${owner.engine.id}`, file, unchecked));
+  if (unchecked.length > 0) return unverifiable(didNotJudge(finding, `engine ${engine.id}`, file, unchecked));
   // The AST engines emit M5/M7/M9 rows, so a move is judged on matching evidence (GitLab #1620).
   const moved = possibleMoves(emitted, finding, file, options.delivered ?? [finding], false);
-  if (moved.length > 0) return unverifiable(movedReason(finding, file, `engine ${owner.engine.id}`, moved, false));
+  if (moved.length > 0) return unverifiable(movedReason(finding, file, `engine ${engine.id}`, moved, false));
   return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file}` };
 }

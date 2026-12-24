@@ -35,4 +35,14 @@ describe("detectionMetrics", () => {
     expect(line).toContain("recall 75.0%");
     expect(line).toContain("Youden's J 0.583");
   });
+
+  it("prints only the rate the populated side measured when the other side is empty (GitLab #3421)", () => {
+    expect(formatMetrics(detectionMetrics({ tp: 3, fn: 0, fp: 0, tn: 0 }))).toBe("TP 3 FN 0 FP 0 TN 0 | recall 100.0%, precision not measured");
+    expect(formatMetrics(detectionMetrics({ tp: 0, fn: 0, fp: 1, tn: 3 }))).toBe("TP 0 FN 0 FP 1 TN 3 | specificity 75.0%, precision not measured, recall not measured");
+    expect(formatMetrics(detectionMetrics({ tp: 0, fn: 0, fp: 0, tn: 0 }))).toBe("TP 0 FN 0 FP 0 TN 0 | recall not measured, precision not measured");
+  });
+
+  it("prints all five rates, unchanged, when both sides are populated", () => {
+    expect(formatMetrics(detectionMetrics({ tp: 3, fn: 1, fp: 1, tn: 5 }))).toBe("TP 3 FN 1 FP 1 TN 5 | precision 75.0%, recall 75.0%, F1 75.0%, FPR 16.7%, Youden's J 0.583");
+  });
 });

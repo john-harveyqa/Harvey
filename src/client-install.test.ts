@@ -365,6 +365,29 @@ s.listen(443, "0.0.0.0", () => process.stdout.write("LISTENING\\n"));`], { stdio
 
 // Runs on every host: the copy itself, before any sandbox.
 // GitLab #2532: M8's root-scoped run takes a workspace root above the named target only when the root's workspaces list it.
+// GitLab #3432 (287-S1-2) — the reason keeps the last 400 characters of the output: here that cut falls inside the home folder.
+describe("installInRunCopy cuts no folder of the operator's in two (GitLab #3432)", () => {
+  // The second case's long made-up password is hidden after the first cut, so the last 400 characters of what is left reach
+  // back to where the last-2000 cut fell.
+  it.each([
+    ["the last 400 characters", 400, "y "],
+    ["the last 2000 characters", 2_000, "password="],
+  ])("when the cut to %s falls inside the home folder", (_cut, keep, filler) => {
+    const home = "/home/zq-operator-3432";
+    vi.stubEnv("HOME", home);
+    const tail = "/.npm/_logs/debug.log ";
+    const length = keep - (home.length - 8) - tail.length;
+    const rest = filler === "y " ? filler.repeat(length).slice(0, length) : `${filler}${"Zq9a".repeat(length)}`.slice(0, length);
+    const appDir = fresh("harvey-client-install-copy-");
+    // Printed so that keeping `keep` characters starts eight into the home folder.
+    write(join(appDir, "leak.sh"), `printf '%s' '${home}${tail}${rest}'; exit 1\n`);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const result = installInRunCopy(NONE, appDir, appDir, "/bin/sh", ["leak.sh"]);
+    expect(result.ok).toBe(false);
+    expect(result.output).not.toContain("operator-3432");
+  });
+});
+
 describe("workspaceListsFolder (GitLab #2532)", () => {
   it.each([
     ["a package.json workspaces list", { "package.json": JSON.stringify({ workspaces: ["apps/*"] }) }, true],

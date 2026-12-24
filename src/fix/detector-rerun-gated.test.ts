@@ -1,21 +1,22 @@
 // GitLab #3334: a check that reports only under a framework, a project setting or a manifest fact goes silent when
 // that changes. The silence is not a fix, so the gate says `unverifiable`.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
+import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPerfCodeFindings, nextVersionSettled } from "../detectors/perf-code.js";
 import type { Finding } from "../findings.js";
-import { detectEnvSchemaFindings } from "../scan/env-schema.js";
 import type { TargetFramework } from "../scan/framework-detect.js";
 import { MECHANICAL_DETECTORS } from "../scan/mechanical-detector-registry.js";
 import { ProducerReplay, rerunDetector } from "./detector-rerun.js";
 import { runGate, type GateStatus } from "./gate.js";
+import { importReader } from "./rerun-imports.js";
 import { AST_ENGINES, PRODUCER_GATES, rerunOwner } from "./rerun-engines.js";
 
 const created: string[] = [];
@@ -163,7 +164,7 @@ import { getServerSession } from "next-auth";
 ${shell(`  ${guard}
   const { data } = await admin.from("admin_metrics").select("metric");`)}`;
     const manifest = (extra: object = {}) => pkg({ next: "^16.2.10", "next-auth": "^4.24.11", "@supabase/supabase-js": "^2.0.0" }, extra);
-    const at = (guard: string, json = manifest()) => ({ "package.json": json, "middleware.ts": middleware, "lib/admin.ts": client, [file]: page(guard) });
+    const at = (guard: string, json = manifest()) => ({ "package.json": json, "package-lock.json": locked(manifest()), "middleware.ts": middleware, "lib/admin.ts": client, [file]: page(guard) });
     const producer = MECHANICAL_DETECTORS.find((p) => p.id === "mw-sole-authz")!;
     const replay = new ProducerReplay(tree(at("")));
     const found = replay.run(producer).findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"))!;
@@ -340,13 +341,401 @@ describe("a barrel import moved to another file does not read as fixed (#3334)",
   });
 });
 
-// The open gap the registry records for env-schema: no approved sentence is true for it, so it reads as it did before.
-describe("the env-schema read on a Vite to Next move (#3334)", () => {
-  it("is recorded as an open gap and left ungated", async () => {
-    const at = (manifest: string) => ({ "package.json": manifest, "src/env.ts": "export const env = { a: process.env.API_URL };\n", "src/use.ts": "export const u = import.meta.env.VITE_MISSING;\n" });
-    const found = detectEnvSchemaFindings(sources(at(vite)), "vite").find((f) => f.taxonomy === "Env var read but not declared in env schema")!;
-    expect(await statuses(found, [at(vite), at(next)])).toEqual(["persistent", "resolved"]);
-    expect(PRODUCER_GATES["env-schema"]).toContain("GitLab #3389");
+const IMPORT_LOST = "an import this check follows does not resolve on this run";
+const ENV_UNCOUNTED = "this check does not count import.meta.env reads under the detected framework";
+
+/** The first finding of `taxonomy` the owning engine or producer raises on `files`. */
+function raisedOn(files: Files, taxonomy: string): Finding {
+  const owner = rerunOwner({ taxonomy, category: "Security" });
+  const dir = tree(files);
+  let rows: readonly Finding[] = [];
+  if (owner.kind === "engine") rows = owner.engine.run(loadSources(dir).filter((f) => !NON_PRODUCT.test(f.path)), dir);
+  if (owner.kind === "producer") {
+    const replay = new ProducerReplay(dir);
+    rows = replay.run(owner.producer).findings;
+    replay.dispose();
+  }
+  return rows.find((f) => f.taxonomy === taxonomy)!;
+}
+
+const paths = (map: Record<string, string[]>): string => JSON.stringify({ compilerOptions: { baseUrl: ".", paths: map } });
+const noPaths = JSON.stringify({ compilerOptions: {} });
+const tilde = paths({ "~/*": ["src/*"] });
+const atSrc = paths({ "@/*": ["src/*"] });
+const app16 = pkg({ next: "^16.2.10", "next-auth": "^4.24.11", "@supabase/supabase-js": "2.0.0", "@prisma/client": "5.0.0", "@trpc/server": "11.0.0", zod: "3.0.0" });
+/** A lockfile recording a registry release for each dependency the manifest declares. */
+const locked = (manifest: string): string =>
+  JSON.stringify({ lockfileVersion: 3, packages: Object.fromEntries(Object.entries((JSON.parse(manifest) as { dependencies: Record<string, string> }).dependencies).map(([n, range]) => [`node_modules/${n}`, { version: range.replace("^", ""), resolved: `https://registry.npmjs.org/${n}/-/p.tgz` }])) });
+const under = (config: string, code: Files, manifest = app16): Files => ({ "package.json": manifest, "package-lock.json": locked(manifest), "tsconfig.json": config, ...code });
+
+interface LostCase {
+  name: string;
+  taxonomy: string;
+  raised: Files;
+  /** The same code with one import no longer resolving. */
+  lost: Files;
+  /** The code fixed, every import resolving. */
+  fixed: Files;
+}
+
+/** `code` under one tsconfig, the same code under one that drops its alias, and `repair` under the first. */
+function aliasGone(name: string, taxonomy: string, code: Files, repair: Files, config = tilde, gone = noPaths, manifest = app16): LostCase {
+  return { name, taxonomy, raised: under(config, code, manifest), lost: under(gone, code, manifest), fixed: under(config, { ...code, ...repair }, manifest) };
+}
+
+const helper = 'import { fmt } from "~/fmt";\nfunction label(x: string) {\n  return fmt(x);\n}\nexport async function run(x: string) {\n  return label(x);\n}\n';
+const fmt = "export function fmt(x: string) {\n  return { x };\n}\n";
+const inlined = 'import { fmt } from "~/fmt";\nexport async function run(x: string) {\n  return fmt(x);\n}\n';
+const secretPage = '"use client";\nimport { k } from "~/secret";\nexport default function P() { return <p>{k}</p> }\n';
+const guardedSecret = `import "server-only";\n${secret}`;
+const view = '"use client";\nexport function View(p: any) { return <p>{p.user.name}</p> }\n';
+const leakPage = 'import { View } from "~/view";\nexport default async function P() { const user = await db.user.findUnique({ where: { id: 1 } }); return <View user={user} /> }\n';
+const projected = leakPage.replace("user={user}", "user={{ name: user.name }}");
+const width = "export function readW() { return window.innerWidth; }\n";
+const ssr: Files = {
+  "app/u/util.tsx": width,
+  "app/page.tsx": 'import { readW } from "~/u/util";\nexport default function P() { return <p>{readW()}</p> }\n',
+  "app/o/page.tsx": 'import { readW } from "../u/util";\nimport { useEffect } from "react";\nexport default function O() { useEffect(() => { readW(); }, []); return null }\n',
+};
+const serviceKey = ["eyJhbGciOiJIUzI1NiJ9", Buffer.from(JSON.stringify({ role: "service_role" })).toString("base64url"), "c2ln"].join(".");
+const keyed: Files = {
+  "src/c.ts": 'import { createClient } from "@supabase/supabase-js";\nimport { KEY } from "~/key";\nexport const admin = createClient(process.env.URL!, KEY);\n',
+  "src/key.ts": `export const KEY = "${serviceKey}";\n`,
+};
+const fetcher = "export async function get(u: string) { return fetch(u); }\n";
+const ssrf: Files = { "pages/api/x.ts": 'import { get } from "@/lib/get";\nexport default async function handler(req: any, res: any) { res.json(await get(req.query.url)); }\n', "lib/get.ts": fetcher };
+const repo = 'import { createClient } from "@supabase/supabase-js";\nconst admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);\nexport async function listOrders(tenantId) { return admin.from("orders").select("*").eq("tenant_id", tenantId); }\n';
+const orders: Files = {
+  "pages/api/o.js": 'import { listOrders } from "@/lib/repo";\nimport { getServerSession } from "next-auth";\nexport default async function handler(req, res) { const session = await getServerSession(req, res); if (!session) return res.status(401).end(); res.json(await listOrders(req.body.tenantId)); }\n',
+  "lib/repo.js": repo,
+};
+const adminRoute = 'import { createClient } from "@supabase/supabase-js";\nimport { authz } from "~/auth/stub";\nconst admin = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);\nexport async function GET(request: Request) { await authz.requireAdmin(request); const { data } = await admin.from("users").select("*"); return Response.json(data); }\n';
+const sessionRoute = adminRoute.replace('import { authz } from "~/auth/stub";', 'import { getServerSession } from "next-auth";')
+  .replace("await authz.requireAdmin(request);", "if (!(await getServerSession())) return new Response(null, { status: 401 });");
+const middleware = `import { NextResponse } from "next/server";
+import { getToken } from "next-auth/jwt";
+export async function middleware(req) {
+  const token = await getToken({ req });
+  if (!token) return NextResponse.redirect(new URL("/login", req.url));
+  return NextResponse.next();
+}
+export const config = { matcher: ["/admin/:path*"] };
+`;
+const metricsPage = (guard: string): string => `import { getMetrics } from "~/lib/admin";\nimport { getServerSession } from "next-auth";\nexport default async function Page() {\n  ${guard}\n  return <pre>{JSON.stringify(await getMetrics())}</pre>;\n}\n`;
+const metrics: Files = {
+  "middleware.ts": middleware,
+  "src/lib/admin.ts": 'import { createClient } from "@supabase/supabase-js";\nconst admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);\nexport async function getMetrics() { const { data } = await admin.from("admin_metrics").select("metric"); return data; }\n',
+  "app/admin/page.tsx": metricsPage(""),
+};
+const workspace = (member: string, code: string): Files => ({
+  // The consumer keeps its old registry-style entry across the rename, as a stale manifest does.
+  "package.json": pkg({ "@a/u": "^1.0.0" }, { workspaces: ["packages/*"] }),
+  "packages/u/package.json": pkg({}, { name: member }),
+  "packages/u/index.ts": fmt,
+  "src/a.ts": code,
+});
+const HELPER = "M5 — Single-use helper";
+const SERVER_ONLY = "M9 — Missing server-only guard";
+const LEAK = "M9 — Server→client data leak";
+
+const lostCases: LostCase[] = [
+  aliasGone("single-use helper", HELPER, { "src/a.ts": helper, "src/fmt.ts": fmt }, { "src/a.ts": inlined }),
+  { name: "single-use helper, its workspace package renamed", taxonomy: HELPER, raised: workspace("@a/u", helper.replace("~/fmt", "@a/u")), lost: workspace("@a/util", helper.replace("~/fmt", "@a/u")), fixed: workspace("@a/u", "export const run = 1;\n") },
+  aliasGone("single-use helper, a wildcard alias turned into an exact key", HELPER, { "src/a.ts": helper, "src/fmt.ts": fmt }, { "src/a.ts": inlined }, tilde, paths({ "~/fmt": ["src/fmt"] })),
+  {
+    name: "single-use helper, its relative import left pointing where the file was",
+    taxonomy: HELPER,
+    raised: under(tilde, { "src/a.ts": helper.replace("~/fmt", "./fmt"), "src/fmt.ts": fmt }),
+    lost: under(tilde, { "src/a.ts": helper.replace("~/fmt", "./fmt"), "src/lib/fmt.ts": fmt }),
+    fixed: under(tilde, { "src/a.ts": inlined.replace("~/fmt", "./fmt"), "src/fmt.ts": fmt }),
+  },
+  aliasGone("server-only guard", SERVER_ONLY, { "app/page.tsx": secretPage, "src/secret.ts": secret }, { "src/secret.ts": guardedSecret }),
+  aliasGone("leak into a Client Component", LEAK, { "app/page.tsx": leakPage, "src/view.tsx": view }, { "app/page.tsx": projected }),
+  aliasGone("SSR helper", "M9 — SSR-only API misuse", ssr, { "app/u/util.tsx": "export function readW() { return 1; }\n" }, paths({ "~/*": ["app/*"] })),
+  aliasGone("service-role literal", "Supabase service_role key hardcoded as a JWT literal (service-role-literal)", keyed, { "src/key.ts": "export const KEY = process.env.SERVICE_ROLE!;\n" }),
+  aliasGone("SSRF wrapper", "M1 — SSRF via an uncurated cross-file fetch wrapper", ssrf, { "lib/get.ts": "export async function get(u: string) { if (!allowed(u)) throw new Error(); return fetch(u); }\n" }, noPaths, atSrc),
+  {
+    name: "BOLA across a module, the repository moved behind a tsconfig path",
+    taxonomy: "Object-level authorization gap across a module boundary",
+    raised: under(noPaths, orders),
+    lost: under(atSrc, { "pages/api/o.js": orders["pages/api/o.js"]!, "src/lib/repo.js": repo, "lib/repo.js": "export const gone = 1;\n" }),
+    fixed: under(noPaths, { ...orders, "lib/repo.js": "export async function listOrders() { return []; }\n" }),
+  },
+  aliasGone("leftover-auth guard judged by its name", "Unauthenticated debug/admin route", { "app/api/admin/users/route.ts": adminRoute, "src/noop/stub.ts": "export const authz = { requireAdmin(_r: Request) {} };\n" }, { "app/api/admin/users/route.ts": sessionRoute }, paths({ "~/auth/*": ["src/noop/*"] })),
+  aliasGone("sole middleware", "Middleware is the sole authorization layer for a privileged route", metrics, { "app/admin/page.tsx": metricsPage('if (!(await getServerSession())) throw new Error("no");') }),
+];
+
+describe("a check that follows an import is withheld when the import stops resolving (#3389)", () => {
+  it.each(lostCases)("$name: withheld once the import is lost, closed by a real fix", async ({ taxonomy, raised, lost, fixed }) => {
+    const found = raisedOn(raised, taxonomy);
+    expect(await statuses(found, [raised, lost, fixed])).toEqual(["persistent", "unverifiable", "resolved"]);
+    expect((await judged(found, lost)).detail).toContain(IMPORT_LOST);
+    // Called as src/fix/interactive.ts and src/fix/acceptance.ts call it: no delivered report.
+    expect(await rerunDetector(found, tree(lost))).toMatchObject({ fired: false, notRun: expect.stringContaining(IMPORT_LOST) });
+    expect((await rerunDetector(found, tree(fixed))).notRun).toBeUndefined();
+  });
+
+  const stray = { "app/stray.tsx": 'import { gone } from "~/gone/away";\nexport const s = gone;\n' };
+  it.each<[string, string, Files, Files]>([
+    ["a helper inlined", HELPER, { "src/a.ts": helper, "src/fmt.ts": fmt }, { "src/a.ts": `import { gone } from "~/gone";\n${inlined}`, "src/fmt.ts": fmt }],
+    ["a server-only guard added", SERVER_ONLY, { "app/page.tsx": secretPage, "src/secret.ts": secret }, { "app/page.tsx": secretPage, "src/secret.ts": guardedSecret, ...stray }],
+    ["a row projected", LEAK, { "app/page.tsx": leakPage, "src/view.tsx": view }, { "app/page.tsx": `import { gone } from "~/gone";\n${projected}`, "src/view.tsx": view }],
+  ])("closes %s beside an unrelated import that does not resolve", async (_name, taxonomy, before, after) => {
+    const found = raisedOn(under(tilde, before), taxonomy);
+    expect(await statuses(found, [under(tilde, after)])).toEqual(["resolved"]);
+  });
+
+  it.each(['import "server-only";', 'import s from "./page.module.css";', 'import "~/styles/globals.css";', 'import type { T } from "~/types";', 'import fs from "node:fs";', 'import m from "virtual:meta";'])(
+    "does not count %s as a lost import",
+    async (line) => {
+      const code = (body: string): Files => under(tilde, { "src/a.ts": `${line}\n${body}`, "src/page.module.css": "a{}\n", "src/fmt.ts": fmt });
+      const found = raisedOn(under(tilde, { "src/a.ts": helper, "src/fmt.ts": fmt }), HELPER);
+      // The helper keeps one call site and now does its own work, so only the imports could withhold it.
+      expect(await statuses(found, [code("function label(x: string) {\n  return fetch(x);\n}\nexport async function run(x: string) {\n  return label(x);\n}\n")])).toEqual(["resolved"]);
+    },
+  );
+
+  // These follow imports only to find what clears a finding, so a lost import leaves it reported.
+  it.each<[string, string, Files]>([
+    ["input validation", "M9 — Server Action missing input validation", { "app/actions.ts": '"use server";\nimport { check } from "~/check";\nexport async function save(data: FormData) { check(data); await db.note.create({ data: { t: data.get("t") } }); }\n', "src/check.ts": "export function check(x: any) { return x; }\n" }],
+    ["a data-fetching waterfall", "M9 — Data-fetching waterfall", { "app/p/page.tsx": 'import { need } from "~/need";\nexport default async function P() {\n  const { data: first } = await supabase.from("teams").select("id");\n  need(first);\n  const { data: other } = await supabase.from("projects").select("id");\n  return <p>{first?.length} {other?.length}</p>;\n}\n', "src/need.ts": "export function need(x: any) { return x; }\n" }],
+    ["a Prisma tenant scope", "Object-level authorization gap: Prisma query filtered by primary key with no tenant scope", { "src/router.ts": 'import { publicProcedure } from "~/trpc";\nimport { db } from "~/db";\nimport { z } from "zod";\nexport const r = { get: publicProcedure.input(z.object({ id: z.string() })).query(async ({ input }) => db.order.findUnique({ where: { id: input.id } })) };\n', "src/db.ts": 'import { PrismaClient } from "@prisma/client";\nexport const db = new PrismaClient();\n', "src/trpc.ts": 'import { initTRPC } from "@trpc/server";\nconst t = initTRPC.create();\nexport const publicProcedure = t.procedure;\n' }],
+  ])("%s still reports with its import lost", async (_name, taxonomy, code) => {
+    const found = raisedOn(under(tilde, code), taxonomy);
+    expect(await statuses(found, [under(noPaths, code)])).toEqual(["persistent"]);
+  });
+});
+
+const IMPORT_UNREAD = "an import this check follows points to a file this check does not read";
+const KEYED = "Supabase service_role key hardcoded as a JWT literal (service-role-literal)";
+const cleanKey = "export const KEY = process.env.SERVICE_ROLE!;\n";
+
+describe("the lost-import filter withholds on doubt (#3389)", () => {
+  /** src/a.ts importing `specifier` beside a helper the check reports while it can follow the import. */
+  const usingHelper = (specifier: string, extra: Files = {}): Files => ({ "src/a.ts": helper.replace('"~/fmt"', JSON.stringify(specifier)), "src/fmt.ts": fmt, ...extra });
+  const baseline = (): Finding => raisedOn(under(tilde, usingHelper("~/fmt")), HELPER);
+
+  const secretKey = ["sk", "live", "x".repeat(24)].join("_");
+  const hostile: [string, string][] = [
+    ["a name too long for the file system", `./${"a".repeat(300)}`],
+    ["a NUL", "./a\u0000b"],
+    ["markup and a credential-shaped string", `./<img src=x onerror=alert(1) data-k=${secretKey} data-n=${"a".repeat(300)}>`],
+  ];
+  it.each(hostile)("an import holding %s withholds with a fixed reason, in an engine check and a producer check", async (_name, specifier) => {
+    const line = `import { z } from ${JSON.stringify(specifier)};\n`;
+    const engine = under(tilde, { "app/page.tsx": `${line}${leakPage}`, "src/view.tsx": view });
+    const leak = await judged(raisedOn(under(tilde, { "app/page.tsx": leakPage, "src/view.tsx": view }), LEAK), { ...engine, "app/page.tsx": `${line}${projected.replace("user={{ name: user.name }}", "user={user}").replace('"~/view"', '"~/gone/view"')}` });
+    const literal = await judged(raisedOn(under(tilde, keyed), KEYED), under(tilde, { ...keyed, "src/key.ts": cleanKey, "src/c.ts": `${line}${keyed["src/c.ts"]}` }));
+    for (const row of [leak, literal]) {
+      expect(row.status).toBe("unverifiable");
+      expect(row.detail).toContain(IMPORT_LOST);
+      expect(row.detail).not.toContain("<img");
+      expect(row.detail).not.toContain(secretKey);
+      expect(row.detail).not.toContain("aaaaaaaa");
+    }
+  });
+
+  it("redacts, strips and caps an error's message when a re-run throws, for a producer and for an engine", async () => {
+    const thrown = new Error(`parser exploded <img> password=${secretKey} ${"z".repeat(400)}`);
+    const replay = { run: () => { throw thrown; }, dispose: () => {} } as unknown as ProducerReplay;
+    const producer = await rerunDetector(raisedOn(under(tilde, keyed), KEYED), tree({}), undefined, { replay });
+    const engine = await rerunDetector(baseline(), tree({}), [{ path: "src/a.ts", get text(): string { throw thrown; } }]);
+    for (const run of [producer, engine]) {
+      expect(run.notRun).toContain("could not be re-run over the checkout: parser exploded");
+      expect(run.notRun).not.toContain("<img");
+      expect(run.notRun).not.toContain(secretKey);
+      expect(run.notRun).not.toContain("z".repeat(200));
+    }
+  });
+
+  it("does not let a folder link out of the checkout answer an import", async () => {
+    const found = raisedOn(under(tilde, keyed), KEYED);
+    for (const outside of [{ "there.ts": "export const x = 1;\n" }, {}]) {
+      const root = tree({ ...Object.fromEntries(Object.entries(under(tilde, { ...keyed, "src/key.ts": cleanKey, "src/c.ts": `import { x } from "./linked/there.ts";\n${keyed["src/c.ts"]}` })).map(([k, v]) => [`repo/${k}`, v])), "outside/keep.ts": "", ...Object.fromEntries(Object.entries(outside).map(([k, v]) => [`outside/${k}`, v])) });
+      symlinkSync(join(root, "outside"), join(root, "repo/src/linked"));
+      const row = (await runGate([found], join(root, "repo"))).results[0]!;
+      expect(row.status).toBe("unverifiable");
+      expect(row.detail).toContain(IMPORT_LOST);
+    }
+  });
+
+  const member = { "packages/u/package.json": pkg({}, { name: "helpers" }) };
+  const stale = (dependency: string, extra: Files = {}): Files => under(tilde, usingHelper(dependency, extra), pkg({ [dependency]: "1.0.0" }));
+  const unlocked = (files: Files): Files => Object.fromEntries(Object.entries(files).filter(([path]) => path !== "package-lock.json"));
+  /** src/a.ts with the helper doing its own work, so only an import could keep the finding open. */
+  const reworked = (specifier: string): string => `import { fmt } from ${JSON.stringify(specifier)};\nfunction label(x: string) {\n  return fetch(x);\n}\nexport async function run(x: string) {\n  return label(x);\n}\n`;
+
+  it.each<[string, Files]>([
+    ["an unscoped workspace package renamed", unlocked(stale("utils", member))],
+    ["a whole workspace scope renamed", unlocked(stale("@old/utils", { "packages/u/package.json": pkg({}, { name: "@new/utils" }) }))],
+    ["a lockfile that records the name only as a workspace link", { ...stale("utils", member), "package-lock.json": JSON.stringify({ packages: { "node_modules/utils": { link: true, resolved: "packages/u" }, "packages/u": { name: "utils", version: "1.0.0" } } }) }],
+    ["a pnpm lockfile that links the name", { ...unlocked(stale("utils", member)), "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utils:\n        specifier: 1.0.0\n        version: link:packages/u\npackages:\n  utils@1.0.0:\n    resolution: {integrity: sha512-a}\n" }],
+    ["a bun.lock that records the name as a workspace member", { ...unlocked(stale("utils", member)), "bun.lock": '{\n  "packages": {\n    "utils": ["utils@workspace:packages/u"],\n  }\n}\n' }],
+    ["a Berry yarn.lock that records the name as a workspace member", { ...unlocked(stale("utils", member)), "yarn.lock": '__metadata:\n  version: 8\n\n"utils@workspace:packages/u":\n  version: 0.0.0-use.local\n  resolution: "utils@workspace:packages/u"\n' }],
+    ["a classic yarn.lock that records the name from a folder", { ...unlocked(stale("utils", member)), "yarn.lock": 'utils@1.0.0:\n  version "1.0.0"\n  resolved "file:packages/u"\n' }],
+  ])("%s is lost", async (_name, files) => {
+    expect(await statuses(baseline(), [files])).toEqual(["unverifiable"]);
+  });
+
+  it.each<[string, string, string]>([
+    ["package-lock.json with a URL", "package-lock.json", JSON.stringify({ packages: { "node_modules/utils": { resolved: "https://registry.npmjs.org/utils/-/utils-1.0.0.tgz" } } })],
+    ["package-lock.json with a version and no URL", "package-lock.json", JSON.stringify({ packages: { "node_modules/utils": { version: "1.0.0" } } })],
+    ["a version 1 npm lock", "package-lock.json", JSON.stringify({ dependencies: { utils: { version: "1.0.0" } } })],
+    ["an npm alias entry", "package-lock.json", JSON.stringify({ packages: { "node_modules/utils": { name: "other", version: "2.0.0" } } })],
+    ["an npm git entry", "package-lock.json", JSON.stringify({ packages: { "node_modules/utils": { resolved: "git+ssh://git@github.com/o/utils.git#abc" } } })],
+    ["npm-shrinkwrap.json", "npm-shrinkwrap.json", JSON.stringify({ packages: { "node_modules/utils": { version: "1.0.0" } } })],
+    ["a pnpm package key", "pnpm-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  utils@1.0.0:\n    resolution: {integrity: sha512-a}\n"],
+    ["a pnpm version 5 package key", "pnpm-lock.yaml", "lockfileVersion: 5.4\npackages:\n  /utils/1.0.0:\n    resolution: {integrity: sha512-a}\n"],
+    ["a pnpm alias", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utils:\n        specifier: npm:other@^1\n        version: other@1.0.0\n"],
+    ["a pnpm git dependency", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utils:\n        specifier: github:o/utils\n        version: https://codeload.github.com/o/utils/tar.gz/abc\n"],
+    ["a classic yarn.lock", "yarn.lock", '# yarn lockfile v1\r\n\r\nutils@^1.0.0, utils@1.x:\r\n  version "1.0.0"\r\n  resolved "https://registry.yarnpkg.com/utils/-/utils-1.0.0.tgz"\r\n'],
+    ["a classic yarn alias", "yarn.lock", '"utils@npm:other@^1":\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/other/-/other-1.0.0.tgz"\n'],
+    ["a Berry yarn.lock", "yarn.lock", '"utils@npm:1.0.0":\n  version: 1.0.0\n  resolution: "utils@npm:1.0.0"\n'],
+    ["a Berry alias", "yarn.lock", '"utils@npm:other@^1":\n  version: 1.0.0\n  resolution: "other@npm:1.0.0"\n'],
+    ["a Berry git dependency", "yarn.lock", '"utils@https://github.com/o/utils.git":\n  version: 1.0.0\n  resolution: "utils@https://github.com/o/utils.git#commit=abc"\n'],
+    ["bun.lock", "bun.lock", '{\n  "packages": {\n    "utils": ["utils@1.0.0", "", {}, "sha512-a"],\n  }\n}\n'],
+    ["node_modules", "node_modules/utils/package.json", pkg({}, { name: "utils" })],
+  ])("in a workspace, a package recorded by %s is not lost, so a real fix closes", async (_name, path, text) => {
+    const fixed = { ...unlocked(stale("utils", member)), "src/a.ts": reworked("utils"), [path]: text };
+    expect(await statuses(baseline(), [fixed])).toEqual(["resolved"]);
+  });
+
+  it.each<[string, string, string]>([
+    ["with no lockfile", "utils", "1.0.0"],
+    ["under the project's own scope", "@app/published", "1.0.0"],
+    ["declared as *", "utils", "*"],
+  ])("in a tree with one package.json, a dependency %s closes a real fix", async (_name, name, version) => {
+    const fixed = { "package.json": pkg({ [name]: version }, { name: "@app/web" }), "tsconfig.json": tilde, "src/a.ts": reworked(name), "src/fmt.ts": fmt };
+    expect(await statuses(baseline(), [fixed])).toEqual(["resolved"]);
+  });
+
+  it("in a tree with one package.json, still counts a folder dependency as lost", async () => {
+    expect(await statuses(baseline(), [{ "package.json": pkg({ utils: "file:../u" }), "src/a.ts": reworked("utils"), "src/fmt.ts": fmt }])).toEqual(["unverifiable"]);
+  });
+
+  // A lockfile is the audited project's text, so a reader that runs a pattern over it can backtrack without bound.
+  it.each<[string, string]>([
+    ["one long line", `${"utils@ ".repeat(20_000)}\n`],
+    ["blank lines", "\n".repeat(100_000)],
+  ])("reads a yarn.lock of %s without running a pattern over it", (_name, text) => {
+    const dir = tree({ ...unlocked(stale("utils", member)), "yarn.lock": text });
+    const reader = importReader(loadSources(dir), dir);
+    const exec = RegExp.prototype.exec;
+    let longest = 0;
+    RegExp.prototype.exec = function (this: RegExp, input: string) {
+      longest = Math.max(longest, input.length);
+      return exec.call(this, input);
+    };
+    try {
+      expect([...reader.lost(["src/a.ts"], false).gaps]).toEqual(["absent"]);
+    } finally {
+      RegExp.prototype.exec = exec;
+    }
+    expect(longest).toBeLessThan(10_000);
+  });
+
+  it.each<[string, string]>([
+    ["resolved", '  resolved "https://registry.yarnpkg.com/x/-/x-1.0.0.tgz"'],
+    ["resolution", '  resolution: "rec-0@npm:1.0.0"'],
+  ])("records a yarn entry's header names once, however many %s lines follow", (_name, record) => {
+    const names = Array.from({ length: 50 }, (_, i) => `rec-${i}`);
+    const lock = `${[...names, "utils"].map((name) => `${name}@1.0.0`).join(", ")}:\n${`${record}\n`.repeat(100)}`;
+    const dir = tree({ ...unlocked(stale("utils", member)), "yarn.lock": lock });
+    const reader = importReader(loadSources(dir), dir);
+    const add = Set.prototype.add;
+    let recorded = 0;
+    Set.prototype.add = function (this: Set<unknown>, value: unknown) {
+      if (typeof value === "string" && value.startsWith("rec-")) recorded++;
+      return add.call(this, value);
+    };
+    try {
+      expect(reader.lost(["src/a.ts"], false).gaps.size).toBe(0);
+    } finally {
+      Set.prototype.add = add;
+    }
+    expect(recorded).toBeLessThan(300);
+  });
+
+  it("still counts a name as a folder's when a later line of its yarn entry says so", async () => {
+    const lock = 'utils@1.0.0:\n  resolved "https://registry.yarnpkg.com/utils/-/utils-1.0.0.tgz"\n  resolved "file:packages/u"\n';
+    expect(await statuses(baseline(), [{ ...unlocked(stale("utils", member)), "src/a.ts": reworked("utils"), "yarn.lock": lock }])).toEqual(["unverifiable"]);
+  });
+
+  it("parses a lockfile once, however many findings and imports ask", () => {
+    const lock = JSON.stringify({ packages: { "node_modules/utils": { version: "1.0.0" }, "node_modules/other": { version: "1.0.0" } } });
+    const dir = tree({ ...stale("utils", member), "package.json": pkg({ utils: "1.0.0", other: "1.0.0" }), "package-lock.json": lock, "src/a.ts": 'import { a } from "utils";\nimport { b } from "other";\n' });
+    const parse = vi.spyOn(JSON, "parse");
+    for (let finding = 0; finding < 3; finding++) expect(importReader(loadSources(dir), dir).lost(["src/a.ts"], false).gaps.size).toBe(0);
+    expect(parse.mock.calls.filter(([text]) => text === lock)).toHaveLength(1);
+    parse.mockRestore();
+  });
+
+  const admin = (specifier: string): Files => ({ "src/c.ts": keyed["src/c.ts"]!.replace('"~/key"', JSON.stringify(specifier)) });
+  const apps = (config: string, specifier: string): Files => ({
+    "package.json": app16,
+    "package-lock.json": locked(app16),
+    "apps/a/tsconfig.json": config,
+    "apps/b/tsconfig.json": paths({ "~/*": ["src/*"] }),
+    "apps/b/src/key.ts": cleanKey,
+    "apps/a/src/c.ts": admin(specifier)["src/c.ts"]!,
+    "apps/a/src/key.ts": keyed["src/key.ts"]!,
+  });
+  it.each<[string, Files, Files]>([
+    ["another workspace declares the same alias", apps(tilde, "~/key"), apps(noPaths, "~/key")],
+    ["the path names a generated folder the tree holds", under(tilde, { ...admin("~/generated/key"), "src/generated/key.ts": keyed["src/key.ts"]! }), under(noPaths, { ...admin("~/generated/key"), "src/generated/key.ts": keyed["src/key.ts"]! })],
+    ["a baseUrl import shares a built-in's name", under(paths({}), { ...admin("constants"), "constants.ts": keyed["src/key.ts"]! }), under(noPaths, { ...admin("constants"), "constants.ts": keyed["src/key.ts"]! })],
+    ["a baseUrl under src is gone and the name is a built-in's", under(JSON.stringify({ compilerOptions: { baseUrl: "src" } }), { ...admin("constants"), "src/constants.ts": keyed["src/key.ts"]! }), under(noPaths, { ...admin("constants"), "src/constants.ts": keyed["src/key.ts"]! })],
+  ])("is lost when %s", async (_name, raised, lost) => {
+    expect(await statuses(raisedOn(raised, KEYED), [raised, lost])).toEqual(["persistent", "unverifiable"]);
+  });
+
+  it.each([["a generated folder the tree does not hold", "~/generated/client"], ["a node: built-in", "node:constants"], ["a built-in no file is named for", "constants"]])("closes a real fix beside an import of %s", async (_name, specifier) => {
+    const fixed = under(noPaths, { "src/c.ts": `import x from ${JSON.stringify(specifier)};\n${keyed["src/c.ts"]!.replace('"~/key"', '"./key"')}`, "src/key.ts": cleanKey });
+    expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
+  });
+
+  it.each<[string, string, Files]>([
+    ["with a baseUrl", tilde, {}],
+    ["beside lib/crypto.ts", noPaths, { "src/lib/crypto.ts": "export const x = 1;\n" }],
+  ])("closes a real fix beside an import of crypto %s", async (_name, config, extra) => {
+    const fixed = under(config, { "src/c.ts": `import x from "crypto";\n${keyed["src/c.ts"]!.replace('"~/key"', '"./key"')}`, "src/key.ts": cleanKey, ...extra });
+    expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
+  });
+
+  it.each(["./icons", "~/icons", "./icons.tsx"])("names a file present but not read, for %s, and still withholds", async (specifier) => {
+    const icons = `export const icon = "${"M0 0 ".repeat(400)}";\n`;
+    const fixed = under(tilde, { ...keyed, "src/key.ts": cleanKey, "src/icons.tsx": icons, "src/c.ts": `import { icon } from ${JSON.stringify(specifier)};\n${keyed["src/c.ts"]}` });
+    const row = await judged(raisedOn(under(tilde, keyed), KEYED), fixed);
+    expect(row.status).toBe("unverifiable");
+    expect(row.detail).toContain(IMPORT_UNREAD);
+    expect(row.detail).not.toContain(IMPORT_LOST);
+  });
+});
+
+describe("an import.meta.env read off the Vite family is not a fix (#3334)", () => {
+  const schema = "export const env = { a: process.env.API_URL };\n";
+  const READ = "Env var read but not declared in env schema";
+  const at = (manifest: string, use: string): Files => ({ "package.json": manifest, "src/env.ts": schema, "src/use.ts": use });
+  const meta = "export const u = import.meta.env.VITE_MISSING;\n";
+
+  it("withholds an undeclared read on a move to Next, and closes it once the read is gone", async () => {
+    const found = raisedOn(at(vite, meta), READ);
+    expect(await statuses(found, [at(vite, meta), at(next, meta), at(next, "export const u = 1;\n"), at(vite, "export const u = 1;\n")])).toEqual(["persistent", "unverifiable", "resolved", "resolved"]);
+    expect((await judged(found, at(next, meta))).detail).toContain(ENV_UNCOUNTED);
+    expect(await rerunDetector(found, tree(at(next, meta)))).toMatchObject({ fired: false, notRun: expect.stringContaining(ENV_UNCOUNTED) });
+  });
+
+  it("closes a process.env read declared on Next", async () => {
+    const found = raisedOn(at(next, "export const u = process.env.MISSING;\n"), READ);
+    const declared = { ...at(next, "export const u = process.env.MISSING;\n"), "src/env.ts": "export const env = { a: process.env.API_URL, m: process.env.MISSING };\n" };
+    expect(await statuses(found, [declared])).toEqual(["resolved"]);
+  });
+
+  it("withholds a declaration never read once the schema's import.meta.env wiring stops counting", async () => {
+    const files = (manifest: string, env: string): Files => ({ "package.json": manifest, "src/env.ts": env, "src/u.ts": "export const u = process.env.B;\n" });
+    const wired = "export const env = { a: import.meta.env.VITE_A, b: process.env.B };\n";
+    const found = raisedOn(files(vite, wired), "Env var declared in env schema but never read");
+    expect(await statuses(found, [files(vite, wired), files(next, wired), files(next, "export const env = { b: process.env.B };\n")])).toEqual(["persistent", "unverifiable", "resolved"]);
   });
 });
 

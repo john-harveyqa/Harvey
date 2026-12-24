@@ -74,7 +74,8 @@ const LINE_BREAK = /[\n\r\u2028\u2029]/g;
 const LETTER_OR_DIGIT = /[\p{L}\p{N}]/gu;
 
 // Marks at either end are not counted: a laid-out verdict closes a string with a quote and a comma.
-const EDGES = /^[^\p{L}\p{Nd}]+|[^\p{L}\p{Nd}]+$/gu;
+// The lookbehind starts the closing match only after a letter or digit, so a long run of marks is read once.
+const EDGES = /^[^\p{L}\p{Nd}]+|(?<=[\p{L}\p{Nd}])[^\p{L}\p{Nd}]+$/gu;
 function looksRandom(run: string): boolean {
   const word = run.replace(EDGES, "");
   return word.length >= 12 && /\p{Ll}/u.test(word) && /\p{Lu}/u.test(word) && /\p{Nd}/u.test(word);
@@ -181,6 +182,161 @@ function fileColons(text: string, below: boolean): [number, number][] {
     const indentedKey = start < m.index && (start === 0 ? false : /[\n\r\u2028\u2029]/.test(text[start - 1]!));
     return !DOTENV.test(m[1]!) && !indentedKey && saysProse(text, to, below) ? [[from, to] as [number, number]] : [];
   });
+}
+
+// GitLab #3466: what is still looked for past the words the tests below judge. A setting is an equals sign
+// after a name, spaced or not, before a word holding a letter or digit; a comparison, an arrow and
+// `token= parameter` are not one.
+const SETTING = /(?<=[\w\])"'`+:][ \t]{0,16})=(?![=>])(?![ \t]{1,16}(?:query[ \t]+)?(?:parameters?|params?)(?![\w-]))(?=[ \t]{0,16}[^\s\p{L}\p{N}]{0,8}[\p{L}\p{N}])/gu;
+const FENCE_LINE = /^[ \t>]*(?:```|~~~)/;
+
+// Where each setting and each random-looking word starts, in order. Found once, so many names stay linear.
+function suspects(text: string): number[] {
+  const random = [...text.matchAll(/\S+/g)].filter((m) => looksRandom(m[0]));
+  return [...text.matchAll(SETTING), ...random].map((m) => m.index).sort((a, b) => a - b);
+}
+
+const firstFrom = (sorted: readonly number[], from: number): number => {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (sorted[mid]! < from) low = mid + 1;
+    else high = mid;
+  }
+  return sorted[low] ?? Infinity;
+};
+
+// The end of the next line after `lineEnd` that holds a letter or digit and does not open a code fence.
+function nextLineEnd(text: string, lineEnd: number): number {
+  let end = lineEnd;
+  // At most two opening fences are passed over, so a long run of them is not read from each name.
+  for (let passed = 0; ; passed++) {
+    LETTER_OR_DIGIT.lastIndex = end;
+    const next = LETTER_OR_DIGIT.exec(text);
+    if (!next) return end;
+    let start = next.index;
+    while (start > end && !/[\n\r\u2028\u2029]/.test(text[start - 1]!)) start--;
+    end = lineEndAt(text, next.index);
+    if (passed === 2 || !FENCE_LINE.test(text.slice(start, end))) return end;
+  }
+}
+
+// GitLab #3414: a dotenv file holds the values, so what follows its name and a colon is read as one. Released
+// only where it is a sentence (saysProse, the ruling on GitLab #3402) or a line number attached to the name;
+// after a line number with no second colon, the first word must be plain. `=` counts when it touches the name,
+// as a dotenv line is written. `process.env` and its kin are code, not files, and are left to the other rules.
+const NAME_RUN = /(?<![\w.*-])[\w.*-]+/g;
+const DOTENV_NAME = /\.env(?:rc)?(?![A-Za-z0-9])/i;
+const CODE_ENV = /^[*_]*(?:process|import\.meta|Deno)\.env(?![A-Za-z0-9_-])/;
+// Closing quotes and brackets, `:line` and `:column`, closing marks again, then the operator.
+const AFTER_NAME = /[`"'*_)\]}>\\]{0,4}((?::\d{1,6}(?![A-Za-z0-9])(?:-\d{1,6}(?![A-Za-z0-9]))?){0,2})[`"'*_)\]}>\\]{0,4}([ \t]*:|=(?![=>]))?/y;
+// In a laid-out verdict the colon may close its string: the next line is the next field, read on its own.
+const STRING_END = /^["'][\]}, \t]{0,8}(?:\r?\n|$)/;
+
+// The unbroken run from `from`: where it ends, and where its last lower-case letter, upper-case letter, digit
+// and letter or digit end (0 where it has none). Read once, so many names joined in one run stay linear.
+function unbrokenRun(text: string, from: number): { from: number; to: number; lower: number; upper: number; digit: number; last: number } {
+  const re = /\S*/y;
+  re.lastIndex = from;
+  const run = re.exec(text)![0];
+  const lastEnd = (upTo: RegExp): number => {
+    const found = upTo.exec(run);
+    return found ? from + found[0].length : 0;
+  };
+  return { from, to: from + run.length, lower: lastEnd(/^.*\p{Ll}/u), upper: lastEnd(/^.*\p{Lu}/u), digit: lastEnd(/^.*\p{Nd}/u), last: lastEnd(/^.*[\p{L}\p{Nd}]/u) };
+}
+
+/**
+ * Each value written after a dotenv file name: where it starts, where its first word ends and where the last
+ * line that refused it ends. Names on a line whose value was refused are skipped.
+ *
+ * A released sentence or line number is still refused for a setting or a random-looking word (looksRandom)
+ * anywhere after it on its line, or on the next line holding a letter or digit, passing over at most two
+ * opening code fences (GitLab #3466). Where the colon ends its line, the sentence's line stands for "its line".
+ *
+ * A setting is SETTING's shape, on one line: an equals sign whose character before it, past at most 16 spaces
+ * or tabs, is an ASCII letter, digit or underscore, `]`, `)`, a quote, a backtick, `+` or `:`; then at most 16
+ * spaces or tabs, at most eight marks with no blank among them, and a letter or digit.
+ *
+ * What this rule still sends (the other rules of `publishable` may refuse it):
+ * - on a released sentence's line and the line below it, any word readsAsProse accepts and looksRandom does
+ *   not match: a word of letters, a run of digits, a short hex run, five or fewer mixed characters;
+ * - as the first word after a line number, any plain word as isPlainToken reads one: a dictionary word, a
+ *   long lower-case run (24 letters at most), up to 12 digits, a short hex run;
+ * - on a line number's line past its first word, and on the line below it, any word looksRandom does not
+ *   match (under 12 characters, or lacking lower case, upper case or a digit), of any other make-up;
+ * - in both, a `name: value` pair, and an equals sign that is not a setting (a comparison, an arrow,
+ *   `token= parameter`, or anything outside the bounds above). That includes a setting whose name is in
+ *   asterisk bold or closed by a brace, whose quoted or bracketed value opens with a blank, or whose value
+ *   starts on the next line (GitLab #3465);
+ * - everything from the second following line with text on, or past two opening fences; with `below` off,
+ *   every following line; and everything after a dotenv name with no colon, touching `=` or line number.
+ */
+export function dotenvValues(text: string, below = true): { from: number; core: number; to: number; name: number }[] {
+  const out: { from: number; core: number; to: number; name: number }[] = [];
+  let taken = 0;
+  let found: number[] | undefined;
+  let read = { line: -1, to: -1 };
+  // The line end of the last place asked about, so many names on one long line search it once. The line a
+  // reading starts on and the line a hit ends on are kept apart, or each would push the other out.
+  const lineEnds = (): ((at: number) => number) => {
+    let near = { from: 0, to: -1 };
+    return (at) => {
+      if (at < near.from || at > near.to) near = { from: at, to: lineEndAt(text, at) };
+      return near.to;
+    };
+  };
+  const [startLine, hitLine] = [lineEnds(), lineEnds()];
+  let run = { from: 0, to: -1, lower: 0, upper: 0, digit: 0, last: 0 };
+  const runAt = (at: number): typeof run => (at < run.from || at > run.to ? (run = unbrokenRun(text, at)) : run);
+  // looksRandom of what is left of the run at `at`, answered from the positions kept for the whole run.
+  const randomFrom = (at: number): boolean => {
+    const { lower, upper, digit, last } = runAt(at);
+    if (Math.min(lower, upper, digit) <= at) return false;
+    LETTER_OR_DIGIT.lastIndex = at;
+    return last - LETTER_OR_DIGIT.exec(text)!.index >= 12;
+  };
+  for (const m of text.matchAll(NAME_RUN)) {
+    if (m.index < taken || !DOTENV_NAME.test(m[0]) || (CODE_ENV.test(m[0]) && !/[/\\]/.test(text[m.index - 1] ?? ""))) continue;
+    AFTER_NAME.lastIndex = m.index + m[0].length;
+    const after = AFTER_NAME.exec(text)!;
+    const end = AFTER_NAME.lastIndex;
+    const colon = after[2] !== undefined;
+    if (!colon && !after[1]) continue;
+    if (colon && !below && STRING_END.test(text.slice(end, end + 16))) continue;
+    let refused: boolean;
+    if (colon) refused = !saysProse(text, end, below);
+    else {
+      const rest = text.slice(end, end + LONGEST_REMAINDER).split(/[\n\r\u2028\u2029]/)[0]!;
+      const first = words(rest, 0, rest.length, 1).found;
+      refused = !plainWords(first) || first.some(looksRandom);
+    }
+    // The line the reading starts on: past a colon that ends its line, the sentence's line.
+    let start = end;
+    if (colon) {
+      LETTER_OR_DIGIT.lastIndex = end;
+      start = LETTER_OR_DIGIT.exec(text)?.index ?? text.length;
+    }
+    if (start > read.line) {
+      const line = startLine(start);
+      read = { line, to: below ? nextLineEnd(text, line) : line };
+    }
+    found ??= suspects(text);
+    // A word the name runs into is judged from `end`, so the name itself is not counted.
+    const later = randomFrom(end) ? end : firstFrom(found, end);
+    if (!refused && later >= read.to) continue;
+    const value = /\S/g;
+    value.lastIndex = end;
+    const word = value.exec(text)?.index;
+    const from = word ?? end - 1;
+    // Only a value the tests above refuse takes its line: a later name on a line refused for a setting or a
+    // random word is still judged, so an override has to answer for it too.
+    if (refused) taken = hitLine(from);
+    const to = refused ? taken : hitLine(Math.max(from, later));
+    out.push({ from, core: word === undefined ? end : runAt(word).to, to, name: m.index });
+  }
+  return out;
 }
 
 const blank = (text: string, spans: readonly (readonly [number, number])[], filler: string): string =>

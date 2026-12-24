@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCapitalIdentifier } from "./review-egress-prose.js";
+import { dotenvValues, isCapitalIdentifier } from "./review-egress-prose.js";
 import { parseVerdict } from "./review-threads.js";
 import { postFindingsGithub, publishable, resolveFindingGithub, type GhApi } from "./review-threads-github.js";
 import { fetchVerdict, postHandoff, postVerdict, type CommentsApi, type PrComment } from "./review-verdicts.js";
@@ -559,5 +559,270 @@ describe("a repository file name before a colon (GitLab #3402)", () => {
     const body = `${POLICY}: ${phrase}`;
     expect(() => publishable([{ id: "x", body }], [])).toThrow(/credential-named value/);
     expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] })).toMatchObject({ sent: [body], lifted: [[phrase]] });
+  });
+});
+
+// GitLab #3414. A dotenv file holds the values, so what follows its name and a colon is read as one.
+const SHORT = "ab1" + "2x";
+const DOTENV = ".env";
+const SAID = "the rows and reasons are not committed here";
+
+const DOTENV_REFUSED: [string, string][] = [
+  ...["config/prod.env", DOTENV, "config/local.env", ".env.local", ".env.production", "x.env", "a folder/.env", ".env*", ".ENV", ".envrc"]
+    .map((name): [string, string] => [`a value after ${name}`, `${name}: ${TOKEN}`]),
+  ["a value after a backticked name", `\`${DOTENV}\`: ${SHORT}`],
+  ["a value after a quoted name", `"${DOTENV}": "${SHORT}"`],
+  ["a value after a single-quoted path", `'config/prod.env': ${SHORT}`],
+  ["a value after a bold name", `**${DOTENV}**: ${SHORT}`],
+  ["a value after a linked name", `[${DOTENV}](config/${DOTENV}): ${SHORT}`],
+  ["a value after a code span holding the colon", `\`${DOTENV}:\` ${SHORT}`],
+  ["a value after a spaced colon", `${DOTENV} : ${SHORT}`],
+  ["a value touching the colon", `${DOTENV}:${SHORT}`],
+  ["a value after an equals sign touching the name", `${DOTENV}=${SHORT}`],
+  ["a KEY=value pair", `${DOTENV}: KEY=${SHORT}`],
+  ["a KEY=word pair", `${DOTENV}: KEY=sunshine`],
+  ["a KEY=value pair a sentence follows", `${DOTENV}: KEY=${SHORT} is set in the file`],
+  ["one word", `${DOTENV}: sunshine`],
+  ["two words", `${DOTENV}: not committed`],
+  ["a value on the next line", `${DOTENV}:\n${SHORT}`],
+  ["a folded value on the next line", `${DOTENV}:\n  sunshine`],
+  ["a sentence, then a value on the next line", `${DOTENV}: ${SAID}\n${SHORT}`],
+  ["a number after a space", `${DOTENV}: 12`],
+  ["more digits than a line number has", `${DOTENV}:1234567`],
+  ["digits run into letters", `${DOTENV}:12ab`],
+  ["a value after a line number", `${DOTENV}:12 ${SHORT}`],
+  ["a value after a line number and an arrow", `${DOTENV}:12 -> ${SHORT}`],
+  ["a value after a line number and a colon", `${DOTENV}:12: ${SHORT}`],
+  ["a value after a line, a column and a colon", `${DOTENV}:12:5: ${SHORT}`],
+  ["a value after a line and a column, no space", `${DOTENV}:12:5:${SHORT}`],
+  // Several names in one body, in both orders: a release must not carry to the next name.
+  ["a released name, then a refused one on its line", `see ${DOTENV}:12 and x.env: ${SHORT}`],
+  ["a released sentence, then a refused name below", `${DOTENV}: ${SAID}\n\nx.env: ${SHORT}`],
+  ["a refused name, then a released one below", `x.env: ${SHORT}\n\n${DOTENV}: ${SAID}`],
+  ["a dotenv name ending in env under a folder called process", `config/process.env: ${SHORT}`],
+  ["a property access that reads like a file name", `options.env: undefined`],
+];
+
+const DOTENV_HARMLESS: [string, string][] = [
+  ["a sentence", `${DOTENV}: ${SAID}`],
+  ["a sentence after a path", `config/prod.env: ${SAID}`],
+  ["a sentence on the next line", `${DOTENV}:\n${SAID}`],
+  ["a line number", `${DOTENV}:12`],
+  ["a line and a column", `${DOTENV}:12:5`],
+  ["a line range ending a sentence", `see ${DOTENV}:12-20.`],
+  ["a line number in brackets", `(${DOTENV}.example:3)`],
+  ["two line references in one sentence", `\`${DOTENV}:12\` and \`${DOTENV}:14\` both set it`],
+  ["a line number, a colon and a sentence", `${DOTENV}:12: ${SAID}`],
+  ["a colon closing the string", `the names are listed in ${DOTENV}:`],
+  ["the process environment read in code", `process.env: ${SHORT}`],
+  ["a member of the process environment", `process.env.PORT: ${SHORT}`],
+  ["the module environment", `import.meta.env: ${SHORT}`],
+];
+
+describe("a dotenv file name before a colon (GitLab #3414)", () => {
+  it.each(DOTENV_REFUSED)("refuses %s", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(summary), [])).toThrow(/value after a dotenv file name/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it.each(DOTENV_HARMLESS)("posts %s unchanged", (_name, summary) => {
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it("hides the value in the refusal", () => {
+    let message = "";
+    try { publishable([{ id: "x", body: `${DOTENV}:\n${SHORT}` }], []); } catch (e) { message = String(e); }
+    expect(message).toMatch(/value after a dotenv file name/);
+    expect(message).not.toContain(SHORT);
+  });
+
+  it("lets the recorded override release a plain word", () => {
+    const phrase = "undefined";
+    const body = `options.env: ${phrase}`;
+    expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] })).toMatchObject({ sent: [body], lifted: [[phrase]] });
+  });
+});
+
+// GitLab #3466. A released sentence or line number is read further: its whole line and the next line with
+// text are searched for a setting or a random-looking word.
+const PAIR = "SETTING=" + "sunshine";
+
+const LATER_REFUSED: [string, string][] = [
+  ["a random-looking second word after a line citation", `${DOTENV}:12 sets ${TOKEN}`],
+  ["a random-looking word far along a citation line", `${DOTENV}:12 sets the value of the thing to ${TOKEN}`],
+  ["a random-looking word on the line below a citation", `${DOTENV}:12\n${TOKEN}`],
+  ["a random-looking word within the line below a citation", `${DOTENV}:12 sets this\nthe value is ${TOKEN} there`],
+  ["a random-looking word below a citation and a blank line", `${DOTENV}:12\n\n${TOKEN}`],
+  ["a random-looking word in a fence below a citation", `${DOTENV}:12\n\`\`\`sh\n${TOKEN}\n\`\`\``],
+  ["a random-looking word a citation runs into", `${DOTENV}:12,${TOKEN}`],
+  ["a random-looking word after a citation of a path", `see config/prod${DOTENV}:3-9 and then ${TOKEN}`],
+  ["a setting after a line citation", `${DOTENV}:12 sets ${PAIR}`],
+  ["a setting on the line below a citation", `${DOTENV}:12\nit sets ${PAIR} there`],
+  ["a setting later in a sentence", `${DOTENV}: ${SAID} ${PAIR}`],
+  ["a spaced setting later in a sentence", `${DOTENV}: ${SAID} SETTING = sunshine`],
+  ["a setting with a space before the equals sign", `${DOTENV}: ${SAID} SETTING =sunshine`],
+  ["a quoted setting later in a sentence", `${DOTENV}: ${SAID} "SETTING"="sunshine"`],
+  ["an appended setting later in a sentence", `${DOTENV}: ${SAID} SETTING+=sunshine`],
+  ["a setting in a sentence below a colon", `${DOTENV}:\n${SAID} ${PAIR}`],
+  ["a setting on the line below a sentence", `${DOTENV}: ${SAID}\nand ${PAIR} is set there`],
+  ["a setting after a line number and a colon", `${DOTENV}:12: ${SAID} ${PAIR}`],
+  ["a setting on the line below a sentence that sits below the colon", `${DOTENV}:\n${SAID}\nand ${PAIR} is set there`],
+  ["a random-looking word past two opening fences", `${DOTENV}:12\n\`\`\`sh\n\`\`\`sh\n${TOKEN}`],
+  // Several names in one body, in both orders.
+  ["a released citation, then a citation with a setting", `${DOTENV}:12\n${SAID}\n\nx.env:4 sets ${PAIR}`],
+  ["a citation with a setting, then a released citation", `x.env:4 sets ${PAIR}\n${SAID}\n\n${DOTENV}:12`],
+  ["two citations on one line before a random-looking word", `${DOTENV}:1 and x.env:2 give ${TOKEN}`],
+];
+
+const LATER_SENT: [string, string][] = [
+  ["a comparison", `${DOTENV}: ${SAID} when mode == strict or count != 2 or size <= 9`],
+  ["an arrow", `${DOTENV}:12 maps (row) => row and size >= 9`],
+  ["an empty query parameter", `${DOTENV}: ${SAID} by the ?token= parameter`],
+  ["an empty setting", `${DOTENV}:12 leaves (SETTING=) and SETTING=""`],
+  ["a camel-case name with no digit after a citation", `${DOTENV}:12 is read by isFileLineReference`],
+  ["a setting before the name", `${PAIR} is described at ${DOTENV}:12`],
+];
+
+// The stated limit, row by row: none of these is refused.
+const STILL_SENT: [string, string][] = [
+  ["a long lower-case run later in a sentence", `${DOTENV}: ${SAID} ${"qzkvmw" + "tbxhrplncd"}`],
+  ["a run of digits later in a sentence", `${DOTENV}: ${SAID} ${"4719" + "02583316"}`],
+  ["a short hex run later in a sentence", `${DOTENV}: ${SAID} ${"9f3ac1" + "d07b"}`],
+  ["a short mixed value later in a sentence", `${DOTENV}: ${SAID} ${SHORT}`],
+  ["a name and a colon pair later in a sentence", `${DOTENV}: ${SAID} SETTING: sunshine`],
+  ["a setting with no letter or digit", `${DOTENV}: ${SAID} SETTING=!!!`],
+  ["a long run with no upper case on a citation line", `${DOTENV}:12 sets ${"qzk4vmw" + "tbx7rplncd"}`],
+  ["a setting whose first letter is the tenth character", `${DOTENV}:12 SETTING=${"!".repeat(9)}sunshine`],
+  ["a random-looking word below three opening fences", `${DOTENV}:12\n\`\`\`sh\n\`\`\`sh\n\`\`\`sh\n${TOKEN}`],
+  ["a lower-case run below a citation", `${DOTENV}:12\n${"qzkvmw" + "tbxhrplncd"}`],
+  ["a setting on the second line below a sentence", `${DOTENV}: ${SAID}\n${SAID}\n${PAIR}`],
+  ["a random-looking word on the second line below a citation", `${DOTENV}:12\n${SAID}\n${TOKEN}`],
+  ["a setting after a name with no colon or line number", `${DOTENV} holds ${PAIR}`],
+  ["a setting whose name is in asterisk bold", `${DOTENV}: ${SAID} **SETTING**=sunshine`],
+  ["a setting whose name is closed by a brace", `${DOTENV}: ${SAID} {SETTING}=sunshine`],
+  ["a setting whose quoted value opens with a blank", `${DOTENV}: ${SAID} SETTING=" sunshine"`],
+  ["a setting whose value starts on the next line", `${DOTENV}: ${SAID} SETTING=\nsunshine is set there`],
+  ["a long lower-case run as the first word after a line citation", `${DOTENV}:12 ${"qzkvmw" + "tbxhrplncd"}`],
+];
+
+describe("what follows a released dotenv mention is still searched (GitLab #3466)", () => {
+  it.each(LATER_REFUSED)("refuses %s", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(summary), [])).toThrow(/value after a dotenv file name/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it.each([...LATER_SENT, ...STILL_SENT])("posts %s unchanged", (_name, summary) => {
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it("does not read the next field of a laid-out verdict as the line below", () => {
+    const { api, comments } = memory();
+    postVerdict(api, REPO, 7, { ...verdict(`see ${DOTENV}:12`), notes: [`read ${DOTENV}:12`, "rowsExamined2026 of them"] }, []);
+    expect(comments).toHaveLength(1);
+  });
+
+  it("hides a random-looking word later on the line in the refusal", () => {
+    let message = "";
+    try { publishable([{ id: "x", body: `${DOTENV}:12 sets ${TOKEN}` }], []); } catch (e) { message = String(e); }
+    expect(message).toMatch(/value after a dotenv file name/);
+    expect(message).not.toContain(TOKEN);
+  });
+
+  it("lets the recorded override release a setting that is only prose", () => {
+    const phrase = `sets ${PAIR}`;
+    const body = `${DOTENV}:12 ${phrase}`;
+    expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] })).toMatchObject({ sent: [body], lifted: [[phrase]] });
+  });
+
+  // 285-S1-1. Work is counted, not timed: the characters matched or cut out of the whole body. The two
+  // methods are swapped by hand, since a spy would keep every call and its result.
+  const charactersRead = (body: string): number => {
+    let read = 0;
+    const { exec } = RegExp.prototype;
+    const { slice } = String.prototype;
+    RegExp.prototype.exec = function (this: RegExp, input: string) {
+      const found = exec.call(this, input);
+      if (input === body) read += found?.[0].length ?? 0;
+      return found;
+    };
+    String.prototype.slice = function (this: string, from?: number, to?: number) {
+      const out = slice.call(this, from, to);
+      if (out.length > 4000 && this.valueOf() === body) read += out.length;
+      return out;
+    };
+    try { dotenvValues(body); } finally { RegExp.prototype.exec = exec; String.prototype.slice = slice; }
+    return read;
+  };
+
+  // The dashes put the tail past the 4,000 characters in which a citation's own first word is judged, so each
+  // citation is searched to the end of the run.
+  it.each([
+    ["released", "", 0],
+    ["each refused for a random-looking tail", `${"-".repeat(4200)}${TOKEN}`, 100],
+  ])("reads one run of joined citations once, %s", (_name, tail, hits) => {
+    const body = `\u2014 ${`${DOTENV}:1,`.repeat(100)}x${tail}`;
+    expect(dotenvValues(body)).toHaveLength(hits);
+    expect(charactersRead(body)).toBeLessThan(10 * body.length);
+  });
+
+  it("still judges a later value on a line refused only for a setting", () => {
+    const phrase = `sets ${PAIR} and x${DOTENV}: ${"abc1" + "234def"}`;
+    expect(() => publishable([{ id: "x", body: `${DOTENV}:12 ${phrase}` }], [], { by: "A. Operator", phrases: [phrase] })).toThrow(/the matched value is not a plain word/);
+  });
+});
+
+// 283-R1-1. A local path is replaced whole, file name included. Every path is joined at run time.
+const folder = (...parts: string[]): string => ["", ...parts].join("/");
+const HOME_ENV = folder("Users", "someone", "app", DOTENV);
+const TEMP_ENV = folder("tmp", "zzdir", DOTENV);
+const TILDE_ENV = ["~", "app", DOTENV].join("/");
+const HIDDEN = "\u200b";
+
+const PATH_REFUSED: [string, string][] = [
+  ["a home path", `${HOME_ENV}: ${SHORT}`],
+  ["a temp path", `${TEMP_ENV}: ${SHORT}`],
+  ["a tilde path", `${TILDE_ENV}: ${SHORT}`],
+  ["a backticked path", `\`${HOME_ENV}\`: ${SHORT}`],
+  ["a path with a line number, then a value", `${TEMP_ENV}:12 ${SHORT}`],
+  ["a path with a line number, a colon and a value", `${HOME_ENV}:12: ${SHORT}`],
+  ["a value on the next line", `${HOME_ENV}:\n${SHORT}`],
+  ["a key and value pair", `${TILDE_ENV}: KEY=${SHORT}`],
+  ["a spaced colon", `${TEMP_ENV} : ${SHORT}`],
+  ["a file called process under a folder", `${folder("tmp", "zzdir", `process${DOTENV}`)}: ${SHORT}`],
+  ["a name holding an invisible character", `${folder("tmp", "zzdir", `.e${HIDDEN}nv`)}: ${SHORT}`],
+  ["a path after a released one", `${HOME_ENV}: ${SAID}\n\n${TEMP_ENV}: ${SHORT}`],
+  ["a credential name under a temp path", `${folder("tmp", "zzdir", "api_key")}: ${SHORT}`],
+];
+
+const PATH_SENT: [string, string][] = [
+  ["a sentence after a home path", `${HOME_ENV}: ${SAID}`],
+  ["a sentence after a temp path", `${TEMP_ENV}: ${SAID}`],
+  ["a line number on a tilde path", `see ${TILDE_ENV}:12`],
+  ["a sentence after a credential-named file under a path", `${folder("tmp", "zzdir", "secrets.json")}: ${SAID}`],
+];
+
+describe("a dotenv file named by a local path (283-R1-1)", () => {
+  it.each(PATH_REFUSED)("refuses %s, showing neither the value nor the path", (_name, body) => {
+    let message = "";
+    try { publishable([{ id: "x", body }], []); } catch (e) { message = String(e); }
+    expect(message).toMatch(/after a name in a local path; no excerpt is shown/);
+    expect(message).not.toContain(SHORT);
+    expect(message).not.toContain("zzdir");
+    expect(message).not.toContain("someone");
+  });
+
+  it.each(PATH_SENT)("sends %s with the path replaced", (_name, body) => {
+    const { sent } = publishable([{ id: "x", body }], []);
+    expect(sent[0]).toContain("[local path]");
+    expect(sent[0]).not.toContain("someone");
+    expect(sent[0]).not.toContain(folder("tmp"));
+  });
+
+  it("refuses it in a posted verdict", () => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(`${HOME_ENV}: ${SHORT}`), [])).toThrow(/after a name in a local path/);
+    expect(comments).toHaveLength(0);
   });
 });
