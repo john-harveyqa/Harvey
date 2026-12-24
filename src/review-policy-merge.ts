@@ -6,7 +6,8 @@
 // the sign-off again. So a verdict is carried across such a merge when the gate shows, from git objects, that nobody chose
 // anything in it:
 //   1. The reviewed head is reached from the head along first parents through merge commits alone, each of two parents, the
-//      second a commit main itself pointed at (main's first-parent chain) that the branch did not hold yet.
+//      second a commit main itself pointed at (main's first-parent chain) that the branch did not hold yet. Main is the
+//      commit the caller names by its full sha, as GitHub reports it; without one nothing is carried.
 //   2. Git's own merge of the two parents, run again here, gives the merge commit's tree in every path but the policy.
 //   3. The policy is byte for byte the file derived here: main's file, in main's order, where only a row the branch had
 //      changed differs. In such a row the text is main's with the branch's reviewed change applied field by field, and the
@@ -16,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { automaticMergeDifference } from "./client-git.js";
 import { batched, commitReader } from "./review-scope-rating.js";
-import { readBlobs, SPAWN_POLICY, type Binding, type Git } from "./review-scope.js";
+import { OBJECT_ID, readBlobs, SPAWN_POLICY, type Binding, type Git } from "./review-scope.js";
 import { FINGERPRINT_VERSION, sourceFingerprint } from "./spawn-policy-fingerprint.js";
 
 class NotCarried extends Error {}
@@ -156,15 +157,26 @@ function provePolicy({ merge, ours, main }: Merge, base: string, git: Git): void
   if (result.id !== printedId({ ...mains.json, ...expected })) refuse(`${SPAWN_POLICY} at ${merge} is not main's file with the branch's rows re-stamped: it differs outside its rows or in how the JSON is written`);
 }
 
+/**
+ * Refuses a merge whose message could acknowledge an environment census row, which the hosted census reads from every commit
+ * of the branch as a reviewer's word. The commit's stored bytes are read, not `git log`'s rendering of them, and must hash
+ * to its id. An `encoding` header would make git show other text than those bytes, so it is refused too.
+ */
+function proveMessage(merge: string, git: Git): void {
+  const raw = git(["cat-file", "commit", merge], { encoding: "latin1" }) ?? refuse(`the commit ${merge} was not read`);
+  const bytes = Buffer.from(raw, "latin1");
+  if (createHash("sha1").update(`commit ${bytes.length}\0`).update(bytes).digest("hex") !== merge) refuse(`the stored bytes of the commit ${merge} do not hash to its id`);
+  if (/^encoding /m.test(raw.split("\n\n", 1)[0]!)) refuse(`the commit ${merge} declares a text encoding, so its message was not judged`);
+  if (/census-ack/i.test(raw)) refuse(`the message of ${merge} names Census-Ack, which only a reviewed commit may`);
+}
+
 function proveMerge(crossed: Merge, repo: string, git: Git): void {
   const { merge, ours, main } = crossed;
   const bases = lines(git(["merge-base", "--all", ours, main])) ?? [];
   if (bases.length !== 1) refuse(`${ours} and ${main} have ${bases.length} merge bases, not one`);
   // `git merge` makes no commit for a branch that already holds the other side, so this one was built some other way.
   if (bases[0] === main) refuse(`${merge} merges ${main}, which the branch already held`);
-  // The environment census reads this trailer from every commit of the branch as a reviewed acknowledgement.
-  const acknowledged = git(["log", "-1", "--format=%(trailers:key=Census-Ack,valueonly,unfold)", merge]);
-  if (acknowledged === undefined || acknowledged.trim() !== "") refuse(`the message of ${merge} carries a Census-Ack trailer, or was not read`);
+  proveMessage(merge, git);
   const difference = automaticMergeDifference(repo, ours, main, merge);
   if (typeof difference === "string") return refuse(`git's own merge of ${ours} and ${main} was not recomputed: ${difference}`);
   const byHand = difference.conflicts.filter((path) => path !== SPAWN_POLICY);
@@ -176,10 +188,12 @@ function proveMerge(crossed: Merge, repo: string, git: Git): void {
 
 /**
  * The binding of a verdict on `reviewed` to `head`, a descendant of it: `policy-merge` when every commit between them is a
- * merge of main of the shape above, else `stale`. `main` is main's tip, as a sha or a ref of `repo`, which `git` reads.
+ * merge of main of the shape above, else `stale`. `main` is main's tip as a full sha, the value of --main-sha: a ref of
+ * `repo`, the checkout `git` reads, is not taken as an answer to which commits are main's.
  */
-export function policyMergeBinding(reviewed: string, head: string, main: string, repo: string, git: Git): Binding {
+export function policyMergeBinding(reviewed: string, head: string, main: string | undefined, repo: string, git: Git): Binding {
   try {
+    if (main === undefined || !OBJECT_ID.test(main)) return refuse("main's tip was not given as a full sha; run the gate again with --main-sha <main's tip, as GitHub reports it>");
     const merges = crossedMerges(reviewed, head, main, git);
     for (const crossed of merges) proveMerge(crossed, repo, git);
     const crossed = merges.map(({ merge, main }) => ({ merge, main }));

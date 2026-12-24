@@ -63,8 +63,8 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     --head, 1 when not (the JSON still prints, so a refusal can be recorded). It checks presence and
 //     binding, not the verdicts' content, except that a `policy-merge` verdict that says `block` is listed in `blocking`
 //     and exits 1. `policy-merge` (GitLab #3495, src/review-policy-merge.ts) is a verdict carried from an earlier head
-//     across merges of main whose only hand-resolved file is the spawn policy; its `carried` names that head and each
-//     merge crossed. The merged commits must be on the first-parent history of --main-sha, or of --main without it.
+//     across merges of main in which no file but the spawn policy was resolved by hand; its `carried` names that head and each
+//     merge crossed. The merged commits must be on the first-parent history of --main-sha; without that flag none is carried.
 //     --main (default origin/main) is the base a rebase moved, and the base whose rule code the running code is
 //     compared with, as in tier mode: with --main-sha, a gate run whose two rule sets agree says so in `ruleCode`, and one whose rule sets differ exits 1 naming what each adds (GitLab #2833).
 //
@@ -559,10 +559,9 @@ async function gate() {
   // (owedReviews, in the rating module, so that a base's mapping is compared too: GitLab #2837).
   const { answer: result, ruleCode } = await ratedAnswer(diff, { gitFn: repoGit, root }, base, head, code, closes, mainShaArg());
   // GitLab #3495: every verdict, the operator's too, is carried by the one rule, computed once per reviewed head.
-  const mainTip = mainShaArg() ?? main;
   const bindings = new Map<string, Binding>();
   const bindingOf = (sha: string): Binding => {
-    const known = bindings.get(sha) ?? reviewBinding(sha, head, main, repoGit, () => policyMergeBinding(sha, head, mainTip, root, repoGit));
+    const known = bindings.get(sha) ?? reviewBinding(sha, head, main, repoGit, () => policyMergeBinding(sha, head, mainShaArg(), root, repoGit));
     bindings.set(sha, known);
     return known;
   };

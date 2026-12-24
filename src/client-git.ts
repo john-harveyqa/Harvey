@@ -646,9 +646,11 @@ export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "
  * automatic merge's. A string is why there is no answer.
  *
  * `git merge-tree --write-tree` writes the trees it makes, and a repository's configuration and attributes choose merge
- * drivers and rename rules. So it runs in an empty bare repository made here, which borrows the repository's objects
- * (objects/info/alternates) and has no configuration, attributes, refs or grafts of its own; that repository is removed
- * before this returns, and `repo` is only read.
+ * drivers and rename rules. So it runs in an empty bare repository made here, which borrows the repository's object
+ * directory (objects/info/alternates) and has no configuration, attributes, refs or grafts of its own; that repository is
+ * removed before this returns, and `repo` is only read. Git also reads what else a borrowed object directory holds, so the
+ * merge runs under storedObjectsGit's whole environment, GATE_TEXT's settings included. MEASURED 2026-12-24 on git 2.54.0:
+ * those settings gave the same answer as git's defaults on the last 400 merges of Harvey's main.
  */
 export function automaticMergeDifference(repo: string, ours: string, theirs: string, result: string): { conflicts: string[]; differing: string[] } | string {
   if ([ours, theirs, result].some((id) => !/^[0-9a-f]{40}$/.test(id))) return "a commit of the merge is not named by a full sha";
@@ -661,7 +663,7 @@ export function automaticMergeDifference(repo: string, ours: string, theirs: str
     writeFileSync(join(scratch, "objects", "info", "alternates"), `${objects}\n`);
     let merged: string;
     try {
-      merged = run(["--no-pager", "-C", scratch, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", ours, theirs], { ...gitEnv(operator, [], false), ...STORED_OBJECTS });
+      merged = run(["--no-pager", "-C", scratch, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", ours, theirs], storedObjectsEnv(gitEnv(operator, [], false)));
     } catch (error) {
       // Exit 1 is a merge with conflicts, whose tree and paths are on stdout; any other failure is no answer.
       const { status, stdout } = error as { status?: unknown; stdout?: unknown };

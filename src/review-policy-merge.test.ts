@@ -5,10 +5,10 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
-import { storedObjectsGit } from "./client-git.js";
+import { automaticMergeDifference, storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { policyMergeBinding } from "./review-policy-merge.js";
-import { importClosure, SPAWN_POLICY } from "./review-scope.js";
+import { importClosure, SPAWN_POLICY, type Git } from "./review-scope.js";
 import { postGate, type CommentsApi, type PrComment } from "./review-verdicts.js";
 import { sourceFingerprint } from "./spawn-policy-fingerprint.js";
 
@@ -128,10 +128,10 @@ const verdict = (pass: string, sha: string, says = "clean"): string => {
   return file;
 };
 type Gate = { missing: string[]; blocking: string[]; ok: boolean; reviews: { pass: string; reviewed_head_sha: string; binding: string; detail: string; carried?: unknown }[] };
-/** `review-scope.ts gate` at `head` with these verdict files: its exit status and the JSON it printed. */
-const gate = (head: string, verdicts: string[], ...args: string[]): { status: number | null; json: Gate } => {
+/** `review-scope.ts gate` at `head` with these verdict files: its exit status and the JSON it printed. `mainSha` null omits --main-sha. */
+const gate = (head: string, verdicts: string[], mainSha: string | null = mainTip): { status: number | null; json: Gate } => {
   git("checkout", "-q", "--detach", head);
-  const run = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, ENTRY), "gate", "--repo", repo, "--head", head, "--main", "main", "--closes", "1", ...args, ...verdicts.flatMap((file) => ["--verdict", file])], { cwd: ROOT, input: "", encoding: "utf8", env: cleanCiEnv() });
+  const run = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, ENTRY), "gate", "--repo", repo, "--head", head, "--main", "main", "--closes", "1", ...(mainSha === null ? [] : ["--main-sha", mainSha]), ...verdicts.flatMap((file) => ["--verdict", file])], { cwd: ROOT, input: "", encoding: "utf8", env: cleanCiEnv() });
   if (run.stdout === "") throw new Error(`the gate printed nothing: ${run.stderr}`);
   return { status: run.status, json: JSON.parse(run.stdout) as Gate };
 };
@@ -141,7 +141,7 @@ const crossed = (merge: string, main: string) => ({ merge, main });
 describe("the gate carries verdicts across a merge of main that only re-derives the spawn policy (GitLab #3495)", () => {
   it("accepts every verdict, the operator's among them, and names each one, its head and the merge; post-gate names them too", () => {
     expect(tryGit("merge-tree", "--write-tree", "--no-messages", "--name-only", reviewed, main1).stdout.split("\n").slice(1).filter(Boolean), "the policy is what git left to resolve by hand").toEqual([SPAWN_POLICY]);
-    const { status, json } = gate(merged1, all(reviewed), "--main-sha", mainTip);
+    const { status, json } = gate(merged1, all(reviewed));
     const carried = { from: reviewed, merges: [crossed(merged1, main1)] };
     expect(json.reviews.map(({ pass, reviewed_head_sha, binding, carried }) => ({ pass, reviewed_head_sha, binding, carried }))).toEqual(PASSES.map((pass) => ({ pass, reviewed_head_sha: reviewed, binding: "policy-merge", carried })));
     expect(json.reviews[0]!.detail).toContain("did not see the commits of main merged there");
@@ -171,12 +171,11 @@ describe("the gate carries verdicts across a merge of main that only re-derives 
 
   // Each head below is one step from the accepted one. Every verdict is void, the operator's with the rest.
   const at = (policy: string, extra: Files = {}, message?: string) => mergeOn(reviewed, main1, { [SPAWN_POLICY]: policy, ...extra }, message);
-  const refused: [string, () => { from?: string; head: string }, string | RegExp][] = [
+  const refused: [string, () => { from?: string; head: string; main?: string }, string][] = [
     ["a second file resolved by hand", () => {
       const from = commitOn(reviewed, { "src/zz-clash.ts": "export const clash = 1;\n" });
       const main = commitOn(main1, { "src/zz-clash.ts": "export const clash = 2;\n" });
-      git("branch", "-f", "main", main);
-      return { from, head: mergeOn(from, main, { [SPAWN_POLICY]: text(resolved1), "src/zz-clash.ts": "export const clash = 3;\n" }) };
+      return { from, main, head: mergeOn(from, main, { [SPAWN_POLICY]: text(resolved1), "src/zz-clash.ts": "export const clash = 3;\n" }) };
     }, 'resolved a second file by hand: "src/zz-clash.ts"'],
     ["an extra change to a file git merged by itself", () => ({ head: at(text(resolved1), { "src/zz-plain.ts": `${plain("first", "ninth")}export const extra = 1;\n` }) }), `holds a change that is not git's own merge of its parents: "src/zz-plain.ts"`],
     ["a file the merge commit adds", () => ({ head: at(text(resolved1), { "src/zz-new.ts": "export const extra = 1;\n" }) }), `holds a change that is not git's own merge of its parents: "src/zz-new.ts"`],
@@ -186,31 +185,105 @@ describe("the gate carries verdicts across a merge of main that only re-derives 
     ["main's evidence dropped from a row the branch owns", () => ({ head: at(edited(resolved1, (p) => { p.entries[0]!.provenance!.evidence = `${evidence0[A]!}${BRANCH_TEXT}`; })) }), `changed the text of the policy row ${A} (provenance), which is not main's text with the branch's reviewed change`],
     ["evidence changed in a row the branch does not own", () => ({ head: at(edited(resolved1, (p) => { p.entries[1]!.provenance!.evidence += " And more."; })) }), `changed the text of the policy row ${B} (provenance), which is not main's, in a row the branch did not own`],
     ["a fingerprint changed on a row the branch does not own", () => ({ head: at(edited(resolved1, (p) => { p.entries[2]!.reviewedSourceSha256 = "b".repeat(64); })) }), `changed a fingerprint of the policy row ${C}, which the branch did not own`],
-    ["a merge whose other parent is not on main", () => ({ head: mergeOn(reviewed, commitOn(main1, { "src/zz-stray.ts": "export const stray = 1;\n" }), { [SPAWN_POLICY]: text(resolved1) }) }), "is not a commit of main (it is not on the first-parent history of main)"],
+    ["a merge whose other parent is not on main", () => ({ head: mergeOn(reviewed, commitOn(main1, { "src/zz-stray.ts": "export const stray = 1;\n" }), { [SPAWN_POLICY]: text(resolved1) }) }), "is not a commit of main (it is not on the first-parent history of"],
     ["a rebase that is not identical", () => ({ head: commitOn(main1, { ...branchWork, "src/zz-plain.ts": plain("first", "ninth"), [SPAWN_POLICY]: text(resolved1) }, "the reviewed work") }), "the rebase changed, added or dropped a commit"],
+    ["parents with two merge bases", () => {
+      const early = commitOn(main0, { "src/zz-early.ts": "export const early = 1;\n" }, "early branch work");
+      const main = mergeOn(main1, early, {}, "Merge the early work");
+      const from = commitOn(mergeOn(early, main1, {}), { ...branchWork, "src/zz-plain.ts": plain("first", "ninth"), [SPAWN_POLICY]: text(resolved1) });
+      return { from, main, head: mergeOn(from, main, {}) };
+    }, "have 2 merge bases, not one"],
+    ["a policy the branch changed outside its rows, dropped in the merge", () => {
+      const from = commitOn(reviewed, { [SPAWN_POLICY]: text({ ...branchPolicy, schemaVersion: 2 }) });
+      return { from, head: mergeOn(from, main1, { [SPAWN_POLICY]: text(resolved1) }) };
+    }, "the branch changed the policy outside its rows"],
+    ["two policy rows under one key", () => ({ head: at(edited(resolved1, (p) => p.entries.push(p.entries[2]!))) }), 'holds two rows with one key under "entries"'],
+    ["a row of the branch stamped with another fingerprint version", () => {
+      const older = (policy: Policy): string => edited(policy, (p) => { p.entries[0]!.fingerprintVersion = 1; });
+      const from = commitOn(reviewed, { [SPAWN_POLICY]: older(branchPolicy) });
+      return { from, head: mergeOn(from, main1, { [SPAWN_POLICY]: older(resolved1) }) };
+    }, `the policy row ${A} is not stamped with fingerprint version 2`],
   ];
   it.each(refused)("voids every verdict on %s", (_label, build, reason) => {
     try {
-      const { from = reviewed, head } = build();
-      const { status, json } = gate(head, all(from));
+      const { from = reviewed, head, main = mainTip } = build();
+      git("branch", "-f", "main", main);
+      const { status, json } = gate(head, all(from), main);
       expect(json.reviews.map(({ pass, binding, carried }) => ({ pass, binding, carried }))).toEqual(PASSES.map((pass) => ({ pass, binding: "stale", carried: undefined })));
-      for (const { detail } of json.reviews) expect(detail).toMatch(typeof reason === "string" ? new RegExp(reason.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) : reason);
+      for (const { detail } of json.reviews) expect(detail).toContain(reason);
       expect({ status, missing: json.missing, ok: json.ok }).toEqual({ status: 1, missing: PASSES, ok: false });
     } finally {
       git("branch", "-f", "main", mainTip);
     }
   });
 
-  it("reads main from --main-sha when it is given, not from a ref the checkout under review can move", () => {
+  it("carries nothing without --main-sha, and names the flag", () => {
+    const { status, json } = gate(merged1, all(reviewed), null);
+    expect(json.reviews.map(({ binding, carried }) => ({ binding, carried }))).toEqual(PASSES.map(() => ({ binding: "stale", carried: undefined })));
+    for (const { detail } of json.reviews) expect(detail).toContain("run the gate again with --main-sha <main's tip, as GitHub reports it>");
+    expect({ status, missing: json.missing, ok: json.ok }).toEqual({ status: 1, missing: PASSES, ok: false });
+  });
+
+  it("reads main from --main-sha, not from a ref the checkout under review can move", () => {
     const stray = commitOn(main1, { "src/zz-stray.ts": "export const stray = 2;\n" });
     const head = mergeOn(reviewed, stray, { [SPAWN_POLICY]: text(resolved1) });
     git("branch", "-f", "main", stray);
     try {
-      const { json } = gate(head, all(reviewed), "--main-sha", mainTip);
+      const { json } = gate(head, all(reviewed));
       expect(json.reviews.map(({ binding }) => binding)).toEqual(PASSES.map(() => "stale"));
       expect(json.reviews[0]!.detail).toContain(`is not on the first-parent history of ${mainTip}`);
     } finally {
       git("branch", "-f", "main", mainTip);
+    }
+  });
+});
+
+// Each row changes what plain git answers in the checkout without changing a commit. The gate's answer is the commits'.
+describe("the gate judges the stored commits, whatever else the checkout's repository holds (GitLab #3495)", () => {
+  const PLAIN = "src/zz-plain.ts";
+  // The merge base as it would read with main 1's edit already in it: git's merge then drops that edit.
+  const otherTree = (): string => git("rev-parse", `${commitOn(main0, { [PLAIN]: plain("first") }, "another tree")}^{tree}`);
+  const dropsMainsEdit = (): string => mergeOn(reviewed, main1, { [SPAWN_POLICY]: text(resolved1), [PLAIN]: plain("one", "ninth") });
+  const plainGitDropsIt = (): void => expect(git("show", `${tryGit("merge-tree", "--write-tree", reviewed, main1).stdout.slice(0, 40)}:${PLAIN}`), "plain git answers from the planted state").toBe(plain("one", "ninth").trim());
+  const graph = join(repo, ".git", "objects", "info", "commit-graph");
+  const states: [string, () => string, () => void, () => void, string][] = [
+    ["a commit-graph file that disagrees with the commits", dropsMainsEdit, () => {
+      const tree = otherTree();
+      git("commit-graph", "write", "--reachable");
+      const bytes = readFileSync(graph);
+      const chunk = (name: string): number => {
+        const at = bytes.indexOf(name, 8, "latin1");
+        return Number(bytes.readBigUInt64BE(at + 4));
+      };
+      const listed = bytes.subarray(chunk("OIDL"), chunk("CDAT"));
+      const row = listed.indexOf(Buffer.from(main0, "hex")) / 20;
+      Buffer.from(tree, "hex").copy(bytes, chunk("CDAT") + row * 36);
+      rmSync(graph);
+      writeFileSync(graph, bytes);
+      plainGitDropsIt();
+    }, () => rmSync(graph, { force: true }), `holds a change that is not git's own merge of its parents: "${PLAIN}"`],
+    ["a replace ref", dropsMainsEdit, () => {
+      git("replace", main0, git("commit-tree", otherTree(), "-m", "another merge base"));
+      plainGitDropsIt();
+    }, () => git("replace", "-d", main0), `holds a change that is not git's own merge of its parents: "${PLAIN}"`],
+    ["a trailer setting", () => mergeOn(reviewed, main1, { [SPAWN_POLICY]: text(resolved1) }, "Merge main\n\nCensus-Ack: src/zz-a.ts#*"), () => {
+      const shown = (): string => git("log", "-1", "--format=%(trailers:key=Census-Ack,valueonly)", "HEAD");
+      expect(shown()).toBe("src/zz-a.ts#*");
+      git("config", "trailer.separators", "=");
+      expect(shown(), "plain git answers from the planted state").toBe("");
+    }, () => git("config", "--unset", "trailer.separators"), "names Census-Ack"],
+  ];
+  it.each(states)("past %s", (_label, build, plant, remove, reason) => {
+    const head = build();
+    try {
+      plant();
+      const { status, json } = gate(head, all(reviewed));
+      expect(json.reviews.map(({ binding }) => binding)).toEqual(PASSES.map(() => "stale"));
+      for (const { detail } of json.reviews) expect(detail).toContain(reason);
+      expect(status).toBe(1);
+      expect(policyMergeBinding(reviewed, merged1, mainTip, repo, storedObjectsGit(repo)).binding, "the honest merge is still carried").toBe("policy-merge");
+    } finally {
+      remove();
     }
   });
 });
@@ -248,11 +321,43 @@ describe("policyMergeBinding refuses every other shape (GitLab #3495)", () => {
       git("reset", "-q", "--hard");
       return { head: git("commit-tree", tree, "-p", reviewed, "-p", main1, "-m", "raw") };
     }, "is not an ordinary file"],
-    ["a merge message that acknowledges environment census rows", () => ({ head: at(text(resolved1), "Merge main\n\nCensus-Ack: src/zz-a.ts#*") }), "carries a Census-Ack trailer"],
+    ["a merge message that acknowledges environment census rows", () => ({ head: at(text(resolved1), "Merge main\n\nCensus-Ack: src/zz-a.ts#*") }), "names Census-Ack"],
+    ["a merge message that names the acknowledgement in other letters, outside its trailers", () => ({ head: at(text(resolved1), "Merge main\n\ncensus-ACK: src/zz-a.ts#*\n\nMore words.") }), "names Census-Ack"],
+    ["a merge commit that declares a text encoding", () => ({ head: git("-c", "i18n.commitEncoding=ISO-8859-1", "commit-tree", `${merged1}^{tree}`, "-p", reviewed, "-p", main1, "-m", "raw") }), "declares a text encoding"],
+    ["a policy whose rows are not a keyed list", () => ({ head: at(text({ ...resolved1, templates: [{ path: "src/zz-c.ts" }] })) }), 'has no list of keyed rows under "templates"'],
+    ["a file a policy row names that the merge does not hold", () => {
+      git("checkout", "-q", "--detach", reviewed);
+      git("rm", "-q", "src/zz-b.ts");
+      const from = commitAll("remove zz-b.ts");
+      return { from, head: mergeOn(from, main1, { [SPAWN_POLICY]: text(resolved1) }) };
+    }, '"src/zz-b.ts", which a policy row names, is not an ordinary file'],
+    ["a main that is a ref, not a full sha", () => ({ head: merged1, main: "main" }), "main's tip was not given as a full sha"],
+    ["a main the checkout does not hold", () => ({ head: merged1, main: "1".repeat(40) }), `git rev-list of ${"1".repeat(40)} failed`],
   ];
   it.each(shapes)("voids the verdict on %s", (_label, build, reason) => {
     const { from, head, main } = build();
     expect(bind(head, from, main)).toEqual({ binding: "stale", detail: expect.stringContaining(reason) });
+  });
+
+  // A command that fails is no answer, never an empty one: each row makes one of the proof's own reads fail or lie.
+  const reads: [string, string, string | undefined, string][] = [
+    ["the list of new commits", "rev-list --first-parent --parents", undefined, "git rev-list of the new commits failed"],
+    ["the merge bases", "merge-base --all", undefined, "have 0 merge bases, not one"],
+    ["the merge commit", "cat-file commit", undefined, "was not read"],
+    ["the merge commit's own bytes", "cat-file commit", "tree 0\n\nMerge main\n", "do not hash to its id"],
+    ["the policy's tree entry", "ls-tree -z", undefined, "is not an ordinary file at"],
+    ["the policy's bytes", "cat-file --batch", undefined, "was not read"],
+    ["the files main and the merge differ in", "diff --name-only", undefined, "git diff of main and the merge failed"],
+  ];
+  it.each(reads)("voids the verdict when git does not give %s", (_label, command, answer, reason) => {
+    const stored = storedObjectsGit(repo);
+    const failing: Git = (args, read) => (args.join(" ").startsWith(command) ? answer : stored(args, read));
+    expect(policyMergeBinding(reviewed, merged1, mainTip, repo, failing)).toEqual({ binding: "stale", detail: expect.stringContaining(reason) });
+  });
+
+  it("gives no answer for a recomputed merge it cannot name or compare", () => {
+    expect(automaticMergeDifference(repo, "main", main1, merged1)).toBe("a commit of the merge is not named by a full sha");
+    expect(automaticMergeDifference(repo, reviewed, main1, "1".repeat(40))).toContain("git diff failed");
   });
 
   // What the branch itself did to the policy decides whether main's file with its rows re-stamped says the same thing.
@@ -291,13 +396,16 @@ describe("policyMergeBinding refuses every other shape (GitLab #3495)", () => {
     }
   });
 
-  it("voids the verdict under a git without `merge-tree --write-tree`, naming the version it needs", () => {
+  it.each([
+    ["has no `merge-tree --write-tree`, naming the version it needs", "merge-tree", "exit 129", "it needs git 2.38 or later"],
+    ["answers merge-tree in another shape", "merge-tree", "printf 'unexpected\\0'; exit 0", "git merge-tree answered in an unexpected shape"],
+    ["names no absolute object directory", "--git-path", "echo objects; exit 0", "the repository's object store was not found"],
+  ])("voids the verdict under a git that %s", (_label, word, answer, reason) => {
     const real = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8", env: gitEnv }).stdout.trim();
-    const bin = join(scratch, "old-git");
-    mkdirSync(bin);
-    writeFileSync(join(bin, "git"), `#!/bin/sh\nfor word in "$@"; do [ "$word" = merge-tree ] && exit 129; done\nexec "${real}" "$@"\n`);
+    const bin = mkdtempSync(join(scratch, "git-"));
+    writeFileSync(join(bin, "git"), `#!/bin/sh\nfor word in "$@"; do [ "$word" = ${word} ] && { ${answer}; }; done\nexec "${real}" "$@"\n`);
     chmodSync(join(bin, "git"), 0o755);
     vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
-    expect(bind(merged1)).toEqual({ binding: "stale", detail: expect.stringContaining("it needs git 2.38 or later") });
+    expect(bind(merged1)).toEqual({ binding: "stale", detail: expect.stringContaining(reason) });
   });
 });

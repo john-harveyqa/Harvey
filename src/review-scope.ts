@@ -2417,7 +2417,7 @@ export type Git = (args: readonly string[], read?: { encoding?: "latin1"; input?
 /** `carried` (GitLab #3495): the head a `policy-merge` verdict was written for, and each merge of main it crossed, oldest first. */
 export type Binding = { binding: "exact" | "rebase-identical" | "policy-merge" | "stale"; detail: string; carried?: { from: string; merges: { merge: string; main: string }[] } };
 
-const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /**
  * GitLab #2750: the blobs `ids` name, read in one `git cat-file --batch` of the repository `git` runs in (one repository's
