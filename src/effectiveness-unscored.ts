@@ -116,7 +116,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
   {
     producerId: "mechanical:structural-ast:raw-body-limit", kind: "empirical", issue: 1846,
     name: "Request body collected by hand with no size limit",
-    why: "The planted unlimited request body is also caught by another of Harvey's own rules, so the score would not change if this detector stopped finding it.",
+    why: "The only planted example is also caught by Harvey's rule for body parsers with no limit, so the score would not change if this detector stopped finding it.",
     claim: "P-OWASP-NODE-BODY-LIMIT is satisfied by this producer and by semgrep:local:harvey-body-parser-no-limit, so the row does not show that this one works",
     provenance: "MEASURED 2026-12-24 — familyCredits over dry-run/findings.json: P-OWASP-NODE-BODY-LIMIT has findings of two owners",
   },
@@ -285,7 +285,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
   {
     producerId: "m2:active-exploit-suite", kind: "empirical", issue: 3340,
     name: "Commands, addresses and markup injected through requests",
-    why: "Its planted defects are in a second practice application, and no test run of that one has been recorded.",
+    why: "Its planted defects, each with a safe twin, are in a practice application that no recorded test run covers.",
     claim: "targets/active-exploit-app plants the routes with safe twins and no recording of it is committed",
     provenance: "MEASURED 2026-12-24 — targets/active-exploit-app/ANSWER-KEY.md exists and M2_DYNAMIC_KEY names targets/vuln-seam-app routes only; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
   },
@@ -293,14 +293,14 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     producerId: "m2:business-logic-suite", kind: "empirical", issue: 3340,
     name: "Business limits that can be exceeded",
     why: "A planted defect exists, but the probe sends nothing until a person has reviewed a safe test request for it, and none has been written.",
-    claim: "the suite holds the planted coupon route at not assessed until a reviewed applicability seed exists (GitLab #2110)",
+    claim: "the suite makes no sequential over-limit redeem of the planted coupon until a reviewed applicability seed exists (GitLab #2110)",
     provenance: "MEASURED 2026-12-24 — targets/vuln-seam-app/ANSWER-KEY.md section 6, re-measured 2026-11-21; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
   },
   {
     producerId: "m2:race-toctou-suite", kind: "empirical", issue: 3340,
     name: "Actions that can be repeated by sending requests at the same moment",
     why: "A planted defect exists, but the probe holds back until a person has reviewed a safe burst of requests for it, and none has been written.",
-    claim: "the suite holds the planted coupon route at not assessed until a reviewed applicability seed exists (GitLab #2110)",
+    claim: "the suite sends no burst at the planted once-only redeem route until a reviewed applicability seed exists (GitLab #2110)",
     provenance: "MEASURED 2026-12-24 — targets/vuln-seam-app/ANSWER-KEY.md section 6, re-measured 2026-11-21; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
   },
   {

@@ -8,7 +8,7 @@
 // scorers used them, and each finding is attributed to the producer whose registered finding family it
 // carries. Nothing here lists a producer as scored by hand. A venue whose findings this result does not hold is
 // credited through the inventory's link between its answer-key rows and the producers
-// (src/effectiveness-registry.ts#effectivenessRegistryProjection), or, when it is a test file, through the
+// (src/effectiveness-registry.ts#familyGateLinks), or, when it is a test file, through the
 // producer entry point its own source calls.
 //
 // NOT SCORED NEEDS A REASON. Every (producer, finding family) that no evidence reaches must have an entry in
@@ -55,6 +55,8 @@ export interface CellCoverage {
   readonly registered: number;
   /** Producers with at least one finding family that a planted example scores. */
   readonly scored: number;
+  /** Of those, the ones with another finding family that none does. */
+  readonly inPart: number;
   readonly unscored: readonly UnscoredCoverage[];
 }
 
@@ -166,12 +168,14 @@ export function cellCoverage(bindings: readonly ProductionProducerBinding[], obs
   const scored = scoredFamilies(observations)(tier);
   const here = bindings.filter((b) => isDetector(b) && b.modules.includes(module) && b.tiers.includes(tier)).sort((a, b) => byText(a.id, b.id));
   let scoredProducers = 0;
+  let inPart = 0;
   const unscored: UnscoredCoverage[] = [];
   for (const binding of here) {
     const families = detectionFamilies(binding, module);
     const missing = families.filter((entry) => !scored.has(familyIdentity(binding.id, entry))).map((entry) => entry.taxonomyPattern).sort(byText);
     const whole = missing.length === families.length;
     if (missing.length < families.length) scoredProducers++;
+    if (missing.length > 0 && !whole) inPart++;
     const byReason = new Map<UnscoredProducer | undefined, string[]>();
     for (const taxonomy of missing) {
       const entry = reasons.find((candidate) => speaksFor(candidate, binding.id, tier, taxonomy));
@@ -179,13 +183,13 @@ export function cellCoverage(bindings: readonly ProductionProducerBinding[], obs
     }
     for (const [entry, taxonomies] of byReason) {
       unscored.push({
-        producerId: binding.id, whole: whole && byReason.size === 1, families: taxonomies,
+        producerId: binding.id, whole, families: taxonomies,
         name: entry?.name ?? "", why: entry?.why ?? "",
         reason: { kind: entry?.kind ?? "structural", claim: entry?.claim ?? "", provenance: entry?.provenance ?? "", falsifier: entry ? unscoredFalsifier(entry, tier) : "" },
       });
     }
   }
-  return { registered: here.length, scored: scoredProducers, unscored };
+  return { registered: here.length, scored: scoredProducers, inPart, unscored };
 }
 
 /**
@@ -201,15 +205,20 @@ export function coverageProblems(bindings: readonly ProductionProducerBinding[],
     for (const binding of detectors.filter((b) => b.modules.includes(module))) {
       for (const tier of binding.tiers) {
         const silent: string[] = [];
+        const written = new Set<UnscoredProducer>();
+        let scoredHere = 0;
         if (detectionFamilies(binding, module).length === 0) problems.push(`${module}/${tier}: ${binding.id} is a registered detector with no finding family in ${module}, so nothing could score it there`);
         for (const { taxonomyPattern: taxonomy, ...entry } of detectionFamilies(binding, module)) {
           const isScored = scored(tier).has(familyIdentity(binding.id, { ...entry, taxonomyPattern: taxonomy }));
           const matching = reasons.filter((reason) => speaksFor(reason, binding.id, tier, taxonomy));
+          if (isScored) scoredHere++;
+          for (const reason of matching) written.add(reason);
           for (const reason of matching) used.add(`${reasons.indexOf(reason)}/${tier}/${reason.families ? taxonomy : ""}`);
           if (isScored && matching.length > 0) problems.push(`${module}/${tier}: ${binding.id} is recorded as not scored for "${taxonomy}" and a planted example scores it: retire the entry in src/effectiveness-unscored.ts`);
           if (!isScored && matching.length === 0) silent.push(taxonomy);
           if (matching.length > 1) problems.push(`${module}/${tier}: ${binding.id} has ${matching.length} reasons in src/effectiveness-unscored.ts for "${taxonomy}": keep one`);
         }
+        if (scoredHere === 0 && written.size > 1) problems.push(`${module}/${tier}: nothing scores ${binding.id} and src/effectiveness-unscored.ts explains it in ${written.size} parts: write one reason, so the report names it once`);
         if (silent.length > 0) problems.push(`${module}/${tier}: ${binding.id} is a registered detector that no passing answer-key row scores and nobody has explained (${silent.map((t) => `"${t}"`).join(", ")}): add a planted example that scores it, or a reason for it in src/effectiveness-unscored.ts`);
       }
     }
@@ -227,6 +236,15 @@ export function coverageProblems(bindings: readonly ProductionProducerBinding[],
     }
   }
   return problems;
+}
+
+/** Do planted examples score every finding family of this detector at this tier? The falsifier of src/effectiveness-unscored.ts. */
+export function scoredProducerVerdict(cells: readonly { readonly tier: ProducerTier; readonly producerIds: readonly string[]; readonly coverage: CellCoverage }[], producerId: string, tier: string | undefined): { readonly exitCode: 0 | 1 | 127; readonly text: string } {
+  const mine = cells.filter((cell) => cell.tier === tier && cell.producerIds.includes(producerId));
+  if (mine.length === 0) return { exitCode: 127, text: `${producerId} is not a registered detector at the ${tier ?? "(no --tier given)"} tier` };
+  const missing = mine.flatMap((cell) => cell.coverage.unscored.filter((entry) => entry.producerId === producerId));
+  if (missing.length === 0) return { exitCode: 0, text: "scored" };
+  return { exitCode: 1, text: missing.map((entry) => `not scored: ${entry.families.join("; ")} — ${entry.reason.claim || "no reason is written"}`).join("\n") };
 }
 
 /**

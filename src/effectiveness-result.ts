@@ -48,7 +48,7 @@ import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
 import { cellCoverage, coverageProblems, exemptionProblems, familyCredits, findingAttributor, type CellCoverage, type FamilyCredit, type ScoredEvidence } from "./effectiveness-coverage.js";
 import { m2DynamicObservations, m2ProducerRegistrations } from "./effectiveness-m2-dynamic.js";
-import { effectivenessProducerBindings, effectivenessRegistryProjection, familyIdentity, registryExemptions } from "./effectiveness-registry.js";
+import { buildExemptions, effectivenessProducerBindings, familyGateLinks, familyIdentity } from "./effectiveness-registry.js";
 import { PRODUCER_TIERS, type EffectivenessExemption, type ProducerTier, type ProductionProducerBinding } from "./effectiveness-schema.js";
 import { UNSCORED_PRODUCERS, unscoredFalsifier } from "./effectiveness-unscored.js";
 import type { Finding } from "./findings.js";
@@ -992,7 +992,6 @@ const implementationNames = (binding: ProductionProducerBinding): string[] => bi
 function withCredits(root: string, bindings: readonly ProductionProducerBinding[], corpus: readonly CorpusEntry[]): (o: EffectivenessObservation) => EffectivenessObservation {
   const attribute = findingAttributor(root, bindings);
   const positives = new Set(ids(corpus.filter((e) => e.kind === "positive")));
-  let links: Readonly<Record<string, readonly string[]>> | undefined;
   return (o) => {
     if (o.state === "scored") {
       const { evidence, ...rest } = o;
@@ -1001,10 +1000,9 @@ function withCredits(root: string, bindings: readonly ProductionProducerBinding[
     if (o.state !== "scored-by-venue") return o;
     const planted = o.rowIds.filter((id) => positives.has(id));
     const gateId = /^src\/cli\/([\w-]+)\.ts$/.exec(o.venue.invokes)?.[1];
-    links ??= effectivenessRegistryProjection({ root }).familyCorpusBindings;
     const credits = bindings.filter((b) => b.populationClass === "true-finding-producer").flatMap((b) => b.findingFamilies.filter((entry) => entry.kind === "finding").flatMap((entry): FamilyCredit[] => {
       const familyId = familyIdentity(b.id, entry);
-      const rowIds = gateId ? planted.filter((id) => links![`${familyId}=>${gateId}`]?.includes(id)) : o.runs?.includes(b.id) ? planted : [];
+      const rowIds = gateId ? planted.filter((id) => familyGateLinks(bindings)[`${familyId}=>${gateId}`]?.includes(id)) : o.runs?.includes(b.id) ? planted : [];
       return rowIds.length > 0 ? [{ producerId: b.id, familyId, rowIds }] : [];
     }));
     return { ...o, credits };
@@ -1405,7 +1403,7 @@ export function validateEffectivenessResult(result: EffectivenessResult, inputs:
   }
   problems.push(...coverageProblems(bindings, result.observations));
   for (const entry of UNSCORED_PRODUCERS) for (const p of reasonProblems(entry.producerId, { ...entry, falsifier: unscoredFalsifier(entry, entry.tiers?.[0] ?? "free") }, exists)) problems.push(`src/effectiveness-unscored.ts: ${entry.producerId} — ${p}`);
-  problems.push(...exemptionProblems(inputs.exemptions ?? registryExemptions(root), result.observations));
+  problems.push(...exemptionProblems(inputs.exemptions ?? buildExemptions(bindings, new Map()), result.observations));
   for (const module of AUDIT_MODULES) {
     if (!result.observations.some((o) => o.module === module && o.state !== "not-applicable")) problems.push(`${module}: no observation at any tier — every module has a registered producer population, so silence here is a dropped row`);
   }
@@ -1493,6 +1491,6 @@ export function formatEffectivenessCells(result: EffectivenessResult): string[] 
   for (const cell of result.cells) byModule.set(cell.module, [...(byModule.get(cell.module) ?? []), cell]);
   return AUDIT_MODULES.map((module) => {
     const cells = byModule.get(module) ?? [];
-    return `${module.padEnd(4)} ${cells.map((c) => `${c.tier}=${c.state}${c.producers ? `(${c.coverage.scored} of ${c.producers}${c.coverage.unscored.some((u) => !u.whole) ? `, ${new Set(c.coverage.unscored.filter((u) => !u.whole).map((u) => u.producerId)).size} in part` : ""})` : ""}`).join("  ")}`;
+    return `${module.padEnd(4)} ${cells.map((c) => `${c.tier}=${c.state}${c.producers ? `(${c.coverage.scored} of ${c.producers}${c.coverage.inPart ? `, ${c.coverage.inPart} in part` : ""})` : ""}`).join("  ")}`;
   });
 }

@@ -27,7 +27,7 @@ const { assembleReadinessBuiltBundleDocumentV1, resolveReadinessBuiltBundleSourc
 const { parseReadinessBuiltBundleAssessmentV1 } = await loadTs("../src/audit-readiness-bundles.ts", import.meta.url);
 const { BUILT_BUNDLE_SCAN_LIMITS } = await loadTs("../src/scan/built-bundle-secrets.ts", import.meta.url);
 const { JOURNEY_QUALITY_OWNERSHIP, validateJourneyCoverageV1 } = await loadTs("../src/journey-grade-schema.ts", import.meta.url);
-const { effectivenessClientRow, effectivenessClientSource, effectivenessWithheldText, EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, validateEffectivenessSectionV1 } = await loadTs("../src/effectiveness-report.ts", import.meta.url);
+const { effectivenessClientRow, effectivenessClientSource, effectivenessCellText, effectivenessUnscoredText, effectivenessWithheldText, EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, validateEffectivenessSectionV1 } = await loadTs("../src/effectiveness-report.ts", import.meta.url);
 const { JOURNEY_CANDIDATE_ROW_CAP, JOURNEY_COVERAGE_POPULATIONS, journeyCoverageJson, journeyCoverageLedger, journeyCoveragePopulations, journeyCoverageUnit, planJourneyCoverageDelivery } = await loadTs("../src/journey-coverage-delivery.ts", import.meta.url);
 
 export const esc = (s) => String(s ?? "").replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]);
@@ -708,7 +708,10 @@ function effectivenessInput(input, coverage) {
   return (coverage ?? []).length ? buildEffectivenessSection(undefined) : undefined;
 }
 
-const effectivenessCellText = (cell) => `${EFFECTIVENESS_CELL_LABEL[cell.state]} (${cell.producers} producer${cell.producers === 1 ? "" : "s"})`;
+const unscoredCells = (record, module) => EFFECTIVENESS_TIERS.flatMap((tier) => record.cells.filter((cell) => cell.module === module && cell.tier === tier && cell.coverage?.unscored.length));
+const coverageNote = (record) => record.cells.every((cell) => cell.coverage)
+  ? "Beside each state is how many of the detectors registered there are scored, which means that a planted defect is caught by that detector and by no other. A detector that was not scored can still report findings; how well it finds them has not been measured. Each one is named under its module, with the reason in the appendix."
+  : "The producer count beside a state is how many finding producers are registered there; it is not a score. This record was made before each detector was counted, so a state here does not say that every detector was scored.";
 const effectivenessAccounting = (ledger) => ({ rows: ledger.rows, cells: ledger.cells });
 
 // The labels are for reading; reconciliation reads the values by their field paths.
@@ -725,13 +728,13 @@ export function effectivenessSection(input, coverage) {
   }
   const cell = (module, tier) => {
     const found = record.cells.find((candidate) => candidate.module === module && candidate.tier === tier);
-    return `<td data-effectiveness-cell="${module}/${tier}" data-effectiveness-state="${found.state}" data-effectiveness-producers="${found.producers}">${esc(effectivenessCellText(found))}</td>`;
+    return `<td data-effectiveness-cell="${module}/${tier}" data-effectiveness-state="${found.state}" data-effectiveness-producers="${found.producers}"${found.coverage ? ` data-effectiveness-scored="${found.coverage.scored}" data-effectiveness-in-part="${found.coverage.inPart}"` : ""}>${esc(effectivenessCellText(found))}</td>`;
   };
   const summary = `<table class="cov"><tr><th>Module</th>${EFFECTIVENESS_TIERS.map((tier) => `<th>${esc(tier)} tier</th>`).join("")}</tr>${EFFECTIVENESS_MODULES.map((module) => `<tr><td class="b">${esc(effectivenessModuleTitle(module))}</td>${EFFECTIVENESS_TIERS.map((tier) => cell(module, tier)).join("")}</tr>`).join("")}</table>`;
-  const modules = EFFECTIVENESS_MODULES.map((module) => `<h3 data-effectiveness-module="${module}">${esc(effectivenessModuleTitle(module))}</h3><ul>${record.rows.filter((row) => row.module === module).map((row) => `<li data-effectiveness-headline="${readinessAttr(row.id)}">${esc(effectivenessHeadline(row))}</li>`).join("")}</ul>`).join("");
+  const modules = EFFECTIVENESS_MODULES.map((module) => `<h3 data-effectiveness-module="${module}">${esc(effectivenessModuleTitle(module))}</h3><ul>${record.rows.filter((row) => row.module === module).map((row) => `<li data-effectiveness-headline="${readinessAttr(row.id)}">${esc(effectivenessHeadline(row))}</li>`).join("")}</ul>${unscoredCells(record, module).map((found) => `<p data-effectiveness-unscored="${module}/${found.tier}">${esc(effectivenessUnscoredText(found))}</p>`).join("")}`).join("");
   return `${open}
     <p>The reason for each row, where its figures came from and what would change them are in the appendix after the findings.</p>
-    <h3>State of every module at every tier</h3><p>All ten modules are listed, with equal weight. The producer count beside a state is how many finding producers are registered there; it is not a score.</p>${summary}
+    <h3>State of every module at every tier</h3><p>All ten modules are listed, with equal weight. <span data-effectiveness-coverage-note>${esc(coverageNote(record))}</span></p>${summary}
     ${modules}
   </section>`;
 }
@@ -743,7 +746,7 @@ export function effectivenessAppendix(input, coverage) {
   const modules = EFFECTIVENESS_MODULES.map((module) => `<h3 data-effectiveness-appendix-module="${module}">${esc(effectivenessModuleTitle(module))}</h3>${record.rows.filter((row) => row.module === module).map((row) => {
     const { id, ...fields } = effectivenessClientRow(row);
     return `<article data-effectiveness-row="${readinessAttr(id)}"><h4>${esc(effectivenessHeadline(row))}</h4><dl data-effectiveness-unit>${effectivenessFields(fields)}</dl></article>`;
-  }).join("")}`).join("");
+  }).join("")}${unscoredCells(record, module).map((found) => `<h4>${esc(`${module}, ${found.tier} tier. Detectors that were not scored, and why`)}</h4><ul>${found.coverage.unscored.map((entry) => `<li data-effectiveness-unscored-detector="${module}/${found.tier}" data-effectiveness-part="${entry.part}"><b>${esc(entry.name)}</b>: ${esc(entry.why)}</li>`).join("")}</ul>`).join("")}`).join("");
   const accounting = effectivenessAccounting(effectivenessLedger(record, record));
   return `<section class="effectiveness effectiveness-appendix" data-effectiveness-appendix="1"><h2>Appendix: detection effectiveness, row by row</h2>
     <article data-effectiveness-source><h3>Where these numbers come from</h3><p>The measurement was read as it was written and is identified by its digest. Counts under "denominator" are the whole measured inventory: registered producers and answer-key rows across all ten modules.</p><dl data-effectiveness-unit>${effectivenessFields(effectivenessClientSource(record))}</dl></article>
@@ -792,11 +795,19 @@ export function reconcileEffectivenessHtml(input, coverage, html) {
   if (matched !== (html.match(/<article\b[^>]*\bdata-effectiveness-row=/g) ?? []).length) errors.push("effectiveness: malformed or out-of-section row");
   const cells = [];
   let cellsMatched = 0;
-  for (const cell of body.matchAll(/<td data-effectiveness-cell="(M\d+)\/([a-z]+)" data-effectiveness-state="([a-z-]+)" data-effectiveness-producers="(\d+)">([^<]*)<\/td>/g)) {
+  // The detectors that were not scored: named once under their module, and again with the reason in the appendix.
+  if (!body.includes(`<span data-effectiveness-coverage-note>${esc(coverageNote(record))}</span>`)) errors.push("effectiveness: what the detector counts mean did not reach the section");
+  const detectors = [...appendix.matchAll(/<li data-effectiveness-unscored-detector="(M\d+\/[a-z]+)" data-effectiveness-part="(true|false)"><b>([^<]*)<\/b>: ([^<]*)<\/li>/g)].map((match) => ({ at: match[1], entry: { name: readinessText(match[3]), part: match[2] === "true", why: readinessText(match[4]) } }));
+  if (detectors.length !== (html.match(/<li\b[^>]*\bdata-effectiveness-unscored-detector=/g) ?? []).length) errors.push("effectiveness: malformed or out-of-section unscored detector");
+  const named = [...body.matchAll(/<p data-effectiveness-unscored="(M\d+\/[a-z]+)">([^<]*)<\/p>/g)].map((match) => [match[1], readinessText(match[2])]);
+  const expected = EFFECTIVENESS_MODULES.flatMap((module) => unscoredCells(record, module)).map((cell) => [`${cell.module}/${cell.tier}`, effectivenessUnscoredText(cell)]);
+  if (effectivenessJson(named) !== effectivenessJson(expected) || named.length !== (html.match(/<p\b[^>]*\bdata-effectiveness-unscored=/g) ?? []).length) errors.push("effectiveness: the detectors that were not scored are not each named under their module");
+  for (const cell of body.matchAll(/<td data-effectiveness-cell="(M\d+)\/([a-z]+)" data-effectiveness-state="([a-z-]+)" data-effectiveness-producers="(\d+)"(?: data-effectiveness-scored="(\d+)" data-effectiveness-in-part="(\d+)")?>([^<]*)<\/td>/g)) {
     cellsMatched++;
     const value = { module: cell[1], tier: cell[2], state: cell[3], producers: Number(cell[4]), rowIds: rows.filter((row) => row.module === cell[1] && row.tier === cell[2]).map((row) => row.id) };
+    if (cell[5] !== undefined) value.coverage = { scored: Number(cell[5]), inPart: Number(cell[6]), unscored: detectors.filter(({ at }) => at === `${cell[1]}/${cell[2]}`).map(({ entry }) => entry) };
     cells.push(value);
-    if (readinessText(cell[5]) !== (EFFECTIVENESS_CELL_LABEL[value.state] ? effectivenessCellText(value) : "")) errors.push(`effectiveness cell ${value.module}/${value.tier}: the visible state differs from the cell`);
+    if (readinessText(cell[7]) !== (EFFECTIVENESS_CELL_LABEL[value.state] ? effectivenessCellText(value) : "")) errors.push(`effectiveness cell ${value.module}/${value.tier}: the visible state differs from the cell`);
   }
   if (cellsMatched !== (html.match(/<td\b[^>]*\bdata-effectiveness-cell=/g) ?? []).length) errors.push("effectiveness: malformed or out-of-section module/tier cell");
   // Equal weight: every module has its own heading, once, in module order.

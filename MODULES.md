@@ -22,7 +22,10 @@ nothing about how well the module detects. Two commands give the two different t
   engine (StrykerJS) is external and uncounted.
 - **Effectiveness** (what was measured, per module and per tier): `tools/harvey-tsx
   src/cli/effectiveness-result.ts`. Every rate is printed with its numerator and denominator, and a
-  module and tier with no measurement is listed as not assessed with its reason. The same result
+  module and tier with no measurement is listed as not assessed with its reason. Each module and
+  tier also says how many of its registered detectors a planted defect scores, and names every one
+  that none does with its own reason (`src/effectiveness-unscored.ts`); with one such detector it
+  reads "partly scored", and a registered detector nobody has explained fails the command. The same result
   is carried into the `findings.json` of every fresh `run-audit` export (`effectiveness`) and
   rendered in that client report under "Detection effectiveness by module and tier". A report
   assembled from a recorded bundle carries the section the retained run produced; from a bundle

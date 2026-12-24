@@ -503,7 +503,8 @@ export function familyIdentity(producerId: string, entry: ProducerFindingFamily)
  * Why each finding family with no registered gate has none. For a detector's family the answer is either the reason
  * written for that detector in src/effectiveness-unscored.ts, or that the effectiveness result scores it without a
  * gate. Which of the two is true is not decided here: src/effectiveness-coverage.ts#exemptionProblems holds both
- * claims against what the result scores.
+ * claims against what the result scores. It is called there with no venues, so that it also answers for every family
+ * a gate's answer key names and its route does not reach, which only the full inventory can tell apart.
  */
 export function buildExemptions(
   bindings: readonly ProductionProducerBinding[],
@@ -846,6 +847,33 @@ interface EffectivenessRegistryProjection {
   readonly familyCorpusBindings: Readonly<Record<string, readonly string[]>>;
 }
 
+/** Each gate with a cadence and the answer-key rows it scores, without its route evidence. */
+const gateCorpora = (gates: readonly ScoredGate[]): SemanticVenueInput[] => gates.filter((gate) => gate.cadence.kind !== "none").map((gate): SemanticVenueInput => {
+  const corpusRows = scorerCorpus(gate.id);
+  return { gate, rootId: `src/cli/${gate.id}.ts`, producerIds: new Set(), callReceiptIds: [], corpusIds: corpusRows.map((row) => row.id), corpusRows };
+});
+
+function linkFamilies(bindings: readonly ProductionProducerBinding[], venues: readonly SemanticVenueInput[]): Record<string, string[]> {
+  const links: Record<string, string[]> = {};
+  for (const binding of bindings) {
+    if (binding.populationClass !== "true-finding-producer") continue;
+    for (const entry of binding.findingFamilies) {
+      for (const venue of venues) {
+        const corpusIds = familyCorpusIds(entry, venue.corpusRows, binding.id);
+        if (corpusIds.length > 0) links[`${familyIdentity(binding.id, entry)}=>${venue.gate.id}`] = corpusIds;
+      }
+    }
+  }
+  return links;
+}
+
+const gateLinks = new WeakMap<readonly ProductionProducerBinding[], Readonly<Record<string, readonly string[]>>>();
+/** `<familyId>=><gateId>` to the answer-key rows of the registered gate that bind to the family. */
+export function familyGateLinks(bindings: readonly ProductionProducerBinding[]): Readonly<Record<string, readonly string[]>> {
+  if (!gateLinks.has(bindings)) gateLinks.set(bindings, linkFamilies(bindings, gateCorpora(SCORED_GATES)));
+  return gateLinks.get(bindings)!;
+}
+
 /** Same inputs as `buildEffectivenessInventory`, without the route graph or its validation. */
 export function effectivenessRegistryProjection(inputs: RegistryInputs = {}): EffectivenessRegistryProjection {
   const root = inputs.root ?? REPO_ROOT;
@@ -860,20 +888,8 @@ export function effectivenessRegistryProjection(inputs: RegistryInputs = {}): Ef
     packs,
     inputs.registryPackRuleIds ?? {},
   );
-  const semanticVenues = (inputs.scoredGates ?? SCORED_GATES).filter((gate) => gate.cadence.kind !== "none").map((gate): SemanticVenueInput => {
-    const corpusRows = scorerCorpus(gate.id);
-    return { gate, rootId: `src/cli/${gate.id}.ts`, producerIds: new Set(), callReceiptIds: [], corpusIds: corpusRows.map((row) => row.id), corpusRows };
-  });
-  const familyCorpusBindings: Record<string, string[]> = {};
-  for (const binding of population.bindings) {
-    if (binding.populationClass !== "true-finding-producer") continue;
-    for (const entry of binding.findingFamilies) {
-      for (const venue of semanticVenues) {
-        const corpusIds = familyCorpusIds(entry, venue.corpusRows, binding.id);
-        if (corpusIds.length > 0) familyCorpusBindings[`${familyIdentity(binding.id, entry)}=>${venue.gate.id}`] = corpusIds;
-      }
-    }
-  }
+  const semanticVenues = gateCorpora(inputs.scoredGates ?? SCORED_GATES);
+  const familyCorpusBindings = linkFamilies(population.bindings, semanticVenues);
   const source: RegistryProjectionInput = {
     schema: EFFECTIVENESS_INVENTORY_SCHEMA,
     producers: population.bindings.map((binding) => normalizeProducer(binding, [], new Map(), new Map(), [], [])),
@@ -915,16 +931,6 @@ export function effectivenessPinSeal(sha256: string, registryProjectionSha256: s
   return createHash("sha256")
     .update(`effectiveness-pin-seal/v1\nsha256=${sha256}\nregistryProjectionSha256=${registryProjectionSha256}\n`)
     .digest("hex");
-}
-
-/** The inventory's exemptions without the route graph: a family counts as gated when a gate's answer-key rows bind to it. */
-export function registryExemptions(root = REPO_ROOT): EffectivenessExemption[] {
-  const venuesByFamily = new Map<string, string[]>();
-  for (const key of Object.keys(effectivenessRegistryProjection({ root }).familyCorpusBindings)) {
-    const at = key.lastIndexOf("=>");
-    venuesByFamily.set(key.slice(0, at), [...(venuesByFamily.get(key.slice(0, at)) ?? []), key.slice(at + 2)]);
-  }
-  return buildExemptions(effectivenessProducerBindings(root), venuesByFamily);
 }
 
 export function buildEffectivenessInventory(inputs: RegistryInputs = {}): EffectivenessInventory {

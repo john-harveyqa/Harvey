@@ -17,6 +17,7 @@ import "./sync-stdio.js";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
+import { scoredProducerVerdict } from "../effectiveness-coverage.js";
 import { buildEffectivenessResult, formatEffectivenessCells, serializeEffectivenessResult, type EffectivenessObservation, type ScoredObservation } from "../effectiveness-result.js";
 import { readSourceRevision } from "../source-revision.js";
 import { formatMetrics } from "../scan/detection-metrics.js";
@@ -30,15 +31,9 @@ const result = buildEffectivenessResult({ root: repoRoot, ...(sourceRevision ? {
 
 const asked = arg("--scored-producer");
 if (asked !== undefined) {
-  const tier = arg("--tier");
-  const cells = result.cells.filter((cell) => cell.tier === tier && cell.producerIds.includes(asked));
-  if (cells.length === 0) {
-    console.error(`${asked} is not a registered detector at the ${tier ?? "(no --tier given)"} tier`);
-    process.exit(127);
-  }
-  const missing = cells.flatMap((cell) => cell.coverage.unscored.filter((u) => u.producerId === asked));
-  console.log(missing.length > 0 ? missing.map((u) => `not scored: ${u.families.join("; ")} — ${u.reason.claim || "no reason is written"}`).join("\n") : "scored");
-  process.exit(missing.length > 0 ? 1 : 0);
+  const verdict = scoredProducerVerdict(result.cells, asked, arg("--tier"));
+  (verdict.exitCode === 127 ? console.error : console.log)(verdict.text);
+  process.exit(verdict.exitCode);
 }
 
 if (process.argv.includes("--json")) {
