@@ -30,30 +30,40 @@ const REFUSED: [PrivacyRule, string, number][] = [
   ["local-path", "scratch files in /private/tmp/session/x and /tmp/probe-1/y", 2],
   ["local-path", "at C:\\Users\\somebody\\run", 1],
   ["mail-address", "reported by first.last@somecompany.io yesterday", 1],
-  ["product-measurement", "on real working trees (ATC fresh clone 219 of 463)", 1],
-  ["product-measurement", "AoP: 0 changed on both sides", 1],
-  ["product-measurement", "it blanked 110 of AoP's 258 previews", 1],
-  ["product-measurement", "| ATC | 6,355 | 3,998 |", 1],
-  ["product-measurement", "the walk on atc-fresh took 2.4 s", 1],
+  ["product-measurement", "on real working trees (ATC fresh clone 7013 of 8861)", 1],
+  ["product-measurement", "AoP: 93 changed on both sides", 1],
+  ["product-measurement", "it blanked 4873 of AoP's 5309 previews", 1],
+  ["product-measurement", "| ATC | 9,417 | 8,209 |", 1],
+  ["product-measurement", "the walk on atc-fresh took 83.7 s", 1],
   ["credential", `the value was ${"sk_" + "live_"}${"q7".repeat(10)}`, 1],
+  ["credential", `${"sk_" + "live_"}${"q7".repeat(10)} and ${"whsec" + "_"}${"v3".repeat(10)}`, 2],
+  ["credential", `-----BEGIN RSA ${"PRIVATE"} KEY-----`, 1],
 ];
 
 const HARMLESS: string[] = [
-  "note 2 of the list, and the note, 2026-10-01, says so",
+  "note 8 of the list, and the note, 2026-10-01, says so",
   "footnote 1234567890 is not a note id",
   `head ${OWN[1]} on base ${OWN[0]}, merged as ${hex(12)}`,
   "the reviewedSourceSha256 field on 15 rows moved, and sha256 of the file is compared",
   "see https://github.com/john-harveyqa/Harvey/pull/1 and https://example.com/a.tgz",
   "docs/runbooks/engagement-access.md, engagement-requirements.ts and the engagement directory",
   "report-template/findings.atc.json, findings.quality.json and findings.annotated.json",
-  "no `/Users/`, `/home/` or `/private/tmp` path survives; /var/run/docker.sock and /opt/tool/bin are system paths",
-  "git@github.com:acme/app.git, https://u:p@h/x, user@example.com, a@b.test and minimist@1.2.5",
-  "AoP and ATC jobs on the same runners. 14 targets were measured.",
-  "a measurement of 219 of 463 files with no product named",
-  "`findings.atc.json` holds 12 findings and an ATC-shaped row",
+  "no `/Users/`, `/home/` or `/private/tmp` path survives; /var/run/some.sock and /opt/tool/bin are system paths",
+  "git@github.com:someorg/somerepo.git, https://x:y@h/z, user@example.com, a@b.test and minimist@1.2.5",
+  "AoP and ATC jobs on the same runners. 9371 targets were measured.",
+  "a measurement of 7013 of 8861 files with no product named",
+  "`findings.atc.json` holds 9473 findings and an ATC-shaped row",
 ];
 
 describe("privacyHits", () => {
+  // The values here must be made up: a figure or id copied from a case would repeat it where nothing looks.
+  // Figures of one or two characters, and dates, occur by chance and are left to the whole-input check.
+  it("is tested with no input, id or figure that the committed cases hold", () => {
+    const committed = readFileSync(join(ROOT, "src", "review-replay-cases.json"), "utf8");
+    const inputs = [...REFUSED.map(([, text]) => text), ...HARMLESS];
+    const figures = inputs.filter((text) => /ATC|AoP|atc-fresh|notes? \d/.test(text)).flatMap((text) => text.match(/(?<![\d-])\d[\d,.]+\d(?![\d-])/g) ?? []);
+    expect([...inputs, ...figures].filter((value) => committed.includes(value))).toEqual([]);
+  });
   it.each(REFUSED)("counts %s in %j", (rule, text, count) => {
     expect(privacyHits(text, OWN)).toEqual({ [rule]: count });
   });
@@ -105,6 +115,11 @@ describe("privacyDrift", () => {
     ["another rule in an excused case", counts, { old: { digest: 2 } }],
   ])("refuses %s", (_name, now, baseline) => {
     expect(privacyDrift(now, baseline as PrivacyCounts).over).toHaveLength(1);
+  });
+  it.each(["many", "2", -1, 1.5, null])("refuses a baseline count of %j, which would otherwise excuse the row", (count) => {
+    for (const now of [counts, {}]) {
+      expect(privacyDrift(now, { old: { "private-note": count as number } }).over).toEqual(["old: rule private-note has a baseline count that is not a whole number of 0 or more"]);
+    }
   });
   it("says what to lower or remove once a case is cleaned", () => {
     expect(privacyDrift(counts, { old: { "private-note": 3 }, gone: { digest: 1 } }).under).toEqual([

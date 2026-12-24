@@ -12,11 +12,11 @@ export type PrivacyRule = "private-note" | "digest" | "foreign-revision" | "priv
 
 // The operator's own products, as main's cases already name them.
 const PRODUCT = "(?:ATC|AoP|atc-fresh)";
-// A count or a timing. `110 of 258`, `219/463`, `6,355`, `3.5 s`, `181 placeholders`, `0 changed`.
+// A count or a timing, shaped like `7013 of 8861`, `7013/8861`, `9,417`, `83.7 s`, `9473 placeholders`, `93 changed`.
 const MEASURE = "(?:\\d+\\s?/\\s?\\d+|\\d+\\s+of\\s+\\d+|\\d{1,3}(?:,\\d{3})+|\\d+(?:\\.\\d+)?\\s?(?:ms|s|min)(?![\\w-])|\\d+\\s+(?:changed|(?:[a-z-]+\\s+)?(?:files?|findings?|previews?|rows?|lines?|tables?|routes?|tests?|redactions?|placeholders?)(?![\\w-])))";
 
 const PATTERNS: Record<Exclude<PrivacyRule, "foreign-revision" | "credential">, RegExp> = {
-  // A GitLab note id has seven digits or more, so `note 2` and `note, 2026-10-01` are not one. Each id in
+  // A GitLab note id has seven digits or more, so `note 8` and `note, 2026-10-01` are not one. Each id in
   // `notes 1234567 and 2345678` counts, and `#note_` covers a note's URL or link.
   "private-note": /#note_\d+|(?<=(?<![A-Za-z])[Nn]otes?[\s`#_:(/]{0,4}(?:\d{7,}`?(?:\s*,\s*|\s+and\s+)`?){0,8})(?<!\d)\d{7,}/g,
   // A 64-hex run, a hex value written after `sha256` (also cut short), or a subresource-integrity value.
@@ -47,7 +47,9 @@ export function privacyHits(text: string, own: readonly string[] = []): Partial<
   const add = (rule: PrivacyRule, n: number): void => { if (n) hits[rule] = (hits[rule] ?? 0) + n; };
   for (const [rule, re] of Object.entries(PATTERNS)) add(rule as PrivacyRule, [...text.matchAll(re)].length);
   add("foreign-revision", [...text.matchAll(REVISION)].filter((m) => !own.includes(m[0].toLowerCase())).length);
-  add("credential", holdsKnownCredential(text) ? 1 : 0);
+  // The shared check answers yes or no, so it is asked of each word in turn. The spaces inside a PEM marker
+  // do not end a word, or the marker would be cut apart.
+  add("credential", text.split(/(?<!BEGIN(?: [A-Z0-9]+)*)\s+|[^\w. \s-]+/).filter(holdsKnownCredential).length);
   return hits;
 }
 
@@ -90,8 +92,11 @@ export function privacyDrift(counts: PrivacyCounts, baseline: PrivacyCounts): { 
   for (const name of new Set([...Object.keys(counts), ...Object.keys(baseline)])) {
     for (const rule of new Set([...Object.keys(counts[name] ?? {}), ...Object.keys(baseline[name] ?? {})]) as Set<PrivacyRule>) {
       const found = counts[name]?.[rule] ?? 0;
-      const allowed = baseline[name]?.[rule] ?? 0;
-      if (found > allowed) over.push(`${name}: rule ${rule} matches ${found}, ${allowed} excused; reduce the text to the code change (the baseline is never raised)`);
+      const row: unknown = baseline[name]?.[rule];
+      const allowed = row === undefined ? 0 : (row as number);
+      // Anything else compares false both ways below, which would excuse the whole row.
+      if (!Number.isInteger(allowed) || allowed < 0) over.push(`${name}: rule ${rule} has a baseline count that is not a whole number of 0 or more`);
+      else if (found > allowed) over.push(`${name}: rule ${rule} matches ${found}, ${allowed} excused; reduce the text to the code change (the baseline is never raised)`);
       if (found < allowed) under.push(`${name}: rule ${rule} matches ${found}, ${allowed} excused; ${found === 0 ? "remove the row" : `lower it to ${found}`} (--update-baseline does)`);
     }
   }

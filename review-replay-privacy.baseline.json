@@ -200,7 +200,7 @@
     },
     "2615-skipped-json-credential-file-hashes-values-and-leaves-its-keys-so-a-secret-key-prints": {
       "product-measurement": 6,
-      "credential": 1
+      "credential": 4
     },
     "2842-work-directory-cleanup-in-a-finally-replaces-the-error-that-stopped-the-case-loop": {
       "private-note": 2
