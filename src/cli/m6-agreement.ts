@@ -21,7 +21,8 @@
 
 import "./sync-stdio.js";
 import { readFileSync } from "node:fs";
-import { writePassArtifact } from "../audit-pass-artifact.js";
+import { resolve } from "node:path";
+import { realFolder, writePassArtifact } from "../audit-pass-artifact.js";
 import { buildM6PassArtifact, compareReviewerPasses, parseReviewerPass, renderAgreementReport } from "../m6-agreement.js";
 import { readPacketOmissions } from "../simplify-scan.js";
 
@@ -36,9 +37,10 @@ if (!pathA || !pathB) {
   process.exit(2);
 }
 
-const target = flag("--target");
+const targetFlag = flag("--target");
+const target = targetFlag ? realFolder(resolve(targetFlag)) : undefined;
 const artifactsDirPath = flag("--artifacts-dir");
-if ((target && !artifactsDirPath) || (!target && artifactsDirPath)) {
+if ((targetFlag && !artifactsDirPath) || (!targetFlag && artifactsDirPath)) {
   console.error("--target and --artifacts-dir must be given together — a pass artifact needs both the audited target and where to write it");
   process.exit(2);
 }

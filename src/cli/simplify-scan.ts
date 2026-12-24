@@ -15,6 +15,7 @@ import { closeSync, openSync, readFileSync, realpathSync, writeFileSync } from "
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isPermissionError, readEntriesSafe, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
+import { realFolder } from "../audit-pass-artifact.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { buildPacket, packetDigest, type PacketScope, renderPacket, scopePacketFiles } from "../simplify-scan.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
@@ -148,7 +149,8 @@ if (!targetArg) {
   process.exit(2);
 }
 
-const targetDir = resolve(targetArg);
+// GitLab #3423: resolved once, so the files read and the folder the omissions file names are one folder.
+const targetDir = realFolder(resolve(targetArg));
 targetRoot = targetDir;
 const allFiles = sourceFiles(targetDir);
 const manifestPaths = manifestFiles(targetDir);

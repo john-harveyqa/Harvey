@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import { sameFolder } from "./audit-pass-artifact.js";
+import { recordedFor } from "./audit-pass-artifact.js";
 import type { Finding } from "./findings.js";
 import { readFileInside } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
@@ -117,7 +117,7 @@ export function readPacketOmissions(path: string, target: string): PacketOmissio
   const lists = parseUnreadableSidecar(value);
   const scanned = (value as { target?: unknown } | null)?.target;
   if (!lists || typeof scanned !== "string") throw new Error("not a simplify-scan omissions file (it needs a target and the lists of what the packet left out)");
-  if (!sameFolder(resolve(scanned), resolve(target))) throw new Error(`the omissions file was written for ${scanned}, not ${resolve(target)}`);
+  if (!recordedFor(scanned, resolve(target))) throw new Error(`the omissions file was written for ${scanned}, not ${resolve(target)}; if this is that folder, rebuild the packet with simplify-scan --out`);
   const { packet, packetSha256 } = value as { packet?: unknown; packetSha256?: unknown };
   if (typeof packet !== "string" || typeof packetSha256 !== "string") throw new Error("the omissions file names no packet, so it cannot be checked against what the reviewers read; rebuild the packet with simplify-scan --out");
   if (packetDigest(readFileSync(resolve(dirname(path), packet))) !== packetSha256) throw new Error(`the packet ${packet} beside the omissions file is not the one it was written with`);

@@ -44,7 +44,7 @@ import { isolatedPythonCommand, pythonScriptOnPath, runIsolatedPython } from "..
 import { isPermissionError, readFileInside, readNamesSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { homedir } from "node:os";
 import type { Finding } from "../findings.js";
-import { writePassArtifact } from "../audit-pass-artifact.js";
+import { realFolder, writePassArtifact } from "../audit-pass-artifact.js";
 import { checkUnassessedAliases, checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import type { UnassessedAlias } from "../scan/scan-scope.js";
 import { aiProvenanceFiles, buildFallbackReport, buildM3PassArtifact, capScopeFinding, complexityProxy, crossReferenceHotspots, fallbackQualifyingCount, type FallbackFile, isUnranked, m3DisclosureLine, M3_DISCLOSURE_ROW_IDS, M3_EXPORT_NOT_PRODUCED_EXIT, rankHotspots, toFactFindings, topKFiles, vitalsScope, type VitalsReport } from "../hotspot-scan.js";
@@ -110,7 +110,7 @@ if (!targetArg) {
   process.exit(2);
 }
 
-const targetDir = resolve(targetArg);
+const targetDir = realFolder(resolve(targetArg));
 const reportPath = arg("--report");
 const outPath = arg("--out");
 // #2206: the COMPLETE scored-file population (vitals' untruncated file_health) bound to the source
