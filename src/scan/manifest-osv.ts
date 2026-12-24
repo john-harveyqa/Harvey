@@ -455,12 +455,12 @@ export interface DeclaredManifest {
 }
 
 // The manifests the OSV inventory could not resolve (`missing-input`: a package.json with external
-// dependencies and no selected lockfile or workspace importer), read from the exact bytes the
-// inventory hashed, so this producer's population and DEP-OSV-00's disclosure are one set.
+// dependencies and no selected lockfile or workspace importer) and those a refused lockfile names
+// (`lockfileNotRead`, GitLab#3367: nothing else checks them), read from the exact bytes the inventory hashed.
 export function lockfileLessManifests(scanDir: string, inventory: OsvInputInventory): { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] } {
   const manifests: DeclaredManifest[] = [];
   const units: { manifest: string; name: string }[] = [];
-  for (const entry of inventory.inputs.filter((candidate) => candidate.disposition === "missing-input")) {
+  for (const entry of inventory.inputs.filter((candidate) => candidate.disposition === "missing-input" || candidate.lockfileNotRead)) {
     const bytes = readFileSync(join(scanDir, entry.path));
     if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw new Error(`${entry.path} changed after the OSV input inventory`);
     const dependencies: Record<string, string> = {};

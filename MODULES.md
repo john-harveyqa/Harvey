@@ -25,7 +25,8 @@ nothing about how well the module detects. Two commands give the two different t
   module and tier with no measurement is listed as not assessed with its reason. The same result
   is carried into the `findings.json` of every fresh `run-audit` export (`effectiveness`) and
   rendered in that client report under "Detection effectiveness by module and tier". A report
-  assembled from a recorded bundle states that it carries no effectiveness record.
+  assembled from a recorded bundle carries the section the retained run produced; from a bundle
+  retained without one, it states that it carries no effectiveness record.
 
 Run the command and read its output; a number copied into this file goes stale with the next
 detector that lands.
@@ -46,8 +47,9 @@ detector that lands.
 **Stack coverage.** Every module is written against Supabase Postgres + RLS, but **Prisma/Postgres
 is a first-class supported shape** (epic #756), and since #869/#901 `detectOrm` also resolves
 Drizzle, Kysely, TypeORM, Sequelize, Knex, Mongoose and bare raw-SQL drivers. A non-Supabase target
-does not silently lose the RLS detectors — they record **N/A-by-architecture** with an
-`M1-ARCH-<LAYER>` row naming the layer.
+does not silently lose the RLS detectors — an `M1-ARCH-<LAYER>` row names the layer read at the
+audited root. Where the tree shows a sign of a Supabase project, that row says the database checks
+did not run for it; otherwise it records them as **N/A-by-architecture**.
 
 ---
 

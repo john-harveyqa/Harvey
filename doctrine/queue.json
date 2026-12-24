@@ -5480,5 +5480,21 @@
     "approvedAt": "2026-12-22",
     "appliedAt": "2026-12-22",
     "appliedHash": "51bf37bc64c253c5ffd9cef11c4ed4bd6010f6fb7d3fb6b8f6e5d5d9d969b9ba"
+  },
+  {
+    "id": "DD-0346",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "still cite evidence by run id, test name and repository-relative path.",
+    "recommended": "still cite evidence by run id, test name and repository-relative path. When a refusal is only prose, do not reword the text: run `post` or `handoff` again with `--allow-phrase \"<exact words, from the matched word to the end of its line>\"` and `--allowed-by <person>`; the comment records each released occurrence and the person. `review-threads.ts plan`, `post` and `resolve` take the same flags.",
+    "claim": "A prose-only refusal by the publish check is released with --allow-phrase and --allowed-by on review-verdicts post and handoff and on review-threads plan, post and resolve; the comment records each released occurrence and the person (GitLab #3355, merged as GitHub PR 253).",
+    "provenance": "src/cli/review-verdicts.ts header comment and FLAGS; src/review-egress-prose.ts overrideFromArgv; src/cli/review-threads.ts; approved verbatim by John on 2026-12-23 (final text recorded on GitLab #3355)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-24",
+    "status": "applied",
+    "approvedWording": "still cite evidence by run id, test name and repository-relative path. When a refusal is only prose, do not reword the text: run `post` or `handoff` again with `--allow-phrase \"<exact words, from the matched word to the end of its line>\"` and `--allowed-by <person>`; the comment records each released occurrence and the person. `review-threads.ts plan`, `post` and `resolve` take the same flags.",
+    "approvedBy": "John (operator), 2026-12-23",
+    "approvedAt": "2026-12-24",
+    "appliedAt": "2026-12-24",
+    "appliedHash": "e06167b000e02c30e25f69a3131410f5779fd34668678634589ee748fe7525f7"
   }
 ]

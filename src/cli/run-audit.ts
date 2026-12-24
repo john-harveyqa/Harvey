@@ -135,7 +135,7 @@ import { applyBaseline } from "../audit-diff.js";
 import { briefFreshnessBanner } from "../brief-freshness.js";
 import { EXECUTION_LOG_PATH, readExecutionLog, recordExecutions } from "../audit-execution-log.js";
 import { formatFailures, formatIdCollisions, runAudit, type RunContext } from "../audit-runner.js";
-import { createAuditReplayBinding, replayClientPaths, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
+import { createAuditReplayBinding, effectivenessCarrier, effectivenessCarrierSha256, replayClientPaths, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
 import { deliverAuditReplay, readBaselinePrior } from "../audit-replay-delivery.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "../audit-runners.js";
 import { declareCredentialNamesToChildren, heldCredentials } from "../secret-redact.js";
@@ -417,7 +417,12 @@ const env: EngagementEnv = {
 // #1700: a non-retained capture dir is scratch and goes when the process does; a retained run keeps its evidence.
 const captureDir = findingsOut || sarifOut || retainDir ? (retainDir ? mkdtempSync(join(tmpdir(), "harvey-audit-")) : mkdtempRemovedOnExit("harvey-audit-")) : undefined;
 boundaryPhase = "replay-binding";
-const replayBinding = retainDir ? createAuditReplayBinding(targetDir, { env, schemaHint: schemaHint ?? null, schemaHints, apps: appList, supabaseRefs: supabaseRefsArg, clientPaths: replayClientPaths(targetDir, checkoutRoot), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch }, environmentSha256: createHash("sha256").update(JSON.stringify(Object.entries(process.env).sort(([a], [b]) => a.localeCompare(b)))).digest("hex") }) : undefined;
+// GitLab #3336: a retained run takes its effectiveness section before the replay binding, which declares its digest; the
+// exports of this run carry the same section.
+const retainedEffectiveness = retainDir ? (await import("../effectiveness-engagement.js")).engagementEffectiveness() : undefined;
+const retainedEffectivenessJson = retainedEffectiveness ? effectivenessCarrier(retainedEffectiveness) : undefined;
+let replayBinding = retainDir ? createAuditReplayBinding(targetDir, { env, schemaHint: schemaHint ?? null, schemaHints, apps: appList, supabaseRefs: supabaseRefsArg, clientPaths: replayClientPaths(targetDir, checkoutRoot), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch }, environmentSha256: createHash("sha256").update(JSON.stringify(Object.entries(process.env).sort(([a], [b]) => a.localeCompare(b)))).digest("hex") }) : undefined;
+if (replayBinding && retainedEffectivenessJson) replayBinding = { ...replayBinding, effectivenessSha256: effectivenessCarrierSha256(retainedEffectivenessJson) };
 const freshCapture = captureDir ? beginFreshAuditContext({
   target: targetDir,
   configuration: { ...env, ...(checkoutRoot ? { checkoutRoot: auditContextDigest(checkoutRoot) } : {}), schemaHint: schemaHint ? auditContextDigest(resolve(schemaHint)) : null, schemaHints: Object.fromEntries(Object.entries(schemaHints).map(([name, path]) => [name, auditContextDigest(resolve(path))])), apps: appList.map((app) => ({ name: app.name, path: auditContextDigest(app.path) })), supabaseRefs: supabaseRefsArg.map((ref) => auditContextDigest(ref)), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch } },
@@ -779,7 +784,7 @@ if (findingsOut || sarifOut) {
 
   // GitLab #1168: what was measured about the detectors that produced this report, per module and tier.
   // Loaded here because only an export needs the calibration corpus the upstream producer reads.
-  const producedEffectiveness = (await import("../effectiveness-engagement.js")).engagementEffectiveness();
+  const producedEffectiveness = retainedEffectiveness ?? (await import("../effectiveness-engagement.js")).engagementEffectiveness();
   doc.effectiveness = producedEffectiveness;
 
   // Compare full documents so provenance can distinguish source changes from checkpoints,
@@ -904,7 +909,7 @@ if (retainDir && replayBinding) {
   const retainedMeta = metaPath ? JSON.parse(readFileSync(metaPath, "utf8")) as ReportMeta : placeholderMeta(targetDir);
   const retainedReadiness = validateReadinessDeliveryV1(exportDocument?.readiness ?? readinessDelivery, readinessDelivery.state === "available" ? readinessArtifactBindings : undefined);
   if (retainedReadiness.state === "not-assessed" && retainedReadiness.reasonCode === "integrity-refused") { console.error("RETENTION FAIL — readiness integrity refusal cannot become reusable evidence"); process.exit(1); }
-  const path = writeAuditReplayBundle(resolve(retainDir), { readiness: { carrierJson: `${JSON.stringify(retainedReadiness, null, 2)}\n`, ...(retainedReadiness.state === "available" ? { bindings: readinessArtifactBindings } : {}) }, binding: replayBinding, scopes: retainedPasses.map((pass) => pass.scope), passes: retainedPasses, sbomPath: retainedSbom, meta: { ...retainedMeta, auditContext } });
+  const path = writeAuditReplayBundle(resolve(retainDir), { readiness: { carrierJson: `${JSON.stringify(retainedReadiness, null, 2)}\n`, ...(retainedReadiness.state === "available" ? { bindings: readinessArtifactBindings } : {}) }, binding: replayBinding, scopes: retainedPasses.map((pass) => pass.scope), passes: retainedPasses, sbomPath: retainedSbom, meta: { ...retainedMeta, auditContext }, effectiveness: retainedEffectivenessJson });
   console.log(`Bound module evidence retained → ${path}`);
   console.log(`Replay manifest byte SHA-256: ${createHash("sha256").update(readFileSync(path)).digest("hex")}. Supply --replay-manifest-sha256 with --assemble to bind the original whole carrier and manifest. This proves byte consistency, not execution authenticity.`);
 }

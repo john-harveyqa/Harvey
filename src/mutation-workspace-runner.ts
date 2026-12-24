@@ -6,9 +6,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
-import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
+import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
 import { readEntriesSafe, RefusedTargetFileError } from "./fs-walk.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan } from "./mutation-workspace.js";
@@ -51,16 +52,31 @@ function assertCopiedInputs(plan: MutationWorkspacePlan, copy: string): void {
   }
 }
 
-// Rebase first-party links against the whole repository, including links from sibling packages.
-function dependencies(root: string, copy: string, directories: string[]): void {
+// Rebase first-party links against the whole repository, including links from sibling packages. GitLab #3324: the root and
+// each link are resolved by the operating system (`native`); a committed link pair kept Node's own resolver looping.
+// GitLab #3317: returns the node_modules that lead outside what the suite's sandbox opens. This process is not sandboxed,
+// so listing one would show the suite the names in a folder closed to it; with no sandbox there is no boundary to keep.
+function dependencies(root: string, copy: string, directories: string[]): string[] {
+  const realRoot = realpathSync.native(root);
+  const realCopy = realpathSync.native(copy);
+  const opened = clientSandbox().kind === "none" ? undefined : suiteReadAccess([root]).readTrees;
+  const outside: string[] = [];
   for (const directory of directories) {
     const source = join(root, directory, "node_modules");
     const dest = join(copy, directory, "node_modules");
-    if (!existsSync(source)) continue;
+    // GitLab #3386: a workspace package listed inside node_modules is an installed one here: the copy holds a link to it.
+    if (excludedCopy(directory) || !existsSync(source)) continue;
+    if (opened !== undefined && !opensInside(opened, source)) {
+      outside.push(posix(join(directory, "node_modules")));
+      continue;
+    }
     mkdirSync(dest, { recursive: true });
     const mirror = (part: string): void => {
       const input = join(source, part), output = join(dest, part);
       if (/^\.(?:cache|vite|vite-temp)$/.test(basename(part))) return;
+      // GitLab #3386: an entry is made only in a folder whose real path is inside the copy.
+      const place = realPathOf(dirname(output));
+      if (place === undefined || !inside(realCopy, place)) throw new Error(`Installed package's folder in the isolated copy is not inside it: ${encodedTargetPath(posix(relative(root, input)))}`);
       if (lstatSync(input).isDirectory() && part.startsWith("@") && !part.includes("/")) {
         mkdirSync(output, { recursive: true });
         const scoped = readEntriesSafe(input);
@@ -68,9 +84,10 @@ function dependencies(root: string, copy: string, directories: string[]): void {
         for (const child of scoped.entries) mirror(`${part}/${child.name}`);
         return;
       }
-      const physical = realpathSync(input);
-      const rel = relative(root, physical);
-      const workspace = inside(root, physical) && !rel.split(sep).includes("node_modules");
+      const physical = realPathOf(input);
+      if (physical === undefined) throw new Error(`Unresolved installed dependency links: ${directory}: ${encodedTargetPath(part)}`);
+      const rel = relative(realRoot, physical);
+      const workspace = inside(realRoot, physical) && !rel.split(sep).includes("node_modules");
       const target = workspace ? join(copy, rel) : physical;
       if (workspace && !existsSync(target)) throw new Error(`Workspace dependency source missing from isolated copy: ${rel}`);
       symlinkSync(target, output, lstatSync(physical).isDirectory() ? "dir" : "file");
@@ -79,6 +96,7 @@ function dependencies(root: string, copy: string, directories: string[]): void {
     if (entries.dangling.length) throw new Error(`Unresolved installed dependency links: ${directory}: ${entries.dangling.join(", ")}`);
     for (const entry of entries.entries) mirror(entry.name);
   }
+  return outside;
 }
 
 function packageInfo(cwd: string, name: string): { version: string; directory?: string } {
@@ -242,7 +260,8 @@ function specificStrykerState(artifact: Record<string, unknown> | undefined, out
 
 function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[]): WorkspaceResult {
   const result: WorkspaceResult = { id: workspace.id, state: "discovery-failed", reason: "Workspace execution did not complete", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: [...new Set([...workspace.productionSources, ...workspace.configuredSources])], receipts: [] };
-  const stop = (state: State, reason: string): WorkspaceResult => ({ ...result, state, reason });
+  let notMirrored: string[] = [];
+  const stop = (state: State, reason: string): WorkspaceResult => ({ ...result, state, reason: notMirrored.length ? `${reason.replace(/\.?\s*$/, ".")} ${linksNotMirroredNote(notMirrored)}` : reason });
   // GitLab #2448: a native vitest failure under the sandbox may be the sandbox's, and the reason says so.
   const noted = (reason: string): string => (clientSandbox().kind === "seatbelt" ? `${reason} ${SANDBOXED_SUITE_NOTE}` : reason);
   if (workspace.gaps.length) return stop("discovery-failed", workspace.gaps.join("; "));
@@ -257,12 +276,12 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
   // 431-S2-1: `child` is recorded at its real path when made, before any child runs in it; `storage` is not a write tree,
   // so no write root sits inside another.
   mkdirSync(join(storage, "child"), { recursive: true });
-  const child = recordRunFolder(realpathSync(join(storage, "child")));
+  const child = recordRunFolder(realpathSync.native(join(storage, "child")));
   const copy = join(child, "source"); mkdirSync(copy, { recursive: true });
   const reports = join(child, "out"); mkdirSync(reports);
   try {
     copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path));
-    dependencies(plan.root, copy, plan.inventory.packages.map(pkg => pkg.dir));
+    notMirrored = dependencies(plan.root, copy, plan.inventory.packages.map(pkg => pkg.dir));
     const cwd = join(copy, workspace.invocationDirectory);
     const versions = [workspace.runner, "@stryker-mutator/core", `@stryker-mutator/${workspace.runner}-runner`, "typescript"].map(name => {
       const local = packageInfo(join(copy, workspace.directory), name);
@@ -274,7 +293,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
       const local = join(cwd, "node_modules", tool.name);
       if (existsSync(local)) continue;
       mkdirSync(dirname(local), { recursive: true });
-      if (!inside(copy, realpathSync(dirname(local)))) throw new Error("Tool dependency destination leaves the isolated copy");
+      if (!inside(copy, realpathSync.native(dirname(local)))) throw new Error("Tool dependency destination leaves the isolated copy");
       symlinkSync(tool.directory!, local, "dir");
     }
     const config = structuredClone(workspace.configuration);
@@ -414,4 +433,4 @@ export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { st
 }
 
 /** Allocation belongs to the caller's already-validated off-target storage prefix. */
-export function allocateMutationWorkspaceStorage(prefix: string): string { return realpathSync(mkdtempSync(prefix)); }
+export function allocateMutationWorkspaceStorage(prefix: string): string { return realpathSync.native(mkdtempSync(prefix)); }

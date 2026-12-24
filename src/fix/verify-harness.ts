@@ -376,8 +376,9 @@ export function linkNodeModules(fromDir: string, toDir: string): void {
   const dest = join(toDir, "node_modules");
   if (!existsSync(src) || existsSync(dest)) return;
   const installed = lstatSync(src);
-  const real = realpathSync(src);
-  const checkout = realpathSync(fromDir);
+  // GitLab #3324: `native`, since a committed node_modules link can be one Node's own resolver never returns from.
+  const real = realpathSync.native(src);
+  const checkout = realpathSync.native(fromDir);
   // 410-R3-1: only where the commands will run sandboxed. With no sandbox (a host without one, or the operator's
   // HARVEY_CLIENT_SANDBOX=unavailable) they already run with the operator's own file access, so refusing the link
   // contained nothing and only took away the green such a checkout gets on main.

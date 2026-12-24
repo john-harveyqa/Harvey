@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AUDIT_MODULES, moduleOfFinding, printedTreeName, type AuditModule } from "./audit-coverage.js";
-import { createAuditReplayBinding, readAuditReplayBundle, supersededHistory, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope, type AuditReplayBuiltBundleInputV1, type AuditReplayReadinessInput, type OriginalBundleProvenanceV1 } from "./audit-replay.js";
+import { createAuditReplayBinding, effectivenessCarrierSha256, readAuditReplayBundle, supersededHistory, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope, type AuditReplayBuiltBundleInputV1, type AuditReplayReadinessInput, type OriginalBundleProvenanceV1 } from "./audit-replay.js";
 import { type Examined } from "./audit-runner.js";
 import type { FindingsDocument } from "./findings.js";
 import { testQualityFromArtifact } from "./mutation-scan.js";
@@ -20,7 +20,7 @@ export async function bundleAuditEvidenceRecipe(recipePath: string, out: string)
     metaFile?: string; sbomBundle?: string; expectedRevision: string;
   };
   const from = (path: string): string => resolve(dirname(recipePath), path);
-  const binding = createAuditReplayBinding(from(recipe.target), recipe.effectiveConfig);
+  let binding = createAuditReplayBinding(from(recipe.target), recipe.effectiveConfig);
   if (recipe.expectedRevision !== binding.target.revision) throw new Error("Evidence recipe target revision mismatch");
   const passes: AuditEvidenceInput[] = [];
   let builtBundle: AuditReplayBuiltBundleInputV1 | undefined;
@@ -80,9 +80,13 @@ export async function bundleAuditEvidenceRecipe(recipePath: string, out: string)
     if (!replay.sbom) throw new Error("Original bound SBOM is missing from the selected bundle");
     sbomPath = join(source, replay.manifest.sbom!.path);
   }
+  // GitLab #3336: the section travels only when every selected source holds the same one; otherwise the new bundle retains none and states the gap.
+  const sections = new Set(selected.map(({ replay }) => replay.effectivenessCarrierJson));
+  const effectiveness = sections.size === 1 ? [...sections][0] : undefined;
+  if (effectiveness !== undefined) binding = { ...binding, effectivenessSha256: effectivenessCarrierSha256(effectiveness) };
   if (builtBundle) builtBundle.imports = [...new Map([...imports, ...origins.values()].map((row) => [JSON.stringify(row), row])).values()];
   return writeAuditReplayBundle(out, { binding, scopes: recipe.scopes, passes, ...(recipe.metaFile ? { meta: json(from(recipe.metaFile)) as FindingsDocument["meta"] } : {}), ...(sbomPath ? { sbomPath } : {}),
-    ...(builtBundle === undefined ? {} : { builtBundle }), ...(readiness === undefined ? {} : { readiness }) });
+    ...(builtBundle === undefined ? {} : { builtBundle }), ...(readiness === undefined ? {} : { readiness }), ...(effectiveness === undefined ? {} : { effectiveness }) });
 }
 
 /** The raw app name a finding id ends with, when the row labelled `label` is that app's: a document prints the label. */

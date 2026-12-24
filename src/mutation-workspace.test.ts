@@ -2,12 +2,28 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { clientSandbox } from "./client-sandbox.js";
+import { readNamesSafe } from "./fs-walk.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
+import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { testQualityFromArtifact } from "./mutation-scan.js";
 import { findingFamilyKind } from "./findings.js";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { randomUUID } from "node:crypto";
+
+// Runs once on the next source copy made, with the copy's path.
+const copied = vi.hoisted(() => ({ then: undefined as ((copy: string) => void) | undefined }));
+vi.mock("./source-copy.js", async (original) => {
+  const actual = await original<typeof import("./source-copy.js")>();
+  return { ...actual, copyFilteredSourceTree: (...args: Parameters<typeof actual.copyFilteredSourceTree>) => {
+    const result = actual.copyFilteredSourceTree(...args);
+    const then = copied.then;
+    copied.then = undefined;
+    then?.(args[1]);
+    return result;
+  } };
+});
 
 const roots: string[] = [];
 const fixture = (files: Record<string, unknown>): string => {
@@ -273,6 +289,68 @@ it("gives each workspace of a node:test root its own runner and a remedy only wh
 // GitLab #2362: 1b77714ae made every child that "did not complete an accepted execution" runner-invalid, which hid two
 // states the client can act on. The upstream Stryker receipt of a child that exited on its own, with Stryker's own
 // evidence, is missing-report (plugin not installed) or dry-run-failed; an interrupted run is never either.
+// GitLab #3324, #3317: the workspace copy's own mirror of the installed packages (dependencies).
+describe("installed links in a workspace copy", () => {
+  // The stand-in child leaves what `probe` reads in the copy as its not-assessed note.
+  const cli = (probe: string): string => `import { readdirSync, realpathSync, writeFileSync } from "node:fs";
+${probe}
+writeFileSync(process.argv[process.argv.indexOf("--out") + 1], JSON.stringify({ moduleRecord: { status: "partial", sandboxed: true, note } }));
+`;
+  function run(root: string, probe = 'const note = "k leads to " + realpathSync.native("node_modules/k").split("/").slice(-3).join("/");'): string {
+    const dir = mkdtempSync(join(tmpdir(), "mutation-links-")); roots.push(dir);
+    writeFileSync(join(dir, "cli.mjs"), cli(probe));
+    const output = runMutationWorkspaces(planMutationWorkspaces(root), { storage: join(dir, "storage"), cliPath: join(dir, "cli.mjs") });
+    return (output.workspaces as Array<{ reason: string }>)[0]!.reason;
+  }
+  const client = (files: Record<string, unknown>): string => fixture({
+    "package.json": { name: "client", devDependencies: { jest: "29.0.0" } }, "stryker.config.json": { testRunner: "jest", mutate: ["src/a.ts"] },
+    "src/a.ts": "export const a = 1", "test/a.test.ts": "test('a',()=>expect(1).toBe(1))", ...files,
+  });
+
+  it("follows a link pair as the system does, instead of never returning", () => {
+    const root = client({ "x/k/index.js": "", "x/y/index.js": "" });
+    plantLinkPair(join(root, "node_modules"), join(root, "x"));
+    expect(finishes(() => run(root))).toBe("k leads to source/x/k");
+  });
+
+  // GitLab #3317: the copy's mirror is made by this process, which reads what the sandboxed suite may not.
+  it("lists no member's node_modules that leads outside the target when the suite is sandboxed, and names it", () => {
+    const outside = fixture({ "payroll-names.txt": "x", "inner/x": "", "k/index.js": "" });
+    const root = client({ "package.json": { name: "client", workspaces: ["packages/*"], devDependencies: { jest: "29.0.0" } }, "node_modules/k/index.js": "", ...Object.fromEntries(["a", "b", "c"].map((name) => [`packages/${name}/package.json`, { name }])), "packages/b/node_modules/dep/index.js": "" });
+    symlinkSync(outside, join(root, "packages", "a", "node_modules"));
+    symlinkSync("../a/node_modules/inner/..", join(root, "packages", "c", "node_modules"));
+    const reason = run(root, 'const list = (name) => { try { return readdirSync("packages/" + name + "/node_modules").join(","); } catch (error) { return error.code; } }; const note = ["a", "b", "c"].map(list).join(" ");');
+    expect(reason).toBe(clientSandbox().kind === "none"
+      ? "inner,k,payroll-names.txt dep inner,k,payroll-names.txt"
+      : "ENOENT dep ENOENT. Not mirrored into the copy the tests run in, because these node_modules links lead outside what the client-code sandbox opens, or their real path does not resolve: packages/a/node_modules, packages/c/node_modules.");
+  });
+
+  // GitLab #3386: its place in the copy is a link to the installed package, so a mirror of its own packages has no place there.
+  it("runs beside a workspace package that lies in node_modules and has packages of its own, changing nothing in it", () => {
+    const root = client({ "package.json": { name: "client", workspaces: ["node_modules/y", "packages/*"], devDependencies: { jest: "29.0.0" } }, "node_modules/k/index.js": "", "node_modules/y/package.json": { name: "y" }, "node_modules/y/node_modules/dep/index.js": "", "packages/a/package.json": { name: "a" }, "packages/a/node_modules/dep/index.js": "" });
+    expect(run(root, 'const list = (path) => readdirSync(path).join(","); const note = [list("node_modules"), list("node_modules/y/node_modules"), list("packages/a/node_modules")].join(" ");')).toBe("k,y dep dep");
+    expect(readNamesSafe(join(root, "node_modules", "y", "node_modules"))).toEqual(["dep"]);
+  });
+
+  it("refuses a package whose folder in the copy is not inside the copy, naming it", () => {
+    const elsewhere = fixture({});
+    const root = client({ "node_modules/@scope/dep/index.js": "" });
+    copied.then = (copy) => { mkdirSync(join(copy, "node_modules")); symlinkSync(elsewhere, join(copy, "node_modules", "@scope")); };
+    const reason = run(root);
+    expect(readNamesSafe(elsewhere)).toEqual([]);
+    expect(reason).toBe("Installed package's folder in the isolated copy is not inside it: node_modules/%40scope/dep");
+  });
+
+  // The path-length limit this needs is macOS's (1024 bytes); Linux resolves the same chain.
+  it.runIf(process.platform === "darwin")("names a link that does not resolve, with no path of this machine", () => {
+    const root = client({ "vendor/node_modules/real/index.js": "", "node_modules/zod/index.js": "" });
+    withOverlongPath(join(root, "vendor", "node_modules"), join(root, "src"), (via) => {
+      symlinkSync(`../vendor/node_modules/${via}`, join(root, "node_modules", "far"));
+      expect(run(root)).toBe("Unresolved installed dependency links: .: far");
+    });
+  });
+});
+
 describe("a workspace's Stryker child states (GitLab #2362)", () => {
   // Stryker's fatal line when a needed plugin is absent, and the warning it prints for any unused extra plugin.
   const PLUGIN = '\u001b[91m12:07:07 (1) ERROR Stryker\u001b[39m Unexpected error occurred while running Stryker StrykerError: Error: Could not inject [class ChildProcessTestRunnerWorker]. Cause: Cannot find TestRunner plugin "vitest". In fact, no TestRunner plugins were loaded. Did you forget to install it?\n';

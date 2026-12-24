@@ -15,6 +15,7 @@ import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { reconcileBuiltBundleFindingsHtml, renderReport } from "../report-template/render.mjs";
 import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { statSafe } from "./fs-walk.js";
+import { effectivenessLedger } from "./effectiveness-report.js";
 import { auditContextDigest } from "./audit-context.js";
 
 function verifiedFreshContext(context: AuditContext | undefined, evidence: AuditEvidenceReconciliation, bundle: string): AuditContext | undefined {
@@ -129,6 +130,14 @@ export async function deliverAuditReplay(options: {
   const carriedReadiness = validateReadinessDeliveryV1(doc.readiness, replay.readiness.state === "available" ? replay.readiness.bindings : undefined);
   if (replay.readiness.state === "available" && carriedReadiness.state === "available" && !readinessConservationLedger(replay.readiness.populations, carriedReadiness.populations).ok) throw new Error("Replay readiness conservation failed");
   if (JSON.stringify(carriedReadiness) !== JSON.stringify(replay.readiness)) throw new Error("Replay readiness changed during delivery");
+  // GitLab #3336: the section the producing run retained, after every transformation, held to the ledger run-audit applies.
+  // A bundle that retained none leaves the field absent, and the report states the gap for all ten modules.
+  if (replay.effectiveness) {
+    doc.effectiveness = replay.effectiveness;
+    const carried = doc.effectiveness;
+    const check = effectivenessLedger(replay.effectiveness, carried.state === "delivered" ? carried : null);
+    if (!check.ok || carried.state !== replay.effectiveness.state) throw new Error(`Replay effectiveness ledger failed: ${check.errors.join("; ") || "the section changed state"}`);
+  }
   const valid = validateFindings(doc, validationContext);
   if (!valid.ok) throw new Error(`Replayed document is invalid: ${valid.errors.join("; ")}`);
   const outputs: [string | undefined, unknown][] = [

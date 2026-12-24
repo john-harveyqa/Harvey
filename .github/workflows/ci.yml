@@ -59,7 +59,8 @@ jobs:
       image: node:24.19.0-bookworm
       # An init process reaps orphaned children. Without one a killed grandchild stays a zombie that
       # still answers kill(pid, 0), and every process-ownership test reads it as a survivor.
-      options: --init
+      # GitLab #3296: the caps make a runaway test fail its own job with a readable log, not take the runner down.
+      options: --init --memory=14g --memory-swap=14g --pids-limit=8192
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

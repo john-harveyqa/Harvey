@@ -1114,6 +1114,11 @@ describe("run-audit client documents name no folder above the target (GitLab #25
     expect(documents[name]).not.toContain(area);
   });
 
+  it("the assembled document carries the fresh run's effectiveness section unchanged (GitLab #3336)", () => {
+    expect(fresh.effectiveness?.state).toBeDefined();
+    expect(assembled.effectiveness).toEqual(fresh.effectiveness);
+  });
+
   it("accounts for every module, and says what was examined with the target and checkout named by placeholder", () => {
     for (const document of [fresh, assembled]) {
       const rows = document.coverage ?? [];

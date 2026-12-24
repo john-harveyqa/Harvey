@@ -40,6 +40,8 @@ Strict JSON only:
 
 `reviewed_head_sha` is the commit your evidence came from (`git rev-parse HEAD` in your checkout), never one copied from the brief or the PR page. Before merge the supervisor runs `tools/harvey-tsx src/cli/review-scope.ts gate`, which refuses a verdict whose sha is not the PR's head, or a rebase of it that `git range-diff` pairs as identical: a commit pushed after you verified voids your verdict.
 
+Before writing your verdict, read "Writing text the public post will accept" in `.claude/agents/defect-reviewer.md`.
+
 **Number criteria positionally by the bullets in the issue's `## Acceptance` section.** If an issue has none, its bar is "the defect as described is gone" — and judge whether the PR's stated bar is faithful to the issue body, since a self-serving narrowing is the failure mode.
 
 `evidence` must contain a **file:line, a test name, a command, or a commit sha**. "Looks correct" is not evidence. Apply that standard to confirming and refuting equally.

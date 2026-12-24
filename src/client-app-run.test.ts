@@ -9,7 +9,8 @@ import { connect, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
 import { assignServicePorts, BuildCopyError, describeStepNetwork, loopbackUrlPorts, runClientStep, sandboxDenialLine, sandboxStepNote, settleServicePorts, stageBuildCopy, startClientApp } from "./client-app-run.js";
 import { releaseCopy } from "./client-install.js";
 import { type ClientSandbox, clientSandbox } from "./client-sandbox.js";
@@ -264,6 +265,34 @@ describe.runIf(SEATBELT)("the stand-ups' and Lighthouse's app steps, enforced (G
       expect(token.output).not.toContain("glpat-FAKE2450TOKEN");
       expect(cat(clientSandbox(), join(staged.appDir, "node_modules", "left-pad", "package.json"))).toEqual({ ok: true, output: '{"name":"left-pad"}' });
       expect(cat(NONE, join(target, ".git", "config")).output).toContain("glpat-FAKE2450TOKEN");
+    } finally {
+      releaseCopy(staged.copy);
+    }
+  });
+
+  // GitLab #3317: a package the system opens but does not resolve is not in the copy, so the step is refused, naming it,
+  // rather than failing on a missing module. The path-length limit this needs is macOS's; Linux resolves the same chain.
+  it.runIf(process.platform === "darwin")("refuses a copy whose installed links do not resolve, naming the root's and a member's", () => {
+    const target = fresh("harvey-2450-target-");
+    writeFileSync(join(target, "package.json"), '{"name":"client"}');
+    for (const dir of ["node_modules/left-pad", "packages/a/node_modules", "vendor/node_modules"]) mkdirSync(join(target, dir), { recursive: true });
+    withOverlongPath(join(target, "vendor", "node_modules"), join(target, "vendor"), (via) => {
+      symlinkSync(`../vendor/node_modules/${via}`, join(target, "node_modules", "far"));
+      symlinkSync(`../../../vendor/node_modules/${via}`, join(target, "packages", "a", "node_modules", "far away"));
+      expect(() => stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-2450-build-", "build")).toThrow(
+        "the target's node_modules holds 2 link(s) whose real path the operating system does not resolve (node_modules/far, packages/a/node_modules/far%20away), which Harvey does not follow, so the build was not run");
+    });
+  });
+
+  // GitLab #3324.
+  it("finishes on a link pair in the root's and a member's node_modules", () => {
+    const target = fresh("harvey-2450-target-");
+    writeFileSync(join(target, "package.json"), '{"name":"client"}');
+    for (const dir of ["node_modules", "packages/a/node_modules"]) plantLinkPair(join(target, dir), join(target, "x"));
+    for (const dir of ["k", "y"]) writeFileSync(join(target, "x", dir, "index.js"), "module.exports = 1;\n");
+    const staged = finishes(() => stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-2450-build-", "build"));
+    try {
+      for (const dir of ["node_modules", "packages/a/node_modules"]) expect(realpathSync.native(join(staged.copy, dir, "k"))).toBe(join(staged.copy, "x", "k"));
     } finally {
       releaseCopy(staged.copy);
     }
@@ -691,6 +720,25 @@ describe("the build copy of Harvey's own fixtures (GitLab #2450, 448-R2-3)", () 
     } finally {
       releaseCopy(staged.copy);
     }
+  });
+});
+
+// GitLab #3386: a package the mirror refuses to stage reaches the step's caller as the build copy's own refusal.
+describe("a build copy whose packages could not be staged (GitLab #3386)", () => {
+  afterEach(() => { vi.doUnmock("./mutation-sandbox.js"); vi.resetModules(); });
+  it("names the package and the step in the refusal, and keeps no copy", async () => {
+    let made = "";
+    vi.resetModules();
+    vi.doMock("./mutation-sandbox.js", async (original) => ({
+      ...await original<typeof import("./mutation-sandbox.js")>(),
+      mirrorEveryNodeModules: (_source: string, copy: string) => { made = copy; throw new sourceCopy.SourceCopyError("Cannot stage installed package x"); },
+    }));
+    const sourceCopy = await import("./source-copy.js");
+    const fresh = await import("./client-app-run.js");
+    const target = join(ROOT, "targets/calibration/fixtures/legacy-app");
+    expect(() => fresh.stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-3386-build-", "build")).toThrow(new fresh.BuildCopyError("Cannot stage installed package x, so the build was not run"));
+    expect(made).not.toBe("");
+    expect(existsSync(made)).toBe(false);
   });
 });
 

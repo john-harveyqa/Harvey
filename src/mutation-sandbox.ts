@@ -10,8 +10,9 @@ import { createRequire } from "node:module";
 import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
-import { ClientSandboxRefusal, realOrSelf } from "./client-sandbox.js";
+import { ClientSandboxRefusal, linkFreePath, realOrSelf, realPathOf } from "./client-sandbox.js";
 import { isPermissionError, readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
 function within(parent: string, child: string): boolean {
@@ -80,16 +81,34 @@ export function checkoutMarkerFiles(root: string, modules: readonly string[]): s
   return [...found].sort();
 }
 
+/** Whether what the operating system opens at `path` is inside one of `trees`, real paths; false when it does not resolve (realPathOf). */
+export function opensInside(trees: readonly string[], path: string): boolean {
+  const real = realPathOf(path);
+  return real !== undefined && trees.some((tree) => within(tree, real));
+}
+
+/** The client-facing sentence for node_modules links left out of a copy because opensInside is false for them. */
+export function linksNotMirroredNote(names: readonly string[]): string {
+  return `Not mirrored into the copy the tests run in, because these node_modules links lead outside what the client-code sandbox opens, or their real path does not resolve: ${encodedNames(names)}.`;
+}
+
+/** The first five of `names`, paths a client chose, each encoded for a sentence that prints them, and how many more there are. */
+export function encodedNames(names: readonly string[]): string {
+  return `${names.slice(0, 5).map(encodedTargetPath).join(", ")}${names.length > 5 ? `, and ${names.length - 5} more` : ""}`;
+}
+
 /**
  * Why the suite in `root` would not find its installed packages under the sandbox, or undefined when it would: its
  * node_modules leads (as a link) out of every folder `access` opens. Said before the run, so that a suite the sandbox
- * would break is not reported as a suite that fails on its own.
+ * would break is not reported as a suite that fails on its own. GitLab #3317: judged by the operating system's own answer
+ * (opensInside), and a link that does not resolve is refused. `access.readTrees` are taken as written, real paths the
+ * caller resolved: resolving them here would follow the very link being judged when a caller names it (stageBuildCopy).
  */
 export function packagesOutsideAccess(root: string, access: { readTrees: readonly string[] }): string | undefined {
   const modules = join(root, "node_modules");
   if (!existsSync(modules)) return undefined;
-  const real = realOrSelf(modules);
-  if (access.readTrees.some((tree) => within(tree, real))) return undefined;
+  if (opensInside(access.readTrees, modules)) return undefined;
+  if (realPathOf(modules) === undefined) return "the target's node_modules is a link whose real path the operating system does not resolve (the client can commit such a link, and it can lead to any folder on this machine), which Harvey's client-code sandbox does not open, so the client's tests were not run; HARVEY_CLIENT_SANDBOX=unavailable runs them with no sandbox";
   return "the target's node_modules is a link to a folder outside the target and outside every node_modules folder above it, which Harvey's client-code sandbox does not open (the client can commit such a link, and it can lead to any folder on this machine), so the client's tests were not run; HARVEY_CLIENT_SANDBOX=unavailable runs them with no sandbox";
 }
 
@@ -112,7 +131,7 @@ export const SANDBOXED_SUITE_NOTE = "The client's tests ran inside Harvey's clie
 export function installCopyModules(copy: string, folder: string, workFolder: string): { folder: string; modules: string[] } | { refused: string } | undefined {
   checkRunFolder(workFolder);
   const refused = { refused: "the copy of the install root Harvey made for Stryker, where --install put the client's packages, is no longer a folder at the path Harvey made it (a link stands somewhere on the way to its node_modules), so its packages were not read" };
-  if (!within(workFolder, copy) || !within(copy, folder) || kindOf(copy) !== "folder" || realOrSelf(copy) !== copy) return refused;
+  if (!within(workFolder, copy) || !within(copy, folder) || kindOf(copy) !== "folder" || !linkFreePath(copy)) return refused;
   const modules: string[] = [];
   for (const candidate of [...new Set([join(folder, "node_modules"), join(copy, "node_modules")])]) {
     let entry: ReturnType<typeof lstatSync>;
@@ -121,7 +140,7 @@ export function installCopyModules(copy: string, folder: string, workFolder: str
     } catch {
       continue;
     }
-    if (entry.isSymbolicLink() || !entry.isDirectory() || realOrSelf(candidate) !== candidate) return refused;
+    if (!entry.isDirectory() || !linkFreePath(candidate)) return refused;
     modules.push(candidate);
   }
   return modules.length === 0 ? undefined : { folder, modules };
@@ -149,13 +168,13 @@ let onRunFolderMoved: (() => never) | undefined;
 
 /** `mkdtempSync(prefix)` at its real path, recorded as a run folder. */
 export function makeRunFolder(prefix: string): string {
-  return recordRunFolder(realpathSync(mkdtempSync(prefix)));
+  return recordRunFolder(realpathSync.native(mkdtempSync(prefix)));
 }
 
 /** Records `path`, a folder Harvey just made at its real path, as a run folder. */
 export function recordRunFolder(path: string): string {
   const entry = lstatSync(path);
-  if (entry.isSymbolicLink() || !entry.isDirectory() || realpathSync(path) !== path) throw new Error(`a run folder is recorded at its own real path, as a folder (${path})`);
+  if (!entry.isDirectory() || !linkFreePath(path)) throw new Error(`a run folder is recorded at its own real path, as a folder (${path})`);
   recordedRunFolders.set(path, { dev: entry.dev, ino: entry.ino });
   return path;
 }
@@ -166,7 +185,7 @@ export function runFolderIntact(path: string): boolean {
   if (identity === undefined) return false;
   try {
     const entry = lstatSync(path);
-    return !entry.isSymbolicLink() && entry.isDirectory() && entry.dev === identity.dev && entry.ino === identity.ino && realpathSync(path) === path;
+    return entry.isDirectory() && entry.dev === identity.dev && entry.ino === identity.ino && linkFreePath(path);
   } catch {
     return false;
   }
@@ -324,7 +343,7 @@ export function replaceChildFile(root: string, path: string, data: string | Buff
   if (holder === undefined) throw new RefusedTargetFileError("not written: it is not inside a run folder Harvey recorded");
   checkRunFolder(holder);
   const folder = dirname(path);
-  if (!within(root, path) || !within(holder, realpathSync(folder))) throw new RefusedTargetFileError("not written: its folder no longer resolves inside the run folder");
+  if (!within(root, path) || !within(realpathSync.native(holder), realpathSync.native(folder))) throw new RefusedTargetFileError("not written: its folder no longer resolves inside the run folder");
   const temporary = join(folder, `.harvey-${randomUUID()}.tmp`);
   try {
     writeFileSync(temporary, data, { flag: "wx" });
@@ -395,14 +414,14 @@ export function strykerRulesVersion(): string {
  * 431-R1-1: every node_modules folder of `source` (its own and its packages', never one inside another node_modules or a
  * link), mirrored into the same place in `copy` by mirrorNodeModules, which leaves tool caches out. A runner that writes a
  * cache or a bundled config next to its packages then writes into the copy's mirror, not through a link into the
- * client's node_modules. Returns the root mirror's workspace-package links whose source is absent from the copy, which
- * still lead to the original source (mirrorNodeModules `unresolvedWorkspacePkgs`), for the caller to disclose. With
- * `againstRoot` the members' unresolved links are returned as well, each by its path from `source`. `also.linked` and
- * `also.unreadable` are the stub check's (GitLab #3307): see the walk. GitLab
- * #2450: `mirrored` collects each node_modules folder of `source` it mirrored, the folders the mirror's links lead into;
- * `againstRoot` judges every link against `source` itself (mirrorNodeModules `workspace`, 448-R2-1).
+ * client's node_modules. Every link is judged against `source` itself (mirrorNodeModules `workspace`, 448-R2-1). GitLab
+ * #3313: judged per folder, a root link to a member with a node_modules of its own made the member's mirror lead into the
+ * client's own folder. Returns the links the copy could not stage (mirrorNodeModules `unresolvedWorkspacePkgs`), each by its
+ * path from `source`, for the caller to disclose. `also` is the stub check's and Stryker's (GitLab #3307, #3313): see the
+ * walk. GitLab #2450: `mirrored` collects each node_modules folder of `source` it mirrored, the folders the mirror's links
+ * lead into.
  */
-export function mirrorEveryNodeModules(source: string, copy: string, mirrored: string[] = [], againstRoot = false, also: { linked?: boolean; unreadable?: (folder: string) => void; outside?: (folder: string) => void } = {}): string[] {
+export function mirrorEveryNodeModules(source: string, copy: string, mirrored: string[] = [], also: { linked?: boolean; unreadable?: (folder: string) => void; outside?: (folder: string) => void } = {}): string[] {
   const unresolved: string[] = [];
   // 239-R1-4: a folder the auditor may not list holds nothing to mirror; the copy step has already recorded it as unread.
   const list = (dir: string): ReturnType<typeof readEntriesSafe>["entries"] => {
@@ -413,43 +432,35 @@ export function mirrorEveryNodeModules(source: string, copy: string, mirrored: s
       return [];
     }
   };
-  const nativeReal = (path: string): string | undefined => {
-    try {
-      return realpathSync.native(path);
-    } catch {
-      return undefined;
-    }
-  };
   let trees: string[] | undefined;
   const opened = (): string[] => (trees ??= suiteReadAccess([source]).readTrees);
   const walk = (rel: string): void => {
+    // 260-R1-1, 260-R1-2: a folder the copy left out is neither entered nor mirrored. Nothing in the copy reaches a link
+    // inside it, and a mirror there would give the folder a place in the copy, so a link to it would read as staged. The
+    // source copy makes a folder for every one it took, an empty one too, so a missing folder is one it left out.
+    if (rel !== "" && !existsSync(join(copy, rel))) return;
     for (const entry of list(join(source, rel))) {
       // 239-R1-3, 239-R2-2: with `also.linked`, a node_modules that is a link to a folder, the root's or a member's, is
       // mirrored like a real one (mirrorNodeModules reads through it); it is never descended into.
       let linkedModules = also.linked === true && entry.name === "node_modules" && entry.isLink === true;
-      // 239-S3-1, 239-R4-1: with `also.outside` (the caller's suite runs sandboxed), a member's link whose real path
-      // the suite's sandbox does not open is never listed: this process is not sandboxed, and its mirror would show the
-      // suite the names in a folder closed to it. It is handed to `also.outside` and left out. A link into what the
-      // sandbox opens (the target, or the node_modules of a folder above it) is mirrored, and so is every link when the
-      // caller passes no `outside`. The root's link is mirrored wherever it leads, as before this walk existed; the
-      // sandboxed run refuses one that leads outside before any suite starts (packagesOutsideAccess).
-      // 239-S4-1, 239-S5-1: the link is judged by the operating system's own answer (`realpathSync.native`), which is
-      // the folder a listing would read. Node's own resolver collapses `..` as text before following the link in front
-      // of it, so `<link>/..` read as inside while the system listed the parent of wherever the link led. A link that
-      // does not resolve (a chain through a path longer than the system allows still lists) is judged outside.
-      if (linkedModules && rel !== "" && also.outside !== undefined) {
-        const real = nativeReal(entry.path);
-        if (real === undefined || !opened().some((tree) => within(nativeReal(tree) ?? tree, real))) {
-          also.outside(entry.path);
-          linkedModules = false;
-        }
+      // 239-S3-1, 239-R4-1: with `also.outside` (the caller's suite runs sandboxed), a link whose real path the suite's
+      // sandbox does not open is never listed: this process is not sandboxed, and its mirror would show the suite the
+      // names in a folder closed to it. It is handed to `also.outside` and left out. A link into what the sandbox opens
+      // (the target, or the node_modules of a folder above it) is mirrored, and so is every link when the caller passes
+      // no `outside`. GitLab #3317: the root's link is held to the same rule; the sandboxed run is then refused with its
+      // reason before any suite starts (packagesOutsideAccess).
+      // 239-S4-1, 239-S5-1: the link is judged by the operating system's own answer (opensInside), which is the folder a
+      // listing would read, and one that does not resolve is judged outside.
+      if (linkedModules && also.outside !== undefined && !opensInside(opened(), entry.path)) {
+        also.outside(entry.path);
+        linkedModules = false;
       }
       if (entry.name === ".git" || (kindOf(entry.path) !== "folder" && !linkedModules)) continue;
       if (entry.name === "node_modules") {
         mirrored.push(entry.path);
         let mirror: ReturnType<typeof mirrorNodeModules>;
         try {
-          mirror = mirrorNodeModules(join(source, rel), join(copy, rel), againstRoot ? { source, copy } : undefined, also.unreadable);
+          mirror = mirrorNodeModules(join(source, rel), join(copy, rel), { source, copy }, also.unreadable);
         } catch (error) {
           // 239-R2-3: a node_modules, or a scope folder in it, the auditor may not list. The source copy leaves
           // node_modules out and so never records it; the caller that passes `also.unreadable` records it here.
@@ -457,9 +468,8 @@ export function mirrorEveryNodeModules(source: string, copy: string, mirrored: s
           also.unreadable(entry.path);
           continue;
         }
-        if (rel === "") unresolved.push(...mirror.unresolvedWorkspacePkgs);
-        // 239-S1-3: judged against the root, a member's link can be unresolved too, and the caller must hear of it.
-        else if (againstRoot) unresolved.push(...mirror.unresolvedWorkspacePkgs.map((pkg) => join(rel, "node_modules", pkg)));
+        // 239-S1-3: a member's link can be unresolved too, and the caller must hear of it.
+        unresolved.push(...mirror.unresolvedWorkspacePkgs.map((pkg) => join(rel, "node_modules", pkg)));
       } else walk(rel === "" ? entry.name : join(rel, entry.name));
     }
   };

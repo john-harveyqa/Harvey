@@ -816,6 +816,14 @@ describe("selectTests: fail-safe triggers", () => {
       expect(verifyDiffBase({ ...pr, HARVEY_TEST_SELECTION_BASE: "explicit" }, run(pr))).toBe("explicit");
     });
 
+    it("runs everything on a rerun, so a killed full run cannot be followed by a passing partial one (GitLab #3296)", () => {
+      expect(selectionBase({ ...pr, GITHUB_RUN_ATTEMPT: "1" }, run(pr), mergeBase)).toEqual({ base: BASE });
+      const full = { full: "attempt 2 of a GitHub run: an earlier attempt may have selected more than this one would, so a rerun runs everything" };
+      expect(selectionBase({ ...pr, GITHUB_RUN_ATTEMPT: "2" }, run(pr), mergeBase)).toEqual(full);
+      expect(selectionBase({ ...probe, GITHUB_RUN_ATTEMPT: "2", HARVEY_TEST_SELECTION_BASE: "explicit" }, run(probe), mergeBase)).toEqual(full);
+      expect(selectionBase({ GITHUB_RUN_ATTEMPT: "2", HARVEY_TEST_SELECTION_BASE: "abc" })).toEqual({ base: "abc" });
+    });
+
     it("publishes from a push or manual run of the default branch only, and refuses every other run before any write", () => {
       expect(publishReason(mainPush, run(mainPush))).toBe("GitHub push run of the default branch main");
       expect(publishReason(mainManual, run(mainManual))).toBe("GitHub workflow_dispatch run of the default branch main");

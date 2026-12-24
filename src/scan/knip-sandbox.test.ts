@@ -8,6 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { finishes, plantLinkPair, withOverlongPath } from "../__tests__/client-links.js";
 import { clientReadRoot, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, knipReportShapeProblem, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, readChildFile, redactedExcerpt, EXCERPT_MARGIN, KNIP_SEARCH_LIMIT, droppedKnipResultsReason, verifiedKnipReport } from "./knip-sandbox.js";
 import { seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { redactConfiguredSecrets, redactSecrets } from "../secret-redact.js";
@@ -121,6 +122,31 @@ describe("outwardKnipLinks and its sentence (GitLab #2352, 373-R1-1)", () => {
     symlinkSync("../zq7-destination", join(target, "member"));
     expect(outwardKnipLinks(join(target, "member"), target)).toEqual([""]);
     expect(outwardKnipLinks(target, base)).toEqual([]);
+  });
+
+  // GitLab #3317, #3324: knip opens what the system opens, whatever the link's text says.
+  it("finds a link written as <link>/.. and one that goes through a link pair", () => {
+    const { base, target } = tree();
+    mkdirSync(join(base, "zq7-destination", "inner"));
+    symlinkSync(join(base, "zq7-destination", "inner"), join(target, "src", "node_modules", "hop"));
+    symlinkSync("src/node_modules/hop/..", join(target, "member"));
+    expect(outwardKnipLinks(target, target)).toEqual(["member"]);
+    expect(outwardKnipLinks(join(target, "member"), target)).toEqual([""]);
+    plantLinkPair(join(target, "pair"), join(base, "zq7-destination"));
+    expect(finishes(() => outwardKnipLinks(target, target)).sort()).toEqual(["member", "pair/hop", "pair/k"]);
+  });
+
+  // The path-length limit this needs is macOS's (1024 bytes); Linux resolves the same chain.
+  it.runIf(process.platform === "darwin")("finds a link that opens but whose real path does not resolve", () => {
+    const { base, target } = tree();
+    withOverlongPath(target, join(base, "zq7-destination"), (via) => {
+      symlinkSync(via, join(target, "member"));
+      symlinkSync(`${via}/vite.config.ts`, join(target, "vite.config.ts"));
+      symlinkSync(`${via}/python`, join(target, "python"));
+      const deep = (path: string): boolean => path.startsWith(join(target, "d"));
+      expect(outwardKnipLinks(target, target, deep)).toEqual(["member", "vite.config.ts"]);
+      expect(outwardKnipLinks(join(target, "member"), target)).toEqual([""]);
+    });
   });
 
   it("names the first place inside the target and counts the rest, never a place above it", () => {

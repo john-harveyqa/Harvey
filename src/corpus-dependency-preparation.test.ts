@@ -817,18 +817,26 @@ if (process.env.HARVEY_KNIP_CONFIG_REQUEST && process.env.HARVEY_KNIP_RESIST_PID
     const cacheDir = mkdtempSync(join(tmpdir(), "harvey-knip-descendant-"));
     dirs.push(cacheDir);
     const preload = join(cacheDir, "descendant.cjs");
-    const grandchildPid = join(cacheDir, "descendant-pid");
+    const spawned = join(cacheDir, "descendant-pids");
+    // GitLab #3296: the descendant must not inherit NODE_OPTIONS. With it, each descendant ran this preload and
+    // started the next, a chain of detached 30 s processes with no end. The generation cap only bounds that
+    // chain if the environment below ever carries the preload again, so the failure stays safe to run.
     writeFileSync(preload, String.raw`
-if (process.env.HARVEY_KNIP_CONFIG_REQUEST && process.env.HARVEY_KNIP_DESCENDANT_PID) {
+const generation = Number(process.env.HARVEY_KNIP_DESCENDANT_GENERATION || 0);
+if (process.env.HARVEY_KNIP_CONFIG_REQUEST && process.env.HARVEY_KNIP_DESCENDANT_PIDS && generation < 4) {
   const { spawn } = require("node:child_process");
-  const descendant = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit", detached: true });
+  const env = { ...process.env, HARVEY_KNIP_DESCENDANT_GENERATION: String(generation + 1) };
+  delete env.NODE_OPTIONS;
+  const descendant = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit", detached: true, env });
   descendant.unref();
-  require("node:fs").writeFileSync(process.env.HARVEY_KNIP_DESCENDANT_PID, String(descendant.pid));
+  require("node:fs").appendFileSync(process.env.HARVEY_KNIP_DESCENDANT_PIDS, descendant.pid + "\n");
 }
 `);
-    const saved = { NODE_OPTIONS: process.env.NODE_OPTIONS, HARVEY_KNIP_DESCENDANT_PID: process.env.HARVEY_KNIP_DESCENDANT_PID };
+    // Never 0: an empty read is Number("") === 0, and kill(0, ...) signals the test runner's whole process group.
+    const descendants = (): number[] => (existsSync(spawned) ? readFileSync(spawned, "utf8").split("\n").map(Number).filter((pid) => pid > 0) : []);
+    const saved = { NODE_OPTIONS: process.env.NODE_OPTIONS, HARVEY_KNIP_DESCENDANT_PIDS: process.env.HARVEY_KNIP_DESCENDANT_PIDS };
     process.env.NODE_OPTIONS = `${saved.NODE_OPTIONS ?? ""} --require=${preload}`.trim();
-    process.env.HARVEY_KNIP_DESCENDANT_PID = grandchildPid;
+    process.env.HARVEY_KNIP_DESCENDANT_PIDS = spawned;
     try {
       const result = await prepareCorpusDependencies({
         targetDir: target, cacheDir, targetRevision: "pin", targetTree: "tree", packageManagerVersion: "11.12.1", runInstall: vi.fn(),
@@ -837,9 +845,10 @@ if (process.env.HARVEY_KNIP_CONFIG_REQUEST && process.env.HARVEY_KNIP_DESCENDANT
       expect(result).toMatchObject({ complete: true, status: "miss", cacheable: false });
       expect(result.reason).toContain("Knip discovery its stdio stayed open 300ms after exit (inherited by a descendant this owner does not track) and was abandoned — captured output may be incomplete");
       expect(result.reason).not.toContain("SIGKILL");
-      expect(() => process.kill(Number(readFileSync(grandchildPid, "utf8")), 0)).not.toThrow();
+      expect(descendants()).toHaveLength(1);
+      expect(() => process.kill(descendants()[0]!, 0)).not.toThrow();
     } finally {
-      if (existsSync(grandchildPid)) { try { process.kill(Number(readFileSync(grandchildPid, "utf8")), "SIGKILL"); } catch { /* already gone */ } }
+      for (const pid of descendants()) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;

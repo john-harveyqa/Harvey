@@ -179,7 +179,7 @@ function unreadTextReason(root: string, relPath: string, limit: number): string 
     const info = statSafe(path);
     if (!info?.isFile()) return "it is not a regular file";
     if (info.size > limit) return `it is larger than the ${limit / (1024 * 1024)} MiB bound`;
-    const inside = relative(realpathSync(root), realpathSync(path));
+    const inside = relative(realpathSync.native(root), realpathSync.native(path));
     if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return "it is a link that resolves outside the target";
   } catch {
     // A stat or realpath the operating system refused: the same answer as the read.
@@ -187,10 +187,13 @@ function unreadTextReason(root: string, relPath: string, limit: number): string 
   return "the audit was not permitted to read it";
 }
 
-/** readFileInside's bytes, for a caller that hashes them. */
+/**
+ * readFileInside's bytes, for a caller that hashes them. GitLab #3324: `native`, the system's own resolution, because on a
+ * link pair such as `hop -> ../x/y`, `k -> hop/../k` in the client's tree Node's resolver never returns.
+ */
 export function readBytesInside(root: string, path: string, maxBytes?: number): Buffer {
-  const realRoot = realpathSync(root);
-  const real = realpathSync(path);
+  const realRoot = realpathSync.native(root);
+  const real = realpathSync.native(path);
   const rel = relative(realRoot, real);
   if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new RefusedTargetFileError("not read: it resolves outside the scanned target");
   return readOpenedRegularFile(real, constants.O_NOFOLLOW, maxBytes);

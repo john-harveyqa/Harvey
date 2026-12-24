@@ -33,7 +33,7 @@ import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { isStackOverflow } from "../json-nesting.js";
 import type { MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
 import { fileOfLocation } from "./produce-plan.js";
-import { globMatch, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, rerunOwner } from "./rerun-engines.js";
+import { PRODUCER_GATES, globMatch, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, rerunOwner } from "./rerun-engines.js";
 import type { DetectorRun, RegistryReplayReceipt, RegistryReplaySide, RegistryReplaySideStatus } from "./verify.js";
 
 // A semgrep finding's taxonomy IS its check_id, and semgrep derives that id from how the rules were
@@ -272,6 +272,7 @@ export function detectorBefore(finding: Finding): DetectorRun {
 // that set it swallowed a failure on (see PRODUCER_UNEXAMINED).
 interface ProducerRun {
   findings: Finding[];
+  selected: readonly SourceInput[];
   examined: ReadonlySet<string>;
   unexamined: ReadonlyMap<string, string>;
 }
@@ -305,12 +306,18 @@ export class ProducerReplay {
         // none of its files, so each is unexamined and no finding of it can be scored fixed.
         if (!isStackOverflow(error)) throw error;
         const why = `producer ${producer.id} overflowed the call stack while walking its files on this run (GitLab #2020), so it judged none of them`;
-        return { findings: [], examined: new Set<string>(), unexamined: new Map(selected.map((f) => [f.path, why] as const)) };
+        return { findings: [], selected, examined: new Set<string>(), unexamined: new Map(selected.map((f) => [f.path, why] as const)) };
       }
-      return { findings, examined: new Set(selected.map((f) => f.path)), unexamined: PRODUCER_UNEXAMINED[producer.id]?.(context, selected, findings) ?? new Map() };
+      return { findings, selected, examined: new Set(selected.map((f) => f.path)), unexamined: PRODUCER_UNEXAMINED[producer.id]?.(context, selected, findings) ?? new Map() };
     });
     this.#runs.set(producer.id, run);
     return run;
+  }
+
+  /** The producer over other input files, sharing this run's context. */
+  invoke(producer: MechanicalDetectorDefinition, files: readonly SourceInput[]): Finding[] {
+    const context = (this.#context ??= new MechanicalScanContext(this.#targetDir));
+    return context.withAstCache(() => producer.invoke(context, [...files]));
   }
 
   dispose(): void {
@@ -379,6 +386,10 @@ function notExaminedReason(file: string, targetDir: string, examined: ReadonlySe
   return `${why}; an unexamined file is not a fixed file`;
 }
 
+function didNotJudge(finding: Finding, by: string, file: string, why: readonly string[]): string {
+  return `${finding.taxonomy} cannot be scored fixed: ${by} did not judge ${file} on this run (${why.join("; ")}); an unexamined file is not a fixed file`;
+}
+
 // Re-run the detector for `finding` against `targetDir` (the fixed worktree), scoped to the finding's
 // own file. `sources` lets a caller that already walked the tree avoid a second read; absent, the tree
 // is loaded here (product-code detectors, so test/story/fixture files are excluded — matching
@@ -394,7 +405,7 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
   if (owner.kind === "producer") {
     const replay = options.replay ?? new ProducerReplay(targetDir);
     try {
-      const { findings, examined, unexamined } = replay.run(owner.producer);
+      const { findings, selected, examined, unexamined } = replay.run(owner.producer);
       const hits = findings.filter((f) => fileOfLocation(f.location) === file && f.taxonomy === finding.taxonomy);
       if (hits.length > 0) return { detectorId: finding.taxonomy, fired: true, output: `still firing at ${hits.map((h) => h.location).join(", ")}` };
       const m1 = owner.producer.module === "M1";
@@ -410,6 +421,9 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
       // An unexamined file (absent, out of scope, unparseable) is the plainer reason, so it is stated first.
       const reason = notExaminedReason(file, targetDir, examined, unexamined, `producer ${owner.producer.id} (${owner.producer.applicableFiles.description})`, replay.syntaxVerdicts);
       if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
+      const gate = PRODUCER_GATES[owner.producer.id];
+      const gated = typeof gate === "function" ? gate({ selected, finding, file, invoke: (files) => replay.invoke(owner.producer, files) }) : [];
+      if (gated.length > 0) return unverifiable(didNotJudge(finding, `producer ${owner.producer.id}`, file, gated));
       const moved = possibleMoves(findings, finding, file, options.delivered ?? [finding], m1);
       if (moved.length > 0) return unverifiable(movedReason(finding, file, `producer ${owner.producer.id}`, moved, m1));
       return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file} (producer ${owner.producer.id} re-run over the checkout)` };
@@ -432,10 +446,11 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
   if (hits.length > 0) return { detectorId: finding.taxonomy, fired: true, output: `still firing at ${hits.map((h) => h.location).join(", ")}` };
   const reason = notExaminedReason(file, targetDir, new Set(srcs.map((f) => f.path)), new Map(), `engine ${owner.engine.id} (${owner.engine.implementation.file})`);
   if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
-  const unchecked = owner.engine.unchecked?.({ taxonomy: finding.taxonomy, file, emitted, sources: srcs, targetDir, delivered: options.delivered ?? [] }) ?? [];
-  if (unchecked.length > 0) {
-    return unverifiable(`${finding.taxonomy} cannot be scored fixed: engine ${owner.engine.id} did not judge ${file} on this run (${unchecked.join("; ")}); an unexamined file is not a fixed file`);
-  }
+  const check = Object.entries(owner.engine.checks).find(([taxonomy]) => globMatch(taxonomy, finding.taxonomy))?.[1];
+  const unchecked = typeof check === "function"
+    ? check({ taxonomy: finding.taxonomy, evidence: finding.evidence, file, emitted, sources: srcs, targetDir, delivered: options.delivered ?? [] })
+    : [];
+  if (unchecked.length > 0) return unverifiable(didNotJudge(finding, `engine ${owner.engine.id}`, file, unchecked));
   // The AST engines emit M5/M7/M9 rows, so a move is judged on matching evidence (GitLab #1620).
   const moved = possibleMoves(emitted, finding, file, options.delivered ?? [finding], false);
   if (moved.length > 0) return unverifiable(movedReason(finding, file, `engine ${owner.engine.id}`, moved, false));

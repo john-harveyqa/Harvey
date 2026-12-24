@@ -18,13 +18,15 @@
 // withheld with the producer named — `unverifiable`, never `resolved`.
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
-import { detectAppRouterFindings, owningWorkspace } from "../detectors/app-router.js";
-import { detectPerfCodeFindings, reactCompilerEnabled } from "../detectors/perf-code.js";
+import { detectAppRouterFindings, isPagesRouterOnly, owningWorkspace } from "../detectors/app-router.js";
+import { barrelCheckRan, detectPerfCodeFindings, nextVersionSettled, perfApplicationCodeFiles, perfSyncIoCandidateFiles, reactCompilerEnabled } from "../detectors/perf-code.js";
+import { leadingDirective, parse } from "../detectors/common.js";
+import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { notAssessedCheckNote, type BoundaryAdapter, type M9Check } from "../detectors/boundary-model.js";
 import { fileOfLocation } from "./produce-plan.js";
 import { detectSlopFindings } from "../detectors/slop.js";
 import { M5_UNUSED_CSS_NOT_ASSESSED_ID, m5UnusedCssUnparseable } from "../detectors/m5-unused-css.js";
-import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
+import { detectOrm, detectTargetFramework, isViteTooling, nonNextWorkspaces, type TargetFramework } from "../scan/framework-detect.js";
 import type { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { MECHANICAL_DETECTORS, type MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
 
@@ -36,12 +38,19 @@ interface AstEngine {
   /** Subset of `taxonomies` that state a scope/coverage limit rather than a defect a fix can clear. */
   disclosures: readonly string[];
   run: (sources: SourceInput[], targetDir: string) => Finding[];
-  /** GitLab #3310: why this run did not check `taxonomy` at `file`, so its silence there proves nothing. */
-  unchecked?: (input: UncheckedInput) => readonly string[];
+  /**
+   * GitLab #3310 / #3334: one decision per taxonomy that is not a disclosure. A gate says why this run did
+   * not check the finding's file, so its silence there proves nothing; a string says why no gate applies.
+   */
+  checks: Readonly<Record<string, Gate | string>>;
 }
+
+type Gate = (input: UncheckedInput) => readonly string[];
 
 interface UncheckedInput {
   taxonomy: string;
+  /** The finding's own evidence text. */
+  evidence: string;
   file: string;
   emitted: readonly Finding[];
   sources: SourceInput[];
@@ -54,14 +63,93 @@ interface UncheckedInput {
 const notRunRows = <R extends Pick<Finding, "coverageClass">>(rows: readonly R[]): R[] => rows.filter((f) => f.coverageClass !== "method-limit");
 const named = (rows: readonly Finding[]): string[] => rows.map((f) => `${f.id}: ${f.title}`);
 
-// perf-code emits these only with React Compiler confirmed on; a flag turned off, or set from a variable, silences them.
-const COMPILER_GATED: ReadonlySet<string> = new Set(["M7 — Context value recreated every render", "M7 — Inline literal prop", "M7 — Index used as list key"]);
+// Why a re-run did not check a finding's file. Each states a gate that is off, never that the code is fixed.
+const NOT_THIS_FRAMEWORK = "the detected framework is not one this check reports under";
+const NOT_THIS_FILE = "this file is not among those this check reads on this run";
+const NEXT_UNSETTLED = "the Next version this check depends on could not be settled from the package.json files";
+const LIBRARY_UNDECLARED = "no package.json declares a library this check depends on, and it reports only when one does";
 
-function perfUnchecked({ taxonomy, emitted, sources }: UncheckedInput): readonly string[] {
-  if (COMPILER_GATED.has(taxonomy) && !reactCompilerEnabled(sources)) return ["React Compiler is not confirmed on, and this check reports only when it is"];
-  if (taxonomy !== "M7 — Unoptimized barrel import") return [];
-  return named(notRunRows(emitted.filter((f) => f.taxonomy === "M7 — Barrel-import check next version unread")));
-}
+const viteNow = (targetDir: string): boolean => isViteTooling(detectTargetFramework(targetDir));
+
+// perf-code emits these only with React Compiler confirmed on; a flag turned off, or set from a variable, silences them.
+const compilerGate: Gate = ({ sources }) => (reactCompilerEnabled(sources) ? [] : ["React Compiler is not confirmed on, and this check reports only when it is"]);
+const viteOnly: Gate = ({ targetDir }) => (viteNow(targetDir) ? [] : [NOT_THIS_FRAMEWORK]);
+const notViteOnly: Gate = ({ targetDir }) => (viteNow(targetDir) ? [NOT_THIS_FRAMEWORK] : []);
+const inPopulation = (population: typeof perfApplicationCodeFiles): Gate => ({ file, sources }) =>
+  population(sources).some((s) => s.path === file) ? [] : [NOT_THIS_FILE];
+
+// Outside Vite these two read only `'use client'` modules. The file is then read alone with that gate open: a shape
+// still there was skipped (by the directive, or as a server-only module), not fixed. `nextShape` is the evidence
+// wording the check writes under Next; without it the finding was raised under Vite.
+const clientGate = (nextShape: string): Gate => ({ taxonomy, evidence, file, sources, targetDir }) => {
+  const own = sources.filter((s) => s.path === file);
+  if (!viteNow(targetDir) && !evidence.includes(nextShape) && !own.some((s) => leadingDirective(parse(s.path, s.text)) === "use client")) return [NOT_THIS_FILE];
+  return detectPerfCodeFindings(own, "vite").some((f) => f.taxonomy === taxonomy) ? [NOT_THIS_FILE] : [];
+};
+
+// An app old enough that every barrel import is reported, whatever the manifests say.
+const OLD_NEXT: SourceInput = { path: "package.json", text: '{"dependencies":{"next":"13.0.0"}}' };
+
+const barrelGate: Gate = ({ taxonomy, file, emitted, sources, delivered }) => {
+  const rows = named(notRunRows(emitted.filter((f) => f.taxonomy === "M7 — Barrel-import check next version unread")));
+  const settled = nextVersionSettled(sources, file);
+  // A not-run row withholds whatever the code says: no file was read, so a moved import could not be seen.
+  if (rows.length > 0) return settled ? rows : [...rows, NEXT_UNSETTLED];
+  // Where the check ran, silence at the file is evidence and possibleMoves sees an import that reappears elsewhere.
+  if (settled || barrelCheckRan(sources)) return [];
+  // No row and no version below the floor, so the check was silent for every file: read them all as an old app would.
+  // An empty delivered list (a lone re-run) lists nothing elsewhere, so a barrel import in any file withholds.
+  const code = sources.filter((s) => !/(^|\/)(package\.json|next\.config\.[cm]?[jt]s)$/.test(s.path));
+  const listed = new Set(delivered.filter((d) => d.taxonomy === taxonomy).map((d) => fileOfLocation(d.location)));
+  listed.delete(file);
+  return detectPerfCodeFindings([...code, OLD_NEXT]).some((f) => f.taxonomy === taxonomy && !listed.has(fileOfLocation(f.location))) ? [NEXT_UNSETTLED] : [];
+};
+
+const OWN_SOURCE = "it reads only the source files; no framework, project setting or manifest fact decides whether it reports";
+const WORDING_ONLY = "the framework or react version changes its severity or wording, not whether it reports";
+const FOLLOWS_IMPORTS = "no alias gate: it follows imports through tsconfig/jsconfig paths and workspace package names, so a changed alias is not ruled out as the reason for its silence (GitLab #3389)";
+
+const SLOP_CHECKS: AstEngine["checks"] = {
+  "M5 — Orphan TODO": OWN_SOURCE,
+  "M5 — Narrating comment": OWN_SOURCE,
+  "M5 — Rethrow catch": OWN_SOURCE,
+  "M5 — Single-call wrapper": OWN_SOURCE,
+  "M5 — Placeholder stub": OWN_SOURCE,
+  "M5 — Elision placeholder": OWN_SOURCE,
+  "M5 — AI comment phrasing": OWN_SOURCE,
+  "M5 — Redundant boolean": OWN_SOURCE,
+  "M5 — Else after return": OWN_SOURCE,
+  "M5 — Decorative emoji": OWN_SOURCE,
+  "M5 — Redundant JSDoc": OWN_SOURCE,
+  "M5 — Unused parameter": OWN_SOURCE,
+  "M5 — Unused import": OWN_SOURCE,
+  "M5 — Single-use helper": FOLLOWS_IMPORTS,
+  "M5 — Unreachable branch": OWN_SOURCE,
+};
+
+const PERF_CHECKS: AstEngine["checks"] = {
+  "M7 — React Compiler flag unresolvable": "it reads the flag itself, and setting the flag to a literal is the fix",
+  "M7 — Context value recreated every render": compilerGate,
+  "M7 — Inline literal prop": compilerGate,
+  "M7 — Index used as list key": compilerGate,
+  "M7 — Raw <img> without dimensions or lazy-loading": viteOnly,
+  "M7 — Raw <img> instead of next/image": notViteOnly,
+  "M7 — Eager import.meta.glob": viteOnly,
+  "M7 — Route not code-split": viteOnly,
+  "M7 — Client fetch in useEffect": clientGate("'use client' component"),
+  "M7 — Heavy import in client bundle": clientGate("this file is a Client Component"),
+  "M7 — Await in loop (N+1)": inPopulation(perfApplicationCodeFiles),
+  "M7 — Unbounded select": inPopulation(perfApplicationCodeFiles),
+  "M7 — Nested-loop join": inPopulation(perfApplicationCodeFiles),
+  "M7 — Blocking sync I/O in request handler": inPopulation(perfSyncIoCandidateFiles),
+  "M7 — Unoptimized barrel import": barrelGate,
+  "M7 — Sort in render body": OWN_SOURCE,
+  "M7 — State sprawl": WORDING_ONLY,
+  "M7 — Whole-library import": WORDING_ONLY,
+  "M7 — Manual font stylesheet": WORDING_ONLY,
+  "M7 — Fetch in middleware hot path": OWN_SOURCE,
+  "M7 — JSON deep-clone": OWN_SOURCE,
+};
 
 // The engine findings each check of a framework without it would have raised. The two without any are M1-only.
 const M9_CHECK_TAXONOMIES: Record<M9Check, readonly string[]> = {
@@ -116,6 +204,47 @@ function appRouterUnchecked({ taxonomy, file, emitted, sources, targetDir, deliv
 
 const runAppRouter = (sources: SourceInput[], dir: string): Finding[] => detectAppRouterFindings(sources, detectTargetFramework(dir), nonNextWorkspaces(dir), detectOrm(dir));
 
+// Each framework's adapter reads its own markers, so a move to another silences a check with the code unchanged.
+const ADAPTER_FRAMEWORKS: readonly TargetFramework[] = ["next", "remix", "tanstack-start"];
+
+// The frameworks the engine runs a pass for: React Router uses the Remix adapter, and "other" (a plain monorepo root) the Next pass.
+const ENGINE_PASS: readonly TargetFramework[] = [...ADAPTER_FRAMEWORKS, "react-router", "other"];
+
+const frameworkOf = (targetDir: string, file: string): TargetFramework => owningWorkspace(nonNextWorkspaces(targetDir), file)?.framework ?? detectTargetFramework(targetDir);
+
+const otherReading: Gate = ({ taxonomy, file, sources, targetDir }) => {
+  const elsewhere = ADAPTER_FRAMEWORKS.some((framework) =>
+    detectAppRouterFindings(sources, framework, [], detectOrm(targetDir)).some((f) => globMatch(taxonomy, f.taxonomy) && fileOfLocation(f.location) === file));
+  if (!elsewhere) return [];
+  // Where the engine runs a pass the check itself still reports, so only this file dropped out of its reading.
+  return [ENGINE_PASS.includes(frameworkOf(targetDir, file)) ? NOT_THIS_FILE : NOT_THIS_FRAMEWORK];
+};
+
+const m9Gate = (own: Gate): Gate => (input) => {
+  const rows = appRouterUnchecked(input);
+  return rows.length > 0 ? rows : own(input);
+};
+
+const spaBoundaryGate: Gate = ({ file, targetDir }) => frameworkOf(targetDir, file) === "vite" ? [] : [NOT_THIS_FRAMEWORK];
+
+const serverOnlyGate: Gate = (input) => {
+  const spaces = nonNextWorkspaces(input.targetDir);
+  const scope = owningWorkspace(spaces, input.file)?.rel;
+  return isPagesRouterOnly(input.sources.filter((s) => owningWorkspace(spaces, s.path)?.rel === scope)) ? [NOT_THIS_FILE] : otherReading(input);
+};
+
+// The leak, input-validation, server-only, waterfall and SSR checks also follow imports through path aliases;
+// their gates here isolate the framework only. GitLab #3389 tracks the alias half.
+const APP_ROUTER_CHECKS: AstEngine["checks"] = {
+  "M9 — SPA missing root error boundary": m9Gate(spaBoundaryGate),
+  "M9 — Missing server-only guard": m9Gate(serverOnlyGate),
+  ...Object.fromEntries([
+    "M9 — Server→client data leak", "M9 — * missing input validation", "M9 — Unsafe/missing cache config", "M9 — Cross-user cache bleed",
+    "M9 — Data-fetching waterfall", "M9 — Accidental dynamic rendering", "M9 — SSR-only API misuse", "M9 — Unbounded/self-calling route or edge fn",
+    "M9 — Uncapped retry/fan-out", "M9 — Unsafe route segment config", "M9 — Conflicting route segment config", "M9 — Missing Suspense boundary",
+  ].map((taxonomy) => [taxonomy, m9Gate(otherReading)])),
+};
+
 // REASON: AST_ENGINES stay in-process rather than pretending that an async function makes CPU work concurrent.
 // KIND: empirical
 // PROVENANCE: MEASURED 2026-08-11 (#1792) — a setImmediate scheduled before an M5 rerun was still pending when rerunDetector resolved; the same probe over the execFile-backed semgrep branch fired before resolution. `await` yields only after the synchronous engine returns, so overlap needs a worker thread or subprocess, not another Promise wrapper.
@@ -132,6 +261,7 @@ export const AST_ENGINES: readonly AstEngine[] = [
     ],
     disclosures: [],
     run: (s) => detectSlopFindings(s),
+    checks: SLOP_CHECKS,
   },
   {
     id: "perf-code",
@@ -146,7 +276,7 @@ export const AST_ENGINES: readonly AstEngine[] = [
     ],
     disclosures: ["M7 — Barrel-import check next version unread"],
     run: (s, dir) => detectPerfCodeFindings(s, detectTargetFramework(dir)),
-    unchecked: perfUnchecked,
+    checks: PERF_CHECKS,
   },
   {
     id: "app-router",
@@ -160,7 +290,7 @@ export const AST_ENGINES: readonly AstEngine[] = [
     ],
     disclosures: ["M9 — * — not assessed", "M9 — * — scope", "M9 — Not applicable (non-Next SPA)", "M9 — Not assessed (framework unsupported)"],
     run: runAppRouter,
-    unchecked: appRouterUnchecked,
+    checks: APP_ROUTER_CHECKS,
   },
 ];
 
@@ -226,6 +356,46 @@ export const PRODUCER_UNEXAMINED: Readonly<Record<string, Unexamined>> = {
     if (gap) return new Map(selected.map((f) => [f.path, "the producer admitted it but had no source or markup to judge its selectors against (it emitted its not-assessed row)"]));
     return new Map(m5UnusedCssUnparseable(context.styleSheetFiles).map((f) => [f.path, `the stylesheet could not be parsed (${f.message})`]));
   },
+};
+
+const MIDDLEWARE_UNCONFIRMED = "no middleware is confirmed to gate this route on this run, and this check reports only behind one";
+
+// A privileged read with no caller check, in each shape routeShape takes for a route: App Router page and
+// handler, Pages Router API handler (the default export) and server-rendered page (getServerSideProps).
+const UNGUARDED_ROUTE = `import { createClient } from "@supabase/supabase-js";
+const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+export default async function Page() { await admin.from("t").select("*"); return null; }
+export async function GET() { const { data } = await admin.from("t").select("*"); return Response.json(data); }
+export async function getServerSideProps() { const { data } = await admin.from("t").select("*"); return { props: { data } }; }
+`;
+
+// GitLab #3334: a replayed producer whose code reads a framework, a manifest or import aliases carries a decision here, as an
+// engine taxonomy does: a gate that reads the producer again with that effect isolated, or why none applies.
+interface ProducerGateInput {
+  selected: readonly SourceInput[];
+  finding: Finding;
+  file: string;
+  /** The producer over other input files, with this run's context. */
+  invoke: (files: readonly SourceInput[]) => readonly Finding[];
+}
+type ProducerGate = (input: ProducerGateInput) => readonly string[];
+
+export const PRODUCER_GATES: Readonly<Record<string, ProducerGate | string>> = {
+  "prisma-tenant-scope": `a wrapper dependency withholds its call sites under a disclosure row naming the file, which the re-run already reads; for imports, ${FOLLOWS_IMPORTS}`,
+  "bola-cross-file": FOLLOWS_IMPORTS,
+  "leftover-auth": FOLLOWS_IMPORTS,
+  "service-role-literal": FOLLOWS_IMPORTS,
+  "ssrf-wrapper": FOLLOWS_IMPORTS,
+  "m5-unused-css": "the framework only words the scope row, not which selectors are reported",
+  "env-schema": "no gate, an open gap (GitLab #3389): moving off the Vite family stops import.meta.env reads being counted, so that silence reads as fixed",
+  "handrolled-indicators": ({ selected, finding, file }) =>
+    detectHandrolledFindings([...selected], { librariesAssumed: true }).some((f) => f.taxonomy === finding.taxonomy && fileOfLocation(f.location) === file)
+      ? [LIBRARY_UNDECLARED] : [],
+  // The route is replaced by an unguarded one: a gate still confirmed reports it. It also follows imports,
+  // and this gate does not isolate a changed alias (GitLab #3389).
+  "mw-sole-authz": ({ selected, finding, file, invoke }) =>
+    invoke(selected.map((s) => (s.path === file ? { ...s, text: UNGUARDED_ROUTE } : s))).some((f) => f.taxonomy === finding.taxonomy && fileOfLocation(f.location) === file)
+      ? [] : [MIDDLEWARE_UNCONFIRMED],
 };
 
 export function globMatch(pattern: string, value: string): boolean {

@@ -107,6 +107,15 @@ Strict JSON only:
 - `confirm_results` is filled only in confirm mode; `findings` is then empty.
 - `not_examined` is required, and empty only when it is true. Silence about a skipped file reads as "reviewed".
 
+**Writing text the public post will accept.** Your verdict is posted on a public pull request, and the publish check refuses anything shaped like a credential.
+
+- Safe: answer-key row ids as they are; a request header as `Authorization: Bearer <token>` closed by a backtick or quote, a query parameter as `?token=` with no value only when a backtick or quote closes it, and "secret redaction", when the next four words are ordinary words, numbers, finding ids, dates, row ids, names such as GitHub and TypeScript, or commit shas (not as the first word), and the word directly after it is not a number or in backticks.
+- Among those four words these refuse the post: a camelCase name, a file path or line range with digits, a commit range, a number joined to a word ("round-1") and any other word mixing letters and digits. Later on the same line, so does a word of 12 or more characters with lower case, upper case and a digit (`M1/connected`, `reviewedSourceSha256`). Put such text on an earlier line or in another field.
+- Do not end a line on such an example and follow it with a line holding one word.
+- Avoid: a credential word or key name followed by `=` or `:` and anything, a placeholder included (`password: ****`, `token = process.env.T`): name the identifier in prose ("the api_key setting").
+- Avoid: a PEM BEGIN marker (write "PEM private-key header"); any key, token or random run of 32 or more, a made-up test value included (cite the test name and line); "password", "token" or "secret" followed directly by another word of eight letters or more, "secret redaction" and the like excepted.
+- If a refusal is only prose, do not reword it: give the supervisor the exact text from the matched word to the end of its line, who may post it with `--allow-phrase` and `--allowed-by`.
+
 ## Workspace
 
 In a scratch clone, run a real `pnpm install --frozen-lockfile` before any `pnpm exec`. Never symlink `node_modules` to the primary checkout: pnpm then tries to purge the primary checkout's modules directory, and on 2026-11-05 only `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` stopped it.
