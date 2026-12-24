@@ -10,6 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientChildEnv } from "./client-child-env.js";
+import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, detectClientSandbox, type LocalPorts, noteUnsandboxed, packageReadAccess, sandboxedClientRun, seatbeltProfile } from "./client-sandbox.js";
 import { mintNextAuthSession } from "./pentest/next-auth-session.js";
 import { heldCredentials } from "./secret-redact.js";
@@ -214,6 +215,36 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
     mkdirSync(join(direct, "node_modules"), { recursive: true });
     symlinkSync(join(base, "other-engagement"), join(direct, "node_modules", "next-auth"), "dir");
     expect(packageReadAccess(direct, "next-auth")).toMatchObject({ readTrees: [], metadataTrees: [] });
+  });
+
+  // GitLab #3317, #3324: each link opens a package outside those folders while its text, or its own path, reads as inside.
+  it("opens nothing for a package linked as <link>/.. or through a link pair out of those folders", () => {
+    const base = fresh("harvey-client-sandbox-packages-");
+    const outside = join(base, "other-engagement");
+    write(join(outside, "package.json"), JSON.stringify({ name: "next-auth" }));
+    mkdirSync(join(outside, "inner"));
+    const textual = join(base, "textual");
+    mkdirSync(join(textual, "node_modules", "real"), { recursive: true });
+    symlinkSync(join(outside, "inner"), join(textual, "node_modules", "real", "hop"));
+    symlinkSync("real/hop/..", join(textual, "node_modules", "next-auth"));
+    expect(packageReadAccess(textual, "next-auth")).toMatchObject({ readTrees: [], metadataTrees: [] });
+    const pair = join(base, "pair");
+    plantLinkPair(join(pair, "node_modules"), join(base, "store"), "next-auth");
+    write(join(base, "store", "next-auth", "package.json"), JSON.stringify({ name: "next-auth" }));
+    expect(finishes(() => packageReadAccess(pair, "next-auth"))).toMatchObject({ readTrees: [], metadataTrees: [] });
+  });
+
+  // The path-length limit this needs is macOS's (1024 bytes); Linux resolves the same chain.
+  it.runIf(process.platform === "darwin")("opens nothing for a package whose real path does not resolve", () => {
+    const base = fresh("harvey-client-sandbox-packages-");
+    const target = join(base, "target");
+    mkdirSync(join(target, "node_modules"), { recursive: true });
+    write(join(base, "other-engagement", "package.json"), JSON.stringify({ name: "next-auth" }));
+    withOverlongPath(target, join(base, "other-engagement"), (via) => {
+      symlinkSync(`../${via}`, join(target, "node_modules", "next-auth"));
+      expect(existsSync(join(target, "node_modules", "next-auth", "package.json"))).toBe(true);
+      expect(packageReadAccess(target, "next-auth")).toMatchObject({ readTrees: [], metadataTrees: [] });
+    });
   });
 
   it.runIf(SEATBELT)("refuses a checkout that is the home folder or holds it", () => {

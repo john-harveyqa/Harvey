@@ -38,11 +38,37 @@ export type ClientSandbox = { kind: "seatbelt"; nodeFiles: string[] } | { kind: 
 /** Harvey did not start a client-code child: the sandbox did not start, or a folder it was asked to open is not one it may. */
 export class ClientSandboxRefusal extends Error {}
 
-export function realOrSelf(path: string): string {
+/**
+ * Where the operating system says `path` leads, or undefined when it does not resolve. GitLab #3317, #3324: always
+ * `realpathSync.native`. Node's own resolver collapses `..` as text before it follows the link in front of it, so for
+ * `<link>/..` it names a folder the system never opens, and for a link pair such as `hop -> ../x/y`, `k -> hop/../k` it
+ * arrives back at the same link and never returns. A containment check uses this and reads undefined as outside: a link
+ * whose real path is longer than the system allows still opens and lists.
+ */
+export function realPathOf(path: string): string | undefined {
   try {
-    return realpathSync(path);
+    return realpathSync.native(path);
   } catch {
-    return path;
+    return undefined;
+  }
+}
+
+/** realPathOf, or `path` itself when it does not resolve: for a path to read or to open, not for a containment check on a client's link. */
+export function realOrSelf(path: string): string {
+  return realPathOf(path) ?? path;
+}
+
+/**
+ * GitLab #3317: whether `path` is written as its own place: absolute, normalized, there, and with no symbolic link at it
+ * or on the way to it. Read from each folder's own entry, so a link a client's code left is neither followed nor resolved.
+ */
+export function linkFreePath(path: string): boolean {
+  if (!isAbsolute(path) || resolve(path) !== path) return false;
+  try {
+    for (let at = path; dirname(at) !== at; at = dirname(at)) if (lstatSync(at).isSymbolicLink()) return false;
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -385,7 +411,12 @@ function resolvePackageDir(from: string, name: string): { real: string; foundIn:
   for (let dir = from; ; dir = dirname(dir)) {
     if (basename(dir) !== "node_modules") {
       const candidate = join(dir, "node_modules", name);
-      if (existsSync(join(candidate, "package.json"))) return { real: realOrSelf(candidate), foundIn: realOrSelf(join(dir, "node_modules")) };
+      if (existsSync(join(candidate, "package.json"))) {
+        // GitLab #3317: a package with no resolved real path is reported as not found, so the caller opens nothing for it.
+        const real = realPathOf(candidate);
+        const foundIn = realPathOf(join(dir, "node_modules"));
+        return real === undefined || foundIn === undefined ? undefined : { real, foundIn };
+      }
     }
     if (dirname(dir) === dir) return undefined;
   }
@@ -525,7 +556,7 @@ function recordedRunCopy(path: string, moved = RUN_COPY_MOVED): string {
   } catch {
     throw new ClientSandboxRefusal(moved);
   }
-  if (entry.isSymbolicLink() || !entry.isDirectory() || realOrSelf(path) !== path) throw new ClientSandboxRefusal(moved);
+  if (!entry.isDirectory() || !linkFreePath(path)) throw new ClientSandboxRefusal(moved);
   return path;
 }
 

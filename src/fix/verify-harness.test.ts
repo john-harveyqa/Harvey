@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { finishes, plantLinkPair } from "../__tests__/client-links.js";
 import { clientSandbox } from "../client-sandbox.js";
 import { requireSandboxReports } from "../sandbox-reports-test-support.js";
 import { readNamesSafe } from "../fs-walk.js";
@@ -14,6 +15,7 @@ import {
   detectRunner,
   discoverClientCommands,
   extractCiRunSteps,
+  linkNodeModules,
   withBaselineWorktree,
   isPullRequestTriggered,
   runBaseline,
@@ -712,6 +714,21 @@ describe("withBaselineWorktree — the §2.1 step-3 baseline root (#1272)", () =
 });
 
 describe("linkNodeModules — the client's installed tree is linked, never consumed", () => {
+  // GitLab #3324: Node's own resolver never returns from this committed pair; the system follows it to the real folder.
+  it("finishes on a node_modules committed as a link pair, and links it only where the checks run unsandboxed", () => {
+    const c = materialize({ "a.txt": "baseline\n" });
+    const worktree = mkdtempSync(join(tmpdir(), "harvey-3324-worktree-"));
+    try {
+      plantLinkPair(c.dir, join(c.dir, "installed"), "node_modules");
+      writeFileSync(join(c.dir, "installed", "node_modules", "keep.txt"), "installed\n");
+      finishes(() => linkNodeModules(c.dir, worktree));
+      expect(existsSync(join(worktree, "node_modules", "keep.txt"))).toBe(clientSandbox().kind === "none");
+    } finally {
+      rmSync(worktree, { recursive: true, force: true });
+      disposeCorpus(c);
+    }
+  });
+
   it("survives the worktree's disposal: `git worktree remove --force` + rmSync take the LINK, not the target", async () => {
     // The destructive risk worth proving rather than assuming: the harness symlinks the client's own
     // node_modules into a disposable worktree, and that worktree is then force-removed. If either

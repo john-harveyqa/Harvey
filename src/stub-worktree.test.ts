@@ -5,11 +5,13 @@
 // prove the re-pointed link resolves inside the copy (not the original), while ordinary
 // third-party entries still resolve to the original install.
 
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { isDirectorySafe } from "./fs-walk.js";
+import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
+import { isDirectorySafe, readNamesSafe } from "./fs-walk.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { SourceCopyError } from "./source-copy.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
 const dirs: string[] = [];
@@ -89,5 +91,89 @@ describe("mirrorNodeModules (#607)", () => {
     const mirror = mirrorNodeModules(target, copy);
     expect(mirror.unresolvedWorkspacePkgs).toContain("baz");
     expect(realpathSync(join(copy, "node_modules", "baz"))).toBe(realpathSync(join(target, "packages", "baz")));
+  });
+
+  // GitLab #3315: a helper package that links back to the package under test. Linked to the original root, a test that
+  // went through it never met the stub, and the function was reported as surviving its own deletion.
+  it("points a link back to the target's root at the copy's root, scoped or not", () => {
+    const { target, copy } = buildMonorepo();
+    symlinkSync("..", join(target, "node_modules", "mylib"));
+    symlinkSync("../..", join(target, "node_modules", "@scope", "mylib"));
+    const mirror = mirrorNodeModules(target, copy);
+    for (const name of ["mylib", "@scope/mylib"]) {
+      expect(realpathSync(join(copy, "node_modules", name))).toBe(realpathSync(copy));
+      expect(mirror.repointed).toContain(name);
+    }
+  });
+
+  it("treats a first-party folder whose name starts with two dots as inside the target", () => {
+    const { target, copy } = buildMonorepo();
+    for (const root of [target, copy]) mkdirSync(join(root, "..lib"));
+    symlinkSync("../..lib", join(target, "node_modules", "lib"));
+    mirrorNodeModules(target, copy);
+    expect(realpathSync(join(copy, "node_modules", "lib"))).toBe(realpathSync(join(copy, "..lib")));
+  });
+
+  // GitLab #3386: a place in the copy counts as the copy's own only when it is inside it.
+  it("writes only inside the copy, and treats a package whose place in the copy leads elsewhere as not in the copy", () => {
+    const { target, copy } = buildMonorepo();
+    const elsewhere = mkdtempSync(join(tmpdir(), "harvey-ws-elsewhere-"));
+    dirs.push(elsewhere);
+    rmSync(join(copy, "packages", "foo"), { recursive: true });
+    symlinkSync(elsewhere, join(copy, "packages", "foo"));
+    const mirror = mirrorNodeModules(target, copy);
+    expect(readNamesSafe(elsewhere)).toEqual([]);
+    expect(mirror.unresolvedWorkspacePkgs).toEqual(["@scope/foo"]);
+    expect(mirror.repointed.sort()).toEqual(["bar", "baz"]);
+    expect(realpathSync(join(copy, "node_modules", "@scope", "foo"))).toBe(realpathSync(join(target, "packages", "foo")));
+  });
+
+  it("refuses a package whose folder in the copy is not inside the copy, naming it", () => {
+    const { target, copy } = buildMonorepo();
+    const elsewhere = mkdtempSync(join(tmpdir(), "harvey-ws-elsewhere-"));
+    dirs.push(elsewhere);
+    mkdirSync(join(copy, "node_modules"));
+    symlinkSync(elsewhere, join(copy, "node_modules", "@scope"));
+    let refused: unknown;
+    try {
+      mirrorNodeModules(target, copy);
+    } catch (error) {
+      refused = error;
+    }
+    expect(readNamesSafe(elsewhere)).toEqual([]);
+    expect(refused).toEqual(new SourceCopyError("Cannot stage installed package node_modules/%40scope/foo: its folder in the copy is not inside the copy"));
+  });
+
+  // GitLab #3323: the client-code sandbox opens real paths only, so a link written through the target's own link is refused.
+  it("writes its links from the target's real path when the target is named by a link", () => {
+    const { target, copy } = buildMonorepo();
+    const named = `${target}-link`;
+    dirs.push(named);
+    symlinkSync(target, named);
+    mirrorNodeModules(named, copy);
+    expect(readlinkSync(join(copy, "node_modules", "lodash"))).toBe(join(realpathSync(target), "node_modules", "lodash"));
+    expect(realpathSync(join(copy, "node_modules", "bar"))).toBe(realpathSync(join(copy, "packages", "bar")));
+  });
+
+  // GitLab #3324.
+  it("finishes on a committed link pair Node's own resolver never returns from, and follows it as the system does", () => {
+    const { target, copy } = buildMonorepo();
+    plantLinkPair(join(target, "node_modules"), join(target, "packages", "x"));
+    mkdirSync(join(copy, "packages", "x", "k"), { recursive: true });
+    finishes(() => mirrorNodeModules(target, copy));
+    expect(realpathSync.native(join(copy, "node_modules", "k"))).toBe(realpathSync.native(join(copy, "packages", "x", "k")));
+    expect(realpathSync(join(copy, "node_modules", "bar"))).toBe(realpathSync(join(copy, "packages", "bar")));
+  });
+
+  // GitLab #3317: the path-length limit this needs is macOS's; Linux resolves the same chain.
+  it.runIf(process.platform === "darwin")("leaves out and names a link that opens but whose real path does not resolve", () => {
+    const { target, copy } = buildMonorepo();
+    withOverlongPath(target, join(target, "packages", "foo"), (via) => {
+      symlinkSync(`../${via}`, join(target, "node_modules", "far"));
+      expect(isDirectorySafe(join(target, "node_modules", "far"))).toBe(true);
+      expect(mirrorNodeModules(target, copy).unresolvedWorkspacePkgs).toEqual(["far"]);
+      expect(existsSync(join(copy, "node_modules", "far"))).toBe(false);
+      expect(existsSync(join(copy, "node_modules", "bar"))).toBe(true);
+    });
   });
 });

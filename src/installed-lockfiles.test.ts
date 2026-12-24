@@ -206,7 +206,7 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   // `npm ci` there, then `npx stryker run` of what it installed (its environment: GitLab #2803).
   "src/cli/fixture-drift.ts": { calls: 2, reads: "targets/calibration/test-quality" },
   "src/cli/lighthouse-scan.ts": { calls: 1, none: `starts a client's app with its own npm script, which ${RUN_TIME_TARGET}` },
-  "src/cli/mutation-scan.test.ts": { calls: 3, none: `${LOCKFILE_ONLY}; \`npm pack\` of a temporary package; and ${NOT_A_MANAGER}` },
+  "src/cli/mutation-scan.test.ts": { calls: 4, none: `${LOCKFILE_ONLY}; \`npm pack\` of a temporary package; and ${NOT_A_MANAGER}` },
   "src/cli/secbench-tree.ts": { calls: 3, none: RUN_TIME_TARGET },
   "src/cli/test-deps.test.ts": { calls: 1, none: NOT_A_MANAGER },
   "src/cli/validate-free-recall.ts": { calls: 2, none: HARVEY_CLI },

@@ -66,7 +66,7 @@ export interface MutationWorkspace {
 
 /** Static scope is a census; native runner discovery supplies the actual related-test population. */
 export function planMutationWorkspaces(rootInput: string, options: { selection?: readonly string[]; configPath?: string } = {}): MutationWorkspacePlan {
-  const root = realpathSync(rootInput);
+  const root = realpathSync.native(rootInput);
   const inventory = discoverWorkspaceInventory(root);
   const sourceInventory = productSourceInventoryForTarget(root);
   const gaps = inventory.observations.filter(row => row.kind !== "excluded").map(row => JSON.stringify(row));
@@ -75,7 +75,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   const visited = new Set<string>();
   const walk = (directory: string): void => {
     let physical: string;
-    try { physical = realpathSync(directory); } catch { gaps.push(`Unreadable source directory: ${posix(relative(root, directory))}`); return; }
+    try { physical = realpathSync.native(directory); } catch { gaps.push(`Unreadable source directory: ${posix(relative(root, directory))}`); return; }
     if (!within(root, physical) || visited.has(physical)) { gaps.push(`Unresolved source directory alias: ${posix(relative(root, directory))}`); return; }
     visited.add(physical);
     let entries: ReturnType<typeof readEntriesSafe>;
@@ -87,7 +87,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       if (entry.isDirectory) walk(entry.path);
       else {
         try {
-          if (!within(root, realpathSync(entry.path))) { gaps.push(`Source alias escapes target: ${path}`); continue; }
+          if (!within(root, realpathSync.native(entry.path))) { gaps.push(`Source alias escapes target: ${path}`); continue; }
           const excluded = sourceInventory.exclusionsFor(path).map(row => row.reason).join("; ");
           files.push({ path, sha256: createHash("sha256").update(readFileSync(entry.path)).digest("hex"), ...(excluded ? { inventoryExcluded: excluded } : {}) });
         } catch { gaps.push(`Unreadable source input: ${path}`); }
@@ -168,7 +168,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     });
   });
   if (options.configPath) {
-    const explicitPath = existsSync(options.configPath) ? realpathSync(options.configPath) : resolve(options.configPath);
+    const explicitPath = existsSync(options.configPath) ? realpathSync.native(options.configPath) : resolve(options.configPath);
     const chosen = configs.find(config => resolve(root, config.file.path) === explicitPath);
     if (chosen) {
       if (chosen.error || !chosen.sources.length) gaps.push(`Explicit mutation configuration ${chosen.file.path} cannot be reconciled relative to ${chosen.directory}: ${chosen.error ?? "configured mutate globs matched zero source files"}`);
