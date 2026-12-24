@@ -32,7 +32,7 @@ engagement's **artifacts directory**, passed to the orchestrator as `--artifacts
   "pass": "connected",                  // "semantic" | "live" | "connected" | "dynamic" | "vitals" | "verdict"
   "generatedAt": "2026-07-17T12:00:00Z",// ISO-8601; older than 30 days is stale
   "summary": "42 findings, 7 high",     // optional, surfaced in the coverage ledger detail
-  "findings": [ /* report-schema Finding[] */ ],  // optional; flows into the engagement document
+  "findings": [ /* report-schema Finding[] */ ],  // flows into the engagement document; an M1 semantic, live or connected pass that applies to the target and has no list is not counted as run, and an empty list is a clean result
   "hotspotFocus": true,                 // optional (M1 semantic): was an M3 hotspot brief supplied?
   "hotspots": [ "core/checkout.ts" ],   // optional (M3 vitals): worst-first top-K ranking
   "priorPasses": [ /* the tiers this slot already held, newest first */ ]
