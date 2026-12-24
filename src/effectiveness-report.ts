@@ -381,8 +381,8 @@ export function buildEffectivenessSection(serialized: string | undefined, option
 }
 
 function projectSection(serialized: string | undefined, options: { expectedRevision?: string }): EffectivenessSectionV1 {
-  // No result at all: a document assembled from a recorded bundle, or written before this section existed.
-  if (serialized === undefined) return withheld("effectiveness-field-absent", `This document carries no effectiveness record. ${NO_SCORES}`, "Produce the engagement with a fresh run, `run-audit <target> --findings-out engagement.json`; `jq -e 'has(\"effectiveness\")' engagement.json` then exits 0. A document assembled from a recorded bundle, or written before this section existed, carries no record.", null, { rows: 0, cells: 0 });
+  // No result at all: a document assembled from a bundle retained without one, or written before this section existed.
+  if (serialized === undefined) return withheld("effectiveness-field-absent", `This document carries no effectiveness record. ${NO_SCORES}`, "Produce the engagement with a fresh run, `run-audit <target> --findings-out engagement.json`; `jq -e 'has(\"effectiveness\")' engagement.json` then exits 0. A document assembled from a bundle retained without one, or written before this section existed, carries no record.", null, { rows: 0, cells: 0 });
   const rerun = `Run \`${RESULT_COMMAND}\` at the revision that produces the report; it exits 0 when the result is current and complete, and the engagement then carries it.`;
   let artifact: unknown;
   try { artifact = JSON.parse(serialized); } catch { artifact = undefined; }
