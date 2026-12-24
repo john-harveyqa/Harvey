@@ -44,6 +44,7 @@ import { lockfileArtifactSources, registryArtifactProvenance, type ArtifactEvide
 import type { RegistryIntegrityInput } from "./registry-integrity.js";
 import { curatedSourceGaps, type CuratedSourceGap } from "./curated-source-gaps.js";
 import { recordEgress } from "./egress.js";
+import { parseJsonObject } from "../workspaces.js";
 
 function parseVersion(v: string): [number, number, number] {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v);
@@ -1755,8 +1756,8 @@ function berryWorkspaceIdentities(text: string): string[] {
 function postedWorkspaceIdentities(lockfile: string, text: string): string[] {
   if (basename(lockfile) === "yarn.lock") return berryWorkspaceIdentities(text.split(/\n(?=\S)/).filter((block) => !/@workspace:\."?\s*$/m.test(block)).join("\n"));
   if (basename(lockfile) !== "package-lock.json") return [];
-  const raw: unknown = JSON.parse(text);
-  if (!record(raw) || !record(raw.packages)) return [];
+  const raw = parseJsonObject(text);
+  if (!raw || !record(raw.packages)) return [];
   const entries = Object.entries(raw.packages);
   const linked = new Map(entries.flatMap(([path, meta]): [string, string][] => record(meta) && meta.link && typeof meta.resolved === "string" ? [[meta.resolved, path.replace(/^(?:.*\/)?node_modules\//, "")]] : []));
   return entries.flatMap(([path, meta]) => !path || path.includes("node_modules/") || !record(meta) || typeof meta.version !== "string" || !meta.version
