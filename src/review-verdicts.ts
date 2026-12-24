@@ -220,11 +220,11 @@ export function gateSummary(gate: unknown): { head: string; summary: Record<stri
   const head = typeof g.head_sha === "string" ? g.head_sha : "";
   if (!SHA_RE.test(head)) throw new Error(`the gate result's "head_sha" is ${JSON.stringify(g.head_sha)}, not a 40-character commit sha`);
   const reviews = (Array.isArray(g.reviews) ? g.reviews : []).map((r) => {
-    const { pass, reviewed_head_sha, binding, verdict } = r as Record<string, unknown>;
+    const { pass, reviewed_head_sha, binding, verdict, carried } = r as Record<string, unknown>;
     if (typeof pass !== "string" || !WORD_RE.test(pass)) throw new Error(`a review in the gate result has "pass" ${JSON.stringify(pass)}, not a review name`);
-    return { [POSTED_PASS]: pass, reviewed_head_sha, binding, verdict };
+    return { [POSTED_PASS]: pass, reviewed_head_sha, binding, verdict, ...(carried === undefined ? {} : { carried }) };
   });
-  const summary = { head_sha: head, closes: g.closes, tier: g.tier, reviews_required: g.reviews_required, operatorSignoff: g.operatorSignoff, missing: g.missing, ok: g.ok, reviews };
+  const summary = { head_sha: head, closes: g.closes, tier: g.tier, reviews_required: g.reviews_required, operatorSignoff: g.operatorSignoff, missing: g.missing, blocking: g.blocking, ok: g.ok, reviews };
   return { head, summary };
 }
 

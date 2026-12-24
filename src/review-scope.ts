@@ -2195,7 +2195,7 @@ function pathTierRead(path: string, file: FileDiff, inputs: TierInputs, focusedP
 // spawn call site or input from one that moves a credential into a child's argv, so any change to a
 // non-test file the spawn policy names is High. Only the policy file itself is demoted, and only when
 // its diff changes nothing but fingerprint values and no non-test file the policy names changed with it.
-const SPAWN_POLICY = "src/secret-spawn-policy.json";
+export const SPAWN_POLICY = "src/secret-spawn-policy.json";
 const FINGERPRINT_LINE = /^\s*"(?:sourceSha256|reviewedSourceSha256)": "[0-9a-f]{64}",?$/;
 const fingerprintsOnly = (file: FileDiff): boolean =>
   !file.oldPath && file.added.length > 0 && file.added.length === file.removed.length && file.lines.every((line) => FINGERPRINT_LINE.test(line));
@@ -2406,13 +2406,16 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
 // new commits are then not reviewed work: the required pipeline, which runs on the rebased head, is what
 // checks the two together. A conflict resolution, a dropped or added commit, or a hunk whose context moved
 // shows as `!`, `<` or `>`, and the review runs again.
+// The one new commit that does not unbind is a merge of main whose only hand-resolved file is the spawn policy, resolved
+// the one way its runbook allows (GitLab #3495, src/review-policy-merge.ts, which the CLI passes as `carry`).
 
 /**
  * Runs a read-only git query in the repository under review; undefined when git exits non-zero. `latin1` returns each
  * byte of stdout as one character instead of decoding it as UTF-8. `input` is written to the command's stdin.
  */
 export type Git = (args: readonly string[], read?: { encoding?: "latin1"; input?: string }) => string | undefined;
-export type Binding = { binding: "exact" | "rebase-identical" | "stale"; detail: string };
+/** `carried` (GitLab #3495): the head a `policy-merge` verdict was written for, and each merge of main it crossed, oldest first. */
+export type Binding = { binding: "exact" | "rebase-identical" | "policy-merge" | "stale"; detail: string; carried?: { from: string; merges: { merge: string; main: string }[] } };
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
@@ -2586,11 +2589,14 @@ function samePlace(was: string, now: string, moves: string, parents: () => (stri
 // Wide enough that git prints each changed file as one hunk holding the whole file (35-R1-1).
 const WHOLE_FILE = "--unified=1000000000";
 
-/** Whether a verdict on `reviewed` still binds to `head`; `main` is the branch a rebase moved the base along. */
-export function reviewBinding(reviewed: string, head: string, main: string, git: Git): Binding {
+/**
+ * Whether a verdict on `reviewed` still binds to `head`; `main` is the branch a rebase moved the base along. `carry`
+ * answers for a head that adds commits to the reviewed one; without it every such head is stale.
+ */
+export function reviewBinding(reviewed: string, head: string, main: string, git: Git, carry?: () => Binding): Binding {
   if (reviewed === head) return { binding: "exact", detail: "the verdict names the head" };
   if (git(["cat-file", "-e", `${reviewed}^{commit}`]) === undefined) return { binding: "stale", detail: "the reviewed sha is not a commit in this repository" };
-  if (git(["merge-base", "--is-ancestor", reviewed, head]) !== undefined) return { binding: "stale", detail: "the branch has commits since the reviewed head" };
+  if (git(["merge-base", "--is-ancestor", reviewed, head]) !== undefined) return carry?.() ?? { binding: "stale", detail: "the branch has commits since the reviewed head" };
   const oldBase = git(["merge-base", reviewed, main])?.trim();
   const newBase = git(["merge-base", head, main])?.trim();
   if (!oldBase || !newBase) return { binding: "stale", detail: `no merge base with ${main}` };
