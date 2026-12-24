@@ -389,7 +389,7 @@ function osvSemverMatch(pkg: string, version: string, affected: OsvAffectedPacka
  *  this text, so the row and the rollup stay in step. */
 export const EXACT_PIN_UNCHECKED = "No registry-provenance check was possible: with no lockfile there is no recorded integrity hash to compare with the npm registry's published one, so whether an install fetches the registry's artifact or a same-named package from a mirror or private registry an .npmrc names is not established.";
 
-/** GitLab #3374: PROPOSED wording, not yet approved by the operator. EXACT_PIN_UNCHECKED for a declaration the
+/** GitLab #3374, operator-approved 2026-12-24: EXACT_PIN_UNCHECKED for a declaration the
  *  manifest's committed lockfile records no entry for. */
 export const EXACT_PIN_UNCHECKED_LEFT_OUT = "No registry-provenance check was possible: the lockfile records no integrity hash for this declaration to compare with the npm registry's published one, so whether an install fetches the registry's artifact or a same-named package from a mirror or private registry an .npmrc names is not established.";
 

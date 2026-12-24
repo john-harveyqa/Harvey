@@ -1544,7 +1544,7 @@ function frozenInstall(lockfile: string): { refuses: string; regenerate: string 
  * GitLab #3279: `elsewhere` when the lockfile records the package, but not in the entry of the manifest declaring it.
  * `recordedAs` is the name the lockfile holds, which for an `npm:` or `jsr:` alias is not the declared one.
  */
-export type JudgedSyncUnit = LockfileSyncUnit & { elsewhere?: { recordedAs: string; refusesFrozen: boolean }; leftOut?: true; dropped?: true };
+export type JudgedSyncUnit = LockfileSyncUnit & { elsewhere?: { recordedAs: string; refusesFrozen: boolean }; leftOut?: true };
 
 export function checkLockfileSync(units: readonly JudgedSyncUnit[]): Finding[] {
   // One row for a name declared in two sections of the manifest whose entry lists it in neither.
@@ -1571,7 +1571,7 @@ export function checkLockfileSync(units: readonly JudgedSyncUnit[]): Finding[] {
     severity: "Info",
     category: "Supply chain",
     taxonomy: "Lockfile out of sync with manifest — coverage not assessed",
-    coverageClass: "core-not-run",
+    coverageClass: "optional-scope",
     location: new Set(leftOut.map((unit) => unit.manifest)).size === 1 ? leftOut[0]!.manifest : "(repo-wide)",
     evidence: `Not assessed: ${items.join("; ")}. An override, a pnpmfile hook or ignoredOptionalDependencies can leave a declaration out on purpose, and whether one accounts for this was not established.`,
     impact: "The absence of a lockfile-drift row for a declaration listed here is not a finding that it is locked.",

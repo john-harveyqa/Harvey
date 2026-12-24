@@ -448,6 +448,8 @@ function validateManifestOsvSnapshot(value: unknown, label: string): ManifestOsv
 export interface DeclaredManifest {
   /** GitLab #3374: the manifest has a committed lockfile, and `dependencies` holds only what its entry leaves out. */
   leftOut?: true;
+  /** GitLab #3374: the names of `dependencies` the lockfile's settings name as removed or ignored. */
+  namedAsRemoved?: readonly string[];
   path: string;
   dependencies: Readonly<Record<string, string>>;
   /** Names declared under devDependencies and under none of dependencies, optionalDependencies or peerDependencies. */
@@ -561,6 +563,7 @@ function stateManifestClaims(manifests: readonly DeclaredManifest[], curatedFind
       const pinned = `Installed ${name}@${spec.trim().replace(/^v/, "")} falls in `;
       for (const row of curatedFindings.filter((f) => f.dependency === name && f.location === `${manifest.path} (${name})`)) {
         if (manifest.devOnly?.includes(name)) state(row, DEV_ONLY_DECLARED);
+        if (manifest.namedAsRemoved?.includes(name)) state(row, SETTINGS_NAME_REMOVED);
         if (row.evidence.startsWith(pinned)) state(row, wordingFor(manifest.leftOut).pinUnchecked);
       }
     }
@@ -573,7 +576,7 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
     // An npm alias ("npm:real-name@^1.2.3") installs the aliased package, so that is what is queried.
     // The target name is what the OSV query sends, so only a name with no scheme, path or space is read as one (GitLab #2700).
     const alias = /^npm:((?:@[^/@:\s]+\/)?[^/@:\s]+)@(.+)$/.exec(raw.trim());
-    return { manifest: manifest.path, declaredAs: name, name: alias?.[1] ?? name, spec: alias?.[2] ?? raw, devOnly: manifest.devOnly?.includes(name) === true, leftOut: manifest.leftOut === true };
+    return { manifest: manifest.path, declaredAs: name, name: alias?.[1] ?? name, spec: alias?.[2] ?? raw, devOnly: manifest.devOnly?.includes(name) === true, leftOut: manifest.leftOut === true, namedAsRemoved: manifest.namedAsRemoved?.includes(name) === true };
   }));
   const unassessed: Unassessed[] = input.manifests.filter((m) => m.unreadable).map((m) => ({ subject: m.path, reason: m.unreadable! }));
   const represented: string[] = [];
@@ -680,7 +683,7 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
 }
 
 // GitLab #3374: what a row says about the lockfile. `leftOut` is for a manifest with a committed lockfile whose entry
-// does not record the declaration: PROPOSED wording, not yet approved by the operator. `none` is unchanged.
+// does not record the declaration (operator-approved, 2026-12-24: a change needs a new approval).
 const WORDING = {
   none: {
     titleNote: "no lockfile",
@@ -699,6 +702,8 @@ const WORDING = {
     pinUnchecked: EXACT_PIN_UNCHECKED_LEFT_OUT,
   },
 } as const;
+// Operator-approved, 2026-12-24.
+const SETTINGS_NAME_REMOVED = "The lockfile's settings name this package as removed or ignored, so an install may leave it out; this advisory applies wherever it is installed.";
 const wordingFor = (leftOut: boolean | undefined) => WORDING[leftOut ? "leftOut" : "none"];
 // GitLab #1509: the version a transitive row names is allowed by the framework's own declared range,
 // never resolved or pinned by the scanned manifest, so it is outside the high-tier rule.
@@ -708,7 +713,7 @@ function fixBoundaries(name: string, allowed: Version, vuln: OsvVulnerability): 
   return osvRemediation(name, show(allowed), vuln.id!, vuln.affected, "npm").fixedVersions;
 }
 
-function declaredRow(dep: { manifest: string; declaredAs: string; name: string; spec: string; range: DeclaredRange; devOnly: boolean; leftOut: boolean }, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
+function declaredRow(dep: { manifest: string; declaredAs: string; name: string; spec: string; range: DeclaredRange; devOnly: boolean; leftOut: boolean; namedAsRemoved: boolean }, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
   const { severity, sentence } = rating(vuln);
   const words = wordingFor(dep.leftOut);
   // Each call writes its resolution out: `src/installed-lockfiles.test.ts` reads `"npm", <value>` as an install call.
@@ -734,7 +739,7 @@ function declaredRow(dep: { manifest: string; declaredAs: string; name: string; 
     ...(pinned && remediation.establishedSafe && remediation.affectedRange ? { affectedRange: remediation.affectedRange } : {}),
     vulnerableFunctions: osvVulnerableFunctions(vuln, dep.name),
     ...(vuln.database_specific?.cwe_ids?.length ? { cwe: vuln.database_specific.cwe_ids } : {}),
-    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec}. ${subjectText} ${pinned ? words.pinnedCaveat : words.declaredCaveat}${dep.devOnly ? ` ${DEV_ONLY_DECLARED}` : ""}${sentence} OSV data was ${provenance}.${tier.sentence}${links(vuln)}`,
+    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec}. ${subjectText} ${pinned ? words.pinnedCaveat : words.declaredCaveat}${dep.namedAsRemoved ? ` ${SETTINGS_NAME_REMOVED}` : ""}${dep.devOnly ? ` ${DEV_ONLY_DECLARED}` : ""}${sentence} OSV data was ${provenance}.${tier.sentence}${links(vuln)}`,
     impact: osvImpact(vuln),
     // An exact pin is one known version, so the advisory's own ranges decide which published fixes sit
     // outside every affected interval, and the row carries that sentence (GitLab #1559). "OSV fix
@@ -778,7 +783,7 @@ function coverageRow(input: { manifests: number; leftOutManifests: number; decla
   const rest = new Map<string, number>();
   for (const u of input.unassessed.slice(MAX_LISTED)) rest.set(u.reason, (rest.get(u.reason) ?? 0) + 1);
   const more = rest.size ? ` ${input.unassessed.length - MAX_LISTED} more not-assessed item(s), by reason: ${[...rest].map(([reason, count]) => `${count} × ${reason}`).join("; ")}.` : "";
-  // GitLab #3374: the `leftOut` and mixed wordings here are PROPOSED; the one for no lockfile is unchanged.
+  // GitLab #3374: the `leftOut` and mixed wordings here are operator-approved; the one for no lockfile is unchanged.
   const without = input.manifests - input.leftOutManifests;
   const scope = input.leftOutManifests === 0 ? {
     population: `${input.manifests} lockfile-less manifest(s)`, because: "these manifests ship no lockfile", commit: "Commit a lockfile",

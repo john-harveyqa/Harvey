@@ -515,10 +515,10 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
   // GitLab #3374: a pnpm declaration is judged by `syncVerdict`, the answer the inventory counted an importer by.
   return units.flatMap((unit): JudgedSyncUnit[] => {
     if (posix.basename(unit.lockfile) !== "pnpm-lock.yaml") return [withElsewhere(unit)];
-    const said = entryAnswer({ recordFor: ({ name, specifiers, importerName, anyParent, optional, onlyOptional }) => importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers, ...(optional ? { optional } : {}), ...(onlyOptional ? { onlyOptional } : {}), ...(anyParent ? { anyParent } : { importerName }) }) },
-      { dir: "", name: unit.name, specifiers: ranges.get(`${unit.manifest}#${unit.name}`)!, importerName: nameOf(unit), optional: optional.has(`${unit.manifest}#${unit.name}`), onlyOptional: unit.onlyOptional === true });
+    const said = entryAnswer({ recordFor: ({ name, specifiers, importerName, anyParent, optional }) => importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers, ...(optional ? { optional } : {}), ...(anyParent ? { anyParent } : { importerName }) }) },
+      { dir: "", name: unit.name, specifiers: ranges.get(`${unit.manifest}#${unit.name}`)!, importerName: nameOf(unit), optional: optional.has(`${unit.manifest}#${unit.name}`) });
     const verdict = syncVerdict(said, { hooked: hooked(unit.lockfile), compared: !unit.uncompared, recorded: unit.recorded, quiet: unit.quietWhenExplained === true });
-    if (verdict === "left-out") return [{ ...unit, leftOut: true, ...(said.dropped && !hooked(unit.lockfile) ? { dropped: true as const } : {}) }];
+    if (verdict === "left-out") return [{ ...unit, leftOut: true,  }];
     if (unit.uncompared) return [];
     if (verdict === "elsewhere") return [{ ...unit, elsewhere: { recordedAs: heldAs(unit, jsrOf(unit)) ?? unit.name, refusesFrozen: said.refusesFrozen } }];
     return [verdict === "drift" ? unit : { ...unit, recorded: true }];
@@ -558,10 +558,15 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const importers = lockfileRecords(input.context.legacyAdapterRoot());
   const lockfileSync = judgeByImporter(input.context, importers, inventory, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
   // GitLab #3374: what a covered manifest's lockfile entry leaves out is queried by declared range, as a manifest
-  // with no lockfile is, except what the lockfile and the current settings show is not installed. Kept apart from `lockfileLess`, which also roots the curated and supply-chain checks.
+  // with no lockfile is. Kept apart from `lockfileLess`, which also roots the curated and supply-chain checks.
   const leftOut = new Map(inventory.inputs.flatMap((entry) => entry.unlisted?.length ? [[entry.path, new Set(entry.unlisted)] as const] : []));
-  for (const unit of lockfileSync.filter((each) => each.leftOut && !each.dropped)) leftOut.set(unit.manifest, (leftOut.get(unit.manifest) ?? new Set()).add(unit.name));
-  const advisoryTargets = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory, leftOut);
+  for (const unit of lockfileSync.filter((each) => each.leftOut)) leftOut.set(unit.manifest, (leftOut.get(unit.manifest) ?? new Set()).add(unit.name));
+  const targets = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory, leftOut);
+  // The advisory rows of a name the covering lockfile's settings name as removed or ignored say so.
+  const advisoryTargets = { ...targets, manifests: targets.manifests.map((manifest) => {
+    const lockfile = manifest.leftOut ? inventory.inputs.find((entry) => entry.path === manifest.path)?.selectedBy : undefined;
+    return lockfile ? { ...manifest, namedAsRemoved: Object.keys(manifest.dependencies).filter((name) => importers.namesAsRemoved(lockfile, name)) } : manifest;
+  }) };
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
   const nestedManifests: NestedManifests = new Map();
   const { roots: curatedRoots, unrooted, unlistedMembers } = nestedCuratedRoots(input, inventory, nestedManifests, lockfileLess.manifests, rootLabels);
@@ -660,22 +665,29 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
 
 // GitLab #3268: what each lockfile records per importer, read once per lockfile. `lock.source` is the lockfile's path
 // from the scanned root, and a manifest's importer is its directory relative to the lockfile's.
-function lockfileRecords(scanRoot: string): (lock: Pick<ResolvedTree, "source" | "candidates">, manifest: string, declaration: Omit<ImporterDeclaration, "dir">) => ImporterRecord {
+function lockfileRecords(scanRoot: string): {
+  (lock: Pick<ResolvedTree, "source" | "candidates">, manifest: string, declaration: Omit<ImporterDeclaration, "dir">): ImporterRecord;
+  namesAsRemoved(lockfile: string, name: string): boolean;
+} {
   const read = new Map<string, LockfileImporters>();
-  return (lock, manifest, declaration) => {
+  const of = (lockfile: string): LockfileImporters => {
+    let records = read.get(lockfile);
+    if (!records) {
+      records = readLockfileImporters(scanRoot, lockfile);
+      read.set(lockfile, records);
+    }
+    return records;
+  };
+  const recordOf = (lock: Pick<ResolvedTree, "source" | "candidates">, manifest: string, declaration: Omit<ImporterDeclaration, "dir">): ImporterRecord => {
     // Reading a client's lockfile must never end the scan: a failure leaves the declaration named, not judged.
     try {
-      let records = read.get(lock.source);
-      if (!records) {
-        records = readLockfileImporters(scanRoot, lock.source);
-        read.set(lock.source, records);
-      }
       const dir = posix.relative(posix.dirname(lock.source), posix.dirname(manifest));
-      return records.recordFor({ ...declaration, dir: dir === "." ? "" : dir }, lock.candidates.get(declaration.name) ?? []);
+      return of(lock.source).recordFor({ ...declaration, dir: dir === "." ? "" : dir }, lock.candidates.get(declaration.name) ?? []);
     } catch {
       return { state: "uncertain" };
     }
   };
+  return Object.assign(recordOf, { namesAsRemoved: (lockfile: string, name: string): boolean => of(lockfile).namesAsRemoved?.(name) === true });
 }
 
 // The declared claims `supplyPopulation` does not list (it reads no peerDependencies, and nothing without a root manifest).
