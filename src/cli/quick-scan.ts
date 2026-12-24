@@ -70,7 +70,7 @@ import { buildHealthScorecard, type HealthDimension, type HealthScorecard, type 
 import { comparedFilesByFormat, duplicationSummary, jscpdToFindings } from "../quality-scan.js";
 import { productSourceInventoryForTarget } from "../source-inventory.js";
 import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
-import { buildQuickScanReport, selectGradedFindings, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
+import { buildQuickScanReport, selectGradedFindings, selectScorecardM5Rows, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
 import { toSarif } from "../sarif.js";
 import { loadValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import type { Finding } from "../findings.js";
@@ -904,7 +904,7 @@ async function main(): Promise<void> {
   });
   const m5JsFiles = m5Receipt.populations.find((population) => population.language === "javascript/typescript")?.examined.count ?? 0;
   const m5SourceAssessment = {
-    reviewFindings: rawFindings.filter((finding) => finding.taxonomy.startsWith("M5 — ")),
+    reviewFindings: selectScorecardM5Rows(rawFindings),
     kloc: m5ExaminedSources.filter((source) => sourceLanguage(source.path) === "javascript/typescript")
       .reduce((lines, source) => lines + source.text.split("\n").filter((line) => line.trim() !== "").length, 0) / 1000,
     examinedFiles: m5ExaminedSources.length,

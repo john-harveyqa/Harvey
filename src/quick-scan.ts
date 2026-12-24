@@ -248,6 +248,12 @@ export function selectIndicators(findings: Finding[]): Finding[] {
   return findings.filter((f) => f.precisionTier === "review" && f.category === INDICATOR_CATEGORY);
 }
 
+// The M5 rows quick-scan hands the scorecard, which counts and lists them in its M5 section. One selector for both
+// readers, so what the scorecard shows is never also counted as left out (GitLab #2637).
+export function selectScorecardM5Rows(findings: readonly Finding[]): Finding[] {
+  return findings.filter((f) => f.taxonomy.startsWith("M5 — "));
+}
+
 // M6 "looks hand-rolled" indicators (#267) — the second non-grading indicators section, same
 // #227 framing as the RLS/authz one: descriptive, hedged, never a verdict, never in the grade.
 // Keyed on the taxonomy prefix the detectors (src/detectors/handrolled.ts) and their language
@@ -417,7 +423,7 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const dependencyRollups = rollUpDependencyAdvisories(nonGrading.filter(isDependencyAdvisoryRow), findings, (f) => toDiagnosis(f, unlocked));
   const indicators = selectIndicators(findings);
   const handrolled = rollupHandrolled(findings);
-  const shownElsewhere = new Set([...indicators, ...selectHandrolledIndicators(findings), ...unconfirmed]);
+  const shownElsewhere = new Set([...indicators, ...selectHandrolledIndicators(findings), ...unconfirmed, ...selectScorecardM5Rows(findings)]);
   const { grade, score } = computeGrade(graded);
   const m1AssessmentGap = opts.m1AssessmentGap || (opts.m1SourcePopulation?.productJsTs.files === 0
     ? `No JS/TS product source was inspected by the mechanical scan. ${opts.m1SourcePopulation.provenance} ${opts.m1SourcePopulation.falsifier}`
@@ -440,9 +446,9 @@ export function buildQuickScanReport(findings: Finding[], opts: {
     indicators: indicators.map((f) => toDiagnosis(f, unlocked)),
     handrolled,
     sample: sample ? toDiagnosis(sample, true) : null,
-    // Heuristic signals kept out of the grade. Indicators (both kinds) are surfaced rather
-    // than merely counted, so they aren't part of this "excluded" tally. A row with no
-    // row saying what was not assessed is not a signal, whatever tier it carries (GitLab #2637).
+    // Heuristic signals kept out of the grade. A row the report shows elsewhere (indicators, untested matches, the
+    // M5 section) is not part of this "excluded" tally, and a row saying what was not assessed is not a signal,
+    // whatever tier it carries (GitLab #2637).
     reviewTierExcluded: findings.filter((f) => f.precisionTier === "review" && !shownElsewhere.has(f) && f.confidence !== "N/A" && f.category !== "Coverage").length,
     locked: !unlocked,
     gated: unlocked ? [] : GATED_CAPABILITIES,

@@ -1,7 +1,14 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { CoverageClass, Finding } from "../findings.js";
 import { buildHealthScorecard, type HealthDimension } from "../health-scorecard.js";
-import { renderScorecard } from "./quick-scan.js";
+import { buildQuickScanReport, selectScorecardM5Rows } from "../quick-scan.js";
+import { egressSentences, egressSnapshot } from "../scan/egress.js";
+import { MechanicalScanContext } from "../scan/mechanical-context.js";
+import { runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
+import { render, renderScorecard } from "./quick-scan.js";
 
 describe("quick-scan scorecard consumer", () => {
   it("renders a wholly unsupported M9 scope as unassessed with no earned grade", () => {
@@ -244,5 +251,48 @@ describe("M1 in the free scorecard is marked partial by its own core-not-run row
   it("counts a row declared once per instance once", () => {
     const m1 = cardOf([m1Row("M1-CORE", "core-not-run"), m1Row("M1-CORE", "core-not-run")]).dimensions.find((d) => d.module === "M1")!;
     expect(m1.notAssessedRows).toBe(1);
+  });
+});
+
+describe("quick-scan free report: what it counts and says it sent out", () => {
+  const scorecard = (m5Rows: Finding[]) => buildHealthScorecard({
+    m1: { grade: "A", score: 100, gradedCount: 0, indicatorCount: 0 },
+    sources: [{ path: "index.ts", text: "export const one = 1;\n" }],
+    kloc: 1,
+    handrolledClasses: 0,
+    handrolledTotal: 0,
+    m5SourceAssessment: { reviewFindings: m5Rows, kloc: 1, examinedFiles: 2, gradedFiles: 1, scope: "two files" },
+  });
+
+  // GitLab #2637: a row the M5 section lists was not left out.
+  it("counts no M5 review-tier row the scorecard lists as a signal left out", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m5-shown-"));
+    try {
+      writeFileSync(join(dir, "index.ts"), "export const one = 1;\n");
+      writeFileSync(join(dir, "job.py"), "def run():\n    try:\n        work()\n    except Exception:\n        pass\n");
+      const context = new MechanicalScanContext(dir);
+      const { findings } = runRegisteredMechanicalDetectors(context, { handrolledIndicators: true });
+      context.dispose();
+      const shown = selectScorecardM5Rows(findings).filter((row) => row.precisionTier === "review" && row.confidence !== "N/A");
+      expect(shown.map((row) => row.location)).toEqual([expect.stringContaining("job.py")]);
+      const report = buildQuickScanReport(findings);
+      expect(report.reviewTierExcluded).toBe(0);
+      const text = render(report, scorecard(selectScorecardM5Rows(findings)));
+      expect(text).toContain("job.py");
+      expect(text).not.toContain("lower-confidence signal");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #2898: the banner no longer says nothing left the machine, and the run's account is printed.
+  it("prints what the run sent out, not that nothing left the machine", () => {
+    const dataSent = egressSentences(egressSnapshot(), false);
+    const text = render({ ...buildQuickScanReport([]), dataSent }, scorecard([])).replace(/\s+/g, " ");
+    expect(text).not.toContain("No source code left your machine");
+    expect(text).not.toContain("Ran 100% locally");
+    expect(text).toContain("The scan ran on this machine and your source files were not uploaded. What this run sent out (requests that failed are counted too):");
+    expect(dataSent).toHaveLength(3);
+    for (const sentence of dataSent) expect(text).toContain(sentence);
   });
 });
