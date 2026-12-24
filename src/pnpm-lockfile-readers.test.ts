@@ -19,6 +19,7 @@ const REVIEWED: Record<string, string> = {
   "sbom.ts#(module): parseYaml(text)": "asks whether a lockfile is empty; a second document makes the parse throw, and the caller answers that it is not proven empty",
   "sbom.ts#pnpmLockfileDocuments: parseAllDocuments(plain)": "the splitter itself",
   "sbom.ts#pnpmRanges: parseYaml(text)": "called once, by parsePnpmLock, with the project document",
+  "workspaces.ts#parseWorkspaceGlobs: parseYaml(text)": "pnpm-workspace.yaml, not the lockfile",
 };
 
 const PARSERS = new Set(["parse", "parseDocument", "parseAllDocuments"]);
@@ -84,7 +85,9 @@ describe("first-party readers of a pnpm lockfile (GitLab#3367)", () => {
       .map((path) => ({ path, text: readFileSync(join(root, path), "utf8") })).filter(({ text }) => /pnpm-lock/.test(text) && /["'`]yaml["'`]/.test(text));
     expect(files.map(({ path }) => path)).toEqual(expect.arrayContaining(["sbom.ts", "scan/dep-review-queue.ts", "scan/importer-declarations.ts", "scan/lockfile-artifact-source.ts"]));
     const unsplit = files.flatMap(({ path, text }) => unsplitParses(text).map((parse) => `${path}#${parse}`));
-    expect(unsplit.sort()).toEqual(Object.keys(REVIEWED).sort());
+    // A reviewed parse is asked for only while its file names the lockfile, which is what brings the file in here.
+    const named = new Set(files.map(({ path }) => path));
+    expect(unsplit.sort()).toEqual(Object.keys(REVIEWED).filter((key) => named.has(key.slice(0, key.indexOf("#")))).sort());
   });
 
   const read = `function read(text: string) { const lock = `;
