@@ -352,6 +352,21 @@ describe("an app folder's name is printed redacted and encoded, and stays the ke
     expect(m4).toMatchObject({ instance: name, reason: `apps/w%E2%80%AEb was skipped${said}`, notes: [`see apps/w%E2%80%AEb${said}`], detail: expect.stringContaining("read <target>/apps/w%E2%80%AEb") });
   });
 
+  it("inserts a folder name as literal text in a row's own detail and reason", async () => {
+    const targetDir = makeTarget({ "package.json": pkg("mono") });
+    const [name, label] = ["apps/w\u202Eb$&$$", "apps/w%E2%80%AEb$&$$"];
+    const quoting = runners.map((runner) => runner.module === "M4" ? { ...runner, run: (): ProbeResult[] => [{ kind: "examined", instance: name, unitsExamined: 1, scope: "files", detail: `read ${name}`, reason: `${name} was skipped`, findings: [] }] } : runner);
+    const { recorded } = await runAudit(quoting, { targetDir, env: ENV, apps: [], exec: async () => ({ ok: true, output: "" }), exists: () => false });
+    const m4 = recorded.find((r) => r.module === "M4")!;
+    expect(m4.detail).toContain(`read ${label} [`);
+    expect(m4.reason).toContain(`${label} was skipped (`);
+    const { coverage } = deriveCoverage(recorded, ENV, []);
+    const console_ = formatAuditCoverage(buildAuditCoverage(recorded, ENV));
+    for (const text of [m4.detail, m4.reason, console_, JSON.stringify(coverage), JSON.stringify(toSarif([], { coverage }))]) {
+      expect(text).not.toContain("\u202E");
+    }
+  });
+
   it("keeps two names that print alike apart when derived statuses are written back", () => {
     const [first, second] = [`apps/${token("x")}`, `apps/${token("y")}`];
     const entries = [first, second].map((instance) => ({ module: "M4" as const, status: "ran" as const, instance }));
@@ -389,6 +404,16 @@ describe("a printed app label does not break what pairs findings with rows (GitL
     const sarif = JSON.stringify(toSarif(findings, { coverage }));
     expect(sarif).toContain(`[${label}]: partial`);
     expect(sarif).not.toContain("[packages/@acme/api]: partial");
+  });
+
+  it("inserts a folder name as literal text in a demoted row's reason", async () => {
+    const [dir, label] = ["packages/@acme/my web$&$$", "packages/@acme/my%20web$&$$"];
+    const { recorded, coverage } = await noticed([dir, "packages/@acme/api"]);
+    const row = coverage.find((r) => r.module === "M9" && r.instance === label)!;
+    expect(row.reason).toContain(`M9-NOTRUN-00@${label}`);
+    for (const text of [row.reason, formatAuditCoverage(buildAuditCoverage(recordedWithDerivedStatuses(recorded, coverage), ENV)), JSON.stringify(toSarif([], { coverage: coverage.map((r) => ({ ...r, notices: [] })) }))]) {
+      expect(text).not.toContain("my web");
+    }
   });
 
   it("prints the name in the row for a notice that matches no app", async () => {

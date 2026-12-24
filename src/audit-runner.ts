@@ -672,7 +672,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       const rowText = (text: string): string => {
         const written = clientText(text);
         if (!outcome.instance || printed === outcome.instance || !written.includes(outcome.instance)) return written;
-        return `${written.replaceAll(outcome.instance, printed!)} (The app folder name here is printed encoded or redacted, so a quoted command that names it does not run as written.)`;
+        return `${written.replaceAll(outcome.instance, () => printed!)} (The app folder name here is printed encoded or redacted, so a quoted command that names it does not run as written.)`;
       };
       recorded.push(
         outcome.status === "requires-live-run"

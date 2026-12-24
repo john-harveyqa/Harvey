@@ -47,7 +47,7 @@ export function printedCoverage(rows: readonly CoverageRow[]): CoverageRow[] {
     if (!row.instance) return row;
     const instance = printedTreeName(row.instance, held);
     // A demoted row's reason names its notices by id.
-    return { ...row, instance, ...(row.reason && instance !== row.instance ? { reason: row.reason.replaceAll(row.instance, instance) } : {}) };
+    return { ...row, instance, ...(row.reason && instance !== row.instance ? { reason: row.reason.replaceAll(row.instance, () => instance) } : {}) };
   });
 }
 
