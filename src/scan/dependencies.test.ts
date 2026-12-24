@@ -332,7 +332,6 @@ describe("curated axios and undici interim workarounds carry their advisory's co
     ["GHSA-g987-ghpm-49w8", "axios", "1.20.0", ["ASCII/Punycode", "compressed form", "does not apply Node's native environment proxying"]],
     ["GHSA-wwgw-vggh-5g74", "axios", "1.20.0", ["on a process that depends on `proxy: false`"]],
     ["GHSA-96x6-9jq2-jqcp", "axios", "1.20.0", ["hand-set", "on a request that follows redirects"]],
-    ["GHSA-6746-99mh-37fc", "axios", "1.20.0", ["fetch adapter with `config.signal`"]],
     ["GHSA-2m9r-3c99-8x45", "axios", "1.20.0", ["large numeric path components"]],
     ["GHSA-hxh7-q3v4-r388", "axios", "1.20.0", ["untrusted object"]],
     ["GHSA-r7r7-378m-mqq3", "axios", "1.20.0", ["every nonzero `maxRate` component", "0 disables throttling"]],
@@ -366,7 +365,7 @@ describe("axios repository advisories, curated while OSV carries no record", () 
   const pollution = "CVE-2026-144328";
   const want = (...ghsas: string[]) => ghsas.map((g) => (g.startsWith("CVE-") ? `DEP-${g}` : `DEP-GHSA-${g}`)).sort();
   const npm = "37m8-qm4g-gxcg", noProxy = "g987-ghpm-49w8", native = "wwgw-vggh-5g74";
-  const redirect = "96x6-9jq2-jqcp", unsub = "6746-99mh-37fc", formData = "2m9r-3c99-8x45", multipart = "hxh7-q3v4-r388", rate = "r7r7-378m-mqq3";
+  const redirect = "96x6-9jq2-jqcp", formData = "2m9r-3c99-8x45", multipart = "hxh7-q3v4-r388", rate = "r7r7-378m-mqq3";
   const line1 = [noProxy, native, redirect, formData, multipart, rate, pollution];
 
   it.each([
@@ -384,8 +383,8 @@ describe("axios repository advisories, curated while OSV carries no record", () 
     ["0.36.0", []],
     ["1.0.0", line1],
     ["1.7.5", line1],
-    ["1.7.6", [...line1, unsub]],
-    ["1.20.9", [...line1, unsub]],
+    ["1.7.6", line1],
+    ["1.20.9", line1],
     ["1.21.0", [pollution]],
     ["1.21.1", [pollution]],
     ["1.22.0", []],
@@ -418,7 +417,7 @@ describe("axios repository advisories, curated while OSV carries no record", () 
   });
 
   it("reaches the report at high tier with the advisory's own fix text", () => {
-    for (const ghsa of [native, redirect, unsub, formData, multipart, rate]) {
+    for (const ghsa of [native, redirect, formData, multipart, rate]) {
       const row = checkKnownDependencyCVEs({ axios: "1.7.6" }).find((f) => f.id === `DEP-GHSA-${ghsa}`);
       expect(row?.precisionTier).toBe("high");
       expect(row?.severity).toBe("High");
@@ -432,7 +431,6 @@ describe("axios repository advisories, curated while OSV carries no record", () 
     expect(lines(`GHSA-${noProxy}`)).toEqual([["0.19.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
     expect(lines(`GHSA-${native}`)).toEqual([["0.17.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
     expect(lines(`GHSA-${redirect}`)).toEqual([["0.25.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
-    expect(lines(`GHSA-${unsub}`)).toEqual([["1.7.6", "1.21.0"]]);
     expect(lines(`GHSA-${formData}`)).toEqual([["0.28.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
     expect(lines(`GHSA-${multipart}`)).toEqual([["0.27.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
     expect(lines(`GHSA-${rate}`)).toEqual([["1.0.0", "1.21.0"]]);

@@ -186,6 +186,7 @@ const SECURITY: Record<string, [string, string | null]> = {
   // #934: still a hard-coded credential FACT (same CWE) — the doc/example-context taxonomy only
   // changes the exploitability prior and the grading route, not the weakness class.
   "Committed credential — docs/example context": ["798", "A07"],
+  "Committed credential — unconfirmed pattern match, not tested": ["798", "A07"],
   // GitLab #1715: the same fact in test, dev-tooling or marked-placeholder context; same weakness class.
   "Committed credential — test, dev-tooling or marked-placeholder context": ["798", "A07"],
   "Supabase service_role key hardcoded as a JWT literal (service-role-literal)": ["798", "A07"],
@@ -473,6 +474,8 @@ const NO_CWE: { match: (t: string) => boolean; reason: string }[] = [
   // matches deliberately not graded (public-by-design keys, sample/template paths); the second
   // states that TruffleHog ran verified-only and gitleaks never walked history.
   { match: (t) => t.endsWith("— suppressed by allowlist") || t.endsWith("— scope of assessment"), reason: "suppression count / scope disclosure — states what was deliberately not graded, not a weakness found" },
+  // GitLab #2898: the account of what a run sent out describes the run, not the target.
+  { match: (t) => t === "Data handling — what left the scanning machine", reason: "account of what the scan sent from the scanning machine — states what the run did, not a weakness found" },
   // Supply-chain / dependency posture — the weakness lives in the third-party component; a per-CVE
   // CWE (when OSV provides one) travels on the individual finding, not this taxonomy label.
   { match: (t) => /^(Known-vulnerable|Known-malicious|Slopsquatted|Possible typosquat|Unpinned|Non-registry|Install lifecycle|Missing lockfile|Lockfile out of sync|Copyleft|Unknown\/missing dependency|EOL framework|EOL runtime interpreter)/.test(t), reason: "supply-chain / dependency-posture signal — a per-CVE CWE (when available from OSV) travels on the individual finding, not this taxonomy label" },

@@ -63,6 +63,27 @@ describe("quick-scan SBOM shipping export (#2059)", () => {
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
 
+// GitLab #2637 and #2898: the free report over one real scan that produces both findings and coverage rows.
+describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — what the free report counts and says it sent out", () => {
+  it("counts no coverage row as a signal, and states that no credential was sent when testing was not agreed", async () => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-quick-trust-"));
+    dirs.push(target);
+    mkdirSync(join(target, "src"));
+    // Assembled from parts so no credential-shaped literal is committed.
+    writeFileSync(join(target, "src", "pay.js"), `const k = "${["sk", "live", "4eC39HqLyjWDarjtT1zdp7dc"].join("_")}";\n`);
+    const json = join(target, "report.json");
+    const raw = join(target, "raw.json");
+    await run([CLI, "--dir", target, "--json", "--out", json, "--findings-out", raw]);
+    const report = JSON.parse(readFileSync(json, "utf8")) as { reviewTierExcluded: number; dataSent: string[]; indicators: unknown[] };
+    const rows = JSON.parse(readFileSync(raw, "utf8")) as Finding[];
+    expect(rows.filter((row) => row.precisionTier === undefined).length).toBeGreaterThan(2);
+    expect(report.reviewTierExcluded).toBe(rows.filter((row) => row.precisionTier === "review").length - report.indicators.length);
+    expect(report.dataSent[0]).toBe("Credential testing was off: no password, API key or token found in your code was sent anywhere to be tested.");
+    expect(rows.find((row) => row.id === "SEC-EGRESS-00")?.evidence).toBe(report.dataSent.join(" "));
+    expect(rows.find((row) => row.id === "SEC-SCOPE-00")?.evidence).toContain("ran with --no-verification");
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+});
+
 describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — no scratch-scope path leaks into client-facing output (#933)", () => {
   // Drives the real mechanical scan (semgrep/trufflehog/gitleaks/osv-scanner) as a child process,
   // so vitest's 5s default is far too short. 30s was too short too: #1125 is this file blowing that
@@ -76,7 +97,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — no scratch-sco
   // more headroom.
   it("does not leak the harvey-scan-scope-* mkdtemp prefix into the rendered report", async () => {
     const { stdout } = await run([CLI, "--dir", CALIBRATION]);
-    expect(stdout).toMatch(/verified hygiene issue/); // sanity: the calibration fixture DOES produce findings
+    expect(stdout).toMatch(/\d+ hygiene issues?:/); // sanity: the calibration fixture DOES produce findings
     expect(stdout).not.toMatch(SCRATCH_PREFIX);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 

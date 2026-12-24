@@ -563,11 +563,11 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       grade: input.m1.grade,
       score: input.m1.score,
       count: input.m1.gradedCount,
-      measure: `${input.m1.gradedCount} mechanically-verified hygiene issue(s)`,
+      measure: `${input.m1.gradedCount} mechanically-detected hygiene issue(s)`,
       scope:
         "Mechanically-verifiable hygiene only — dependency, secret and dangerous-config classes. " +
         "Tenant isolation and authorization are NOT graded from source; they ride as indicators below " +
-        `(${input.m1.indicatorCount}) and are confirmed or cleared only by the deep scan. Severity-weighted, not density: one verified Critical is an F.`,
+        `(${input.m1.indicatorCount}) and are confirmed or cleared only by the deep scan. Severity-weighted, not density: one Critical is an F.`,
       ...(input.m1.findings ? { evidence: rollupExamples(input.m1.findings) } : {}),
       ...coverageFields(m1Parts),
       ...partialFields(m1Parts.core),
@@ -646,7 +646,16 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       ?? "Unused/unreachable code and machine-authored slop, from your source. A count, not a judgment call — no verification needed.";
     const reviewScope = " Bounded source-rule signals marked review-tier are shown as evidence but excluded from the density grade until triaged.";
     if (assessment?.examinedFiles === 0) {
-      dimensions.push(notAssessedRow(spec("M5"), scope, "provide supported authored product source files for the M5 source rules"));
+      const row = notAssessedRow(spec("M5"), scope, "provide supported authored product source files for the M5 source rules");
+      // GitLab #2637: a check that reads other files (unused CSS) still reports here. M5 stays not assessed, and the row
+      // carries what was found, which the free report no longer counts anywhere else (selectScorecardM5Rows).
+      dimensions.push(reviewDefects.length === 0 ? row : {
+        ...row,
+        count: reviewDefects.length,
+        measure: `${reviewDefects.length} lower-confidence finding(s), listed below and not graded`,
+        scope: "This scan found no source files that its dead-code checks can read, so dead code is not assessed here and gets no grade. One check that reads other files, the unused-CSS check on your stylesheets, did run; what it found is listed below as lower-confidence findings for the deep scan to confirm.",
+        evidence: rollupExamples(reviewDefects),
+      });
     } else if (assessment?.gradedFiles === 0) {
       dimensions.push({
         ...spec("M5"),

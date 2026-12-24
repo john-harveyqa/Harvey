@@ -5,6 +5,7 @@
 //       [--out coverage.json] [--findings-out engagement.json] [--sarif-out findings.sarif]
 //       [--sbom-out sbom.json] [--meta meta.json]
 //       [--semgrep-registry-dir <restored-snapshot>]
+//       [--verify-credentials]   the client agreed to live testing of found credentials (GitLab #2898); off without it
 //       [--readiness-plan-out readiness-plan.json]
 //       [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json --readiness-allow-target-install]
 //       [--artifacts-dir dir] [--supabase <project-ref>]... [--allow-target-install]
@@ -194,6 +195,7 @@ const readinessExecuteOut = flagValue("--readiness-execute-out");
 const readinessValidationOut = readinessExecuteOut ? `${readinessExecuteOut}.validation.json` : undefined;
 const readinessAuthorizations = flagValue("--readiness-authorizations");
 const readinessAllowTargetInstall = args.includes("--readiness-allow-target-install");
+const verifyCredentials = args.includes("--verify-credentials");
 const artifactsDir = flagValue("--artifacts-dir");
 const journeyRun = flagValue("--journey-run");
 const journeyAuthorization = flagValue("--journey-authorization");
@@ -349,7 +351,7 @@ const stubCheck = args.includes("--stub-check") ? { ...(stubTestCmd ? { testCmd:
 // The assembly branch is before discovery, probing and execution. Tier flags authorize fresh
 // execution; importing existing evidence never needs them and refuses them to avoid ambiguity.
 if (assembleDir) {
-  const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--checkout-root", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations", "--readiness-allow-target-install", "--semgrep-registry-dir", "--journey-run", "--journey-authorization", "--journey-confirmation", "--stub-check", "--test-cmd"].filter((flag) => args.includes(flag));
+  const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--checkout-root", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations", "--readiness-allow-target-install", "--semgrep-registry-dir", "--journey-run", "--journey-authorization", "--journey-confirmation", "--verify-credentials", "--stub-check", "--test-cmd"].filter((flag) => args.includes(flag));
   if (incompatible.length) { console.error(`--assemble cannot be combined with execution/discovery flags: ${incompatible.join(", ")}`); process.exit(2); }
   try {
     await deliverAuditReplay({ target: targetDir, bundle: resolve(assembleDir), findingsOut, coverageOut: outPath, sarifOut, sbomOut, htmlOut, pdfOut, metaPath, baselinePath, baseline, conservationOut: flagValue("--conservation-out"), configPath: flagValue("--replay-config"), manifestSha256: flagValue("--replay-manifest-sha256") });
@@ -508,6 +510,7 @@ const ctx: RunContext = {
   targetDir,
   env,
   ...(semgrepRegistry ? { semgrepRegistry } : {}),
+  ...(verifyCredentials ? { verifyCredentials } : {}),
   exec: async (command, argv, options) => {
     const launchCwd = resolve(options?.cwd ?? process.cwd());
     const launchEnvironment = Object.fromEntries(Object.entries({ ...process.env, ...options?.env }).filter((entry): entry is [string, string] => entry[1] !== undefined));

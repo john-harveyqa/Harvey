@@ -33,6 +33,7 @@ import { mechanicalFinding } from "./common.js";
 import { declaredSpecForReport } from "../sbom.js";
 import { curatedAdvisoryIds, osvImpact, osvVulnerableFunctions, relateMaliciousRecords, resolveOsvSeverity, upstreamRefs, type OsvInputInventory, type OsvVulnerability } from "./dependencies.js";
 import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, EXACT_PIN_UNCHECKED_LEFT_OUT, osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
+import { recordEgress } from "./egress.js";
 
 // ---- version algebra (npm semver, the subset a manifest specifier and an OSV event can carry) ----
 
@@ -356,6 +357,7 @@ export function liveManifestAdvisorySource(fetchImpl: typeof fetch = fetch): Man
     provenance: `queried live at engagement time (${OSV_QUERY_URL}; framework dependency specs from ${NPM_REGISTRY})`,
     attempted: `attempted live at engagement time (${OSV_QUERY_URL}; framework dependency specs from ${NPM_REGISTRY})`,
     async advisories(name) {
+      recordEgress("osv-query", name);
       const vulns: OsvVulnerability[] = [];
       let pageToken: string | undefined;
       for (let page = 0; page < 50; page++) {
@@ -368,6 +370,7 @@ export function liveManifestAdvisorySource(fetchImpl: typeof fetch = fetch): Man
       throw new Error(`OSV query for npm/${name} did not finish within 50 pages`);
     },
     async dependencySpecs(name, version) {
+      recordEgress("npm-registry", `${name}@${version}`);
       const body = await fetchJson(fetchImpl, `${NPM_REGISTRY}/${name.replace("/", "%2F")}/${version}`);
       if (!record(body)) throw new Error(`npm registry returned a malformed manifest for ${name}@${version}`);
       const specs = (section: unknown): Record<string, string> | undefined => record(section) ? Object.fromEntries(Object.entries(section).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : undefined;

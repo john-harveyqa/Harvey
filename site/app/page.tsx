@@ -710,7 +710,7 @@ export default function Home() {
                 <li><Check />All ten modules, reviewed with real verdicts</li>
                 <li><Check />Live database: RLS, Supabase advisors, prod-vs-migration drift</li>
                 <li><Check />PII protection verified in production<PiiMark /></li>
-                <li><Check />Read-only access — nothing stood up; logins found in your code are tested (<a href="/data-handling#who-receives-your-data">what that contacts</a>)</li>
+                <li><Check />Read-only access — nothing stood up; logins found in your code are tested only if you agree (<a href="/data-handling#who-receives-your-data">what that contacts</a>)</li>
               </ul>
               <a href="#scan" className="btn btn-ghost">
                 Start with a free scan

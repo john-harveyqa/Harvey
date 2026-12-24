@@ -40,7 +40,7 @@ const faq = [
   },
   {
     q: "Do you need access to my database?",
-    a: "Not for the free scan — it runs on source only, no credentials. Only the Connected and Full tiers read your production database, and only read-only. The Full-tier pen-test runs against a copy Harvey stands up on its own machines, never against your production. Paid audits also test any database or other login found in your code by connecting to the server it names; the data-handling page (harvey-qa.com/data-handling) lists what each tier contacts.",
+    a: "Not for the free scan — it runs on source only, no credentials. Only the Connected and Full tiers read your production database, and only read-only. The Full-tier pen-test runs against a copy Harvey stands up on its own machines, never against your production. If you agree to credential testing, paid audits also test any database or other login found in your code by connecting to the server it names; the data-handling page (harvey-qa.com/data-handling) lists what each tier contacts.",
   },
   {
     q: "What if my app was built with Lovable, Bolt, Cursor, or v0?",

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runEntry } from "../cli/run-entry-test-support.js";
 import { checkKnownDependencyCVEs, CURATED_CLAIMS, type CuratedClaim } from "./dependencies.js";
 
 // GitLab #3262: a release published after a vendor's inclusive `lastAffected` and before the first `fixed`
@@ -106,5 +107,36 @@ describe("curated ranges: the releases between lastAffected and fixed", () => {
     for (const short of [{ pkg: ["1.2.0"] }, {}] as Record<string, string[]>[]) {
       expect(judgeGaps([range], short, () => true, []).problems).toEqual([expect.stringContaining("do not include its fix 2.0.0")]);
     }
+  });
+});
+
+describe("capture-curated-releases CLI entry", () => {
+  afterEach(() => {
+    vi.doUnmock("node:fs");
+    vi.unstubAllGlobals();
+  });
+  const run = async (status: number) => {
+    const writes: string[] = [];
+    const asked: string[] = [];
+    vi.doMock("node:fs", async (original) => ({ ...(await original<object>()), mkdirSync: () => {}, writeFileSync: (_path: string, text: string) => { writes.push(text); } }));
+    vi.stubGlobal("fetch", async (url: string | URL) => {
+      asked.push(decodeURIComponent(String(url).split("/").at(-1)!));
+      return new Response(JSON.stringify({ versions: { "1.0.0": {} } }), { status });
+    });
+    const result = await runEntry(() => import("../cli/capture-curated-releases.js"), [], () => writes.length > 0);
+    return { ...result, writes, asked };
+  };
+
+  it("records the releases of exactly the packages with a vendor lastAffected bound", async () => {
+    const bounded = [...new Set(CURATED_CLAIMS.filter((claim) => claim.lastAffected !== undefined).map((claim) => claim.pkg))].sort();
+    const result = await run(200);
+    expect(result.asked).toEqual(bounded);
+    expect((JSON.parse(result.writes[0]!) as { packages: unknown }).packages).toEqual(Object.fromEntries(bounded.map((name) => [name, ["1.0.0"]])));
+  });
+
+  it("writes nothing and exits 1 when the registry refuses, so an old capture is not replaced by a partial one", async () => {
+    const result = await run(500);
+    expect([result.code, result.writes]).toEqual([1, []]);
+    expect(result.err).toContain("HTTP 500");
   });
 });

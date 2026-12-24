@@ -110,14 +110,14 @@ export function vendorVerifiedDetectors(): string[] {
 export function freeScanCredentialTesting(): FreeScanCredentialTesting {
   return {
     trufflehogVersion: TRUFFLEHOG_DETECTOR_LIST.trufflehogVersion,
-    tested: "API keys and tokens, tested against the service that issued them",
+    tested: "API keys and tokens, tested against the service that issued them, once you agree to credential testing",
     testedDetectorCount: vendorVerifiedDetectors().length,
     reportedFoundNotTested: (Object.keys(KIND_LABELS) as UntestedKind[]).map((kind) => ({
       kind,
       label: KIND_LABELS[kind],
       detectors: connectToHostDetectors().filter((name) => CONNECT_TO_HOST_DETECTORS[name]!.kind === kind),
     })),
-    paidEngagements: "test every credential found, including these, which means connecting to the host the code names",
+    paidEngagements: "once you agree to credential testing, test every credential found, including these, which means connecting to the host the code names",
   };
 }
 

@@ -1,9 +1,11 @@
 // src/review-replay-cases.json is public, and a case's text is mostly reduced from private text
 // (GitLab #3410). Every value below is made up by hand; digest, revision and key shapes are built at run
 // time so this file holds none.
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { runEntry } from "./cli/run-entry-test-support.js";
 import { privacyCounts, privacyDrift, privacyHits, type PrivacyCounts, type PrivacyRule } from "./review-replay-privacy.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -144,5 +146,28 @@ describe("the committed cases", () => {
     const counts = privacyCounts(readFileSync(join(ROOT, "src", "review-replay-cases.json"), "utf8"));
     const { excused } = JSON.parse(readFileSync(join(ROOT, "review-replay-privacy.baseline.json"), "utf8")) as { excused: PrivacyCounts };
     expect(privacyDrift(counts, excused)).toEqual({ over: [], under: [] });
+  });
+});
+
+describe("replay-case-privacy CLI entry", () => {
+  it("fails on unexcused private text, and --update-baseline creates a baseline but never raises one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "replay-privacy-"));
+    const cases = join(dir, "cases.json");
+    const baseline = join(dir, "baseline.json");
+    const write = (notes: number): void => writeFileSync(cases, JSON.stringify({ cases: [{ id: "made-up", intent: Array.from({ length: notes }, (_, i) => `posted as note ${1234567890 + i} on the issue`).join("; ") }] }));
+    const run = (...extra: string[]) => runEntry(() => import("./cli/replay-case-privacy.js"), ["--cases", cases, "--baseline", baseline, ...extra]);
+    try {
+      write(1);
+      expect((await run()).code).toBe(1);
+      expect(existsSync(baseline)).toBe(false);
+      expect((await run("--update-baseline")).code).toBe(0);
+      expect((await run()).code).toBe(0);
+      const excused = readFileSync(baseline, "utf8");
+      write(2);
+      expect((await run("--update-baseline")).code).toBe(1);
+      expect(readFileSync(baseline, "utf8")).toBe(excused);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

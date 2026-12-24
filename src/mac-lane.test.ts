@@ -1,7 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runEntry } from "./cli/run-entry-test-support.js";
 import { assessMacLane, enrollMacLane, readMacLaneHost, type MacLaneHost } from "./mac-lane.js";
 
 // The answer decides whether a session attempts work only the shared Mac can finish. Each wrong
@@ -72,5 +73,30 @@ describe("mac lane: is this session on the shared Mac", () => {
     const dir = home();
     writeFileSync(enrollMacLane(dir), "{}");
     expect(readMacLaneHost(dir).marker).toBe("{}");
+  });
+});
+
+describe("mac-lane CLI entry", () => {
+  afterEach(() => { vi.doUnmock("./mac-lane.js"); });
+  const run = (host: MacLaneHost, args: string[], enroll = vi.fn(() => "/marker")) => {
+    vi.doMock("./mac-lane.js", async (original) => ({ ...(await original<object>()), readMacLaneHost: () => host, enrollMacLane: enroll }));
+    return runEntry(() => import("./cli/mac-lane.js"), args);
+  };
+
+  it("exits 0 on the shared Mac and 1 elsewhere, with the reason, so a session hands the work off", async () => {
+    const yes = await run(sharedMac(), []);
+    expect([yes.code, yes.out.split("\n")[0]]).toEqual([0, "MAC LANE: yes. This session is on the enrolled shared Mac and may run:"]);
+    const no = await run(sharedMac({ platform: "linux" }), ["check"]);
+    expect(no.code).toBe(1);
+    expect(no.out).toContain("why: this host is linux, not macOS");
+  });
+
+  it("enrolls only a capable machine, and exits 2 on a command it does not know", async () => {
+    const enroll = vi.fn(() => "/marker");
+    expect((await run(sharedMac({ platform: "linux" }), ["enroll"], enroll)).code).toBe(1);
+    expect(enroll).not.toHaveBeenCalled();
+    expect((await run(sharedMac({ marker: undefined }), ["enroll"], enroll)).code).toBe(0);
+    expect(enroll).toHaveBeenCalledTimes(1);
+    expect((await run(sharedMac(), ["chek"])).code).toBe(2);
   });
 });

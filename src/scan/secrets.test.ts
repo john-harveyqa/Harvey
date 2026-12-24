@@ -65,6 +65,8 @@ import { MechanicalScanContext } from "./mechanical-context.js";
 import { buildQuickScanReport } from "../quick-scan.js";
 import { connectToHostDetectors, freeScanCredentialTesting } from "./trufflehog-verification-policy.js";
 import { routeTreeFramework } from "./route-tree-evidence.js";
+import { egressSentences, egressSnapshot, resetEgress } from "./egress.js";
+import { render } from "../cli/quick-scan.js";
 
 // Real `gitleaks 8.30.1` output against Harvey's OWN custom ruleset, captured from a planted-secret
 // corpus — NOT hand-written. See __fixtures__/gitleaks/PROVENANCE.md for the command, the builder,
@@ -463,9 +465,9 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     }
   };
 
-  it("a scan that names no tier runs free: no verifying TruffleHog run includes a connect-to-host detector", () => {
+  it("an agreed free run: no verifying TruffleHog run includes a connect-to-host detector", () => {
     withTree((dir) => {
-      scanSecrets(dir, dir);
+      scanSecrets(dir, dir, undefined, { verificationTier: "free" });
       const connect = new Set(connectToHostDetectors());
       const calls = truffleHogCalls();
       expect(calls.length).toBeGreaterThan(0);
@@ -477,19 +479,110 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     });
   });
 
-  it("only an explicit \"paid\" verifies connect-to-host detectors; any other value runs free", () => {
+  // GitLab #2898: without the client's agreement nothing is verified, so nothing credential-related leaves the machine.
+  it.each([["names no tier", undefined], ["names an unknown tier", "PAID"]])("a scan that %s verifies nothing and reports each hit as not tested", (_label, verificationTier) => {
     withTree((dir) => {
-      scanSecrets(dir, dir, undefined, { verificationTier: "PAID" as never });
-      expect(truffleHogCalls().some((args) => args.includes("--no-verification"))).toBe(true);
+      resetEgress();
+      const findings = scanSecrets(dir, dir, undefined, { verificationTier: verificationTier as never });
+      expect(truffleHogCalls()).toEqual([["--no-update", "filesystem", "--no-verification", "--results=unverified", "--json", dir]]);
+      expect(egressSnapshot()["credential-test"]).toEqual([]);
+      const row = findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1");
+      expect(row?.evidence).toContain("Found, not tested: credential testing was not switched on for this run");
+      expect(row?.evidence).toContain("It is unverified");
+      expect(findings.find((f) => f.id === "SEC-SCOPE-00")?.evidence).toContain("no credential it found was sent to any service");
+      expect(JSON.stringify(findings)).not.toContain("SENTINEL-RAW-VALUE");
+    });
+  });
+
+  it("without agreement a vendor key is listed by its detector's name and a publishable or anon key is only counted", () => {
+    const publishable = ["pk", "live", "51Habcdefgh12345678"].join("_");
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      expect(findings.filter((f) => f.id.startsWith("SEC-TH-UNTESTED-")).map((f) => f.title)).toEqual(["Credential found, not tested: Stripe"]);
+      expect(findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence).toContain("(TruffleHog Stripe, not tested)");
+    }, (dir, file) => [
+      { ...postgresHit(file), DetectorName: "Stripe", Raw: ["sk", "live", "notarealkeyvalue"].join("_") },
+      { ...postgresHit(join(dir, "server", "public.js")), DetectorName: "Stripe", Raw: publishable },
+    ]);
+  });
+
+  // GitLab #2898, review 286-R1-1: a keyword-near-a-hash match is listed, not graded, and nothing calls it verified.
+  it.each([
+    ["a lockfile integrity hash", "Circle", "yarn.lock"],
+    ["a workflow action pinned to a commit", "Circle", join(".github", "workflows", "ci.yml")],
+    ["an md5 in a lockfile", "Box", "yarn.lock"],
+    ["a keyword-only GitHub match", "Github", "yarn.lock"],
+  ])("without agreement %s (%s) leaves the grade at A and stays listed", (_shape, detector, path) => {
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      const report = buildQuickScanReport(findings);
+      expect(report).toMatchObject({ grade: "A", score: 100, total: 0, reviewTierExcluded: 0 });
+      expect(report.informational.map((row) => row.title)).toContain(`Credential found, not tested: ${detector}`);
+      expect(report.informational.find((row) => row.title.endsWith(detector))?.evidence).toContain("Not graded:");
+      const text = render(report);
+      expect(text).toContain(`Credential found, not tested: ${detector}`);
+      expect(text).not.toMatch(/verified hygiene|we verified/);
+    }, (dir) => [{ ...postgresHit(join(dir, path)), DetectorName: detector, Raw: "0123456789abcdef".repeat(2) + "01234567" }]);
+  });
+
+  it("without agreement a match carrying the issuer's prefix is graded, and the headline does not call it verified", () => {
+    withTree((dir) => {
+      const report = buildQuickScanReport(scanSecrets(dir, dir));
+      expect(report.findings.map((row) => row.title)).toEqual(["Credential found, not tested: Github"]);
+      expect(render(report)).toContain("1 hygiene issue: 1 High");
+    }, (_dir, file) => [{ ...postgresHit(file), DetectorName: "Github", Raw: ["ghp", "a1B2".repeat(9)].join("_") }]);
+  });
+
+  // Review 286-R1-3: the account says what the run did, whether it matched nothing, never started or confirmed a match.
+  it.each([
+    ["ran and matched nothing", { status: 0, signal: null, stdout: "" }, ["any API key or token the testing tool matched", "This run confirmed none as working."]],
+    ["did not start", { status: null, signal: null, stdout: "", error: Object.assign(new Error("spawn EACCES"), { code: "EACCES" }) }, ["the testing tool was not started, so nothing found in your code was sent"]],
+    ["started and was killed", { status: null, signal: "SIGKILL", stdout: "" }, ["any API key or token the testing tool matched", "A testing run did not finish"]],
+    ["confirmed a match", { status: 0, signal: null, stdout: `${JSON.stringify({ DetectorName: "Stripe", Verified: true, SourceMetadata: { Data: { Filesystem: { file: "a.js", line: 1 } } } })}\n` }, ["This run confirmed 1 match as working."]],
+  ])("an agreed run that %s says so", (_label, verifying, sentences) => {
+    withTree((dir) => {
+      const inner = vi.mocked(spawnSync).getMockImplementation()!;
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) =>
+        bin === "trufflehog" && args.includes("--only-verified") ? { pid: 1, output: [], stderr: "", ...verifying } : inner(bin, args, opts as never)) as never);
+      resetEgress();
+      scanSecrets(dir, dir, undefined, { verificationTier: "free" });
+      const sent = egressSentences(egressSnapshot(), true)[0]!;
+      for (const sentence of sentences) expect(sent).toContain(sentence);
+    });
+  });
+
+  // Review 286-R2-1: the confirmed count is the count of verified rows, two keys on one line included, in both passes.
+  it.each(["free", "paid"] as const)("an agreed %s run counts confirmed matches as it counts verified rows", (verificationTier) => {
+    withTree((dir) => {
+      execFileSync("git", ["init", "-q", dir]);
+      const inner = vi.mocked(spawnSync).getMockImplementation()!;
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog" || !args.includes("--only-verified")) return inner(bin, args, opts as never);
+        const at = { file: "bundle.min.js", line: 1 };
+        const data = args.includes("git") ? { Git: { ...at, commit: "abc123" } } : { Filesystem: at };
+        const hits = ["first", "second"].map((Raw) => JSON.stringify({ DetectorName: "Stripe", Verified: true, Raw, SourceMetadata: { Data: data } }));
+        return { status: 0, signal: null, stdout: `${hits.join("\n")}\n`, stderr: "", pid: 1, output: [] };
+      }) as never);
+      resetEgress();
+      const rows = scanSecrets(dir, dir, undefined, { verificationTier }).filter((f) => f.title.startsWith("Verified secret:"));
+      expect(rows.map((f) => f.location.split("]")[0])).toEqual(["[source", "[source", "[git-history", "[git-history"]);
+      expect(egressSentences(egressSnapshot(), true)[0]).toContain(`This run confirmed ${rows.length} matches as working.`);
+    });
+  });
+
+  it("only an explicit \"paid\" verifies connect-to-host detectors", () => {
+    withTree((dir) => {
+      resetEgress();
       vi.mocked(spawnSync).mockClear();
       scanSecrets(dir, dir, undefined, { verificationTier: "paid" });
       expect(truffleHogCalls()).toEqual([["--no-update", "filesystem", "--only-verified", "--json", dir]]);
+      expect(egressSnapshot()["credential-test"]).toEqual(["paid"]);
     });
   });
 
   it("free: a connect-to-host hit is a labelled found-not-tested finding that never quotes the raw value", () => {
     withTree((dir, file) => {
-      const findings = scanSecrets(dir, dir);
+      const findings = scanSecrets(dir, dir, undefined, { verificationTier: "free" });
       const row = findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1");
       expect(row?.title).toBe("Credential found, not tested: Postgres");
       expect(row?.severity).toBe("High");
@@ -524,7 +617,7 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     ["a password under 6 characters", "Postgres", url("postgres", "user", "pa" + "ss", "db:5432/app"), "shorter than 6 characters"],
   ])("free: %s is counted in SEC-GL-ALLOW-00, not graded", (_shape, detector, raw, sentence) => {
     withTree((dir) => {
-      const findings = scanSecrets(dir, dir);
+      const findings = scanSecrets(dir, dir, undefined, { verificationTier: "free" });
       expect(findings.filter((f) => f.id.startsWith("SEC-TH-UNTESTED-"))).toEqual([]);
       const allow = findings.find((f) => f.id === "SEC-GL-ALLOW-00");
       expect(allow?.evidence).toContain(sentence);
@@ -535,7 +628,7 @@ describe("free-scan credential testing (GitLab #2909)", () => {
 
   it("free: a hit in a sample/template file is counted in SEC-GL-ALLOW-00, not graded", () => {
     withTree((dir) => {
-      const findings = scanSecrets(dir, dir);
+      const findings = scanSecrets(dir, dir, undefined, { verificationTier: "free" });
       expect(findings.filter((f) => f.id.startsWith("SEC-TH-UNTESTED-"))).toEqual([]);
       expect(findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence).toContain(`database.env.template:${URI_LINE} (TruffleHog Postgres, not tested)`);
     }, (dir) => [shaped(join(dir, "config", "database.env.template"), "Postgres", url("postgres", "app", "long" + "enough" + "value", "db.example.test:5432/app"))]);
@@ -543,7 +636,7 @@ describe("free-scan credential testing (GitLab #2909)", () => {
 
   it("free: a remote host with a 6-character password, outside a template file, stays a graded found-not-tested row", () => {
     withTree((dir) => {
-      const findings = scanSecrets(dir, dir);
+      const findings = scanSecrets(dir, dir, undefined, { verificationTier: "free" });
       expect(findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High", taxonomy: "Committed credential" });
       expect(findings.some((f) => f.id === "SEC-GL-ALLOW-00")).toBe(false);
     }, (_dir, file) => [shaped(file, "Postgres", url("postgres", "app", "six" + "chr", "db.example.test:5432/app"))]);
@@ -561,7 +654,7 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     ["a short password followed by a second @", "Postgres", url("postgres", "app", "ab", `cd@${remote}:5432/app`)],
   ])("free: %s keeps its graded found-not-tested row", (_shape, detector, raw) => {
     withTree((dir) => {
-      const findings = scanSecrets(dir, dir);
+      const findings = scanSecrets(dir, dir, undefined, { verificationTier: "free" });
       expect(findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High", taxonomy: "Committed credential" });
       expect(findings.some((f) => f.id === "SEC-GL-ALLOW-00")).toBe(false);
     }, (_dir, file) => [shaped(file, detector, raw)]);
@@ -569,7 +662,7 @@ describe("free-scan credential testing (GitLab #2909)", () => {
 
   it("free: a match that is not a user:password@host URL keeps its row (fail-safe)", () => {
     withTree((dir) => {
-      expect(scanSecrets(dir, dir).find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High" });
+      expect(scanSecrets(dir, dir, undefined, { verificationTier: "free" }).find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High" });
     }, (_dir, file) => [shaped(file, "JDBC", ["jdbc:postgresql", "://localhost:5432/app?user=app&password=", "x"].join(""))]);
   });
 });
@@ -630,7 +723,7 @@ describe("corpus-only deterministic secret candidates (#1876)", () => {
     }
   });
 
-  it("keeps the client/default path live and labels it as provider-verified scope", () => {
+  it("keeps TruffleHog running on the client/default path, which names no candidate identity", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-secret-live-default-"));
     try {
       vi.mocked(spawnSync).mockClear();

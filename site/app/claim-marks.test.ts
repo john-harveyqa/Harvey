@@ -196,7 +196,7 @@ describe("/data-handling names everyone who receives client-derived data (ruling
       "Vercel",
       "We will not add a recipient of your code or data without updating this page.",
       "Harvey does not use your code or data to train models",
-      "Last updated: 2026-12-13",
+      "Last updated: 2026-12-24",
     ]) expect(text, phrase).toContain(phrase);
     // The claim this replaced: only the email provider and the site host received anything.
     expect(text).not.toMatch(/today it is the email provider|sub-processor that receives your code/i);
@@ -208,11 +208,12 @@ describe("/data-handling states which credentials each tier tests (operator ruli
 
   it("says the free scan tests API keys and tokens and opens no connection to a server your code names", () => {
     for (const phrase of [
-      "When the free scan finds an API key or token, it tests it against the vendor that issued it",
+      "By default no credential the scan finds is tested or sent anywhere, and each one is reported as \"found, not tested\"",
+      "If you agree to credential testing, then when the free scan finds an API key or token, it tests it against the vendor that issued it",
       "It does not test a credential whose test would connect to a server your code names, or to an address written in the credential itself; it reports each one as \"found, not tested\"",
       "the free scan opens no connection to a server named in your code",
       "The free scan does not test these logins; it reports them as \"found, not tested\"",
-      "The free scan does not test a database login, or any other credential whose test would connect to a server named in your code, and opens no connection to such a server.",
+      "Even with your agreement, the free scan does not test a database login, or any other credential whose test would connect to a server named in your code, and opens no connection to such a server.",
     ]) expect(text(), phrase).toContain(phrase);
   });
 
@@ -220,8 +221,8 @@ describe("/data-handling states which credentials each tier tests (operator ruli
     for (const phrase of [
       "The server your code names — on paid audits only",
       "Harvey tests it by connecting to the server the code names with that credential, so that server receives the login. It can be your own production database or another party's server.",
-      "On both paid tiers, every credential found in your code is tested, database and other logins included, which means connecting to the server the code names",
-      "Paid audits do test those credentials, by connecting to the server your code names, which can be your own production database.",
+      "On both paid tiers, if you agree to credential testing, every credential found in your code is tested, database and other logins included, which means connecting to the server the code names",
+      "With your agreement, paid audits do test those credentials, by connecting to the server your code names, which can be your own production database.",
     ]) expect(text(), phrase).toContain(phrase);
     // The claims this replaced: every credential went to "the service that issued it", the Full audit "never
     // contacted" production, and the free scan read the code and nothing more.
@@ -267,22 +268,22 @@ describe("/data-handling states which credentials each tier tests (operator ruli
     // "No connection to a server named in your code" holds only while the database logins are held back.
     expect(testing.reportedFoundNotTested.find((group) => group.kind === "database")?.detectors).toEqual(expect.arrayContaining(["Postgres", "MongoDB", "JDBC"]));
     // What the free scan does test, and what the paid tiers do, as the page words them.
-    expect(testing.tested).toBe("API keys and tokens, tested against the service that issued them");
+    expect(testing.tested).toBe("API keys and tokens, tested against the service that issued them, once you agree to credential testing");
     expect(testing.testedDetectorCount).toBeGreaterThan(0);
-    expect(text()).toContain("When the free scan finds an API key or token, it tests it against the vendor that issued it");
-    expect(testing.paidEngagements).toBe("test every credential found, including these, which means connecting to the host the code names");
-    expect(text()).toContain("On a paid audit those are tested too, by connecting to the server your code names with the credential found");
+    expect(text()).toContain("when the free scan finds an API key or token, it tests it against the vendor that issued it");
+    expect(testing.paidEngagements).toBe("once you agree to credential testing, test every credential found, including these, which means connecting to the host the code names");
+    expect(text()).toContain("On a paid audit where you agree to credential testing, those are tested too, by connecting to the server your code names with the credential found");
   });
 
   it("points the paid tiers' read-only sentences to the login test on /data-handling", () => {
-    const pointer = "Paid audits also test any database or other login found in your code by connecting to the server it names; the data-handling page (harvey-qa.com/data-handling) lists what each tier contacts.";
+    const pointer = "If you agree to credential testing, paid audits also test any database or other login found in your code by connecting to the server it names; the data-handling page (harvey-qa.com/data-handling) lists what each tier contacts.";
     expect(page("/supabase-security-audit").jsonLd).toContain(
       "Not for the free scan — it runs on source only, no credentials. Only the Connected and Full tiers read your production database, and only read-only. The Full-tier pen-test runs against a copy Harvey stands up on its own machines, never against your production. " + pointer,
     );
     const layout = readFileSync(new URL("./layout.tsx", import.meta.url), "utf8");
     expect(layout).toContain("if you decline, those checks are recorded as not run in the coverage ledger and the rest still runs. " + pointer);
     for (const route of ["/", "/pricing"]) {
-      expect(collapse(page(route).visible.join(" ")), route).toContain("Read-only access — nothing stood up; logins found in your code are tested ( what that contacts )");
+      expect(collapse(page(route).visible.join(" ")), route).toContain("Read-only access — nothing stood up; logins found in your code are tested only if you agree ( what that contacts )");
       expect(page(route).html, route).toContain('href="/data-handling#who-receives-your-data"');
     }
     expect(page("/data-handling").html).toContain('id="who-receives-your-data"');

@@ -295,6 +295,8 @@ export interface RunContext {
   retainedEvidence?: boolean;
   /** An explicitly admitted registry snapshot for the M1 mechanical child. */
   semgrepRegistry?: ValidatedSemgrepRegistryInput;
+  /** GitLab #2898: the client agreed to live testing of the credentials found. Without it none is tested. */
+  verifyCredentials?: boolean;
   // Runs a module's CLI. `ok` requires exit 0 and all declared artifacts; the engine never parses `output` — a module's
   // own runner decides what its output means. `opts.env` (#520) overlays extra variables onto the
   // child's inherited environment, so the M10 live tier can point pii-classify at a different

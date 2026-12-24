@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { checkKnownDependencyCVEs } from "./dependencies.js";
 import { ADVISORY_WAIVERS, FREE_TIER_PROMISES, RETIRED_FREE_REPORT_CURATED, type AdvisoryWaiver } from "./advisory-waivers.js";
 
 const key = (pkg: string, advisory: string): string => `${pkg}\0${advisory}`;
@@ -45,11 +46,20 @@ describe("advisory waivers (GitLab #2485)", () => {
     expect(waiver.reason).toContain('Retired curated entry GHSA-37g9-w4hg-h9qr (kept "osv-missing" until OSV ingested the advisory; GitLab #2462)');
   });
 
+  // GitLab #3418: OSV carries this one (alias CVE-2026-139876), so the live OSV pass delivers it and the curated row is gone.
+  it("holds the retired axios GHSA-6746-99mh-37fc to the free report through its waiver", () => {
+    const waiver = ADVISORY_WAIVERS.find((candidate) => candidate.advisory === "GHSA-6746-99mh-37fc")!;
+    expect(waiver.kind).toBe("osv-delivered-free-tier");
+    expect(waiver.reason).toContain("Retired curated entry GHSA-6746-99mh-37fc");
+    expect(FREE_TIER_PROMISES.map((promise) => promise.advisory)).toContain("GHSA-6746-99mh-37fc");
+    expect(checkKnownDependencyCVEs({ axios: "1.20.0" }).map((finding) => finding.id)).not.toContain("DEP-GHSA-6746-99mh-37fc");
+  });
+
   it("dates each batch by the day it was recorded, and holds the helpers to taking that date as an argument", () => {
     const byDate = new Map<string, number>();
     for (const waiver of ADVISORY_WAIVERS) byDate.set(waiver.recorded, (byDate.get(waiver.recorded) ?? 0) + 1);
-    // Existing waivers keep the dates they carried; only the ws advisory added on 2026-12-02 carries its own.
-    expect([...byDate.keys()].sort()).toEqual(["2026-10-22", "2026-10-23", "2026-10-30", "2026-12-02"]);
+    // Existing waivers keep the dates they carried; a batch added later carries its own.
+    expect([...byDate.keys()].sort()).toEqual(["2026-10-22", "2026-10-23", "2026-10-30", "2026-12-02", "2026-12-24"]);
     expect(byDate.get("2026-12-02")).toBe(1);
     expect(ADVISORY_WAIVERS.find((waiver) => waiver.recorded === "2026-12-02")?.advisory).toBe("GHSA-37g9-w4hg-h9qr");
     // A helper with a date written into it stamps every later waiver with that date.

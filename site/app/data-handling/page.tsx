@@ -50,7 +50,7 @@ export default function DataHandling() {
               and trust needs specifics. Here is exactly what each tier can touch, what we keep, and how to get it
               deleted.
             </p>
-            <p className="policy-meta">Last updated: 2026-12-13</p>
+            <p className="policy-meta">Last updated: 2026-12-24</p>
           </div>
         </div>
 
@@ -61,11 +61,11 @@ export default function DataHandling() {
               production environment. Paid tiers add a <b>read-only</b> connection to your database; nothing Harvey does
               writes to, modifies, or takes your production systems offline. The live pen-test runs against a copy Harvey
               stands up on its own machines, never against your production. Every scan, the free one included, does
-              send some data out: your dependency names and versions to public vulnerability and package databases,
-              and any API key or token it finds in your code to the vendor that issued it, to test whether it works.
-              The free scan does not test a database login, or any other credential whose test would connect to a
-              server named in your code, and opens no connection to such a server. Paid audits do test those
-              credentials, by connecting to the server your code names, which can be your own production database.
+              send some data out: your dependency names and versions to public vulnerability and package databases.
+              Testing whether a credential found in your code still works is off unless you agree to it; if you
+              agree, an API key or token the scan finds is sent to the vendor that issued it. Each report states what
+              that run sent. Even with your agreement, the free scan does not test a database login, or any other credential whose test would connect to a
+              server named in your code, and opens no connection to such a server. With your agreement, paid audits do test those credentials, by connecting to the server your code names, which can be your own production database.
               Who receives what is listed below.
             </div>
 
@@ -94,7 +94,7 @@ export default function DataHandling() {
                 </li>
               </ul>
               <p>
-                On both paid tiers, every credential found in your code is tested, database and other logins included,
+                On both paid tiers, if you agree to credential testing, every credential found in your code is tested, database and other logins included,
                 which means connecting to the server the code names with the credential found there. That server can be
                 your own production database or another party&apos;s server. The free scan does not test these logins.
               </p>
@@ -161,7 +161,9 @@ export default function DataHandling() {
                   and how many sampled values matched. The values themselves are not sent anywhere, stored or logged.
                 </li>
                 <li>
-                  <b>Credential/secret scanning.</b> When the free scan finds an API key or token, it tests it against
+                  <b>Credential/secret scanning.</b> By default no credential the scan finds is tested or sent anywhere,
+                  and each one is reported as &quot;found, not tested&quot;. If you agree to credential testing, then
+                  when the free scan finds an API key or token, it tests it against
                   the vendor that issued it (see below). It does not test a credential whose test would connect to a
                   server your code names, or to an address written in the credential itself; it reports each one as
                   &quot;found, not tested&quot;, and the free scan opens no connection to a server named in your code.
@@ -171,7 +173,7 @@ export default function DataHandling() {
                       <li key={kind}>{kind}</li>
                     ))}
                   </ul>
-                  On a paid audit those are tested too, by connecting to the server your code names with the credential
+                  On a paid audit where you agree to credential testing, those are tested too, by connecting to the server your code names with the credential
                   found, which can be your own production database or another party&apos;s server. Either way the
                   finding stores a redacted excerpt (a short prefix plus a length, e.g.{" "}
                   <code>sk_live_51Q…[redacted, 44 chars]</code>) — enough to confirm and locate the match, never the
@@ -197,12 +199,12 @@ export default function DataHandling() {
                   registry published. Not your source code.
                 </li>
                 <li>
-                  <b>The vendor that issued an API key or token</b> — in every scan, when something in your code, its
+                  <b>The vendor that issued an API key or token</b> — only if you agree to credential testing, in any scan, when something in your code, its
                   git history or its built output looks like a live API key or token, the scan tests it against the
                   vendor that issued it, so that vendor receives the key or token.
                 </li>
                 <li>
-                  <b>The server your code names</b> — on paid audits only, when your code holds a database, FTP or other
+                  <b>The server your code names</b> — on paid audits only, and only if you agree to credential testing, when your code holds a database, FTP or other
                   login, or another credential the free scan does not test (listed above), Harvey tests it by connecting
                   to the server the code names with that credential, so that server receives the login. It can be your own production database or another
                   party&apos;s server. The free scan does not test these logins; it reports them as &quot;found, not
@@ -254,7 +256,7 @@ export default function DataHandling() {
               <h2>Read-only, and reversible</h2>
               <p>
                 Every database interaction on the paid tiers is read-only by design. Nothing Harvey runs will write to
-                your data, change your schema, or take a system offline. Testing a login found in your code means
+                your data, change your schema, or take a system offline. Testing a login found in your code, which happens only with your agreement, means
                 connecting to the server it names with that login, which can be your production database (see
                 &quot;Who receives your data&quot; above). You can revoke any access you granted the moment
                 the engagement ends — and we recommend you do.

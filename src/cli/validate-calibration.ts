@@ -132,7 +132,7 @@ console.log(
 const isCalibration = resolve(dir) === resolve(repoRoot, "targets", "calibration");
 const manifestAdvisories = isCalibration ? committedManifestAdvisorySource(CALIBRATION_MANIFEST_OSV_SNAPSHOT) : undefined;
 const registryIntegrity = isCalibration ? committedRegistryIntegritySource(CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT) : undefined;
-const scanned = [...(await runMechanicalScan({ dir, manifestAdvisories, registryIntegrity })), ...scanManifestFixtures(dir)];
+const scanned = [...(await runMechanicalScan({ dir, manifestAdvisories, registryIntegrity, secretVerificationTier: "free" })), ...scanManifestFixtures(dir)];
 
 // #1664: a crashed semgrep is a scan that did not run, not a scan that found nothing. Before this
 // check, a semgrep-core crash (observed live: `semgrep-core exited with -10!`) scored every

@@ -14,6 +14,7 @@ import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyR
 import { redactSecrets } from "../secret-redact.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
+import { recordEgress } from "./egress.js";
 
 // High-traffic npm packages a typosquat/slopsquat target would mimic. Not exhaustive.
 const POPULAR_PACKAGES = [
@@ -353,6 +354,7 @@ export async function checkSlopsquat(depNames: readonly string[], fetchImpl: typ
     lookups++;
     let res: Response;
     try {
+      recordEgress("npm-registry", name);
       res = await fetchImpl(`${NPM_REGISTRY}/${encodeURIComponent(name)}`, { method: "HEAD" });
     } catch (err) {
       indeterminate.push(name);
@@ -1483,6 +1485,7 @@ async function fetchLicenseMeta(fetchImpl: typeof fetch, cacheDir: string | unde
     let res: Response;
     try {
       requests++;
+      recordEgress("npm-registry", coordinate);
       res = await fetchImpl(url);
     } catch (err) {
       return { error: `registry unreachable (${err instanceof Error ? err.message : String(err)})`, status: "network-denied", provenance: url, requests };

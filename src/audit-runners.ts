@@ -1220,7 +1220,8 @@ const m1: ModuleRunner = {
     const registryArgs = ctx.semgrepRegistry
       ? ["--semgrep-registry-dir", ctx.semgrepRegistry.directory, "--semgrep-registry-identity", ctx.semgrepRegistry.identity]
       : [];
-    const command = `pnpm --silent quick-scan --dir ${ctx.targetDir} --engagement-tier paid --json --out <capture dir>/M1.quick-scan-report.json${registryArgs.length ? " " + registryArgs.map((value) => JSON.stringify(value)).join(" ") : ""}`;
+    const verifyArgs = ctx.verifyCredentials ? ["--verify-credentials"] : [];
+    const command = `pnpm --silent quick-scan --dir ${ctx.targetDir} --engagement-tier paid${verifyArgs.map((value) => ` ${value}`).join("")} --json --out <capture dir>/M1.quick-scan-report.json${registryArgs.length ? " " + registryArgs.map((value) => JSON.stringify(value)).join(" ") : ""}`;
     // GitLab #1593 (operator ruling 2026-10-31, option 2): the JSON report goes to a FILE. On stdout
     // it passed probeExec's 1 MiB capture limit on targets/calibration (1,170,423 bytes, MEASURED
     // 2026-10-30), the probe stopped the child, and EVERY M1 mechanical finding left the deliverable.
@@ -1231,8 +1232,9 @@ const m1: ModuleRunner = {
     let run: Awaited<ReturnType<RunContext["exec"]>>;
     let report: unknown;
     try {
-      // GitLab #2909: the full audit is a paid engagement, so TruffleHog tests connection credentials too.
-      run = await ctx.exec("pnpm", ["--silent", "quick-scan", "--dir", ctx.targetDir, "--engagement-tier", "paid", "--json", "--out", reportPath, ...registryArgs, ...(outPath ? ["--findings-out", outPath] : [])]);
+      // GitLab #2909: the full audit is a paid engagement, so TruffleHog may test connection credentials too, once
+      // the client has agreed to credential testing (GitLab #2898).
+      run = await ctx.exec("pnpm", ["--silent", "quick-scan", "--dir", ctx.targetDir, "--engagement-tier", "paid", ...verifyArgs, "--json", "--out", reportPath, ...registryArgs, ...(outPath ? ["--findings-out", outPath] : [])]);
       report = run.ok ? readM1Report(ctx, reportPath) : undefined;
     } finally {
       if (!ctx.captureDir) rmSync(reportDir, { recursive: true, force: true });

@@ -131,7 +131,7 @@ export default function Pricing() {
                 </li>
                 <li>
                   <Check />
-                  Read-only access — nothing stood up; logins found in your code are tested (
+                  Read-only access — nothing stood up; logins found in your code are tested only if you agree (
                   <Link href="/data-handling#who-receives-your-data">what that contacts</Link>)
                 </li>
               </ul>

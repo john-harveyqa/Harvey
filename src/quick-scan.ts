@@ -24,7 +24,7 @@ import { SEVERITIES } from "./findings.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
 import { COMPOSE_CATEGORY } from "./scan/compose-config.js";
 import { CI_PIPELINE_CATEGORY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY } from "./scan/semgrep.js";
-import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
+import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY, UNCONFIRMED_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
 import { isDependencyAdvisoryRow, rollUpDependencyAdvisories, type DependencyAdvisoryRollup } from "./quick-scan-dependency-rollup.js";
 
 export type Grade = "A" | "B" | "C" | "D" | "F";
@@ -85,7 +85,8 @@ export interface QuickScanReport {
   indicators: DiagnosisFinding[]; // source-tier tenant-isolation/authz signals, not verdicts (#220)
   handrolled: HandrolledIndicatorClass[]; // M6 "looks hand-rolled" indicators, rolled up (#267)
   sample: DiagnosisFinding | null; // the one teaser, always shown with its fix
-  reviewTierExcluded: number; // heuristic findings deliberately kept out of the free grade
+  reviewTierExcluded: number; // review-tier findings the report shows nowhere else; coverage rows are not findings (GitLab #2637)
+  dataSent?: string[]; // what the run sent from the scanning machine (GitLab #2898); set by the CLI, which made the run
   locked: boolean;
   gated: string[]; // what the unlock delivers
 }
@@ -245,6 +246,12 @@ const INDICATOR_CATEGORY = "Multi-tenant security";
 
 export function selectIndicators(findings: Finding[]): Finding[] {
   return findings.filter((f) => f.precisionTier === "review" && f.category === INDICATOR_CATEGORY);
+}
+
+// The M5 rows quick-scan hands the scorecard, which counts and lists them in its M5 section. One selector for both
+// readers, so what the scorecard shows is never also counted as left out (GitLab #2637).
+export function selectScorecardM5Rows(findings: readonly Finding[]): Finding[] {
+  return findings.filter((f) => f.taxonomy.startsWith("M5 — "));
 }
 
 // M6 "looks hand-rolled" indicators (#267) — the second non-grading indicators section, same
@@ -409,12 +416,14 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const graded = free.filter((f) => !isNonGrading(f));
   // #874: the CVE list ships ordered — most-reachable first, severity as the tiebreak — so the row
   // a reader should look at first is first. The grade is untouched: these are still non-grading.
-  const nonGrading = free.filter(isNonGrading).sort(byReachabilityThenSeverity((f) => severityRank(f.severity)));
+  // GitLab #2898: an untested match that is not graded is review tier, and still listed: a real key must not go unseen.
+  const unconfirmed = findings.filter((f) => f.taxonomy === UNCONFIRMED_CREDENTIAL_TAXONOMY);
+  const nonGrading = [...free.filter(isNonGrading), ...unconfirmed].sort(byReachabilityThenSeverity((f) => severityRank(f.severity)));
   const informational = nonGrading.filter((f) => !isDependencyAdvisoryRow(f));
   const dependencyRollups = rollUpDependencyAdvisories(nonGrading.filter(isDependencyAdvisoryRow), findings, (f) => toDiagnosis(f, unlocked));
   const indicators = selectIndicators(findings);
   const handrolled = rollupHandrolled(findings);
-  const handrolledCount = handrolled.reduce((sum, c) => sum + c.total, 0);
+  const shownElsewhere = new Set([...indicators, ...selectHandrolledIndicators(findings), ...unconfirmed, ...selectScorecardM5Rows(findings)]);
   const { grade, score } = computeGrade(graded);
   const m1AssessmentGap = opts.m1AssessmentGap || (opts.m1SourcePopulation?.productJsTs.files === 0
     ? `No JS/TS product source was inspected by the mechanical scan. ${opts.m1SourcePopulation.provenance} ${opts.m1SourcePopulation.falsifier}`
@@ -437,9 +446,10 @@ export function buildQuickScanReport(findings: Finding[], opts: {
     indicators: indicators.map((f) => toDiagnosis(f, unlocked)),
     handrolled,
     sample: sample ? toDiagnosis(sample, true) : null,
-    // Heuristic signals kept out of the grade. Indicators (both kinds) are surfaced rather
-    // than merely counted, so they aren't part of this "excluded" tally.
-    reviewTierExcluded: findings.length - free.length - indicators.length - handrolledCount,
+    // Heuristic signals kept out of the grade. A row the report shows elsewhere (indicators, untested matches, the
+    // M5 section) is not part of this "excluded" tally, and a row saying what was not assessed is not a signal,
+    // whatever tier it carries (GitLab #2637).
+    reviewTierExcluded: findings.filter((f) => f.precisionTier === "review" && !shownElsewhere.has(f) && f.confidence !== "N/A" && f.category !== "Coverage").length,
     locked: !unlocked,
     gated: unlocked ? [] : GATED_CAPABILITIES,
   };
