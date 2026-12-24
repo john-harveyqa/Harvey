@@ -183,6 +183,48 @@ function fileColons(text: string, below: boolean): [number, number][] {
   });
 }
 
+// GitLab #3414: a dotenv file holds the values, so what follows its name and a colon is read as one. Released
+// only where it is a sentence (saysProse, the ruling on GitLab #3402) or a line number attached to the name;
+// after a line number with no second colon, the first word must be plain. `=` counts when it touches the name,
+// as a dotenv line is written. `process.env` and its kin are code, not files, and are left to the other rules.
+const NAME_RUN = /(?<![\w.*-])[\w.*-]+/g;
+const DOTENV_NAME = /\.env(?:rc)?(?![A-Za-z0-9])/i;
+const CODE_ENV = /^[*_]*(?:process|import\.meta|Deno)\.env(?![A-Za-z0-9_-])/;
+// Closing quotes and brackets, `:line` and `:column`, closing marks again, then the operator.
+const AFTER_NAME = /[`"'*_)\]}>\\]{0,4}((?::\d{1,6}(?![A-Za-z0-9])(?:-\d{1,6}(?![A-Za-z0-9]))?){0,2})[`"'*_)\]}>\\]{0,4}([ \t]*:|=(?![=>]))?/y;
+// In a laid-out verdict the colon may close its string: the next line is the next field, read on its own.
+const STRING_END = /^["'][\]}, \t]{0,8}(?:\r?\n|$)/;
+
+/**
+ * Each value written after a dotenv file name: where it starts, where its first word ends and where its line
+ * ends. Names on a line already taken are skipped, so one long line is read once.
+ */
+export function dotenvValues(text: string, below = true): { from: number; core: number; to: number }[] {
+  const out: { from: number; core: number; to: number }[] = [];
+  let taken = 0;
+  for (const m of text.matchAll(NAME_RUN)) {
+    if (m.index < taken || !DOTENV_NAME.test(m[0]) || (CODE_ENV.test(m[0]) && !/[/\\]/.test(text[m.index - 1] ?? ""))) continue;
+    AFTER_NAME.lastIndex = m.index + m[0].length;
+    const after = AFTER_NAME.exec(text)!;
+    const end = AFTER_NAME.lastIndex;
+    if (after[2] !== undefined) {
+      if ((!below && STRING_END.test(text.slice(end, end + 16))) || saysProse(text, end, below)) continue;
+    } else {
+      if (!after[1]) continue;
+      const rest = text.slice(end, end + LONGEST_REMAINDER).split(/[\n\r\u2028\u2029]/)[0]!;
+      const { found } = words(rest, 0, rest.length, 1);
+      if (plainWords(found) && !found.some(looksRandom)) continue;
+    }
+    const value = /\S+/g;
+    value.lastIndex = end;
+    const word = value.exec(text);
+    const from = word?.index ?? end - 1;
+    taken = lineEndAt(text, from);
+    out.push({ from, core: word ? value.lastIndex : end, to: taken });
+  }
+  return out;
+}
+
 const blank = (text: string, spans: readonly (readonly [number, number])[], filler: string): string =>
   spans.reduce((out, [from, to]) => out.slice(0, from) + filler.repeat(to - from) + out.slice(to), text);
 

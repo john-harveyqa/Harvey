@@ -561,3 +561,85 @@ describe("a repository file name before a colon (GitLab #3402)", () => {
     expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] })).toMatchObject({ sent: [body], lifted: [[phrase]] });
   });
 });
+
+// GitLab #3414. A dotenv file holds the values, so what follows its name and a colon is read as one.
+const SHORT = "ab1" + "2x";
+const DOTENV = ".env";
+const SAID = "the rows and reasons are not committed here";
+
+const DOTENV_REFUSED: [string, string][] = [
+  ...["config/prod.env", DOTENV, "config/local.env", ".env.local", ".env.production", "x.env", "a folder/.env", ".env*", ".ENV", ".envrc"]
+    .map((name): [string, string] => [`a value after ${name}`, `${name}: ${TOKEN}`]),
+  ["a value after a backticked name", `\`${DOTENV}\`: ${SHORT}`],
+  ["a value after a quoted name", `"${DOTENV}": "${SHORT}"`],
+  ["a value after a single-quoted path", `'config/prod.env': ${SHORT}`],
+  ["a value after a bold name", `**${DOTENV}**: ${SHORT}`],
+  ["a value after a linked name", `[${DOTENV}](config/${DOTENV}): ${SHORT}`],
+  ["a value after a code span holding the colon", `\`${DOTENV}:\` ${SHORT}`],
+  ["a value after a spaced colon", `${DOTENV} : ${SHORT}`],
+  ["a value touching the colon", `${DOTENV}:${SHORT}`],
+  ["a value after an equals sign touching the name", `${DOTENV}=${SHORT}`],
+  ["a KEY=value pair", `${DOTENV}: KEY=${SHORT}`],
+  ["a KEY=word pair", `${DOTENV}: KEY=sunshine`],
+  ["a KEY=value pair a sentence follows", `${DOTENV}: KEY=${SHORT} is set in the file`],
+  ["one word", `${DOTENV}: sunshine`],
+  ["two words", `${DOTENV}: not committed`],
+  ["a value on the next line", `${DOTENV}:\n${SHORT}`],
+  ["a folded value on the next line", `${DOTENV}:\n  sunshine`],
+  ["a sentence, then a value on the next line", `${DOTENV}: ${SAID}\n${SHORT}`],
+  ["a number after a space", `${DOTENV}: 12`],
+  ["more digits than a line number has", `${DOTENV}:1234567`],
+  ["digits run into letters", `${DOTENV}:12ab`],
+  ["a value after a line number", `${DOTENV}:12 ${SHORT}`],
+  ["a value after a line number and an arrow", `${DOTENV}:12 -> ${SHORT}`],
+  ["a value after a line number and a colon", `${DOTENV}:12: ${SHORT}`],
+  ["a value after a line, a column and a colon", `${DOTENV}:12:5: ${SHORT}`],
+  ["a value after a line and a column, no space", `${DOTENV}:12:5:${SHORT}`],
+  // Several names in one body, in both orders: a release must not carry to the next name.
+  ["a released name, then a refused one on its line", `see ${DOTENV}:12 and x.env: ${SHORT}`],
+  ["a released sentence, then a refused name below", `${DOTENV}: ${SAID}\n\nx.env: ${SHORT}`],
+  ["a refused name, then a released one below", `x.env: ${SHORT}\n\n${DOTENV}: ${SAID}`],
+  ["a dotenv name ending in env under a folder called process", `config/process.env: ${SHORT}`],
+  ["a property access that reads like a file name", `options.env: undefined`],
+];
+
+const DOTENV_HARMLESS: [string, string][] = [
+  ["a sentence", `${DOTENV}: ${SAID}`],
+  ["a sentence after a path", `config/prod.env: ${SAID}`],
+  ["a sentence on the next line", `${DOTENV}:\n${SAID}`],
+  ["a line number", `${DOTENV}:12`],
+  ["a line and a column", `${DOTENV}:12:5`],
+  ["a line range ending a sentence", `see ${DOTENV}:12-20.`],
+  ["a line number in brackets", `(${DOTENV}.example:3)`],
+  ["two line references in one sentence", `\`${DOTENV}:12\` and \`${DOTENV}:14\` both set it`],
+  ["a line number, a colon and a sentence", `${DOTENV}:12: ${SAID}`],
+  ["a colon closing the string", `the names are listed in ${DOTENV}:`],
+  ["the process environment read in code", `process.env: ${SHORT}`],
+  ["a member of the process environment", `process.env.PORT: ${SHORT}`],
+  ["the module environment", `import.meta.env: ${SHORT}`],
+];
+
+describe("a dotenv file name before a colon (GitLab #3414)", () => {
+  it.each(DOTENV_REFUSED)("refuses %s", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(summary), [])).toThrow(/value after a dotenv file name/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it.each(DOTENV_HARMLESS)("posts %s unchanged", (_name, summary) => {
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it("hides the value in the refusal", () => {
+    let message = "";
+    try { publishable([{ id: "x", body: `${DOTENV}:\n${SHORT}` }], []); } catch (e) { message = String(e); }
+    expect(message).toMatch(/value after a dotenv file name/);
+    expect(message).not.toContain(SHORT);
+  });
+
+  it("lets the recorded override release a plain word", () => {
+    const phrase = "undefined";
+    const body = `options.env: ${phrase}`;
+    expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] })).toMatchObject({ sent: [body], lifted: [[phrase]] });
+  });
+});

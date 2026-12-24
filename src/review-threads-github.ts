@@ -28,7 +28,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { blankProse, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord } from "./review-egress-prose.js";
+import { blankProse, dotenvValues, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord } from "./review-egress-prose.js";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
 import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
 
@@ -108,7 +108,8 @@ function pullRequestOf<K extends string, T>(data: unknown, pr: number): Record<K
 // shows the text around the match with every match hidden. The rules sit on top of redactSecrets, whose
 // recall covers only the shapes it knows and this environment's own values (519-S2-1). A credential name
 // followed by `=` or `:` and a value, a credential-named environment read, and a run redactSecrets hides
-// are refused whatever the value, with the rest of the line hidden. Four fix rounds each found a value
+// are refused whatever the value, with the rest of the line hidden. So is a value after a dotenv file name
+// and a colon (GitLab #3414, dotenvValues). Four fix rounds each found a value
 // the next exemption let through (519-S3-1 to 519-S5-1), so the one exemption is a file named with its line
 // (isFileLineReference), and the constructs src/review-egress-prose.ts blanks because they leave no
 // room for a value (GitLab #3355); any other refused finding is reworded to name the identifier in
@@ -272,6 +273,7 @@ function credentialHits(asWritten: string, secrets: readonly string[], clean: (f
       hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value", core: to });
     }
   }
+  for (const value of dotenvValues(asWritten, below)) hits.push({ ...value, rule: "value after a dotenv file name" });
   for (const m of text.matchAll(ENV_NAMED)) {
     if (credentialName(m.slice(1).find((g) => g !== undefined)!)) hits.push({ from: m.index, to: lineEnd(text, m.index), rule: "credential-named environment read", core: m.index + m[0].length });
   }
@@ -331,9 +333,9 @@ function withEscapedForms(secrets: readonly string[]): string[] {
   return [...new Set(secrets.flatMap((s) => [s, JSON.stringify(s).slice(1, -1)]))];
 }
 
-// The three rules that judge text by the words around it. A key prefix, a key-length run, a held value
+// The four rules that judge text by the words around it. A key prefix, a key-length run, a held value
 // and an unlocated redaction are never lifted.
-const LIFTABLE = new Set(["credential-named value", "credential-named environment read", "credential pattern"]);
+const LIFTABLE = new Set(["credential-named value", "credential-named environment read", "credential pattern", "value after a dotenv file name"]);
 
 // The hits left once the override's phrases are read. A phrase releases one hit only where one occurrence
 // of it names everything that rule would hide there (bar the quote and comma that close a JSON string)
