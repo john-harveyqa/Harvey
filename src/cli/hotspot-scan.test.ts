@@ -402,7 +402,7 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
         const artifact = JSON.parse(readFileSync(outPath, "utf8")) as M3Artifact & { hotspots: Array<{ file_path: string }> };
         const rows = artifact.findings.filter((finding) => finding.id === "M3-UNREAD-00");
         expect(rows, `git=${withGit}`).toHaveLength(1);
-        expect(rows[0]!.evidence).toContain("locked/ (a directory the audit was not permitted to list or search");
+        expect(rows[0]!.evidence).toContain("locked/ (a directory the audit could not list or search");
         expect(rows[0]!.evidence).toContain("src/secret.ts");
         expect(rows[0]!.evidence).toContain("tsconfig.json (its compiler options");
         // Neither the unread file nor HEAD's copy of it is scored as if it were the current file.

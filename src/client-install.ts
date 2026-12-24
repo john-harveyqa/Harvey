@@ -493,7 +493,7 @@ function ownerAlive(pid: number): boolean {
 function ownFolder(path: string): boolean {
   try {
     const entry = lstatSync(path);
-    return entry.isDirectory() && !entry.isSymbolicLink() && entry.uid === process.getuid?.() && realpathSync(path) === path;
+    return entry.isDirectory() && !entry.isSymbolicLink() && entry.uid === process.getuid?.() && realpathSync.native(path) === path;
   } catch {
     return false;
   }

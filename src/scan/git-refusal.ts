@@ -100,7 +100,7 @@ function isGitReason(line: string, from: number): boolean {
 
 export function gitRefusalSummary(text: string, dir: string): string {
   const first = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "no diagnostic";
-  const known = [...new Set([dir, statSafe(dir) ? realpathSync(dir) : dir])].sort((a, b) => b.length - a.length);
+  const known = [...new Set([dir, statSafe(dir) ? realpathSync.native(dir) : dir])].sort((a, b) => b.length - a.length);
   const named = known.reduce((line, path) => line.replaceAll(path, "(repo-wide)"), first);
   const severity = /^(fatal|error|warning|hint):/i.exec(named)?.[1] ?? "git";
   const withheld = `${severity}: [REDACTED] (git's message named a local path beside a credential, so Harvey withholds it)`;

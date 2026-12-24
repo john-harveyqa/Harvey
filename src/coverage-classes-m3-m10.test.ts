@@ -289,11 +289,11 @@ describe("M4 tenant-key schema row and database authorization (GitLab #3046)", (
     const by = (reasons: string[]) => tenantKeySchemaFinding(reasons.map((reason, i) => ({ path: `p${i}/schema.prisma`, reason })))[0]!;
     const designed = by(["it is not a regular file", "it is a link that resolves outside the target"]);
     expect(classOf(designed)).toBe("optional-scope");
-    expect(classOf(by(["the audit was not permitted to read it"]))).toBe("core-not-run");
+    expect(classOf(by(["the audit could not read it"]))).toBe("core-not-run");
     expect(classOf(by(["it is larger than the 2 MiB bound"]))).toBe("core-not-run");
     // One failed read among designed exclusions decides the row, in both orders.
-    expect(classOf(by(["it is not a regular file", "the audit was not permitted to read it"]))).toBe("core-not-run");
-    expect(classOf(by(["the audit was not permitted to read it", "it is not a regular file"]))).toBe("core-not-run");
+    expect(classOf(by(["it is not a regular file", "the audit could not read it"]))).toBe("core-not-run");
+    expect(classOf(by(["the audit could not read it", "it is not a regular file"]))).toBe("core-not-run");
     expect(tenantKeySchemaFinding([])).toEqual([]);
     const doc = documentOf([designed]);
     expect(statusOf(doc.coverage, "M4")).toBe("ran");

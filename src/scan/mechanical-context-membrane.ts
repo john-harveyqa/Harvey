@@ -67,7 +67,8 @@ function parse(file: string, text: string): ts.SourceFile {
 
 function calleeName(expression: ts.Expression): string {
   if (ts.isIdentifier(expression)) return expression.text;
-  if (ts.isPropertyAccessExpression(expression)) return expression.name.text;
+  // `realpathSync.native(root)` hands the root to realpathSync.
+  if (ts.isPropertyAccessExpression(expression)) return expression.name.text === "native" ? calleeName(expression.expression) : expression.name.text;
   return "(computed)";
 }
 

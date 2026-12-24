@@ -4372,7 +4372,7 @@ describe.skipIf(canListMode000)("mutation-scan names a folder the audit may not 
     expect(rowStatus).toBe("partial");
     expect(reason).toContain("locked/");
     expect(html).toContain("locked/");
-    expect(html).toContain("the audit was not permitted to read not assessed");
+    expect(html).toContain("the audit could not read not assessed");
     expect(html).not.toContain(repo);
   });
 });
@@ -4419,13 +4419,13 @@ describe.skipIf(canListMode000)("mutation-scan names a file the audit may not re
       expect(status).toBe(0);
       const { rows, record } = rowsOf(out);
       expect(rows).toHaveLength(1);
-      expect(rows[0]!.title).toContain("1 file the audit was not permitted to read not assessed");
+      expect(rows[0]!.title).toContain("1 file the audit could not read not assessed");
       expect(rows[0]!.evidence).toContain(rel);
       expect(rows[0]!.evidence).not.toContain(`${rel}/`);
       expect(JSON.stringify(rows)).not.toContain(repo);
       if (record) {
         expect(record.status).toBe("partial");
-        expect(record.note).toContain(`1 file the audit was not permitted to read (${rel})`);
+        expect(record.note).toContain(`1 file the audit could not read (${rel})`);
         expect(record.noSuite).toBeUndefined();
       }
     });
@@ -4463,7 +4463,7 @@ describe.skipIf(canListMode000)("mutation-scan names a file the audit may not re
     expect(rowStatus).toBe("partial");
     expect(reason).toContain("src/b.test.ts");
     expect(html).toContain("src/b.test.ts");
-    expect(html).toContain("the audit was not permitted to read not assessed");
+    expect(html).toContain("the audit could not read not assessed");
     expect(html).not.toContain(repo);
   });
 });

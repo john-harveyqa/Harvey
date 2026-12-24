@@ -340,7 +340,7 @@ function mapStrings<T>(value: T, map: (text: string) => string): T {
 function canonicalizeRoot<T>(value: T, pathRoot: string | undefined, token: string): T {
   if (!pathRoot) return value;
   let real: string | undefined;
-  try { real = realpathSync(pathRoot); } catch { real = undefined; }
+  try { real = realpathSync.native(pathRoot); } catch { real = undefined; }
   const roots = [...new Set([pathRoot, ...(real ? [real] : [])])].sort((a, b) => b.length - a.length);
   return mapStrings(value, (text) => roots.reduce((current, root) => current.replaceAll(root, token), text));
 }

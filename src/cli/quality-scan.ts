@@ -36,7 +36,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
+import { isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
@@ -188,7 +188,7 @@ if (knipSandbox.kind === "none" && trustedCheckout) {
 
 const targetDir = resolve(targetArg);
 const checkoutRoot = checkoutRootArg === undefined ? undefined : resolve(checkoutRootArg);
-if (checkoutRoot !== undefined && !withinDirectory(realpathSync(targetDir), realpathSync(checkoutRoot))) {
+if (checkoutRoot !== undefined && !withinDirectory(realpathSync.native(targetDir), realpathSync.native(checkoutRoot))) {
   console.error("--checkout-root must be a folder that holds the target");
   process.exit(2);
 }
@@ -207,6 +207,9 @@ const sourceInventory = productSourceInventoryForTarget(targetDir);
 // scanned in that case.
 const packageWorkspaceDirs = discoverTargets(targetDir).apps.map((a) => a.path);
 const knipWorkspaceDiscoveryFailures: string[] = [];
+// The folders and files M4-UNREAD-00 names, relative to the target (GitLab #2499). Declared before the workspace
+// discovery below, which adds to it.
+const unreadablePaths = new Set<string>();
 
 interface ScanGap {
   scope: string;
@@ -405,23 +408,41 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
   try {
     // This fixed module belongs to Harvey's installed toolchain, whose Knip version and lockfile
     // are already bound into the scanner identity. Never resolve it from the target's dependencies.
-    const knipRequire = createRequire(realpathSync(join(repoRoot, "node_modules", "knip", "package.json")));
+    const knipRequire = createRequire(realpathSync.native(join(repoRoot, "node_modules", "knip", "package.json")));
     const { _dirGlob } = knipRequire("./dist/util/glob.js") as {
       _dirGlob: (options: { cwd: string; patterns: string[]; gitignore: boolean }) => Promise<string[]>;
     };
-    const physicalRoot = realpathSync(root);
+    const physicalRoot = realpathSync.native(root);
     const dirs = await _dirGlob({ cwd: root, patterns: expandable, gitignore: false });
+    let notRead = 0;
     const inside = dirs.filter((dir) => {
-      const physical = realpathSync(resolve(root, dir));
-      return physical === physicalRoot || physical.startsWith(`${physicalRoot}/`);
+      try {
+        const physical = realpathSync.native(resolve(root, dir));
+        return physical === physicalRoot || physical.startsWith(`${physicalRoot}/`);
+      } catch {
+        // Each matched folder is judged on its own: one that is not read leaves the others' refusals in place.
+        if (!pathIsTooLong(resolve(root, dir))) return false;
+        notRead++;
+        if (withinDirectory(resolve(root, dir), targetDir)) unreadablePaths.add(`${relative(targetDir, resolve(root, dir)).split(sep).join("/")}/`);
+        return false;
+      }
     });
     // A key whose static base is inside can still match a folder that is a link out (367-S1-4); knip would read it and
     // load its plugin configuration files, so the configuration is refused rather than noted, and the link is no member.
-    if (inside.length < dirs.length) {
+    if (inside.length + notRead < dirs.length) {
       refusal ??= "the knip setting workspaces matches a folder that links outside the project, which this scan does not apply, so the dead-code pass was not run; remove the link or the key in the project's knip configuration";
+    }
+    // A configuration above the target with a match not read takes no members, as a failed expansion does.
+    if (!quote && notRead > 0) {
+      knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed`);
+      return { dirs: [], ...(refusal ? { refusal } : {}) };
     }
     return { dirs: inside.map((dir) => resolve(root, dir)), ...(refusal ? { refusal } : {}) };
   } catch (err) {
+    // GitLab #3379: an expansion a long path cut short has matches nobody judged, so the configuration is refused.
+    if ((err as NodeJS.ErrnoException).code === "ENAMETOOLONG") {
+      refusal ??= "the knip setting workspaces reaches a folder whose path is longer than the system allows, so the folders it matches could not all be checked and the dead-code pass was not run; shorten that path, or remove the key in the project's knip configuration";
+    }
     // Above the target, the cause could name the outer configuration's folders: only the fact is reported (367-S2-1).
     knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed${quote ? `: ${renderClientText(errorCause(err), reportFrame(targetDir))}` : ""}`);
     return { dirs: [], ...(refusal ? { refusal } : {}) };
@@ -437,7 +458,7 @@ async function knipGitIgnored(dir: string): Promise<(path: string) => boolean> {
   const config = scopeKnipConfig(dir);
   if (config && ("unresolved" in config || config.value.gitignore === false)) return () => false;
   try {
-    const knipRequire = createRequire(realpathSync(join(repoRoot, "node_modules", "knip", "package.json")));
+    const knipRequire = createRequire(realpathSync.native(join(repoRoot, "node_modules", "knip", "package.json")));
     const { getGitIgnoredHandler } = knipRequire("./dist/util/glob-core.js") as {
       getGitIgnoredHandler: (options: { cwd: string; gitignore: boolean }) => Promise<(path: string) => boolean>;
     };
@@ -576,7 +597,7 @@ function execKnip(
   let verdictPath: string | undefined;
   // GitLab #2349: one folder per run holds Harvey's configuration, the verdict, the sandbox profile and the child's
   // HOME and TMPDIR; it is the only place the child may write, and it is deleted after the run.
-  const configDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-knip-")));
+  const configDir = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-knip-")));
   cleanups.push(() => rmSync(configDir, { recursive: true, force: true }));
   const childHome = join(configDir, "home");
   const childTmp = join(configDir, "tmp");
@@ -933,14 +954,13 @@ function excludedProductPath(relPath: string): boolean {
 // GitLab #2499: a folder the process may not list is recorded and read as empty, so one of them does not end every
 // in-process walk below (and with it the findings file); M4-UNREAD-00 names each, relative to the target. The target
 // itself, or a folder outside it, is not a folder inside the project, so its error still ends the run.
-const unreadablePaths = new Set<string>();
 function listFolder(dir: string, rel: string): ReturnType<typeof readEntriesSafe>["entries"] {
   const path = join(dir, rel);
   try {
     return readEntriesSafe(path).entries;
   } catch (error) {
     const named = relative(targetDir, path).split(sep).join("/");
-    if (named === "" || named === ".." || named.startsWith("../") || isAbsolute(named) || !isPermissionError(error)) throw error;
+    if (named === "" || named === ".." || named.startsWith("../") || isAbsolute(named) || !isUnreadablePathError(error)) throw error;
     unreadablePaths.add(`${named}/`);
     return [];
   }
@@ -951,7 +971,7 @@ function readSource(dir: string, relPath: string): string | undefined {
   try {
     return readFileSync(join(dir, relPath), "utf8");
   } catch (error) {
-    if (!isPermissionError(error)) throw error;
+    if (!isUnreadablePathError(error)) throw error;
     unreadablePaths.add(relPath);
     return undefined;
   }
@@ -1120,7 +1140,7 @@ function rootGraphExclusion(graph: KnipGraph, scope: string): string | undefined
   const exceptions = active.filter((pattern) => pattern.startsWith("!")).map((pattern) => pattern.slice(1));
   let matcher: { isMatch: (path: string, pattern: string, options?: { ignore?: string[] }) => boolean };
   try {
-    const knipRequire = createRequire(realpathSync(join(repoRoot, "node_modules", "knip", "package.json")));
+    const knipRequire = createRequire(realpathSync.native(join(repoRoot, "node_modules", "knip", "package.json")));
     matcher = knipRequire("picomatch") as typeof matcher;
   } catch (err) {
     return `Knip's workspace matcher could not be loaded for ${member}; its examined population is unverified: ${err instanceof Error ? err.message : String(err)}`;
@@ -1368,7 +1388,7 @@ for (const path of observedProductSources) {
   if (paths) paths.push(path);
   else sourcePathsByScope.set(label, [path]);
   // Knip skips a file it may not read, so its scope is not complete for the population this receipt counts.
-  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit was not permitted to read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
+  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit could not read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
 }
 for (const [dir, reason] of excludedWorkspaceReasons) {
   const paths = sourcePathsByScope.get(dir) ?? [];
@@ -1505,7 +1525,7 @@ const findings: Finding[] = [
   ...(nearMissLanguageDisclosure ? [nearMissLanguageDisclosure] : []),
   ...tenantKeySchemaFinding(schemaRead.skipped),
   ...checkUnreadablePaths([...unreadablePaths], "M4-UNREAD-00", {
-    evidenceLead: "quality-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so its source passes (M4 duplication, M5 dead code) did not read the files beneath them or the files named:",
+    evidenceLead: "quality-scan reads the target in place. These folders could not be listed or these files read (access was refused, or a path is longer than the system allows), so its source passes (M4 duplication, M5 dead code) did not read the files beneath them or the files named:",
     impact: "No product source beneath these folders, nor in these files, was compared for duplication or checked for dead code, so an absence of M4 or M5 findings in them is not assessed, not clean. quality-scan read every other folder it could list.",
   }),
   ...(jscpdScopeDisclosure ? [jscpdScopeDisclosure] : []),

@@ -1261,7 +1261,7 @@ async function prismaSchemaToSql(givenPath) {
   noteUnsandboxed(sandbox, "M10's schema step (the target's Prisma CLI)");
   let run;
   try {
-    const ownState = [realpathSync(projectRoot)];
+    const ownState = [realpathSync.native(projectRoot)];
     run = sandboxedClientRun(sandbox, { checkout: projectRoot, checkoutIsRunCopy: false, network: "none", withoutLocalState: ownState, withoutEnvFiles: ownState, ...packageReadAccess(projectRoot, "prisma") }, bin, ["migrate", "diff", "--from-empty", "--to-schema-datamodel", schemaPath, "--script"]);
   } catch (error) {
     if (error instanceof ClientSandboxRefusal) return { sql: null, failure: { how: `it was not started: ${error.message}`, stderr: "" } };
@@ -1344,7 +1344,7 @@ function containmentRoot(own) {
 
 function realPathInside(root, path) {
   try {
-    const rel = relative(realpathSync(root), realpathSync(path));
+    const rel = relative(realpathSync.native(root), realpathSync.native(path));
     return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
   } catch {
     return false;

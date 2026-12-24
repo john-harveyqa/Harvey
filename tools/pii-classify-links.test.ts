@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { plantLinkPair, plantSteppingLink } from "../src/__tests__/client-links.js";
 
 // GitLab #2919 (the class of #2596): pii-classify read schema files through links leaving the target, so a table name
 // from outside the client's tree reached the M10 findings and the PII data map. Driven through the real CLI.
@@ -159,5 +160,29 @@ describe("pii-classify --schema --root holds every read to the audited tree (Git
     expect(r.stdout).not.toContain("\u001b");
     expect(r.stdout.split("\n").filter((l) => l.startsWith("Scanned"))).toEqual(["Scanned 2 columns. PII-bearing columns: 1 across 1 tables."]);
     expect(r.stdout.split("\n").some((l) => l.startsWith("M10-"))).toBe(false);
+  });
+});
+
+// GitLab #3378: a folder link is judged by its real path.
+describe("pii-classify --schema judges a link by its real path (GitLab #3378)", () => {
+  it("names a folder whose real path is outside the target and lists nothing in it", () => {
+    const { base, target } = layout();
+    mkdirSync(join(target, "outdir"));
+    plantSteppingLink(target, join(base, "outside"), "outdir", "linked");
+    const result = run(base, target);
+    expect(result.status).toBe(0);
+    expect(result.map).toContain("insideusers");
+    expect(result.map).not.toContain("outsidefoldercanary");
+    expect(result.stderr).toContain("linked/");
+    // The folder is refused as a folder: nothing in it was listed.
+    expect(result.stderr).not.toContain("linked/x.sql");
+  });
+
+  it("completes over linked entries in the schema folder", () => {
+    const { base, target } = layout();
+    plantLinkPair(target, join(base, "x"));
+    const result = spawnSync("node_modules/.bin/tsx", [CLI, "--schema", target, "--out", join(base, "findings.json")], { cwd: REPO_ROOT, encoding: "utf8", timeout: 20_000 });
+    expect(result.signal).toBeNull();
+    expect(result.status).toBe(0);
   });
 });

@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { plantLinkPair, plantOverlongFolders } from "../__tests__/client-links.js";
 import type { HealthScorecard } from "../health-scorecard.js";
 import { CLI, MECHANICAL_BINARIES_PRESENT, QUICK_SCAN_TEST_TIMEOUT_MS, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
@@ -62,6 +63,39 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("M9 workspace assessment at quick-
         expect(m9Line).toContain("NOT ASSESSED");
         expect(m9Line).not.toMatch(/\d+\/100/);
       }
+    }
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+});
+
+// GitLab #3378: linked entries in a workspace folder. Each row is time-bounded.
+describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick scan over linked entries in a workspace folder (GitLab #3378)", () => {
+  it("completes", async () => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-link-pair-"));
+    dirs.push(target);
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "linked-entries-fixture", private: true, workspaces: ["packages/*"] }));
+    for (const name of ["one", "two"]) {
+      mkdirSync(join(target, "packages", name), { recursive: true });
+      writeFileSync(join(target, "packages", name, "package.json"), JSON.stringify({ name }));
+    }
+    plantLinkPair(join(target, "packages"), join(target, "x"));
+    const output = await run([CLI, "--dir", target, "--json"]);
+    expect((JSON.parse(output.stdout) as { scorecard: HealthScorecard }).scorecard.dimensions.map((d) => d.module)).toContain("M9");
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+});
+
+describe.skipIf(process.platform !== "darwin" || !MECHANICAL_BINARIES_PRESENT)("quick scan over paths longer than the system allows (GitLab #3379)", () => {
+  it("delivers a report that names what it could not read", async () => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-long-"));
+    dirs.push(target);
+    mkdirSync(join(target, "src"));
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "t" }));
+    writeFileSync(join(target, "src", "a.ts"), "export const a = 1;\n");
+    const remove = plantOverlongFolders(join(target, "src"));
+    try {
+      const output = await run([CLI, "--dir", target, "--json"]);
+      expect(output.stdout).toContain("M1-UNREAD-00");
+    } finally {
+      remove();
     }
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });

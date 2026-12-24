@@ -123,7 +123,7 @@ import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
-import { isPermissionError, readBytesInside, readEntriesLstatSafe, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { isUnreadablePathError, readBytesInside, readEntriesLstatSafe, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
@@ -243,7 +243,7 @@ function listFolder(root: string, dir: string): ReturnType<typeof readEntriesSaf
   try {
     return readEntriesSafe(dir).entries;
   } catch (error) {
-    if (!isPermissionError(error) || !recordUnreadable(root, dir, true)) throw error;
+    if (!isUnreadablePathError(error) || !recordUnreadable(root, dir, true)) throw error;
     return [];
   }
 }

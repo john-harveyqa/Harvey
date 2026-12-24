@@ -4,7 +4,7 @@
 
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import { isPermissionError, readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
+import { isUnreadablePathError, readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { productSourceInventoryForTarget, type ProductSourceInventory } from "../source-inventory.js";
 import type { SourceInput } from "./common.js";
 import { folderLinkLeavesTarget } from "../scan/folder-link-outside-target.js";
@@ -191,11 +191,12 @@ export const PNPM_WORKSPACES_MAX_TOTAL_BYTES = 512 * 1024;
 // detectors, the quick-scan scorecard and the fix gate never walk a tree that overflows the stack. The
 // left-out files come back beside the population for the disclosure row. The generated-file rule is
 // separate and still applies to JS/TS sources only.
-function loadTree(root: string, include: (entry: string) => boolean, scope?: SourceInventoryScope): ScreenedSources {
+function loadTree(root: string, include: (entry: string) => boolean, scope?: SourceInventoryScope, only?: string): ScreenedSources {
   const files: SourceInput[] = [];
   const unwalkable: UnwalkableSource[] = [];
-  const disclosed = (path: string, error: unknown): boolean => isPermissionError(error) && scope?.disclosedUnreadable?.has(path) === true;
-  if (scope && resolve(scope.root) !== resolve(root) && realpathSync(scope.root) !== realpathSync(root)) {
+  const disclosed = (path: string, error: unknown): boolean => isUnreadablePathError(error)
+    && (scope?.disclosedUnreadable?.has(path) === true || (only !== undefined && path !== only));
+  if (scope && resolve(scope.root) !== resolve(root) && realpathSync.native(scope.root) !== realpathSync.native(root)) {
     throw new Error(`Source inventory belongs to a different scope: ${scope.root}; requested ${root}`);
   }
   const inventory = scope?.inventory ?? productSourceInventoryForTarget(root);
@@ -330,12 +331,16 @@ export function unwalkableUnion(...lists: readonly (readonly UnwalkableSource[])
 }
 
 /** loadSources plus the files it left out as too deeply nested, for callers that disclose them. */
-export function loadSourcesScreened(root: string, scope?: SourceInventoryScope): ScreenedSources {
-  return loadTree(root, (entry) => SOURCE_FILE.test(entry) || CONFIG_FILE.test(entry), scope);
+export function loadSourcesScreened(root: string, scope?: SourceInventoryScope, only?: string): ScreenedSources {
+  return loadTree(root, (entry) => SOURCE_FILE.test(entry) || CONFIG_FILE.test(entry), scope, only);
 }
 
-export function loadSources(root: string, scope?: SourceInventoryScope): SourceInput[] {
-  return loadSourcesScreened(root, scope).sources;
+/**
+ * `only`, for a caller that takes one file from the walk and reports nothing about the rest: any other path that is
+ * refused or too long is passed over (GitLab #3379), and the scan that reads the tree names it.
+ */
+export function loadSources(root: string, scope?: SourceInventoryScope, only?: string): SourceInput[] {
+  return loadSourcesScreened(root, scope, only).sources;
 }
 
 /** Stylesheet population for the M5 unused-CSS pass; the detector's own selector decides admission. */

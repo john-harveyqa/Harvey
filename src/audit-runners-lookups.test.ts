@@ -5,18 +5,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { redactHeldKeepingNames } from "./audit-runners.js";
 
 // 432-R1-2: the kept-name rule asks about every occurrence of a name, and each answer costs file-system lookups. Counted
-// at the seams it goes through (realpathSync, and statSafe from src/fs-walk.ts) rather than timed, so the rows do not
+// at the seams it goes through (realpathSync.native, and statSafe from src/fs-walk.ts) rather than timed, so the rows do not
 // depend on load.
 const calls = vi.hoisted(() => ({ realpath: 0, stat: 0 }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  const realpathSync = Object.assign(
-    (path: Parameters<typeof fs.realpathSync>[0], options?: Parameters<typeof fs.realpathSync>[1]) => {
+  const realpathSync = Object.assign(fs.realpathSync.bind(null), {
+    native: (path: Parameters<typeof fs.realpathSync.native>[0]) => {
       calls.realpath++;
-      return fs.realpathSync(path, options);
+      return fs.realpathSync.native(path);
     },
-    { native: fs.realpathSync.native },
-  );
+  });
   return { ...fs, realpathSync };
 });
 vi.mock("./fs-walk.js", async (importOriginal) => {

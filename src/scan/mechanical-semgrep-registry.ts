@@ -121,7 +121,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
 })]);
 
 function canonicalFindingRows(scanDir: string, rows: Finding[]): Finding[] {
-  const canonicalRoot = realpathSync(scanDir);
+  const canonicalRoot = realpathSync.native(scanDir);
   const scanRoots = [...new Set([scanDir, canonicalRoot])].sort((a, b) => b.length - a.length);
   return JSON.parse(scanRoots.reduce((text, root) => text.replaceAll(root, "<SEMGREP_SCAN_ROOT>"), JSON.stringify(rows))) as Finding[];
 }

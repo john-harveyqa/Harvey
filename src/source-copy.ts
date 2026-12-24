@@ -4,7 +4,7 @@ import {
   readlinkSync, readSync, realpathSync, symlinkSync, writeSync, type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNamesBounded } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 export class SourceCopyError extends Error {
@@ -159,10 +159,16 @@ export function copyFilteredSourceTree(
       action();
       return true;
     } catch (error) {
-      if (!onUnreadable || !["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      if (!onUnreadable || !isUnreadablePathError(error)) throw error;
       onUnreadable(path);
       return false;
     }
+  };
+  // GitLab #3379: a destination is longer than its source, so it can pass the system's limit first.
+  const fits = (path: string, named: string): boolean => {
+    if (!onUnreadable || !pathIsTooLong(join(dest, path))) return true;
+    onUnreadable(named);
+    return false;
   };
   // GitLab #1440: undefined for a directory wider than the bound, which is left out and named, or refuses the copy.
   const listed = (dir: string, path: string): { name: string; path: string }[] | undefined => {
@@ -187,10 +193,11 @@ export function copyFilteredSourceTree(
       // A directory the process may not list (mode 000) or search (mode 444) is reported with a trailing `/` (GitLab #2152).
       let entries: { name: string; path: string }[] | undefined = [];
       skipUnreadable(`${path}/`, () => { entries = listed(src, path); });
-      if (!entries) return;
+      if (!entries || !fits(path, `${path}/`)) return;
       mkdirSync(join(dest, path), { recursive: true });
       for (const entry of entries) copyEntry(entry.path, path ? `${path}/${entry.name}` : entry.name);
     } else if (stat.isFile()) {
+      if (!fits(path, path)) return;
       mkdirSync(dirname(join(dest, path)), { recursive: true });
       if (skipUnreadable(path, () => copyFileSync(src, join(dest, path)))) files.set(path, src);
     } else {
@@ -238,10 +245,11 @@ export function copyFilteredSourceTree(
     if (stat.isDirectory()) {
       if (ancestors.has(real)) throw loopRefusal(path, [path]);
       const entries = listed(real, path);
-      if (!entries) return;
+      if (!entries || !fits(path, `${path}/`)) return;
       mkdirSync(join(dest, path), { recursive: true });
       for (const entry of entries) materialize(entry.path, `${path}/${entry.name}`, new Set([...ancestors, real]));
     } else if (stat.isFile() && (!selected || selected.has(target))) {
+      if (!fits(path, path)) return;
       mkdirSync(dirname(join(dest, path)), { recursive: true });
       skipUnreadable(path, () => copyFileSync(real, join(dest, path)));
     } else if (!stat.isFile()) {
@@ -257,6 +265,7 @@ export function copyFilteredSourceTree(
       materialize(join(root, link.target), link.path, new Set());
       continue;
     }
+    if (!fits(link.path, link.directory ? `${link.path}/` : link.path)) continue;
     mkdirSync(dirname(join(dest, link.path)), { recursive: true });
     symlinkSync(relative(dirname(join(dest, link.path)), target), join(dest, link.path), link.directory ? "dir" : "file");
   }
@@ -367,7 +376,7 @@ function assertChain(chain: ReturnType<typeof directoryChain>): void {
 
 function assertRoot(root: VerifiedSourceRootIdentity): void {
   const info = lstatSync(root.realPath, { bigint: true });
-  if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(root.realPath) !== root.realPath
+  if (!info.isDirectory() || info.isSymbolicLink() || realpathSync.native(root.realPath) !== root.realPath
     || String(info.dev) !== root.device || String(info.ino) !== root.inode || String(info.birthtimeNs) !== root.birthtimeNs) {
     throw new SourceCopyError("Verified source projection root identity changed");
   }
@@ -639,7 +648,7 @@ export function observeFilteredSourceSelection(source: string, include: (path: s
     if (selected.length > limits.maxEntries || new Set(selected).size !== selected.length) throw new SourceCopyError("Invalid tracked source membership");
     for (const path of selected) sourcePath(path, limits);
   }
-  return sourceProjectionPlan(realpathSync(source), include, selected, limits).selection;
+  return sourceProjectionPlan(realpathSync.native(source), include, selected, limits).selection;
 }
 
 /** Validate the entire projection, including entries absent from a typed scanner's content digest. */
@@ -670,7 +679,7 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
       if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection directory changed: ${path}`);
     } else if (info.isSymbolicLink()) {
       const expected = expectedAliases.get(path);
-      if (!expected || readlinkSync(absolute) !== expected.linkTarget || !inside(root, realpathSync(absolute))) {
+      if (!expected || readlinkSync(absolute) !== expected.linkTarget || !inside(root, realpathSync.native(absolute))) {
         throw new SourceCopyError(`Verified projection alias changed: ${path}`);
       }
       if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection alias changed: ${path}`);
@@ -701,7 +710,7 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
       if (children.length !== observed.length || children.some((name, index) => name !== observed[index])) throw changed();
     } else if (info.isSymbolicLink()) {
       const expected = expectedAliases.get(path)!;
-      if (readlinkSync(absolute) !== expected.linkTarget || !inside(root, realpathSync(absolute))) {
+      if (readlinkSync(absolute) !== expected.linkTarget || !inside(root, realpathSync.native(absolute))) {
         throw new SourceCopyError(`Verified projection alias changed during validation: ${path}`);
       }
     }
@@ -735,7 +744,7 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
 export function copyFilteredSourceTreeVerified(source: string, destination: string, include: (path: string) => boolean,
   tracked?: readonly string[], overrides: Partial<VerifiedSourceCopyLimits> = {}): VerifiedSourceProjectionReceipt {
   const limits = verifiedLimits(overrides);
-  const root = realpathSync(source), dest = realpathSync(destination);
+  const root = realpathSync.native(source), dest = realpathSync.native(destination);
   if (inside(root, dest) || inside(dest, root)) throw new SourceCopyError("Source scratch destination must be outside and disjoint from the target tree");
   const sourceChain = directoryChain(root), destChain = directoryChain(dest);
   const sourceRoot = identity(root, lstatSync(root, { bigint: true }));

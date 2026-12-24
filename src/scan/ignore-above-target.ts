@@ -16,9 +16,9 @@ import { dirname, join, relative } from "node:path";
  */
 export function ignoreFilesAboveTarget(dir: string, checkoutRoot: string | undefined): string[] {
   if (checkoutRoot === undefined) return [];
-  const root = realpathSync(checkoutRoot);
+  const root = realpathSync.native(checkoutRoot);
   const above: string[] = [];
-  for (let current = dirname(realpathSync(dir)); ; current = dirname(current)) {
+  for (let current = dirname(realpathSync.native(dir)); ; current = dirname(current)) {
     // The guard keeps a root the target is not inside from walking to the filesystem root.
     const outside = relative(root, current);
     if (outside === ".." || outside.startsWith("../")) return [];
