@@ -150,8 +150,9 @@ function replaceLocalPaths(text: string, afterEscape = true): { text: string; co
   return { text: out, count };
 }
 
-// `core` is where the matched value ends; `to` also covers the rest of the line a rule hides.
-interface Hit { from: number; to: number; rule: string; core?: number }
+// `core` is where the matched value ends; `to` also covers the rest of the line a rule hides. `name` is where the
+// name that made it a value starts, for the rules that read one.
+interface Hit { from: number; to: number; rule: string; core?: number; name?: number }
 const HELD_VALUE = "this environment's credential value";
 
 // An environment read whose own name is a credential name (`process.env.API_KEY`, `os.getenv("API_KEY")`),
@@ -270,7 +271,7 @@ function credentialHits(asWritten: string, secrets: readonly string[], clean: (f
       // value opens an assignment of its own, so the search goes on from the value's start (226-S3-2).
       if (!credentialName(m[2]!)) { re.lastIndex = Math.max(from, m.index + 1); continue; }
       if (isFileLineReference(text, m, clean)) continue;
-      hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value", core: to });
+      hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value", core: to, name: m.indices![2]![0] });
     }
   }
   for (const value of dotenvValues(asWritten, below)) hits.push({ ...value, rule: "value after a dotenv file name" });
@@ -324,6 +325,25 @@ function excerpts(text: string, hits: Hit[], shown: { from: number; to: number }
     const next = masked.indexOf("\n", m.to);
     return `${m.rules}: "${masked.slice(from, Math.min(m.to + 40, next < 0 ? masked.length : next))}"`;
   });
+}
+
+// 283-R1-1: a local path is replaced whole, its file name with it, so a value written after `<path>/.env:` was
+// posted beside the placeholder. This reading cuts each path to a stand-in folder and its last name, and reports
+// the rules that fire on a name standing in one. It only ever refuses.
+function rulesNamedInPaths(body: string, secrets: readonly string[], below: boolean): string[] {
+  const spans: [number, number][] = [];
+  let shift = 0;
+  const cut = body.replace(localPathRe(false), (path: string, at: number) => {
+    const sign = path.search(/[:=]/);
+    const name = `p/${path.slice(path.lastIndexOf("/", sign < 0 ? path.length : sign) + 1)}`;
+    spans.push([at + shift, at + shift + name.length]);
+    shift += name.length - path.length;
+    return name;
+  });
+  if (!spans.length) return [];
+  const inPath = new Uint8Array(cut.length);
+  for (const [from, to] of spans) inPath.fill(1, from, to);
+  return credentialHits(cut, secrets, ALWAYS_CLEAN, below).hits.filter((h) => h.name !== undefined && inPath[h.name]).map((h) => h.rule);
 }
 
 // Every body made publishable or the whole run refused: paths replaced, credential shapes refused.
@@ -407,6 +427,13 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     const bareRead = seen?.text ?? read;
     if (secrets.some((s) => s !== "" && body.includes(s) && !read.includes(s)) || withStrippedHeld(secrets, true).some((s) => s !== "" && bare.includes(s) && !bareRead.includes(s))) {
       refused.push(`  ${id}: ${HELD_VALUE}, in text a local-path replacement had cut; no excerpt is shown`);
+      lifted.push([]);
+      return text;
+    }
+    // No excerpt and no override: an excerpt cut from the other readings would not have this value hidden.
+    const inPaths = [...new Set([body, bare].flatMap((b) => rulesNamedInPaths(b, secrets, !laidOut)))];
+    if (inPaths.length) {
+      refused.push(`  ${id}: ${inPaths.join(", ")}, after a name in a local path; no excerpt is shown`);
       lifted.push([]);
       return text;
     }

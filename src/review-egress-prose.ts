@@ -199,8 +199,8 @@ const STRING_END = /^["'][\]}, \t]{0,8}(?:\r?\n|$)/;
  * Each value written after a dotenv file name: where it starts, where its first word ends and where its line
  * ends. Names on a line already taken are skipped, so one long line is read once.
  */
-export function dotenvValues(text: string, below = true): { from: number; core: number; to: number }[] {
-  const out: { from: number; core: number; to: number }[] = [];
+export function dotenvValues(text: string, below = true): { from: number; core: number; to: number; name: number }[] {
+  const out: { from: number; core: number; to: number; name: number }[] = [];
   let taken = 0;
   for (const m of text.matchAll(NAME_RUN)) {
     if (m.index < taken || !DOTENV_NAME.test(m[0]) || (CODE_ENV.test(m[0]) && !/[/\\]/.test(text[m.index - 1] ?? ""))) continue;
@@ -220,7 +220,7 @@ export function dotenvValues(text: string, below = true): { from: number; core: 
     const word = value.exec(text);
     const from = word?.index ?? end - 1;
     taken = lineEndAt(text, from);
-    out.push({ from, core: word ? value.lastIndex : end, to: taken });
+    out.push({ from, core: word ? value.lastIndex : end, to: taken, name: m.index });
   }
   return out;
 }

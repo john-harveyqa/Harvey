@@ -643,3 +643,57 @@ describe("a dotenv file name before a colon (GitLab #3414)", () => {
     expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] })).toMatchObject({ sent: [body], lifted: [[phrase]] });
   });
 });
+
+// 283-R1-1. A local path is replaced whole, file name included. Every path is joined at run time.
+const folder = (...parts: string[]): string => ["", ...parts].join("/");
+const HOME_ENV = folder("Users", "someone", "app", DOTENV);
+const TEMP_ENV = folder("tmp", "zzdir", DOTENV);
+const TILDE_ENV = ["~", "app", DOTENV].join("/");
+const HIDDEN = "\u200b";
+
+const PATH_REFUSED: [string, string][] = [
+  ["a home path", `${HOME_ENV}: ${SHORT}`],
+  ["a temp path", `${TEMP_ENV}: ${SHORT}`],
+  ["a tilde path", `${TILDE_ENV}: ${SHORT}`],
+  ["a backticked path", `\`${HOME_ENV}\`: ${SHORT}`],
+  ["a path with a line number, then a value", `${TEMP_ENV}:12 ${SHORT}`],
+  ["a path with a line number, a colon and a value", `${HOME_ENV}:12: ${SHORT}`],
+  ["a value on the next line", `${HOME_ENV}:\n${SHORT}`],
+  ["a key and value pair", `${TILDE_ENV}: KEY=${SHORT}`],
+  ["a spaced colon", `${TEMP_ENV} : ${SHORT}`],
+  ["a file called process under a folder", `${folder("tmp", "zzdir", `process${DOTENV}`)}: ${SHORT}`],
+  ["a name holding an invisible character", `${folder("tmp", "zzdir", `.e${HIDDEN}nv`)}: ${SHORT}`],
+  ["a path after a released one", `${HOME_ENV}: ${SAID}\n\n${TEMP_ENV}: ${SHORT}`],
+  ["a credential name under a temp path", `${folder("tmp", "zzdir", "api_key")}: ${SHORT}`],
+];
+
+const PATH_SENT: [string, string][] = [
+  ["a sentence after a home path", `${HOME_ENV}: ${SAID}`],
+  ["a sentence after a temp path", `${TEMP_ENV}: ${SAID}`],
+  ["a line number on a tilde path", `see ${TILDE_ENV}:12`],
+  ["a sentence after a credential-named file under a path", `${folder("tmp", "zzdir", "secrets.json")}: ${SAID}`],
+];
+
+describe("a dotenv file named by a local path (283-R1-1)", () => {
+  it.each(PATH_REFUSED)("refuses %s, showing neither the value nor the path", (_name, body) => {
+    let message = "";
+    try { publishable([{ id: "x", body }], []); } catch (e) { message = String(e); }
+    expect(message).toMatch(/after a name in a local path; no excerpt is shown/);
+    expect(message).not.toContain(SHORT);
+    expect(message).not.toContain("zzdir");
+    expect(message).not.toContain("someone");
+  });
+
+  it.each(PATH_SENT)("sends %s with the path replaced", (_name, body) => {
+    const { sent } = publishable([{ id: "x", body }], []);
+    expect(sent[0]).toContain("[local path]");
+    expect(sent[0]).not.toContain("someone");
+    expect(sent[0]).not.toContain(folder("tmp"));
+  });
+
+  it("refuses it in a posted verdict", () => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(`${HOME_ENV}: ${SHORT}`), [])).toThrow(/after a name in a local path/);
+    expect(comments).toHaveLength(0);
+  });
+});
