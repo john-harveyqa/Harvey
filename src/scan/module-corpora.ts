@@ -45,7 +45,7 @@ export interface ModuleCorpusScore {
   /** The findings the entries were scored against — kept so a consumer can re-derive which finding satisfied which row. */
   readonly findings: Finding[];
   /** The registered detector's own findings behind the passing positives, when the entries were scored against an adapter's. */
-  readonly evidence?: readonly { readonly rowId: string; readonly finding: Finding }[];
+  readonly caughtBy?: readonly { readonly rowId: string; readonly finding: Finding }[];
   readonly inputs: InputDigest[];
   /** Repo-relative `file#symbol` of the function that produced the findings. */
   readonly producer: string;
@@ -294,7 +294,7 @@ export function scoreM10ColumnCorpus(corpus: readonly CorpusEntry[] = CORPUS): M
     matrix,
     entries,
     findings,
-    evidence: entries.filter((entry) => caught.has(entry.id)).flatMap((entry) => delivered.filter((finding) => names(finding, entry.location)).map((finding) => ({ rowId: entry.id, finding }))),
+    caughtBy: entries.filter((entry) => caught.has(entry.id)).flatMap((entry) => delivered.filter((finding) => names(finding, entry.location)).map((finding) => ({ rowId: entry.id, finding }))),
     inputs: [digestFile(PII_MIGRATION), digestFile("tools/pii-classify.mjs")],
     producer: "src/scan/module-corpora.ts#m10ColumnFindings over tools/pii-classify.mjs#classifyColumn",
     tool: "Harvey M10 name/type classifier at this revision (pure JavaScript)",

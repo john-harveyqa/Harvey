@@ -446,7 +446,7 @@ function observe(spec: ScoredSpec): ScoredObservation {
 
 function fromModuleScore(score: ModuleCorpusScore, module: AuditModule, tier: ProducerTier, observation: string, cadence: string, doesNotEstablish: readonly string[], plain: PlainWords, extraProblems?: readonly string[], unpaired?: PairingSpec["unpaired"]): ScoredObservation {
   return observe({
-    ...(score.evidence ? { evidence: score.evidence } : {}),
+    ...(score.caughtBy ? { evidence: score.caughtBy } : {}),
     id: `${module}/${tier}/${score.id}`,
     module,
     tier,
