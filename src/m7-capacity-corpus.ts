@@ -78,6 +78,8 @@ interface CapacityScoredRow {
   readonly kind: "positive" | "negative";
   readonly pass: boolean;
   readonly detail: string;
+  /** The finding that satisfied a positive row. */
+  readonly finding?: Finding;
 }
 
 interface M7CapacityCorpusScore {
@@ -171,7 +173,7 @@ export function scoreM7CapacityCorpus(options: { readonly capturesDir?: string; 
     const judged = `observed ${String(verdict.observed)} against ${String(verdict.budget)}`;
     if (row.kind === "positive") {
       if (finding) claimed.add(finding);
-      return { id: row.id, kind: row.kind, pass: finding !== undefined, detail: finding ? `${at} — ${finding.id} delivered (${judged})` : `${at} — no over-budget finding delivered (verdict ${verdict.verdict}, ${judged})` };
+      return { id: row.id, kind: row.kind, pass: finding !== undefined, ...(finding ? { finding } : {}), detail: finding ? `${at} — ${finding.id} delivered (${judged})` : `${at} — no over-budget finding delivered (verdict ${verdict.verdict}, ${judged})` };
     }
     if (finding) {
       claimed.add(finding);

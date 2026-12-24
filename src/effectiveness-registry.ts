@@ -14,6 +14,7 @@ import {
   type RouteGraphImplementation,
   symlinkedNodeModulesNote,
 } from "./effectiveness-route-graph.js";
+import { UNSCORED_PRODUCERS, unscoredFalsifier, type UnscoredProducer } from "./effectiveness-unscored.js";
 import { HEURISTIC_CORPUS } from "./scan/heuristic-precision.js";
 import { CORPUS, m1TaggedMechanicalCorpus, mechanicalCorpus } from "./scan/calibration.js";
 import { m6HandrolledEntries } from "./scan/calibration/m6-handrolled.entries.js";
@@ -494,51 +495,73 @@ function buildVenues(inputs: readonly SemanticVenueInput[], coveredFamilyIds: Re
   }).sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function familyIdentity(producerId: string, entry: ProducerFindingFamily): string {
+export function familyIdentity(producerId: string, entry: ProducerFindingFamily): string {
   return `${producerId}::${entry.module}::${entry.kind}::${entry.idPattern}::${entry.taxonomyPattern}`;
 }
 
-function buildExemptions(
+/**
+ * Why each finding family with no registered gate has none. For a detector's family the answer is either the reason
+ * written for that detector in src/effectiveness-unscored.ts, or that the effectiveness result scores it without a
+ * gate. Which of the two is true is not decided here: src/effectiveness-coverage.ts#exemptionProblems holds both
+ * claims against what the result scores.
+ */
+export function buildExemptions(
   bindings: readonly ProductionProducerBinding[],
   venuesByFamily: ReadonlyMap<string, readonly string[]>,
+  reasons: readonly UnscoredProducer[] = UNSCORED_PRODUCERS,
 ): EffectivenessExemption[] {
-  const result: EffectivenessExemption[] = [];
-  const uncoveredFamilies = (binding: ProductionProducerBinding): string[] => binding.findingFamilies
-    .map((entry) => familyIdentity(binding.id, entry))
-    .filter((id) => (venuesByFamily.get(id)?.length ?? 0) === 0)
-    .sort(byText);
-  const m2Bindings = bindings.filter((binding) => binding.populationClass === "true-finding-producer" && binding.modules.includes("M2") && uncoveredFamilies(binding).length > 0);
-  const m2 = m2Bindings.map((binding) => binding.id).sort(byText);
-  const m2Families = m2Bindings.flatMap(uncoveredFamilies).sort(byText);
-  if (m2Families.length > 0) result.push({
-    id: "exemption:m2-live-score",
-    kind: "empirical",
-    applicableProducerIds: m2,
-    applicableFamilyIds: m2Families,
-    provenance: "src/scored-gates.ts#validate-connected; tracked by #1491",
-    owner: "Harvey M2 effectiveness owner (#1491)",
-    decision: "Do not publish a producer effectiveness score from an M2 venue that has never run on cadence.",
-    reason: "validate-connected is the named M2 scorer, but its live Supabase calibration fixture cannot currently stand up in CI, so the scored gate has cadence none.",
-    cadence: "none",
-    falsifier: "A named SCORED_GATES venue invokes every applicable M2 producer on labelled vulnerable and clean targets, reports its score, and has a verified non-none cadence.",
-  });
-
-  const unscored = bindings.filter((binding) => binding.populationClass === "true-finding-producer" && !binding.modules.includes("M2") && uncoveredFamilies(binding).length > 0);
-  for (const modules of unique(unscored.map((binding) => [...binding.modules].sort(byText).join("-"))).sort(byText)) {
-    const ids = unscored.filter((binding) => [...binding.modules].sort(byText).join("-") === modules).map((binding) => binding.id).sort(byText);
-    result.push({
-      id: `exemption:unscored:${modules}`,
-      kind: "structural",
-      applicableProducerIds: ids,
-      applicableFamilyIds: unscored.filter((binding) => [...binding.modules].sort(byText).join("-") === modules).flatMap(uncoveredFamilies).sort(byText),
-      provenance: `src/scored-gates.ts and effectiveness inventory schema ${EFFECTIVENESS_INVENTORY_SCHEMA}`,
-      owner: `Harvey ${modules} effectiveness owner`,
-      decision: "Keep this production population explicit without manufacturing a score from an unrelated module or helper test.",
-      reason: `No current scored gate directly invokes the ${modules} producer population on a labelled positive and benign twin.`,
-      cadence: "none",
-      falsifier: `Add a SCORED_GATES venue that directly invokes these ${modules} producers on labelled vulnerable and clean inputs and reports a module-compatible score.`,
-    });
+  const groups = new Map<string, { claim: "unscored" | "scored-outside-gates" | "coverage-notice"; label: string; entries: readonly UnscoredProducer[]; producerIds: Set<string>; familyIds: string[] }>();
+  for (const binding of bindings.filter((candidate) => candidate.populationClass === "true-finding-producer")) {
+    for (const entry of binding.findingFamilies) {
+      const familyId = familyIdentity(binding.id, entry);
+      if ((venuesByFamily.get(familyId)?.length ?? 0) > 0) continue;
+      const entries = reasons.filter((reason) => reason.producerId === binding.id && (reason.families?.includes(entry.taxonomyPattern) ?? true));
+      const unscored = binding.tiers.every((tier) => entries.some((reason) => reason.tiers?.includes(tier) ?? true));
+      const claim = entry.kind !== "finding" ? "coverage-notice" : unscored ? "unscored" : "scored-outside-gates";
+      const label = claim === "unscored" ? binding.id : [...binding.modules].sort(byText).join("-");
+      const key = claim === "unscored" ? `${label}/${entries.map((reason) => reasons.indexOf(reason)).join("+")}` : `${claim}/${label}`;
+      const group = groups.get(key) ?? { claim, label, entries: claim === "unscored" ? entries : [], producerIds: new Set<string>(), familyIds: [] };
+      group.producerIds.add(binding.id);
+      group.familyIds.push(familyId);
+      groups.set(key, group);
+    }
   }
+  const taken = new Map<string, number>();
+  const result = [...groups.values()].map(({ claim, label, entries, producerIds, familyIds }): EffectivenessExemption => {
+    const nth = (taken.get(`${claim}:${label}`) ?? 0) + 1;
+    taken.set(`${claim}:${label}`, nth);
+    const base = { id: `exemption:${claim}:${label}${nth > 1 ? `:${nth}` : ""}`, claim, applicableProducerIds: [...producerIds].sort(byText), applicableFamilyIds: familyIds.sort(byText) };
+    if (claim === "unscored") return {
+      ...base,
+      kind: entries.every((reason) => reason.kind === "structural") ? "structural" : "empirical",
+      provenance: unique(entries.map((reason) => reason.provenance)).join(" | "),
+      owner: `Harvey effectiveness owner (${unique(entries.map((reason) => `GitLab #${reason.issue}`)).join(", ")})`,
+      decision: "Name the detector as not scored, in the result and in the client report, until a planted example scores it.",
+      reason: unique(entries.map((reason) => reason.claim)).join(" | "),
+      cadence: "none",
+      falsifier: unique(entries.map((reason) => unscoredFalsifier(reason, reason.tiers?.[0] ?? bindings.find((binding) => binding.id === reason.producerId)!.tiers[0]!))).join(" | "),
+    };
+    if (claim === "scored-outside-gates") return {
+      ...base,
+      kind: "structural",
+      provenance: "src/effectiveness-result.ts and src/effectiveness-coverage.ts",
+      owner: `Harvey ${label} effectiveness owner`,
+      decision: "Take the score from the effectiveness result, which reads recorded evidence and committed fixtures.",
+      reason: `No registered gate runs these ${label} finding families over an answer key; the effectiveness result scores them, and the light suite fails when a planted example goes dark.`,
+      cadence: "verify",
+      falsifier: "tools/harvey-tsx src/cli/effectiveness-result.ts exits 1 and names the family once no planted example scores it.",
+    };
+    return {
+      ...base,
+      kind: "structural",
+      provenance: "src/effectiveness-schema.ts#ProducerFindingFamily.kind",
+      owner: `Harvey ${label} effectiveness owner`,
+      decision: "Deliver the notice and leave it out of the detection score.",
+      reason: `These ${label} rows say what a detector did not assess. They detect no defect, so there is nothing for a planted example to score.`,
+      cadence: "none",
+      falsifier: "Reclassify the family as a finding once production evidence shows that it reports a client defect.",
+    };
+  });
 
   for (const populationClass of PRODUCER_POPULATION_CLASSES.filter((kind) => kind !== "true-finding-producer")) {
     const ids = bindings.filter((binding) => binding.populationClass === populationClass).map((binding) => binding.id).sort(byText);
@@ -546,6 +569,7 @@ function buildExemptions(
     result.push({
       id: `exemption:not-a-producer:${populationClass}`,
       kind: "not-a-producer",
+      claim: "not-a-producer",
       applicableProducerIds: ids,
       applicableFamilyIds: bindings.filter((binding) => binding.populationClass === populationClass).flatMap((binding) => binding.findingFamilies.map((entry) => familyIdentity(binding.id, entry))).sort(byText),
       provenance: `src/effectiveness-schema.ts#${populationClass}`,
@@ -557,6 +581,18 @@ function buildExemptions(
     });
   }
   return result.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+const SAYS_NO_CADENCE = /\bcadence (?:is )?none\b|\bno (?:\w+ )?cadence\b|\bnever run on cadence\b/i;
+
+/** An exemption that says a named gate has no cadence when the gate registry gives it one (GitLab #3420). */
+export function exemptionCadenceProblems(exemptions: readonly EffectivenessExemption[], gates: readonly ScoredGate[] = SCORED_GATES): string[] {
+  return exemptions.flatMap((exemption) => {
+    const text = [exemption.provenance, exemption.decision, exemption.reason].join(" ");
+    if (!SAYS_NO_CADENCE.test(text)) return [];
+    return gates.filter((gate) => gate.cadence.kind !== "none" && new RegExp(`(?<![\\w-])${gate.id}(?![\\w-])`).test(text))
+      .map((gate) => `${exemption.id}: says ${gate.id} has no cadence, and it has one (${describeCadence(gate.cadence)})`);
+  });
 }
 
 function populationSummary(producers: readonly EffectivenessProducer[]): EffectivenessPopulationSummary {
@@ -881,6 +917,16 @@ export function effectivenessPinSeal(sha256: string, registryProjectionSha256: s
     .digest("hex");
 }
 
+/** The inventory's exemptions without the route graph: a family counts as gated when a gate's answer-key rows bind to it. */
+export function registryExemptions(root = REPO_ROOT): EffectivenessExemption[] {
+  const venuesByFamily = new Map<string, string[]>();
+  for (const key of Object.keys(effectivenessRegistryProjection({ root }).familyCorpusBindings)) {
+    const at = key.lastIndexOf("=>");
+    venuesByFamily.set(key.slice(0, at), [...(venuesByFamily.get(key.slice(0, at)) ?? []), key.slice(at + 2)]);
+  }
+  return buildExemptions(effectivenessProducerBindings(root), venuesByFamily);
+}
+
 export function buildEffectivenessInventory(inputs: RegistryInputs = {}): EffectivenessInventory {
   const root = inputs.root ?? REPO_ROOT;
   const auditRunners = inputs.auditRunners ?? AUDIT_RUNNERS;
@@ -1198,9 +1244,11 @@ export function validateEffectivenessInventory(
     }
     if (!nonEmpty(venue.command) || !nonEmpty(venue.provenance) || !nonEmpty(venue.cadence.description)) problems.push(`${venue.id}: scored venue provenance/cadence is incomplete`);
   }
+  problems.push(...exemptionCadenceProblems(inventory.exemptions, scoredGates));
   for (const exemption of inventory.exemptions) {
     if (![exemption.provenance, exemption.owner, exemption.decision, exemption.reason, exemption.falsifier].every(nonEmpty)) problems.push(`${exemption.id}: exemption metadata is incomplete`);
-    if (exemption.cadence !== "none") problems.push(`${exemption.id}: exemption cadence must be none`);
+    if (exemption.cadence !== (exemption.claim === "scored-outside-gates" ? "verify" : "none")) problems.push(`${exemption.id}: exemption cadence ${exemption.cadence} does not follow from its claim ${exemption.claim}`);
+    if ((exemption.claim === "not-a-producer") !== (exemption.kind === "not-a-producer")) problems.push(`${exemption.id}: exemption claim ${exemption.claim} does not match its kind ${exemption.kind}`);
     if (exemption.applicableProducerIds.length === 0) problems.push(`${exemption.id}: exemption applies to no producers`);
     if (unique(exemption.applicableProducerIds).length !== exemption.applicableProducerIds.length) problems.push(`${exemption.id}: exemption repeats a producer id`);
     if (unique(exemption.applicableFamilyIds).length !== exemption.applicableFamilyIds.length) problems.push(`${exemption.id}: exemption repeats a family id`);

@@ -26,7 +26,7 @@ import { readEntriesSafe } from "../fs-walk.js";
 import { toFactFindings, type VitalsReport } from "../hotspot-scan.js";
 import { summarizeMutationReport, survivingMutantFindings, vacuousTestFindings, type StrykerReport } from "../mutation-scan.js";
 import { touchesSecurityPath, touchesTenantSupabasePath } from "../quality-scan.js";
-import { classifyColumn, classifyMigrationSql } from "../../tools/pii-classify.mjs";
+import { classifyColumn, classifyMigrationSql, dataMapToFindings } from "../../tools/pii-classify.mjs";
 import { buildCoverageMatrix, CORPUS, type CorpusEntry, type CoverageMatrix } from "./calibration.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -44,6 +44,8 @@ export interface ModuleCorpusScore {
   readonly entries: CorpusEntry[];
   /** The findings the entries were scored against — kept so a consumer can re-derive which finding satisfied which row. */
   readonly findings: Finding[];
+  /** The registered detector's own findings behind the passing positives, when the entries were scored against an adapter's. */
+  readonly evidence?: readonly { readonly rowId: string; readonly finding: Finding }[];
   readonly inputs: InputDigest[];
   /** Repo-relative `file#symbol` of the function that produced the findings. */
   readonly producer: string;
@@ -279,12 +281,20 @@ function m10ColumnFindings(sql: string): Finding[] {
 
 export function scoreM10ColumnCorpus(corpus: readonly CorpusEntry[] = CORPUS): ModuleCorpusScore {
   const entries = moduleRows(corpus, "M10");
-  const findings = m10ColumnFindings(readFileSync(join(REPO_ROOT, PII_MIGRATION), "utf8"));
+  const sql = readFileSync(join(REPO_ROOT, PII_MIGRATION), "utf8");
+  const findings = m10ColumnFindings(sql);
+  const matrix = buildCoverageMatrix(findings, entries);
+  // The column findings above are this scorer's own. The data map a client receives comes from
+  // dataMapToFindings, so a caught column scores that detector only when its finding names the column.
+  const delivered = dataMapToFindings(classifyMigrationSql(sql).dataMap, { tier: "schema" });
+  const caught = new Set(matrix.rows.filter((row) => row.kind === "positive" && row.pass && row.expectedTier !== "none").map((row) => row.id));
+  const names = (finding: Finding, column: string): boolean => new RegExp(`[\\s,:]${column}(?: →|,| —)`).test(finding.evidence);
   return {
     id: "m10-column-classifier",
-    matrix: buildCoverageMatrix(findings, entries),
+    matrix,
     entries,
     findings,
+    evidence: entries.filter((entry) => caught.has(entry.id)).flatMap((entry) => delivered.filter((finding) => names(finding, entry.location)).map((finding) => ({ rowId: entry.id, finding }))),
     inputs: [digestFile(PII_MIGRATION), digestFile("tools/pii-classify.mjs")],
     producer: "src/scan/module-corpora.ts#m10ColumnFindings over tools/pii-classify.mjs#classifyColumn",
     tool: "Harvey M10 name/type classifier at this revision (pure JavaScript)",

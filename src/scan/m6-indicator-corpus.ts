@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { readEntriesSafe } from "../fs-walk.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
+import type { Finding } from "../findings.js";
 import { scoreEntry, type MatrixRow } from "./calibration.js";
 import { m6HandrolledEntries } from "./calibration/m6-handrolled.entries.js";
 import type { CorpusEntry } from "./calibration/types.js";
@@ -62,6 +63,8 @@ export function declaredIndicatorClasses(): string[] {
 
 interface M6CorpusResult {
   rows: MatrixRow[];
+  /** Each row with the findings its own fixture run produced. */
+  pairs: { entries: CorpusEntry[]; findings: Finding[] }[];
   /** Indicator classes handrolled.ts declares but no positive row scores. */
   uncovered: string[];
   /** Rows whose delivered severity missed the answer key (#1157) — M6's is the non-grading Info lock. */
@@ -75,13 +78,14 @@ interface M6CorpusResult {
 }
 
 export function scoreM6IndicatorCorpus(corpus: CorpusEntry[] = m6HandrolledEntries): M6CorpusResult {
-  const rows = corpus.map((entry) => {
+  const pairs = corpus.map((entry) => {
     if (!entry.location.startsWith(LOCATION_PREFIX)) {
       throw new Error(`M6 corpus: entry ${entry.id} location "${entry.location}" must start with "${LOCATION_PREFIX}" — the location IS the fixture path`);
     }
     const relDir = entry.location.slice(LOCATION_PREFIX.length);
-    return scoreEntry(entry, detectHandrolledFindings(loadPrefixed(relDir, entry.location)));
+    return { entries: [entry], findings: detectHandrolledFindings(loadPrefixed(relDir, entry.location)) };
   });
+  const rows = pairs.map(({ entries: [entry], findings }) => scoreEntry(entry!, findings));
 
   const declared = declaredIndicatorClasses();
   const covered = new Set(corpus.filter((e) => e.kind === "positive").map((e) => e.cls));
@@ -94,6 +98,7 @@ export function scoreM6IndicatorCorpus(corpus: CorpusEntry[] = m6HandrolledEntri
 
   return {
     rows,
+    pairs,
     uncovered,
     severityMismatches,
     positivesTotal: positives.length,

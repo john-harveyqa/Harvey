@@ -678,7 +678,7 @@ export function formatEffectivenessSummary(section: EffectivenessSectionV1): str
 const SENTENCE_MAX = 500;
 const PLAIN_CHARACTERS = /^[A-Za-z0-9 ,.;:'()?-]+$/;
 const PLAIN_WORD = /^(?:M(?:10|[1-9])|[A-Za-z][a-z]*(?:'[a-z]+)?|\d{1,4}|\d{4}-\d{2}-\d{2})$/;
-const REVIEWED_WORDS: ReadonlySet<string> = new Set(["AI", "AI-assisted", "JavaScript", "TypeScript", "blocking-call", "dead-code", "false-alarm", "hand-written", "machine-readable", "mutation-testing", "near-copies", "over-budget", "page-boundary", "pen-test", "recall-only", "sign-in", "specificity-only", "stand-in", "tenant-scope", "test-quality", "unused-code", "yes-or-no"]);
+const REVIEWED_WORDS: ReadonlySet<string> = new Set(["AI", "AI-assisted", "GraphQL", "JavaScript", "TypeScript", "blocking-call", "dead-code", "false-alarm", "hand-written", "machine-readable", "mutation-testing", "near-copies", "over-budget", "page-boundary", "pen-test", "recall-only", "sign-in", "specificity-only", "stand-in", "tenant-scope", "test-quality", "unused-code", "yes-or-no"]);
 // Commands, tools and CI words that are shaped like English. "Python" is also a language name, so only
 // its command spelling is here.
 const COMMAND_WORD = /^(?:apt|awk|bash|brew|bun|cargo|cat|cd|chmod|curl|deno|docker|dockerfile|env|eslint|exit|gh|git|glab|gradle|grep|heavy|helm|jest|job|jobs|jq|jscpd|knip|kubectl|make|makefile|mvn|node|npm|npx|pip|pipeline|pipelines|playwright|pnpm|psql|pytest|rm|runner|runners|sed|semgrep|sh|stryker|sudo|supabase|terraform|tsc|tsx|vitest|wget|workflow|workflows|yarn|zsh)$/i;

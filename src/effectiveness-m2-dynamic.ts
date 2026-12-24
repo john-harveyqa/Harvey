@@ -322,6 +322,10 @@ export function scoreM2Dynamic(input: { capture: M2DynamicCapture; captureSha256
     population: { positives: positives.length, negatives: negatives.length, liveNotScored: 0, noRuleGaps: 0 },
     confusion: detectionMetrics({ tp, fn: positives.length - tp, fp: negatives.length - tn, tn }),
     rows: scored.map(({ id, kind, pass, detail }) => ({ id, kind, pass, detail })),
+    evidence: positives.filter((r) => r.pass).flatMap((r) => {
+      const expected = M2_DYNAMIC_KEY.find((row) => row.id === r.id)!.findingId;
+      return replay.findings.filter((f) => f.id === expected).map((finding) => ({ rowId: r.id, finding }));
+    }),
     pairing: { masking: { state: "checked", positivesExamined: positives.length } },
     provenance: {
       producer: "src/pentest/live-standup.ts#verifyResultToFinding over src/pentest/engine.ts#runVerify, and src/pentest/upload-attack.ts#uploadResultsToFindings over runUploadAttackSuite, via src/pentest/m2-dynamic-replay.ts#replayM2Capture",
