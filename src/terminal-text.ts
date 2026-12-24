@@ -44,8 +44,12 @@ const SCRATCH_PATH = new RegExp(`${PATH_BEFORE}(?:${TEMP_ROOTS.map(escapeRegExp)
 const HARVEY_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 /** A folder as the run knows it: one path, or every spelling of it (see pathSpellings). */
 type PathRoots = string | readonly string[];
+// GitLab #3432 (287-R1-1): a child's output reaches a record with the home folder already written `~` (homeAsTilde), before
+// run-audit knows the checkout root, so a folder under the home folder is matched in that spelling too.
+const tildeForms = (path: string): string[] => pathSpellings(homedir()).flatMap((home) => (path.startsWith(`${home}/`) ? [`~${path.slice(home.length)}`] : []));
 const rootPattern = (roots: PathRoots): RegExp | undefined => {
-  const forms = [...new Set((typeof roots === "string" ? [roots] : roots).map(withoutTrailingSlash).filter((path) => path.length > 1).flatMap(privateForms))].sort((a, b) => b.length - a.length);
+  const written = (typeof roots === "string" ? [roots] : roots).map(withoutTrailingSlash).filter((path) => path.length > 1).flatMap(privateForms);
+  const forms = [...new Set(written.flatMap((path) => [path, ...tildeForms(path)]))].sort((a, b) => b.length - a.length);
   if (forms.length === 0) return undefined;
   return new RegExp(`${PATH_BEFORE}(?:${forms.map(escapeRegExp).join("|")})${PATH_AFTER}`, "gm");
 };
@@ -90,6 +94,21 @@ export function relativizeRunPaths(text: string, targetRoot?: PathRoots, checkou
   if (options.checkoutNotRecorded === true) out = out.replace(CHECKOUT_ROOT_ARGUMENT, "$1$2<checkout, path withheld: the bundle predates the checkout record>");
   if (HARVEY_PATH) out = out.replace(HARVEY_PATH, "<harvey>");
   return out.replace(SCRATCH_PATH, (_match, name: string) => `<tmp>/${name.replace(/-[A-Za-z0-9]{6}$/, "-*")}`);
+}
+
+/**
+ * A child's output as M2 quotes it into a finding (GitLab #3432): the audited folders in every spelling, written
+ * relativizeRunPaths's way, then the home folder as `~`. A `file://` URL is read as its path. Applied before any cut.
+ */
+export function relativizeChildOutput(output: string, targetRoot: string, checkoutRoot?: string): string {
+  const paths = output.replace(/file:\/\/(?=\/)/g, "");
+  return homeAsTilde(relativizeRunPaths(paths, pathSpellings(targetRoot), checkoutRoot === undefined ? undefined : pathSpellings(checkoutRoot)));
+}
+
+/** Every spelling of the operator's home folder written `~`. */
+export function homeAsTilde(text: string): string {
+  const home = rootPattern(pathSpellings(homedir()));
+  return home ? text.replace(home, "~") : text;
 }
 
 /** `value` with every string in it (not its keys) written by relativizeRunPaths, so a document holds no operator path. */

@@ -16,6 +16,7 @@ import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { buildScopeLedger, prismaIdentityRows, prismaPathRows, type ScopeRow } from "./pentest/scope-ledger.js";
 import { readDriftPassEvidence } from "./scan/supabase-drift.js";
+import { relativizeChildOutput } from "./terminal-text.js";
 
 // The facts about a Prisma repo that decide whether — and how — we stand it up for M2.
 export interface PrismaLayout {
@@ -238,7 +239,7 @@ function prismaOutcome(opts: {
   const db = runner.standUpDb();
   if (!db.ok) {
     if (db.migrationApplyFailed) {
-      const finding = prismaMigrateFinding(redactChildOutput(db.output, standUpCredentials(runner)));
+      const finding = prismaMigrateFinding(relativizeChildOutput(redactChildOutput(db.output, standUpCredentials(runner)), targetDir));
       const artifact = buildPassArtifact({
         module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
         summary: "Prisma schema did not apply cleanly to a fresh Postgres — recorded as an M2 finding",

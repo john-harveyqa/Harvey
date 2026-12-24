@@ -282,6 +282,13 @@ describe("runPrismaDynamicValidation", () => {
     expect(r.artifactPath).not.toBeNull();
   });
 
+  it("the migrate finding quotes the CLI's paths without the operator's folder (GitLab #3432)", () => {
+    const r = run(fakeRunner({ standUpDb: () => okDb({ ok: false, migrationApplyFailed: true, output: `Prisma schema loaded from ${join(dir, "prisma/schema.prisma")}\nP3009 migrate failed` }) }));
+    const finding = r.findings.find((f) => f.id === "M2-PRISMA-MIGRATE")!;
+    expect(finding.evidence).toContain("Prisma schema loaded from <target>/prisma/schema.prisma");
+    expect(finding.evidence).not.toContain(dir);
+  });
+
   it("seed-apply failure ⇒ honest requires-live-run, NO artifact, NO client finding (harness issue)", () => {
     const r = run(fakeRunner({ standUpDb: () => okDb({ ok: false, seedApplyFailed: true, output: "seed insert violated x" }) }));
     expect(r.findings).toHaveLength(0);
