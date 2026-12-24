@@ -34,7 +34,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, posix } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
-import { collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmRegistryKey, reportVersions } from "../sbom.js";
+import { collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmLockfileAsOneDocument, pnpmLockfileDocuments, pnpmRegistryKey, reportVersions } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -1302,13 +1302,15 @@ export interface OsvInputInventory {
     selectedBy?: string;
     /** GitLab #3322: covered only by an importer the line pattern does not read. */
     inlineImporter?: true;
+    /** GitLab#3367: the lockfile covering this manifest was refused, so its declared versions are still queried. */
+    lockfileNotRead?: true;
     /** GitLab #3322: a pnpm lockfile's: a pnpmfile hook may apply with nothing in the lockfile to say so. */
     hookMayApply?: true;
     resolvedPackages?: string[];
     unresolvedPackages?: string[];
     workspacePackages?: string[];
     providerNormalization?: {
-      kind: "pnpm-v6-scoped-peer-metadata";
+      kind: "pnpm-v6-scoped-peer-metadata" | "pnpm-two-documents";
       normalizedEntries: number;
       normalizedSha256: string;
     };
@@ -1343,9 +1345,17 @@ const packageIdentity = (name: string, version: string): string => `npm:${name}@
 const osvFalsifier = "Re-run osv-scanner with --all-packages for every selected lockfile and reconcile its source paths and package identities with this inventory; assess each disclosed input before claiming full coverage.";
 
 interface NormalizedPnpmInput {
+  kind: NonNullable<OsvInputInventory["inputs"][number]["providerNormalization"]>["kind"];
   text: string;
   normalizedEntries: number;
   normalizedSha256: string;
+}
+
+// GitLab#3367: osv-scanner 2.3.8 reads the first YAML document of a pnpm lockfile and says nothing of a second (MEASURED
+// 2026-12-23), which in pnpm 11's two-document file is pnpm's own packages. It is handed the packages of both as one.
+function normalizePnpmForOsv(text: string): NormalizedPnpmInput {
+  const single = pnpmLockfileAsOneDocument(text);
+  return single ? { kind: "pnpm-two-documents", text: single[0], normalizedEntries: single[1], normalizedSha256: inputHash(single[0]) } : normalizePnpmV6ForOsv(text);
 }
 
 // osv-scanner 2.3.8 embeds scalibr's pre-v9 pnpm parser at 9293bfa4f86f. That parser splits a
@@ -1357,7 +1367,7 @@ interface NormalizedPnpmInput {
 function normalizePnpmV6ForOsv(text: string): NormalizedPnpmInput {
   const version = /^lockfileVersion:\s*['"]?([\d.]+)['"]?\s*$/m.exec(text)?.[1];
   if (!version || Number(version) < 6 || Number(version) >= 9) {
-    return { text, normalizedEntries: 0, normalizedSha256: inputHash(text) };
+    return { kind: "pnpm-v6-scoped-peer-metadata", text, normalizedEntries: 0, normalizedSha256: inputHash(text) };
   }
   const lines = text.split("\n");
   let inPackages = false;
@@ -1390,7 +1400,7 @@ function normalizePnpmV6ForOsv(text: string): NormalizedPnpmInput {
     index += 2;
   }
   const normalized = lines.join("\n");
-  return { text: normalized, normalizedEntries, normalizedSha256: inputHash(normalized) };
+  return { kind: "pnpm-v6-scoped-peer-metadata", text: normalized, normalizedEntries, normalizedSha256: inputHash(normalized) };
 }
 
 /**
@@ -1436,11 +1446,19 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
     if (!prior || OSV_LOCKFILES.indexOf(basename(path)) < OSV_LOCKFILES.indexOf(basename(prior))) selected.set(dirname(path), path);
   }
   const workspaceSources = new Map<string, string>();
+  // A refused lockfile claims a manifest only when no lockfile that was read names it, in either order (GitLab#3399).
+  const refusedSources = new Map<string, string>();
   for (const path of selected.values()) {
     const text = textByPath.get(path)!;
     if (basename(path) === "pnpm-lock.yaml") {
-      const importers = /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
-      for (const match of importers.matchAll(/^ {2}['"]?([^'"\n]+?)['"]?:\s*$/gm)) workspaceSources.set(join(dirname(path), match[1]!, "package.json"), path);
+      const [project, env] = pnpmLockfileDocuments(text);
+      // A refused file still names its importers, in any document and between conflict markers: such a manifest has a
+      // lockfile, which the invocation reports as not read (GitLab#3367).
+      const refused = project === "" && env === undefined;
+      const importers = refused ? [...text.matchAll(/^importers:\s*\n([\s\S]*?)(?=^[^\s<=>|]|$(?![\s\S]))/gm)].map((section) => section[1]).join("")
+        : /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(project)?.[1] ?? "";
+      // Nothing is compared against a refused file, so there an importer written inline (`apps/a: {}`) counts as well.
+      for (const match of importers.matchAll(refused ? /^ {2}['"]?([^'"\n]+?)['"]?:(?:\s.*)?$/gm : /^ {2}['"]?([^'"\n]+?)['"]?:\s*$/gm)) (refused ? refusedSources : workspaceSources).set(join(dirname(path), match[1]!, "package.json"), path);
     } else if (basename(path) === "package-lock.json") {
       try {
         const raw = JSON.parse(text) as { packages?: Record<string, unknown> };
@@ -1505,9 +1523,9 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
         }
         resolvedPackages = [...new Set(resolvedPackages)].sort();
       } catch { /* The selected input retains its failed invocation and reason. */ }
-      const normalization = basename(path) === "pnpm-lock.yaml" ? normalizePnpmV6ForOsv(text) : undefined;
+      const normalization = basename(path) === "pnpm-lock.yaml" ? normalizePnpmForOsv(text) : undefined;
       const providerNormalization = normalization?.normalizedEntries
-        ? { kind: "pnpm-v6-scoped-peer-metadata" as const, normalizedEntries: normalization.normalizedEntries, normalizedSha256: normalization.normalizedSha256 }
+        ? { kind: normalization.kind, normalizedEntries: normalization.normalizedEntries, normalizedSha256: normalization.normalizedSha256 }
         : undefined;
       return { ...base, disposition: "selected", resolvedPackages, unresolvedPackages: [...new Set(unresolvedPackages)].sort(), workspacePackages: [...new Set(workspacePackages)].sort(), ...(providerNormalization ? { providerNormalization } : {}), reason: "Selected supported lockfile for this dependency root." };
     }
@@ -1525,6 +1543,8 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
     if (sections.every((section) => !pkg[section] || Object.keys(pkg[section] as object).length === 0)) {
       return { ...base, disposition: "not-applicable", reason: "No external dependency declarations or selected lockfile in this manifest root." };
     }
+    const refusedBy = refusedSources.get(path);
+    if (refusedBy && !inlineImporter(path)) return { ...base, disposition: "covered", selectedBy: refusedBy, lockfileNotRead: true, reason: `Resolved package assessment uses ${refusedBy}; declared ranges are not counted as resolved packages.` };
     return { ...base, disposition: "missing-input", reason: NO_LOCKFILE_REASON };
   });
   for (const input of inputs) {
@@ -1776,14 +1796,15 @@ function assessmentFor(inventory: OsvInputInventory, result: OsvScanResult, fail
   const excluded = inventory.inputs.filter((input) => ["unsupported", "unselected", "missing-input"].includes(input.disposition));
   const status = assessed.length > 0 ? (excluded.length > 0 || invocations.some((input) => input.status !== "assessed") ? "partial" : "assessed")
     : inventory.inputs.some((input) => input.disposition !== "not-applicable") ? "not-assessed" : "not-applicable";
+  const scopedPeerEntries = inventory.inputs.reduce((sum, input) => sum + (input.providerNormalization?.kind === "pnpm-v6-scoped-peer-metadata" ? input.providerNormalization.normalizedEntries : 0), 0);
   const details = [...invocations.filter((input) => input.reason).map((input) => `${input.path}: ${input.reason}`), ...excluded.map((input) => `${input.path}: ${input.reason}`)];
   return {
     schema: 1, inventory, status, invocations,
     reason: `${assessed.length} of ${invocations.length} selected lockfile(s) assessed; ${assessed.reduce((sum, input) => sum + input.examinedPackages.length, 0)} exact third-party source/package identities returned by osv-scanner --all-packages.` +
       (details.length ? ` ${details.join(" ")}` : invocations.length === 0 ? " No applicable Node lockfile population was discovered; osv-scanner was not invoked." : ""),
     provenance: `MEASURED prepared-target input inventory SHA-256 ${inventory.sha256}; provider --all-packages output bound to each selected source and input digest.` +
-      (inventory.inputs.some((input) => input.providerNormalization)
-        ? ` Disposable pnpm v6 provider normalization supplied explicit key-derived name/version metadata for ${inventory.inputs.reduce((sum, input) => sum + (input.providerNormalization?.normalizedEntries ?? 0), 0)} scoped-peer entr${inventory.inputs.reduce((sum, input) => sum + (input.providerNormalization?.normalizedEntries ?? 0), 0) === 1 ? "y" : "ies"}; original lock bytes and identities were preserved.`
+      (scopedPeerEntries > 0
+        ? ` Disposable pnpm v6 provider normalization supplied explicit key-derived name/version metadata for ${scopedPeerEntries} scoped-peer entr${scopedPeerEntries === 1 ? "y" : "ies"}; original lock bytes and identities were preserved.`
         : ""),
     falsifier: osvFalsifier,
   };
@@ -1841,7 +1862,7 @@ export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)):
       let providerInput = join(dir, input.path);
       let providerRoot: string | undefined;
       if (input.providerNormalization) {
-        const normalized = normalizePnpmV6ForOsv(text);
+        const normalized = normalizePnpmForOsv(text);
         if (normalized.normalizedEntries !== input.providerNormalization.normalizedEntries || normalized.normalizedSha256 !== input.providerNormalization.normalizedSha256) throw new Error("pnpm provider normalization differs from the inventoried receipt");
         providerRoot = mkdtempSync(join(tmpdir(), "harvey-osv-pnpm-"));
         providerInput = join(providerRoot, "pnpm-lock.yaml");

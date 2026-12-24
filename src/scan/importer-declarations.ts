@@ -3,7 +3,7 @@
 // package is installed by nobody's record, and was judged by nothing.
 
 import { basename, posix } from "node:path";
-import { isComparableVersion } from "../sbom.js";
+import { isComparableVersion, pnpmLockfileDocuments } from "../sbom.js";
 import { parse as parseYaml } from "yaml";
 
 export type ImporterRecord =
@@ -114,13 +114,21 @@ function importerKey(importers: Record<string, unknown>, dir: string): string | 
   return [dir === "" ? "." : dir, `./${dir}`].find((key) => Object.hasOwn(importers, key) && isRecord(importers[key]));
 }
 
+// GitLab#3367: the project's document of a pnpm lockfile, which every question about an importer is asked of, its
+// `packages` keys included: pnpm installs the project from that document alone, so a package only pnpm's own document
+// holds does not back an importer's selection. Pnpm's document with no project document yet records nothing for the root.
+function projectLock(text: string): unknown {
+  const [project, env] = pnpmLockfileDocuments(text);
+  return project === "" && env !== undefined ? { importers: { ".": {} } } : parseYaml(project);
+}
+
 /**
  * GitLab #3322: the importers a pnpm lockfile's document holds an entry map for, however each is written (`apps/a: {}`,
  * a flow map, a trailing comment). Empty where the YAML does not parse or has no `importers` map.
  */
 export function pnpmImporterKeys(text: string): string[] {
   try {
-    const lock: unknown = parseYaml(text);
+    const lock = projectLock(text);
     // Only a key spelled as recordFor looks it up (`dir` or `./dir`): another spelling would cover a manifest whose
     // entry is then never found.
     const asLookedUp = (key: string): boolean => { const dir = key.replace(/^\.\//, ""); return posix.normalize(dir) === dir && !dir.endsWith("/"); };
@@ -164,7 +172,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
   if (file === "pnpm-lock.yaml") {
     let lock: unknown;
     try {
-      lock = parseYaml(text);
+      lock = projectLock(text);
     } catch {
       return unknown;
     }
