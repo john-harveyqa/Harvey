@@ -25,7 +25,7 @@ import "./sync-stdio.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { AUDIT_MODULES, type AuditModule } from "../audit-coverage.js";
-import { buildPassArtifact, type PassArtifact, writePassArtifact } from "../audit-pass-artifact.js";
+import { buildPassArtifact, type PassArtifact, realFolder, writePassArtifact } from "../audit-pass-artifact.js";
 import type { Finding } from "../findings.js";
 import { assertUniqueProducerExecutionReceipts, type ProducerExecutionReceipt } from "../producer-execution-receipt.js";
 import { findingsFromRecordPassInput, recordedAdvisorInput } from "../triage-findings.js";
@@ -125,10 +125,11 @@ try {
   const testQuality = mutationArtifactPath ? testQualityFromArtifact(JSON.parse(readFileSync(mutationArtifactPath, "utf8"))) : undefined;
   if (mutationArtifactPath && !testQuality) throw new Error("--mutation-artifact contains no measured M8 test-quality table");
   if (args.includes("--packet-omissions") && (!omissionsPath || module !== "M6")) throw new Error("--packet-omissions needs a file, and is M6's only");
-  const packetOmissions = omissionsPath ? readPacketOmissions(omissionsPath, target) : undefined;
+  const folder = realFolder(resolve(target));
+  const packetOmissions = omissionsPath ? readPacketOmissions(omissionsPath, folder) : undefined;
   const artifact = buildPassArtifact({
     module: module as AuditModule,
-    target: resolve(target),
+    target: folder,
     pass,
     generatedAt: new Date().toISOString(),
     summary,
