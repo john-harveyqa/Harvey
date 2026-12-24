@@ -164,7 +164,7 @@ describe("a migrations source that is a link out of the audited tree is refused,
     mkdirSync(join(dir, "db", "schema.sql"), { recursive: true });
     const layout = readRepoLayout(dir);
     expect(layout.refusedSources).toBeUndefined();
-    expect(assessStandUpAbility(layout).reason).toMatch(/^no schema to apply to a local stack/);
+    expect(assessStandUpAbility(layout, "/repo").reason).toMatch(/^no schema to apply to a local stack/);
   });
 
   it("names a package.json that is a folder as a folder", () => {
@@ -190,7 +190,7 @@ describe("a migrations source that is a link out of the audited tree is refused,
     put(join(dir, "schema.sql"), insideSql("schema_docs"));
     const layout = readRepoLayout(dir);
     expect({ migrationDirs: layout.migrationDirs, schemaFiles: layout.schemaFiles }).toEqual({ migrationDirs: [], schemaFiles: [] });
-    expect(assessStandUpAbility(layout).canStandUp).toBe(false);
+    expect(assessStandUpAbility(layout, "/repo").canStandUp).toBe(false);
   });
 
   it("a migration that is not a regular file is named as that, not as a link out, and its folder is not applied", () => {

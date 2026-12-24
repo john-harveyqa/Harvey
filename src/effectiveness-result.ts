@@ -19,6 +19,10 @@
 //                     substitute gate if one exists. Never a zero.
 //   not-applicable    the inventory registers no true-finding producer at this module/tier.
 //
+// Every cell also says how many of the detectors registered there a planted example scores and names
+// each one that none does, with its own reason (GitLab #3420, src/effectiveness-coverage.ts); a cell
+// with any such detector is partly scored whatever its rows say.
+//
 // WHAT IT REFUSES TO DO. Fixture counts and detector counts are never inputs to a rate (#1118);
 // populations from different venues, tiers, or tools are never pooled into one number; a row whose
 // inputs never reach it (the 17 dependency-CVE positives the offline artifact never scans) is listed
@@ -29,7 +33,8 @@
 // benign twin in any scored row; a rule graduating onto a recorded `none` gap; a populated
 // module/tier cell with no observation; a not-assessed row whose rows a scored observation now
 // covers (a stale substitute); a deferral whose row the artifact now catches; a parity exemption the
-// corpus has outgrown; and a venue whose file no longer exists. Both directions are exercised in
+// corpus has outgrown; a venue whose file no longer exists; a registered detector nothing scores and
+// nobody explained; and an inventory exemption the result or a gate's cadence contradicts. Both directions are exercised in
 // src/effectiveness-result.test.ts.
 //
 // Consumers: src/cli/effectiveness-result.ts (the artifact), src/cli/validate-calibration.ts (the
@@ -41,9 +46,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
+import { cellCoverage, coverageProblems, exemptionProblems, familyCredits, findingAttributor, type CellCoverage, type FamilyCredit, type ScoredEvidence } from "./effectiveness-coverage.js";
 import { m2DynamicObservations, m2ProducerRegistrations } from "./effectiveness-m2-dynamic.js";
-import { effectivenessProducerBindings } from "./effectiveness-registry.js";
-import { PRODUCER_TIERS, type ProducerTier, type ProductionProducerBinding } from "./effectiveness-schema.js";
+import { buildExemptions, effectivenessProducerBindings, familyGateLinks, familyIdentity } from "./effectiveness-registry.js";
+import { PRODUCER_TIERS, type EffectivenessExemption, type ProducerTier, type ProductionProducerBinding } from "./effectiveness-schema.js";
+import { UNSCORED_PRODUCERS, unscoredFalsifier } from "./effectiveness-unscored.js";
 import type { Finding } from "./findings.js";
 import { validateRecordedReason, type ParsedReason } from "./recorded-reasons.js";
 import { buildCoverageMatrix, CORPUS, fatalRecallMisses, isLiveTier, mechanicalCorpus, parityVerdict, relevantFindings, type CorpusEntry, type CoverageMatrix, type LiveTier, type MatrixRow } from "./scan/calibration.js";
@@ -100,6 +107,8 @@ interface ObservationBase {
   readonly doesNotEstablish: readonly string[];
   /** The client report's words for this row; a row without them is described there by fixed sentences. */
   readonly plain?: PlainWords;
+  /** The registered finding families this row's passing positives score (src/effectiveness-coverage.ts). */
+  readonly credits?: readonly FamilyCredit[];
 }
 
 /**
@@ -139,6 +148,8 @@ export interface ScoredObservation extends ObservationBase {
   readonly provenance: EffectivenessProvenance;
   /** Why this population may be read as a pair (criterion 3). */
   readonly pairing: ScoredPairing;
+  /** The findings that satisfied the passing positives; the build turns them into `credits` and drops them. */
+  readonly evidence?: readonly ScoredEvidence[];
   /** Ratchet failures local to this observation — empty on a clean row. */
   readonly problems: readonly string[];
 }
@@ -148,6 +159,8 @@ export interface ScoredByVenueObservation extends ObservationBase {
   readonly venue: { readonly what: string; readonly invokes: string; readonly cadence: string };
   readonly population: { readonly positives: number; readonly negatives: number };
   readonly rowIds: readonly string[];
+  /** Detectors the venue runs over these rows, for a venue that is a test file; validated against its source. */
+  readonly runs?: readonly string[];
 }
 
 export interface NotAssessedReason {
@@ -188,6 +201,8 @@ export interface EffectivenessCell {
   readonly producers: number;
   readonly producerIds: readonly string[];
   readonly observationIds: readonly string[];
+  /** How many of the registered detectors a planted example scores, and each one that none does, with its reason. */
+  readonly coverage: CellCoverage;
   readonly state: EffectivenessCellState;
 }
 
@@ -319,8 +334,16 @@ interface ScoredSpec {
   readonly provenance: EffectivenessProvenance;
   readonly doesNotEstablish: readonly string[];
   readonly pairing: PairingSpec;
+  /** What satisfied the passing positives, when `pairing` does not hold the findings the rows were scored against. */
+  readonly evidence?: readonly ScoredEvidence[];
   readonly extraProblems?: readonly string[];
   readonly plain: PlainWords;
+}
+
+/** The findings that satisfied the passing positives of these scoring runs. */
+function passingEvidence(pairs: readonly MaskingPair[], rows: readonly MatrixRow[]): ScoredEvidence[] {
+  const passing = new Set(rows.filter((r) => r.kind === "positive" && r.pass && !r.notScored && r.expectedTier !== "none").map((r) => r.id));
+  return pairs.flatMap(({ findings, entries }) => entries.filter((e) => passing.has(e.id)).flatMap((e) => relevantFindings(e, [...findings]).map((finding) => ({ rowId: e.id, finding }))));
 }
 
 const isStaticPositive = (e: CorpusEntry): boolean => e.kind === "positive" && !isLiveTier(e.expectedTier) && e.expectedTier !== "none";
@@ -414,6 +437,7 @@ function observe(spec: ScoredSpec): ScoredObservation {
     rows: spec.rows.map((r) => toRow(r, masking.discriminators.get(r.id))),
     provenance: spec.provenance,
     pairing: { ...(unpaired ? { unpaired } : {}), masking: masking.check },
+    evidence: spec.evidence ?? passingEvidence(spec.pairing.pairs ?? [], spec.rows),
     doesNotEstablish: spec.doesNotEstablish,
     plain: spec.plain,
     problems,
@@ -422,6 +446,7 @@ function observe(spec: ScoredSpec): ScoredObservation {
 
 function fromModuleScore(score: ModuleCorpusScore, module: AuditModule, tier: ProducerTier, observation: string, cadence: string, doesNotEstablish: readonly string[], plain: PlainWords, extraProblems?: readonly string[], unpaired?: PairingSpec["unpaired"]): ScoredObservation {
   return observe({
+    ...(score.caughtBy ? { evidence: score.caughtBy } : {}),
     id: `${module}/${tier}/${score.id}`,
     module,
     tier,
@@ -617,6 +642,7 @@ function heuristicObservations(root: string, gates: readonly ScoredGate[]): Scor
       population: { positives: m.positivesTotal, negatives: m.negativesTotal, liveNotScored: 0, noRuleGaps: 0 },
       confusion: m.metrics,
       rows: rows.map((r) => ({ id: r.id, kind: r.kind, pass: r.pass, detail: r.detail })),
+      evidence: rows.filter((r) => r.kind === "positive" && r.pass).flatMap((r) => r.findings.map((finding) => ({ rowId: r.id, finding }))),
       // One row per fixture directory, each scored only against the findings its own directory
       // produced (src/scan/heuristic-precision.ts#scoreHeuristicEntry → runDetectors(entry)), so no
       // finding is relevant to two rows and the masking shape has nowhere to occur.
@@ -842,6 +868,7 @@ function m7CapacityObservation(capturesDir: string | undefined): ScoredObservati
     population: { positives: positives.length, negatives: negatives.length, liveNotScored: 0, noRuleGaps: 0 },
     confusion: detectionMetrics({ tp: caught, fn: positives.length - caught, fp: negatives.length - cleared, tn: cleared }),
     rows: score.rows.map((r) => ({ id: r.id, kind: r.kind, pass: r.pass, detail: r.detail })),
+    evidence: positives.flatMap((r) => (r.finding ? [{ rowId: r.id, finding: r.finding }] : [])),
     pairing: { masking: { state: "excluded", reason: "each row is scored on one measurement of one capture: a finding counts for a row only when its location is that row's subject and its evidence cites the place the contract states that metric's budget (src/m7-capacity-corpus.ts#overBudgetFinding), so no finding is relevant to two rows, and an over-budget finding no row claims is reported as a problem" } },
     provenance: {
       producer: "src/capacity-findings.ts#capacityEvidenceFindings over src/capacity-artifact.ts#normalizeCapacityEvidence, via src/m7-capacity-corpus.ts#scoreM7CapacityCorpus",
@@ -927,7 +954,14 @@ function cellProducers(bindings: readonly ProductionProducerBinding[], module: A
     .sort(byText);
 }
 
-function cellState(observations: readonly EffectivenessObservation[]): EffectivenessCellState {
+/** GitLab #3420: a cell with a registered detector, or a finding family of one, that nothing scores is partly scored whatever its rows say. */
+function cellState(observations: readonly EffectivenessObservation[], coverage: CellCoverage): EffectivenessCellState {
+  const state = rowsState(observations);
+  if (coverage.unscored.length === 0) return state;
+  return state === "scored" ? "partially-scored" : state === "scored-by-venue" ? "partially-scored-by-venue" : state;
+}
+
+function rowsState(observations: readonly EffectivenessObservation[]): EffectivenessCellState {
   const states = new Set(observations.map((o) => o.state).filter((s) => s !== "not-applicable"));
   if (states.size === 0) return "not-applicable";
   if (states.has("scored")) return states.size === 1 ? "scored" : "partially-scored";
@@ -946,6 +980,33 @@ function withAllowedRates(o: EffectivenessObservation): EffectivenessObservation
   if (positives > 0 && negatives > 0) return o;
   const { tp, fp, tn, fn, recall } = o.confusion;
   return negatives === 0 ? { ...o, metric: "recall-only", confusion: { tp, fp, tn, fn, recall } } : { ...o, metric: "specificity-only", confusion: { tp, fp, tn, fn } };
+}
+
+const implementationNames = (binding: ProductionProducerBinding): string[] => binding.implementations.map((i) => i.symbol);
+
+/**
+ * What each row scores of the registered detectors. A scored row is credited from the findings that satisfied it. A
+ * row a venue scores holds no findings here: a registered gate is credited through the inventory's own link between
+ * its answer-key rows and the producers, and a venue that is a test file with the detectors it runs.
+ */
+function withCredits(root: string, bindings: readonly ProductionProducerBinding[], corpus: readonly CorpusEntry[]): (o: EffectivenessObservation) => EffectivenessObservation {
+  const attribute = findingAttributor(root, bindings);
+  const positives = new Set(ids(corpus.filter((e) => e.kind === "positive")));
+  return (o) => {
+    if (o.state === "scored") {
+      const { evidence, ...rest } = o;
+      return { ...rest, credits: familyCredits(evidence ?? [], attribute) };
+    }
+    if (o.state !== "scored-by-venue") return o;
+    const planted = o.rowIds.filter((id) => positives.has(id));
+    const gateId = /^src\/cli\/([\w-]+)\.ts$/.exec(o.venue.invokes)?.[1];
+    const credits = bindings.filter((b) => b.populationClass === "true-finding-producer").flatMap((b) => b.findingFamilies.filter((entry) => entry.kind === "finding").flatMap((entry): FamilyCredit[] => {
+      const familyId = familyIdentity(b.id, entry);
+      const rowIds = gateId ? planted.filter((id) => familyGateLinks(bindings)[`${familyId}=>${gateId}`]?.includes(id)) : o.runs?.includes(b.id) ? planted : [];
+      return rowIds.length > 0 ? [{ producerId: b.id, familyId, rowIds }] : [];
+    }));
+    return { ...o, credits };
+  };
 }
 
 export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {}): EffectivenessResult {
@@ -1056,6 +1117,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     venue: { what: "src/quality-scan.test.ts spawns node_modules/.bin/jscpd over targets/calibration/dup, maps the report with jscpdToFindings and scores every M4 row with buildCoverageMatrix", invokes: "src/quality-scan.test.ts", cadence: "pnpm verify (light vitest suite, every PR + every local push)" },
     population: { positives: jscpdRows.filter((e) => e.kind === "positive").length, negatives: jscpdRows.filter((e) => e.kind === "negative").length },
     rowIds: ids(jscpdRows),
+    runs: ["quality:jscpd"],
     doesNotEstablish: ["any rate — this result carries the population, the venue carries the verdict", NOT_OTHER_TIERS],
     plain: {
       measured: "Planted exact copies of code and harmless lookalikes, scored by running the copy detector live.",
@@ -1087,6 +1149,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     tier: "free",
     observation: `${m6.positivesTotal} indicator-class positives and ${m6.negativesTotal} benign twins run through the live detectHandrolledFindings over its committed fixtures; ${m6.classesDeclared} indicator classes declared by src/detectors/handrolled.ts, ${m6.uncovered.length} uncovered`,
     rows: m6.rows,
+    evidence: passingEvidence(m6.pairs, m6.rows),
     pairing: { excluded: "each indicator row runs detectHandrolledFindings over its own fixture directory, path-prefixed with the row's location (src/scan/m6-indicator-corpus.ts), so no finding is relevant to two rows" },
     provenance: { producer: "src/detectors/handrolled.ts#detectHandrolledFindings via src/scan/m6-indicator-corpus.ts#scoreM6IndicatorCorpus", tool: "Harvey M6 indicator detector at this revision (pure TypeScript)", inputs: [digestTree("src/detectors/__fixtures__/handrolled"), digestFile("src/detectors/handrolled.ts")], command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json", cadence: `${VERIFY_CADENCE} (src/scan/m6-indicator-corpus.test.ts) and the live validate-calibration M6 block` },
     doesNotEstablish: [CORPUS_NOT_FIELD, "paid-tier M6 triage quality — indicators are non-grading free-tier signals", NOT_OTHER_TIERS],
@@ -1168,6 +1231,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     venue: { what: "src/stub-check.test.ts transpiles and runs the covering suite with the subject's body stubbed to `return undefined` (runStubCheck) and asserts stubSurvivalFindings on both arms", invokes: "src/stub-check.test.ts", cadence: "pnpm verify (light vitest suite, every PR + every local push)" },
     population: { positives: stubRows.filter((e) => e.kind === "positive").length, negatives: stubRows.filter((e) => e.kind === "negative").length },
     rowIds: ids(stubRows),
+    runs: ["mutation:stub-survival"],
     doesNotEstablish: ["any rate — this result carries the population, the venue carries the verdict", NOT_OTHER_TIERS],
     plain: {
       measured: "A planted function whose removal the tests fail to notice, and a lookalike, proven by running the tests against an emptied function.",
@@ -1260,10 +1324,12 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     }
   }
 
+  const credited = observations.map(withAllowedRates).map(withCredits(root, bindings, corpus));
   const cells: EffectivenessCell[] = AUDIT_MODULES.flatMap((module) => PRODUCER_TIERS.map((tier): EffectivenessCell => {
     const producerIds = producersAt(module, tier);
-    const mine = observations.filter((o) => o.module === module && o.tier === tier);
-    return { module, tier, producers: producerIds.length, producerIds, observationIds: ids(mine), state: cellState(mine) };
+    const mine = credited.filter((o) => o.module === module && o.tier === tier);
+    const coverage = cellCoverage(bindings, credited, module, tier);
+    return { module, tier, producers: producerIds.length, producerIds, observationIds: ids(mine), coverage, state: cellState(mine, coverage) };
   }));
 
   const trueFindingProducers = bindings.filter((b) => b.populationClass === "true-finding-producer").length;
@@ -1273,7 +1339,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     ...(inputs.sourceRevision ? { sourceRevision: inputs.sourceRevision } : {}),
     denominator: { producers: bindings.length, trueFindingProducers, corpusRows: corpus.length, modules: AUDIT_MODULES.length, tiers: PRODUCER_TIERS.length },
     cells,
-    observations: observations.map(withAllowedRates),
+    observations: credited,
     problems: [],
     ok: false,
   };
@@ -1301,7 +1367,7 @@ function reasonProblems(id: string, r: NotAssessedReason, exists: (p: string) =>
   return validateRecordedReason(parsed, exists);
 }
 
-export function validateEffectivenessResult(result: EffectivenessResult, inputs: { root?: string; bindings?: readonly ProductionProducerBinding[]; corpus?: readonly CorpusEntry[] } = {}): string[] {
+export function validateEffectivenessResult(result: EffectivenessResult, inputs: { root?: string; bindings?: readonly ProductionProducerBinding[]; corpus?: readonly CorpusEntry[]; exemptions?: readonly EffectivenessExemption[] } = {}): string[] {
   const root = inputs.root ?? REPO_ROOT;
   const bindings = inputs.bindings ?? effectivenessProducerBindings(root);
   const corpus = inputs.corpus ?? CORPUS;
@@ -1331,8 +1397,13 @@ export function validateEffectivenessResult(result: EffectivenessResult, inputs:
     if (JSON.stringify([...cell.observationIds].sort(byText)) !== JSON.stringify(ids(mine).sort(byText))) problems.push(`${cell.module}/${cell.tier}: cell observation ids do not match the observations present`);
     if (expectedProducers.length > 0 && mine.filter((o) => o.state !== "not-applicable").length === 0) problems.push(`${cell.module}/${cell.tier}: ${expectedProducers.length} producer(s) registered and no observation — a missing tier is the silent zero this result exists to prevent`);
     if (expectedProducers.length === 0 && mine.some((o) => o.state === "scored" || o.state === "scored-by-venue")) problems.push(`${cell.module}/${cell.tier}: scored with no registered producer — a number about nothing`);
-    if (cell.state !== cellState(mine)) problems.push(`${cell.module}/${cell.tier}: cell state ${cell.state} does not follow from its observations (${cellState(mine)})`);
+    const coverage = cellCoverage(bindings, result.observations, cell.module, cell.tier);
+    if (JSON.stringify(cell.coverage) !== JSON.stringify(coverage)) problems.push(`${cell.module}/${cell.tier}: the cell says ${cell.coverage.scored} of ${cell.coverage.registered} detectors are scored and lists ${cell.coverage.unscored.length} not scored; its rows score ${coverage.scored} of ${coverage.registered} and leave ${coverage.unscored.length}`);
+    if (cell.state !== cellState(mine, coverage)) problems.push(`${cell.module}/${cell.tier}: cell state ${cell.state} does not follow from its observations and detectors (${cellState(mine, coverage)})`);
   }
+  problems.push(...coverageProblems(bindings, result.observations));
+  for (const entry of UNSCORED_PRODUCERS) for (const p of reasonProblems(entry.producerId, { ...entry, falsifier: unscoredFalsifier(entry, entry.tiers?.[0] ?? "free") }, exists)) problems.push(`src/effectiveness-unscored.ts: ${entry.producerId} — ${p}`);
+  problems.push(...exemptionProblems(inputs.exemptions ?? buildExemptions(bindings, new Map()), result.observations));
   for (const module of AUDIT_MODULES) {
     if (!result.observations.some((o) => o.module === module && o.state !== "not-applicable")) problems.push(`${module}: no observation at any tier — every module has a registered producer population, so silence here is a dropped row`);
   }
@@ -1360,6 +1431,11 @@ export function validateEffectivenessResult(result: EffectivenessResult, inputs:
     } else if (o.state === "scored-by-venue") {
       if (!exists(o.venue.invokes)) problems.push(`${o.id}: venue ${o.venue.invokes} does not exist in this checkout — a venue that vanished reads exactly like one that runs`);
       if (o.population.positives + o.population.negatives === 0) problems.push(`${o.id}: scored-by-venue with a population of zero`);
+      for (const id of o.runs ?? []) {
+        const names = bindings.filter((b) => b.id === id).flatMap(implementationNames);
+        const source = exists(o.venue.invokes) ? readFileSync(join(root, o.venue.invokes), "utf8") : "";
+        if (!names.some((name) => source.includes(`${name}(`))) problems.push(`${o.id}: credits ${id} to ${o.venue.invokes}, which calls ${names.length ? `none of ${names.join(", ")}` : "no detector of that name"}`);
+      }
       const stale = o.rowIds.filter((id) => scoredRowIds.has(id));
       if (stale.length) problems.push(`${o.id}: ${stale.length} row(s) are also scored here (${stale.slice(0, 5).join(", ")}) — a row has exactly one disposition`);
       // PR 244 review, 244-R1-1: a venue is credited only with rows its own run gives a verdict. A row
@@ -1415,6 +1491,6 @@ export function formatEffectivenessCells(result: EffectivenessResult): string[] 
   for (const cell of result.cells) byModule.set(cell.module, [...(byModule.get(cell.module) ?? []), cell]);
   return AUDIT_MODULES.map((module) => {
     const cells = byModule.get(module) ?? [];
-    return `${module.padEnd(4)} ${cells.map((c) => `${c.tier}=${c.state}${c.producers ? `(${c.producers})` : ""}`).join("  ")}`;
+    return `${module.padEnd(4)} ${cells.map((c) => `${c.tier}=${c.state}${c.producers ? `(${c.coverage.scored} of ${c.producers}${c.coverage.inPart ? `, ${c.coverage.inPart} in part` : ""})` : ""}`).join("  ")}`;
   });
 }

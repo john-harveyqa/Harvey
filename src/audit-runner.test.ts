@@ -3069,7 +3069,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
   it("M6 reads ran when a fresh verdict artifact exists — the one thing that clears its never-run alarm", async () => {
     // Note: no --llm flag. A recorded verdict is evidence; the flag is not.
-    expect((await status(AUDIT_RUNNERS, withPass("M6", { pass: "verdict", packetOmissions: { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] } }), "M6"))?.status).toBe("ran");
+    expect((await status(AUDIT_RUNNERS, withPass("M6", { pass: "verdict", packetOmissions: { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 1, total: 1 } } }), "M6"))?.status).toBe("ran");
   });
 
   it("M3 reads ran from a captured-vitals artifact when vitals is not on PATH", async () => {

@@ -44,7 +44,7 @@ import { auditTargetId } from "./audit-diff.js";
 import { affectsRow, foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
 import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
-import { EFFECTIVENESS_MODULES, effectivenessHeadline, effectivenessModuleTitle, type EffectivenessSectionV1 } from "./effectiveness-report.js";
+import { EFFECTIVENESS_MODULES, effectivenessHeadline, effectivenessModuleTitle, effectivenessUnscoredText, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import type { ProducerFindingFamily } from "./effectiveness-schema.js";
 import { findingFamilyKind, validateFindings, type CoverageClass, type CoverageRow, type CoverageStatus, type Finding, type FindingAssessment, type FindingsDocument, type Severity, type TestQuality } from "./findings.js";
 import { isDirectorySafe, readEntriesSafe, readNamesSafe, readRegularFileText } from "./fs-walk.js";
@@ -1624,8 +1624,8 @@ function boundValuesOf(document: FindingsDocument) {
 }
 
 /**
- * What a render of the document's effectiveness section must say: every module, and every row's state with its counts or the gap. A
- * document with no section is not held to the gap's wording, which the renderer adds itself.
+ * What a render of the document's effectiveness section must say: every module, every row's state with its counts or the gap,
+ * and the sentence that names the detectors each module and tier does not score. A document with no section is not held to the gap's wording, which the renderer adds itself.
  */
 function effectivenessText(document: FindingsDocument): [string, string][] {
   const section = document.effectiveness;
@@ -1633,6 +1633,7 @@ function effectivenessText(document: FindingsDocument): [string, string][] {
   return [
     ...EFFECTIVENESS_MODULES.map((module): [string, string] => [`the ${module} effectiveness heading`, effectivenessModuleTitle(module)]),
     ...(section.state === "delivered" ? section.rows.map((row): [string, string] => [`effectiveness row ${row.id}`, effectivenessHeadline(row)]) : []),
+    ...(section.state === "delivered" ? section.cells.map((cell): [string, string] => [`the ${cell.module} ${cell.tier} effectiveness detectors not scored`, effectivenessUnscoredText(cell)]).filter(([, text]) => text !== "") : []),
   ];
 }
 

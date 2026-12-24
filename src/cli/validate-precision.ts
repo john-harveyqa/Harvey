@@ -18,7 +18,7 @@ assertKnownFlags(["--json"]);
 const matrix = measureHeuristicPrecision();
 
 if (process.argv.includes("--json")) {
-  console.log(JSON.stringify(matrix, null, 2));
+  console.log(JSON.stringify(matrix, (key, value: unknown) => (key === "findings" ? undefined : value), 2));
   process.exit(matrix.ok ? 0 : 1);
 }
 

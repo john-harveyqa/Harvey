@@ -6,24 +6,35 @@
 //   tools/harvey-tsx src/cli/effectiveness-result.ts                 # human-readable table
 //   tools/harvey-tsx src/cli/effectiveness-result.ts --json          # the artifact, for delivery work (#1168) to consume
 //   tools/harvey-tsx src/cli/effectiveness-result.ts --revision <sha> # bind the measurement to a source revision explicitly
+//   tools/harvey-tsx src/cli/effectiveness-result.ts --scored-producer <id> --tier <tier> # do planted examples score every finding family of this detector?
 //
 // Exit code: 0 clean; 1 a ratchet fired (a dark positive, a noisy twin, a missing tier, a stale
-// substitute, a vanished venue); 2 bad flags.
+// substitute, a vanished venue, a detector nothing scores and nobody explained); 2 bad flags.
+// With --scored-producer, the falsifier of src/effectiveness-unscored.ts: 0 they do, 1 they do not,
+// 127 no such detector is registered at that tier.
 
 import "./sync-stdio.js";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
+import { scoredProducerVerdict } from "../effectiveness-coverage.js";
 import { buildEffectivenessResult, formatEffectivenessCells, serializeEffectivenessResult, type EffectivenessObservation, type ScoredObservation } from "../effectiveness-result.js";
 import { readSourceRevision } from "../source-revision.js";
 import { formatMetrics } from "../scan/detection-metrics.js";
 
-const FLAGS = ["--json", "--revision"] as const;
+const FLAGS = ["--json", "--revision", "--scored-producer", "--tier"] as const;
 assertKnownFlags(FLAGS);
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const sourceRevision = arg("--revision") ?? process.env.CI_COMMIT_SHA ?? readSourceRevision(repoRoot);
 const result = buildEffectivenessResult({ root: repoRoot, ...(sourceRevision ? { sourceRevision } : {}) });
+
+const asked = arg("--scored-producer");
+if (asked !== undefined) {
+  const verdict = scoredProducerVerdict(result.cells, asked, arg("--tier"));
+  (verdict.exitCode === 127 ? console.error : console.log)(verdict.text);
+  process.exit(verdict.exitCode);
+}
 
 if (process.argv.includes("--json")) {
   process.stdout.write(serializeEffectivenessResult(result));
@@ -53,11 +64,14 @@ const line = (o: EffectivenessObservation): string => {
 
 console.log(`Effectiveness result — schema ${result.schema}, measured ${result.measuredAt}, revision ${result.sourceRevision ?? "(not resolved)"}`);
 console.log(`Denominator: ${result.denominator.trueFindingProducers} true-finding producers of ${result.denominator.producers} registered bindings; ${result.denominator.corpusRows} answer-key rows; ${result.denominator.modules} modules × ${result.denominator.tiers} tiers = ${result.cells.length} cells\n`);
-console.log("Per module, per tier (producer count in parentheses):");
+console.log("Per module, per tier (detectors with a planted example that scores them, of the detectors registered there):");
 for (const l of formatEffectivenessCells(result)) console.log(`  ${l}`);
 for (const module of [...new Set(result.observations.map((o) => o.module))]) {
   console.log(`\n${module}`);
   for (const o of result.observations.filter((o) => o.module === module)) console.log(line(o));
+  for (const cell of result.cells.filter((c) => c.module === module)) {
+    for (const u of cell.coverage.unscored) console.log(`  NOT SCORED    ${module}/${cell.tier} ${u.producerId}${u.whole ? "" : ` (only: ${u.families.join("; ")})`} [${u.reason.kind.toUpperCase()}]\n                ${u.reason.claim || "NO REASON IS WRITTEN"}\n                PROVENANCE: ${u.reason.provenance}\n                FALSIFIER (exits 0 when this is no longer true): ${u.reason.falsifier}`);
+  }
 }
 console.log(
   "\nCorpus numbers, not field numbers: every scored row scores one planted instance per class and one benign lookalike per catalogued FP shape, so a rate here is a property of the answer key, not of a real repository. A row's denominator is beside its rate on purpose.",

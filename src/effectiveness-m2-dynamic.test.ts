@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { familyCredits, findingAttributor } from "./effectiveness-coverage.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import {
   M2_DYNAMIC_CAPTURE,
@@ -218,6 +219,27 @@ describe("M2 dynamic effectiveness — record, replay, score", () => {
   });
 });
 
+// GitLab #3439: a control upload is a byte body with a run token inside it, and a replay draws its tokens in its own order.
+describe("M2 dynamic effectiveness — a recorded control upload", () => {
+  it("is answered in a replay whose tokens differ from the recorded run's", async () => {
+    const cfg = liveConfig(discoverAppProfile(TARGET, LIVE.appUrl, [], {}, TARGET));
+    const refusing: HttpClient = { async send(req) { return Buffer.from(req.body as string | Uint8Array).includes('filename="harvey_ctl_') ? { status: 201, headers: {}, body: {} } : { status: 400, headers: {}, body: { error: "no" } }; } };
+    const targets: UploadTarget[] = [{ id: "route", uploadUrl: `${LIVE.appUrl}/api/upload`, transport: "multipart" }];
+    const recorder = createHttpRecorder({ pass: "upload-attack", cfg, privilegedRpcs: [] });
+    const run = await runUploadAttackSuite({ client: recorder.wrap(refusing), safeScope: cfg.safeScope, targets, token: captureTokens() });
+    expect(run.filter((r) => r.status === "not-vulnerable").map((r) => r.id)).toEqual(["UPLOAD-DISGUISED-TYPE:route", "UPLOAD-PATH-TRAVERSAL:route"]);
+
+    const later = captureTokens();
+    later();
+    later();
+    const replay = createReplayClient(recorder.read());
+    const replayTargets = targets.map((t) => ({ ...t, uploadUrl: "http://127.0.0.1:3000/api/upload" }));
+    const again = await runUploadAttackSuite({ client: replay, safeScope: cfg.safeScope, targets: replayTargets, token: later });
+    expect([replay.misses(), replay.unconsumed()]).toEqual([[], []]);
+    expect(again.map((r) => r.status)).toEqual(run.map((r) => r.status));
+  });
+});
+
 describe("M2 dynamic effectiveness — the ratchets fail", () => {
   it("a planted route that stops answering as vulnerable is a dark positive", async () => {
     const o = await score(answer(recorded, "verify", "/api/internal/users", { status: 401, headers: { "content-type": "application/json" }, body: { error: "unauthorized" } }));
@@ -227,7 +249,8 @@ describe("M2 dynamic effectiveness — the ratchets fail", () => {
   });
 
   it("an upload route that starts refusing the disguised file is a dark positive", async () => {
-    const o = await score(answer(recorded, "upload-attack", "/api/upload", { status: 415, headers: { "content-type": "application/json" }, body: { error: "unsupported media type" } }));
+    // An answer that states what was wrong with the file, so no control upload follows it (the recording holds none for this route).
+    const o = await score(answer(recorded, "upload-attack", "/api/upload", { status: 415, headers: { "content-type": "application/json" }, body: { error: "path traversal blocked; content does not match declared type" } }));
     expect(o.rows.filter((r) => !r.pass).map((r) => r.id)).toEqual(["M2DYN-P-UPLOAD-DISGUISED-TYPE", "M2DYN-P-UPLOAD-PATH-TRAVERSAL"]);
     expect(o.confusion.fn).toBe(2);
     expect(o.problems.some((p) => p.startsWith("dark positive(s): "))).toBe(true);
@@ -327,10 +350,17 @@ describe("M2 dynamic effectiveness — the cell in the effectiveness result", ()
     }
   });
 
+  // The result builder says which detectors a scored row scores; a row scored on its own says it here.
+  const credited = (o: EffectivenessObservation): EffectivenessObservation => {
+    if (o.state !== "scored") return o;
+    const { evidence, ...rest } = o;
+    return { ...rest, credits: familyCredits(evidence ?? [], findingAttributor(ROOT, bindings)) };
+  };
+
   // The gate itself: the same validator the CLI exits on, given the cell as a scored row.
   const withScored = (o: EffectivenessObservation): EffectivenessResult => ({
     ...clean,
-    observations: clean.observations.map((x) => (x.id === o.id ? o : x)),
+    observations: clean.observations.map((x) => (x.id === o.id ? credited(o) : x)),
     cells: clean.cells.map((c) => (c.module === "M2" && c.tier === "dynamic" ? { ...c, state: "partially-scored" as const } : c)),
   });
 

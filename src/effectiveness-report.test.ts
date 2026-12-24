@@ -41,6 +41,10 @@ const scored = (module: string, tier: string, name: string, counts: [number, num
 });
 const UNPAIRED = { kind: "structural", claim: "no benign twin is planted for this class (see #1090)", provenance: "MEASURED 2026-12-01 — the answer key holds one positive row", falsifier: "exit 0 once a twin row exists", side: "negatives" };
 
+const unscored = (tag: string, whole = true) => ({ producerId: `detector:${tag}`, whole, families: [`${tag} family`], name: `Seeded check ${tag}`, why: `No planted example exists for ${tag}.`, reason: { kind: "empirical", claim: `seeded claim for ${tag} in src/seeded.ts`, provenance: "MEASURED 2026-12-24 — seeded", falsifier: "seeded --check" } });
+/** `scored` whole detectors, then the ones not scored; a part is of one of the scored ones. */
+const cover = (scoredCount: number, ...missing: ReturnType<typeof unscored>[]) => ({ registered: scoredCount + missing.filter((u) => u.whole).length, scored: scoredCount, inPart: missing.filter((u) => !u.whole).length, unscored: missing });
+
 /** A complete, valid upstream artifact: ten modules, four tiers, every state, and no dependence on the real corpus. */
 function artifact(): Artifact {
   const observations: Observation[] = [];
@@ -54,7 +58,7 @@ function artifact(): Artifact {
   const cells = AUDIT_MODULES.flatMap((module, index) => PRODUCER_TIERS.map((tier) => {
     const mine = observations.filter((o) => o.module === module && o.tier === tier);
     const state = tier === "free" ? "scored" : tier === "connected" ? (index % 2 === 0 ? "scored-by-venue" : "not-assessed") : "not-applicable";
-    return { module, tier, producers: tier === "free" ? 3 : tier === "connected" ? 2 : 0, producerIds: [], observationIds: mine.map((o) => o.id), state };
+    return { module, tier, producers: tier === "free" ? 3 : tier === "connected" ? 2 : 0, producerIds: [], observationIds: mine.map((o) => o.id), coverage: tier === "free" ? cover(3) : tier !== "connected" ? cover(0) : index % 2 === 0 ? cover(2) : cover(0, unscored(`${module} first`), unscored(`${module} second`)), state };
   }));
   return { schema: 1, measuredAt: "2026-12-01", sourceRevision: REVISION, denominator: { producers: 60, trueFindingProducers: 50, corpusRows: 120, modules: 10, tiers: 4 }, cells, observations, problems: [], ok: true };
 }
@@ -337,6 +341,114 @@ describe("effectiveness section: the rendered client report", () => {
   });
 });
 
+// GitLab #3420: a cell whose rows are all scored said "Scored" while seven of its eight detectors had no planted example.
+describe("the client report names every detector that was not scored", () => {
+  const gaps: Record<string, ReturnType<typeof cover>> = {
+    "M7/free": cover(1, unscored("hooks"), unscored("images"), unscored("bundles", false)),
+    "M8/connected": cover(0, unscored("coverage"), unscored("dry runs")),
+    "M3/free": cover(3, unscored("trend", false)),
+    "M1/connected": cover(1, unscored("policies")),
+  };
+  const section = delivered(sectionOf((a) => { for (const cell of a.cells) { const gap = gaps[`${String(cell.module)}/${String(cell.tier)}`]; if (gap) Object.assign(cell, { coverage: gap, producers: gap.registered }); } }));
+  const html = buildHtml(doc({ effectiveness: section }));
+  const front = visible(frontHtml(html)), appendix = visible(appendixHtml(html));
+  const cellAt = (at: string) => section.cells.find((cell) => `${cell.module}/${cell.tier}` === at)!;
+
+  it("reads partly scored in the table, with the count, and says in words which detectors and why", () => {
+    expect(["M7/free", "M3/free", "M1/connected", "M8/connected", "M5/free"].map((at) => cellAt(at).state)).toEqual(["partially-scored", "partially-scored", "partially-scored-by-venue", "not-assessed", "scored"]);
+    for (const line of [
+      "Partly scored (1 of 3 detectors, 1 in part)", "Partly scored (3 of 3 detectors, 1 in part)", "the rest not assessed (1 of 2 detectors)", "Not assessed (0 of 2 detectors)", "Scored (3 of 3 detectors)",
+      "Free tier: 1 of 3 detectors has a planted example that scores it (1 only in part). Not scored: Seeded check hooks; Seeded check images; Seeded check bundles.",
+      "Free tier: 3 of 3 detectors have a planted example that scores them (1 only in part). Not scored: Seeded check trend.",
+      "Connected tier: 0 of 2 detectors have a planted example that scores them. Not scored: Seeded check coverage; Seeded check dry runs.",
+      "how well it finds them has not been measured",
+    ]) expect(front).toContain(line);
+    for (const gap of Object.values(gaps)) for (const entry of gap.unscored) expect(appendix).toContain(`${entry.name} : ${entry.why}`);
+    // The internal id, claim and falsifier stay in the result.
+    for (const internal of ["detector:hooks", "seeded claim for", "seeded --check"]) expect(html).not.toContain(internal);
+    expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true, errors: [] });
+  });
+
+  it.each<[string, (page: string) => string, RegExp]>([
+    ["a detector dropped from the sentence under its module", (page) => page.replace("Seeded check hooks; ", ""), /not scored are not each named under their module/],
+    ["a whole sentence dropped", (page) => page.replace(/<p data-effectiveness-unscored="M8\/connected">[^<]*<\/p>/, ""), /not scored are not each named under their module/],
+    ["a detector and its reason dropped from the appendix", (page) => page.replace(/<li data-effectiveness-unscored-detector="M7\/free" data-effectiveness-part="false"><b>Seeded check images<\/b>[^<]*<\/li>/, ""), /cells: M7\/free reached the deliverable changed/],
+    ["a reason changed in the appendix", (page) => page.replace("No planted example exists for trend.", "It is fine."), /cells: M3\/free reached the deliverable changed/],
+    ["a part shown as a whole detector", (page) => page.replace('data-effectiveness-unscored-detector="M3/free" data-effectiveness-part="true"', 'data-effectiveness-unscored-detector="M3/free" data-effectiveness-part="false"'), /cells: M3\/free reached the deliverable changed/],
+    ["the count hidden in the table", (page) => page.replace("Partly scored (1 of 3 detectors, 1 in part)", "Partly scored"), /cell M7\/free: the visible state differs from the cell/],
+    ["the count changed in the table", (page) => page.replace('data-effectiveness-scored="1" data-effectiveness-in-part="1">Partly scored (1 of 3 detectors', 'data-effectiveness-scored="3" data-effectiveness-in-part="1">Partly scored (3 of 3 detectors'), /cells: M7\/free reached the deliverable changed/],
+    ["what the counts mean removed", (page) => page.replace("how well it finds them has not been measured", "it is fine"), /what the detector counts mean did not reach the section/],
+  ])("the last-seam check fails on %s", (_name, mutate, message) => {
+    const mutated = mutate(html);
+    expect(mutated).not.toBe(html);
+    const check = reconcileEffectivenessHtml(section, coverage, mutated);
+    expect(check.ok).toBe(false);
+    expect(check.errors.join("\n")).toMatch(message);
+  });
+
+  it.each<[string, (cell: ReturnType<typeof cellAt>) => void, string]>([
+    ["drops a detector from its list", (cell) => { cell.coverage!.unscored.shift(); }, "2 of 3 detectors are not scored and 1 are named"],
+    ["drops the part of a detector from its list", (cell) => { cell.coverage!.unscored.pop(); }, "1 detector(s) are scored in part and 0 unscored part(s) are named"],
+    ["counts more detectors scored than it registers", (cell) => { cell.coverage!.scored = 4; }, "the scored detectors are not counted against the 3 registered"],
+    ["still calls itself scored", (cell) => { cell.state = "scored"; }, "state scored does not follow from its rows and detectors"],
+    ["carries no counts beside cells that do", (cell) => { delete cell.coverage; }, "1 cell(s) do not say which of their detectors are scored, and the others do"],
+    ["names a detector by its internal id", (cell) => { cell.coverage!.unscored[0]!.name = "detector:hook-deps"; }, "has a name and a reason in plain words"],
+    ["carries a key nobody declared", (cell) => { (cell.coverage!.unscored[0] as unknown as Record<string, unknown>).producerId = "detector:hooks"; }, "only name, part, why are known"],
+  ])("a stored section is refused when a cell %s", (_name, change, message) => {
+    const edited = clone(section);
+    change(edited.cells.find((cell) => cell.module === "M7" && cell.tier === "free")!);
+    expect(validateEffectivenessSectionV1(edited).join("\n")).toContain(message);
+  });
+
+  it("a result whose cell does not say which detectors are not scored is withheld whole", () => {
+    expect(withheld(sectionOf((a) => { delete a.cells[0]!.coverage; })).reasonCode).toBe("effectiveness-result-incomplete");
+    expect(withheld(sectionOf((a) => { (a.cells[1]!.coverage as ReturnType<typeof cover>).scored = 1; })).reasonCode).toBe("effectiveness-result-incomplete");
+  });
+
+  // PR 282 security review: the stand-in sentences were refused by the check they exist to satisfy, so one name or
+  // reason without plain words withheld the whole section. Several cells in one section, name and reason both ways.
+  it("a detector whose name or reason has no plain words costs that one sentence, not the section", () => {
+    const real = { ...unscored("real"), name: "detector:hook-deps", why: "Run pnpm verify, see #3420." };
+    const section = delivered(sectionOf((a) => {
+      const at = (cell: string) => a.cells.find((c) => `${String(c.module)}/${String(c.tier)}` === cell)!;
+      Object.assign(at("M7/free"), { coverage: cover(1, { ...unscored("named"), name: real.name }, { ...unscored("explained"), why: real.why }) });
+      Object.assign(at("M1/connected"), { coverage: cover(1, real) });
+      Object.assign(at("M3/free"), { coverage: cover(3, { ...unscored("part", false), name: real.name, why: real.why }) });
+    }));
+    const held = (at: string) => section.cells.find((cell) => `${cell.module}/${cell.tier}` === at)!.coverage!.unscored;
+    const name = "A detector this report has no plain name for", why = "The reason why this detector is not scored is in Harvey's own result, and it has no plain wording for this report.";
+    expect(held("M7/free")).toEqual([{ name, part: false, why: "No planted example exists for named." }, { name: "Seeded check explained", part: false, why }]);
+    expect(held("M1/connected")).toEqual([{ name, part: false, why }]);
+    expect(held("M3/free")).toEqual([{ name, part: true, why }]);
+    const page = buildHtml(doc({ effectiveness: section }));
+    expect(reconcileEffectivenessHtml(section, coverage, page)).toMatchObject({ ok: true, errors: [] });
+    expect(visible(frontHtml(page))).toContain(`Not scored: ${name}; Seeded check explained.`);
+    expect(visible(appendixHtml(page)).replace(/&#39;/g, "'")).toContain(`${name} : ${why}`);
+    for (const internal of [real.name, "pnpm verify", "#3420"]) expect(page).not.toContain(internal);
+  });
+
+  it("a section retained from before detectors were counted is still admitted, and says what its states leave out", () => {
+    const retained = clone(delivered(sectionOf()));
+    for (const cell of retained.cells) delete cell.coverage;
+    expect(validateEffectivenessSectionV1(retained)).toEqual([]);
+    const page = buildHtml(doc({ effectiveness: retained }));
+    expect(reconcileEffectivenessHtml(retained, coverage, page)).toMatchObject({ ok: true, errors: [] });
+    expect(visible(frontHtml(page))).toContain("This record was made before each detector was counted, so a state here does not say that every detector was scored.");
+    expect(visible(frontHtml(page))).not.toContain("Not scored:");
+  });
+
+  it("carries every unscored detector of the real result to the page, with its reason", () => {
+    const result = buildEffectivenessResult({});
+    const real = delivered(buildEffectivenessSection(serializeEffectivenessResult(result)));
+    const page = buildHtml(doc({ effectiveness: real }));
+    expect(reconcileEffectivenessHtml(real, coverage, page)).toMatchObject({ ok: true, errors: [] });
+    const shown = { front: visible(frontHtml(page)).replace(/&#39;/g, "'"), appendix: visible(appendixHtml(page)).replace(/&#39;/g, "'") };
+    const missing = result.cells.flatMap((cell) => cell.coverage.unscored.filter((entry) => !shown.front.includes(entry.name) || !shown.appendix.includes(entry.why)).map((entry) => `${cell.module}/${cell.tier} ${entry.producerId}`));
+    expect(missing).toEqual([]);
+    expect(result.cells.flatMap((cell) => cell.coverage.unscored).length).toBeGreaterThan(0);
+  });
+});
+
 // The scorers add states over time (GitLab #1118): a cell where a venue scores some rows and others
 // have no verdict, and whatever comes after it. One new word must not hide the other 39 cells.
 describe("a state this report version was not written for", () => {
@@ -364,7 +476,7 @@ describe("a state this report version was not written for", () => {
       const html = buildHtml(doc({ effectiveness: section }));
       expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true });
       const cellText = visible(/<td data-effectiveness-cell="M1\/connected"[\s\S]*?<\/td>/.exec(html)![0]);
-      expect(cellText).toContain("Partly scored elsewhere, no rate here; the rest not assessed (2 producers)");
+      expect(cellText).toContain("Partly scored elsewhere, no rate here; the rest not assessed (2 of 2 detectors)");
       expect(visible(sectionHtml(html))).toContain(effectivenessHeadline(section.rows.find((row) => row.id === "M1/connected/extra-gap")!));
     });
   }
@@ -400,7 +512,7 @@ describe("a state this report version was not written for", () => {
     expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true });
     const text = visible(sectionHtml(html));
     expect(text).toContain(effectivenessHeadline(row));
-    expect(text).toContain("State not recognised by this report version; read as not assessed (2 producers)");
+    expect(text).toContain("State not recognised by this report version; read as not assessed (0 of 2 detectors)");
     expect(text).not.toContain("someone");
   });
 
@@ -809,10 +921,11 @@ describe("effectiveness summary printed by the audit run", () => {
     const section = delivered(sectionOf());
     const lines = formatEffectivenessSummary(section);
     expect(lines.at(-1)).toBe(`Measured on 2026-12-01 at Harvey revision ${REVISION}. Rows the client report describes with a fixed sentence for want of plain words: 0.`);
-    expect(lines.slice(0, -1).filter((line) => !line.startsWith(" "))).toEqual(EFFECTIVENESS_MODULES.map((module, index) => `${effectivenessModuleTitle(module)} | free: ${EFFECTIVENESS_CELL_LABEL.scored} | connected: ${EFFECTIVENESS_CELL_LABEL[index % 2 === 0 ? "scored-by-venue" : "not-assessed"]} | dynamic: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]} | paid: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]}`));
+    expect(lines.slice(0, -1).filter((line) => !line.startsWith(" "))).toEqual(EFFECTIVENESS_MODULES.map((module, index) => `${effectivenessModuleTitle(module)} | free: ${EFFECTIVENESS_CELL_LABEL.scored} (3 of 3 detectors) | connected: ${EFFECTIVENESS_CELL_LABEL[index % 2 === 0 ? "scored-by-venue" : "not-assessed"]} (${index % 2 === 0 ? 2 : 0} of 2 detectors) | dynamic: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]} | paid: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]}`));
     expect(EFFECTIVENESS_TIERS).toEqual(PRODUCER_TIERS);
     expect(lines).toContain(`    ${effectivenessHeadline(section.rows.find((row) => row.id === "M6/connected/seeded-gap")!)}`);
-    expect(lines.filter((line) => line.startsWith(" "))).toHaveLength(section.rows.filter((row) => row.state !== "not-applicable").length);
+    expect(lines).toContain("    Connected tier: 0 of 2 detectors have a planted example that scores them. Not scored: Seeded check M6 first; Seeded check M6 second.");
+    expect(lines.filter((line) => line.startsWith(" "))).toHaveLength(section.rows.filter((row) => row.state !== "not-applicable").length + section.cells.filter((cell) => cell.coverage!.unscored.length > 0).length);
     expect(formatEffectivenessSummary(withheld(sectionOf((a) => { a.schema = 2; })))).toEqual([...EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (effectiveness-result-schema-unsupported)`), `The client report says: ${effectivenessWithheldText("effectiveness-result-schema-unsupported")}`]);
     const unworded = delivered(sectionOf((a) => { delete a.observations[0]!.plain; }));
     expect(formatEffectivenessSummary(unworded).at(-1)).toContain("for want of plain words: 1.");

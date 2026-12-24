@@ -94,12 +94,30 @@ export interface EffectivenessRowV1 {
   plain?: PlainWords;
 }
 
+/** One detector, or part of one, that no planted example scores, in words a client can read. */
+interface EffectivenessUnscoredV1 {
+  name: string;
+  /** True when another part of the same detector is scored. */
+  part: boolean;
+  why: string;
+}
+
+/** What the cell's state is over the detectors registered there, and not only over its rows (GitLab #3420). */
+interface EffectivenessCoverageV1 {
+  /** Detectors a planted example scores, at least in part. */
+  scored: number;
+  inPart: number;
+  unscored: EffectivenessUnscoredV1[];
+}
+
 interface EffectivenessCellV1 {
   module: AuditModule;
   tier: ProducerTier;
   state: CellState;
   producers: number;
   rowIds: string[];
+  /** Absent only from every cell of a section written before detectors were counted. */
+  coverage?: EffectivenessCoverageV1;
 }
 
 interface EffectivenessSourceV1 {
@@ -161,7 +179,9 @@ const KEYS = {
   notAssessed: keysOf<Extract<EffectivenessSectionV1, { state: "not-assessed" }>>({ schemaVersion: true, kind: true, state: true, reasonCode: true, reason: true, provenance: true, falsifier: true, source: true, accounting: true }),
   source: keysOf<EffectivenessSourceV1>({ sha256: true, schema: true, measuredAt: true, sourceRevision: true, command: true }),
   denominator: keysOf<DeliveredSection["denominator"]>({ producers: true, trueFindingProducers: true, answerKeyRows: true, modules: true, tiers: true }),
-  cell: keysOf<EffectivenessCellV1>({ module: true, tier: true, state: true, producers: true, rowIds: true }),
+  cell: keysOf<EffectivenessCellV1>({ module: true, tier: true, state: true, producers: true, rowIds: true, coverage: true }),
+  coverage: keysOf<EffectivenessCoverageV1>({ scored: true, inPart: true, unscored: true }),
+  unscored: keysOf<EffectivenessUnscoredV1>({ name: true, part: true, why: true }),
   row: keysOf<EffectivenessRowV1>({ id: true, module: true, tier: true, state: true, metric: true, rates: true, notMeasured: true, population: true, observation: true, reason: true, substitutes: true, provenance: true, cadence: true, limitations: true, plain: true }),
   population: keysOf<Population>({ positives: true, negatives: true, producers: true, listedNotScored: true, recordedGaps: true }),
   rate: keysOf<EffectivenessRateV1>({ name: true, numerator: true, denominator: true }),
@@ -274,6 +294,17 @@ const KNOWN_METRICS = ["precision-recall-f1", "recall-only", "specificity-only"]
 /** A scored row with a metric outside KNOWN_METRICS is read like a row in an unknown state: delivered, with no score. */
 const stateRead = (o: Record<string, unknown>): unknown => (o.state === "scored" && !KNOWN_METRICS.includes(String(o.metric)) ? "scored with a metric this report does not know" : o.state);
 
+/** The counts of a cell must close on its list, or a detector left out of the list would go unmentioned. */
+function coverageCountProblems(at: string, producers: unknown, coverage: Record<string, unknown>, parts: readonly boolean[]): string[] {
+  const { scored, inPart } = coverage;
+  if (!isCount(producers) || !isCount(scored) || !isCount(inPart) || scored > producers || inPart > scored) return [`${at}: the scored detectors are not counted against the ${String(producers)} registered`];
+  const whole = parts.filter((part) => !part).length;
+  const out: string[] = [];
+  if (whole !== producers - scored) out.push(`${at}: ${producers - scored} of ${producers} detectors are not scored and ${whole} are named`);
+  if (parts.length - whole < inPart || (inPart === 0 && parts.length > whole)) out.push(`${at}: ${inPart} detector(s) are scored in part and ${parts.length - whole} unscored part(s) are named`);
+  return out;
+}
+
 /** Shape problems of one upstream observation. Anything here withholds the whole artifact. */
 function observationProblems(o: unknown, index: number): string[] {
   if (!isObject(o)) return [`observations[${index}]: not an object`];
@@ -341,6 +372,10 @@ function artifactProblems(artifact: Record<string, unknown>): string[] {
     const mine = observations.filter((o) => isObject(o) && o.module === cell.module && o.tier === cell.tier).map((o) => String((o as Record<string, unknown>).id));
     if (effectivenessJson([...cell.observationIds].sort()) !== effectivenessJson([...mine].sort())) out.push(`${key}: the cell does not list the rows present for it`);
     if (cell.producers > 0 && !observations.some((o) => isObject(o) && o.module === cell.module && o.tier === cell.tier && o.state !== "not-applicable")) out.push(`${key}: ${cell.producers} producer(s) and no row`);
+    const coverage = isObject(cell.coverage) ? cell.coverage : {};
+    const unscored = Array.isArray(coverage.unscored) ? coverage.unscored : null;
+    if (!unscored || !unscored.every((entry) => isObject(entry) && typeof entry.whole === "boolean")) out.push(`${key}: the cell does not say which of its detectors are not scored`);
+    else out.push(...coverageCountProblems(key, cell.producers, coverage, unscored.map((entry) => !entry.whole)));
   }
   for (const key of duplicates(keys)) out.push(`${key}: duplicate cell`);
   for (const module of AUDIT_MODULES) {
@@ -437,7 +472,10 @@ function projectSection(serialized: string | undefined, options: { expectedRevis
   }
   const denominator = artifact.denominator as Record<string, number>;
   const rows = (artifact.observations as Record<string, unknown>[]).map(projectRow).map(inReadingOrder);
-  const cells = (artifact.cells as Record<string, unknown>[]).map((cell): EffectivenessCellV1 => ({ module: cell.module as AuditModule, tier: cell.tier as ProducerTier, state: cellStateOf(rows.filter((row) => row.module === cell.module && row.tier === cell.tier).map((row) => row.state)), producers: cell.producers as number, rowIds: (cell.observationIds as unknown[]).map(String) }));
+  const cells = (artifact.cells as Record<string, unknown>[]).map((cell): EffectivenessCellV1 => {
+    const coverage = projectCoverage(cell.coverage as Record<string, unknown>);
+    return { module: cell.module as AuditModule, tier: cell.tier as ProducerTier, state: cellStateOf(rows.filter((row) => row.module === cell.module && row.tier === cell.tier).map((row) => row.state), coverage), producers: cell.producers as number, rowIds: (cell.observationIds as unknown[]).map(String), coverage };
+  });
   return {
     schemaVersion: 1, kind: "harvey-effectiveness", state: "delivered", source,
     denominator: { producers: denominator.producers!, trueFindingProducers: denominator.trueFindingProducers!, answerKeyRows: denominator.corpusRows!, modules: denominator.modules!, tiers: denominator.tiers! },
@@ -446,7 +484,22 @@ function projectSection(serialized: string | undefined, options: { expectedRevis
   };
 }
 
-function cellStateOf(states: readonly RowState[]): CellState {
+/** The document carries the client's words only; the claim, its provenance and the detector's id stay in the result. */
+function projectCoverage(coverage: Record<string, unknown>): EffectivenessCoverageV1 {
+  return {
+    scored: coverage.scored as number, inPart: coverage.inPart as number,
+    unscored: (coverage.unscored as Record<string, unknown>[]).map((entry) => ({ name: plainOr(entry.name, UNSCORED_FALLBACK.name), part: entry.whole === false, why: plainOr(entry.why, UNSCORED_FALLBACK.why) })),
+  };
+}
+
+/** A cell whose rows are all scored is still only partly scored when a detector registered there is not. */
+function cellStateOf(states: readonly RowState[], coverage: { unscored: readonly unknown[] } | undefined): CellState {
+  const state = rowsStateOf(states);
+  if (!coverage || coverage.unscored.length === 0) return state;
+  return state === "scored" ? "partially-scored" : state === "scored-by-venue" ? "partially-scored-by-venue" : state;
+}
+
+function rowsStateOf(states: readonly RowState[]): CellState {
   const present = new Set(states.filter((state) => state !== "not-applicable"));
   if (present.size === 0) return "not-applicable";
   if (present.has("scored")) return present.size === 1 ? "scored" : "partially-scored";
@@ -517,6 +570,15 @@ function rowProblems(row: unknown, index: number): string[] {
   return out;
 }
 
+function coverageProblems(coverage: unknown, producers: number, at: string): string[] {
+  const out = unknownKeys(coverage, KEYS.coverage, at);
+  const unscored = isObject(coverage) && Array.isArray(coverage.unscored) ? coverage.unscored : null;
+  if (!isObject(coverage) || !unscored) return [...out, `${at}: expected the detectors scored, those scored in part and a list of those not scored`];
+  out.push(...unscored.flatMap((entry, index) => unknownKeys(entry, KEYS.unscored, `${at}.unscored[${index}]`)));
+  if (!unscored.every((entry) => isObject(entry) && typeof entry.part === "boolean" && isPlainClientText(entry.name) && isPlainClientText(entry.why))) return [...out, `${at}.unscored: each detector not scored has a name and a reason in plain words, and says whether it is a part`];
+  return [...out, ...coverageCountProblems(at, producers, coverage, unscored.map((entry) => (entry as { part: boolean }).part))];
+}
+
 function accountingProblems(accounting: unknown, delivered: { rows: number; cells: number } | null): string[] {
   if (!isObject(accounting)) return ["effectiveness.accounting: expected an object"];
   const out = unknownKeys(accounting, KEYS.accounting, "effectiveness.accounting");
@@ -560,6 +622,7 @@ export function validateEffectivenessSectionV1(value: unknown): string[] {
   for (const id of duplicates(ids)) out.push(`effectiveness.rows: duplicate row ${named.get(id)}`);
   const keys: string[] = [];
   const listed = new Set<string>();
+  let withCoverage = 0;
   for (const [index, cell] of value.cells.entries()) {
     out.push(...unknownKeys(cell, KEYS.cell, `effectiveness.cells[${index}]`));
     if (!isObject(cell) || !isModule(cell.module) || !isTier(cell.tier) || !(CELL_STATES as readonly unknown[]).includes(cell.state) || !isCount(cell.producers) || !Array.isArray(cell.rowIds) || !cell.rowIds.every(isText)) { out.push(`effectiveness.cells[${index}]: expected module, tier, state, producers and rowIds`); continue; }
@@ -569,8 +632,12 @@ export function validateEffectivenessSectionV1(value: unknown): string[] {
     for (const id of cell.rowIds) listed.add(String(id));
     if (effectivenessJson([...cell.rowIds].map(String).sort()) !== effectivenessJson(mine.map((row) => String(row.id)).sort())) out.push(`effectiveness.cells ${key}: the cell lists row(s) that differ from the rows present for it; a dropped row would read as clean`);
     if (cell.producers > 0 && !mine.some((row) => row.state !== "not-applicable")) out.push(`effectiveness.cells ${key}: ${cell.producers} producer(s) and no row says what was measured or why not`);
-    if (mine.every((row) => (ROW_STATES as readonly unknown[]).includes(row.state)) && cell.state !== cellStateOf(mine.map((row) => row.state as RowState))) out.push(`effectiveness.cells ${key}: state ${String(cell.state)} does not follow from its rows`);
+    if (cell.coverage !== undefined) withCoverage++;
+    const problems = cell.coverage === undefined ? [] : coverageProblems(cell.coverage, cell.producers, `effectiveness.cells ${key}.coverage`);
+    out.push(...problems);
+    if (problems.length === 0 && mine.every((row) => (ROW_STATES as readonly unknown[]).includes(row.state)) && cell.state !== cellStateOf(mine.map((row) => row.state as RowState), cell.coverage as EffectivenessCoverageV1 | undefined)) out.push(`effectiveness.cells ${key}: state ${String(cell.state)} does not follow from its rows and detectors`);
   }
+  if (withCoverage !== 0 && withCoverage !== value.cells.length) out.push(`effectiveness.cells: ${value.cells.length - withCoverage} cell(s) do not say which of their detectors are scored, and the others do`);
   for (const key of duplicates(keys)) out.push(`effectiveness.cells: duplicate cell ${key}`);
   for (const module of AUDIT_MODULES) {
     const missing = PRODUCER_TIERS.filter((tier) => !keys.includes(`${module}/${tier}`));
@@ -632,6 +699,24 @@ export const EFFECTIVENESS_MODULES: readonly AuditModule[] = AUDIT_MODULES;
 export const EFFECTIVENESS_TIERS = PRODUCER_TIERS;
 export const effectivenessModuleTitle = (module: AuditModule): string => `${module} ${MODULE_NAMES[module]}`;
 
+/** What a cell of the module table says: its state, and how many of its detectors are scored. */
+export function effectivenessCellText(cell: EffectivenessCellV1): string {
+  const label = EFFECTIVENESS_CELL_LABEL[cell.state];
+  if (!cell.coverage) return `${label} (${cell.producers} producer${cell.producers === 1 ? "" : "s"})`;
+  if (cell.producers === 0) return label;
+  const { scored, inPart } = cell.coverage;
+  return `${label} (${scored} of ${cell.producers} detector${cell.producers === 1 ? "" : "s"}${inPart ? `, ${inPart} in part` : ""})`;
+}
+
+/** The sentence under a module's rows that names what its cell at one tier does not score; empty when it scores everything. */
+export function effectivenessUnscoredText(cell: EffectivenessCellV1): string {
+  if (!cell.coverage?.unscored.length) return "";
+  const { scored, inPart, unscored } = cell.coverage;
+  const label = TIER_LABEL[cell.tier];
+  const one = scored === 1 || cell.producers === 1;
+  return `${label.charAt(0).toUpperCase()}${label.slice(1)}: ${scored} of ${cell.producers} detector${cell.producers === 1 ? "" : "s"} ${one ? "has" : "have"} a planted example that scores ${one ? "it" : "them"}${inPart ? ` (${inPart} only in part)` : ""}. Not scored: ${unscored.map((entry) => entry.name).join("; ")}.`;
+}
+
 /** The one line a reader scans: the state, and for a score every rate with the counts behind it. */
 export function effectivenessHeadline(row: EffectivenessRowV1): string {
   const where = `${row.module}, ${TIER_LABEL[row.tier]}`;
@@ -659,9 +744,10 @@ export function formatEffectivenessSummary(section: EffectivenessSectionV1): str
   const modules = EFFECTIVENESS_MODULES.flatMap((module) => {
     const tiers = EFFECTIVENESS_TIERS.map((tier) => {
       const cell = section.cells.find((candidate) => candidate.module === module && candidate.tier === tier);
-      return `${tier}: ${cell ? EFFECTIVENESS_CELL_LABEL[cell.state] : "missing"}`;
+      return `${tier}: ${cell ? effectivenessCellText(cell) : "missing"}`;
     });
-    return [`${effectivenessModuleTitle(module)} | ${tiers.join(" | ")}`, ...section.rows.filter((row) => row.module === module && row.state !== "not-applicable").map((row) => `    ${effectivenessHeadline(row)}`)];
+    const unscored = section.cells.filter((cell) => cell.module === module).map(effectivenessUnscoredText).filter(Boolean);
+    return [`${effectivenessModuleTitle(module)} | ${tiers.join(" | ")}`, ...unscored.map((text) => `    ${text}`), ...section.rows.filter((row) => row.module === module && row.state !== "not-applicable").map((row) => `    ${effectivenessHeadline(row)}`)];
   });
   return [...modules, `Measured on ${String(measuredOn)} at Harvey revision ${String(harveyRevision)}. Rows the client report describes with a fixed sentence for want of plain words: ${unworded}.`];
 }
@@ -678,7 +764,7 @@ export function formatEffectivenessSummary(section: EffectivenessSectionV1): str
 const SENTENCE_MAX = 500;
 const PLAIN_CHARACTERS = /^[A-Za-z0-9 ,.;:'()?-]+$/;
 const PLAIN_WORD = /^(?:M(?:10|[1-9])|[A-Za-z][a-z]*(?:'[a-z]+)?|\d{1,4}|\d{4}-\d{2}-\d{2})$/;
-const REVIEWED_WORDS: ReadonlySet<string> = new Set(["AI", "AI-assisted", "JavaScript", "TypeScript", "blocking-call", "dead-code", "false-alarm", "hand-written", "machine-readable", "mutation-testing", "near-copies", "over-budget", "page-boundary", "pen-test", "recall-only", "sign-in", "specificity-only", "stand-in", "tenant-scope", "test-quality", "unused-code", "yes-or-no"]);
+const REVIEWED_WORDS: ReadonlySet<string> = new Set(["AI", "AI-assisted", "GraphQL", "JavaScript", "TypeScript", "blocking-call", "dead-code", "false-alarm", "hand-written", "machine-readable", "mutation-testing", "near-copies", "over-budget", "page-boundary", "pen-test", "recall-only", "sign-in", "specificity-only", "stand-in", "tenant-scope", "test-quality", "unused-code", "yes-or-no"]);
 // Commands, tools and CI words that are shaped like English. "Python" is also a language name, so only
 // its command spelling is here.
 const COMMAND_WORD = /^(?:apt|awk|bash|brew|bun|cargo|cat|cd|chmod|curl|deno|docker|dockerfile|env|eslint|exit|gh|git|glab|gradle|grep|heavy|helm|jest|job|jobs|jq|jscpd|knip|kubectl|make|makefile|mvn|node|npm|npx|pip|pipeline|pipelines|playwright|pnpm|psql|pytest|rm|runner|runners|sed|semgrep|sh|stryker|sudo|supabase|terraform|tsc|tsx|vitest|wget|workflow|workflows|yarn|zsh)$/i;
@@ -703,6 +789,13 @@ export const EFFECTIVENESS_FALLBACK = {
   standIn: `The name of the other check that stands in for a score ${KEPT_INTERNALLY}`,
   limit: `A further limit on what this row establishes ${KEPT_INTERNALLY}`,
 } as const;
+
+// These two are stored in the section, so its own check reads them: they must pass isPlainClientText themselves. The
+// words they replace are in Harvey's result only, not in the engagement document.
+const UNSCORED_FALLBACK = {
+  name: "A detector this report has no plain name for",
+  why: "The reason why this detector is not scored is in Harvey's own result, and it has no plain wording for this report.",
+};
 
 const NO_PRODUCER_WORDS = {
   limit: "Nothing was measured here, so it says nothing about how well anything detects.",

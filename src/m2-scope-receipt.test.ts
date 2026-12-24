@@ -17,7 +17,7 @@ import { driveAppBehaviorSuite, storageSeedOutcome, storageSeedRow } from "./pen
 import { seedDerivationScope } from "./pentest/exploit-seed-derivation.js";
 import type { HttpClient } from "./pentest/types.js";
 import { runUploadAttackSuite, uploadSuiteCoverage, type UploadTarget } from "./pentest/upload-attack.js";
-import { buildProvisioningPlan, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
+import { buildProvisioningPlan, readRepoLayout, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { buildM2ScopeProject, m2FamilyOfSurface, m2ScopeVerdict, readM2ScopeReceipt, type M2Family, type M2Outcome, type M2ScopeReceiptV1, type SurfaceOutcome } from "./m2-scope-receipt.js";
 import { type AppBehaviorProbed, appBehaviorSurfaceRows, appRouteDiscoveryRow, authAttackRow, reconcileRowsWithOutcomes, type ScopeRow, supabaseSurfaceRows } from "./pentest/scope-ledger.js";
@@ -378,6 +378,49 @@ describe("an upload the server refused before inspecting it reaches the M2 cover
     expect(html).toContain("no answer in time from /api/upload");
   });
 
+  // GitLab #3439: an images-only endpoint takes the PNG control and refuses the text control, so the row may not say an acceptable file was refused.
+  it("says only that the comparison upload was not accepted, in the row and the rendered report", async () => {
+    // The only byte body the suite sends is the PNG control.
+    const imagesOnly: HttpClient = { async send(req) { return req.body instanceof Uint8Array ? { status: 201, headers: {}, body: {} } : { status: 400, headers: {}, body: { error: "Invalid file type" } }; } };
+    const results = await runUploadAttackSuite({ client: imagesOnly, safeScope: { allowDestructive: true }, targets: [targets[1]!] });
+    expect(results.map((r) => r.unread)).toContain("control-refused");
+    const out = join(scratch(), "upload.json");
+    writeFileSync(out, JSON.stringify({ results, findings: [], coverage: uploadSuiteCoverage(results), requestsDispatched: 5 }));
+    const driven = driveAppBehaviorSuite({ id: "M2-UPLOAD-COVERAGE", suite: "upload-attack", derivation: "1 target(s)", appUrl: "http://127.0.0.1:3000", run: { ok: true, output: "" }, out, derivedCases: 1 });
+    const { target, artifacts } = fixture();
+    record(target, artifacts, {
+      behavior: { ...ALL_PROBED, upload: driven.state },
+      outcomes: ALL_ASSESSED.map((o) => (o.family === "file-upload" ? { family: o.family, outcome: "partial" as const, unread: driven.unread } : o)),
+    });
+    const { row, result } = await m2Row(target, artifacts);
+    expect(row.reason).toContain("requests without a verdict because the comparison upload sent after the refusal was not accepted either");
+    expect(row.reason).not.toContain("acceptable file");
+    const html = await renderedHtml(result, auditContext(target, artifacts));
+    expect(html).toContain("the comparison upload sent after the refusal was not accepted either");
+  });
+
+  // GitLab #3439: an endpoint may store the file and then redirect, so no client text may call that answer a refusal.
+  it("says a redirected upload is neither acceptance nor refusal, through to the rendered report", async () => {
+    const redirecting: HttpClient = { async send() { return { status: 303, headers: { location: "/done" }, body: "" }; } };
+    const results = await runUploadAttackSuite({ client: redirecting, safeScope: { allowDestructive: true }, targets: [targets[1]!] });
+    const out = join(scratch(), "upload.json");
+    writeFileSync(out, JSON.stringify({ results, findings: [], coverage: uploadSuiteCoverage(results), requestsDispatched: 2 }));
+    const driven = driveAppBehaviorSuite({ id: "M2-UPLOAD-COVERAGE", suite: "upload-attack", derivation: "1 target(s)", appUrl: "http://127.0.0.1:3000", run: { ok: true, output: "" }, out, derivedCases: 1 });
+    expect(driven.unread).toBeUndefined();
+    const evidence = driven.findings.find((f) => f.id === "M2-UPLOAD-COVERAGE")!.evidence;
+    expect(evidence).toContain("answered with status 303, which is neither an acceptance nor a refusal (a redirect is not followed)");
+    expect(evidence).not.toMatch(/a refusal that does not show|was rejected/);
+    const { target, artifacts } = fixture();
+    record(target, artifacts, {
+      behavior: { ...ALL_PROBED, upload: driven.state },
+      outcomes: ALL_ASSESSED.map((o) => (o.family === "file-upload" ? { family: o.family, outcome: "partial" as const, unread: driven.unread } : o)),
+    });
+    const { row, result } = await m2Row(target, artifacts);
+    expect(row.status).toBe("partial");
+    expect(row.reason).not.toContain("refusal");
+    expect(await renderedHtml(result, auditContext(target, artifacts))).not.toContain("the refusal did not show that the upload was inspected");
+  });
+
   it("the reader refuses a cause id or a path it did not write", () => {
     const receipt = (extra: Record<string, unknown>) => ({ version: 1, projects: [{ label: "a", coverage: "full", rows: [{ family: "file-upload", status: "probed", outcome: "partial", ...extra }] }] });
     expect(readM2ScopeReceipt(receipt({ unread: ["timeout"], unanswered: ["/api/upload"] }))).toBeDefined();
@@ -445,6 +488,30 @@ describe("M2 finding locations are named against the audited tree (GitLab #2977)
     expect(await delivered(tree)).toMatchObject({ "M2-PROVISION-MIGRATE": "." });
     const evidence = readPass(tree.artifacts).findings as Finding[];
     expect(evidence.find((f) => f.id === "M2-PROVISION-MIGRATE")!.evidence).toContain("applying schema <target>/supabase/schema.sql: psql:<target>/supabase/schema.sql:1: ERROR: syntax error; see <target>/supabase/schema.sql and ~/.psqlrc");
+  });
+
+  // GitLab #3481 — a target with a standalone schema file and no script to run the app with: the sentence that says which
+  // file was applied is Harvey's own, and it is the reason on the row for the app routes it did not probe.
+  it("a standalone schema file and no script to run the app: the app-route row names the file in the tree", async () => {
+    const tree = linkedTree(["."]);
+    writeFileSync(join(tree.real, "supabase", "schema.sql"), "create table orders (id uuid primary key, tenant_id uuid);");
+    const read = readRepoLayout(tree.target);
+    expect(read.schemaFiles).toEqual([join(tree.target, "supabase", "schema.sql")]);
+    runDynamicValidation({ targetDir: tree.target, layout: read, plan: plan(), artifactsDir: tree.artifacts, now, runner: { ...failing(true) } });
+    expect(await delivered(tree)).toMatchObject({ "M2-APP-ROUTE-COVERAGE": "." });
+    const row = (readPass(tree.artifacts).findings as Finding[]).find((f) => f.id === "M2-APP-ROUTE-COVERAGE")!;
+    expect(row.evidence).toContain("applying the standalone schema file(s) directly to the local stack: supabase/schema.sql (#574)");
+  });
+
+  // GitLab #3480 — the same sentence and the scope statement, for a file named after a value only the stand-up knows.
+  it("a schema file named after a value the stand-up holds is named in neither the app-route row nor the scope statement", async () => {
+    const tree = linkedTree(["."]);
+    const held = "zq7 held|value {3480} Xm9Pq2Rt";
+    const schema = join(tree.target, "supabase", `${held}.sql`);
+    runDynamicValidation({ targetDir: tree.target, layout: { ...layout(), migrationDirs: [], schemaFiles: [schema], scripts: {} }, plan: buildProvisioningPlan({ ...layout(), migrationDirs: [], schemaFiles: [schema] }, "", tree.target), artifactsDir: tree.artifacts, now, runner: { ...failing(true), credentialEnvironment: () => ({ HARVEY_CUSTOM_AUTH_SECRET: held }) } });
+    const findings = readPass(tree.artifacts).findings as Finding[];
+    for (const id of ["M2-APP-ROUTE-COVERAGE", "M2-SCOPE-RECONSTRUCTION"]) expect(findings.find((f) => f.id === id)!.evidence).toContain("(a file whose name looks like a credential, not named)");
+    expect(JSON.stringify(findings)).not.toContain("%20held");
   });
 
   it.each([["outside the tree", false, "upstream-findings.json"], ["inside the tree", true, "reports/upstream-findings.json"]])("a run seeded from upstream findings %s: the seeding row names the artifact and every quoted path without this machine's folders", async (_where, inside, name) => {

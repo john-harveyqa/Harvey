@@ -124,13 +124,21 @@ export interface EffectivenessVenue {
 export interface EffectivenessExemption {
   readonly id: string;
   readonly kind: "empirical" | "structural" | "not-a-producer";
+  /**
+   * What the exemption says about its families, so a check can hold it against the tree (GitLab #3420):
+   * `unscored` no planted example scores them; `scored-outside-gates` no registered gate does and the
+   * effectiveness result does; `coverage-notice` they are notices of a detector, not detections; and
+   * `not-a-producer` their producer detects nothing itself.
+   */
+  readonly claim: "unscored" | "scored-outside-gates" | "coverage-notice" | "not-a-producer";
   readonly applicableProducerIds: readonly string[];
   readonly applicableFamilyIds: readonly string[];
   readonly provenance: string;
   readonly owner: string;
   readonly decision: string;
   readonly reason: string;
-  readonly cadence: "none";
+  /** How often the score the exemption points at is produced; `none` when it points at no score. */
+  readonly cadence: "none" | "verify";
   readonly falsifier: string;
 }
 
