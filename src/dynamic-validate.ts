@@ -20,7 +20,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, type SafeDirEntry, statSafe, WalkedFolders } from "./fs-walk.js";
-import { targetRelativeName } from "./pentest/target-links.js";
+import { operatorFileName, targetRelativeName } from "./pentest/target-links.js";
 import { parseJsonObject } from "./workspaces.js";
 import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
 import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
@@ -313,7 +313,9 @@ function refusedSourcesRows(layout: RepoLayout): ScopeRow[] {
 }
 
 // The decision: given a repo's layout, can we stand it up, and how fully?
-export function assessStandUpAbility(layout: RepoLayout): StandUpVerdict {
+// GitLab #3481: the limitations reach client text, so a file in them is named against `tree`, the audited tree the layout was
+// read under; `alsoMasks` is the stand-up's redaction, once there is one (GitLab #3480, heldNameMask).
+export function assessStandUpAbility(layout: RepoLayout, tree: string, alsoMasks?: (name: string) => string): StandUpVerdict {
   if (layout.migrationDirs.length === 0 && layout.schemaFiles.length === 0) {
     const refused = layout.refusedSources ?? [];
     return {
@@ -329,7 +331,7 @@ export function assessStandUpAbility(layout: RepoLayout): StandUpVerdict {
   }
   const limitations: string[] = layout.manifestNote ? [layout.manifestNote] : [];
   if (layout.migrationDirs.length === 0 && layout.schemaFiles.length > 0) {
-    limitations.push(`no supabase/migrations dir — applying the standalone schema file(s) directly to the local stack: ${layout.schemaFiles.join(", ")} (#574)`);
+    limitations.push(`no supabase/migrations dir — applying the standalone schema file(s) directly to the local stack: ${layout.schemaFiles.map((file) => operatorFileName(tree, file, alsoMasks)).join(", ")} (#574)`);
   }
   const canRunApp = Boolean(layout.scripts.dev || layout.scripts.build || layout.scripts.start);
   if (!canRunApp) {
@@ -661,6 +663,10 @@ export function redactChildOutput(output: string, credentialValues: readonly str
   return redactSecretsWithoutQuotedValues(stripTerminalControls(output), [...credentialValues, ...environmentCredentialValues(process.env)]);
 }
 
+// GitLab #3480: a file name is judged as written, before percent-encoding hides from every later pass a value the stand-up
+// holds. Returns something else than the name when the redaction would change it; dropping control characters is not that.
+export const heldNameMask = (credentialValues: readonly string[]) => (name: string): string => (redactChildOutput(name, credentialValues) === stripTerminalControls(name) ? name : "[REDACTED]");
+
 export interface DynamicValidationResult {
   target: string;
   standUp: boolean;
@@ -711,7 +717,8 @@ function probeOneProject(opts: {
   const appName = targetRelativeName(tree ?? targetDir, appDir);
   const scrub = (output: string): string => relativizeChildOutput(redactChildOutput(output, standUpCredentials(runner)), tree ?? targetDir);
 
-  const verdict = assessStandUpAbility(layout);
+  const root = tree ?? targetDir;
+  const verdict = assessStandUpAbility(layout, root);
   if (!verdict.canStandUp) {
     return { standUp: false, coverage: "none", reason: `could not stand up ${targetDir}: ${verdict.reason}`, limitations: verdict.limitations, notes: [], findings: [], producedEvidence: false };
   }
@@ -732,7 +739,10 @@ function probeOneProject(opts: {
   }
 
   let coverage = verdict.coverage;
-  const limitations = [...verdict.limitations];
+  // Worded again now that the stand-up holds its values: these are the limitations that reach the deliverable.
+  const alsoMasks = heldNameMask(standUpCredentials(runner));
+  const described = assessStandUpAbility(layout, root, alsoMasks).limitations;
+  const limitations = [...described];
   const notes: string[] = [];
   for (const w of plan.seed.warnings) limitations.push(`seed: ${w}`);
   // #649 — every table the per-table SAVEPOINT seed skipped is disclosed as a limitation (fail-loud):
@@ -749,7 +759,7 @@ function probeOneProject(opts: {
   // #1672 — pruned deps are disclosed whether or not the app then booted: the install DID happen
   // against a modified manifest, so the narrowing is a fact about the run either way.
   let prunedDeps: PrunedDep[] = [];
-  let appNotRun = coverage === "full" ? undefined : verdict.limitations.join("; ") || `the stand-up verdict was ${coverage}`;
+  let appNotRun = coverage === "full" ? undefined : described.join("; ") || `the stand-up verdict was ${coverage}`;
   let appRefused = false;
   if (coverage === "full") {
     const app = runner.runApp(appDir);
@@ -797,6 +807,7 @@ function probeOneProject(opts: {
   const scope = buildScopeLedger({
     targetDir,
     ...(tree === undefined ? {} : { auditedTree: tree }),
+    alsoMasks,
     stack: "a Harvey-owned local Supabase stack (`supabase start`)",
     sources: [...plan.migrationDirs, ...plan.schemaFiles],
     revision: db.revision ?? null,
@@ -964,7 +975,8 @@ export function splitLayoutByProject(targetDir: string, layout: RepoLayout): Pro
   return layout.migrationDirs.map((dir) => {
     const appDir = join(dir, "..", ".."); // <app>/supabase/migrations → <app>
     return {
-      label: relative(targetDir, appDir) || basename(appDir),
+      // A project at the root of a monorepo is never labelled by the operator's folder name: the label reaches finding ids.
+      label: relative(targetDir, appDir) || "(repository root)",
       appDir,
       layout: { migrationDirs: [dir], schemaFiles: [], scripts: layout.scripts, externalSeamDeps: layout.externalSeamDeps, ...(layout.manifestNote ? { manifestNote: layout.manifestNote } : {}), ...(layout.refusedSources ? { refusedSources: layout.refusedSources } : {}), ...(layout.aliasedSources ? { aliasedSources: layout.aliasedSources } : {}) },
     };
