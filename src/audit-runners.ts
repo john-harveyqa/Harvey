@@ -43,7 +43,7 @@ import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulatio
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
-import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar, unresolvedLinkFinding } from "./simplify-scan.js";
+import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar, unresolvedLinkFinding, type PacketOmissions } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
@@ -1938,6 +1938,26 @@ function unresolvedReason(paths: readonly string[]): string {
   return ` Not assessed: ${paths.length} symbolic link${many ? "s" : ""} (${paths.map(encodedTargetPath).join(", ")}) could not be resolved, so simplify-scan did not read ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-ALIAS-01).`;
 }
 
+// GitLab #2942: what the reviewed packet left out, as M6 reason sentences and coverage rows; the packet and verdict paths share it.
+function packetGaps(left: PacketOmissions): { reason: string; findings: Finding[] } {
+  return {
+    reason: (left.unreadable.length ? unreadableReason(left.unreadable) : "") + (left.notRegular.length ? notRegularReason(left.notRegular) : "") + (left.outsideTarget.length ? outsideTargetReason(left.outsideTarget) : "") + (left.unresolved.length ? unresolvedReason(left.unresolved) : ""),
+    findings: [...checkUnreadablePaths(left.unreadable, "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(left.notRegular), ...outsideTargetLinkFinding(left.outsideTarget), ...unresolvedLinkFinding(left.unresolved)],
+  };
+}
+
+// GitLab #2942: the lists are the ones recorded with each verdict, not re-derived now: the tree can have changed since the
+// reviewers' packet was built, so only the record says what they were not shown.
+function verdictGaps(passes: readonly RecordedPass[]): { reason: string; findings: Finding[] } {
+  const recorded = passes.map((pass) => parseUnreadableSidecar(pass.packetOmissions));
+  const all = (key: keyof PacketOmissions): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
+  const gaps = packetGaps({ unreadable: all("unreadable"), notRegular: all("notRegular"), outsideTarget: all("outsideTarget"), unresolved: all("unresolved") });
+  const unknown = recorded.includes(undefined)
+    ? " Not assessed: a recorded M6 verdict carries no list of what its review packet left out, so whether files the audit could not read, files that are not regular files, or links it did not follow were missing from what the reviewers judged is not known."
+    : "";
+  return { reason: (gaps.reason + unknown).trim(), findings: gaps.findings };
+}
+
 const m6: ModuleRunner = {
   module: "M6",
   typed: true,
@@ -1964,7 +1984,9 @@ const m6: ModuleRunner = {
       const ran = ranFromPass(pass.artifact, "pnpm simplify-scan (packet)", ctx.now ?? Date.now());
       const layer = await runIndicatorLayer();
       const verdictFindings = ran.findings ?? [];
-      const recordedAt = passSlotCensus(pass.artifact, ctx.now ?? Date.now()).fresh.map((p) => p.generatedAt).join(", ");
+      const fresh = passSlotCensus(pass.artifact, ctx.now ?? Date.now()).fresh;
+      const recordedAt = fresh.map((p) => p.generatedAt).join(", ");
+      const gaps = verdictGaps(fresh);
       const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;
       if (!layer.indicatorScanned) {
         // The verdict still stands, but the indicator tier did not execute, so the row says so rather than reading as a full run.
@@ -1974,8 +1996,8 @@ const m6: ModuleRunner = {
           detail: `${ran.detail} + ${layer.indicatorCommand}`,
           unitsExamined: 1,
           scope: "recorded M6 verdict artifact",
-          reason: `The free M6 indicator layer could not confirm it scanned any product source file (${layer.indicatorGap ?? "detect-static reported 0 JavaScript/TypeScript product files or failed"}), so no indicator rows sit beside the recorded verdict this run.`,
-          findings: verdictFindings,
+          reason: `The free M6 indicator layer could not confirm it scanned any product source file (${layer.indicatorGap ?? "detect-static reported 0 JavaScript/TypeScript product files or failed"}), so no indicator rows sit beside the recorded verdict this run.${gaps.reason ? ` ${gaps.reason}` : ""}`,
+          findings: [...verdictFindings, ...gaps.findings],
         };
       }
       return {
@@ -1983,9 +2005,9 @@ const m6: ModuleRunner = {
         detail: `${ran.detail} + ${layer.indicatorCommand}`,
         unitsExamined: layer.indicatorScanned,
         scope: "product source files (indicator layer) and the recorded M6 verdict artifact",
-        ...(layer.indicatorGap ? { reason: layer.indicatorGap } : {}),
+        ...(layer.indicatorGap || gaps.reason ? { reason: [layer.indicatorGap, gaps.reason].filter(Boolean).join(" ") } : {}),
         notes: [relation],
-        findings: [...verdictFindings, ...layer.indicatorFindings],
+        findings: [...verdictFindings, ...gaps.findings, ...layer.indicatorFindings],
       };
     }
 
@@ -2035,20 +2057,21 @@ const m6: ModuleRunner = {
     // The packet path: when the indicator layer also scanned, the file count is the honest unit;
     // when it did not, the one thing this pass demonstrably examined is the packet simplify-scan
     // built, and the scope says exactly that rather than borrowing a count it never had.
-    let sidecar: { unreadable: string[]; notRegular: string[]; outsideTarget: string[]; unresolved: string[] } | undefined;
+    let sidecar: PacketOmissions | undefined;
     if (unreadableOut) {
       try { sidecar = parseUnreadableSidecar(ctx.readArtifact?.(unreadableOut)); } catch { /* unparsable: unknown, said below */ }
     }
     const unreadableUnknown = sidecar === undefined
       ? ` Not assessed: simplify-scan exited 0 but gave no readable list of the folders it could not list or the files it could not read${unreadableOut ? "" : " (this run kept no capture folder to hold it)"}, so whether any folder or file is missing from the packet is not known.`
       : "";
+    const gaps = packetGaps(sidecar ?? { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] });
     return {
       kind: "examined",
       detail: command,
       unitsExamined: indicatorScanned ?? 1,
       scope: indicatorScanned ? "product source files" : "review packet (the free indicator layer reported no product-source count on this run)",
-      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (sidecar?.unreadable.length ? unreadableReason(sidecar.unreadable) : "") + (sidecar?.notRegular.length ? notRegularReason(sidecar.notRegular) : "") + (sidecar?.outsideTarget.length ? outsideTargetReason(sidecar.outsideTarget) : "") + (sidecar?.unresolved.length ? unresolvedReason(sidecar.unresolved) : "") + unreadableUnknown, pass.reason),
-      findings: [...indicatorFindings, ...checkUnreadablePaths(sidecar?.unreadable ?? [], "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(sidecar?.notRegular ?? []), ...outsideTargetLinkFinding(sidecar?.outsideTarget ?? []), ...unresolvedLinkFinding(sidecar?.unresolved ?? [])],
+      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + gaps.reason + unreadableUnknown, pass.reason),
+      findings: [...indicatorFindings, ...gaps.findings],
     };
   },
 };

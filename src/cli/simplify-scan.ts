@@ -136,9 +136,10 @@ const args = process.argv.slice(2);
 const VALUED_FLAGS = new Set(["--out", "--hotspots", "--unreadable-out"]);
 const targetArg = args.find((a, index) => !a.startsWith("--") && !VALUED_FLAGS.has(args[index - 1] ?? ""));
 const unreadableOutIdx = args.indexOf("--unreadable-out");
-const unreadableOutPath = unreadableOutIdx >= 0 ? args[unreadableOutIdx + 1] : undefined;
 const outIdx = args.indexOf("--out");
 const outPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
+// GitLab #2942: the verdict recorder needs this list, so a packet written to a file gets it beside it.
+const unreadableOutPath = unreadableOutIdx >= 0 ? args[unreadableOutIdx + 1] : outPath ? `${outPath}.omissions.json` : undefined;
 const hotspotsIdx = args.indexOf("--hotspots");
 const hotspotsPath = hotspotsIdx >= 0 ? args[hotspotsIdx + 1] : undefined;
 
@@ -153,7 +154,7 @@ const allFiles = sourceFiles(targetDir);
 const manifestPaths = manifestFiles(targetDir);
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
 const writeUnreadableList = (): void => {
-  if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify({ unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort(), unresolved: [...unresolved].sort() })}\n`);
+  if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify({ target: targetDir, unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort(), unresolved: [...unresolved].sort() })}\n`);
 };
 const notAssessed = (refusal: string): string => `${unreadable.size ? ` Not assessed: the audit was not permitted to ${refusal} ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}${outsideTarget.size ? ` Not assessed: links that resolve outside the target, not followed: ${[...outsideTarget].sort().join(", ")}.` : ""}${unresolved.size ? ` Not assessed: links that could not be resolved, not read: ${[...unresolved].sort().map(encodedTargetPath).join(", ")}.` : ""}`;
 if (!allFiles.length) {
@@ -211,3 +212,4 @@ console.error("M6 is a judgment pass, not a detector — this packet needs TWO i
 // `ran`) on the strength of this run, so it never clears M6's never-run alarm — only a recorded
 // reviewed verdict does (see src/audit-runners.ts m6, and the #416 durable-artifact path).
 console.error("This packet is an input to M6's verdict, not the verdict — it does not count as M6 having run (#351).");
+if (unreadableOutPath) console.error(`When you record the verdict, pass --packet-omissions ${unreadableOutPath} (m6-agreement or record-pass); without it the report says what the packet left out is unknown.`);

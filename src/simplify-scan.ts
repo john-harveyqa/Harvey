@@ -13,7 +13,7 @@
 // is the minimum honest replacement: it can't make the reviewer think, but it can stop M6's absence
 // from being invisible.
 
-import { relative } from "node:path";
+import { relative, resolve } from "node:path";
 import type { Finding } from "./findings.js";
 import { readFileInside } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
@@ -83,12 +83,30 @@ export function parseUnreadableList(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? (value as string[]) : undefined;
 }
 
+// What one review packet left out, by why.
+export interface PacketOmissions {
+  unreadable: string[];
+  notRegular: string[];
+  outsideTarget: string[];
+  unresolved: string[];
+}
+
+// GitLab #2942: the lists a verdict recorder stores with the verdict. The file must name the target it was written for,
+// so another engagement's file, or one from before it named a target, is refused rather than recorded.
+export function omissionsForTarget(value: unknown, target: string): PacketOmissions {
+  const lists = parseUnreadableSidecar(value);
+  const scanned = (value as { target?: unknown } | null)?.target;
+  if (!lists || typeof scanned !== "string") throw new Error("not a simplify-scan omissions file (it needs a target and the lists of what the packet left out)");
+  if (resolve(scanned) !== resolve(target)) throw new Error(`the omissions file was written for ${scanned}, not ${resolve(target)}`);
+  return lists;
+}
+
 // What the CLI writes to `--unreadable-out`: `{ "unreadable": [...], "notRegular": [...] }`. The first form of the file was
 // a bare JSON array of the unreadable paths; it is still read, as "unreadable" with no non-regular files, so a sidecar from
 // an older run is not misread. Anything else is `undefined` and the caller says the list is unknown (GitLab #2597, 479-R2-1).
 // `outsideTarget` (GitLab #2596) and `unresolved` (GitLab #2923) are absent from a sidecar written before it existed, and reads as empty; one that is present
 // but not an array of strings makes the whole sidecar unknown.
-export function parseUnreadableSidecar(value: unknown): { unreadable: string[]; notRegular: string[]; outsideTarget: string[]; unresolved: string[] } | undefined {
+export function parseUnreadableSidecar(value: unknown): PacketOmissions | undefined {
   const old = parseUnreadableList(value);
   if (old) return { unreadable: old, notRegular: [], outsideTarget: [], unresolved: [] };
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
@@ -109,7 +127,7 @@ export function notRegularFileFinding(paths: readonly string[]): Finding[] {
     id: "M6-UNREAD-01",
     // A named pipe, device or link to one holds no reviewable source and the audit never opens it by design: left out of the packet, listed (GitLab #3046).
     coverageClass: "optional-scope",
-    title: `${paths.length} file${paths.length === 1 ? "" : "s"} that ${paths.length === 1 ? "is" : "are"} not regular files not assessed`,
+    title: paths.length === 1 ? "1 file that is not a regular file not assessed" : `${paths.length} files that are not regular files not assessed`,
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",

@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { M2ScopeReceiptV1 } from "./m2-scope-receipt.js";
+import type { PacketOmissions } from "./simplify-scan.js";
 import {
   assertProducerExecutionReceipt,
   assertUniqueProducerExecutionReceipts,
@@ -48,6 +49,8 @@ export interface RecordedPass {
   inputKind?: "recorded-advisor-input";
   /** GitLab #3002: for the M2 dynamic pass, which surfaces the run exercised (src/m2-scope-receipt.ts). Absent on a legacy pass. */
   m2Scope?: M2ScopeReceiptV1;
+  /** GitLab #2942: for an M6 verdict, what the reviewed packet left out. Absent means that was not recorded, not that nothing was. */
+  packetOmissions?: PacketOmissions;
 }
 
 // The file at <artifacts-dir>/<module>.pass.json: the most recently recorded pass, plus the tiers
@@ -232,6 +235,7 @@ export function buildPassArtifact(parts: {
   producerExecutionReceipts?: readonly ProducerExecutionReceipt[];
   inputKind?: "recorded-advisor-input";
   m2Scope?: M2ScopeReceiptV1;
+  packetOmissions?: PacketOmissions;
 }): PassArtifact {
   if (!parts.target.trim()) throw new Error("pass artifact needs a non-empty target (the audited directory)");
   if (!parts.pass.trim()) throw new Error("pass artifact needs a non-empty pass name (e.g. semantic, dynamic, verdict)");
@@ -257,6 +261,7 @@ export function buildPassArtifact(parts: {
     ...(producerExecutionReceipts?.length ? { producerExecutionReceipts } : {}),
     ...(parts.inputKind ? { inputKind: parts.inputKind } : {}),
     ...(parts.m2Scope ? { m2Scope: parts.m2Scope } : {}),
+    ...(parts.packetOmissions ? { packetOmissions: parts.packetOmissions } : {}),
   };
 }
 

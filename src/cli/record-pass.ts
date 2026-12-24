@@ -30,6 +30,7 @@ import type { Finding } from "../findings.js";
 import { assertUniqueProducerExecutionReceipts, type ProducerExecutionReceipt } from "../producer-execution-receipt.js";
 import { findingsFromRecordPassInput, recordedAdvisorInput } from "../triage-findings.js";
 import { testQualityFromArtifact } from "../mutation-scan.js";
+import { omissionsForTarget } from "../simplify-scan.js";
 
 const args = process.argv.slice(2);
 const flag = (name: string): string | undefined => {
@@ -45,6 +46,8 @@ const summary = flag("--summary");
 const findingsPath = flag("--findings");
 const executionReceiptsPath = flag("--execution-receipts");
 const mutationArtifactPath = flag("--mutation-artifact");
+// GitLab #2942: for an M6 verdict, the file simplify-scan wrote beside the reviewed packet, naming what it left out.
+const omissionsPath = flag("--packet-omissions");
 // #502: for an M1 semantic pass, record whether an M3 hotspot focus brief (scan-focus) was supplied
 // to /vuln-scan. Presence of the flag ⇒ true; absence ⇒ left unrecorded (surfaced as "no focus").
 const hotspotFocus = args.includes("--hotspot-focus") ? true : undefined;
@@ -53,7 +56,7 @@ const hotspotFocus = args.includes("--hotspot-focus") ? true : undefined;
 const hotspotsPath = flag("--hotspots");
 
 if (!module || !target || !pass || !out) {
-  console.error("usage: pnpm record-pass --module <M1..M10> --target <dir> --pass <name> --out <artifacts-dir> [--findings Finding[].json|TRIAGE.json] [--execution-receipts receipts.json] [--require-effectiveness-receipts]");
+  console.error("usage: pnpm record-pass --module <M1..M10> --target <dir> --pass <name> --out <artifacts-dir> [--findings Finding[].json|TRIAGE.json] [--execution-receipts receipts.json] [--require-effectiveness-receipts] [--packet-omissions <file> (M6)]");
   process.exit(2);
 }
 if (!AUDIT_MODULES.includes(module as AuditModule)) {
@@ -121,6 +124,8 @@ if (args.includes("--require-effectiveness-receipts") && !producerExecutionRecei
 try {
   const testQuality = mutationArtifactPath ? testQualityFromArtifact(JSON.parse(readFileSync(mutationArtifactPath, "utf8"))) : undefined;
   if (mutationArtifactPath && !testQuality) throw new Error("--mutation-artifact contains no measured M8 test-quality table");
+  if (args.includes("--packet-omissions") && (!omissionsPath || module !== "M6")) throw new Error("--packet-omissions needs a file, and is M6's only");
+  const packetOmissions = omissionsPath ? omissionsForTarget(JSON.parse(readFileSync(omissionsPath, "utf8")), resolve(target)) : undefined;
   const artifact = buildPassArtifact({
     module: module as AuditModule,
     target: resolve(target),
@@ -133,12 +138,14 @@ try {
     producerExecutionReceipts,
     testQuality,
     inputKind,
+    packetOmissions,
   });
   const path = writePassArtifact(resolve(out), artifact);
   console.error(`Recorded ${module} ${pass} pass for ${resolve(target)}${findings ? ` (${findings.length} finding(s))` : ""} → ${path}`);
   // #1522: the slot accumulates, so say which tiers it now holds. Recording one tier used to delete
   // another's — silently, since the write said only what it had just written.
   const slot = JSON.parse(readFileSync(path, "utf8")) as PassArtifact;
+  if (module === "M6" && !packetOmissions) console.error("  No --packet-omissions given: the report will say that what the reviewed packet left out is unknown.");
   console.error(`  ${module} slot now holds: ${[slot, ...(slot.priorPasses ?? [])].map((p) => `${p.pass} (${p.generatedAt})`).join(", ")}`);
 } catch (err) {
   console.error(`record-pass: ${err instanceof Error ? err.message : String(err)}`);

@@ -1,5 +1,6 @@
 import { buildPassArtifact, type PassArtifact } from "./audit-pass-artifact.js";
 import type { Finding } from "./findings.js";
+import type { PacketOmissions } from "./simplify-scan.js";
 
 // M6 two-reviewer agreement (#813) — the mechanical half of the M6 verdict protocol.
 //
@@ -177,7 +178,7 @@ export function toM6Findings(a: ReviewerPass, b: ReviewerPass, report: Agreement
 // The M6 pass artifact src/cli/m6-agreement.ts writes with --artifacts-dir — the write side of the
 // #416 read (findFreshPass reads M6.pass.json, mirroring the manual `record-pass --pass verdict`
 // path #283's first real-target verdict used, docs/design/m6-first-real-target-verdict.md).
-export function buildM6PassArtifact(a: ReviewerPass, b: ReviewerPass, report: AgreementReport, target: string, generatedAt: string): PassArtifact {
+export function buildM6PassArtifact(a: ReviewerPass, b: ReviewerPass, report: AgreementReport, target: string, generatedAt: string, packetOmissions?: PacketOmissions): PassArtifact {
   const findings = toM6Findings(a, b, report);
   return buildPassArtifact({
     module: "M6",
@@ -186,5 +187,6 @@ export function buildM6PassArtifact(a: ReviewerPass, b: ReviewerPass, report: Ag
     generatedAt,
     summary: `${a.reviewer} vs ${b.reviewer}: ${report.agreed}/${report.compared} agreed, ${findings.length} unanimous flag(s), ${report.splits.length} split(s) pending adjudication`,
     findings,
+    packetOmissions,
   });
 }
