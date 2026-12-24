@@ -1302,6 +1302,8 @@ export interface OsvInputInventory {
     selectedBy?: string;
     /** GitLab #3322: covered only by an importer the line pattern does not read. */
     inlineImporter?: true;
+    /** GitLab #3374: the declarations an inline importer's entry does not list, still queried by declared range. */
+    unlisted?: string[];
     /** GitLab#3367: the lockfile covering this manifest was refused, so its declared versions are still queried. */
     lockfileNotRead?: true;
     /** GitLab #3322: a pnpm lockfile's: a pnpmfile hook may apply with nothing in the lockfile to say so. */
@@ -1558,8 +1560,8 @@ const NO_LOCKFILE_REASON = "Not assessed: this manifest has no selected supporte
 
 /**
  * GitLab #3322: counts a manifest's inline importer (`apps/a: {}`) where a row of the lockfile-sync check stands for
- * what its entry lacks: a drift row, or GitLab #3374's disclosure where an override, a hook or an ignored optional
- * dependency may account for it. Where neither would be drawn, the manifest keeps its missing-lockfile row.
+ * what its entry lacks: a drift row, or GitLab #3374's disclosure where an override of `-`, a hook or an ignored
+ * optional dependency may have left it out. Where neither would be drawn, the manifest keeps its missing-lockfile row.
  */
 function countInlineImporters(inputs: OsvInputInventory["inputs"], textByPath: ReadonlyMap<string, string>, inlineImporter: (manifest: string) => string | undefined): void {
   const candidates = inputs.flatMap((input, index) => {
@@ -1591,7 +1593,7 @@ function countInlineImporters(inputs: OsvInputInventory["inputs"], textByPath: R
     const pkg = manifestOf(path);
     if (!pkg) { inputs[index] = before; continue; }
     const at = posix.relative(posix.dirname(lockfile), posix.dirname(path));
-    const answer = (name: string, specifiers: readonly string[]) => entryAnswer(records, { dir: at, name, specifiers, ...(typeof pkg.name === "string" ? { importerName: pkg.name } : {}) });
+    const answer = (name: string, specifiers: readonly string[]) => entryAnswer(records, { dir: at, name, specifiers, optional: record(pkg.optionalDependencies) && Object.hasOwn(pkg.optionalDependencies, name), ...(typeof pkg.name === "string" ? { importerName: pkg.name } : {}) });
     // Each declaration as the lockfile-sync check would judge it: no drift is drawn for a local or source range or a
     // workspace sibling.
     const declared = ["dependencies", "devDependencies", "optionalDependencies"].flatMap((section) => Object.entries(record(pkg[section]) ? pkg[section] : {}))
@@ -1599,11 +1601,13 @@ function countInlineImporters(inputs: OsvInputInventory["inputs"], textByPath: R
     const judged = declared.map(([name, range]) => {
       const said = answer(name, declared.filter(([other]) => other === name).map(([, specifier]) => specifier));
       const compared = !LOCAL_OR_SOURCE_SPEC.test(range.trim()) && !siblings.has(name);
-      const mayBeLeftOut = said.explained || hooked;
       const unaccounted = !said.linked && !(said.listed && (!compared || said.packaged || recordsName(names, name, range)));
-      return { unaccounted, drawn: mayBeLeftOut ? !said.recorded : compared && unaccounted };
+      const leftOut = !said.listed && (said.removed || hooked);
+      const drift = compared && unaccounted && !hooked && !(said.listed && said.explained);
+      return { name, unlisted: !said.listed, unaccounted, drawn: leftOut || drift };
     });
     if (judged.some((each) => each.unaccounted) && !judged.some((each) => each.drawn)) inputs[index] = before;
+    else inputs[index] = { ...inputs[index]!, unlisted: [...new Set(judged.filter((each) => each.unlisted).map((each) => each.name))] };
   }
 }
 

@@ -457,10 +457,13 @@ export interface DeclaredManifest {
 // The manifests the OSV inventory could not resolve (`missing-input`: a package.json with external
 // dependencies and no selected lockfile or workspace importer) and those a refused lockfile names
 // (`lockfileNotRead`, GitLab#3367: nothing else checks them), read from the exact bytes the inventory hashed.
-export function lockfileLessManifests(scanDir: string, inventory: OsvInputInventory): { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] } {
+// GitLab #3374: `leftOut` adds, of a covered manifest, only the names its lockfile entry leaves out.
+export function lockfileLessManifests(scanDir: string, inventory: OsvInputInventory, leftOut: ReadonlyMap<string, ReadonlySet<string>> = new Map()): { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] } {
   const manifests: DeclaredManifest[] = [];
   const units: { manifest: string; name: string }[] = [];
-  for (const entry of inventory.inputs.filter((candidate) => candidate.disposition === "missing-input" || candidate.lockfileNotRead)) {
+  const whole = (candidate: OsvInputInventory["inputs"][number]): boolean => candidate.disposition === "missing-input" || candidate.lockfileNotRead === true;
+  for (const entry of inventory.inputs.filter((candidate) => whole(candidate) || leftOut.has(candidate.path))) {
+    const only = whole(entry) ? undefined : leftOut.get(entry.path);
     const bytes = readFileSync(join(scanDir, entry.path));
     if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw new Error(`${entry.path} changed after the OSV input inventory`);
     const dependencies: Record<string, string> = {};
@@ -471,7 +474,7 @@ export function lockfileLessManifests(scanDir: string, inventory: OsvInputInvent
       const pkg = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
       for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
         const entries = pkg[section];
-        if (record(entries)) for (const [name, spec] of Object.entries(entries)) if (typeof spec === "string") {
+        if (record(entries)) for (const [name, spec] of Object.entries(entries)) if (typeof spec === "string" && (only?.has(name) ?? true)) {
           // A name in both sections is the runtime one: the dev spec never replaces it in the query.
           if (section === "devDependencies" && Object.hasOwn(dependencies, name)) continue;
           dependencies[name] = spec;

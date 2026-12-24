@@ -242,6 +242,8 @@ export function supplyChainScopeFinding(s: {
   osvRan?: boolean;
   osvAssessment?: OsvAssessment;
   dependencyMetadataEvidence?: DependencyMetadataEvidence;
+  /** GitLab #3374: a declaration the lockfile leaves out was not looked up by declared range either. */
+  leftOutNotLookedUp?: boolean;
 }): Finding {
   const treeWide = ["SUP-TYPO-* (typosquat)", "SUP-IOC-* (known-malicious names)", "SUP-LICENSE-* (license compliance)"];
   const manifestOnly = [
@@ -273,7 +275,7 @@ export function supplyChainScopeFinding(s: {
     taxonomy: "Coverage — supply-chain check scope",
     // An inventory that is not complete, or range sources left unread or unsupported, mean part of the population was not assessed; otherwise the row states what the method reads.
     // GitLab#3216: no lockfile at all is an input the run was never given (optional scope); a lockfile that is there and was not read in full is a step that did not run.
-    coverageClass: s.license.rangeScopes.some((scope) => scope.unread > 0 || scope.unsupported > 0) ? "core-not-run"
+    coverageClass: s.leftOutNotLookedUp || s.license.rangeScopes.some((scope) => scope.unread > 0 || scope.unsupported > 0) ? "core-not-run"
       : s.license.completeness === "complete" ? "method-limit"
       : s.license.lockfileAbsent ? "optional-scope" : "core-not-run",
     // Not "package.json": this row is a statement about every manifest AND the lockfile, and a
