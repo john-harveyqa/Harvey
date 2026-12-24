@@ -652,8 +652,8 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       dimensions.push(reviewDefects.length === 0 ? row : {
         ...row,
         count: reviewDefects.length,
-        measure: `${reviewDefects.length} review-tier signal(s), listed below and not graded`,
-        scope: "The M5 source rules examined no file on this tree, so M5 is not assessed and gets no grade. A check that reads other files, such as the unused-CSS check on stylesheets, did run and reported the review-tier signals listed below for the deep scan to triage.",
+        measure: `${reviewDefects.length} lower-confidence finding(s), listed below and not graded`,
+        scope: "This scan found no source files that its dead-code checks can read, so dead code is not assessed here and gets no grade. One check that reads other files, the unused-CSS check on your stylesheets, did run; what it found is listed below as lower-confidence findings for the deep scan to confirm.",
         evidence: rollupExamples(reviewDefects),
       });
     } else if (assessment?.gradedFiles === 0) {

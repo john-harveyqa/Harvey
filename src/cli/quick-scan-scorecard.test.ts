@@ -313,7 +313,8 @@ describe("quick-scan free report: what it counts and says it sent out", () => {
       const text = render(report, card);
       const section = text.slice(text.indexOf("    M5 "), text.indexOf("    M6 ")).replace(/\s+/g, " ");
       expect(section).toContain("NOT ASSESSED by this scan");
-      expect(section).toContain(`${m5.length} review-tier signal(s), listed below and not graded`);
+      expect(section).toContain(`${m5.length} lower-confidence finding(s), listed below and not graded`);
+      expect(section).toContain("This scan found no source files that its dead-code checks can read, so dead code is not assessed here and gets no grade. One check that reads other files, the unused-CSS check on your stylesheets, did run; what it found is listed below as lower-confidence findings for the deep scan to confirm.");
       expect(section).toContain(m5[0]!.location);
       expect(section).not.toContain("Not attempted by the free scan");
     } finally {
