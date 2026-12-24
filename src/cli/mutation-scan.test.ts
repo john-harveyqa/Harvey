@@ -3565,7 +3565,7 @@ link("../run/node_modules/@scope", "node_modules/beta");`;
     writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"] }));
     expect(spawnSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--offline"], { cwd: root, encoding: "utf8" }).status).toBe(0);
     const { status, out } = await runCli(app, ["--install", "--checkout-root", root]);
-    // By its own entry: a link the run left would lead nowhere now, and a listing drops one that does.
+    // Checked by its own entry, because a listing drops a link that leads nowhere.
     expect(() => lstatSync(join(kept, "node_modules"))).toThrow(/ENOENT/);
     expect(status).toBe(0);
     const artifact = JSON.parse(out) as { lineCoverage: { status: string }; runnerValidity: { issues: { nativeComparison?: { suiteErrors: string[] } }[] } };

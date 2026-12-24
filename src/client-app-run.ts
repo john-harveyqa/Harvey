@@ -16,6 +16,7 @@ import { type ClientSandbox, ClientSandboxRefusal, type LocalPorts, realOrSelf, 
 import { checkoutMarkerFiles, encodedNames, findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, readChildFile, runFolderIntact, suiteReadAccess } from "./mutation-sandbox.js";
 import { judgeServiceBinds, type ListenRead } from "./pentest/app-bind.js";
 import type { PortHolder } from "./port-hold.js";
+import { SourceCopyError } from "./source-copy.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 
 /** What a step's copy let it read besides itself: packages installed into the copy, or the checkout's own (stageBuildCopy). */
@@ -259,6 +260,7 @@ export function stageBuildCopy(target: string, bound: InstallBound, prefix: stri
     return { copy, appDir: staged.appDir, reach: staged.reach, access: { readTrees: trees, treeBounds: trees, withoutLocalState: packages, withoutEnvFiles: packages } };
   } catch (error) {
     releaseCopy(copy);
+    if (error instanceof SourceCopyError) throw new BuildCopyError(`${error.message}, so the ${step} was not run`);
     throw error;
   }
 }

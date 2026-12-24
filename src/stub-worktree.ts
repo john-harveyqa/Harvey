@@ -10,9 +10,11 @@
 // re-pointed at the COPY of that source so stubs are honored across package boundaries.
 
 import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { realPathOf } from "./client-sandbox.js";
 import { isPermissionError, readNamesSafe } from "./fs-walk.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { SourceCopyError } from "./source-copy.js";
 
 // Callers receive this as the inferred return of mirrorNodeModules — no name needs exporting.
 interface NodeModulesMirror {
@@ -78,6 +80,10 @@ export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?
     } catch {
       return;
     }
+    // GitLab #3386: an entry is made only in a folder whose real path is inside the copy. Thrown, not returned with the
+    // unresolved links: some callers drop those that still lead to the original.
+    const place = realPathOf(dirname(dest));
+    if (place === undefined || !inside(realCopyRoot, place)) throw new SourceCopyError(`Cannot stage installed package ${encodedTargetPath(relative(realTargetDir, link))}: its folder in the copy is not inside the copy`);
     if (stat.isSymbolicLink()) {
       const real = realPathOf(src);
       if (real === undefined) {

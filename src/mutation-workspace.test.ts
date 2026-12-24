@@ -12,6 +12,19 @@ import { findingFamilyKind } from "./findings.js";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { randomUUID } from "node:crypto";
 
+// Runs once on the next source copy made, with the copy's path.
+const copied = vi.hoisted(() => ({ then: undefined as ((copy: string) => void) | undefined }));
+vi.mock("./source-copy.js", async (original) => {
+  const actual = await original<typeof import("./source-copy.js")>();
+  return { ...actual, copyFilteredSourceTree: (...args: Parameters<typeof actual.copyFilteredSourceTree>) => {
+    const result = actual.copyFilteredSourceTree(...args);
+    const then = copied.then;
+    copied.then = undefined;
+    then?.(args[1]);
+    return result;
+  } };
+});
+
 const roots: string[] = [];
 const fixture = (files: Record<string, unknown>): string => {
   const root = mkdtempSync(join(tmpdir(), "mutation-workspace-plan-")); roots.push(root);
@@ -317,6 +330,15 @@ writeFileSync(process.argv[process.argv.indexOf("--out") + 1], JSON.stringify({ 
     const root = client({ "package.json": { name: "client", workspaces: ["node_modules/y", "packages/*"], devDependencies: { jest: "29.0.0" } }, "node_modules/k/index.js": "", "node_modules/y/package.json": { name: "y" }, "node_modules/y/node_modules/dep/index.js": "", "packages/a/package.json": { name: "a" }, "packages/a/node_modules/dep/index.js": "" });
     expect(run(root, 'const list = (path) => readdirSync(path).join(","); const note = [list("node_modules"), list("node_modules/y/node_modules"), list("packages/a/node_modules")].join(" ");')).toBe("k,y dep dep");
     expect(readNamesSafe(join(root, "node_modules", "y", "node_modules"))).toEqual(["dep"]);
+  });
+
+  it("refuses a package whose folder in the copy is not inside the copy, naming it", () => {
+    const elsewhere = fixture({});
+    const root = client({ "node_modules/@scope/dep/index.js": "" });
+    copied.then = (copy) => { mkdirSync(join(copy, "node_modules")); symlinkSync(elsewhere, join(copy, "node_modules", "@scope")); };
+    const reason = run(root);
+    expect(readNamesSafe(elsewhere)).toEqual([]);
+    expect(reason).toBe("Installed package's folder in the isolated copy is not inside it: node_modules/%40scope/dep");
   });
 
   // The path-length limit this needs is macOS's (1024 bytes); Linux resolves the same chain.

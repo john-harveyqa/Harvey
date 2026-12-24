@@ -11,6 +11,7 @@ import { basename, join } from "node:path";
 import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
 import { isDirectorySafe, readNamesSafe } from "./fs-walk.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { SourceCopyError } from "./source-copy.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
 const dirs: string[] = [];
@@ -125,6 +126,22 @@ describe("mirrorNodeModules (#607)", () => {
     expect(mirror.unresolvedWorkspacePkgs).toEqual(["@scope/foo"]);
     expect(mirror.repointed.sort()).toEqual(["bar", "baz"]);
     expect(realpathSync(join(copy, "node_modules", "@scope", "foo"))).toBe(realpathSync(join(target, "packages", "foo")));
+  });
+
+  it("refuses a package whose folder in the copy is not inside the copy, naming it", () => {
+    const { target, copy } = buildMonorepo();
+    const elsewhere = mkdtempSync(join(tmpdir(), "harvey-ws-elsewhere-"));
+    dirs.push(elsewhere);
+    mkdirSync(join(copy, "node_modules"));
+    symlinkSync(elsewhere, join(copy, "node_modules", "@scope"));
+    let refused: unknown;
+    try {
+      mirrorNodeModules(target, copy);
+    } catch (error) {
+      refused = error;
+    }
+    expect(readNamesSafe(elsewhere)).toEqual([]);
+    expect(refused).toEqual(new SourceCopyError("Cannot stage installed package node_modules/%40scope/foo: its folder in the copy is not inside the copy"));
   });
 
   // GitLab #3323: the client-code sandbox opens real paths only, so a link written through the target's own link is refused.

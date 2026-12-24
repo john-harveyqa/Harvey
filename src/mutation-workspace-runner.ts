@@ -58,6 +58,7 @@ function assertCopiedInputs(plan: MutationWorkspacePlan, copy: string): void {
 // so listing one would show the suite the names in a folder closed to it; with no sandbox there is no boundary to keep.
 function dependencies(root: string, copy: string, directories: string[]): string[] {
   const realRoot = realpathSync.native(root);
+  const realCopy = realpathSync.native(copy);
   const opened = clientSandbox().kind === "none" ? undefined : suiteReadAccess([root]).readTrees;
   const outside: string[] = [];
   for (const directory of directories) {
@@ -73,6 +74,9 @@ function dependencies(root: string, copy: string, directories: string[]): string
     const mirror = (part: string): void => {
       const input = join(source, part), output = join(dest, part);
       if (/^\.(?:cache|vite|vite-temp)$/.test(basename(part))) return;
+      // GitLab #3386: an entry is made only in a folder whose real path is inside the copy.
+      const place = realPathOf(dirname(output));
+      if (place === undefined || !inside(realCopy, place)) throw new Error(`Installed package's folder in the isolated copy is not inside it: ${encodedTargetPath(posix(relative(root, input)))}`);
       if (lstatSync(input).isDirectory() && part.startsWith("@") && !part.includes("/")) {
         mkdirSync(output, { recursive: true });
         const scoped = readEntriesSafe(input);

@@ -9,7 +9,7 @@ import { connect, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
 import { assignServicePorts, BuildCopyError, describeStepNetwork, loopbackUrlPorts, runClientStep, sandboxDenialLine, sandboxStepNote, settleServicePorts, stageBuildCopy, startClientApp } from "./client-app-run.js";
 import { releaseCopy } from "./client-install.js";
@@ -720,6 +720,25 @@ describe("the build copy of Harvey's own fixtures (GitLab #2450, 448-R2-3)", () 
     } finally {
       releaseCopy(staged.copy);
     }
+  });
+});
+
+// GitLab #3386: a package the mirror refuses to stage reaches the step's caller as the build copy's own refusal.
+describe("a build copy whose packages could not be staged (GitLab #3386)", () => {
+  afterEach(() => { vi.doUnmock("./mutation-sandbox.js"); vi.resetModules(); });
+  it("names the package and the step in the refusal, and keeps no copy", async () => {
+    let made = "";
+    vi.resetModules();
+    vi.doMock("./mutation-sandbox.js", async (original) => ({
+      ...await original<typeof import("./mutation-sandbox.js")>(),
+      mirrorEveryNodeModules: (_source: string, copy: string) => { made = copy; throw new sourceCopy.SourceCopyError("Cannot stage installed package x"); },
+    }));
+    const sourceCopy = await import("./source-copy.js");
+    const fresh = await import("./client-app-run.js");
+    const target = join(ROOT, "targets/calibration/fixtures/legacy-app");
+    expect(() => fresh.stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-3386-build-", "build")).toThrow(new fresh.BuildCopyError("Cannot stage installed package x, so the build was not run"));
+    expect(made).not.toBe("");
+    expect(existsSync(made)).toBe(false);
   });
 });
 
