@@ -194,6 +194,11 @@ const EXTERNAL_MECHANICAL_PRODUCER_OWNERS: Readonly<Record<string, ExternalMecha
   ["src/scan/ext-coverage.ts#checkUnreadSourceExtensions", {
     bridgeFile: "src/scan/ext-coverage.ts", bridgeExport: "checkUnreadSourceExtensions", runnerFile: "src/cli/static-detect.ts", selfBridge: true,
   }],
+  // GitLab #2898: quick-scan's account of what its own run sent out, built after the scan from the requests it made.
+  // It reads no file of the target, so it is no detector of runMechanicalScanDetailed.
+  ["src/scan/egress.ts#egressFinding", {
+    bridgeFile: "src/scan/egress.ts", bridgeExport: "egressFinding", runnerFile: "src/cli/quick-scan.ts", selfBridge: true,
+  }],
   ["src/scan/import-graph-scope.ts#importGraphNotAssessedRows", {
     bridgeFile: "src/scan/import-graph-scope.ts", bridgeExport: "importGraphNotAssessedRows", runnerFile: "src/cli/static-detect.ts", selfBridge: true,
   }],

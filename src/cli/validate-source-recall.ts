@@ -78,7 +78,8 @@ if (process.argv.includes("--real")) {
       git(cloneDir, "remote", "add", "origin", `https://github.com/${target.repo}`);
       git(cloneDir, "fetch", "-q", "--depth", "1", "origin", target.commit);
       git(cloneDir, "checkout", "-q", "FETCH_HEAD");
-      findings = await runMechanicalScan({ dir: cloneDir });
+      // GitLab #2898: Harvey's own fixtures or pinned public repositories, never a client's; verified as before, so the recorded numbers stand.
+      findings = await runMechanicalScan({ dir: cloneDir, secretVerificationTier: "free" });
     } finally {
       if (existsSync(cloneDir)) rmSync(cloneDir, { recursive: true, force: true });
     }
@@ -106,7 +107,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const dir = arg("--dir") ?? arg("--target") ?? join(repoRoot, "targets", "calibration");
 
 const corpus = sourceTierCorpus(); // throws loud if the answer key drifted
-const findings = await runMechanicalScan({ dir });
+const findings = await runMechanicalScan({ dir, secretVerificationTier: "free" });
 haltIfScanDidNotRun(findings, dir);
 const matrix = scoreSourceRecall(findings);
 

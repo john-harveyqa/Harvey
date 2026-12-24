@@ -43,6 +43,8 @@ import { osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-rem
 import { lockfileArtifactSources, registryArtifactProvenance, type ArtifactEvidence, type ArtifactProvenance } from "./lockfile-artifact-source.js";
 import type { RegistryIntegrityInput } from "./registry-integrity.js";
 import { curatedSourceGaps, type CuratedSourceGap } from "./curated-source-gaps.js";
+import { recordEgress } from "./egress.js";
+import { parseJsonObject } from "../workspaces.js";
 
 function parseVersion(v: string): [number, number, number] {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v);
@@ -1507,8 +1509,8 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
         if (basename(path) === "yarn.lock") {
           // GitLab #1544 (found adding the B30 Berry fixture): a Yarn Berry lockfile records every
           // workspace, the root included, as `<name>@workspace:<path>` with a `0.0.0-use.local`
-          // version. That is first-party code, which osv-scanner rightly omits, so counting it as a
-          // resolved package made every Berry lockfile read as partial OSV coverage.
+          // version. That is first-party code, which no registry advisory covers, so counting it as a
+          // resolved package made every Berry lockfile read as partial OSV coverage. osv-scanner does send it (postedWorkspaceIdentities).
           workspacePackages.push(...berryWorkspaceIdentities(text));
           resolvedPackages = resolvedPackages.filter((identity) => !workspacePackages.includes(identity));
         }
@@ -1746,6 +1748,23 @@ function berryWorkspaceIdentities(text: string): string[] {
   });
 }
 
+// GitLab #2898: the first-party entries osv-scanner asks osv.dev about beside the registry packages, for the account of
+// what left the machine. MEASURED 2026-12-24 with osv-scanner 2.3.8 against a loopback listener: from a
+// package-lock.json, each entry outside node_modules that states a version, the root excluded, named by the entry, else
+// by the link that points at it (npm writes no name where it equals the folder's); from a Yarn Berry lockfile, each
+// workspace but the root one (`@workspace:.`).
+function postedWorkspaceIdentities(lockfile: string, text: string): string[] {
+  if (basename(lockfile) === "yarn.lock") return berryWorkspaceIdentities(text.split(/\n(?=\S)/).filter((block) => !/@workspace:\."?\s*$/m.test(block)).join("\n"));
+  if (basename(lockfile) !== "package-lock.json") return [];
+  const raw = parseJsonObject(text);
+  if (!raw || !record(raw.packages)) return [];
+  const entries = Object.entries(raw.packages);
+  const linked = new Map(entries.flatMap(([path, meta]): [string, string][] => record(meta) && meta.link && typeof meta.resolved === "string" ? [[meta.resolved, path.replace(/^(?:.*\/)?node_modules\//, "")]] : []));
+  return entries.flatMap(([path, meta]) => !path || path.includes("node_modules/") || !record(meta) || typeof meta.version !== "string" || !meta.version
+    ? []
+    : [packageIdentity(typeof meta.name === "string" ? meta.name : linked.get(path) ?? posix.basename(path), meta.version)]);
+}
+
 /** Validate the provider envelope before a permissive parser can turn malformed data into zero. */
 function validateOsvResult(value: unknown): asserts value is OsvScanResult {
   if (!record(value) || (value.results !== undefined && !Array.isArray(value.results))) throw new Error("invalid OSV report object/results");
@@ -1833,6 +1852,12 @@ export function validateOsvAssessment(assessment: OsvAssessment, result: OsvScan
 // Exit 1 is the sole benign nonzero status. Signals, output caps and malformed reports never
 // become a clean zero. Each supported root is attempted independently so one failure preserves
 // successful observations and leaves its own explicit non-assessment receipt.
+// Recorded from the lockfile, so a run that fails still states what it was handed.
+function recordOsvRun(input: OsvInputInventory["inputs"][number], text: string): void {
+  recordEgress("osv-scanner-run", input.path);
+  recordEgress("osv-lockfile", ...(input.resolvedPackages ?? []), ...postedWorkspaceIdentities(input.path, text));
+}
+
 export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)): OsvScanRun {
   const result: OsvScanResult = { results: [] };
   const failures = new Map<string, string>();
@@ -1875,6 +1900,8 @@ export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)):
         } catch (err) {
           const e = err as { stdout?: string; code?: string; status?: number | null; signal?: string | null };
           if (e.code === "ENOENT") throw new Error("osv-scanner not found on PATH");
+          // A status or a signal means it ran, so the lockfile's packages may have been asked of osv.dev.
+          if (typeof e.status === "number" || e.signal) recordOsvRun(input, text);
           if (e.signal || e.status !== 1) {
             const how = e.code === "ENOBUFS" ? `report exceeded the 64 MiB stdout cap, killed by signal ${e.signal ?? "unknown"}` : e.signal ? `killed by signal ${e.signal}` : `exited with code ${e.status ?? "unknown"}`;
             throw new Error(`osv-scanner run did not complete (${how})`);
@@ -1885,9 +1912,12 @@ export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)):
       } finally {
         if (providerRoot) rmSync(providerRoot, { recursive: true, force: true });
       }
+      recordOsvRun(input, text);
       let raw: unknown;
       try { raw = JSON.parse(out); } catch { throw new Error("osv-scanner printed something other than its JSON report — treated as an incomplete run, never as a clean scan"); }
       validateOsvResult(raw);
+      // The scanner's own package list is what it asked about, where the run finished; an entry with no version is not sent.
+      recordEgress("osv-lockfile", ...(raw.results ?? []).flatMap((row) => (row.packages ?? []).flatMap((entry) => entry.package?.name && entry.package.version ? [packageIdentity(entry.package.name, entry.package.version)] : [])));
       const normalized: OsvScanResult = { ...raw, results: raw.results?.map((row) => {
         const sourcePath = row.source!.path!;
         const rebound = input.providerNormalization && (sourcePath === providerInput || sourcePath === basename(providerInput))
