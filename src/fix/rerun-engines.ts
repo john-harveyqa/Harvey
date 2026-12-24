@@ -22,7 +22,6 @@ import { detectAppRouterFindings, isPagesRouterOnly, owningWorkspace } from "../
 import { detectPerfCodeFindings, nextVersionSettled, perfApplicationCodeFiles, perfSyncIoCandidateFiles, reactCompilerEnabled } from "../detectors/perf-code.js";
 import { leadingDirective, parse } from "../detectors/common.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
-import { detectEnvSchemaFindings } from "../scan/env-schema.js";
 import { notAssessedCheckNote, type BoundaryAdapter, type M9Check } from "../detectors/boundary-model.js";
 import { fileOfLocation } from "./produce-plan.js";
 import { detectSlopFindings } from "../detectors/slop.js";
@@ -88,7 +87,12 @@ const clientGate = (nextShape: string): Gate => ({ taxonomy, evidence, file, sou
   return detectPerfCodeFindings(own, "vite").some((f) => f.taxonomy === taxonomy) ? [NOT_THIS_FILE] : [];
 };
 
-const barrelGate: Gate = ({ file, emitted, sources }) => {
+// An app old enough that any barrel import left in the file is reported, so the code is read before any manifest.
+const OLD_NEXT: SourceInput = { path: "package.json", text: '{"dependencies":{"next":"13.0.0"}}' };
+
+const barrelGate: Gate = ({ taxonomy, file, emitted, sources }) => {
+  const code = sources.filter((s) => s.path === file || /(^|\/)next\.config\.[cm]?[jt]s$/.test(s.path));
+  if (!detectPerfCodeFindings([...code, OLD_NEXT]).some((f) => f.taxonomy === taxonomy && fileOfLocation(f.location) === file)) return [];
   const rows = named(notRunRows(emitted.filter((f) => f.taxonomy === "M7 — Barrel-import check next version unread")));
   return rows.length > 0 || nextVersionSettled(sources, file) ? rows : [NEXT_UNSETTLED];
 };
@@ -195,14 +199,17 @@ const runAppRouter = (sources: SourceInput[], dir: string): Finding[] => detectA
 // Each framework's adapter reads its own markers, so a move to another silences a check with the code unchanged.
 const ADAPTER_FRAMEWORKS: readonly TargetFramework[] = ["next", "remix", "tanstack-start"];
 
+// The frameworks the engine runs a pass for: React Router uses the Remix adapter, and "other" (a plain monorepo root) the Next pass.
+const ENGINE_PASS: readonly TargetFramework[] = [...ADAPTER_FRAMEWORKS, "react-router", "other"];
+
 const frameworkOf = (targetDir: string, file: string): TargetFramework => owningWorkspace(nonNextWorkspaces(targetDir), file)?.framework ?? detectTargetFramework(targetDir);
 
 const otherReading: Gate = ({ taxonomy, file, sources, targetDir }) => {
   const elsewhere = ADAPTER_FRAMEWORKS.some((framework) =>
     detectAppRouterFindings(sources, framework, [], detectOrm(targetDir)).some((f) => globMatch(taxonomy, f.taxonomy) && fileOfLocation(f.location) === file));
   if (!elsewhere) return [];
-  // Under a framework with an adapter the check itself still reports, so only this file dropped out of its reading.
-  return [ADAPTER_FRAMEWORKS.includes(frameworkOf(targetDir, file)) ? NOT_THIS_FILE : NOT_THIS_FRAMEWORK];
+  // Where the engine runs a pass the check itself still reports, so only this file dropped out of its reading.
+  return [ENGINE_PASS.includes(frameworkOf(targetDir, file)) ? NOT_THIS_FILE : NOT_THIS_FRAMEWORK];
 };
 
 const m9Gate = (own: Gate): Gate => (input) => {
@@ -372,9 +379,7 @@ export const PRODUCER_GATES: Readonly<Record<string, ProducerGate | string>> = {
   "service-role-literal": FOLLOWS_IMPORTS,
   "ssrf-wrapper": FOLLOWS_IMPORTS,
   "m5-unused-css": "the framework only words the scope row, not which selectors are reported",
-  "env-schema": ({ selected, finding, file }) =>
-    detectEnvSchemaFindings([...selected], "vite").some((f) => f.taxonomy === finding.taxonomy && f.title === finding.title && fileOfLocation(f.location) === file)
-      ? [NOT_THIS_FRAMEWORK] : [],
+  "env-schema": "no gate, an open gap (GitLab #3389): moving off the Vite family stops import.meta.env reads being counted, so that silence reads as fixed",
   "handrolled-indicators": ({ selected, finding, file }) =>
     detectHandrolledFindings([...selected], { librariesAssumed: true }).some((f) => f.taxonomy === finding.taxonomy && fileOfLocation(f.location) === file)
       ? [LIBRARY_UNDECLARED] : [],

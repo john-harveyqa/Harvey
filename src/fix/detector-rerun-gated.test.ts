@@ -112,9 +112,6 @@ const cases: Case[] = [
     { "app/actions.ts": action(insert) }, { "app/actions.ts": action("return schema.parse(data);") }),
   moved("returned row, Next to Remix", "M9 — Server→client data leak", app("next"), supabase({ next: "14.2.0" }), supabase({ "@remix-run/react": "2.0.0" }),
     { "app/actions.ts": leaking }, { "app/actions.ts": leaking.replace("return user;", "return { id: user.id };") }),
-  moved("env schema, Vite to Next", "Env var read but not declared in env schema", (files) => detectEnvSchemaFindings(files, "vite"), vite, next,
-    { "src/env.ts": "export const env = { a: process.env.API_URL };\n", "src/use.ts": "export const u = import.meta.env.VITE_MISSING;\n" },
-    { "src/use.ts": "export const u = 1;\n" }),
   moved("hand-rolled class merge, the library dropped", "M6 — Indicator: class-string merge", detectHandrolledFindings, pkg({ clsx: "2.0.0" }), pkg({}),
     { "src/c.tsx": 'export const C = ({ a }: { a: boolean }) => <div className={["x", a && "y"].filter(Boolean).join(" ")} />;\n' },
     { "src/c.tsx": 'export const C = () => <div className="x" />;\n' }),
@@ -199,6 +196,54 @@ describe("a barrel import is judged by the package.json that owns the file (#333
   });
 });
 
+describe("another package's next does not cover an app that dropped its own (#3334)", () => {
+  const other = pkg({ next: "15.0.0" });
+  it.each<[string, string, Files]>([
+    ["an examples folder", "apps/a/", { "examples/demo/package.json": other }],
+    ["a sibling app", "apps/a/", { "apps/b/package.json": other }],
+    ["a sibling app, the owner having no manifest of its own", "", { "apps/b/package.json": other }],
+    ["a folder whose name starts the same", "apps/a/", { "apps/a-docs/package.json": other }],
+  ])("withholds beside %s", async (_name, dir, decoy) => {
+    const at = (manifest: string): Files => ({ "package.json": pkg({}), [`${dir}package.json`]: manifest, [`${dir || "apps/a/"}app/page.tsx`]: barrel, ...decoy });
+    const found = perf("next")(sources(at(pkg({ next: "13.4.0" })))).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
+    expect(await statuses(found, [at(pkg({ next: "13.4.0" })), at(vite)])).toEqual(["persistent", "unverifiable"]);
+  });
+});
+
+describe("a barrel import is judged by the code before any manifest (#3334)", () => {
+  const root = pkg({}, { workspaces: ["apps/*", "packages/*"] });
+  const uses = (dependencies: Record<string, string>): string => pkg({ ...dependencies, "@x/ui": "workspace:*" });
+  const at = (app: string, code = barrel): Files => ({
+    "package.json": root,
+    "apps/web/package.json": app,
+    "apps/web/app/page.tsx": nothing,
+    "packages/ui/package.json": pkg({ react: "18.2.0" }, { name: "@x/ui" }),
+    "packages/ui/src/icon.tsx": code,
+  });
+  const subpath = 'import Camera from "lucide-react/dist/esm/icons/camera";\nexport default function P() { return <Camera /> }\n';
+
+  it("closes every real fix in a shared package that declares no next", async () => {
+    const app = uses({ next: "13.4.0" });
+    const found = perf("next")(sources(at(uses({ next: "13.4.0" })))).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
+    expect(await statuses(found, [at(app), at(app, nothing), at(app, subpath), at(uses({ next: "14.2.0" }))])).toEqual(["persistent", "resolved", "resolved", "resolved"]);
+  });
+
+  it("closes a code fix beside a package.json that does not parse", async () => {
+    const found = perf("next")(sources(at(uses({ next: "13.4.0" })))).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
+    expect(await statuses(found, [at('{"dependencies":{"next":"13.4.0",}}', nothing)])).toEqual(["resolved"]);
+  });
+});
+
+// The open gap the registry records for env-schema: no approved sentence is true for it, so it reads as it did before.
+describe("the env-schema read on a Vite to Next move (#3334)", () => {
+  it("is recorded as an open gap and left ungated", async () => {
+    const at = (manifest: string) => ({ "package.json": manifest, "src/env.ts": "export const env = { a: process.env.API_URL };\n", "src/use.ts": "export const u = import.meta.env.VITE_MISSING;\n" });
+    const found = detectEnvSchemaFindings(sources(at(vite)), "vite").find((f) => f.taxonomy === "Env var read but not declared in env schema")!;
+    expect(await statuses(found, [at(vite), at(next)])).toEqual(["persistent", "resolved"]);
+    expect(PRODUCER_GATES["env-schema"]).toContain("GitLab #3389");
+  });
+});
+
 describe("the reason names the framework only when the framework is why (#3334)", () => {
   const twice = 'export default async function P() {\n  const { data: teams } = await supabase.from("teams").select("id");\n  const { data: projects } = await supabase.from("projects").select("id");\n  return <p>{teams?.length} {projects?.length}</p>;\n}\n';
 
@@ -208,6 +253,25 @@ describe("the reason names the framework only when the framework is why (#3334)"
     expect((await judged(found, at(twice))).status).toBe("persistent");
     const row = await judged(found, at(`"use client";\n${twice}`));
     expect(row.status).toBe("unverifiable");
+    expect(row.detail).toContain(NOT_THIS_FILE);
+    expect(row.detail).not.toContain(NOT_THIS_FRAMEWORK);
+  });
+
+  it.each([
+    ["a Next app in a workspace under a plain root", { "package.json": pkg({ turbo: "2.0.0" }, { workspaces: ["apps/*"] }), "apps/web/package.json": next }, "apps/web/"],
+  ])("names the file for %s that gains 'use client'", async (_name, manifests, dir) => {
+    const at = (code: string): Files => ({ ...manifests, [`${dir}app/dashboard/page.tsx`]: code });
+    const found = detectAppRouterFindings(sources(at(twice)), "next").find((f) => f.taxonomy === "M9 — Data-fetching waterfall")!;
+    expect((await judged(found, at(twice))).status).toBe("persistent");
+    const row = await judged(found, at(`"use client";\n${twice}`));
+    expect(row.detail).toContain(NOT_THIS_FILE);
+    expect(row.detail).not.toContain(NOT_THIS_FRAMEWORK);
+  });
+
+  it("names the file for a Server Action check after a move to React Router, which the engine reads with an adapter", async () => {
+    const code = { "app/actions.ts": action(insert) };
+    const found = app("next")(sources(code)).find((f) => f.taxonomy === "M9 — Server Action missing input validation")!;
+    const row = await judged(found, { "package.json": supabase({ "react-router": "7.0.0", "@react-router/dev": "7.0.0" }), ...code });
     expect(row.detail).toContain(NOT_THIS_FILE);
     expect(row.detail).not.toContain(NOT_THIS_FRAMEWORK);
   });

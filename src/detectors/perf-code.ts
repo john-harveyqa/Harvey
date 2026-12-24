@@ -1894,12 +1894,30 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
   return { lowest, unread, otherRead, declares, unparsed };
 }
 
-/** False when a package.json does not parse, or neither the one owning `file` nor the root one declares `next`: the barrel check's silence then says nothing (GitLab #3334). */
+/**
+ * False when the barrel check's silence on `file` says nothing (GitLab #3334): a package.json does not parse, or no
+ * declaration of `next` covers the file. Its own or the root package.json covers it, and so does a package that depends
+ * on its package by name (a shared package declares none). Another manifest in the tree does not: an app that dropped
+ * `next` would borrow a sibling's or an example's.
+ */
 export function nextVersionSettled(files: SourceInput[], file: string): boolean {
-  const owners = files.filter((f) => /(^|\/)package\.json$/.test(f.path) && file.startsWith(f.path.slice(0, -"package.json".length)))
-    .sort((a, b) => b.path.length - a.path.length);
-  const own = [owners[0], owners.at(-1)?.path === "package.json" ? owners.at(-1) : undefined];
-  return !lowestNextVersion(files).unparsed && own.some((m) => m !== undefined && lowestNextVersion([m]).declares);
+  if (lowestNextVersion(files).unparsed) return false;
+  const manifests = files.filter((f) => /(^|\/)package\.json$/.test(f.path));
+  const owners = manifests.filter((m) => file.startsWith(m.path.slice(0, -"package.json".length))).sort((a, b) => b.path.length - a.path.length);
+  const read = (m: SourceInput): { name?: string; needs: string[] } => {
+    const pkg = JSON.parse(m.text) as Record<string, unknown> | null;
+    const needs = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].flatMap((section) => Object.keys((pkg?.[section] as object | undefined) ?? {}));
+    return { name: typeof pkg?.name === "string" ? pkg.name : undefined, needs };
+  };
+  const seen = new Set<SourceInput>();
+  const covered = (m: SourceInput): boolean => {
+    seen.add(m);
+    if (lowestNextVersion([m]).declares) return true;
+    const { name } = read(m);
+    return name !== undefined && manifests.some((user) => !seen.has(user) && read(user).needs.includes(name) && covered(user));
+  };
+  const rootManifest = manifests.find((m) => m.path === "package.json");
+  return (owners[0] !== undefined && covered(owners[0])) || (rootManifest !== undefined && lowestNextVersion([rootManifest]).declares);
 }
 
 // Why a manifest's `next` version was not used: each cause has its own row, with text that is true for it.
