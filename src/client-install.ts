@@ -25,7 +25,7 @@ import { readEntriesLstatSafe } from "./fs-walk.js";
 import { findOnPath, makeRunFolder, runFolderIntact } from "./mutation-sandbox.js";
 import { heldCredentials, redactConfiguredSecrets, redactSecretsThen } from "./secret-redact.js";
 import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
-import { relativizeRunPaths } from "./terminal-text.js";
+import { homeAsTilde, relativizeRunPaths } from "./terminal-text.js";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 
@@ -559,5 +559,7 @@ export function installInRunCopy(sandbox: ClientSandbox, copy: string, cwd: stri
   process.stderr.write(echoed);
   if (child.error) return { ok: false, output: `${bin} did not run to completion (${(child.error as NodeJS.ErrnoException).code ?? "error"})` };
   // GitLab #2495 (461-S2-1's rule): the cut is made on main's redaction, the quoted values hidden on top.
-  return { ok: child.status === 0, output: relativizeRunPaths(redactSecretsThen(echoed.trim().slice(-2_000), held, (redacted) => redacted.slice(-400))) };
+  // GitLab #3432 (287-S1-2): paths are written before either cut, so a cut never leaves part of a folder of the operator's.
+  const written = homeAsTilde(relativizeRunPaths(echoed.trim()));
+  return { ok: child.status === 0, output: redactSecretsThen(written.slice(-2_000), held, (redacted) => redacted.slice(-400)) };
 }

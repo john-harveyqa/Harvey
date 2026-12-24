@@ -4,9 +4,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { toSarif } from "./sarif.js";
+import { relativizeChildOutput } from "./terminal-text.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
@@ -483,6 +484,56 @@ describe("M2 finding locations are named against the audited tree (GitLab #2977)
     });
     const { row } = await m2Row(tree.target, tree.artifacts);
     expect(row.reason).toContain("harness exception: ENOENT: no such file or directory, open '~/.supabase/profile'");
+  });
+
+  // GitLab #3432 (287-R1-1) — the stand-up writes the home folder `~` before run-audit knows the checkout root, which holds the
+  // target and lies under the home folder. Two routes to the record: a child's quoted output (dynamic-validate run without
+  // --checkout-root), and a thrown error, which reaches the record with no stand-up quoting at all.
+  describe.each([["with the checkout root", true, "<checkout>/node_modules/x.js"], ["without a checkout root", false, "~/clients/acme/node_modules/x.js"]])("a checkout above the target, both under the home folder, %s", (_how, named, written) => {
+    const underHome = () => {
+      // Not a `harvey-*` scratch folder, which is renamed `<tmp>/…` whatever HOME says.
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "zq-home-3432-")));
+      dirs.push(home);
+      vi.stubEnv("HOME", home);
+      const checkout = join(home, "clients", "acme");
+      const target = join(checkout, "app");
+      for (const folder of ["apps/a", "apps/b"]) mkdirSync(join(target, folder, "supabase", "migrations"), { recursive: true });
+      const said = `Cannot find module '${join(checkout, "node_modules", "x.js")}'`;
+      return { home, checkout, target, artifacts: scratch(), said };
+    };
+    afterEach(() => vi.unstubAllEnvs());
+    const rowOf = async (at: ReturnType<typeof underHome>) => {
+      const { row } = await m2Row(at.target, at.artifacts, named ? at.checkout : undefined);
+      expect(row.reason).toContain(`Cannot find module '${written}'`);
+      expect(row.reason).not.toContain(at.home);
+    };
+
+    it("a child's quoted output", async () => {
+      const at = underHome();
+      runDynamicValidation({ targetDir: at.target, layout: layout(), plan: plan(), artifactsDir: at.artifacts, now, runner: { ...failing(true), standUpDb: () => ({ ok: false, output: relativizeChildOutput(at.said, at.target) }) } });
+      await rowOf(at);
+    });
+
+    it("an error a stand-up threw, on a run of several projects", async () => {
+      const at = underHome();
+      runMultiProjectDynamicValidation({
+        targetDir: at.target,
+        layout: { ...layout(), migrationDirs: ["apps/a", "apps/b"].map((folder) => join(at.target, folder, "supabase", "migrations")) },
+        artifactsDir: at.artifacts,
+        now,
+        makeProject: () => ({ runner: { ...failing(true), standUpDb: () => { throw new Error(at.said); } }, stop: () => {} }),
+      });
+      await rowOf(at);
+    });
+  });
+
+  // 287-S1-1 — percent-encoding hides a credential's shape from every later redactor, so the name is judged as written.
+  it("an upstream findings file named like a credential is not named", async () => {
+    const tree = linkedTree(["."]);
+    const seeding = seedDerivationScope({ ssrfSinks: [], xssSinks: [], injectionSinks: [], skipped: [], unreadable: [] }, join(realpathSync(scratch()), "password=Zq9fakeValue1234.json"), 1, tree.target);
+    runDynamicValidation({ targetDir: tree.target, layout: layout(), plan: plan(), artifactsDir: tree.artifacts, now, runner: { ...failing(true), pentest: () => ({ ok: true, findings: [seeding], output: "" }) } });
+    expect(await delivered(tree)).toMatchObject({ "M2-SEED-SCOPE": "(a file whose name looks like a credential, not named)" });
+    expect(JSON.stringify(readPass(tree.artifacts))).not.toContain("Zq9fakeValue1234");
   });
 
   it.each([["forward", false], ["reversed", true]])("several projects in one run, %s: each is named by its encoded folder in the tree", async (_order, reversed) => {
