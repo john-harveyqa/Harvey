@@ -822,7 +822,7 @@ describe("M5 scorecard: polyglot evidence merge per language (GitLab #1419)", ()
       const m5 = polyglotScorecard([JS_WITH_SLOP, { path: sample.path, text: sample.text }]);
       expect(m5.status).toBe("graded");
       expect(m5.count).toBe(2);
-      expect(m5.measure).toContain("1 review-tier signal(s) shown separately from the grade");
+      expect(m5.measure).toContain("1 lower-confidence finding(s), listed below and not graded");
       expect(m5.evidence?.totalFindings).toBe(2);
       expect(m5.evidence?.examples).toContainEqual(expect.objectContaining({ shape: sample.taxonomy, location: sample.location }));
       // GitLab #3159: the bounded rule set is a limit of a step that ran (a method note), not a row the scan could not read.

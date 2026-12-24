@@ -42,7 +42,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M5 Python evidence (#2
       expect(assessmentText).toContain("examined=1 (");
     } else {
       expect(m5.status).toBe("not-assessed");
-      expect(m5.reason).toContain("No authored product source files");
+      expect(m5.reason).toContain("No source files were found for the dead-code checks to read.");
       expect(m5Results).toHaveLength(0);
     }
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
@@ -73,12 +73,12 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M5 Python evidence (#2
     expect(m5.evidence?.totalFindings).toBe(scorecardCount);
     expect(m5.evidence?.examples.map((example) => example.location)).toEqual(js ? ["index.ts:1", "worker.py:4"] : count ? ["worker.py:4"] : []);
     expect(m5.scope).toContain("python: 1/1 examined (partial");
-    expect(m5.scope).toContain("review-tier");
+    expect(m5.scope).toContain("Lower-confidence findings are listed as evidence.");
     if (count) expect(pythonHits[0]!.properties).toMatchObject({ location: "worker.py:4", precisionTier: "review" });
     if (js) {
       expect(m5).toMatchObject({ status: "graded", grade: "F" });
       expect(m5.measure).toContain("(1 in");
-      expect(m5.measure).toContain("1 review-tier signal(s) shown separately from the grade");
+      expect(m5.measure).toContain("1 lower-confidence finding(s), listed below and not graded");
       expect(m5.scope).toContain("javascript/typescript: 1/1 examined");
     } else {
       expect(m5.status).toBe("indicator-only");
@@ -86,6 +86,55 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M5 Python evidence (#2
       expect(m5.score).toBeUndefined();
       expect(scorecard.gradedModules).not.toContain("M5");
     }
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // GitLab #3496 and GitLab #3508: the free report's dead-code row, as the real CLI prints it in text and JSON.
+  const PY_PASS = "def work():\n    try:\n        run()\n    except Exception:\n        pass\n";
+  const CSS = ".used { color: red; }\n.orphan { color: blue; }\n";
+  const SCSS = "$c: red;\n.b { .c { color: $c; } }\n";
+  it.each<{ shape: string; files: Record<string, string>; says: string[] }>([
+    {
+      shape: "HTML, CSS and SCSS",
+      files: { "index.html": "<div class=\"used\"></div>\n", "site.css": CSS, "b.scss": SCSS },
+      says: [
+        "NOT ASSESSED by this scan",
+        "1 lower-confidence finding(s), listed below and not graded",
+        "Why: No source files were found for the dead-code checks to read. No JS/TS product source",
+        "M5 unused-CSS coverage is bounded: counted populations were not assessed.",
+        "Answered by: add source files that the dead-code checks can read",
+        "1 coverage row(s) inside this dimension state what it could not read",
+      ],
+    },
+    {
+      shape: "JavaScript and CSS",
+      files: { "index.js": "const el = \"used\";\nexport const one = () => el;\n", "site.css": CSS },
+      says: [
+        "1 lower-confidence finding(s), listed below and not graded",
+        "The dead-code checks read 1 source file(s). javascript/typescript: 1/1 examined (examined). Lower-confidence findings are listed as evidence. They do not count toward the grade until the deep scan confirms them.",
+      ],
+    },
+    {
+      shape: "Python only",
+      files: { "job.py": PY_PASS },
+      says: [
+        "1 lower-confidence finding(s); no grade, because there is no JavaScript or TypeScript source to grade",
+        "Why: This scan found no JavaScript or TypeScript source, so dead code gets no grade here. The dead-code checks may still report lower-confidence findings.",
+        "Answered by: have the deep scan check any lower-confidence findings; add JavaScript or TypeScript source to get a grade",
+        "The dead-code checks read 1 source file(s).",
+      ],
+    },
+  ])("words the dead-code row plainly on $shape", async ({ files, says }) => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-m5-wording-"));
+    dirs.push(target);
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(target, name), text);
+    const jsonOut = join(target, "quick.json");
+    await run([CLI, "--dir", target, "--json", "--out", jsonOut]);
+    const m5 = (JSON.parse(readFileSync(jsonOut, "utf8")) as { scorecard: HealthScorecard }).scorecard.dimensions.find((row) => row.module === "M5")!;
+    const json = [m5.measure, m5.reason, m5.needs, m5.scope].join(" ").replace(/\s+/g, " ");
+    const { stdout } = await run([CLI, "--dir", target]);
+    const section = stdout.slice(stdout.indexOf("    M5 "), stdout.indexOf("    M6 ")).replace(/\s+/g, " ");
+    for (const sentence of says) expect(section, sentence).toContain(sentence);
+    for (const text of [json, section]) expect(text).not.toMatch(/review-tier|source rules|source population|density grade|\. \./i);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   // GitLab #3206: the real CLI marks a graded M5 partial when a source language has no classifier (a core-not-run row).

@@ -322,6 +322,48 @@ describe("quick-scan free report: what it counts and says it sent out", () => {
     }
   });
 
+  // GitLab #3496: the row carries what the unused-CSS check left unread, with and without a finding of its own.
+  it.each([
+    { shape: "an unused class", css: ".used { color: red; }\n.orphan { color: blue; }\n", findings: 1 },
+    { shape: "no unused class", css: ".used { color: red; }\n", findings: 0 },
+  ])("carries the unused-CSS coverage rows when the dead-code checks read no source file: $shape", ({ css, findings: defects }) => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m5-css-scope-"));
+    try {
+      writeFileSync(join(dir, "index.html"), "<div class=\"used\"></div>\n");
+      writeFileSync(join(dir, "site.css"), css);
+      writeFileSync(join(dir, "b.scss"), "$c: red;\n.b { .c { color: $c; } }\n");
+      const context = new MechanicalScanContext(dir);
+      const { findings } = runRegisteredMechanicalDetectors(context, { handrolledIndicators: true });
+      context.dispose();
+      const scope = findings.find((f) => f.id === "M5-UNUSED-CSS-SCOPE-00")!;
+      const card = buildHealthScorecard({
+        m1: { grade: "A", score: 100, gradedCount: 0, indicatorCount: 0 },
+        sources: [],
+        kloc: 0,
+        handrolledClasses: 0,
+        handrolledTotal: 0,
+        m5SourceAssessment: { reviewFindings: selectScorecardM5Rows(findings), kloc: 0, examinedFiles: 0, gradedFiles: 0, scope: "No source files were found for the dead-code checks to read." },
+      });
+      const json = JSON.parse(JSON.stringify({ scorecard: card })) as { scorecard: { dimensions: HealthDimension[] } };
+      const row = json.scorecard.dimensions.find((d) => d.module === "M5")!;
+      expect(row).toMatchObject({ status: "not-assessed", notAssessedRows: 1 });
+      expect(row.count ?? 0).toBe(defects);
+      expect(row.reason).toContain(scope.title);
+      expect(row.reason).toContain(scope.impact);
+      expect(row.needs).toContain(scope.fix);
+      const text = render(buildQuickScanReport(findings), card);
+      const section = text.slice(text.indexOf("    M5 "), text.indexOf("    M6 ")).replace(/\s+/g, " ");
+      expect(section).toContain(scope.title);
+      expect(section).toContain(scope.fix);
+      expect(section).toContain("1 coverage row(s) inside this dimension state what it could not read");
+      expect(section).toContain("add source files that the dead-code checks can read");
+      expect(section).toContain("so dead code is not assessed here and gets no grade.");
+      expect(section).not.toContain("Not attempted by the free scan");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // GitLab #2898: the banner no longer says nothing left the machine, and the run's account is printed.
   it("prints what the run sent out, not that nothing left the machine", () => {
     const dataSent = egressSentences(egressSnapshot(), false);
