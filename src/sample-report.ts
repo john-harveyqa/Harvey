@@ -517,6 +517,11 @@ export const MACHINE_ROOT_DIRECTORIES: readonly string[] = MACHINE_ROOTS.flatMap
 });
 /** Text that is a placeholder in a scanner's own wording and names no machine. Exact, in code, and not extendable from the manifest. */
 const PLACEHOLDER_PATHS: readonly string[] = ["file:///path"];
+/**
+ * The null device, which a shell line of Harvey's own (an effectiveness falsifier, GitLab #3336) redirects to and every Unix holds, so it names no
+ * machine. Exact and delimited like a placeholder, and read out in layer 3's free text only: a sealed block is still held to the neutral root.
+ */
+const NULL_DEVICE = "/dev/null";
 /** The characters a path is made of, for finding where a literal starts and ends. */
 const PATH_CHAR = "[\\w.@~+/:%$-]";
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -566,10 +571,13 @@ const forwardSlashes = (text: string): string => decodedSlashes(text).replace(/\
  * root is not among them: layer 1 reads a path under the root as it reads any other (168-S1-3), and only layers 2 and 3 take the root's paths out.
  */
 function withoutPublic(text: string, rules: PathRules): string {
+  return withoutLiterals(text, [...rules.publicPaths.map((entry) => entry.path), ...PLACEHOLDER_PATHS]);
+}
+
+/** `text` with each of the literals taken out where no path character runs into it on either side. */
+function withoutLiterals(text: string, literals: readonly string[]): string {
   let out = text;
-  for (const literal of [...rules.publicPaths.map((entry) => entry.path), ...PLACEHOLDER_PATHS]) {
-    out = out.replace(new RegExp(`(?<!${PATH_CHAR})${escapeRegExp(literal)}(?!${PATH_CHAR})`, "g"), " ");
-  }
+  for (const literal of literals) out = out.replace(new RegExp(`(?<!${PATH_CHAR})${escapeRegExp(literal)}(?!${PATH_CHAR})`, "g"), " ");
   return out;
 }
 
@@ -608,7 +616,7 @@ export function machinePaths(text: string, rules: PathRules): string[] {
   if (!/[/\\%]/.test(text)) return [];
   const read = forwardSlashes(withoutPublic(text, rules));
   const roots = ANY_ROOT.some((pattern) => pattern.test(read)) ? MACHINE_ROOTS.filter(({ pattern }) => pattern.test(read)).map(({ name }) => name) : [];
-  return rules.neutralRoot && rules.outsideRootRefused && filesystemPathsIn(withoutNeutralPaths(read, rules.neutralRoot), rules.neutralRoot).length ? [...roots, OUTSIDE_NEUTRAL_ROOT] : roots;
+  return rules.neutralRoot && rules.outsideRootRefused && filesystemPathsIn(withoutNeutralPaths(withoutLiterals(read, [NULL_DEVICE]), rules.neutralRoot), rules.neutralRoot).length ? [...roots, OUTSIDE_NEUTRAL_ROOT] : roots;
 }
 
 /** The name layer 3 gives a hit. */

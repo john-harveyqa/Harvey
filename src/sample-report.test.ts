@@ -410,6 +410,17 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
   const otherRun = (c: SampleCapture): SampleCapture => ({ ...c, engagement: { ...c.engagement, sha256: "0".repeat(64) } });
   const missing = "capture: the source run's delivered effectiveness section is missing; re-run the audit and capture again";
 
+  function smallCapture(targetDir: string) {
+    const run = {
+      meta: document.meta, findings: capture.rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
+      auditContext: { target: { id: targetDir, revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
+      conservation: { produced: capture.rows.length, unaccounted: 0 },
+    } as unknown as FindingsDocument;
+    const source = { engagementSha256: "0".repeat(64), targetDir, readTargetFile: targetFile, migrationsCreating: () => [], filesUnder: () => [], kinds: evidence.kinds };
+    const held = { ...manifest, selection: { ...manifest.selection, withheld: [], setAside: [] } };
+    return { held, run, source };
+  }
+
   it("refuses a capture without the delivered effectiveness section, except the one source run made before it", () => {
     expect(capture.effectiveness).toBeUndefined();
     expect(problems()).not.toContain(missing);
@@ -447,16 +458,46 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
   });
 
   it("capture refuses a run whose document holds no delivered effectiveness section, and keeps the one it holds", () => {
-    const run = {
-      meta: document.meta, findings: capture.rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
-      auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
-      conservation: { produced: capture.rows.length, unaccounted: 0 },
-    } as unknown as FindingsDocument;
-    const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: () => [], filesUnder: () => [], kinds: evidence.kinds };
-    const held = { ...manifest, selection: { ...manifest.selection, withheld: [], setAside: [] } };
+    const { held, run, source } = smallCapture("/audited/tideboard");
     expect(() => captureSample(held, run, source)).toThrow("carries no delivered effectiveness section (the field is absent)");
     expect(() => captureSample(held, { ...run, effectiveness: buildEffectivenessSection(undefined) }, source)).toThrow("(effectiveness-field-absent)");
     expect(captureSample(held, { ...run, effectiveness: effectiveness }, source).effectiveness).toEqual(effectiveness);
+  });
+  // A run under the neutral root records it, which refuses every filesystem path outside it (GitLab#3118). The committed capture records none, so the
+  // tests above never read this checkout's section under that rule.
+  it("lets this checkout's real section through a capture taken under the neutral root, and still refuses a system path in the same field", () => {
+    const root = manifest.neutralRoot!;
+    const { held, run, source } = smallCapture(`${root}targets/sample-app`);
+    const made = captureSample(held, { ...run, effectiveness: effectiveness }, source);
+    expect(made.neutralRoot).toBe(root);
+    const refused = (section: NonNullable<SampleCapture["effectiveness"]>) => {
+      const taken = { ...made, effectiveness: section };
+      const attempt = generation(manifest, otherRun({ ...capture, neutralRoot: root, effectiveness: section }), evidence);
+      return {
+        capture: capturePublicProblems(taken, clientIdentities, pathRulesOf(manifest, taken)).filter((problem) => problem.includes(".effectiveness.")),
+        generation: ("problems" in attempt ? attempt.problems : []).filter((problem) => problem.includes(".effectiveness.")),
+      };
+    };
+    const section = made.effectiveness!;
+    if (section.state !== "delivered") throw new Error("unreachable");
+    const redirecting = section.rows.findIndex((row) => row.reason?.falsifier?.includes("2>/dev/null"));
+    expect(redirecting).toBeGreaterThanOrEqual(0);
+    expect(refused(section)).toEqual({ capture: [], generation: [] });
+
+    const reaching = clone(section);
+    const reason = reaching.rows[redirecting]!.reason!;
+    reason.falsifier = reason.falsifier!.replace("2>/dev/null", `2>${["", "etc", "harvey.log"].join("/")}`);
+    const at = `.effectiveness.rows[${redirecting}].reason.falsifier`;
+    for (const lines of Object.values(refused(reaching))) expect(lines.join("\n")).toContain(at);
+  });
+
+  it("reads the null device as no machine only as that exact path, in free text", () => {
+    const strict = pathRulesOf(manifest, { neutralRoot: manifest.neutralRoot });
+    const device = ["", "dev", "null"].join("/");
+    for (const line of [`cmd 2>${device} </dev/null`, `(cmd >${device}); exit 0`]) expect(machinePaths(line, strict), line).toEqual([]);
+    for (const line of [`${device}x`, `${device}/x`, `${device}/../../etc`, ["", "dev", "sda"].join("/"), ["", "DEV", "null"].join("/")]) {
+      expect(machinePaths(line, strict), line).toContain(OUTSIDE_NEUTRAL_ROOT);
+    }
   });
 });
 
