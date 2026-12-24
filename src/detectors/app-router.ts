@@ -79,7 +79,7 @@ const PAGES_DIR_PATTERN = /(^|\/)pages\/(?!api\/)/;
 // (#231: `server-only` fired on boxyhq/saas-starter-kit, a pure Pages Router app, where
 // non-NEXT_PUBLIC_ env vars are already stripped from the client bundle by Next's build —
 // the guard is moot there, not missing).
-function isPagesRouterOnly(files: SourceInput[]): boolean {
+export function isPagesRouterOnly(files: SourceInput[]): boolean {
   return !files.some((f) => APP_DIR_PATTERN.test(f.path)) && files.some((f) => PAGES_DIR_PATTERN.test(f.path));
 }
 
