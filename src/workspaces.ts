@@ -360,10 +360,10 @@ interface UndeclaredPackage {
 // Dependencies and git's own folder: nothing in them is a package of this repository.
 const NEVER_SEARCHED_DIRS = ["node_modules", ".git"];
 const LEFT_OUT_DIRS = new Set(
-  [...TEST_AND_VENDORED_DIRS, ...GLOB_SKIP_DIRS, ...IMPLICIT_WORKSPACE_EXCLUDE_DIRS].filter((name) => !NEVER_SEARCHED_DIRS.includes(name)),
+  TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS)).filter((name) => !NEVER_SEARCHED_DIRS.includes(name)),
 );
 /** GitLab#3387: the folder names whose packages are listed apart, beside every name that starts with a dot. */
-export const LEFT_OUT_FOLDER_NAMES: readonly string[] = [...LEFT_OUT_DIRS].sort();
+export const LEFT_OUT_FOLDER_NAMES: readonly string[] = Array.from(LEFT_OUT_DIRS).sort();
 
 interface UndeclaredPackages {
   packages: UndeclaredPackage[];
@@ -386,7 +386,7 @@ export function findUndeclaredPackages(repoRoot: string): UndeclaredPackages {
   const names = ["package.json", ...LOCKFILES];
   const everywhere = findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS });
   // A walk that stops inside a left-out folder must not cost the packages outside them.
-  const outside = everywhere.complete ? everywhere : findEntriesNamed(repoRoot, names, { skipFolders: [...NEVER_SEARCHED_DIRS, ...LEFT_OUT_FOLDER_NAMES] });
+  const outside = everywhere.complete ? everywhere : findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS.concat(LEFT_OUT_FOLDER_NAMES) });
   const inventory = discoverWorkspaceInventory(repoRoot);
   const declared = new Set(inventory.packages.map((entry) => entry.dir));
   const byName = (dir: string): boolean => dir.split("/").some((segment) => segment.startsWith(".") || LEFT_OUT_DIRS.has(segment));
