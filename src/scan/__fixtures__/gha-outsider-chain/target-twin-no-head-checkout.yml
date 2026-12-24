@@ -1,0 +1,15 @@
+# target-positive without the contributor's ref: the default branch is built.
+name: target-twin-no-head-checkout
+
+on:
+  pull_request_target:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci && npm run build

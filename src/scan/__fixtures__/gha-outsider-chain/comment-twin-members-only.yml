@@ -1,0 +1,18 @@
+# comment-positive with a condition an outsider fails.
+name: comment-twin-members-only
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  preview:
+    if: github.event.issue.pull_request && contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/merge
+      - run: npm ci

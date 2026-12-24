@@ -1,0 +1,18 @@
+# All three links, with the checkout opted in to a fork's code.
+name: target-positive
+
+on:
+  pull_request_target:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          allow-unsafe-pr-checkout: true
+      - run: npm ci && npm run build

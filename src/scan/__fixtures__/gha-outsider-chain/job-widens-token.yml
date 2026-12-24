@@ -1,0 +1,20 @@
+# The workflow's token is read-only and the job's own block gives it write access.
+name: job-widens-token
+
+on:
+  pull_request_target:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          allow-unsafe-pr-checkout: true
+      - run: npm ci && npm run build
