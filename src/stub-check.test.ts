@@ -486,6 +486,10 @@ describe("covered files the stub check does not read in full", () => {
     ["a function declared twice", "function run() {}\nvar run = () => 2; exports.run = run"],
     ["a reassigned ES export", "export let run = () => 1; run = wrap(run)"],
     ["a reassigned exported declaration", "export function run() {}\nrun = other"],
+    ["a local function reassigned from inside another", "function run() {}\nfunction swap() { run = other; }\nmodule.exports = { run }"],
+    ["a local function reassigned by destructuring", "function run() {}\n[run] = others; module.exports = { run }"],
+    ["a member replaced through this", "exports.run = function () {}; this.run = other"],
+    ["a member replaced by a method of the exported object", "module.exports = { run() {}, init() { this.run = 1; this.init = 2; } }"],
   ])("returns a file with %s as unchecked, with nothing stubbed", async (_shape, source) => {
     const { runs, unchecked } = await check(source);
     expect(runs).toEqual([]);
@@ -510,6 +514,11 @@ describe("covered files the stub check does not read in full", () => {
     ["an export default of a stubbed function", "export const ok = () => 1;\nexport default ok;"],
     ["exported data and types beside a function", "export const limit = 10; export const names = ['a']; export function ok() {}"],
     ["a self-read of module.exports", "exports.ok = function () { return module.exports.ok; }"],
+    ["a local of the export's name written inside it", "export function total(items) { let total = 0; for (const i of items) total += i; return total; }"],
+    ["a local of the export's name written in another function", "export const ok = () => 1;\nfunction other() { let ok; ok = 2; return ok; }"],
+    ["a parameter of the export's name written in a callback", "function ok() {}\n[1].map((ok) => (ok = 2)); module.exports = { ok }"],
+    ["a property of the export's name set by a constructor", "function Box() { this.size = 0; }\nexports.size = () => 1; new Box()"],
+    ["a property of the export's name set by a function the file constructs", "function box() { this.size = 0; }\nexports.size = () => 1; new box()"],
     ["a function export also handed to a caller", "function ok() {}\nregister(ok); module.exports = ok"],
   ])("reads %s in full", async (_shape, source) => {
     const { runs, unchecked } = await check(source);

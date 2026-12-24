@@ -97,6 +97,23 @@ describe("ProducerExecutionReceipt", () => {
 });
 
 describe("CommandExecutionReceipt", () => {
+  it("redacts a credential inside an argument that is a whole command line, in the argv it keeps (GitLab#3459)", () => {
+    const key = ["made", "up", "key", "4417"].join("");
+    const receipt = createCommandExecutionReceipt({
+      invocationId: "test-command",
+      command: { executable: "pnpm", argv: ["mutation-scan", "/target", "--test-cmd", `env API_KEY=${key} npm test`], cwd: process.cwd() },
+      target: { identity: "fixture", value: "fixture" },
+      toolchain: [{ name: "node", version: process.version }],
+      configuration: { identity: "fixture", value: "fixture" },
+      startedAt: "2026-09-25T00:00:00.000Z",
+      finishedAt: "2026-09-25T00:00:01.000Z",
+      outcome: { state: "exited", exitCode: 0, signal: null },
+    });
+    expect(JSON.stringify(receipt)).not.toContain(key);
+    expect(receipt.command.argv.slice(0, 3)).toEqual(["mutation-scan", "/target", "--test-cmd"]);
+    expect(receipt.command.argv[3]).toContain("npm test");
+  });
+
   it("keeps historical overflow schema-2 receipts readable while schema 3 states hash scope", () => {
     const current = createCommandExecutionReceipt({
       invocationId: "legacy-control",

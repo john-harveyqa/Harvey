@@ -1620,8 +1620,14 @@ if (stubCheck) {
       try {
         launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(copyDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, testBin, args);
         startedSuiteChild(sandbox, suiteNetwork());
-        const started = spawn(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", suiteStdout, "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }) });
-        const child = await endedWithin(started, limitMs, STUB_CHILD_OUTPUT_LIMIT);
+        let child: Awaited<ReturnType<typeof endedWithin>>;
+        try {
+          const started = spawn(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", suiteStdout, "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }) });
+          child = await endedWithin(started, limitMs, STUB_CHILD_OUTPUT_LIMIT);
+        } catch (error) {
+          // spawn throws what spawnSync answered with (an argument list too long, for one): this run did not start.
+          child = { status: null, signal: null, stderr: "", error: error as NodeJS.ErrnoException };
+        }
         const size = fstatSync(suiteStdout).size;
         const window = Buffer.alloc(Math.min(size, STUB_STDOUT_WINDOW));
         readSync(suiteStdout, window, 0, window.length, size - window.length);

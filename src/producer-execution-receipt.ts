@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import { statSafe } from "./fs-walk.js";
+import { redactSecrets } from "./secret-redact.js";
 import type { SemgrepExecutionOutcomeReceipt, SemgrepFamilyAssessmentReceipt } from "./scan/semgrep-family-cache.js";
 import { assertSemgrepExecutionOutcomeReceipt } from "./scan/semgrep-family-cache.js";
 
@@ -243,7 +244,8 @@ function sanitizeCommandArgv(argv: readonly string[], secretValues: readonly str
       if (value === raw && equals > 0) value = `${raw.slice(0, equals + 1)}${redactUrlSecrets(raw.slice(equals + 1))}`;
     }
     for (const secret of secrets) value = value.split(secret).join("<redacted>");
-    return value;
+    // An argument can be a whole command line (--test-cmd), with a credential inside it.
+    return redactSecrets(value);
   });
 }
 

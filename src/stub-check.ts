@@ -89,7 +89,9 @@ export function stubExportedFunctions(file: SourceInput): { variants: StubVarian
   const commonJs = stubCommonJsExports(sf, index, stub);
   // Deleting a body that is not the live one passes the suite and reads as a survival, so such a body is not stubbed.
   const declarations = declaredAtTop(sf);
-  const rebound = (name: string): boolean => (declarations.get(name) ?? 0) > 1 || (index.names.get(name) ?? []).some(isAssigned);
+  // A write to a shadowing local of the same name leaves the export as it was.
+  let bindsTop: ((use: ts.Identifier) => boolean) | undefined;
+  const rebound = (name: string): boolean => (declarations.get(name) ?? 0) > 1 || (index.names.get(name) ?? []).some((use) => isAssigned(use) && (bindsTop ??= topBindingTest(sf))(use));
   const variants = out.filter((v) => !(v.local !== undefined && rebound(v.local)) && !(v.commonJs && commonJs.dead(v.exportName)));
   return { variants: variants.map(({ exportName, line, stubbedText }) => ({ exportName, line, stubbedText })), unread: unread || commonJs.unread || variants.length < out.length };
 }
@@ -170,9 +172,10 @@ interface SourceIndex {
 function indexOf(sf: ts.SourceFile): SourceIndex {
   const index: SourceIndex = { names: new Map(), exportsRoots: [], thisWrites: [], moduleHandedOn: false };
   const compares = new Set([ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]);
+  const thisWrites: ts.PropertyAccessExpression[] = [];
   walk(sf, (node) => {
     if (isExportsRoot(node)) index.exportsRoots.push(node);
-    if (ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword && isAssigned(node) && !ts.findAncestor(node, ts.isClassLike)) index.thisWrites.push(node.name.text);
+    if (ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword && isAssigned(node) && !ts.findAncestor(node, ts.isClassLike)) thisWrites.push(node);
     if (!ts.isIdentifier(node)) return;
     const uses = index.names.get(node.text);
     if (uses) uses.push(node);
@@ -182,7 +185,38 @@ function indexOf(sf: ts.SourceFile): SourceIndex {
     const named = (ts.isPropertyAccessExpression(parent) && (parent.expression === node || parent.name === node)) || (ts.isPropertyAssignment(parent) && parent.name === node);
     index.moduleHandedOn ||= !named && !ts.isTypeOfExpression(parent) && !(ts.isBinaryExpression(parent) && compares.has(parent.operatorToken.kind));
   });
+  index.thisWrites = thisWrites.filter((write) => !inConstructor(write, index.names)).map((write) => write.name.text);
   return index;
+}
+
+// Whether a use names a top-level function or variable, by the compiler's own scoping. A use it resolves to nothing counts.
+function topBindingTest(sf: ts.SourceFile): (use: ts.Identifier) => boolean {
+  const host: ts.CompilerHost = {
+    getSourceFile: () => sf,
+    getDefaultLibFileName: () => "lib.d.ts",
+    writeFile: () => {},
+    getCurrentDirectory: () => "",
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    fileExists: () => true,
+    readFile: () => sf.text,
+  };
+  const checker = ts.createProgram([sf.fileName], { allowJs: true, noLib: true, noResolve: true, target: ts.ScriptTarget.Latest }, host).getTypeChecker();
+  const topLevel = (node: ts.Declaration): boolean => (ts.isFunctionDeclaration(node) && node.parent === sf) || (ts.isVariableDeclaration(node) && ts.isVariableStatement(node.parent.parent) && node.parent.parent.parent === sf);
+  return (use) => {
+    const symbol = ts.isShorthandPropertyAssignment(use.parent) ? checker.getShorthandAssignmentValueSymbol(use.parent) : checker.getSymbolAtLocation(use);
+    return symbol?.declarations?.some(topLevel) ?? true;
+  };
+}
+
+// Whether `this` in this place belongs to a function the file constructs, so it is not the exports object.
+function inConstructor(node: ts.Node, names: Map<string, ts.Identifier[]>): boolean {
+  const fn = ts.findAncestor(node, (up) => ts.isFunctionLike(up) && !ts.isArrowFunction(up));
+  if (!fn || !(ts.isFunctionDeclaration(fn) || ts.isFunctionExpression(fn))) return false;
+  const name = fn.name?.text ?? (ts.isVariableDeclaration(fn.parent) && ts.isIdentifier(fn.parent.name) ? fn.parent.name.text : undefined);
+  if (name === undefined) return false;
+  return /^\p{Lu}/u.test(name) || (names.get(name) ?? []).some((use) => (ts.isNewExpression(use.parent) && use.parent.expression === use) || (ts.isPropertyAccessExpression(use.parent) && use.parent.expression === use && use.parent.name.text === "prototype"));
 }
 
 // How often each name is declared by a top-level function or variable.

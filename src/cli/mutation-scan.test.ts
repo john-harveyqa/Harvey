@@ -1286,6 +1286,18 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
     expect(spawnSync("ps", ["-axo", "command="], { encoding: "utf8" }).stdout.split("\n").filter((line) => line.includes("drain-until-empty") && line.includes("node"))).toEqual([]);
   }, 60_000);
 
+  it("records a suite the operating system refuses to start as not run, and runs the next one (GitLab#3459)", () => {
+    // Enough covering tests, with names long enough, that their paths exceed what one launch can carry on macOS and Linux.
+    const tests = Object.fromEntries(Array.from({ length: 12_000 }, (_, i) => [`src/__tests__/${"n".repeat(200)}-${i}.test.js`, "require('../many');\n"]));
+    const repo = fixtureRepo({ ...tests, "src/many.js": "exports.many = () => 1;\n", "src/one.js": "exports.one = () => 1;\n", "src/__tests__/one.test.js": "require('../one');\n" });
+    const result = join(repo, "m8-out.json");
+    const child = spawnSync(process.execPath, ["--import", "tsx", CLI, repo, "--stub-check", "--test-cmd", "true", "--out", result], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(child.status, child.stderr).toBe(0);
+    const parsed = JSON.parse(readFileSync(result, "utf8")) as { runs: { file: string; verdict: string; receipt: { state: string; errorCode?: string } }[]; moduleRecord?: { note: string } };
+    expect(parsed.runs.map((run) => [run.file, run.verdict, run.receipt.state, run.receipt.errorCode])).toEqual([["src/many.js", "interrupted", "spawn-failed", "E2BIG"], ["src/one.js", "survived", "exited", undefined]]);
+    expect(parsed.moduleRecord?.note).toContain("1 of 2 stubbed run(s) did not complete");
+  }, 120_000);
+
   it("writes no credential from the test command into its record or its log (GitLab#3459)", () => {
     const key = ["made", "up", "key", "4417"].join("");
     const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST });

@@ -30,7 +30,7 @@ import { validateReadinessDeliveryV1 } from "../audit-readiness-delivery.js";
 import { captureSourceSentinel } from "../disposable-target.js";
 import { GroupCpuMeter } from "../process-group-cpu.js";
 import { watchCpuBound } from "./cpu-bound-child-test-support.js";
-import { readNamesSafe } from "../fs-walk.js";
+import { readNamesSafe, readRecursiveSafe, statSafe } from "../fs-walk.js";
 import { createReadinessReceiptContext, validateReadinessExecutionV1, type ReadinessExecutionV1 } from "../audit-readiness-receipts.js";
 import { createAuditReplayBinding, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
 import type { Finding, FindingsDocument, ReportMeta } from "../findings.js";
@@ -1091,7 +1091,15 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(alone.code, alone.out).toBe(2);
     expect(alone.out).toContain("--test-cmd requires --stub-check");
     expect(existsSync(calls)).toBe(false);
-  }, CASE_TIMEOUT_MS);
+    // The retained receipt of the child keeps its arguments: a credential typed into the test command is not among them.
+    const key = ["made", "up", "key", "4417"].join("");
+    const bundle = join(base, "stub-check-bundle");
+    const retained = await runCapturing([dir, "--stub-check", "--test-cmd", `env API_KEY=${key} npm test`, "--findings-out", join(base, "stub-check-findings.json"), "--retain-artifacts", bundle], env);
+    expect(retained.code, retained.out).not.toBe(2);
+    const kept = readRecursiveSafe(bundle).map((path) => join(bundle, path)).filter((path) => statSafe(path)?.isFile()).map((path) => readFileSync(path, "utf8"));
+    expect(kept.filter((text) => text.includes("--stub-check")).length).toBeGreaterThan(0);
+    expect(kept.filter((text) => text.includes(key))).toEqual([]);
+  }, CASE_TIMEOUT_MS * 2);
 
   // GitLab #1910 criterion 3: a graded run and a grant to start a new one contradict each other.
   it("refuses --journey-run together with --journey-authorization with exit 2 and runs no module (#1910)", async () => {
