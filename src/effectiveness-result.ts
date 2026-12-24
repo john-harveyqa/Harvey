@@ -127,11 +127,14 @@ interface ScoredPairing {
   readonly masking: MaskingCheck;
 }
 
+/** The counts always; a rate only where the row's population measures it (GitLab #3421). */
+type RowConfusion = Pick<DetectionMetrics, "tp" | "fp" | "tn" | "fn"> & Partial<Pick<DetectionMetrics, "precision" | "recall" | "f1" | "fpr" | "youden">>;
+
 export interface ScoredObservation extends ObservationBase {
   readonly state: "scored";
   readonly metric: "precision-recall-f1" | "recall-only" | "specificity-only";
   readonly population: { readonly positives: number; readonly negatives: number; readonly liveNotScored: number; readonly noRuleGaps: number };
-  readonly confusion: DetectionMetrics;
+  readonly confusion: RowConfusion;
   readonly rows: readonly EffectivenessRow[];
   readonly provenance: EffectivenessProvenance;
   /** Why this population may be read as a pair (criterion 3). */
@@ -933,6 +936,18 @@ function cellState(observations: readonly EffectivenessObservation[]): Effective
   return "not-assessed";
 }
 
+/**
+ * GitLab #3421: a one-sided row keeps its counts and drops every rate its empty side gives no measure
+ * of. The metric is read off the population, overriding one a producer states by hand.
+ */
+function withAllowedRates(o: EffectivenessObservation): EffectivenessObservation {
+  if (o.state !== "scored") return o;
+  const { positives, negatives } = o.population;
+  if (positives > 0 && negatives > 0) return o;
+  const { tp, fp, tn, fn, recall } = o.confusion;
+  return negatives === 0 ? { ...o, metric: "recall-only", confusion: { tp, fp, tn, fn, recall } } : { ...o, metric: "specificity-only", confusion: { tp, fp, tn, fn } };
+}
+
 export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {}): EffectivenessResult {
   const root = inputs.root ?? REPO_ROOT;
   const corpus = inputs.corpus ?? CORPUS;
@@ -1258,7 +1273,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     ...(inputs.sourceRevision ? { sourceRevision: inputs.sourceRevision } : {}),
     denominator: { producers: bindings.length, trueFindingProducers, corpusRows: corpus.length, modules: AUDIT_MODULES.length, tiers: PRODUCER_TIERS.length },
     cells,
-    observations,
+    observations: observations.map(withAllowedRates),
     problems: [],
     ok: false,
   };

@@ -14,7 +14,7 @@ import "./sync-stdio.js";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
-import { buildEffectivenessResult, formatEffectivenessCells, serializeEffectivenessResult, type EffectivenessObservation } from "../effectiveness-result.js";
+import { buildEffectivenessResult, formatEffectivenessCells, serializeEffectivenessResult, type EffectivenessObservation, type ScoredObservation } from "../effectiveness-result.js";
 import { readSourceRevision } from "../source-revision.js";
 import { formatMetrics } from "../scan/detection-metrics.js";
 
@@ -30,10 +30,18 @@ if (process.argv.includes("--json")) {
   process.exit(result.ok ? 0 : 1);
 }
 
+const unpairedReason = (o: ScoredObservation): string => {
+  if (o.population.positives > 0 && o.population.negatives > 0) return "";
+  const reason = o.pairing.unpaired;
+  const unmeasured = o.population.negatives === 0 ? "PRECISION" : "PRECISION AND RECALL";
+  if (!reason) return `\n                WHY ${unmeasured} IS NOT MEASURED: no reason is recorded on this row`;
+  return `\n                WHY ${unmeasured} IS NOT MEASURED [${reason.kind.toUpperCase()}]: ${reason.claim}\n                PROVENANCE: ${reason.provenance}${reason.falsifier ? `\n                FALSIFIER (exits 0 when this is no longer true): ${reason.falsifier}` : ""}`;
+};
+
 const line = (o: EffectivenessObservation): string => {
   switch (o.state) {
     case "scored":
-      return `  SCORED        ${o.id}\n                ${formatMetrics(o.confusion)}${o.population.liveNotScored ? ` | ${o.population.liveNotScored} live-tier row(s) listed, not scored here` : ""}${o.population.noRuleGaps ? ` | ${o.population.noRuleGaps} recorded no-rule gap(s) held` : ""}\n                ${o.observation}\n                tool: ${o.provenance.tool}\n                inputs: ${o.provenance.inputs.map((i) => `${i.path}@${i.sha256.slice(0, 12)}`).join(", ")}${o.problems.length ? `\n                PROBLEMS: ${o.problems.join(" | ")}` : ""}`;
+      return `  SCORED        ${o.id}\n                ${formatMetrics(o.confusion)}${o.population.liveNotScored ? ` | ${o.population.liveNotScored} live-tier row(s) listed, not scored here` : ""}${o.population.noRuleGaps ? ` | ${o.population.noRuleGaps} recorded no-rule gap(s) held` : ""}${unpairedReason(o)}\n                ${o.observation}\n                tool: ${o.provenance.tool}\n                inputs: ${o.provenance.inputs.map((i) => `${i.path}@${i.sha256.slice(0, 12)}`).join(", ")}${o.problems.length ? `\n                PROBLEMS: ${o.problems.join(" | ")}` : ""}`;
     case "scored-by-venue":
       return `  BY VENUE      ${o.id}\n                ${o.population.positives} positive(s) + ${o.population.negatives} negative(s) — verdict belongs to ${o.venue.invokes}\n                RUNS: ${o.venue.cadence}\n                ${o.observation}`;
     case "not-assessed":
