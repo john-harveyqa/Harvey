@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import type { SourceInput } from "../detectors/common.js";
-import { detectPerfCodeFindings } from "../detectors/perf-code.js";
+import { detectPerfCodeFindings, nextVersionSettled } from "../detectors/perf-code.js";
 import type { Finding } from "../findings.js";
 import { detectEnvSchemaFindings } from "../scan/env-schema.js";
 import type { TargetFramework } from "../scan/framework-detect.js";
@@ -242,6 +242,45 @@ describe("a barrel import is judged by the code before any manifest (#3334)", ()
     const found = perf("next")(sources(at(uses({ next: "13.4.0" })))).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
     expect(await statuses(found, [at('{"dependencies":{"next":"13.4.0",}}', nothing)])).toEqual(["resolved"]);
   });
+});
+
+describe("a next.config is not a code fix while the version is unsettled (#3334)", () => {
+  const names = 'experimental: { optimizePackageImports: ["lucide-react"] }';
+  const comment = { "examples/demo/next.config.js": `// ${names}\nmodule.exports = {};\n` };
+  const sibling = { "apps/b/next.config.js": `module.exports = { ${names} };\n` };
+  const overridden = pkg({}, { overrides: { next: "13.4.0" } });
+  const at = (version: string, extra: Files = {}, root = pkg({}), code = barrel): Files => ({
+    "package.json": root,
+    "apps/a/package.json": pkg({ next: version }),
+    "apps/a/app/page.tsx": code,
+    "apps/b/package.json": pkg({ next: "15.0.0" }),
+    ...extra,
+  });
+  const raised = () => perf("next")(sources(at("13.4.0"))).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
+
+  it.each<[string, string, string, Files]>([
+    ["an overridden version and a config that only mentions it in a comment", "13.4.0", overridden, comment],
+    ["an overridden version and a sibling app's config", "13.4.0", overridden, sibling],
+    ["a `latest` version and a config that only mentions it in a comment", "latest", pkg({}), comment],
+    ["a `latest` version and a sibling app's config", "latest", pkg({}), sibling],
+  ])("withholds an unchanged import under %s, and closes once it is removed", async (_name, version, root, config) => {
+    expect(await statuses(raised(), [at(version, config, root), at(version, config, root, nothing)])).toEqual(["unverifiable", "resolved"]);
+  });
+
+  it("closes a config fix under a version it can read", async () => {
+    const own = { "apps/a/next.config.js": `module.exports = { ${names} };\n` };
+    expect(await statuses(raised(), [at("13.4.0", own)])).toEqual(["resolved"]);
+  });
+});
+
+it("follows a long chain of dependent packages without overflowing the stack (#3334)", () => {
+  const chain = (last: Record<string, string>): SourceInput[] =>
+    Array.from({ length: 5000 }, (_, i) => ({
+      path: `p${i}/package.json`,
+      text: JSON.stringify({ name: `p${i}`, dependencies: { ...(i ? { [`p${i - 1}`]: "1" } : {}), ...(i === 4999 ? last : {}) } }),
+    }));
+  expect(nextVersionSettled(chain({ next: "15.0.0" }), "p0/x.tsx")).toBe(true);
+  expect(nextVersionSettled(chain({}), "p0/x.tsx")).toBe(false);
 });
 
 // The open gap the registry records for env-schema: no approved sentence is true for it, so it reads as it did before.

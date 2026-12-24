@@ -1905,25 +1905,34 @@ export function nextVersionSettled(files: SourceInput[], file: string): boolean 
   if (unparsed || unread.override.length > 0 || unread["root-manifest"].length > 0 || unread.optional.length > 0) return false;
   const manifests = files.filter((f) => /(^|\/)package\.json$/.test(f.path));
   const owners = manifests.filter((m) => file.startsWith(m.path.slice(0, -"package.json".length))).sort((a, b) => b.path.length - a.path.length);
-  const read = (m: SourceInput): { name?: string; needs: string[] } => {
+  const names = new Map<SourceInput, string>();
+  const dependents = new Map<string | undefined, SourceInput[]>();
+  for (const m of manifests) {
     let pkg: Record<string, unknown> | null = null;
     try {
       pkg = JSON.parse(m.text) as Record<string, unknown> | null;
     } catch {
       // A manifest that does not parse has already unsettled the version above.
     }
-    const needs = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].flatMap((section) => Object.keys((pkg?.[section] as object | undefined) ?? {}));
-    return { name: typeof pkg?.name === "string" ? pkg.name : undefined, needs };
-  };
-  const seen = new Set<SourceInput>();
-  const covered = (m: SourceInput): boolean => {
-    seen.add(m);
-    if (lowestNextVersion([m]).declares) return true;
-    const { name } = read(m);
-    return name !== undefined && manifests.some((user) => !seen.has(user) && read(user).needs.includes(name) && covered(user));
-  };
+    if (typeof pkg?.name === "string") names.set(m, pkg.name);
+    for (const section of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+      for (const need of Object.keys((pkg?.[section] as object | undefined) ?? {})) {
+        const users = dependents.get(need);
+        if (users) users.push(m);
+        else dependents.set(need, [m]);
+      }
+    }
+  }
+  // A worklist, not recursion: the chain's length is the client's. A Set is visited in insertion order as it grows.
+  const reached = new Set<SourceInput>(owners.slice(0, 1));
+  let covered = false;
+  for (const m of reached) {
+    covered = lowestNextVersion([m]).declares;
+    if (covered) break;
+    for (const user of dependents.get(names.get(m)) ?? []) reached.add(user);
+  }
   const rootManifest = manifests.find((m) => m.path === "package.json");
-  return (owners[0] !== undefined && covered(owners[0])) || (rootManifest !== undefined && lowestNextVersion([rootManifest]).declares);
+  return covered || (rootManifest !== undefined && lowestNextVersion([rootManifest]).declares);
 }
 
 // Why a manifest's `next` version was not used: each cause has its own row, with text that is true for it.

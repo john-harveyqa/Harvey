@@ -91,7 +91,8 @@ const clientGate = (nextShape: string): Gate => ({ taxonomy, evidence, file, sou
 const OLD_NEXT: SourceInput = { path: "package.json", text: '{"dependencies":{"next":"13.0.0"}}' };
 
 const barrelGate: Gate = ({ taxonomy, file, emitted, sources }) => {
-  const code = sources.filter((s) => s.path === file || /(^|\/)next\.config\.[cm]?[jt]s$/.test(s.path));
+  // The file alone: a next.config that names the package is not a code fix, and the version rows below still apply to it.
+  const code = sources.filter((s) => s.path === file);
   if (!detectPerfCodeFindings([...code, OLD_NEXT]).some((f) => f.taxonomy === taxonomy && fileOfLocation(f.location) === file)) return [];
   const rows = named(notRunRows(emitted.filter((f) => f.taxonomy === "M7 — Barrel-import check next version unread")));
   // A detector row naming why stays first; the sentence follows it.
