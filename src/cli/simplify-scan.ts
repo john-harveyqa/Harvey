@@ -13,7 +13,7 @@
 import "./sync-stdio.js";
 import { closeSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isUnreadablePathError, readEntriesSafe, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
+import { isUnreadablePathError, readEntriesSafe, realPathUnanswered, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { buildPacket, renderPacket, scopePacketFiles } from "../simplify-scan.js";
@@ -52,8 +52,10 @@ function inside(path: string, named: string): boolean {
     if (!(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))) return true;
   } catch (error) {
     if (!isUnreadablePathError(error)) throw error;
-    unreadable.add(named);
-    return false;
+    if (!realPathUnanswered(error, path)) {
+      unreadable.add(named);
+      return false;
+    }
   }
   outsideTarget.add(named);
   return false;

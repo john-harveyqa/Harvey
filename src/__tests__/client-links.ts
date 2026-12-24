@@ -49,8 +49,8 @@ export function withOverlongPath(source: string, target: string, use: (path: str
 
 /**
  * Plants `<folder>/<link>`, whose real path is `<outside>/<name>`, for a test of a containment check. The caller has
- * already made `<folder>/<name>` and `<outside>/<name>`. Throws when the native resolver and Node's own agree on the
- * fixture, since a test over it then proves nothing.
+ * already made `<folder>/<name>` and `<outside>/<name>`. Throws when the fixture does not have
+ * the shape the test needs.
  */
 export function plantSteppingLink(folder: string, outside: string, name: string, link = "out"): string {
   mkdirSync(join(outside, "y"), { recursive: true });
@@ -58,7 +58,7 @@ export function plantSteppingLink(folder: string, outside: string, name: string,
   const planted = join(folder, link);
   symlinkSync(`hop/../${name}`, planted);
   if (realpathSync.native(planted) !== realpathSync.native(join(outside, name)) || realpathSync(planted) !== realpathSync(join(folder, name))) {
-    throw new Error("Node's two resolvers agree on this link, so a test that plants it proves nothing");
+    throw new Error("the planted link is not the fixture this test needs");
   }
   return planted;
 }

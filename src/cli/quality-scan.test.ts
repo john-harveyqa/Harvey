@@ -2473,6 +2473,20 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain("the knip setting workspaces matches a folder that links outside the project");
   }, 180_000);
 
+  // GitLab #3378: a matched folder whose real path does not resolve is refused as one outside. The call is made to fail.
+  it("refuses a workspaces glob match whose real path does not resolve", async () => {
+    const { fixture, repo, sibling, outside } = knipFixture("knip.json", { workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, "pkgs/*": {} } });
+    mkdirSync(join(repo, "pkgs"), { recursive: true });
+    write(repo, ".gitignore", "pkgs/linked\n");
+    symlinkSync(sibling, join(repo, "pkgs", "linked"), "dir");
+    const watch = watchedKnip(fixture, sibling);
+    const preload = join(fixture, "unanswered.cjs");
+    writeFileSync(preload, `require(${JSON.stringify(watch.preload)});const fs=require("node:fs");const native=fs.realpathSync.native;fs.realpathSync.native=(path)=>{if(String(path).endsWith("/pkgs/linked"))throw Object.assign(new Error("name too long"),{code:"ENAMETOOLONG"});return native(path);};`);
+    const { findings } = await scan(repo, fixture, preload);
+    expect(existsSync(join(outside, "sibling-config-ran"))).toBe(false);
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain("the knip setting workspaces matches a folder that links outside the project");
+  }, 180_000);
+
   async function plainScan(target: string, fixture: string, extra: string[] = []): Promise<Finding[]> {
     const output = join(fixture, "findings.json");
     await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", ...extra, TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });

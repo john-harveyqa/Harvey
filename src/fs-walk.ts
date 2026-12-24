@@ -206,14 +206,29 @@ function unreadTextReason(root: string, relPath: string, limit: number): string 
 }
 
 /**
+ * Whether a failed real-path call on `path` leaves open where it leads, so a containment check treats it as leaving the
+ * tree. A missing path, a loop, a refused permission and a path that is itself too long open nothing through it.
+ */
+export function realPathUnanswered(error: unknown, path: string): boolean {
+  return !["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "") && !pathIsTooLong(path);
+}
+
+/**
  * readFileInside's bytes, for a caller that hashes them. GitLab #3324: `native`, the system's own resolution, because on a
  * link pair such as `hop -> ../x/y`, `k -> hop/../k` in the client's tree Node's resolver never returns.
  */
 export function readBytesInside(root: string, path: string, maxBytes?: number): Buffer {
   const realRoot = realpathSync.native(root);
-  const real = realpathSync.native(path);
+  const outside = (): RefusedTargetFileError => new RefusedTargetFileError("not read: it resolves outside the scanned target");
+  let real: string;
+  try {
+    real = realpathSync.native(path);
+  } catch (error) {
+    if (realPathUnanswered(error, path)) throw outside();
+    throw error;
+  }
   const rel = relative(realRoot, real);
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new RefusedTargetFileError("not read: it resolves outside the scanned target");
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw outside();
   return readOpenedRegularFile(real, constants.O_NOFOLLOW, maxBytes);
 }
 

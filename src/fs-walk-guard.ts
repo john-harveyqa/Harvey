@@ -151,8 +151,8 @@ export function findBannedStatSites(files: { path: string; text: string }[]): Wa
 
 /**
  * GitLab #3378: every `realpathSync` that is not `realpathSync.native`, called or passed as a value, the callback
- * `realpath` of node:fs, and the call written in a script Harvey holds as a string. Only the native form answers with
- * where the operating system goes. The promise form of `realpath` is native already.
+ * `realpath` of node:fs, and the call written in a script Harvey holds as a string. Harvey uses one real-path call
+ * everywhere. The promise form of `realpath` is native already.
  */
 export function findNonNativeRealpathSites(files: { path: string; text: string }[]): WalkSite[] {
   return files.flatMap(({ path, text }) => {

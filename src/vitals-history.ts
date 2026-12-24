@@ -21,7 +21,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { cloneClientRepository, lazyFetchRefusal, runClientGit } from "./client-git.js";
 import type { CoverageClass, Finding } from "./findings.js";
-import { isUnreadablePathError, pathIsTooLong, statSafe } from "./fs-walk.js";
+import { isUnreadablePathError, pathIsTooLong, realPathUnanswered, statSafe } from "./fs-walk.js";
 import { runIsolatedPython } from "./python-child.js";
 import { gitProbeRefusal } from "./scan/git-probe.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
@@ -266,6 +266,11 @@ function gitRequired(cwd: string, args: string[], what: string): string {
   return output;
 }
 
+const EMPTY_TREE: Readonly<Record<string, string>> = {
+  sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+};
+
 const VITALS_READ_SET = [
   "import json, sys",
   "sys.path.insert(0, sys.argv[1])",
@@ -364,7 +369,8 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
         try {
           real = realpathSync.native(source);
         } catch (error) {
-          if (isUnreadablePathError(error)) unreadable.push(rel.split(sep).join("/"));
+          if (realPathUnanswered(error, source)) declinedLinks.push({ path: rel.split(sep).join("/"), reason: OUTSIDE_REASON });
+          else if (isUnreadablePathError(error)) unreadable.push(rel.split(sep).join("/"));
           return false;
         }
         const path = rel.split(sep).join("/");
@@ -421,6 +427,7 @@ function sealScratchTree(scratchRepo: string, tracked: readonly string[]): Unass
     try {
       return isOutside(realClone, realpathSync.native(path));
     } catch (error) {
+      if (realPathUnanswered(error, path)) return true;
       if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
       throw error;
     }
@@ -465,6 +472,11 @@ function sealScratchTree(scratchRepo: string, tracked: readonly string[]): Unass
     }
   };
   for (const path of tracked) {
+    // GitLab #3379: left in the clone under a folder the copy does not fill; nothing checks or reads it by that name.
+    if (pathIsTooLong(join(scratchRepo, path))) {
+      removeFromScratch(scratchRepo, path);
+      continue;
+    }
     const dir = dirname(path);
     if (!insideDirs.has(dir)) {
       if (resolvesOutside(join(scratchRepo, dir))) cut(path);
@@ -485,12 +497,23 @@ function sealScratchTree(scratchRepo: string, tracked: readonly string[]): Unass
  */
 function removeFromScratch(scratchRepo: string, path: string): void {
   const entry = join(scratchRepo, path.replace(/\/+$/, ""));
+  // GitLab #3379: the clone holds a path the system takes no absolute name for; git names it from the clone's own folder.
+  if (pathIsTooLong(entry)) {
+    const empty = EMPTY_TREE[gitRequired(scratchRepo, ["rev-parse", "--show-object-format"], "name the object format of the scratch clone")];
+    if (empty === undefined) throw new Error("git names an object format with no known empty tree, so the scratch tree could not be checked");
+    // A path the clone does not hold matches nothing and makes git fail, so it is asked for first.
+    if (gitRequired(scratchRepo, ["ls-files", "-z", "--", `:(literal)${path}`], "list a path of the scratch clone") !== "") {
+      gitRequired(scratchRepo, ["checkout", "-q", "--no-overlay", empty, "--", `:(literal)${path}`], "remove a path from the scratch clone");
+    }
+    return;
+  }
   const scratch = realpathSync.native(scratchRepo);
   let parent: string;
   try {
     parent = realpathSync.native(dirname(entry));
   } catch (error) {
-    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
+    // Nothing is removed through a parent whose place did not resolve, as for one outside the clone.
+    if (["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
     throw error;
   }
   // GitLab #2259 (348-R2-2): a directory above it that the working tree replaced with a link leaves nothing of the clone's

@@ -27,7 +27,7 @@ import {
   STYLESHEET_FILE,
   type SourceInventoryScope,
 } from "../detectors/load-sources.js";
-import { isUnreadablePathError, readFileInside, readRecursiveSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { isUnreadablePathError, readFileInside, readRecursiveSafe, realPathUnanswered, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
@@ -220,7 +220,8 @@ function refusedUnreadable(root: string, present: readonly string[]): ContextAli
         rootReal ??= realpathSync.native(root);
         real = realpathSync.native(join(root, path));
         target = lstatSync(real);
-      } catch {
+      } catch (error) {
+        if (realPathUnanswered(error, join(root, path))) refused.push({ path, reason: "symbolic link resolves outside the scanned tree" });
         continue;
       }
       if (real !== rootReal && !real.startsWith(`${rootReal}${sep}`)) refused.push({ path, reason: "symbolic link resolves outside the scanned tree" });

@@ -7,7 +7,7 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, reso
 import { createRequire } from "node:module";
 import type * as TS from "typescript";
 import { errorCause, foreignText, renderClientText, reportFrame, type ClientText, type ReportFrame } from "./client-path-text.js";
-import { isUnreadablePathError, readBytesInside, readEntriesSafe, readFileInside, readRegularFileBytes, readRegularFileText, RefusedTargetFileError } from "./fs-walk.js";
+import { isUnreadablePathError, readBytesInside, readEntriesSafe, readFileInside, readRegularFileBytes, readRegularFileText, realPathUnanswered, RefusedTargetFileError } from "./fs-walk.js";
 import { isStackOverflow, jsonNestingReason } from "./json-nesting.js";
 import { lineRest } from "./line-rest.js";
 import { discoverWorkspaceInventory } from "./workspaces.js";
@@ -209,7 +209,9 @@ function targetReads(boundary: string): TargetReads {
         leaves = false;
         try {
           if (lstatSync(current).isSymbolicLink()) leaves = !pathIsInside(realRoot, realpathSync.native(current));
-        } catch { /* absent, or beneath a directory the audit may not search */ }
+        } catch (error) {
+          leaves = realPathUnanswered(error, current);
+        }
         leavesBoundary.set(current, leaves);
       }
       if (leaves) return current;
@@ -968,8 +970,14 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       if (Object.hasOwn(alwaysExcluded, entry.name)
         || /dependency (?:vendor )?directory|package store|pnpm store-dir declared/.test(dependencyBoundary ?? "")
         || (pnpm && [".pnpm-store", ".pnpm"].includes(entry.name))) continue;
-      const identity = canonicalExistingPath(entry.path);
-      const outside = identity !== undefined && !canonicalPathIsInside(canonicalRoot, identity);
+      let identity: string | undefined;
+      let unanswered = false;
+      try {
+        identity = realpathSync.native(entry.path);
+      } catch (error) {
+        unanswered = realPathUnanswered(error, entry.path);
+      }
+      const outside = identity === undefined ? unanswered : !canonicalPathIsInside(canonicalRoot, identity);
       const cycle = entry.isDirectory && identity !== undefined && ancestors.has(identity);
       if (outside || cycle) {
         const [lead, rest] = outside

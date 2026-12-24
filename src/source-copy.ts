@@ -4,7 +4,7 @@ import {
   readlinkSync, readSync, realpathSync, symlinkSync, writeSync, type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, readNamesBounded } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNamesBounded } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 export class SourceCopyError extends Error {
@@ -164,6 +164,12 @@ export function copyFilteredSourceTree(
       return false;
     }
   };
+  // GitLab #3379: a destination is longer than its source, so it can pass the system's limit first.
+  const fits = (path: string, named: string): boolean => {
+    if (!onUnreadable || !pathIsTooLong(join(dest, path))) return true;
+    onUnreadable(named);
+    return false;
+  };
   // GitLab #1440: undefined for a directory wider than the bound, which is left out and named, or refuses the copy.
   const listed = (dir: string, path: string): { name: string; path: string }[] | undefined => {
     const entries = boundedEntries(dir, maxDirectoryEntries);
@@ -187,10 +193,11 @@ export function copyFilteredSourceTree(
       // A directory the process may not list (mode 000) or search (mode 444) is reported with a trailing `/` (GitLab #2152).
       let entries: { name: string; path: string }[] | undefined = [];
       skipUnreadable(`${path}/`, () => { entries = listed(src, path); });
-      if (!entries) return;
+      if (!entries || !fits(path, `${path}/`)) return;
       mkdirSync(join(dest, path), { recursive: true });
       for (const entry of entries) copyEntry(entry.path, path ? `${path}/${entry.name}` : entry.name);
     } else if (stat.isFile()) {
+      if (!fits(path, path)) return;
       mkdirSync(dirname(join(dest, path)), { recursive: true });
       if (skipUnreadable(path, () => copyFileSync(src, join(dest, path)))) files.set(path, src);
     } else {
@@ -238,10 +245,11 @@ export function copyFilteredSourceTree(
     if (stat.isDirectory()) {
       if (ancestors.has(real)) throw loopRefusal(path, [path]);
       const entries = listed(real, path);
-      if (!entries) return;
+      if (!entries || !fits(path, `${path}/`)) return;
       mkdirSync(join(dest, path), { recursive: true });
       for (const entry of entries) materialize(entry.path, `${path}/${entry.name}`, new Set([...ancestors, real]));
     } else if (stat.isFile() && (!selected || selected.has(target))) {
+      if (!fits(path, path)) return;
       mkdirSync(dirname(join(dest, path)), { recursive: true });
       skipUnreadable(path, () => copyFileSync(real, join(dest, path)));
     } else if (!stat.isFile()) {
@@ -257,6 +265,7 @@ export function copyFilteredSourceTree(
       materialize(join(root, link.target), link.path, new Set());
       continue;
     }
+    if (!fits(link.path, link.directory ? `${link.path}/` : link.path)) continue;
     mkdirSync(dirname(join(dest, link.path)), { recursive: true });
     symlinkSync(relative(dirname(join(dest, link.path)), target), join(dest, link.path), link.directory ? "dir" : "file");
   }

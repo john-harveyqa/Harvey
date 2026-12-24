@@ -36,7 +36,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { isUnreadablePathError, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
+import { isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
@@ -412,8 +412,13 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
     const physicalRoot = realpathSync.native(root);
     const dirs = await _dirGlob({ cwd: root, patterns: expandable, gitignore: false });
     const inside = dirs.filter((dir) => {
-      const physical = realpathSync.native(resolve(root, dir));
-      return physical === physicalRoot || physical.startsWith(`${physicalRoot}/`);
+      try {
+        const physical = realpathSync.native(resolve(root, dir));
+        return physical === physicalRoot || physical.startsWith(`${physicalRoot}/`);
+      } catch (error) {
+        if (pathIsTooLong(resolve(root, dir))) throw error;
+        return false;
+      }
     });
     // A key whose static base is inside can still match a folder that is a link out (367-S1-4); knip would read it and
     // load its plugin configuration files, so the configuration is refused rather than noted, and the link is no member.

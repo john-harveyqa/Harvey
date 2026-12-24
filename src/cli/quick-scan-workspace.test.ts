@@ -67,7 +67,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("M9 workspace assessment at quick-
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
 
-// GitLab #3378: linked entries in a workspace folder. The harness ends a scan at its CPU bound.
+// GitLab #3378: linked entries in a workspace folder. Each row is time-bounded.
 describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick scan over linked entries in a workspace folder (GitLab #3378)", () => {
   it("completes", async () => {
     const target = mkdtempSync(join(tmpdir(), "harvey-link-pair-"));

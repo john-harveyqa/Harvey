@@ -185,7 +185,7 @@ describe("a containment check judges a path by its real path (GitLab #3378)", ()
 
 });
 
-// Each row is bounded by the engine's script timeout, so a walk that does not finish fails the row and the run goes on.
+// Each row is time-bounded.
 describe("a walk completes over linked entries (GitLab #3378)", () => {
   const paired = (): string => {
     const { target } = folders();

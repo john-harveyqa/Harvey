@@ -478,7 +478,7 @@ describe("the gate (#1451)", () => {
     expect(findBannedStatSites(readSourceFiles(REPO_ROOT, paths))).toEqual([]);
   });
 
-  // GitLab #3378: only the native form answers with where the operating system goes.
+  // GitLab #3378: Harvey uses one real-path call everywhere.
   it("reports every spelling of a real-path call that is not the native one", () => {
     const planted = [
       { path: "src/a.ts", text: "import { realpathSync } from \"node:fs\";\nrealpathSync(p);\n" },
