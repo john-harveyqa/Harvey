@@ -28,7 +28,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { blankProse, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord } from "./review-egress-prose.js";
+import { blankProse, dotenvValues, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord } from "./review-egress-prose.js";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
 import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
 
@@ -108,7 +108,8 @@ function pullRequestOf<K extends string, T>(data: unknown, pr: number): Record<K
 // shows the text around the match with every match hidden. The rules sit on top of redactSecrets, whose
 // recall covers only the shapes it knows and this environment's own values (519-S2-1). A credential name
 // followed by `=` or `:` and a value, a credential-named environment read, and a run redactSecrets hides
-// are refused whatever the value, with the rest of the line hidden. Four fix rounds each found a value
+// are refused whatever the value, with the rest of the line hidden. So is a value after a dotenv file name
+// and a colon (GitLab #3414, dotenvValues). Four fix rounds each found a value
 // the next exemption let through (519-S3-1 to 519-S5-1), so the one exemption is a file named with its line
 // (isFileLineReference), and the constructs src/review-egress-prose.ts blanks because they leave no
 // room for a value (GitLab #3355); any other refused finding is reworded to name the identifier in
@@ -149,8 +150,9 @@ function replaceLocalPaths(text: string, afterEscape = true): { text: string; co
   return { text: out, count };
 }
 
-// `core` is where the matched value ends; `to` also covers the rest of the line a rule hides.
-interface Hit { from: number; to: number; rule: string; core?: number }
+// `core` is where the matched value ends; `to` also covers the rest of the line a rule hides. `name` is where the
+// name that made it a value starts, for the rules that read one.
+interface Hit { from: number; to: number; rule: string; core?: number; name?: number }
 const HELD_VALUE = "this environment's credential value";
 
 // An environment read whose own name is a credential name (`process.env.API_KEY`, `os.getenv("API_KEY")`),
@@ -269,9 +271,10 @@ function credentialHits(asWritten: string, secrets: readonly string[], clean: (f
       // value opens an assignment of its own, so the search goes on from the value's start (226-S3-2).
       if (!credentialName(m[2]!)) { re.lastIndex = Math.max(from, m.index + 1); continue; }
       if (isFileLineReference(text, m, clean)) continue;
-      hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value", core: to });
+      hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value", core: to, name: m.indices![2]![0] });
     }
   }
+  for (const value of dotenvValues(asWritten, below)) hits.push({ ...value, rule: "value after a dotenv file name" });
   for (const m of text.matchAll(ENV_NAMED)) {
     if (credentialName(m.slice(1).find((g) => g !== undefined)!)) hits.push({ from: m.index, to: lineEnd(text, m.index), rule: "credential-named environment read", core: m.index + m[0].length });
   }
@@ -324,6 +327,25 @@ function excerpts(text: string, hits: Hit[], shown: { from: number; to: number }
   });
 }
 
+// 283-R1-1: a local path is replaced whole, its file name with it, so a value written after `<path>/.env:` was
+// posted beside the placeholder. This reading cuts each path to a stand-in folder and its last name, and reports
+// the rules that fire on a name standing in one. It only ever refuses.
+function rulesNamedInPaths(body: string, secrets: readonly string[], below: boolean): string[] {
+  const spans: [number, number][] = [];
+  let shift = 0;
+  const cut = body.replace(localPathRe(false), (path: string, at: number) => {
+    const sign = path.search(/[:=]/);
+    const name = `p/${path.slice(path.lastIndexOf("/", sign < 0 ? path.length : sign) + 1)}`;
+    spans.push([at + shift, at + shift + name.length]);
+    shift += name.length - path.length;
+    return name;
+  });
+  if (!spans.length) return [];
+  const inPath = new Uint8Array(cut.length);
+  for (const [from, to] of spans) inPath.fill(1, from, to);
+  return credentialHits(cut, secrets, ALWAYS_CLEAN, below).hits.filter((h) => h.name !== undefined && inPath[h.name]).map((h) => h.rule);
+}
+
 // Every body made publishable or the whole run refused: paths replaced, credential shapes refused.
 // A held value that holds a quote, a backslash or a line break is written differently inside quoted
 // JSON, so its escaped form is held as well (GitLab #3271).
@@ -331,9 +353,9 @@ function withEscapedForms(secrets: readonly string[]): string[] {
   return [...new Set(secrets.flatMap((s) => [s, JSON.stringify(s).slice(1, -1)]))];
 }
 
-// The three rules that judge text by the words around it. A key prefix, a key-length run, a held value
+// The four rules that judge text by the words around it. A key prefix, a key-length run, a held value
 // and an unlocated redaction are never lifted.
-const LIFTABLE = new Set(["credential-named value", "credential-named environment read", "credential pattern"]);
+const LIFTABLE = new Set(["credential-named value", "credential-named environment read", "credential pattern", "value after a dotenv file name"]);
 
 // The hits left once the override's phrases are read. A phrase releases one hit only where one occurrence
 // of it names everything that rule would hide there (bar the quote and comma that close a JSON string)
@@ -405,6 +427,13 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     const bareRead = seen?.text ?? read;
     if (secrets.some((s) => s !== "" && body.includes(s) && !read.includes(s)) || withStrippedHeld(secrets, true).some((s) => s !== "" && bare.includes(s) && !bareRead.includes(s))) {
       refused.push(`  ${id}: ${HELD_VALUE}, in text a local-path replacement had cut; no excerpt is shown`);
+      lifted.push([]);
+      return text;
+    }
+    // No excerpt and no override: an excerpt cut from the other readings would not have this value hidden.
+    const inPaths = [...new Set([body, bare].flatMap((b) => rulesNamedInPaths(b, secrets, !laidOut)))];
+    if (inPaths.length) {
+      refused.push(`  ${id}: ${inPaths.join(", ")}, after a name in a local path; no excerpt is shown`);
       lifted.push([]);
       return text;
     }
