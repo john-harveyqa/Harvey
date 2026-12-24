@@ -87,16 +87,20 @@ const clientGate = (nextShape: string): Gate => ({ taxonomy, evidence, file, sou
   return detectPerfCodeFindings(own, "vite").some((f) => f.taxonomy === taxonomy) ? [NOT_THIS_FILE] : [];
 };
 
-// An app old enough that any barrel import left in the file is reported, so the code is read before any manifest.
+// An app old enough that every barrel import is reported, whatever the manifests say.
 const OLD_NEXT: SourceInput = { path: "package.json", text: '{"dependencies":{"next":"13.0.0"}}' };
 
-const barrelGate: Gate = ({ taxonomy, file, emitted, sources }) => {
-  // The file alone: a next.config that names the package is not a code fix, and the version rows below still apply to it.
-  const code = sources.filter((s) => s.path === file);
-  if (!detectPerfCodeFindings([...code, OLD_NEXT]).some((f) => f.taxonomy === taxonomy && fileOfLocation(f.location) === file)) return [];
+const barrelGate: Gate = ({ taxonomy, file, emitted, sources, delivered }) => {
   const rows = named(notRunRows(emitted.filter((f) => f.taxonomy === "M7 — Barrel-import check next version unread")));
-  // A detector row naming why stays first; the sentence follows it.
-  return nextVersionSettled(sources, file) ? rows : [...rows, NEXT_UNSETTLED];
+  const settled = nextVersionSettled(sources, file);
+  // A not-run row withholds whatever the code says: no file was read, so a moved import could not be seen.
+  if (rows.length > 0) return settled ? rows : [...rows, NEXT_UNSETTLED];
+  if (settled) return [];
+  // No row, yet the check may be silent for every file: read them all as an old app would.
+  const code = sources.filter((s) => !/(^|\/)(package\.json|next\.config\.[cm]?[jt]s)$/.test(s.path));
+  const listed = new Set(delivered.filter((d) => d.taxonomy === taxonomy).map((d) => fileOfLocation(d.location)));
+  listed.delete(file);
+  return detectPerfCodeFindings([...code, OLD_NEXT]).some((f) => f.taxonomy === taxonomy && !listed.has(fileOfLocation(f.location))) ? [NEXT_UNSETTLED] : [];
 };
 
 const OWN_SOURCE = "it reads only the source files; no framework, project setting or manifest fact decides whether it reports";

@@ -210,7 +210,7 @@ describe("another package's next does not cover an app that dropped its own (#33
   });
 });
 
-describe("a barrel import is judged by the code before any manifest (#3334)", () => {
+describe("a barrel import in a shared package or beside a manifest that does not parse (#3334)", () => {
   const root = pkg({}, { workspaces: ["apps/*", "packages/*"] });
   const uses = (dependencies: Record<string, string>): string => pkg({ ...dependencies, "@x/ui": "workspace:*" });
   const at = (app: string, code = barrel): Files => ({
@@ -228,14 +228,14 @@ describe("a barrel import is judged by the code before any manifest (#3334)", ()
     expect(await statuses(found, [at(app), at(app, nothing), at(app, subpath), at(uses({ next: "14.2.0" }))])).toEqual(["persistent", "resolved", "resolved", "resolved"]);
   });
 
-  it("withholds while an override may change the installed next, and still closes a code fix", async () => {
+  it("withholds while an override may change the installed next, even once the import is gone", async () => {
     const app = uses({ next: "13.4.0" });
     const overridden = (code = barrel): Files => ({ ...at(app, code), "package.json": pkg({}, { workspaces: ["apps/*", "packages/*"], overrides: { next: "15.0.0" } }) });
     const found = perf("next")(sources(at(app))).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
     const row = await judged(found, overridden());
     expect(row.status).toBe("unverifiable");
     expect(row.detail).toContain("the Next version this check depends on could not be settled from the package.json files");
-    expect(await statuses(found, [overridden(nothing)])).toEqual(["resolved"]);
+    expect(await statuses(found, [overridden(nothing)])).toEqual(["unverifiable"]);
   });
 
   it("closes a code fix beside a package.json that does not parse", async () => {
@@ -263,8 +263,8 @@ describe("a next.config is not a code fix while the version is unsettled (#3334)
     ["an overridden version and a sibling app's config", "13.4.0", overridden, sibling],
     ["a `latest` version and a config that only mentions it in a comment", "latest", pkg({}), comment],
     ["a `latest` version and a sibling app's config", "latest", pkg({}), sibling],
-  ])("withholds an unchanged import under %s, and closes once it is removed", async (_name, version, root, config) => {
-    expect(await statuses(raised(), [at(version, config, root), at(version, config, root, nothing)])).toEqual(["unverifiable", "resolved"]);
+  ])("withholds under %s, with the import unchanged or removed", async (_name, version, root, config) => {
+    expect(await statuses(raised(), [at(version, config, root), at(version, config, root, nothing)])).toEqual(["unverifiable", "unverifiable"]);
   });
 
   it("closes a config fix under a version it can read", async () => {
@@ -281,6 +281,37 @@ it("follows a long chain of dependent packages without overflowing the stack (#3
     }));
   expect(nextVersionSettled(chain({ next: "15.0.0" }), "p0/x.tsx")).toBe(true);
   expect(nextVersionSettled(chain({}), "p0/x.tsx")).toBe(false);
+});
+
+// The import leaves the finding's file for a new one. Silence at the old file is not a fix in any of these states.
+describe("a barrel import moved to another file does not read as fixed (#3334)", () => {
+  const old = pkg({ next: "13.4.0" });
+  const single = (manifest: string, root?: string): Files => ({ "package.json": root ?? manifest });
+  const two = (manifest: string): Files => ({ "package.json": pkg({}), "apps/a/package.json": manifest, "apps/b/package.json": old, "apps/b/app/page.tsx": nothing });
+  const shared = (app: string, listed: boolean): Files => ({
+    "package.json": pkg({}, { workspaces: ["apps/*", "packages/*"] }),
+    "apps/web/package.json": listed ? pkg({ next: app, "@x/ui": "workspace:*" }) : pkg({ next: app }),
+    "apps/web/app/page.tsx": nothing,
+    "packages/ui/package.json": pkg({ react: "18.2.0" }, { name: "@x/ui" }),
+  });
+  const override = { overrides: { next: "13.4.0" } };
+  const states: [string, string, Files, Files][] = [
+    ["an overridden version", "", single(old), single(pkg({ next: "13.4.0" }, override))],
+    ["a `latest` version", "", single(old), single(pkg({ next: "latest" }))],
+    ["an override beside an app old enough to be read", "apps/a/", two(old), { ...two(old), "apps/a/package.json": pkg({ next: "13.4.0" }, override) }],
+    ["a manifest that does not parse", "", single(old), single('{"dependencies":{"next":"13.4.0",}}')],
+    ["a dropped next declaration", "", single(old), single(vite)],
+    ["a shared package its app lists", "packages/ui/", shared("13.4.0", true), shared("13.4.0", true)],
+    ["a shared package no manifest lists", "packages/ui/", shared("13.4.0", false), shared("13.4.0", false)],
+    ["a shared package no manifest lists, its app upgraded", "packages/ui/", shared("13.4.0", false), shared("14.2.0", false)],
+  ];
+  const moves: [string, string][] = [["a split-out component", "app/Split.tsx"], ["an icons module", "lib/icons.tsx"]];
+
+  it.each(states.flatMap((state) => moves.map((move) => [...state, ...move] as const)))("under %s: to %s", async (_state, dir, raised, after, _move, to) => {
+    const page = `${dir}app/page.tsx`;
+    const found = perf("next")(sources({ ...raised, [page]: barrel })).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
+    expect(await statuses(found, [{ ...after, [page]: nothing, [`${dir}${to}`]: barrel }])).toEqual(["unverifiable"]);
+  });
 });
 
 // The open gap the registry records for env-schema: no approved sentence is true for it, so it reads as it did before.
