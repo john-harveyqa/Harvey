@@ -32,7 +32,7 @@ export const LIMIT = 100;
 };
 
 describe("stubExportedFunctions", () => {
-  const variants = stubExportedFunctions(calc);
+  const variants = stubExportedFunctions(calc).variants;
 
   it("stubs every exported function shape (declaration, concise arrow, block arrow) and nothing else", () => {
     // helper (not exported), typed (no body), LIMIT (not a function) are all skipped.
@@ -273,13 +273,13 @@ describe("M8-P-DELETION-SURVIVING calibration pair (executed, not recorded)", ()
   });
 
   it("the planted test STILL passes with logAuditEvent's body deleted — survival proven by execution", () => {
-    const stub = stubExportedFunctions(auditLog).find((v) => v.exportName === "logAuditEvent")!;
+    const stub = stubExportedFunctions(auditLog).variants.find((v) => v.exportName === "logAuditEvent")!;
     expect(runSuite(auditLogTest.text, execModule(stub.stubbedText, () => ({})))).toEqual({ passed: 1, failed: 0 });
   });
 
   it("contrast: discount's weak test does NOT survive deletion (weak per Stryker, but assertion-backed)", () => {
     expect(runSuite(discountTest.text, execModule(discount.text, () => ({})))).toEqual({ passed: 1, failed: 0 });
-    const stub = stubExportedFunctions(discount).find((v) => v.exportName === "applyDiscount")!;
+    const stub = stubExportedFunctions(discount).variants.find((v) => v.exportName === "applyDiscount")!;
     expect(runSuite(discountTest.text, execModule(stub.stubbedText, () => ({})))).toEqual({ passed: 0, failed: 1 });
   });
 
@@ -335,12 +335,12 @@ module.exports.again = run;
   };
 
   it("stubs what module.exports and exports.name hand out, each body once, and nothing private", () => {
-    const variants = stubExportedFunctions(engine);
+    const variants = stubExportedFunctions(engine).variants;
     expect(variants.map((v) => v.exportName)).toEqual(["run", "halt", "go", "wait", "later"]);
     expect(variants[0]!.stubbedText).toContain("function run(a) { return undefined; }");
     expect(variants[4]!.stubbedText).toContain("exports.later = (x) => (undefined);");
-    expect(stubExportedFunctions({ path: "one.cjs", text: "module.exports = function one() { return 1; };" }).map((v) => v.exportName)).toEqual(["one"]);
-    expect(stubExportedFunctions({ path: "chain.js", text: "function f() { return 1; }\nexports = module.exports = { f };" }).map((v) => v.exportName)).toEqual(["f"]);
+    expect(stubExportedFunctions({ path: "one.cjs", text: "module.exports = function one() { return 1; };" }).variants.map((v) => v.exportName)).toEqual(["one"]);
+    expect(stubExportedFunctions({ path: "chain.js", text: "function f() { return 1; }\nexports = module.exports = { f };" }).variants.map((v) => v.exportName)).toEqual(["f"]);
   });
 
   it("counts a __tests__ file as covering through its require path, at the top or inside a test", () => {
@@ -440,7 +440,7 @@ describe("reach of a left-out member link (#3316)", () => {
 describe("CommonJS export names (#3311)", () => {
   it("takes a name only from an identifier or a string literal that spells one", () => {
     const text = `module.exports = { "plain": () => 1, "two words": () => 2, "line\\nbreak": () => 3, ["computed"]: () => 4, [\`t\`]: () => 5, 7: () => 6, ok() { return 7; } };`;
-    expect(stubExportedFunctions({ path: "names.js", text }).map((v) => v.exportName)).toEqual(["plain", "ok"]);
+    expect(stubExportedFunctions({ path: "names.js", text }).variants.map((v) => v.exportName)).toEqual(["plain", "ok"]);
   });
 });
 

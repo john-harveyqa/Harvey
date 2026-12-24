@@ -41,12 +41,8 @@ interface StubVariant {
   stubbedText: string;
 }
 
-export function stubExportedFunctions(file: SourceInput): StubVariant[] {
-  return readExports(file).variants;
-}
-
 // GitLab #3451: the stubs a file yields, and whether it exports anything that may run code and got none.
-function readExports(file: SourceInput): { variants: StubVariant[]; unread: boolean } {
+export function stubExportedFunctions(file: SourceInput): { variants: StubVariant[]; unread: boolean } {
   const sf = parse(file.path, file.text);
   const out: StubVariant[] = [];
   const splice = (start: number, end: number, replacement: string) => file.text.slice(0, start) + replacement + file.text.slice(end);
@@ -389,7 +385,7 @@ export function runStubCheck(files: SourceInput[], runTests: StubTestRunner, lin
     if (!PARSEABLE.test(file.path) || isTestFile(file.path)) continue;
     const tests = coveringTests(file.path, files);
     if (tests.length === 0) continue;
-    const { variants, unread } = readExports(file);
+    const { variants, unread } = stubExportedFunctions(file);
     if (variants.length === 0 || unread) unchecked.push({ file: file.path, stubbed: variants.length });
     for (const v of variants) {
       const receipt = runTests({ file: file.path, exportName: v.exportName, stubbedText: v.stubbedText }, tests);
