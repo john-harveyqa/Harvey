@@ -228,6 +228,16 @@ describe("a barrel import is judged by the code before any manifest (#3334)", ()
     expect(await statuses(found, [at(app), at(app, nothing), at(app, subpath), at(uses({ next: "14.2.0" }))])).toEqual(["persistent", "resolved", "resolved", "resolved"]);
   });
 
+  it("withholds while an override may change the installed next, and still closes a code fix", async () => {
+    const app = uses({ next: "13.4.0" });
+    const overridden = (code = barrel): Files => ({ ...at(app, code), "package.json": pkg({}, { workspaces: ["apps/*", "packages/*"], overrides: { next: "15.0.0" } }) });
+    const found = perf("next")(sources(at(app))).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
+    const row = await judged(found, overridden());
+    expect(row.status).toBe("unverifiable");
+    expect(row.detail).toContain("the Next version this check depends on could not be settled from the package.json files");
+    expect(await statuses(found, [overridden(nothing)])).toEqual(["resolved"]);
+  });
+
   it("closes a code fix beside a package.json that does not parse", async () => {
     const found = perf("next")(sources(at(uses({ next: "13.4.0" })))).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
     expect(await statuses(found, [at('{"dependencies":{"next":"13.4.0",}}', nothing)])).toEqual(["resolved"]);

@@ -1895,13 +1895,14 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
 }
 
 /**
- * False when the barrel check's silence on `file` says nothing (GitLab #3334): a package.json does not parse, or no
- * declaration of `next` covers the file. Its own or the root package.json covers it, and so does a package that depends
+ * False when the barrel check's silence on `file` says nothing (GitLab #3334): a package.json does not parse, a
+ * written `next` value was withheld as possibly not the installed one, or no declaration of `next` covers the file. Its own or the root package.json covers it, and so does a package that depends
  * on its package by name (a shared package declares none). Another manifest in the tree does not: an app that dropped
  * `next` would borrow a sibling's or an example's.
  */
 export function nextVersionSettled(files: SourceInput[], file: string): boolean {
-  if (lowestNextVersion(files).unparsed) return false;
+  const { unparsed, unread } = lowestNextVersion(files);
+  if (unparsed || unread.override.length > 0 || unread["root-manifest"].length > 0 || unread.optional.length > 0) return false;
   const manifests = files.filter((f) => /(^|\/)package\.json$/.test(f.path));
   const owners = manifests.filter((m) => file.startsWith(m.path.slice(0, -"package.json".length))).sort((a, b) => b.path.length - a.path.length);
   const read = (m: SourceInput): { name?: string; needs: string[] } => {

@@ -94,7 +94,8 @@ const barrelGate: Gate = ({ taxonomy, file, emitted, sources }) => {
   const code = sources.filter((s) => s.path === file || /(^|\/)next\.config\.[cm]?[jt]s$/.test(s.path));
   if (!detectPerfCodeFindings([...code, OLD_NEXT]).some((f) => f.taxonomy === taxonomy && fileOfLocation(f.location) === file)) return [];
   const rows = named(notRunRows(emitted.filter((f) => f.taxonomy === "M7 — Barrel-import check next version unread")));
-  return rows.length > 0 || nextVersionSettled(sources, file) ? rows : [NEXT_UNSETTLED];
+  // A detector row naming why stays first; the sentence follows it.
+  return nextVersionSettled(sources, file) ? rows : [...rows, NEXT_UNSETTLED];
 };
 
 const OWN_SOURCE = "it reads only the source files; no framework, project setting or manifest fact decides whether it reports";
