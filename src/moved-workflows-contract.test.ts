@@ -31,6 +31,8 @@ interface Row {
   readonly upload: Upload | null;
   /** The command step's exact env, or null for a step that carries none (GitLab #2863). */
   readonly env: Readonly<Record<string, string>> | null;
+  /** The reviewed `container.options`, where the job needs more than `--init` (GitLab #3296). */
+  readonly containerOptions?: string;
 }
 
 const WRAPPER = "$AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'";
@@ -91,6 +93,8 @@ const ROWS: readonly Row[] = [
     ],
     upload: { name: "coverage-light-${{ github.sha }}", path: "coverage/", retention: 30 },
     env: null,
+    // GitLab #3296: without the memory, swap and process caps a runaway test takes the runner and the log with it.
+    containerOptions: "--init --memory=14g --memory-swap=14g --pids-limit=8192",
   },
   {
     file: "semgrep-fixture-drift.yml",
@@ -170,7 +174,7 @@ function problems(text: string, row: Row): string[] {
   if (job["runs-on"] !== "ubuntu-24.04") out.push("the job does not run on ubuntu-24.04");
   if ("if" in job) out.push("the job carries an if");
   if (job["timeout-minutes"] !== row.timeout) out.push(`timeout-minutes is not ${row.timeout}`);
-  if (JSON.stringify(job.container) !== JSON.stringify({ image: "node:24.19.0-bookworm", options: "--init" })) out.push("the container is not exactly the pinned node image with --init");
+  if (JSON.stringify(job.container) !== JSON.stringify({ image: "node:24.19.0-bookworm", options: row.containerOptions ?? "--init" })) out.push("the container is not exactly the pinned node image with its reviewed options");
   const steps = Array.isArray(job.steps) ? job.steps.map(obj) : [];
   if (steps.length !== (row.upload ? 4 : 3)) { out.push(`the job has ${steps.length} steps, expected ${row.upload ? 4 : 3}`); return out; }
   steps.forEach((step, i) => { if (i !== 2 && "env" in step) out.push(`step ${i + 1} carries env`); });
@@ -288,6 +292,13 @@ describe("the six workflows moved from GitLab (GitLab #2852)", () => {
       expect(problems(plant(row, "    shell: bash\n", '    shell: "true {0}"\n'), row).join("\n")).toContain("the workflow defaults are not exactly");
       const job = plant(row, "    timeout-minutes: 30\n", '    timeout-minutes: 30\n    defaults:\n      run:\n        shell: "true {0}"\n');
       expect(problems(job, row).join("\n")).toContain("job keys are");
+    });
+
+    it("a container cap dropped from coverage-light (GitLab #3296)", () => {
+      const row = byFile("coverage-light.yml");
+      for (const limit of ["--memory=14g", "--memory-swap=14g", "--pids-limit=8192"]) {
+        expect(problems(plant(row, ` ${limit}`, ""), row).join("\n"), limit).toContain("the container is not exactly the pinned node image with its reviewed options");
+      }
     });
 
     it("a changed cron minute", () => {
