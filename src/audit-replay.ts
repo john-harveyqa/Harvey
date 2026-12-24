@@ -32,7 +32,7 @@ export interface AuditReplayBinding {
   engine: { revision: string; sha256: string };
   effectiveConfig: Record<string, unknown>;
   configSha256: string;
-  /** SHA-256 of the retained effectiveness section (GitLab #3336). Every receipt seals the binding, so a bundle that declares it cannot lose or swap the member and read as one that never had it. */
+  /** SHA-256 of the retained effectiveness section (GitLab #3336). Every receipt seals the binding, so dropping or swapping the member of a bundle that declares it fails the replay. */
   effectivenessSha256?: string;
 }
 
