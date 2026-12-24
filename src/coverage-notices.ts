@@ -12,8 +12,9 @@
 // becomes required, and an undeclared notice fails the tests and validateFindings (GitLab#3048).
 
 import { findingModule } from "../report-template/dispositions.mjs";
-import { moduleOfFinding } from "./audit-coverage.js";
+import { moduleOfFinding, printedTreeName } from "./audit-coverage.js";
 import type { CoverageClass, CoverageNotice, CoverageRow, Finding } from "./findings.js";
+import { heldCredentials } from "./secret-redact.js";
 
 /** A notice as a producer declared it: the class decides what it does to a row. */
 export interface DeclaredNotice { id?: string; text: string; class: CoverageClass }
@@ -89,7 +90,10 @@ export const NOTICE_FALLBACK_ID = "COVERAGE-NOTICE-00";
  * demotes every row it landed on), so this row adds none of its own, and it is never matched to a row itself.
  */
 export function noticeFallbackDisclosure(unmatched: readonly UnmatchedNotice[]): Finding {
-  const list = unmatched.map((notice) => `${notice.id} (module ${notice.module}; instance \`${notice.instance}\` matched no coverage row)`).join("; ");
+  const held = heldCredentials();
+  // The id ends with the raw app name, so both are written as a row's label is.
+  const printed = (name: string): string => printedTreeName(name, held);
+  const list = unmatched.map((notice) => `${printed(notice.id)} (module ${notice.module}; instance \`${notice.id.includes("@") ? printed(notice.instance) : notice.instance}\` matched no coverage row)`).join("; ");
   return {
     id: NOTICE_FALLBACK_ID,
     title: `${unmatched.length} coverage notice(s) applied to every row of their module — the instance they name matched no row`,

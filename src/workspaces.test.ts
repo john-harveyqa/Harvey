@@ -386,3 +386,78 @@ describe("workspacePackages (the import-graph view of the same members)", () => 
     ).toEqual([]);
   });
 });
+
+describe("workspace patterns are the audited repository's text (GitLab#3372)", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  function repo(workspaces: string[], folders: readonly string[]): string {
+    const root = mkdtempSync(join(tmpdir(), "harvey-glob-"));
+    dirs.push(root);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces }));
+    for (const folder of folders) {
+      mkdirSync(join(root, folder), { recursive: true });
+      writeFileSync(join(root, folder, "package.json"), "{}");
+    }
+    return root;
+  }
+  const members = (root: string): string[] => discoverWorkspaceInventory(root).packages.map((p) => p.dir).filter((dir) => dir !== ".").sort();
+
+  it.each([
+    ["a/*", ["a/ab", "a/b", "a/ba", "a/bb"]],
+    ["a/?b", ["a/ab", "a/bb"]],
+    ["a/[a]*", ["a/ab"]],
+    ["a/[!a]*", ["a/b", "a/ba", "a/bb"]],
+    ["a/{ab,b?}", ["a/ab", "a/ba", "a/bb"]],
+    ["a/{b}", []],
+    ["a/*b*", ["a/ab", "a/b", "a/ba", "a/bb"]],
+    ["a/b*b", ["a/bb"]],
+    ["**/**/ba", ["a/ba"]],
+  ])("expands %s", (glob, expected) => {
+    expect(members(repo([glob], ["a/ab", "a/b", "a/ba", "a/bb"]))).toEqual(expected);
+  });
+
+  // Bounded time on a long name (GitLab#3372).
+  it("matches a wildcard pattern against a long folder name in bounded time", () => {
+    const root = repo([`a/${"*a".repeat(4)}*b`], [`a/${"a".repeat(200)}`]);
+    const started = performance.now();
+    expect(members(root)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("stops at the work limit and records the patterns it did not finish", () => {
+    const globs = Array.from({ length: 40 }, (_unused, i) => `a/*${"a".repeat(480)}${i}`);
+    const root = repo(globs, Array.from({ length: 60 }, (_unused, i) => `a/${"a".repeat(195)}${i}`));
+    const reasons = discoverWorkspaceInventory(root).observations.flatMap((row) => row.kind === "invalid-glob" ? [row.reason] : []);
+    expect(reasons).toContain("expanding the workspace patterns reached the work limit");
+  });
+});
+
+describe("a pnpm-workspace.yaml that declares no packages (GitLab#3384)", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  function repo(yaml: string): string {
+    const root = mkdtempSync(join(tmpdir(), "harvey-settings-"));
+    dirs.push(root);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: ["apps/*"] }));
+    writeFileSync(join(root, "pnpm-workspace.yaml"), yaml);
+    for (const app of ["apps/api", "apps/web"]) {
+      mkdirSync(join(root, app), { recursive: true });
+      writeFileSync(join(root, app, "package.json"), "{}");
+    }
+    return root;
+  }
+
+  it.each(["onlyBuiltDependencies:\n  - esbuild\n", "# settings\n"])("falls back to package.json#workspaces for %j", (yaml) => {
+    const root = repo(yaml);
+    expect(discoverTargets(root).apps.map((a) => a.name)).toEqual(["apps/api", "apps/web"]);
+    expect(discoverWorkspaceInventory(root).declarationSource).toBe("package.json#workspaces");
+  });
+
+  it.each(["packages: apps/*\n", "packages:\n", "- apps/*\n"])("still reports the declaration error for %j", (yaml) => {
+    expect(discoverWorkspaceInventory(repo(yaml)).observations).toContainEqual(expect.objectContaining({ kind: "invalid-glob", reason: "pnpm-workspace.yaml#packages must be a string array" }));
+  });
+});
