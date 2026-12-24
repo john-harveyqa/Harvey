@@ -27,12 +27,12 @@
 // independently confirms exploitability in the scanned codebase (not just a version overlap), set
 // exploitabilityVerified: true on that finding so it grades correctly.
 
-import { lockfileImporters, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
+import { entryAnswer, lockfileImporters, namesPnpmfile, pnpmImporterKeys, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, posix } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 import { collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmRegistryKey, reportVersions } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
@@ -1300,6 +1300,10 @@ export interface OsvInputInventory {
     disposition: "selected" | "covered" | "unselected" | "unsupported" | "missing-input" | "not-applicable";
     reason: string;
     selectedBy?: string;
+    /** GitLab #3322: covered only by an importer the line pattern does not read. */
+    inlineImporter?: true;
+    /** GitLab #3322: a pnpm lockfile's: a pnpmfile hook may apply with nothing in the lockfile to say so. */
+    hookMayApply?: true;
     resolvedPackages?: string[];
     unresolvedPackages?: string[];
     workspacePackages?: string[];
@@ -1411,7 +1415,7 @@ function legacyPeerDepsAssignments(text: string): string[] {
 }
 
 /** Inventory the already prepared target. Selection preserves OSV's precedence per directory. */
-export function inventoryOsvInputs(dir: string, paths: readonly string[] = readRecursiveSafe(dir)): OsvInputInventory {
+export function inventoryOsvInputs(dir: string, paths: readonly string[] = readRecursiveSafe(dir), unread: readonly string[] = []): OsvInputInventory {
   const listed = paths.filter((path) => OSV_INPUT_NAME.test(basename(path)) && !inGeneratedOnlyTree(path)).sort();
   // GitLab #2174: a lockfile that is a link out of the target or a FIFO is not read (the scan context names it in
   // M1-ALIAS-00); before, the link's outside file was inventoried and a FIFO hung the scan.
@@ -1444,6 +1448,19 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
       } catch { /* The invocation reports an unreadable selected lockfile below. */ }
     }
   }
+  // The line pattern above reads a key only where its line ends at the colon. The document is parsed for the rest only
+  // when a manifest is otherwise unaccounted for, once for each pnpm lockfile.
+  let writtenInline: Map<string, string> | undefined;
+  const inlineImporter = (manifest: string): string | undefined => {
+    writtenInline ??= new Map([...selected.values()].filter((lock) => basename(lock) === "pnpm-lock.yaml")
+      .flatMap((lock) => pnpmImporterKeys(textByPath.get(lock)!).flatMap((key): [string, string][] => {
+        const path = join(dirname(lock), key, "package.json");
+        // recordFor finds an entry by the member's directory from the lockfile, or `./` and that, and no other spelling.
+        const at = posix.relative(posix.dirname(lock), posix.dirname(path)) || ".";
+        return key === at || key === `./${at}` ? [[path, lock]] : [];
+      })));
+    return writtenInline.get(manifest);
+  };
   const inputs: OsvInputInventory["inputs"] = candidates.map((path) => {
     const text = textByPath.get(path)!;
     const own = selected.get(dirname(path));
@@ -1508,9 +1525,93 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
     if (sections.every((section) => !pkg[section] || Object.keys(pkg[section] as object).length === 0)) {
       return { ...base, disposition: "not-applicable", reason: "No external dependency declarations or selected lockfile in this manifest root." };
     }
-    return { ...base, disposition: "missing-input", reason: "Not assessed: this manifest has no selected supported lockfile or recorded workspace importer; manifest ranges are not resolved versions." };
+    return { ...base, disposition: "missing-input", reason: NO_LOCKFILE_REASON };
   });
+  for (const input of inputs) {
+    if (input.disposition === "selected" && basename(input.path) === "pnpm-lock.yaml" && pnpmHookMayApply(dir, paths, unread, input.path)) input.hookMayApply = true;
+  }
+  countInlineImporters(inputs, textByPath, inlineImporter);
   return { schema: 1, inputs, sha256: inputHash(JSON.stringify(inputs)) };
+}
+
+const NO_LOCKFILE_REASON = "Not assessed: this manifest has no selected supported lockfile or recorded workspace importer; manifest ranges are not resolved versions.";
+
+/**
+ * GitLab #3322: counts a manifest's inline importer (`apps/a: {}`) where something then stands for every declaration
+ * its entry does not list: a drift row, because no override, hook or ignored optional dependency may account for it.
+ * Where every unlisted declaration may be accounted for, the manifest stays as it was, with the missing-lockfile row
+ * and the checks that read a manifest no lockfile covers.
+ */
+function countInlineImporters(inputs: OsvInputInventory["inputs"], textByPath: ReadonlyMap<string, string>, inlineImporter: (manifest: string) => string | undefined): void {
+  const candidates = inputs.flatMap((input, index) => {
+    const lockfile = input.disposition === "missing-input" && input.reason === NO_LOCKFILE_REASON ? inlineImporter(input.path) : undefined;
+    return lockfile ? [{ index, path: input.path, lockfile, before: input }] : [];
+  });
+  if (candidates.length === 0) return;
+  for (const { index, lockfile, before } of candidates) {
+    inputs[index] = { ...before, disposition: "covered", selectedBy: lockfile, inlineImporter: true, reason: `Resolved package assessment uses ${lockfile}; declared ranges are not counted as resolved packages.` };
+  }
+  const manifestOf = (path: string): Record<string, unknown> | undefined => {
+    try {
+      const raw: unknown = JSON.parse(textByPath.get(path) ?? "");
+      return record(raw) ? raw : undefined;
+    } catch { return undefined; }
+  };
+  const siblings = new Set(inputs.flatMap((input) => {
+    const name = input.kind === "manifest" && posix.basename(input.path) === "package.json" ? manifestOf(input.path)?.name : undefined;
+    return typeof name === "string" ? [name] : [];
+  }));
+  const read = new Map<string, { records: LockfileImporters; names: ReadonlySet<string>; hooked: boolean }>();
+  for (const { index, path, lockfile, before } of candidates) {
+    let known = read.get(lockfile);
+    if (!known) {
+      const lock = inputs.find((input) => input.path === lockfile)!;
+      read.set(lockfile, known = { records: lockfileImporters(lockfile, textByPath.get(lockfile)), names: recordedNames(lock), hooked: lock.hookMayApply === true });
+    }
+    const { records, names, hooked } = known;
+    const pkg = manifestOf(path);
+    if (!pkg) { inputs[index] = before; continue; }
+    const at = posix.relative(posix.dirname(lockfile), posix.dirname(path));
+    const answer = (name: string, range: string) => entryAnswer(records, { dir: at, name, range, ...(typeof pkg.name === "string" ? { importerName: pkg.name } : {}) });
+    // Each declaration the entry and the lockfile do not between them account for, as lockfileSyncUnits() would judge
+    // it: it compares no local or source range and no workspace sibling.
+    const pending = ["dependencies", "devDependencies", "optionalDependencies"].flatMap((section) => Object.entries(record(pkg[section]) ? pkg[section] : {})).flatMap(([name, range]) => {
+      if (typeof range !== "string") return [];
+      const said = answer(name, range);
+      const compared = !LOCAL_OR_SOURCE_SPEC.test(range.trim()) && !siblings.has(name);
+      return said.linked || (said.listed && (!compared || said.packaged || recordsName(names, name, range))) ? [] : [{ compared, explained: said.explained }];
+    });
+    const drawn = !hooked && pending.some((each) => each.compared && !each.explained);
+    if (pending.length > 0 && !drawn) inputs[index] = before;
+  }
+}
+
+// Whether a pnpmfile hook may apply at `lockfile` with nothing in the lockfile to say so (pnpm 8 and older record no
+// checksum): a `.pnpmfile*` beside it or at the root, or a setting there that names one. A settings file that is
+// present and left unread counts as naming one.
+function pnpmHookMayApply(dir: string, paths: readonly string[], unread: readonly string[], lockfile: string): boolean {
+  const folders = new Set([posix.dirname(lockfile), "."]);
+  const beside = (path: string): boolean => folders.has(posix.dirname(path));
+  const settings = (path: string): boolean => beside(path) && [".npmrc", "pnpm-workspace.yaml"].includes(posix.basename(path));
+  if ([...paths, ...unread].some((path) => beside(path) && posix.basename(path).startsWith(".pnpmfile")) || unread.some(settings)) return true;
+  return paths.filter(settings).some((path) => {
+    try { return namesPnpmfile(readFileInside(dir, join(dir, path))); } catch { return true; }
+  });
+}
+
+// The names a lockfile's packages, unresolved entries and workspace packages are recorded under.
+function recordedNames(input: OsvInputInventory["inputs"][number]): Set<string> {
+  return new Set([...(input.resolvedPackages ?? []), ...(input.unresolvedPackages ?? []), ...(input.workspacePackages ?? [])].map((identity) => /^npm:((?:@[^/@]+\/)?[^@]+)@/.exec(identity)?.[1]).filter((name): name is string => name !== undefined));
+}
+
+// Whether `names` holds a declaration under its own name, its `npm:` alias target or its `jsr:` npm-compatible name.
+function recordsName(names: ReadonlySet<string>, name: string, range: string): boolean {
+  const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(range.trim())?.[1];
+  // pnpm and Yarn record a `jsr:` dependency under its npm-compatible name @jsr/<scope>__<name>.
+  const jsrSpec = /^jsr:(.*)$/.exec(range.trim())?.[1];
+  const jsrName = jsrSpec === undefined ? undefined : /^(@[^/@]+\/[^@/]+)(?:@|$)/.exec(jsrSpec)?.[1] ?? name;
+  const jsrMapped = jsrName && /^@[^/]+\/[^/]+$/.test(jsrName) ? `@jsr/${jsrName.slice(1).replace("/", "__")}` : undefined;
+  return names.has(name) || (real !== undefined && names.has(real)) || (jsrMapped !== undefined && names.has(jsrMapped));
 }
 
 // The head of the reason notRead() writes, so DEP-OSV-00's title can name the defect without the parser's message.
@@ -1529,6 +1630,13 @@ export interface LockfileSyncUnit {
   range: string;
   /** False when the lockfile records neither the declared name nor, for an `npm:` alias, the real one. */
   recorded: boolean;
+  /**
+   * GitLab #3322: set for a lockfile that records no package and for an importer counted from its document. An
+   * unrecorded name then draws no row where an override, a hook or an ignored optional dependency may account for it.
+   */
+  quietWhenExplained?: true;
+  /** The declaring package's name, set beside `quietWhenExplained`. */
+  importerName?: string;
 }
 
 // A specifier the registry does not resolve by name: a lockfile records these under a source, not the
@@ -1549,7 +1657,7 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
   const lockfiles = new Map(inventory.inputs.flatMap((input) => input.disposition === "selected" ? [[input.path, input] as const] : []));
   const recorded = new Map<string, Set<string>>();
   for (const [path, input] of lockfiles) {
-    recorded.set(path, new Set([...(input.resolvedPackages ?? []), ...(input.unresolvedPackages ?? []), ...(input.workspacePackages ?? [])].map((identity) => /^npm:((?:@[^/@]+\/)?[^@]+)@/.exec(identity)?.[1]).filter((name): name is string => name !== undefined)));
+    recorded.set(path, recordedNames(input));
   }
   const manifests = inventory.inputs.filter((input) => input.kind === "manifest" && basename(input.path) === "package.json");
   const read = (path: string): Record<string, unknown> | undefined => {
@@ -1560,13 +1668,26 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
   };
   const parsed = new Map(manifests.map((input) => [input.path, read(input.path)] as const));
   const siblings = new Set([...parsed.values()].flatMap((manifest) => typeof manifest?.name === "string" ? [manifest.name] : []));
+  // GitLab #3322: a pnpm lockfile can parse and record no package at all (every importer `{}`), and a dependency
+  // declared beside it is still drift. npm's is left alone: an npm lockfile holding only its root's declarations is a
+  // shape the calibration target keeps as a negative.
+  const readPnpm = new Map<string, boolean>();
+  const pnpmWasRead = (path: string): boolean => {
+    const known = readPnpm.get(path) ?? (() => {
+      try {
+        return basename(path) === "pnpm-lock.yaml" && pnpmImporterKeys(readFileInside(dir, join(dir, path))).length > 0;
+      } catch { return false; }
+    })();
+    readPnpm.set(path, known);
+    return known;
+  };
   const units: LockfileSyncUnit[] = [];
   for (const input of manifests) {
     const lockfile = input.disposition === "covered" ? input.selectedBy : undefined;
     const names = lockfile ? recorded.get(lockfile) : undefined;
     const manifest = parsed.get(input.path);
-    // An empty record is a lockfile that did not parse, which the OSV invocation already discloses.
-    if (!lockfile || !names || names.size === 0 || !manifest) continue;
+    // A lockfile that did not parse is disclosed by the OSV invocation, and nothing is compared against it.
+    if (!lockfile || !names || !manifest || (names.size === 0 && !pnpmWasRead(lockfile))) continue;
     const npmLockVersion = basename(lockfile) === "package-lock.json" || basename(lockfile) === "npm-shrinkwrap.json" ? (() => {
       const raw = read(lockfile);
       return typeof raw?.lockfileVersion === "number" ? raw.lockfileVersion : 0;
@@ -1587,12 +1708,7 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
       for (const [name, range] of Object.entries(declared)) {
         if (typeof range !== "string" || LOCAL_OR_SOURCE_SPEC.test(range.trim()) || siblings.has(name)) continue;
         if (section === "peerDependencies" && record(optionalPeers[name]) && optionalPeers[name].optional === true) continue;
-        const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(range.trim())?.[1];
-        // pnpm and Yarn record a `jsr:` dependency under its npm-compatible name @jsr/<scope>__<name>.
-        const jsrSpec = /^jsr:(.*)$/.exec(range.trim())?.[1];
-        const jsrName = jsrSpec === undefined ? undefined : /^(@[^/@]+\/[^@/]+)(?:@|$)/.exec(jsrSpec)?.[1] ?? name;
-        const jsrMapped = jsrName && /^@[^/]+\/[^/]+$/.test(jsrName) ? `@jsr/${jsrName.slice(1).replace("/", "__")}` : undefined;
-        units.push({ manifest: input.path, lockfile, name, section, range, recorded: names.has(name) || (real !== undefined && names.has(real)) || (jsrMapped !== undefined && names.has(jsrMapped)) });
+        units.push({ manifest: input.path, lockfile, name, section, range, ...(input.inlineImporter || names.size === 0 ? { quietWhenExplained: true as const, ...(typeof manifest.name === "string" ? { importerName: manifest.name } : {}) } : {}), recorded: recordsName(names, name, range) });
       }
     }
   }
