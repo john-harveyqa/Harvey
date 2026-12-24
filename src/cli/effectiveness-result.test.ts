@@ -14,7 +14,7 @@ const cli = join(root, "src/cli/effectiveness-result.ts");
 
 const run = (args: readonly string[]): Promise<string> =>
   new Promise((done, fail) => {
-    execFile(process.execPath, ["--import", "tsx", cli, ...args], { cwd: root, env: cleanCiEnv(), timeout: 60_000, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) =>
+    execFile(process.execPath, ["--import", "tsx", cli, ...args], { cwd: root, env: cleanCiEnv(), timeout: 25_000, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) =>
       error ? fail(new Error(`${error.message}\n${stderr}\n${stdout.slice(-2000)}`)) : done(stdout),
     );
   });
@@ -26,7 +26,7 @@ describe("tools/harvey-tsx src/cli/effectiveness-result.ts on one-sided rows (Gi
   beforeAll(async () => {
     [text, json] = await Promise.all([run([]), run(["--json"])]);
     scored = (JSON.parse(json) as EffectivenessResult).observations.filter((o): o is ScoredObservation => o.state === "scored");
-  }, 90_000);
+  });
 
   const block = (id: string): string => new RegExp(`^  SCORED {8}${id}\\n(?: {16}.*\\n)+`, "m").exec(`${text}\n`)?.[0] ?? "";
 

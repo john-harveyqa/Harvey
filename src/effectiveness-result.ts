@@ -938,7 +938,7 @@ function cellState(observations: readonly EffectivenessObservation[]): Effective
 
 /**
  * GitLab #3421: a one-sided row keeps its counts and drops every rate its empty side gives no measure
- * of. The metric is read off the population, so a producer that states one by hand cannot widen it.
+ * of. The metric is read off the population, overriding one a producer states by hand.
  */
 function withAllowedRates(o: EffectivenessObservation): EffectivenessObservation {
   if (o.state !== "scored") return o;
