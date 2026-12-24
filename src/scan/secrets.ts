@@ -127,7 +127,8 @@ function matchedLine(r: GitleaksResult, lines: Map<string, string[] | undefined>
   if (!lines.has(r.File)) {
     let text: string | undefined;
     try {
-      text = readFileSync(r.File, "utf8");
+      // GitLab #3428: a hit can be in a settings file, so an over-bound one is not split into lines here either.
+      text = readRegularFileText(r.File);
     } catch {
       text = undefined;
     }

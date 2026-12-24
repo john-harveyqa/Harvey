@@ -10,6 +10,7 @@ import { assembleEngagementDocument } from "../audit-report.js";
 import type { ReportMeta } from "../findings.js";
 import { readFileInside, readRegularFileText, RefusedTargetFileError, SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import { inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
+import type * as Secrets from "./secrets.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -73,6 +74,16 @@ describe("an oversized settings file is not read and is disclosed (GitLab #3428)
   it("the lockfile sync check does not read a setting from an oversized .npmrc", () => {
     expect(peerUnits(target({ ".npmrc": padded("legacy-peer-deps=true", SETTINGS_FILE_BYTE_LIMIT) }))).toEqual([]);
     expect(peerUnits(target({ ".npmrc": padded("legacy-peer-deps=true", SETTINGS_FILE_BYTE_LIMIT + 1) }))).toHaveLength(1);
+  });
+
+  it("a secret hit in an oversized settings file is reported without reading the file into lines", async () => {
+    const { parseGitleaksFindings } = await vi.importActual<typeof Secrets>("./secrets.js");
+    const severity = (size: number): string => {
+      const repo = target({ ".npmrc": padded("token=fixture-value # changeme", size) });
+      return parseGitleaksFindings([{ RuleID: "generic-api-key", File: join(repo, ".npmrc"), StartLine: 1, Secret: "fixture-value" }], "source", repo)[0]!.severity;
+    };
+    expect(severity(SETTINGS_FILE_BYTE_LIMIT)).toBe("Low");
+    expect(severity(SETTINGS_FILE_BYTE_LIMIT + 1)).toBe("High");
   });
 
   it("the scan completes and M1-UNREAD-SIZE-00 names each file through to the rendered report", async () => {
