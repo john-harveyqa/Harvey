@@ -1544,32 +1544,10 @@ function frozenInstall(lockfile: string): { refuses: string; regenerate: string 
  */
 export type JudgedSyncUnit = LockfileSyncUnit & { elsewhere?: { recordedAs: string; refusesFrozen: boolean }; leftOut?: true };
 
-// GitLab #3374: the operator approved these sentences; a change to any of them needs a new approval.
-function leftOutDisclosure(units: readonly JudgedSyncUnit[]): Finding[] {
-  const declarations = [...new Map(units.map((unit) => [JSON.stringify([unit.manifest, unit.name, unit.range]), unit])).values()];
-  if (declarations.length === 0) return [];
-  const manifests = new Set(declarations.map((unit) => unit.manifest));
-  const items = declarations.map((unit) => `${unit.manifest} declares ${unit.name} "${declaredSpecForReport(unit.range)}", and ${unit.lockfile} does not record this declaration for this manifest`);
-  return [mechanicalFinding({
-    id: "SUP-LOCKFILE-SYNC-00",
-    title: `Lockfile sync was not checked for ${declarations.length} declaration(s) the lockfile leaves out`,
-    severity: "Info",
-    category: "Supply chain",
-    taxonomy: "Lockfile out of sync with manifest — coverage not assessed",
-    coverageClass: "core-not-run",
-    location: manifests.size === 1 ? declarations[0]!.manifest : "(repo-wide)",
-    evidence: `Not assessed: ${items.join("; ")}. An override, a pnpmfile hook or ignoredOptionalDependencies can leave a declaration out on purpose, and whether one accounts for this was not established.`,
-    impact: "The absence of a lockfile-drift row for a declaration listed here is not a finding that it is locked.",
-    fix: "Check each named declaration against the override, hook or ignored dependency. If none accounts for it, run pnpm install and commit the lockfile.",
-    precisionTier: "high",
-    confidence: "N/A",
-  })];
-}
-
 export function checkLockfileSync(units: readonly JudgedSyncUnit[]): Finding[] {
   // One row for a name declared in two sections of the manifest whose entry lists it in neither.
   const elsewhere = new Map(units.filter((unit) => unit.elsewhere).map((unit) => [`${unit.manifest}#${unit.name}`, unit] as const));
-  return [...units.filter((unit) => !unit.recorded && !unit.leftOut), ...elsewhere.values()].map((unit) => { const frozen = frozenInstall(unit.lockfile); return mechanicalFinding({
+  const drift = [...units.filter((unit) => !unit.recorded && !unit.leftOut), ...elsewhere.values()].map((unit) => { const frozen = frozenInstall(unit.lockfile); return mechanicalFinding({
     id: `SUP-LOCKFILE-DRIFT-${unit.manifest}#${unit.name}`,
     title: unit.elsewhere ? `Lockfile does not record ${unit.name} for ${unit.manifest}, which declares it` : `Lockfile does not record ${unit.name}, which ${unit.manifest} declares`,
     severity: "Medium",
@@ -1580,5 +1558,23 @@ export function checkLockfileSync(units: readonly JudgedSyncUnit[]): Finding[] {
     impact: unit.elsewhere ? `${unit.lockfile} does not show which version of ${unit.name} an install of ${unit.manifest} gets: what it records elsewhere was locked for another declaration.${unit.elsewhere.refusesFrozen ? ` ${frozen.refuses} refuses to install from it.` : ""} The vulnerability, license and metadata assessments of ${unit.elsewhere.recordedAs} cover the versions ${unit.lockfile} records, and none of those is recorded for this declaration.` : `${unit.lockfile} does not describe what an install of ${unit.manifest} produces: ${frozen.refuses} refuses to install from it, and a fresh install resolves ${unit.name} to whatever version the registry serves that day. The vulnerability, license and metadata assessments of ${unit.name} therefore rest on an unlocked version, and no version of it was assessed.`,
     fix: `Regenerate ${unit.lockfile} with the package manager (${frozen.regenerate}) so it records ${unit.name}, commit it, and install with a frozen lockfile in CI.`,
     precisionTier: "high",
-  }); }).concat(leftOutDisclosure(units.filter((unit) => unit.leftOut)));
+  }); });
+  const leftOut = [...new Map(units.filter((unit) => unit.leftOut).map((unit) => [JSON.stringify([unit.manifest, unit.name, unit.range]), unit])).values()];
+  if (leftOut.length === 0) return drift;
+  const items = leftOut.map((unit) => `${unit.manifest} declares ${unit.name} "${declaredSpecForReport(unit.range)}", and ${unit.lockfile} does not record this declaration for this manifest`);
+  // GitLab #3374: the operator approved these sentences; a change to any of them needs a new approval.
+  return [...drift, mechanicalFinding({
+    id: "SUP-LOCKFILE-SYNC-00",
+    title: `Lockfile sync was not checked for ${leftOut.length} declaration(s) the lockfile leaves out`,
+    severity: "Info",
+    category: "Supply chain",
+    taxonomy: "Lockfile out of sync with manifest — coverage not assessed",
+    coverageClass: "core-not-run",
+    location: new Set(leftOut.map((unit) => unit.manifest)).size === 1 ? leftOut[0]!.manifest : "(repo-wide)",
+    evidence: `Not assessed: ${items.join("; ")}. An override, a pnpmfile hook or ignoredOptionalDependencies can leave a declaration out on purpose, and whether one accounts for this was not established.`,
+    impact: "The absence of a lockfile-drift row for a declaration listed here is not a finding that it is locked.",
+    fix: "Check each named declaration against the override, hook or ignored dependency. If none accounts for it, run pnpm install and commit the lockfile.",
+    precisionTier: "high",
+    confidence: "N/A",
+  })];
 }
