@@ -234,6 +234,19 @@ const AFTER_NAME = /[`"'*_)\]}>\\]{0,4}((?::\d{1,6}(?![A-Za-z0-9])(?:-\d{1,6}(?!
 // In a laid-out verdict the colon may close its string: the next line is the next field, read on its own.
 const STRING_END = /^["'][\]}, \t]{0,8}(?:\r?\n|$)/;
 
+// The unbroken run from `from`: where it ends, and where its last lower-case letter, upper-case letter, digit
+// and letter or digit end (0 where it has none). Read once, so many names joined in one run stay linear.
+function unbrokenRun(text: string, from: number): { from: number; to: number; lower: number; upper: number; digit: number; last: number } {
+  const re = /\S*/y;
+  re.lastIndex = from;
+  const run = re.exec(text)![0];
+  const lastEnd = (upTo: RegExp): number => {
+    const found = upTo.exec(run);
+    return found ? from + found[0].length : 0;
+  };
+  return { from, to: from + run.length, lower: lastEnd(/^.*\p{Ll}/u), upper: lastEnd(/^.*\p{Lu}/u), digit: lastEnd(/^.*\p{Nd}/u), last: lastEnd(/^.*[\p{L}\p{Nd}]/u) };
+}
+
 /**
  * Each value written after a dotenv file name: where it starts, where its first word ends and where the last
  * line that refused it ends. Names on a line whose value was refused are skipped.
@@ -260,11 +273,24 @@ export function dotenvValues(text: string, below = true): { from: number; core: 
   let taken = 0;
   let found: number[] | undefined;
   let read = { line: -1, to: -1 };
-  // The line end of the last place asked about, so many names on one long line search it once.
-  let near = { from: 0, to: -1 };
-  const endOfLine = (at: number): number => {
-    if (at < near.from || at > near.to) near = { from: at, to: lineEndAt(text, at) };
-    return near.to;
+  // The line end of the last place asked about, so many names on one long line search it once. The line a
+  // reading starts on and the line a hit ends on are kept apart, or each would push the other out.
+  const lineEnds = (): ((at: number) => number) => {
+    let near = { from: 0, to: -1 };
+    return (at) => {
+      if (at < near.from || at > near.to) near = { from: at, to: lineEndAt(text, at) };
+      return near.to;
+    };
+  };
+  const [startLine, hitLine] = [lineEnds(), lineEnds()];
+  let run = { from: 0, to: -1, lower: 0, upper: 0, digit: 0, last: 0 };
+  const runAt = (at: number): typeof run => (at < run.from || at > run.to ? (run = unbrokenRun(text, at)) : run);
+  // looksRandom of what is left of the run at `at`, answered from the positions kept for the whole run.
+  const randomFrom = (at: number): boolean => {
+    const { lower, upper, digit, last } = runAt(at);
+    if (Math.min(lower, upper, digit) <= at) return false;
+    LETTER_OR_DIGIT.lastIndex = at;
+    return last - LETTER_OR_DIGIT.exec(text)!.index >= 12;
   };
   for (const m of text.matchAll(NAME_RUN)) {
     if (m.index < taken || !DOTENV_NAME.test(m[0]) || (CODE_ENV.test(m[0]) && !/[/\\]/.test(text[m.index - 1] ?? ""))) continue;
@@ -288,24 +314,22 @@ export function dotenvValues(text: string, below = true): { from: number; core: 
       start = LETTER_OR_DIGIT.exec(text)?.index ?? text.length;
     }
     if (start > read.line) {
-      const line = endOfLine(start);
+      const line = startLine(start);
       read = { line, to: below ? nextLineEnd(text, line) : line };
     }
     found ??= suspects(text);
     // A word the name runs into is judged from `end`, so the name itself is not counted.
-    const joined = /\S*/y;
-    joined.lastIndex = end;
-    const later = looksRandom(joined.exec(text)![0]) ? end : firstFrom(found, end);
+    const later = randomFrom(end) ? end : firstFrom(found, end);
     if (!refused && later >= read.to) continue;
-    const value = /\S+/g;
+    const value = /\S/g;
     value.lastIndex = end;
-    const word = value.exec(text);
-    const from = word?.index ?? end - 1;
+    const word = value.exec(text)?.index;
+    const from = word ?? end - 1;
     // Only a value the tests above refuse takes its line: a later name on a line refused for a setting or a
     // random word is still judged, so an override has to answer for it too.
-    if (refused) taken = endOfLine(from);
-    const to = refused ? taken : endOfLine(Math.max(from, later));
-    out.push({ from, core: word ? value.lastIndex : end, to, name: m.index });
+    if (refused) taken = hitLine(from);
+    const to = refused ? taken : hitLine(Math.max(from, later));
+    out.push({ from, core: word === undefined ? end : runAt(word).to, to, name: m.index });
   }
   return out;
 }

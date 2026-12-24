@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCapitalIdentifier } from "./review-egress-prose.js";
+import { dotenvValues, isCapitalIdentifier } from "./review-egress-prose.js";
 import { parseVerdict } from "./review-threads.js";
 import { postFindingsGithub, publishable, resolveFindingGithub, type GhApi } from "./review-threads-github.js";
 import { fetchVerdict, postHandoff, postVerdict, type CommentsApi, type PrComment } from "./review-verdicts.js";
@@ -667,6 +667,8 @@ const LATER_REFUSED: [string, string][] = [
   ["a setting in a sentence below a colon", `${DOTENV}:\n${SAID} ${PAIR}`],
   ["a setting on the line below a sentence", `${DOTENV}: ${SAID}\nand ${PAIR} is set there`],
   ["a setting after a line number and a colon", `${DOTENV}:12: ${SAID} ${PAIR}`],
+  ["a setting on the line below a sentence that sits below the colon", `${DOTENV}:\n${SAID}\nand ${PAIR} is set there`],
+  ["a random-looking word past two opening fences", `${DOTENV}:12\n\`\`\`sh\n\`\`\`sh\n${TOKEN}`],
   // Several names in one body, in both orders.
   ["a released citation, then a citation with a setting", `${DOTENV}:12\n${SAID}\n\nx.env:4 sets ${PAIR}`],
   ["a citation with a setting, then a released citation", `x.env:4 sets ${PAIR}\n${SAID}\n\n${DOTENV}:12`],
@@ -727,6 +729,37 @@ describe("what follows a released dotenv mention is still searched (GitLab #3466
     const phrase = `sets ${PAIR}`;
     const body = `${DOTENV}:12 ${phrase}`;
     expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] })).toMatchObject({ sent: [body], lifted: [[phrase]] });
+  });
+
+  // 285-S1-1. Work is counted, not timed: the characters matched or cut out of the whole body. The two
+  // methods are swapped by hand, since a spy would keep every call and its result.
+  const charactersRead = (body: string): number => {
+    let read = 0;
+    const { exec } = RegExp.prototype;
+    const { slice } = String.prototype;
+    RegExp.prototype.exec = function (this: RegExp, input: string) {
+      const found = exec.call(this, input);
+      if (input === body) read += found?.[0].length ?? 0;
+      return found;
+    };
+    String.prototype.slice = function (this: string, from?: number, to?: number) {
+      const out = slice.call(this, from, to);
+      if (out.length > 4000 && this.valueOf() === body) read += out.length;
+      return out;
+    };
+    try { dotenvValues(body); } finally { RegExp.prototype.exec = exec; String.prototype.slice = slice; }
+    return read;
+  };
+
+  // The dashes put the tail past the 4,000 characters in which a citation's own first word is judged, so each
+  // citation is searched to the end of the run.
+  it.each([
+    ["released", "", 0],
+    ["each refused for a random-looking tail", `${"-".repeat(4200)}${TOKEN}`, 100],
+  ])("reads one run of joined citations once, %s", (_name, tail, hits) => {
+    const body = `\u2014 ${`${DOTENV}:1,`.repeat(100)}x${tail}`;
+    expect(dotenvValues(body)).toHaveLength(hits);
+    expect(charactersRead(body)).toBeLessThan(10 * body.length);
   });
 
   it("still judges a later value on a line refused only for a setting", () => {
