@@ -154,7 +154,7 @@ const allFiles = sourceFiles(targetDir);
 const manifestPaths = manifestFiles(targetDir);
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
 // GitLab #2942: the digest ties the list to the packet it was built with. A run that writes no packet writes only an
-// explicit --unreadable-out, so it cannot replace the list beside an earlier packet.
+// explicit --unreadable-out, leaving the list beside an earlier packet as it was.
 const writeUnreadableList = (written?: string): void => {
   const path = written === undefined && unreadableOutIdx < 0 ? undefined : unreadableOutPath;
   const tied = written !== undefined && outPath && path ? { packet: relative(dirname(resolve(path)), resolve(outPath)), packetSha256: packetDigest(written) } : {};
