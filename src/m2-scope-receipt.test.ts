@@ -378,6 +378,27 @@ describe("an upload the server refused before inspecting it reaches the M2 cover
     expect(html).toContain("no answer in time from /api/upload");
   });
 
+  // GitLab #3439: an images-only endpoint takes the PNG control and refuses the text control, so the row may not say an acceptable file was refused.
+  it("says only that the comparison upload was not accepted, in the row and the rendered report", async () => {
+    // The only byte body the suite sends is the PNG control.
+    const imagesOnly: HttpClient = { async send(req) { return req.body instanceof Uint8Array ? { status: 201, headers: {}, body: {} } : { status: 400, headers: {}, body: { error: "Invalid file type" } }; } };
+    const results = await runUploadAttackSuite({ client: imagesOnly, safeScope: { allowDestructive: true }, targets: [targets[1]!] });
+    expect(results.map((r) => r.unread)).toContain("control-refused");
+    const out = join(scratch(), "upload.json");
+    writeFileSync(out, JSON.stringify({ results, findings: [], coverage: uploadSuiteCoverage(results), requestsDispatched: 5 }));
+    const driven = driveAppBehaviorSuite({ id: "M2-UPLOAD-COVERAGE", suite: "upload-attack", derivation: "1 target(s)", appUrl: "http://127.0.0.1:3000", run: { ok: true, output: "" }, out, derivedCases: 1 });
+    const { target, artifacts } = fixture();
+    record(target, artifacts, {
+      behavior: { ...ALL_PROBED, upload: driven.state },
+      outcomes: ALL_ASSESSED.map((o) => (o.family === "file-upload" ? { family: o.family, outcome: "partial" as const, unread: driven.unread } : o)),
+    });
+    const { row, result } = await m2Row(target, artifacts);
+    expect(row.reason).toContain("requests without a verdict because the comparison upload sent after the refusal was not accepted either");
+    expect(row.reason).not.toContain("acceptable file");
+    const html = await renderedHtml(result, auditContext(target, artifacts));
+    expect(html).toContain("the comparison upload sent after the refusal was not accepted either");
+  });
+
   it("the reader refuses a cause id or a path it did not write", () => {
     const receipt = (extra: Record<string, unknown>) => ({ version: 1, projects: [{ label: "a", coverage: "full", rows: [{ family: "file-upload", status: "probed", outcome: "partial", ...extra }] }] });
     expect(readM2ScopeReceipt(receipt({ unread: ["timeout"], unanswered: ["/api/upload"] }))).toBeDefined();
