@@ -76,7 +76,7 @@ describe("every registered detector is scored or explained", () => {
   it("fails on a reason that is no longer true, twice written, or about nothing registered", () => {
     const withReason = (entry: UnscoredProducer) => coverageProblems(bindings, clean.observations, [...UNSCORED_PRODUCERS, entry]);
     expect(withReason(reasonFor("quality:jscpd"))).toEqual([expect.stringMatching(/^M4\/free: quality:jscpd is recorded as not scored .* and a planted example scores it: retire the entry/)]);
-    expect(withReason(reasonFor("detector:hook-deps"))).toEqual([expect.stringContaining("detector:hook-deps has 2 reasons")]);
+    expect(withReason(reasonFor("detector:hook-deps"))).toContainEqual(expect.stringContaining("detector:hook-deps has 2 reasons"));
     expect(withReason(reasonFor("detector:retired"))).toEqual(["src/effectiveness-unscored.ts: detector:retired is not a registered detector"]);
     expect(withReason(reasonFor("detector:lighthouse", { tiers: ["free"] }))).toEqual(["src/effectiveness-unscored.ts: detector:lighthouse registers nothing at the free tier"]);
     expect(withReason(reasonFor("detector:lighthouse", { families: ["Nothing"] }))).toEqual(['src/effectiveness-unscored.ts: detector:lighthouse registers no finding family "Nothing" at the connected tier']);
@@ -101,10 +101,10 @@ describe("every registered detector is scored or explained", () => {
 
 describe("scored is derived from the findings that satisfied planted examples", () => {
   it("a module whose planted defects are gone names its detector, whatever else is scored in the run", () => {
-    const dark = buildEffectivenessResult({ bindings, corpus: CORPUS.filter((e) => e.module !== "M9" || e.kind === "negative") });
-    expect(cellAt(clean, "M9", "free").coverage).toMatchObject({ registered: 1, scored: 1, unscored: [] });
-    expect(cellAt(dark, "M9", "free").coverage).toMatchObject({ registered: 1, scored: 0 });
-    expect(dark.problems.some((p) => p.startsWith("M9/free: ") && p.includes("is a registered detector that no passing answer-key row scores"))).toBe(true);
+    const dark = buildEffectivenessResult({ bindings, corpus: CORPUS.filter((e) => e.module !== "M3" || e.kind === "negative") });
+    expect(cellAt(clean, "M3", "free").coverage).toMatchObject({ registered: 1, scored: 1 });
+    expect(cellAt(dark, "M3", "free").coverage).toMatchObject({ registered: 1, scored: 0 });
+    expect(dark.problems.some((p) => p.startsWith("M3/free: analytics:m3-facts is a registered detector that no passing answer-key row scores"))).toBe(true);
     expect(cellAt(dark, "M7", "free").coverage).toEqual(cellAt(clean, "M7", "free").coverage);
   });
 

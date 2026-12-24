@@ -110,7 +110,7 @@ interface EffectivenessCoverageV1 {
   unscored: EffectivenessUnscoredV1[];
 }
 
-export interface EffectivenessCellV1 {
+interface EffectivenessCellV1 {
   module: AuditModule;
   tier: ProducerTier;
   state: CellState;
