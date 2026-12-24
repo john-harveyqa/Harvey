@@ -376,7 +376,9 @@ is not on the reviewed list in src/test-selection-policy.ts, when the tree diffe
 .github/workflows/ci.yml, .github/actions/** and .nvmrc), when a path main added after the trace is covered by no
 measured edge and no listed directory (a test that probed for it while it was absent recorded no edge), when nothing is
 selected and a path of the change's own is not on the reviewed list, on the
-default branch, on schedules, and whenever there is no merge-request diff base. Main's own merges after the trace (the
+default branch, on schedules, on every rerun of a GitHub run (attempt 2 or later, GitLab #3296: main may have published
+a newer manifest since, and a smaller selection must not stand in for a killed full run), and whenever there is no
+merge-request diff base. Main's own merges after the trace (the
 manifest lags main until main's newest push run finishes green) force nothing else (GitLab #3224): the rows whose inputs
 they moved are selected, because their edges are not known on the tree under test, a test file they added runs, and a path
 they modified or removed that no test reads is listed, not FULL. A light-suite test removed in the change or by main

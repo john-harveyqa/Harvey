@@ -675,6 +675,10 @@ export function selectionBase(env: NodeJS.ProcessEnv, github: GithubRun | null =
   if (env.CI_PIPELINE_SOURCE === "schedule" || github?.event === "schedule") return { full: "scheduled pipeline" };
   const main = defaultBranchRun(env, github);
   if (main) return { full: `pipeline on the default branch ${main}` };
+  // GitLab #3296: a rerun fetches whatever manifest main has published since, so it can select far less than the
+  // attempt it repeats, and pass without the full suite a killed attempt was running ever finishing on that head.
+  const attempt = github ? (env.GITHUB_RUN_ATTEMPT ?? "1") : "1";
+  if (attempt !== "1") return { full: `attempt ${attempt} of a GitHub run: an earlier attempt may have selected more than this one would, so a rerun runs everything` };
   if (env.HARVEY_TEST_SELECTION_BASE) return { base: env.HARVEY_TEST_SELECTION_BASE };
   if (env.CI_PIPELINE_SOURCE === "merge_request_event" && env.CI_MERGE_REQUEST_DIFF_BASE_SHA) return { base: env.CI_MERGE_REQUEST_DIFF_BASE_SHA };
   if (github?.pullRequestBase) return { base: github.pullRequestBase };
