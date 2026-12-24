@@ -389,6 +389,10 @@ function osvSemverMatch(pkg: string, version: string, affected: OsvAffectedPacka
  *  this text, so the row and the rollup stay in step. */
 export const EXACT_PIN_UNCHECKED = "No registry-provenance check was possible: with no lockfile there is no recorded integrity hash to compare with the npm registry's published one, so whether an install fetches the registry's artifact or a same-named package from a mirror or private registry an .npmrc names is not established.";
 
+/** GitLab #3374, operator-approved 2026-12-24: EXACT_PIN_UNCHECKED for a declaration the
+ *  manifest's committed lockfile records no entry for. */
+export const EXACT_PIN_UNCHECKED_LEFT_OUT = "No registry-provenance check was possible: the lockfile records no integrity hash for this declaration to compare with the npm registry's published one, so whether an install fetches the registry's artifact or a same-named package from a mirror or private registry an .npmrc names is not established.";
+
 /** Stated on a row whose package the manifest lists only under devDependencies. The free report's
  *  per-package rollup finds the rows it labels "(dev dependency)" by this text (GitLab #1558), the way
  *  it finds exact-pin rows by EXACT_PIN_UNCHECKED. */
@@ -400,7 +404,7 @@ type OsvVersionSource =
   // src/scan/lockfile-artifact-source.ts): the gap that keeps it review, or the basis the high row
   // states. Required, so no caller can skip the question.
   | { kind: "lockfile"; path: string; artifact: ArtifactProvenance }
-  | { kind: "exact-pin"; manifest: string }
+  | { kind: "exact-pin"; manifest: string; leftOut?: boolean }
   | { kind: "declared-range"; manifest: string; spec: string };
 
 /**
@@ -435,6 +439,6 @@ export function osvMatchTier(source: OsvVersionSource, pkg: string, version: str
     return { tier: "review", sentence: ` Review tier: ${subject}, but ${advisory}'s affected range is not a plain SEMVER range containing it that Harvey can evaluate exactly (${match.reason}).` };
   }
   // GitLab #1544 scope note: an exact pin reaches high with no registry-provenance check, so its row says so.
-  const unchecked = source.kind === "exact-pin" ? ` ${EXACT_PIN_UNCHECKED}` : "";
+  const unchecked = source.kind === "exact-pin" ? ` ${source.leftOut ? EXACT_PIN_UNCHECKED_LEFT_OUT : EXACT_PIN_UNCHECKED}` : "";
   return { tier: "high", sentence: ` High tier: ${subject}, and ${advisory} states its affected range as plain SEMVER (${match.interval}) containing that version, so the version match is exact.${unchecked}` };
 }
