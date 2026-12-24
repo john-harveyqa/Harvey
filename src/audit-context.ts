@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
+import { AUDIT_MODULES, printedTreeName, type AuditModule } from "./audit-coverage.js";
 import type { ProbeReport } from "./audit-runner.js";
 import { auditTargetId } from "./audit-diff.js";
 import { pathSpellings, relativizeRunPaths } from "./terminal-text.js";
@@ -140,7 +140,9 @@ export function beginFreshAuditContext(options: {
         const report = withClientPaths(given);
         observedScopes.push([module, report.instance ?? "."]);
         const typed = "kind" in report;
-        observations.push({ module, instance: safeKeepingNames(report.instance ?? "."), status: typed ? report.kind : "legacy", unitsExamined: typed && report.kind === "examined" ? report.unitsExamined : 0, scope: typed && report.kind === "examined" ? safeKeepingNames(report.scope) : "No measured population", ...("reason" in report && report.reason ? { reason: safeKeepingNames(report.reason) } : !typed ? { reason: "Legacy probe lacks measured population evidence." } : {}) });
+        observations.push({ module,
+          instance: printedTreeName(report.instance ?? ".", [...heldCredentials(), ...secretValues]),
+          status: typed ? report.kind : "legacy", unitsExamined: typed && report.kind === "examined" ? report.unitsExamined : 0, scope: typed && report.kind === "examined" ? safeKeepingNames(report.scope) : "No measured population", ...("reason" in report && report.reason ? { reason: safeKeepingNames(report.reason) } : !typed ? { reason: "Legacy probe lacks measured population evidence." } : {}) });
       }
     },
     observeCommand(command: string, receipt: CommandExecutionReceipt | undefined, environment = process.env): void {

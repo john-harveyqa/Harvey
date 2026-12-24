@@ -235,7 +235,7 @@ const layout = readRepoLayout(targetDir, tree);
 if (serviceCredentialContractPath && splitLayoutByProject(targetDir, layout).length > 1) {
   refuseFlag(`--service-credential-contract ${serviceCredentialContractPath}`, `${targetDir} holds ${layout.migrationDirs.length} Supabase projects, and a service-credential contract describes one app; it is not supported on a multi-project target yet, so remove the flag or audit one project's folder`);
 }
-const verdict = assessStandUpAbility(layout);
+const verdict = assessStandUpAbility(layout, tree);
 console.log(`Dynamic-validation assessment — ${targetDir}`);
 console.log(`  verdict:  ${verdict.canStandUp ? "GO" : "NO-GO"} (${verdict.coverage})`);
 console.log(`  reason:   ${verdict.reason}`);

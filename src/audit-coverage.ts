@@ -22,6 +22,7 @@
 // MODULES_NEVER_EXECUTED ledger, the needs/freeTier metadata, and env-gated gap annotation.
 
 import { neverExecutedModules, readExecutionLog } from "./audit-execution-log.js";
+import { heldCredentials, redactSecrets } from "./secret-redact.js";
 
 // The ten modules of the audit. Authoritative scope: briefs/audit-modules.md — audit-coverage.test.ts
 // reads that file and asserts this list matches it, so the doc cannot drift from the code (#275).
@@ -196,7 +197,7 @@ export function buildAuditCoverage(recorded: ModuleCoverage[], env?: EngagementE
     if (list.some((e) => (e.instance ?? "") === (entry.instance ?? ""))) {
       // Two conflicting verdicts for one (module, instance) means the caller's bookkeeping is broken;
       // we can't know which is true, so refuse to pick rather than let a "ran" mask a gap.
-      const where = entry.instance ? `${entry.module} (instance ${entry.instance})` : entry.module;
+      const where = entry.instance ? `${entry.module} (instance ${printedTreeName(entry.instance, heldCredentials())})` : entry.module;
       gaps.push({ module: entry.module, problem: `recorded twice — ambiguous coverage for ${where}` });
       continue;
     }
@@ -215,7 +216,7 @@ export function buildAuditCoverage(recorded: ModuleCoverage[], env?: EngagementE
     }
     for (const entry of entries) {
       const reason = entry.reason?.trim();
-      const at = entry.instance ? `${module} (${entry.instance})` : module;
+      const at = entry.instance ? `${module} (${printedTreeName(entry.instance, heldCredentials())})` : module;
       if (entry.status !== "ran" && !reason) {
         gaps.push({ module, problem: `${at} recorded "${entry.status}" with no reason — a gap without a reason is a silent skip` });
       } else if (entry.status !== "ran" && isPlaceholder(reason)) {
@@ -269,8 +270,22 @@ export function assertAuditComplete(recorded: ModuleCoverage[], env?: Engagement
   }
 }
 
+// Controls, invisible and format characters, every kind of space, `%` (so the encoding reads one way) and the backtick
+// rows quote a name with. Everything else, `@` and `[` included, is printed as written so a quoted command still runs.
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Z}\p{Default_Ignorable_Code_Point}\s%`]/gu;
+
+/**
+ * A folder, app or pattern name the audited repository chose, as a row or console line prints it: redacted first, then
+ * encoded, so it stays one plain word (GitLab#3369). The raw name stays the key rows are matched by.
+ */
+export function printedTreeName(name: string, held: readonly string[]): string {
+  // Encoding throws on half of a surrogate pair, which a manifest string can hold.
+  return redactSecrets(Buffer.from(name).toString(), held).replace(UNPRINTABLE, (char) => encodeURIComponent(char));
+}
+
 // The coverage matrix as report/console lines: one per module, every gap visible.
 export function formatAuditCoverage(report: AuditCoverageReport): string {
+  const held = heldCredentials();
   const mark = (r: AuditCoverageReport["rows"][number]): string =>
     r.status === "ran" ? "RAN " : r.status === "partial" ? "PART" : "LIVE";
   const lines = report.rows.map((r) => {
@@ -279,7 +294,7 @@ export function formatAuditCoverage(report: AuditCoverageReport): string {
     // this architecture at all — never reached the operator reading the run. The report renders both
     // side by side; so does this, detail first (what ran) then the reason it fell short.
     const suffix = [r.detail, r.reason, ...(r.notes ?? [])].filter((t) => t && t.trim()).map((t) => ` — ${t}`).join("");
-    const label = r.instance ? `${r.name} [${r.instance}]` : r.name;
+    const label = r.instance ? `${r.name} [${printedTreeName(r.instance, held)}]` : r.name;
     return `  ${mark(r)}  ${r.module.padEnd(3)} ${label.padEnd(34)}${suffix}`;
   });
   lines.push("", `${report.ranCount}/${AUDIT_MODULES.length} modules ran in full.`);

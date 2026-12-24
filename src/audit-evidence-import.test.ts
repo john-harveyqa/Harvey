@@ -342,3 +342,20 @@ it("refuses a later invalid pass without leaving the earlier valid pass's raw fi
   expect(existsSync(f.out)).toBe(false);
   expect(writeAuditReplayBundle(f.out, { binding: f.binding, scopes: [f.scope], passes: [f.pass] })).toBe(join(f.out, "audit-replay.json"));
 });
+
+// GitLab#3369: a document prints a row's app label and keeps the raw name in its finding ids.
+it("gives each app its own findings when the labels are printed encoded or redacted", async () => {
+  const f = inputs();
+  const token = (last: string): string => ["ghp", "_", "a1B2c3D4".repeat(5).slice(0, -1), last].join("");
+  const apps = [["packages/@acme/my web", "packages/@acme/my%20web"], [`apps/${token("x")}`, "apps/[REDACTED]"], [`apps/${token("y")}`, "apps/[REDACTED]"]] as const;
+  const document = JSON.parse(readFileSync(f.options.document, "utf8")) as FindingsDocument;
+  document.findings = apps.map(([name]) => ({ ...document.findings[0]!, id: `M4-CLONE@${name}` }));
+  document.coverage = apps.map(([, label]) => ({ module: "M4", name: "Duplication", instance: label, status: "ran" as const, detail: "compared" }));
+  writeFileSync(f.options.document, JSON.stringify(document));
+  const validation = JSON.parse(readFileSync(f.options.validation, "utf8")); validation.exports.finding_count = apps.length;
+  writeFileSync(f.options.validation, JSON.stringify(validation));
+  const imported = importLegacyAuditEvidence(f.options);
+  const replay = await replayAuditBundle(f.options.out, imported.target);
+  expect(replay.result.findings.map((finding) => finding.id).sort()).toEqual(apps.map(([name]) => `M4-CLONE@${name}`).sort());
+  expect(replay.result.recorded.filter((row) => row.module === "M4").map((row) => row.instance).sort()).toEqual(apps.map(([name]) => name).sort());
+});

@@ -16,14 +16,13 @@
 //      fails loud on its own.
 
 import { relative, resolve, sep } from "node:path";
-import { AUDIT_MODULES, type AuditModule, type EngagementEnv, type ModuleCoverage, type ModuleSubStatus, MODULES } from "./audit-coverage.js";
+import { AUDIT_MODULES, type AuditModule, type EngagementEnv, type ModuleCoverage, type ModuleSubStatus, MODULES, printedTreeName } from "./audit-coverage.js";
 import type { DataClassMap } from "./data-class-escalation.js";
 import type { ProductionProducerBinding } from "./effectiveness-schema.js";
 import { assertUniqueProducerExecutionReceipts, type CommandExecutionReceipt, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
-import { findUndeclaredPackages } from "./workspaces.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { findUndeclaredPackages, leftOutFolderNames } from "./workspaces.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
@@ -183,31 +182,39 @@ const PER_APP_MODULES: readonly AuditModule[] = ["M4", "M9", "M10"];
 const NAMES_LISTED = 5;
 
 // `failed` is a search that ended on an error, whose text is not printed: it can quote the audited repository.
-type FoldedPackages = ReturnType<typeof findUndeclaredPackages> & { failed?: true };
 type FoldedRow = ReturnType<typeof findUndeclaredPackages>["packages"][number] & { parent?: string };
+type FoldedPackages = Omit<ReturnType<typeof findUndeclaredPackages>, "packages" | "leftOut"> & { packages: FoldedRow[]; leftOut?: FoldedRow[]; failed?: true };
 
-// A folder name is the audited repository's text: redacted first, then encoded, so it stays one plain word in its row.
-function printedDir(dir: string, held: readonly string[]): string {
-  return encodedTargetPath(redactSecrets(dir, held));
+function listed<T>(items: readonly T[], shown: (item: T) => string): string {
+  return `${items.slice(0, NAMES_LISTED).map(shown).join(", ")}${items.length > NAMES_LISTED ? `, and ${items.length - NAMES_LISTED} more` : ""}`;
 }
 
-function listed(names: readonly string[]): string {
-  return `${names.slice(0, NAMES_LISTED).join(", ")}${names.length > NAMES_LISTED ? `, and ${names.length - NAMES_LISTED} more` : ""}`;
+// findEntriesNamed stops with `<folder>: <why>`; the folder is the repository's text.
+function stoppedAt(stopped: string, held: readonly string[]): string {
+  const at = stopped.lastIndexOf(": ");
+  return `(it stopped at \`${printedTreeName(stopped.slice(0, at), held)}\`: ${stopped.slice(at + 2)})`;
 }
+
+const PATTERN_SHOWN = 120;
 
 // The sentences for one row, and whether it has a step that did not run or may not have. What knip and the mutation
 // tier were configured to reach is not read here: M5 and M8 say so for every folded package.
-function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], folded: FoldedPackages, held: readonly string[]): { text: string; downgrades: boolean } {
+function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], leftOut: readonly FoldedRow[], folded: FoldedPackages, held: readonly string[]): { text: string; downgrades: boolean } {
   const sentences: string[] = [];
   let downgrades = false;
-  const name = (dir: string): string => `\`${printedDir(dir, held)}/\``;
-  const one = rows.length === 1;
+  const entry = (pkg: FoldedRow): string => {
+    const into = pkg.parent === undefined ? "inside no enumerated package" : `folded into ${pkg.parent === "root" ? "the root package" : `\`${printedTreeName(pkg.parent, held)}\``}`;
+    return `\`${printedTreeName(pkg.dir, held)}/\` (${pkg.lockfile}, ${into})`;
+  };
   if (rows.length) {
-    const entries = rows.map((pkg) => {
-      const into = pkg.parent === undefined ? "inside no enumerated package" : `folded into ${pkg.parent === "root" ? "the root package" : `\`${printedDir(pkg.parent, held)}\``}`;
-      return `${name(pkg.dir)} (${pkg.lockfile}, ${into})`;
-    });
-    sentences.push(`Not enumerated as ${one ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it: ${listed(entries)}.`);
+    sentences.push(`Not enumerated as ${rows.length === 1 ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it: ${listed(rows, entry)}.`);
+  }
+  if (leftOut.length) {
+    sentences.push(`Not enumerated as ${leftOut.length === 1 ? "a target of its own, although it has" : "targets of their own, although each has"} its own package.json and lockfile, because Harvey's search for undeclared packages leaves out, by name, the folders ${leftOutFolderNames().join(", ")} and any folder whose name starts with a dot: ${listed(leftOut, entry)}.`);
+  }
+  const total = rows.length + leftOut.length;
+  const one = total === 1;
+  if (total) {
     if (PER_APP_MODULES.includes(module)) sentences.push(`No separate ${module} pass was run on ${one ? "it" : "any of them"}.`);
     if (module === "M5") {
       sentences.push(`${one ? "Unless" : "For each of them: unless"} the project's knip configuration, or a workspace declaration in a package that contains it, lists it as a workspace, no knip workspace scope was taken from its package.json, so its own dependencies and entry points may not have been assessed.`);
@@ -218,29 +225,34 @@ function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], fold
       downgrades = true;
     }
   }
+  const patterns = folded.unreadPatterns ?? [];
+  if (patterns.length) {
+    const shown = ({ glob, reason }: (typeof patterns)[number]): string => {
+      const printed = printedTreeName(glob, held);
+      return `\`${printed.slice(0, PATTERN_SHOWN)}${printed.length > PATTERN_SHOWN ? "…" : ""}\`: ${reason}`;
+    };
+    sentences.push(`${patterns.length === 1 ? "A workspace pattern declared at the audited root was not expanded" : "Workspace patterns declared at the audited root were not expanded"} (${listed(patterns, shown)}), so the packages enumerated may differ from the ones the declaration names.`);
+    downgrades = true;
+  }
   if (folded.failed) {
     sentences.push("The search for undeclared nested packages did not finish, so there may be more that were not enumerated.");
     downgrades = true;
   }
   if (folded.stopped) {
-    // findEntriesNamed stops with `<folder>: <why>`; the folder is the repository's text.
-    const at = folded.stopped.lastIndexOf(": ");
-    sentences.push(`The search for undeclared nested packages did not finish (it stopped at \`${printedDir(folded.stopped.slice(0, at), held)}\`: ${folded.stopped.slice(at + 2)}), so there may be more that were not enumerated.`);
+    sentences.push(`The search for undeclared nested packages did not finish ${stoppedAt(folded.stopped, held)}, so there may be more that were not enumerated.`);
+    downgrades = true;
+  }
+  if (folded.leftOutStopped) {
+    sentences.push(`The search inside the folders left out by name did not finish ${stoppedAt(folded.leftOutStopped, held)}, so there may be more packages under them.`);
     downgrades = true;
   }
   return { text: sentences.join(" "), downgrades };
 }
 
-function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded: FoldedPackages, apps: NonNullable<RunContext["apps"]>, targetDir: string): ProbeReport {
+function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded: FoldedPackages): ProbeReport {
   if (!FOLDED_PACKAGE_MODULES.includes(module) || !isTyped(report)) return report;
-  const parentOf = (dir: string): string | undefined => apps
-    .map((app) => ({ name: app.name, dir: relative(resolve(targetDir), app.path).split(sep).join("/") }))
-    .filter((app) => app.dir === "" || dir.startsWith(`${app.dir}/`))
-    .sort((a, b) => b.dir.length - a.dir.length)[0]?.name;
-  const rows = folded.packages
-    .map((pkg) => ({ ...pkg, parent: parentOf(pkg.dir) }))
-    .filter((pkg) => report.instance === undefined || pkg.parent === undefined || pkg.parent === report.instance);
-  const { text, downgrades } = foldedPackageText(module, rows, folded, heldCredentials());
+  const onThisRow = (pkg: FoldedRow): boolean => report.instance === undefined || pkg.parent === undefined || pkg.parent === report.instance;
+  const { text, downgrades } = foldedPackageText(module, folded.packages.filter(onThisRow), (folded.leftOut ?? []).filter(onThisRow), folded, heldCredentials());
   if (!text) return report;
   if (report.kind === "not-assessed") return { ...report, reason: `${report.reason} ${text}` };
   return downgrades
@@ -252,7 +264,13 @@ function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded
 function foldedPackagesOf(ctx: RunContext): FoldedPackages {
   if (ctx.retainedEvidence) return { packages: [] };
   try {
-    return findUndeclaredPackages(ctx.targetDir);
+    const found = findUndeclaredPackages(ctx.targetDir);
+    // Each package's parent is the same on every row, so it is worked out once.
+    const apps = (ctx.apps ?? [])
+      .map((app) => ({ name: app.name, dir: relative(resolve(ctx.targetDir), app.path).split(sep).join("/") }))
+      .sort((a, b) => b.dir.length - a.dir.length);
+    const placed = (pkg: FoldedRow): FoldedRow => ({ ...pkg, parent: apps.find((app) => app.dir === "" || pkg.dir.startsWith(`${app.dir}/`))?.name });
+    return { ...found, packages: found.packages.map(placed), leftOut: found.leftOut?.map(placed) };
   } catch {
     // It runs before the first module, outside the per-module catch: an error here must not end the audit.
     return { packages: [], failed: true };
@@ -609,7 +627,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
     let outcomes: ProbeOutcome[];
     try {
       const result = await runner.run(ctx);
-      const reports = (Array.isArray(result) ? result : [result]).map((r) => discloseFoldedPackages(module, r, folded, ctx.apps ?? [], ctx.targetDir));
+      const reports = (Array.isArray(result) ? result : [result]).map((r) => discloseFoldedPackages(module, r, folded));
       // #1096: a runner that declares itself migrated and hands back a legacy outcome means a
       // helper somewhere laundered the typed result back into the untyped shape — the compile-time
       // guarantee would still read as kept while the runtime one was gone. Fail loud instead.
@@ -651,10 +669,17 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
     }
     for (const outcome of outcomes) {
       const instance = outcome.instance ? { instance: outcome.instance } : {};
+      // GitLab#3369: a row's own text quotes its app's folder in paths under the target; it is written as the label is.
+      const printed = outcome.instance ? printedTreeName(outcome.instance, heldCredentials()) : undefined;
+      const rowText = (text: string): string => {
+        const written = clientText(text);
+        if (!outcome.instance || printed === outcome.instance || !written.includes(outcome.instance)) return written;
+        return `${written.replaceAll(outcome.instance, () => printed!)} (The app folder name here is printed encoded or redacted, so a quoted command that names it does not run as written.)`;
+      };
       recorded.push(
         outcome.status === "requires-live-run"
-          ? { module, status: "requires-live-run", reason: clientText(outcome.reason), ...instance }
-          : { module, status: outcome.status, detail: clientText(outcome.detail), ...(outcome.notes?.length ? { notes: outcome.notes.map(clientText) } : {}), ...(outcome.status === "partial" ? { reason: clientText(outcome.reason), ...(outcome.subStatus ? { subStatus: outcome.subStatus } : {}) } : {}), ...instance },
+          ? { module, status: "requires-live-run", reason: rowText(outcome.reason), ...instance }
+          : { module, status: outcome.status, detail: rowText(outcome.detail), ...(outcome.notes?.length ? { notes: outcome.notes.map(rowText) } : {}), ...(outcome.status === "partial" ? { reason: rowText(outcome.reason), ...(outcome.subStatus ? { subStatus: outcome.subStatus } : {}) } : {}), ...instance },
       );
       // #620: on a monorepo fan-out each app's probe emits the SAME finding ids (SLOP-01, M9-01, …),
       // so the assembled document had duplicate ids and --findings-out failed schema validation —
