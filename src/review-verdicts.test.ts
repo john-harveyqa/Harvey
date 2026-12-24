@@ -1,7 +1,8 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runEntry } from "./cli/testing/run-entry.js";
 import { createCommentsApi, fetchVerdict, gateSummary, postGate, postHandoff, postVerdict, readHandoff, type CommentsApi, type PrComment } from "./review-verdicts.js";
 
 // GitLab #3267. The repository is public, so a comment is only evidence of who reviewed when its
@@ -256,5 +257,45 @@ describe("the gh call", () => {
     const { bin } = fake("[]");
     expect(() => createCommentsApi(bin).list(REPO, 0)).toThrow(/refusing pull request number/);
     expect(() => createCommentsApi(bin).post(REPO, 1.5, "x")).toThrow(/refusing pull request number/);
+  });
+});
+
+describe("review-verdicts CLI entry", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    vi.doUnmock("./review-verdicts.js");
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  const session = () => {
+    const { api, comments } = memory();
+    vi.doMock("./review-verdicts.js", async (original) => ({ ...(await original<object>()), createCommentsApi: () => api }));
+    const dir = mkdtempSync(join(tmpdir(), "review-verdicts-cli-"));
+    dirs.push(dir);
+    const file = (name: string, text: string): string => { writeFileSync(join(dir, name), text); return join(dir, name); };
+    const run = (...args: string[]) => runEntry(() => import("./cli/review-verdicts.js"), args);
+    return { run, file, dir, comments };
+  };
+
+  it("posts a verdict from a file and writes the same verdict back out, and refuses a missing handoff with exit 1", async () => {
+    const { run, file, dir, comments } = session();
+    expect((await run("post", "--pr", "7", "--verdict", file("v.json", JSON.stringify(verdict())))).code).toBe(0);
+    expect(comments).toHaveLength(1);
+    const out = join(dir, "back.json");
+    expect((await run("fetch", "--pr", "7", "--pass", "defect", "--head", HEAD, "--out", out)).code).toBe(0);
+    expect(JSON.parse(readFileSync(out, "utf8"))).toEqual(verdict());
+    const none = await run("read-handoff", "--pr", "7");
+    expect([none.code, none.err.split("\n")[0]]).toEqual([1, "review-verdicts: no handoff from a trusted author on pull request #7"]);
+  });
+
+  it("posts a handoff and a gate result, and exits 2 without posting on input it cannot act on", async () => {
+    const { run, file, comments } = session();
+    expect((await run("handoff", "--pr", "7", "--file", file("h.md", "HANDOFF 2026-12-24 A\nnext step"))).code).toBe(0);
+    expect((await run("read-handoff", "--pr", "7")).out).toContain("next step");
+    expect((await run("post-gate", "--pr", "7", "--gate", file("g.json", JSON.stringify({ head_sha: HEAD, ok: true })))).code).toBe(0);
+    expect(comments).toHaveLength(2);
+    expect((await run("post", "--pr", "0", "--verdict", "v.json")).code).toBe(2);
+    expect((await run("post", "--pr", "7", "--verdict", file("bad.json", "{"))).code).toBe(2);
+    expect((await run("post-gate", "--pr", "7", "--gate", "g.json", "--allow-phrase", "x", "--allowed-by", "A")).err).toBe("review-verdicts: --allow-phrase applies to post and handoff");
+    expect(comments).toHaveLength(2);
   });
 });

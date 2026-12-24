@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runEntry } from "./cli/testing/run-entry.js";
 import { fileURLToPath } from "node:url";
 import { readEntriesSafe } from "./fs-walk.js";
 import { buildPassArtifact, passLabel, ranFromPass } from "./audit-pass-artifact.js";
@@ -250,3 +253,26 @@ function readdirMigrations(): string {
   const dir = new URL("../targets/sample-app/supabase/migrations/", import.meta.url);
   return readEntriesSafe(fileURLToPath(dir)).entries.map((e) => e.name).filter((n) => n.endsWith(".sql")).sort().map((n) => readFileSync(new URL(n, dir), "utf8")).join("\n");
 }
+
+describe("advisor-input CLI entry", () => {
+  const sample = fileURLToPath(new URL("../report-template/sample-advisor-input.json", import.meta.url));
+  const run = (...args: string[]) => runEntry(() => import("./cli/advisor-input.js"), args);
+
+  it("writes a marked recorded input, writes nothing for an unmarked one, and needs both flags", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "advisor-input-"));
+    try {
+      const out = join(dir, "findings.json");
+      expect((await run("--advisors", sample, "--out", out)).code).toBe(0);
+      expect(recordedAdvisorInput(JSON.parse(readFileSync(out, "utf8")))?.provenance.kind).toBe(RECORDED_ADVISOR_INPUT);
+      const unmarked = join(dir, "unmarked.json");
+      writeFileSync(unmarked, JSON.stringify({ lints: (JSON.parse(readFileSync(sample, "utf8")) as { lints: unknown }).lints }));
+      const refused = await run("--advisors", unmarked, "--out", join(dir, "none.json"));
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("recordedSample");
+      expect(existsSync(join(dir, "none.json"))).toBe(false);
+      expect((await run("--advisors", sample)).code).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
