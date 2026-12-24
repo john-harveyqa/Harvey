@@ -9,7 +9,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
@@ -24,6 +24,7 @@ import { readRecursiveSafe } from "../fs-walk.js";
 import { toSarif } from "../sarif.js";
 import { createQualityScanTestHarness } from "./quality-scan-test-support.js";
 import { writeFakeJscpdPreload } from "../__tests__/fake-jscpd.js";
+import { plantOverlongFolders } from "../__tests__/client-links.js";
 import { buildHtml } from "../../report-template/render.mjs";
 import { detectKnipSandbox } from "../scan/knip-sandbox.js";
 
@@ -2458,6 +2459,70 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     namesNoOperatorFolder(text, fixture);
   }, 180_000);
 
+  // GitLab #3378: the matched folder is judged by its real path.
+  it("refuses a workspaces glob match whose real path is outside the target", async () => {
+    const { fixture, repo, sibling, outside } = knipFixture("knip.json", { workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, "pkgs/*": {} } });
+    mkdirSync(join(sibling, "y"), { recursive: true });
+    mkdirSync(join(repo, ".held"), { recursive: true });
+    mkdirSync(join(repo, "pkgs"), { recursive: true });
+    symlinkSync(relative(join(repo, ".held"), join(sibling, "y")), join(repo, ".held", "hop"));
+    symlinkSync("../.held/hop/..", join(repo, "pkgs", "linked"), "dir");
+    expect(realpathSync.native(join(repo, "pkgs", "linked"))).toBe(realpathSync.native(sibling));
+    const watch = watchedKnip(fixture, sibling);
+    const { findings } = await scan(repo, fixture, watch.preload);
+    expect(existsSync(join(outside, "sibling-config-ran"))).toBe(false);
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain("the knip setting workspaces matches a folder that links outside the project");
+  }, 180_000);
+
+  // GitLab #3378: a matched folder whose real path does not resolve is refused as one outside. The call is made to fail.
+  it("refuses a workspaces glob match whose real path does not resolve", async () => {
+    const { fixture, repo, sibling, outside } = knipFixture("knip.json", { workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, "pkgs/*": {} } });
+    mkdirSync(join(repo, "pkgs"), { recursive: true });
+    symlinkSync(sibling, join(repo, "pkgs", "linked"), "dir");
+    const watch = watchedKnip(fixture, sibling);
+    const preload = join(fixture, "unanswered.cjs");
+    writeFileSync(preload, `require(${JSON.stringify(watch.preload)});const fs=require("node:fs");const native=fs.realpathSync.native;fs.realpathSync.native=(path)=>{if(String(path).endsWith("/pkgs/linked"))throw Object.assign(new Error("made to fail"),{code:"EIO"});return native(path);};`);
+    const { findings } = await scan(repo, fixture, preload);
+    expect(existsSync(join(outside, "sibling-config-ran"))).toBe(false);
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain("the knip setting workspaces matches a folder that links outside the project");
+  }, 180_000);
+
+  // GitLab #3378, #3379: a folder that is not read takes no refusal away. macOS only: Linux allows a longer path.
+  it.skipIf(process.platform !== "darwin").each([
+    ["a match of its own", "deep/*/*/*/*/*", "the knip setting workspaces matches a folder that links outside the project"],
+    ["a folder inside a wider match", "deep/**", "the knip setting workspaces reaches a folder whose path is longer than the system allows"],
+  ])("refuses the workspaces setting when a folder is not read: %s", async (_name, key, refusal) => {
+    const { fixture, repo, sibling, outside } = knipFixture("knip.json", { workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, "pkgs/*": {}, [key]: {} } });
+    mkdirSync(join(repo, "pkgs"), { recursive: true });
+    symlinkSync(sibling, join(repo, "pkgs", "linked"), "dir");
+    mkdirSync(join(repo, "deep"));
+    const remove = plantOverlongFolders(join(repo, "deep"));
+    try {
+      const { findings } = await scan(repo, fixture, watchedKnip(fixture, sibling).preload);
+      expect(existsSync(join(outside, "sibling-config-ran"))).toBe(false);
+      expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(refusal);
+      expect(findings.find((finding) => finding.id === "M4-UNREAD-00")?.evidence).toContain("deep/");
+    } finally {
+      remove();
+    }
+  }, 180_000);
+
+  it.skipIf(process.platform !== "darwin")("assesses a member on its own when a configuration above it has a folder that is not read", async () => {
+    const { fixture, repo, sibling } = knipFixture("knip.json", { workspaces: { "pkgs/*": {}, "deep/*/*/*/*/*": {} } });
+    const member = join(repo, "pkgs", "a");
+    write(member, "package.json", JSON.stringify({ name: "member", private: true }));
+    write(member, "src/index.ts", "export const a = 1;\n");
+    write(member, "src/dead.ts", "export const dead = 1;\n");
+    mkdirSync(join(repo, "deep"));
+    const remove = plantOverlongFolders(join(repo, "deep"));
+    try {
+      const { findings } = await scan(member, fixture, watchedKnip(fixture, sibling).preload);
+      expect(findings).toContainEqual(expect.objectContaining({ id: "M5-01", location: expect.stringMatching(/src\/dead\.ts$/) }));
+    } finally {
+      remove();
+    }
+  }, 180_000);
+
   async function plainScan(target: string, fixture: string, extra: string[] = []): Promise<Finding[]> {
     const output = join(fixture, "findings.json");
     await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", ...extra, TRUSTED, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
@@ -3719,10 +3784,10 @@ describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not
     const findings = await runCli(repo);
     const rows = findings.filter((finding) => finding.id === "M4-UNREAD-00");
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.evidence).toContain("locked/ (a directory the audit was not permitted to list or search: no file beneath it was read)");
+    expect(rows[0]!.evidence).toContain("locked/ (a directory the audit could not list or search: no file beneath it was read)");
     expect(rows[0]!.evidence).not.toContain("src/ok.ts");
     expect(rendered(findings)).toContain("locked/");
-    expect(rendered(findings)).toContain("the audit was not permitted to read not assessed");
+    expect(rendered(findings)).toContain("the audit could not read not assessed");
     expectNoMachinePath(findings, repo);
   }, 240_000);
 
@@ -3779,7 +3844,7 @@ describe.skipIf(canListMode000)("quality-scan CLI — a folder the audit may not
     const findings = await runCli(repo);
     expect(findings.some((finding) => finding.title === "Unused file: src/dead.ts")).toBe(true);
     const m5 = findings.find((finding) => finding.id === "M5-00");
-    expect(m5?.evidence).toContain("src/c.ts: the audit was not permitted to read this file");
+    expect(m5?.evidence).toContain("src/c.ts: the audit could not read this file");
     expect(m5?.evidence).not.toContain("detail withheld");
     expect(findings.find((finding) => finding.id === "M4-UNREAD-00")?.evidence).toContain("src/c.ts");
     expectNoMachinePath(findings, repo);

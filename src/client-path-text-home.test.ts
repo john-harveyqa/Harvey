@@ -10,10 +10,9 @@ const REAL_HOME = "/Volumes/Homes/jane";
 vi.mock("node:os", async (importOriginal) => ({ ...(await importOriginal<typeof import("node:os")>()), homedir: () => HOME }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  const realpathSync = Object.assign(
-    (path: Parameters<typeof fs.realpathSync>[0], options?: Parameters<typeof fs.realpathSync>[1]) => (path === HOME ? REAL_HOME : fs.realpathSync(path, options)),
-    { native: fs.realpathSync.native },
-  );
+  const realpathSync = Object.assign(fs.realpathSync.bind(null), {
+    native: (path: Parameters<typeof fs.realpathSync.native>[0]) => (path === HOME ? REAL_HOME : fs.realpathSync.native(path)),
+  });
   return { ...fs, realpathSync };
 });
 

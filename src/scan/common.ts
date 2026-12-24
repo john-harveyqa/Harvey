@@ -19,7 +19,7 @@ export function auditedFolderSpellings(dir: string, scanDir: string): string[] {
   const spellings = new Set<string>();
   for (const base of [scanDir, dir]) {
     spellings.add(resolve(base));
-    try { spellings.add(realpathSync(base)); } catch { /* a folder that is gone has no real path to strip */ }
+    try { spellings.add(realpathSync.native(base)); } catch { /* a folder that is gone has no real path to strip */ }
   }
   if (isAbsolute(dir)) spellings.add(dir.length > 1 ? dir.replace(/[\\/]+$/, "") : dir);
   return [...spellings].filter((spelling) => spelling.length > 1).sort((a, b) => b.length - a.length);

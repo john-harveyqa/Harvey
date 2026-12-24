@@ -146,12 +146,12 @@ describe.skipIf(canReadMode000)("an unreadable configuration input or directory 
     "a mode-000 directory": {
       lock: (repo) => { chmodSync(join(repo, "locked"), 0); locked.push(join(repo, "locked")); },
       named: "locked/",
-      consequence: "locked/ (a directory the audit was not permitted to list or search: no file beneath it was read)",
+      consequence: "locked/ (a directory the audit could not list or search: no file beneath it was read)",
     },
     "a mode-644 directory (listable, not searchable)": {
       lock: (repo) => { chmodSync(join(repo, "locked"), 0o644); locked.push(join(repo, "locked")); },
       named: "locked/",
-      consequence: "locked/ (a directory the audit was not permitted to list or search",
+      consequence: "locked/ (a directory the audit could not list or search",
     },
   };
   for (const [shape, { lock, named, consequence }] of Object.entries(shapes)) {
@@ -233,11 +233,11 @@ describe("checkUnreadablePaths (#1800)", () => {
   it("emits nothing for none, singularises, encodes names, bounds the listing and counts the remainder", () => {
     expect(checkUnreadablePaths([])).toEqual([]);
     const [one] = checkUnreadablePaths(["a.sql"]);
-    expect(one!.title).toBe("1 file the audit was not permitted to read not assessed");
-    expect(checkUnreadablePaths(["a.sql", "b.sql"])[0]!.title).toBe("2 files the audit was not permitted to read not assessed");
+    expect(one!.title).toBe("1 file the audit could not read not assessed");
+    expect(checkUnreadablePaths(["a.sql", "b.sql"])[0]!.title).toBe("2 files the audit could not read not assessed");
     // Other modules (M3, M5-M9) do not skip the file, so the row must not promise every module scanned the rest.
-    expect(one!.impact).toContain("The mechanical (M1) scan copied and scanned the other files it could reach; a directory it was not permitted to list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.");
-    expect(checkUnreadablePaths(["a.sql", "locked/"])[0]!.title).toBe("2 files or directories the audit was not permitted to read not assessed");
+    expect(one!.impact).toContain("The mechanical (M1) scan copied and scanned the other files it could reach; a directory it could not list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.");
+    expect(checkUnreadablePaths(["a.sql", "locked/"])[0]!.title).toBe("2 files or directories the audit could not read not assessed");
     expect(checkUnreadablePaths(["a.sql"], "M1-UNREAD-STATIC-00")[0]!.id).toBe("M1-UNREAD-STATIC-00");
     expect(one!.impact).not.toContain("findings are delivered");
     expect(checkUnreadablePaths(["tab\there.sql"])[0]!.evidence).toContain("tab%09here.sql");

@@ -147,14 +147,14 @@ function revision(root: string): string {
 // (hashing only the link text would miss it). One that dangles, loops or leaves the tree is refused by
 // name: its content is not part of the snapshot the binding claims to describe.
 function treeDigest(root: string, paths = ["."]): string {
-  const realRoot = realpathSync(root);
+  const realRoot = realpathSync.native(root);
   const walk = (path: string, files: [string, string, number][], through: readonly string[]): void => {
     const stat = lstatSync(path);
     const rel = relative(root, path).replaceAll("\\", "/");
     if (stat.isSymbolicLink()) {
       const link = readlinkSync(path);
       let destination: string;
-      try { destination = realpathSync(path); }
+      try { destination = realpathSync.native(path); }
       catch { throw new Error(`Replay refuses symlink ${rel} -> ${link}: it dangles or loops, so its content cannot be part of the snapshot. Remove it or point it at a file inside the target.`); }
       const inside = relative(realRoot, destination);
       if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
@@ -190,7 +190,7 @@ export function replayClientPaths(target: string, checkoutRoot?: string): { targ
 }
 
 export function createAuditReplayBinding(target: string, effectiveConfig: Record<string, unknown>): AuditReplayBinding {
-  const path = realpathSync(target);
+  const path = realpathSync.native(target);
   return {
     target: { path, revision: revision(path), sha256: treeDigest(path) },
     engine: { revision: revision(engineRoot), sha256: treeDigest(engineRoot, ["src", "report-template", "briefs", "package.json", "pnpm-lock.yaml"]) },
@@ -348,10 +348,10 @@ function typedReference(value: unknown): RetainedByteReference {
 /** New typed sidebands use bounded descriptor reads; generic historical raw files retain their older reader. */
 function readTypedText(dir: string, value: unknown): string {
   const ref = typedReference(value);
-  const root = realpathSync(dir);
+  const root = realpathSync.native(dir);
   const parent = join(root, "raw");
   const parentBefore = lstatSync(parent);
-  if (!parentBefore.isDirectory() || parentBefore.isSymbolicLink() || realpathSync(parent) !== parent) throw new Error("Escaping retained typed artifact directory");
+  if (!parentBefore.isDirectory() || parentBefore.isSymbolicLink() || realpathSync.native(parent) !== parent) throw new Error("Escaping retained typed artifact directory");
   const path = join(root, ref.path);
   const before = lstatSync(path);
   if (!before.isFile() || before.nlink !== 1 || before.size !== ref.bytes || before.size > MAX_TYPED_ARTIFACT_BYTES) throw new Error("Retained typed artifact is not a bounded single-link regular file");
@@ -384,10 +384,10 @@ function typedTextReference(text: string): RetainedByteReference {
 function writeTypedText(dir: string, text: string): RetainedByteReference {
   const ref = typedTextReference(text);
   const bytes = Buffer.from(text, "utf8");
-  const root = realpathSync(dir);
+  const root = realpathSync.native(dir);
   const parent = join(root, "raw");
   mkdirSync(parent, { recursive: true });
-  if (!lstatSync(parent).isDirectory() || realpathSync(parent) !== parent) throw new Error("Escaping retained typed artifact directory");
+  if (!lstatSync(parent).isDirectory() || realpathSync.native(parent) !== parent) throw new Error("Escaping retained typed artifact directory");
   if (!existsSync(join(root, ref.path))) {
     const fd = openSync(join(root, ref.path), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
     try { writeFileSync(fd, bytes); } finally { closeSync(fd); }
@@ -636,7 +636,7 @@ export function writeAuditReplayBundle(dir: string, input: {
 function readRaw(dir: string, ref: FileReceipt): Buffer {
   if (!ref || typeof ref.path !== "string" || !/^[a-f0-9]{64}$/.test(ref.sha256)) throw new Error("Malformed raw artifact reference");
   const path = resolve(dir, ref.path);
-  if (!path.startsWith(`${realpathSync(dir)}/`) || isAbsolute(ref.path) || !existsSync(path) || !realpathSync(path).startsWith(`${realpathSync(dir)}/`)) throw new Error(`Missing or escaping retained artifact: ${ref.path}`);
+  if (!path.startsWith(`${realpathSync.native(dir)}/`) || isAbsolute(ref.path) || !existsSync(path) || !realpathSync.native(path).startsWith(`${realpathSync.native(dir)}/`)) throw new Error(`Missing or escaping retained artifact: ${ref.path}`);
   const bytes = readFileSync(path);
   if (digest(bytes) !== ref.sha256) throw new Error(`Tampered retained artifact: ${ref.path}`);
   return bytes;
@@ -646,7 +646,7 @@ interface AuditReplayReadOptions { now?: number; effectiveConfig?: Record<string
 
 /** Validate the original transport before selecting current or historical receipts. No re-signing or execution. */
 export function readAuditReplayBundle(dir: string, target: string, options: AuditReplayReadOptions = {}) {
-  dir = realpathSync(dir);
+  dir = realpathSync.native(dir);
   const manifestBytes = readFileSync(join(dir, "audit-replay.json"));
   if (options.expectedManifestSha256 !== undefined && (!/^[a-f0-9]{64}$/.test(options.expectedManifestSha256) || digest(manifestBytes) !== options.expectedManifestSha256)) throw new Error("Replay manifest differs from independently retained byte pin");
   const manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes)) as AuditReplayManifest;

@@ -444,7 +444,7 @@ function installedBinary(): string | undefined {
   for (const directory of (process.env.PATH ?? "").split(delimiter)) {
     if (!isAbsolute(directory)) continue;
     try {
-      const binary = realpathSync(join(directory, "gitleaks"));
+      const binary = realpathSync.native(join(directory, "gitleaks"));
       const stat = lstatSync(binary);
       if (!stat.isFile() || stat.size <= 0 || stat.size > 256 * 1024 * 1024) continue;
       accessSync(binary, constants.X_OK);

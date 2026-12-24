@@ -242,6 +242,8 @@ export function supplyChainScopeFinding(s: {
   osvRan?: boolean;
   osvAssessment?: OsvAssessment;
   dependencyMetadataEvidence?: DependencyMetadataEvidence;
+  /** GitLab #3374: a declaration the lockfile leaves out was not looked up by declared range either. */
+  leftOutNotLookedUp?: boolean;
 }): Finding {
   const treeWide = ["SUP-TYPO-* (typosquat)", "SUP-IOC-* (known-malicious names)", "SUP-LICENSE-* (license compliance)"];
   const manifestOnly = [
@@ -273,7 +275,7 @@ export function supplyChainScopeFinding(s: {
     taxonomy: "Coverage — supply-chain check scope",
     // An inventory that is not complete, or range sources left unread or unsupported, mean part of the population was not assessed; otherwise the row states what the method reads.
     // GitLab#3216: no lockfile at all is an input the run was never given (optional scope); a lockfile that is there and was not read in full is a step that did not run.
-    coverageClass: s.license.rangeScopes.some((scope) => scope.unread > 0 || scope.unsupported > 0) ? "core-not-run"
+    coverageClass: s.leftOutNotLookedUp || s.license.rangeScopes.some((scope) => scope.unread > 0 || scope.unsupported > 0) ? "core-not-run"
       : s.license.completeness === "complete" ? "method-limit"
       : s.license.lockfileAbsent ? "optional-scope" : "core-not-run",
     // Not "package.json": this row is a statement about every manifest AND the lockfile, and a
@@ -1542,12 +1544,12 @@ function frozenInstall(lockfile: string): { refuses: string; regenerate: string 
  * GitLab #3279: `elsewhere` when the lockfile records the package, but not in the entry of the manifest declaring it.
  * `recordedAs` is the name the lockfile holds, which for an `npm:` or `jsr:` alias is not the declared one.
  */
-export type JudgedSyncUnit = LockfileSyncUnit & { elsewhere?: { recordedAs: string; refusesFrozen: boolean } };
+export type JudgedSyncUnit = LockfileSyncUnit & { elsewhere?: { recordedAs: string; refusesFrozen: boolean }; leftOut?: true };
 
 export function checkLockfileSync(units: readonly JudgedSyncUnit[]): Finding[] {
   // One row for a name declared in two sections of the manifest whose entry lists it in neither.
   const elsewhere = new Map(units.filter((unit) => unit.elsewhere).map((unit) => [`${unit.manifest}#${unit.name}`, unit] as const));
-  return [...units.filter((unit) => !unit.recorded), ...elsewhere.values()].map((unit) => { const frozen = frozenInstall(unit.lockfile); return mechanicalFinding({
+  const drift = [...units.filter((unit) => !unit.recorded && !unit.leftOut), ...elsewhere.values()].map((unit) => { const frozen = frozenInstall(unit.lockfile); return mechanicalFinding({
     id: `SUP-LOCKFILE-DRIFT-${unit.manifest}#${unit.name}`,
     title: unit.elsewhere ? `Lockfile does not record ${unit.name} for ${unit.manifest}, which declares it` : `Lockfile does not record ${unit.name}, which ${unit.manifest} declares`,
     severity: "Medium",
@@ -1559,4 +1561,22 @@ export function checkLockfileSync(units: readonly JudgedSyncUnit[]): Finding[] {
     fix: `Regenerate ${unit.lockfile} with the package manager (${frozen.regenerate}) so it records ${unit.name}, commit it, and install with a frozen lockfile in CI.`,
     precisionTier: "high",
   }); });
+  const leftOut = [...new Map(units.filter((unit) => unit.leftOut).map((unit) => [JSON.stringify([unit.manifest, unit.name, unit.range]), unit])).values()];
+  if (leftOut.length === 0) return drift;
+  const items = leftOut.map((unit) => `${unit.manifest} declares ${unit.name} "${declaredSpecForReport(unit.range)}", and ${unit.lockfile} does not record this declaration for this manifest`);
+  // GitLab #3374: the operator approved these sentences; a change to any of them needs a new approval.
+  return [...drift, mechanicalFinding({
+    id: "SUP-LOCKFILE-SYNC-00",
+    title: `Lockfile sync was not checked for ${leftOut.length} declaration(s) the lockfile leaves out`,
+    severity: "Info",
+    category: "Supply chain",
+    taxonomy: "Lockfile out of sync with manifest — coverage not assessed",
+    coverageClass: "optional-scope",
+    location: new Set(leftOut.map((unit) => unit.manifest)).size === 1 ? leftOut[0]!.manifest : "(repo-wide)",
+    evidence: `Not assessed: ${items.join("; ")}. An override, a pnpmfile hook or ignoredOptionalDependencies can leave a declaration out on purpose, and whether one accounts for this was not established.`,
+    impact: "The absence of a lockfile-drift row for a declaration listed here is not a finding that it is locked.",
+    fix: "Check each named declaration against the override, hook or ignored dependency. If none accounts for it, run pnpm install and commit the lockfile.",
+    precisionTier: "high",
+    confidence: "N/A",
+  })];
 }

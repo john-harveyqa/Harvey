@@ -64,7 +64,7 @@ const evidence = sampleEvidence(ROOT);
 if (command === "capture") {
   if (!argument || !process.argv[4]) fail([], "usage: sample-report.ts capture <engagement.json from run-audit --findings-out> <the audited copy of targets/sample-app>");
   const bytes = readFileSync(argument!);
-  const audited = realpathSync(process.argv[4]!);
+  const audited = realpathSync.native(process.argv[4]!);
   const outside = neutralCaptureProblems(manifest, audited);
   if (outside.length) fail(outside, "REFUSED: the capture is taken under the manifest's neutral root; nothing was written.");
   const capture = captureSample(manifest, JSON.parse(bytes.toString("utf8")) as FindingsDocument, {
@@ -76,7 +76,7 @@ if (command === "capture") {
     filesUnder: filesUnder(audited),
     kinds: evidence.kinds,
     // The paths this machine used for the run: a capture string that holds one is refused, whatever the audited copy's rewrite left.
-    localPaths: [process.cwd(), ROOT, audited, homedir(), tmpdir(), realpathSync(tmpdir()), dirname(process.execPath), ...["TMPDIR", "HOME", "XDG_CACHE_HOME", "PNPM_HOME", "NVM_DIR", "npm_config_cache"].flatMap((name) => process.env[name] ?? [])],
+    localPaths: [process.cwd(), ROOT, audited, homedir(), tmpdir(), realpathSync.native(tmpdir()), dirname(process.execPath), ...["TMPDIR", "HOME", "XDG_CACHE_HOME", "PNPM_HOME", "NVM_DIR", "npm_config_cache"].flatMap((name) => process.env[name] ?? [])],
   });
   const refused = writeCapture(manifest, capture, evidence, (text) => writeFileSync(at(SAMPLE_FILES.capture), text));
   if (refused) fail(refused.problems, refused.verdict);

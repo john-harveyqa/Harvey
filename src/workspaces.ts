@@ -297,15 +297,18 @@ function parseWorkspaceGlobs(repoRoot: string): {
     }
     try {
       const parsed = parseYaml(text) as { packages?: unknown } | null;
-      if (Array.isArray(parsed?.packages) && parsed.packages.every((entry) => typeof entry === "string")) {
-        return { globs: parsed.packages, source: "pnpm-workspace.yaml", sourceField: "packages" };
+      // GitLab#3384: a file with no `packages` key holds settings only and declares no members; package.json is read.
+      if (parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed) || "packages" in parsed)) {
+        if (Array.isArray(parsed.packages) && parsed.packages.every((entry) => typeof entry === "string")) {
+          return { globs: parsed.packages, source: "pnpm-workspace.yaml", sourceField: "packages" };
+        }
+        return {
+          globs: [],
+          source: "pnpm-workspace.yaml",
+          sourceField: "packages",
+          declarationError: "pnpm-workspace.yaml#packages must be a string array",
+        };
       }
-      return {
-        globs: [],
-        source: "pnpm-workspace.yaml",
-        sourceField: "packages",
-        declarationError: "pnpm-workspace.yaml#packages must be a string array",
-      };
     } catch (err) {
       return unparsed([err instanceof Error ? err.message : String(err)]);
     }
@@ -354,30 +357,63 @@ interface UndeclaredPackage {
   lockfile: string;
 }
 
+// Dependencies and git's own folder: nothing in them is a package of this repository.
+const NEVER_SEARCHED_DIRS = ["node_modules", ".git"];
+/** GitLab#3387: the folder names whose packages are listed apart, beside every name that starts with a dot. */
+export function leftOutFolderNames(): string[] {
+  const names = TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS));
+  return names.filter((name) => !NEVER_SEARCHED_DIRS.includes(name)).sort();
+}
+
+interface UndeclaredPackages {
+  packages: UndeclaredPackage[];
+  /** Packages under a folder left out by name. A search that did not finish may hold only some of them. */
+  leftOut?: UndeclaredPackage[];
+  /** Why the search did not finish. */
+  stopped?: string;
+  /** Why the search inside the left-out folders did not finish, when the search outside them did. */
+  leftOutStopped?: string;
+  /** Root workspace patterns that were not expanded. */
+  unreadPatterns?: { glob: string; reason: string }[];
+}
+
 /**
  * GitLab#3308: folders below the root that hold their own package.json and lockfile and that no workspace declaration
- * names, so nothing enumerates them as a target. Build, dependency, fixture, example, test, vendored, dot and linked
- * folders are not counted. `stopped` says why the search did not finish.
+ * names, so nothing enumerates them as a target. Those under a dot folder or one of leftOutFolderNames() are listed
+ * apart (GitLab#3387). Dependency folders and linked folders are not searched.
  */
-export function findUndeclaredPackages(repoRoot: string): { packages: UndeclaredPackage[]; stopped?: string } {
-  const walk = findEntriesNamed(repoRoot, ["package.json", ...LOCKFILES], { skipFolders: TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS)) });
-  const found = new Set(walk.found);
-  const declared = new Set(discoverWorkspaceInventory(repoRoot).packages.map((entry) => entry.dir));
-  const packages = walk.found
+export function findUndeclaredPackages(repoRoot: string): UndeclaredPackages {
+  const names = ["package.json", ...LOCKFILES];
+  const leftOutNames = new Set(leftOutFolderNames());
+  const everywhere = findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS });
+  // A walk that stops inside a left-out folder must not cost the packages outside them.
+  const outside = everywhere.complete ? everywhere : findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS.concat(Array.from(leftOutNames)) });
+  const inventory = discoverWorkspaceInventory(repoRoot);
+  const declared = new Set(inventory.packages.map((entry) => entry.dir));
+  const byName = (dir: string): boolean => dir.split("/").some((segment) => segment.startsWith(".") || leftOutNames.has(segment));
+  const found = new Set([...everywhere.found, ...outside.found]);
+  const undeclared = [...found]
     .filter((path) => posix.basename(path) === "package.json")
     .map((path) => posix.dirname(path))
-    .filter((dir) => dir !== "." && !declared.has(dir) && !dir.split("/").some((segment) => segment.startsWith(".")))
+    .filter((dir) => dir !== "." && !declared.has(dir))
     .flatMap((dir) => {
       const lockfile = LOCKFILES.find((name) => found.has(`${dir}/${name}`));
       return lockfile ? [{ dir, lockfile }] : [];
     })
     .sort((a, b) => (a.dir < b.dir ? -1 : 1));
-  return { packages, ...(walk.complete || !existsSync(repoRoot) ? {} : { stopped: walk.stopped }) };
+  const leftOut = undeclared.filter((entry) => byName(entry.dir));
+  const unreadPatterns = inventory.observations.flatMap((row) => row.kind === "invalid-glob" && UNEXPANDED_REASONS.has(row.reason) ? [{ glob: row.glob, reason: row.reason }] : []);
+  return {
+    packages: undeclared.filter((entry) => !byName(entry.dir)),
+    ...(leftOut.length ? { leftOut } : {}),
+    ...(unreadPatterns.length ? { unreadPatterns } : {}),
+    ...(!existsSync(repoRoot) ? {} : !outside.complete ? { stopped: outside.stopped } : everywhere.complete ? {} : { leftOutStopped: everywhere.stopped }),
+  };
 }
 
 function physicalPathWithin(root: string, candidate: string): string | undefined {
   try {
-    const physical = realpathSync(candidate);
+    const physical = realpathSync.native(candidate);
     const rel = relative(root, physical);
     return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) ? physical : undefined;
   } catch {
@@ -410,50 +446,96 @@ function childDirs(dir: string, physicalRoot: string): string[] {
   }
 }
 
-function regexEscape(value: string): string {
-  return value.replace(/[|\\{}()[\]^$+*?.-]/g, "\\$&");
+// GitLab#3372: a workspace pattern is the audited repository's text, so matching it is bounded, as are its length, the
+// number of patterns and the work of expanding them.
+const MAX_GLOB_LENGTH = 512;
+const MAX_GLOBS = 1_000;
+const EXPANSION_WORK_LIMIT = 200_000_000;
+const FOLDER_VISIT_WORK = 100;
+const BAD_CLASS = "it holds a character class that cannot be compiled";
+const TOO_LONG = `it is longer than ${MAX_GLOB_LENGTH} characters`;
+const TOO_MANY = `more than ${MAX_GLOBS} workspace patterns are declared`;
+const TOO_MUCH_WORK = "expanding the workspace patterns reached the work limit";
+const UNEXPANDED_REASONS: ReadonlySet<string> = new Set([BAD_CLASS, TOO_LONG, TOO_MANY, TOO_MUCH_WORK]);
+
+/** One step of a segment pattern: any run, one character, or a choice between sequences. */
+type SegmentToken = "*" | ((char: string) => boolean) | SegmentToken[][];
+
+/** Translate one path segment using the wildcard forms npm/pnpm workspace globs accept. Throws on a bad class. */
+function segmentTokens(value: string): SegmentToken[] {
+  const out: SegmentToken[] = [];
+  const literal = (text: string): void => {
+    for (const char of text.split("")) out.push((candidate) => candidate === char);
+  };
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index]!;
+    const closer = char === "[" ? "]" : char === "{" ? "}" : undefined;
+    const close = closer === undefined ? -1 : value.indexOf(closer, index + 1);
+    if (char === "*") out.push("*");
+    else if (char === "?") out.push(() => true);
+    else if (close < 0) literal(char);
+    else {
+      const raw = value.slice(index + 1, close);
+      if (char === "[") {
+        if (raw.length === 0) literal("[]");
+        else {
+          const set = new RegExp(`^[${(raw.startsWith("!") ? `^${raw.slice(1)}` : raw).replace(/\\/g, "\\\\")}]$`);
+          out.push((candidate) => set.test(candidate));
+        }
+      } else {
+        const alternatives = raw.split(",");
+        if (alternatives.length < 2) literal(value.slice(index, close + 1));
+        else out.push(alternatives.map(segmentTokens));
+      }
+      index = close;
+    }
+  }
+  return out;
 }
 
-/** Translate one path segment using the wildcard forms npm/pnpm workspace globs accept. */
-function workspaceSegmentPattern(segment: string): RegExp {
-  const compile = (value: string): string => {
-    let out = "";
-    for (let index = 0; index < value.length; index += 1) {
-      const char = value[index]!;
-      if (char === "*") {
-        out += "[^/]*";
-      } else if (char === "?") {
-        out += "[^/]";
-      } else if (char === "[") {
-        const close = value.indexOf("]", index + 1);
-        if (close < 0) {
-          out += "\\[";
-          continue;
-        }
-        const raw = value.slice(index + 1, close);
-        const negated = raw.startsWith("!") ? `^${raw.slice(1)}` : raw;
-        out += raw.length === 0 ? "\\[\\]" : `[${negated.replace(/\\/g, "\\\\")}]`;
-        index = close;
-      } else if (char === "{") {
-        const close = value.indexOf("}", index + 1);
-        if (close < 0) {
-          out += "\\{";
-          continue;
-        }
-        const alternatives = value.slice(index + 1, close).split(",");
-        if (alternatives.length < 2) {
-          out += regexEscape(value.slice(index, close + 1));
-        } else {
-          out += `(?:${alternatives.map(compile).join("|")})`;
-        }
-        index = close;
-      } else {
-        out += regexEscape(char);
-      }
+/** `reached[i]` is 1 when the tokens read so far can have consumed the first i characters of `name`. */
+function advance(tokens: readonly SegmentToken[], name: string, reached: Uint8Array): Uint8Array {
+  let current = reached;
+  for (const token of tokens) {
+    const next = new Uint8Array(current.length);
+    if (token === "*") {
+      let open = 0;
+      for (let at = 0; at < current.length; at += 1) next[at] = open ||= current[at]!;
+    } else if (typeof token === "function") {
+      for (let at = 0; at < name.length; at += 1) if (current[at] && token(name[at]!)) next[at + 1] = 1;
+    } else {
+      for (const alternative of token) advance(alternative, name, current).forEach((hit, at) => { if (hit) next[at] = 1; });
     }
-    return out;
-  };
-  return new RegExp(`^${compile(segment)}$`);
+    current = next;
+  }
+  return current;
+}
+
+function segmentMatches(tokens: readonly SegmentToken[], name: string): boolean {
+  const start = new Uint8Array(name.length + 1);
+  start[0] = 1;
+  return advance(tokens, name, start)[name.length] === 1;
+}
+
+/** A segment is `**`, a literal name, or a wildcard with the tokens to match it by. */
+type GlobSegment = { text: string; tokens?: SegmentToken[] };
+
+function compileGlob(segments: readonly string[], glob: string): GlobSegment[] | string {
+  if (glob.length > MAX_GLOB_LENGTH) return TOO_LONG;
+  try {
+    return segments
+      // Adjacent `**` segments match what one does.
+      .filter((segment, index) => !(segment === "**" && segments[index - 1] === "**"))
+      .map((text) => text !== "**" && /[*?[{]/.test(text) ? { text, tokens: segmentTokens(text) } : { text });
+  } catch {
+    return BAD_CLASS;
+  }
+}
+
+/** What one inventory has left to spend, and the folder listings its patterns share. */
+interface Expansion {
+  work: number;
+  children: Map<string, string[]>;
 }
 
 // Expand a pnpm/npm workspace glob into candidate directories, matching fast-glob's segment
@@ -463,42 +545,51 @@ function workspaceSegmentPattern(segment: string): RegExp {
 // `**` glob (#548), silently under-enumerating both M5-knip workspaces and M2 pentest targets.
 // Callers filter the candidates to those carrying a package.json. Lexical parent/root escapes and
 // physical symlink escapes are rejected here before a candidate directory is enumerated.
-function expandGlob(repoRoot: string, glob: string): string[] {
+function expandGlob(repoRoot: string, segments: readonly GlobSegment[], expansion: Expansion): string[] {
   const logicalRoot = resolve(repoRoot);
-  const segments = globSegments(glob);
-  if (!segments) return [];
   let physicalRoot: string;
   try {
-    physicalRoot = realpathSync(logicalRoot);
+    physicalRoot = realpathSync.native(logicalRoot);
   } catch {
     return [];
   }
   if (segments.length === 0) return existsSync(logicalRoot) ? [logicalRoot] : [];
   const out = new Set<string>();
-  const walk = (dir: string, segs: string[], ancestors: ReadonlySet<string>): void => {
+  // A folder met again with the same segments left adds nothing, whichever way it was reached: each folder is visited
+  // once per remaining segment, and link loops end.
+  const seen = new Set<string>();
+  const walk = (dir: string, at: number): void => {
+    if (expansion.work <= 0) return;
+    expansion.work -= FOLDER_VISIT_WORK;
     const physical = physicalPathWithin(physicalRoot, dir);
     if (!physical) return;
-    const state = `${physical}\0${segs.join("/")}`;
-    if (ancestors.has(state)) return;
-    const nextAncestors = new Set(ancestors).add(state);
-    if (segs.length === 0) {
+    const state = `${physical}\0${at}`;
+    if (seen.has(state)) return;
+    seen.add(state);
+    const segment = segments[at];
+    if (segment === undefined) {
       if (existsSync(dir)) out.add(dir);
       return;
     }
-    const [head, ...rest] = segs;
-    if (head === "**") {
-      walk(dir, rest, nextAncestors); // ** matches zero segments here
-      for (const child of childDirs(dir, physicalRoot)) walk(child, segs, nextAncestors); // …or one-plus, keeping ** for depth
-    } else if (head && /[*?[{]/.test(head)) {
-      const pattern = workspaceSegmentPattern(head);
-      for (const child of childDirs(dir, physicalRoot)) {
-        if (pattern.test(child.slice(child.lastIndexOf(sep) + 1))) walk(child, rest, nextAncestors);
-      }
-    } else {
-      walk(join(dir, head!), rest, nextAncestors);
+    if (segment.text !== "**" && !segment.tokens) {
+      walk(join(dir, segment.text), at + 1);
+      return;
+    }
+    let children = expansion.children.get(dir);
+    if (!children) expansion.children.set(dir, (children = childDirs(dir, physicalRoot)));
+    if (segment.text === "**") {
+      walk(dir, at + 1); // ** matches zero segments here
+      for (const child of children) walk(child, at); // …or one-plus, keeping ** for depth
+      return;
+    }
+    for (const child of children) {
+      if (expansion.work <= 0) return;
+      const name = child.slice(child.lastIndexOf(sep) + 1);
+      expansion.work -= segment.text.length * (name.length + 1);
+      if (segmentMatches(segment.tokens!, name)) walk(child, at + 1);
     }
   };
-  walk(logicalRoot, segments, new Set());
+  walk(logicalRoot, 0);
   return [...out];
 }
 
@@ -528,7 +619,7 @@ function workspaceSourceDetails(
 function canonicalWorkspaceDir(logicalRoot: string, candidate: string): string | undefined {
   let physicalRoot: string;
   try {
-    physicalRoot = realpathSync(logicalRoot);
+    physicalRoot = realpathSync.native(logicalRoot);
   } catch {
     return undefined;
   }
@@ -573,13 +664,30 @@ function discoverWorkspaceRecords(repoRoot: string): {
     });
   }
   const excluded = new Set<string>();
-  for (const declared of globs.filter((glob) => glob.startsWith("!"))) {
-    const glob = declared.slice(1);
-    if (!globSegments(glob)) {
-      observations.push({ kind: "invalid-glob", glob: declared, sourcePath: sourceDetails.sourcePath, reason: "workspace glob is rooted or escapes through a parent segment" });
-      continue;
+  const unresolvedGlobs: string[] = declarationError ? [declarationGlob] : [];
+  const expansion: Expansion = { work: EXPANSION_WORK_LIMIT, children: new Map() };
+  const refuse = (glob: string, reason: string): void => {
+    observations.push({ kind: "invalid-glob", glob, sourcePath: sourceDetails.sourcePath, reason });
+  };
+  // Every candidate directory of one declared pattern, or undefined with the reason recorded.
+  const expand = (declared: string, position: number): string[] | undefined => {
+    const glob = declared.replace(/^!/, "");
+    const segments = globSegments(glob);
+    const compiled = !segments ? "workspace glob is rooted or escapes through a parent segment"
+      : position >= MAX_GLOBS ? TOO_MANY : compileGlob(segments, glob);
+    if (typeof compiled === "string") {
+      refuse(declared, compiled);
+      return undefined;
     }
-    for (const candidate of expandGlob(logicalRoot, glob)) {
+    const candidates = expandGlob(logicalRoot, compiled, expansion);
+    // What was found before the limit is kept.
+    if (expansion.work <= 0) refuse(declared, TOO_MUCH_WORK);
+    return candidates;
+  };
+  // Exclusions first, so no member is admitted before the pattern that removes it has been read.
+  const exclusions = globs.filter((glob) => glob.startsWith("!"));
+  for (const [position, declared] of exclusions.entries()) {
+    for (const candidate of expand(declared, position) ?? []) {
       if (!existsSync(join(candidate, "package.json"))) continue;
       const dir = canonicalWorkspaceDir(logicalRoot, candidate);
       if (!dir) continue;
@@ -592,7 +700,6 @@ function discoverWorkspaceRecords(repoRoot: string): {
   }
   const records: WorkspaceRecord[] = [];
   const inventoryPackages: WorkspaceInventoryPackage[] = [];
-  const unresolvedGlobs: string[] = declarationError ? [declarationGlob] : [];
   const unreadable: string[] = [];
   const byId = new Map<WorkspaceId, WorkspaceInventoryPackage>();
   const applicationWorkspaceIds = new Set<WorkspaceId>();
@@ -662,15 +769,14 @@ function discoverWorkspaceRecords(repoRoot: string): {
     byId.set(rootPackage.id, rootPackage);
     observations.push({ kind: "unreadable-manifest", path: "package.json", reason: "root manifest is missing" });
   }
-  for (const glob of globs) {
-    if (glob.startsWith("!")) continue;
-    if (!globSegments(glob)) {
-      observations.push({ kind: "invalid-glob", glob, sourcePath: sourceDetails.sourcePath, reason: "workspace glob is rooted or escapes through a parent segment" });
+  for (const [position, glob] of globs.filter((entry) => !entry.startsWith("!")).entries()) {
+    const candidates = expand(glob, exclusions.length + position);
+    if (!candidates) {
       unresolvedGlobs.push(glob);
       continue;
     }
     let matched = 0;
-    for (const candidate of expandGlob(logicalRoot, glob)) {
+    for (const candidate of candidates) {
       if (!existsSync(join(candidate, "package.json"))) continue;
       const dir = canonicalWorkspaceDir(logicalRoot, candidate);
       if (!dir) continue;

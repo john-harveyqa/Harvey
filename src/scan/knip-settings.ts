@@ -107,7 +107,7 @@ interface KnipOwnGlob {
 /** knip's own pattern helpers, fast-glob copy and plugin list, from Harvey's installed knip; undefined when that fails. */
 function knipOwnGlob(): KnipOwnGlob | undefined {
   try {
-    const knipRequire = createRequire(realpathSync(KNIP_PACKAGE_JSON));
+    const knipRequire = createRequire(realpathSync.native(KNIP_PACKAGE_JSON));
     const glob = knipRequire("./dist/util/glob.js") as Partial<KnipOwnGlob>;
     const fastGlob = knipRequire("fast-glob") as Partial<KnipOwnGlob>;
     const { pluginNames } = knipRequire("./dist/types/PluginNames.js") as { pluginNames?: unknown };
@@ -187,7 +187,7 @@ function contained(ctx: Pick<Context, "runDir" | "boundary" | "physicalBoundary"
   let existing = absolute;
   while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
   try {
-    return isInside(ctx.physicalBoundary, realpathSync(existing));
+    return isInside(ctx.physicalBoundary, realpathSync.native(existing));
   } catch {
     return false;
   }
@@ -304,7 +304,7 @@ function workspaceDirsOf(ctx: Context, key: string): string[] {
 
 function physicalOf(boundary: string): string {
   try {
-    return realpathSync(boundary);
+    return realpathSync.native(boundary);
   } catch {
     // An unresolvable boundary is knip's own failure to report; the written form still bounds the check.
     return resolve(boundary);

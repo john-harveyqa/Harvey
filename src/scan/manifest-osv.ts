@@ -32,7 +32,7 @@ import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { declaredSpecForReport } from "../sbom.js";
 import { curatedAdvisoryIds, osvImpact, osvVulnerableFunctions, relateMaliciousRecords, resolveOsvSeverity, upstreamRefs, type OsvInputInventory, type OsvVulnerability } from "./dependencies.js";
-import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
+import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, EXACT_PIN_UNCHECKED_LEFT_OUT, osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
 
 // ---- version algebra (npm semver, the subset a manifest specifier and an OSV event can carry) ----
 
@@ -446,6 +446,10 @@ function validateManifestOsvSnapshot(value: unknown, label: string): ManifestOsv
 // ---- the producer ----
 
 export interface DeclaredManifest {
+  /** GitLab #3374: the manifest has a committed lockfile, and `dependencies` holds only what its entry leaves out. */
+  leftOut?: true;
+  /** GitLab #3374: whether the lockfile's settings name a package, declared or pulled in, as removed or ignored. */
+  namesAsRemoved?: (name: string) => boolean;
   path: string;
   dependencies: Readonly<Record<string, string>>;
   /** Names declared under devDependencies and under none of dependencies, optionalDependencies or peerDependencies. */
@@ -457,10 +461,13 @@ export interface DeclaredManifest {
 // The manifests the OSV inventory could not resolve (`missing-input`: a package.json with external
 // dependencies and no selected lockfile or workspace importer) and those a refused lockfile names
 // (`lockfileNotRead`, GitLab#3367: nothing else checks them), read from the exact bytes the inventory hashed.
-export function lockfileLessManifests(scanDir: string, inventory: OsvInputInventory): { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] } {
+// GitLab #3374: `leftOut` adds, of a covered manifest, only the names its lockfile entry leaves out.
+export function lockfileLessManifests(scanDir: string, inventory: OsvInputInventory, leftOut: ReadonlyMap<string, ReadonlySet<string>> = new Map()): { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] } {
   const manifests: DeclaredManifest[] = [];
   const units: { manifest: string; name: string }[] = [];
-  for (const entry of inventory.inputs.filter((candidate) => candidate.disposition === "missing-input" || candidate.lockfileNotRead)) {
+  const whole = (candidate: OsvInputInventory["inputs"][number]): boolean => candidate.disposition === "missing-input" || candidate.lockfileNotRead === true;
+  for (const entry of inventory.inputs.filter((candidate) => whole(candidate) || leftOut.has(candidate.path))) {
+    const only = whole(entry) ? undefined : leftOut.get(entry.path);
     const bytes = readFileSync(join(scanDir, entry.path));
     if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw new Error(`${entry.path} changed after the OSV input inventory`);
     const dependencies: Record<string, string> = {};
@@ -471,7 +478,7 @@ export function lockfileLessManifests(scanDir: string, inventory: OsvInputInvent
       const pkg = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
       for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
         const entries = pkg[section];
-        if (record(entries)) for (const [name, spec] of Object.entries(entries)) if (typeof spec === "string") {
+        if (record(entries)) for (const [name, spec] of Object.entries(entries)) if (typeof spec === "string" && (only?.has(name) ?? true)) {
           // A name in both sections is the runtime one: the dev spec never replaces it in the query.
           if (section === "devDependencies" && Object.hasOwn(dependencies, name)) continue;
           dependencies[name] = spec;
@@ -485,7 +492,7 @@ export function lockfileLessManifests(scanDir: string, inventory: OsvInputInvent
       unreadable = `the manifest is not valid JSON (${error instanceof Error ? error.message : String(error)})`;
     }
     const devOnly = [...dev].filter((name) => !notDevOnly.has(name));
-    manifests.push({ path: entry.path, dependencies: unreadable ? {} : dependencies, ...(devOnly.length && !unreadable ? { devOnly } : {}), ...(unreadable ? { unreadable } : {}) });
+    manifests.push({ path: entry.path, ...(only ? { leftOut: true as const } : {}), dependencies: unreadable ? {} : dependencies, ...(devOnly.length && !unreadable ? { devOnly } : {}), ...(unreadable ? { unreadable } : {}) });
     units.push(...(unreadable ? [{ manifest: entry.path, name: "(unreadable manifest)" }] : Object.keys(dependencies).map((name) => ({ manifest: entry.path, name }))));
   }
   return { manifests, units };
@@ -556,7 +563,8 @@ function stateManifestClaims(manifests: readonly DeclaredManifest[], curatedFind
       const pinned = `Installed ${name}@${spec.trim().replace(/^v/, "")} falls in `;
       for (const row of curatedFindings.filter((f) => f.dependency === name && f.location === `${manifest.path} (${name})`)) {
         if (manifest.devOnly?.includes(name)) state(row, DEV_ONLY_DECLARED);
-        if (row.evidence.startsWith(pinned)) state(row, EXACT_PIN_UNCHECKED);
+        if (manifest.namesAsRemoved?.(name)) state(row, SETTINGS_NAME_REMOVED);
+        if (row.evidence.startsWith(pinned)) state(row, wordingFor(manifest.leftOut).pinUnchecked);
       }
     }
   }
@@ -568,7 +576,7 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
     // An npm alias ("npm:real-name@^1.2.3") installs the aliased package, so that is what is queried.
     // The target name is what the OSV query sends, so only a name with no scheme, path or space is read as one (GitLab #2700).
     const alias = /^npm:((?:@[^/@:\s]+\/)?[^/@:\s]+)@(.+)$/.exec(raw.trim());
-    return { manifest: manifest.path, declaredAs: name, name: alias?.[1] ?? name, spec: alias?.[2] ?? raw, devOnly: manifest.devOnly?.includes(name) === true };
+    return { manifest: manifest.path, declaredAs: name, name: alias?.[1] ?? name, spec: alias?.[2] ?? raw, devOnly: manifest.devOnly?.includes(name) === true, leftOut: manifest.leftOut === true, namedAsRemoved: manifest.namesAsRemoved?.(name) === true };
   }));
   const unassessed: Unassessed[] = input.manifests.filter((m) => m.unreadable).map((m) => ({ subject: m.path, reason: m.unreadable! }));
   const represented: string[] = [];
@@ -657,11 +665,14 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
           continue;
         }
         transitiveChecks++;
-        const direct = input.manifests.find((m) => m.path === dep.manifest)?.dependencies[child];
+        const manifest = input.manifests.find((m) => m.path === dep.manifest);
+        const direct = manifest?.dependencies[child];
+        // The note on a transitive row is about the child, so the parent's being named does not draw it.
+        const childNamed = manifest?.namesAsRemoved?.(child) === true;
         for (const vuln of result) {
           emit({ manifest: dep.manifest, name: child }, vuln, (affected) => {
             const match = matchDeclared(childRange, affected);
-            return match ? transitiveRow(dep, show(floor), child, childSpec, direct, vuln, match, source.provenance) : undefined;
+            return match ? transitiveRow({ ...dep, namedAsRemoved: childNamed }, show(floor), child, childSpec, direct, vuln, match, source.provenance) : undefined;
           }, subject);
         }
       }
@@ -670,34 +681,58 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
   // Like DEP-OSV-00, the coverage row exists to say what was NOT examined; a fully assessed run is
   // recorded by the producer receipt and by each row naming its advisory source.
   if (unassessed.length === 0) return findings;
-  findings.push(coverageRow({ manifests: input.manifests.length, declared: declared.length, assessedDeps, transitiveChecks, unassessed, represented, provenance: source?.provenance, ...(source && queries > 0 && failedQueries === queries ? { allFailed: { queries, attempted: source.attempted ?? source.provenance } } : {}), ...(source && queries === 0 ? { noQuery: true } : {}) }));
+  findings.push(coverageRow({ manifests: input.manifests.length, leftOutManifests: input.manifests.filter((m) => m.leftOut).length, declared: declared.length, assessedDeps, transitiveChecks, unassessed, represented, provenance: source?.provenance, ...(source && queries > 0 && failedQueries === queries ? { allFailed: { queries, attempted: source.attempted ?? source.provenance } } : {}), ...(source && queries === 0 ? { noQuery: true } : {}) }));
   return findings;
 }
 
-const DECLARED_CAVEAT = "No lockfile resolves this dependency, so nothing records which version an install lands on; this is a claim about what the declaration permits, not a measured installed version.";
+// GitLab #3374: what a row says about the lockfile. `leftOut` is for a manifest with a committed lockfile whose entry
+// does not record the declaration (operator-approved, 2026-12-24: a change needs a new approval).
+const WORDING = {
+  none: {
+    titleNote: "no lockfile",
+    declaredCaveat: "No lockfile resolves this dependency, so nothing records which version an install lands on; this is a claim about what the declaration permits, not a measured installed version.",
+    // An exact pin admits one version, so "allows" is not the hedge it is for a range; what is still
+    // unrecorded without a lockfile is the transitive tree beneath it.
+    pinnedCaveat: "The pin admits exactly this version, so any install of this manifest resolves it; no lockfile records the transitive dependencies beneath it.",
+    commit: "commit a lockfile",
+    pinUnchecked: EXACT_PIN_UNCHECKED,
+  },
+  leftOut: {
+    titleNote: "not recorded in the lockfile",
+    declaredCaveat: "The lockfile records no version for this declaration, so nothing records which version an install lands on; this is a claim about what the declaration permits, not a measured installed version.",
+    pinnedCaveat: "The pin admits exactly this version; the lockfile records no version for this declaration, nor the transitive dependencies beneath it.",
+    commit: "commit the updated lockfile",
+    pinUnchecked: EXACT_PIN_UNCHECKED_LEFT_OUT,
+  },
+} as const;
+// Operator-approved, 2026-12-24.
+const SETTINGS_NAME_REMOVED = "The lockfile's settings name this package as removed or ignored, so an install may leave it out; this advisory applies wherever it is installed.";
+const wordingFor = (leftOut: boolean | undefined) => WORDING[leftOut ? "leftOut" : "none"];
 // GitLab #1509: the version a transitive row names is allowed by the framework's own declared range,
 // never resolved or pinned by the scanned manifest, so it is outside the high-tier rule.
 const TRANSITIVE_TIER = " Review tier: the version is one the framework's own declared range allows, not one this manifest's lockfile resolves or this manifest pins.";
-// An exact pin admits one version, so "allows" is not the hedge it is for a range; what is still
-// unrecorded without a lockfile is the transitive tree beneath it.
-const PINNED_CAVEAT = "The pin admits exactly this version, so any install of this manifest resolves it; no lockfile records the transitive dependencies beneath it.";
 
 function fixBoundaries(name: string, allowed: Version, vuln: OsvVulnerability): string[] {
   return osvRemediation(name, show(allowed), vuln.id!, vuln.affected, "npm").fixedVersions;
 }
 
-function declaredRow(dep: { manifest: string; declaredAs: string; name: string; spec: string; range: DeclaredRange; devOnly: boolean }, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
+function declaredRow(dep: { manifest: string; declaredAs: string; name: string; spec: string; range: DeclaredRange; devOnly: boolean; leftOut: boolean; namedAsRemoved: boolean }, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
   const { severity, sentence } = rating(vuln);
-  const remediation = osvRemediation(dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm", "no-lockfile");
+  const words = wordingFor(dep.leftOut);
+  // Each call writes its resolution out: `src/installed-lockfiles.test.ts` reads `"npm", <value>` as an install call.
+  // The approved sentence for a lockfile is true of a left-out declaration: it asks for the release to be verified in it.
+  const remediation = dep.leftOut
+    ? osvRemediation(dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm", "lockfile")
+    : osvRemediation(dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm", "no-lockfile");
   const fixed = remediation.fixedVersions;
   const pinned = dep.range.exact !== undefined;
-  const tier = osvMatchTier(pinned ? { kind: "exact-pin", manifest: dep.manifest } : { kind: "declared-range", manifest: dep.manifest, spec: dep.range.spec }, dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm");
+  const tier = osvMatchTier(pinned ? { kind: "exact-pin", manifest: dep.manifest, leftOut: dep.leftOut } : { kind: "declared-range", manifest: dep.manifest, spec: dep.range.spec }, dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm");
   const subjectText = pinned
     ? `${dep.manifest} pins ${dep.name}@${show(match.allowed)} exactly, a version ${vuln.id} lists as affected (affected range ${match.affected}).`
     : `${dep.manifest} declares ${dep.name}@${dep.range.spec}, which allows ${dep.name}@${show(match.allowed)}, a version ${vuln.id} lists as affected (affected range ${match.affected}).`;
   return mechanicalFinding({
     id: `DEP-OSVQ-${vuln.id}-${dep.declaredAs}#${dep.manifest}`,
-    title: `${dep.name}@${pinned ? show(match.allowed) : dep.range.spec} (${pinned ? "pinned" : "declared range"}, no lockfile) allows ${vuln.id}: ${upstreamRefs(vuln.summary ?? vuln.id!, vuln)}${fixed.length ? ` (advisory fix boundaries: ${fixed.join(" / ")})` : ""}`,
+    title: `${dep.name}@${pinned ? show(match.allowed) : dep.range.spec} (${pinned ? "pinned" : "declared range"}, ${words.titleNote}) allows ${vuln.id}: ${upstreamRefs(vuln.summary ?? vuln.id!, vuln)}${fixed.length ? ` (advisory fix boundaries: ${fixed.join(" / ")})` : ""}`,
     severity,
     category: "Dependency CVE",
     taxonomy: "Known-vulnerable dependency",
@@ -707,22 +742,23 @@ function declaredRow(dep: { manifest: string; declaredAs: string; name: string; 
     ...(pinned && remediation.establishedSafe && remediation.affectedRange ? { affectedRange: remediation.affectedRange } : {}),
     vulnerableFunctions: osvVulnerableFunctions(vuln, dep.name),
     ...(vuln.database_specific?.cwe_ids?.length ? { cwe: vuln.database_specific.cwe_ids } : {}),
-    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec}. ${subjectText} ${pinned ? PINNED_CAVEAT : DECLARED_CAVEAT}${dep.devOnly ? ` ${DEV_ONLY_DECLARED}` : ""}${sentence} OSV data was ${provenance}.${tier.sentence}${links(vuln)}`,
+    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec}. ${subjectText} ${pinned ? words.pinnedCaveat : words.declaredCaveat}${dep.namedAsRemoved ? ` ${SETTINGS_NAME_REMOVED}` : ""}${dep.devOnly ? ` ${DEV_ONLY_DECLARED}` : ""}${sentence} OSV data was ${provenance}.${tier.sentence}${links(vuln)}`,
     impact: osvImpact(vuln),
     // An exact pin is one known version, so the advisory's own ranges decide which published fixes sit
     // outside every affected interval, and the row carries that sentence (GitLab #1559). "OSV fix
     // boundaries" lists every boundary, older lines and ones another interval still covers included,
     // so it is never read as an upgrade target.
     fix: (pinned && remediation.establishedSafe ? remediation.fix : undefined) ?? (fixed.length
-      ? `Declare ${dep.name} at a version outside every affected range of ${vuln.id} (OSV fix boundaries: ${fixed.join(" / ")}), and commit a lockfile so the version that resolves is auditable.`
-      : `${vuln.id} names no fixed version for ${dep.name}; replace or remove the dependency, and commit a lockfile so the version that resolves is auditable.`),
+      ? `Declare ${dep.name} at a version outside every affected range of ${vuln.id} (OSV fix boundaries: ${fixed.join(" / ")}), and ${words.commit} so the version that resolves is auditable.`
+      : `${vuln.id} names no fixed version for ${dep.name}; replace or remove the dependency, and ${words.commit} so the version that resolves is auditable.`),
     precisionTier: tier.tier,
   });
 }
 
-function transitiveRow(dep: { manifest: string; declaredAs: string; name: string; spec: string }, floor: string, child: string, childSpec: string, direct: string | undefined, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
+function transitiveRow(dep: { manifest: string; declaredAs: string; name: string; spec: string; leftOut: boolean; namedAsRemoved: boolean }, floor: string, child: string, childSpec: string, direct: string | undefined, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
   const { severity, sentence } = rating(vuln);
   const fixed = fixBoundaries(child, match.allowed, vuln);
+  const words = wordingFor(dep.leftOut);
   return mechanicalFinding({
     id: `DEP-OSVQ-${vuln.id}-${dep.declaredAs}>${child}#${dep.manifest}`,
     title: `${dep.name}@${floor} declares ${child}@${childSpec}, which allows ${vuln.id}: ${upstreamRefs(vuln.summary ?? vuln.id!, vuln)}${fixed.length ? ` (advisory fix boundaries: ${fixed.join(" / ")})` : ""}`,
@@ -734,23 +770,32 @@ function transitiveRow(dep: { manifest: string; declaredAs: string; name: string
     fixedBoundaries: fixed.map((version) => ({ package: child, version })),
     vulnerableFunctions: osvVulnerableFunctions(vuln, child),
     ...(vuln.database_specific?.cwe_ids?.length ? { cwe: vuln.database_specific.cwe_ids } : {}),
-    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against a transitive dependency spec. ${dep.manifest} declares ${dep.name}@${dep.spec}; its floor ${dep.name}@${floor} itself declares ${child}@${childSpec} (${NPM_REGISTRY}/${dep.name}/${floor}), which allows ${child}@${show(match.allowed)}, a version ${vuln.id} lists as affected (affected range ${match.affected}). The framework version can be outside every ${dep.name} advisory and still admit a vulnerable ${child}.${direct ? ` ${dep.manifest} also declares ${child}@${direct} directly, which a package manager may dedupe to; only a lockfile records which ${child} resolves.` : ""} ${DECLARED_CAVEAT}${sentence} OSV data was ${provenance}.${TRANSITIVE_TIER}${links(vuln)}`,
+    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against a transitive dependency spec. ${dep.manifest} declares ${dep.name}@${dep.spec}; its floor ${dep.name}@${floor} itself declares ${child}@${childSpec} (${NPM_REGISTRY}/${dep.name}/${floor}), which allows ${child}@${show(match.allowed)}, a version ${vuln.id} lists as affected (affected range ${match.affected}). The framework version can be outside every ${dep.name} advisory and still admit a vulnerable ${child}.${direct ? ` ${dep.manifest} also declares ${child}@${direct} directly, which a package manager may dedupe to; only a lockfile records which ${child} resolves.` : ""} ${words.declaredCaveat}${dep.namedAsRemoved ? ` ${SETTINGS_NAME_REMOVED}` : ""}${sentence} OSV data was ${provenance}.${TRANSITIVE_TIER}${links(vuln)}`,
     impact: osvImpact(vuln),
     fix: fixed.length
-      ? `Make the ${child} that ${dep.name} resolves sit outside every affected range of ${vuln.id} (OSV fix boundaries: ${fixed.join(" / ")}) — declare it directly at a fixed version or add a package-manager override — and commit a lockfile so the resolved ${child} is auditable.`
-      : `${vuln.id} names no fixed version for ${child}; pin or override ${child} away from the affected range, and commit a lockfile so the resolved ${child} is auditable.`,
+      ? `Make the ${child} that ${dep.name} resolves sit outside every affected range of ${vuln.id} (OSV fix boundaries: ${fixed.join(" / ")}) — declare it directly at a fixed version or add a package-manager override — and ${words.commit} so the resolved ${child} is auditable.`
+      : `${vuln.id} names no fixed version for ${child}; pin or override ${child} away from the affected range, and ${words.commit} so the resolved ${child} is auditable.`,
     precisionTier: "review",
   });
 }
 
-function coverageRow(input: { manifests: number; declared: number; assessedDeps: number; transitiveChecks: number; unassessed: readonly Unassessed[]; represented: readonly string[]; provenance?: string; allFailed?: { queries: number; attempted: string }; noQuery?: true }): Finding {
+function coverageRow(input: { manifests: number; leftOutManifests: number; declared: number; assessedDeps: number; transitiveChecks: number; unassessed: readonly Unassessed[]; represented: readonly string[]; provenance?: string; allFailed?: { queries: number; attempted: string }; noQuery?: true }): Finding {
   const status = input.assessedDeps === 0 ? "not assessed" : "partial";
   const listed = input.unassessed.slice(0, MAX_LISTED).map((u) => `${u.subject}: ${u.reason}`);
   // Past the listed items, every remaining one is still counted, grouped by its reason.
   const rest = new Map<string, number>();
   for (const u of input.unassessed.slice(MAX_LISTED)) rest.set(u.reason, (rest.get(u.reason) ?? 0) + 1);
   const more = rest.size ? ` ${input.unassessed.length - MAX_LISTED} more not-assessed item(s), by reason: ${[...rest].map(([reason, count]) => `${count} × ${reason}`).join("; ")}.` : "";
-  const reason = `${input.assessedDeps} of ${input.declared} declared dependencies across ${input.manifests} lockfile-less manifest(s) were checked against OSV at their declared range; ${input.transitiveChecks} framework-declared transitive spec(s) were checked the same way.`;
+  // GitLab #3374: the `leftOut` and mixed wordings here are operator-approved; the one for no lockfile is unchanged.
+  const without = input.manifests - input.leftOutManifests;
+  const scope = input.leftOutManifests === 0 ? {
+    population: `${input.manifests} lockfile-less manifest(s)`, because: "these manifests ship no lockfile", commit: "Commit a lockfile",
+  } : without === 0 ? {
+    population: `${input.manifests} manifest(s) whose lockfile entry leaves out a declaration`, because: "the lockfile records no version for these declarations", commit: "Commit an updated lockfile",
+  } : {
+    population: `${without} lockfile-less manifest(s) and ${input.leftOutManifests} manifest(s) whose lockfile entry leaves out a declaration`, because: "these manifests ship no lockfile, or their lockfile records no version for these declarations", commit: "Commit a lockfile, or an updated one,",
+  };
+  const reason = `${input.assessedDeps} of ${input.declared} declared dependencies across ${scope.population} were checked against OSV at their declared range; ${input.transitiveChecks} framework-declared transitive spec(s) were checked the same way.`;
   return {
     id: "DEP-OSVQ-00",
     title: `Declared-range dependency assessment ${status} — ${input.unassessed.length} item(s) not checked against OSV; ${input.assessedDeps} of ${input.declared} declared dependencies checked`,
@@ -767,8 +812,8 @@ function coverageRow(input: { manifests: number; declared: number; assessedDeps:
       (listed.length ? ` Not assessed: ${listed.join("; ")}.${more}` : "") +
       (input.represented.length ? ` Already delivered by Harvey's curated rows, so not repeated: ${input.represented.join("; ")}.` : "") +
       " Falsifier: re-run with network access to api.osv.dev (or a snapshot holding every queried package) and a registry-range specifier for each named dependency; the not-assessed list must be empty.",
-    impact: `${reason} A declared range is not an installed version: these manifests ship no lockfile, so each row states what a range ALLOWS. The named items were NOT checked; this is not a finding of zero vulnerable dependencies for them.`,
-    fix: "Commit a lockfile for each manifest so the resolved versions are auditable (osv-scanner then examines exact versions), and replace non-registry or dist-tag specifiers with semver ranges.",
+    impact: `${reason} A declared range is not an installed version: ${scope.because}, so each row states what a range ALLOWS. The named items were NOT checked; this is not a finding of zero vulnerable dependencies for them.`,
+    fix: `${scope.commit} for each manifest so the resolved versions are auditable (osv-scanner then examines exact versions), and replace non-registry or dist-tag specifiers with semver ranges.`,
     value: 1,
     ease: 3,
     safety: 5,

@@ -24,8 +24,8 @@ export function symlinkedModulesRefusal(root: string): string | null {
   }
   let target = "(a path that no longer exists)";
   try {
-    target = realpathSync(modules);
-    const inside = relative(realpathSync(root), target);
+    target = realpathSync.native(modules);
+    const inside = relative(realpathSync.native(root), target);
     if (inside !== "" && !inside.startsWith("..") && !isAbsolute(inside)) return null; // points within this checkout
   } catch { /* dangling: refuse below */ }
   return `${modules} is a symlink to ${target}, and pnpm would recreate that checkout's node_modules (GitLab #1815). Give this worktree its own install: rm ${shellQuote(modules)} && cd ${shellQuote(root)} && CI=true pnpm install --offline`;

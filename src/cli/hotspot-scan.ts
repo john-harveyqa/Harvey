@@ -41,7 +41,7 @@ import { runClientGit } from "../client-git.js";
 import { gitProbeRefusal } from "../scan/git-probe.js";
 import { gitRefusalSummary } from "../scan/git-refusal.js";
 import { isolatedPythonCommand, pythonScriptOnPath, runIsolatedPython } from "../python-child.js";
-import { isPermissionError, readFileInside, readNamesSafe, RefusedTargetFileError } from "../fs-walk.js";
+import { isUnreadablePathError, readFileInside, readNamesSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { homedir } from "node:os";
 import type { Finding } from "../findings.js";
 import { realFolder, writePassArtifact } from "../audit-pass-artifact.js";
@@ -254,7 +254,7 @@ function buildReducedReport(): { report: VitalsReport; qualifying: number; unrea
       src = readFileInside(targetDir, resolve(targetDir, file));
     } catch (error) {
       // A file the audit may not read is named in M3-UNREAD-00 rather than dropped as if it were gone.
-      if (isPermissionError(error)) unreadable.push(file);
+      if (isUnreadablePathError(error)) unreadable.push(file);
       // GitLab #2259: a link out of the target is named in M3-ALIAS-00 like the Vitals tier names it, not dropped silently.
       else if (error instanceof RefusedTargetFileError && /resolves outside/.test(error.message)) declinedLinks.push({ path: file, reason: "symbolic link resolves outside the scanned tree" });
       continue; // renamed/deleted since, or not a regular file inside the target — no current content to score

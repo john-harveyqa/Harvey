@@ -825,7 +825,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   if (input.unreadablePaths && input.unreadablePaths.length > 0) {
     const paths = input.unreadablePaths;
     const shown = paths.slice(0, 5).map(encodedTargetPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
-    const note = ` Not read by this row: ${paths.length} path(s) the audit was not permitted to read (${shown}); M1-UNREAD-00 names each, and an absence of findings in them is not assessed.`;
+    const note = ` Not read by this row: ${paths.length} path(s) the audit could not read (${shown}); M1-UNREAD-00 names each, and an absence of findings in them is not assessed.`;
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += note;
   }
   // GitLab #2254: the same for a path the scan never followed or opened, and one it declined at admission; before, only

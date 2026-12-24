@@ -143,7 +143,7 @@ function assertChain(chain: DirectoryChain): void {
     }
   }
   const root = chain.at(-1)!.path;
-  if (realpathSync(root) !== root) throw new BoundaryError("directory-escape", "A held directory no longer resolves to its admitted path.");
+  if (realpathSync.native(root) !== root) throw new BoundaryError("directory-escape", "A held directory no longer resolves to its admitted path.");
 }
 
 function assertEntries(entries: readonly EntryObservation[]): void {
@@ -299,7 +299,7 @@ async function removeOwnedDirectory(owner: OwnedDirectory): Promise<void> {
   await rename(owner.root, moved);
   assertChain(quarantine.chain);
   const actual = lstatSync(moved, { bigint: true });
-  if (!actual.isDirectory() || actual.isSymbolicLink() || !sameIdentity(owner.info, actual) || realpathSync(moved) !== moved) {
+  if (!actual.isDirectory() || actual.isSymbolicLink() || !sameIdentity(owner.info, actual) || realpathSync.native(moved) !== moved) {
     throw new BoundaryError("cleanup-root-replaced", `Cleanup preserved a replacement in ${quarantine.root}; no replacement contents were removed.`);
   }
   try {

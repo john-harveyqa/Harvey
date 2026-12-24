@@ -216,7 +216,7 @@ type GenerateTasks = (patterns: string[], options: { cwd: string; dot: boolean }
 /** The fast-glob copy jscpd's own @jscpd/finder loads, or undefined when resolving it fails. */
 function jscpdFastGlob(): { generateTasks?: unknown; sync?: unknown; escapePath?: unknown } | undefined {
   try {
-    const jscpdPackage = realpathSync(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
+    const jscpdPackage = realpathSync.native(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
     const finder = createRequire(jscpdPackage).resolve("@jscpd/finder");
     return createRequire(finder)("fast-glob") as { generateTasks?: unknown; sync?: unknown; escapePath?: unknown };
   } catch {
@@ -239,7 +239,7 @@ function jscpdOwn(): { tokenizer?: Record<string, unknown>; core?: Record<string
   if (jscpdOwnModules === undefined) {
     jscpdOwnModules = {};
     try {
-      const jscpdPackage = realpathSync(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
+      const jscpdPackage = realpathSync.native(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
       const finder = createRequire(jscpdPackage).resolve("@jscpd/finder");
       jscpdOwnModules.tokenizer = createRequire(finder)("@jscpd/tokenizer") as Record<string, unknown>;
       jscpdOwnModules.core = createRequire(finder)("@jscpd/core") as Record<string, unknown>;
@@ -296,7 +296,7 @@ function comparedTokens(name: string, text: string, how: CloneComparison): reado
 function insideTarget(scanDir: string, name: string): boolean {
   let real: string;
   try {
-    real = realpathSync(join(scanDir, name));
+    real = realpathSync.native(join(scanDir, name));
   } catch {
     return true;
   }
@@ -620,8 +620,8 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
   // Keep the config coordinate and child cwd in the same canonical namespace. macOS exposes
   // tmpdir as /var/... while a child reports /private/var/...; mixing those aliases makes jscpd's
   // config-relative resolver treat a target-contained ignore as external and absolutize it.
-  const scanDir = realpathSync(dir);
-  const outDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-")));
+  const scanDir = realpathSync.native(dir);
+  const outDir = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-jscpd-")));
   try {
     const targetConfig = readJscpdConfig(dir);
     const configuredIgnore = targetConfig.ignore;

@@ -733,7 +733,7 @@ function exactTargetSelection(targets: readonly string[]): readonly string[] {
 function currentGitSnapshot(repoRoot: string): { root: string; snapshot: GitSnapshot } {
   let root: string;
   try {
-    root = realpathSync(resolve(repoRoot));
+    root = realpathSync.native(resolve(repoRoot));
   } catch {
     throw new Error(`canonical non-import discovery root ${repoRoot} cannot be resolved`);
   }
@@ -741,7 +741,7 @@ function currentGitSnapshot(repoRoot: string): { root: string; snapshot: GitSnap
   if (!top.value) throw new Error(`canonical non-import discovery requires an exact Git worktree root: ${top.reason?.detail ?? root}`);
   let gitRoot: string;
   try {
-    gitRoot = realpathSync(top.value);
+    gitRoot = realpathSync.native(top.value);
   } catch {
     throw new Error(`canonical non-import discovery cannot resolve Git root ${top.value}`);
   }
@@ -995,7 +995,7 @@ export function classifyCorpusDriftRelevance(options: ClassifyCorpusDriftRelevan
 
   let root: string;
   try {
-    root = realpathSync(resolve(options.repoRoot));
+    root = realpathSync.native(resolve(options.repoRoot));
   } catch {
     return failureReceipt(validated.digest, [{ code: "non-git-root", detail: `${options.repoRoot} cannot be resolved to a physical directory` }]);
   }
@@ -1003,7 +1003,7 @@ export function classifyCorpusDriftRelevance(options: ClassifyCorpusDriftRelevan
   if (!top.value) return failureReceipt(validated.digest, [{ code: "non-git-root", detail: `${root} is not an exact Git worktree root${top.reason ? `: ${top.reason.detail}` : ""}` }]);
   let gitRoot: string;
   try {
-    gitRoot = realpathSync(top.value);
+    gitRoot = realpathSync.native(top.value);
   } catch {
     return failureReceipt(validated.digest, [{ code: "non-git-root", detail: `Git reported an unreadable worktree root ${top.value}` }]);
   }

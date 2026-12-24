@@ -145,7 +145,7 @@ function repositoryGit(): { repoGit: Git; root: string; code: RuleCode } {
   if (!statSafe(root)?.isDirectory()) usage(`--repo is not a directory: ${root}`);
   const repoGit = gitIn(root);
   const top = repoGit(["rev-parse", "--show-toplevel"])?.trim();
-  if (!top || realpathSync(top) !== realpathSync(root)) throw new Error(`review-scope: --repo ${root} is not the top of its repository (${top ?? "no repository"}); use the repository's root`);
+  if (!top || realpathSync.native(top) !== realpathSync.native(root)) throw new Error(`review-scope: --repo ${root} is not the top of its repository (${top ?? "no repository"}); use the repository's root`);
   return { repoGit, root, code: runningRuleCode() };
 }
 

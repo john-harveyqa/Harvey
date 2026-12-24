@@ -120,7 +120,7 @@ function assertSourceIdentity(chain: State["sourceChain"]): void {
     if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== info.dev || current.ino !== info.ino
       || current.mode !== info.mode || current.birthtimeNs !== info.birthtimeNs) refuse("original source root or ancestor identity changed");
   }
-  if (realpathSync(chain[0]!.path) !== chain[0]!.path) refuse("original source canonical root changed");
+  if (realpathSync.native(chain[0]!.path) !== chain[0]!.path) refuse("original source canonical root changed");
 }
 
 function stateFor(session: OwnedMechanicalScanSession): State {
@@ -210,7 +210,7 @@ export async function openOwnedMechanicalScanSession(options: SessionOptions): P
   if (mode === "source-only" && options.sourceBinding !== undefined) refuse("source-only session cannot acquire a readiness origin");
   const binding = options.bundleMode === "bound-readiness" ? bindingSnapshot(options.sourceBinding) : null;
   const scopeLimits = frozen({ ...options.scopeLimits });
-  const root = realpathSync(options.sourceRoot), chain = sourceChain(root);
+  const root = realpathSync.native(options.sourceRoot), chain = sourceChain(root);
   const limits = frozen({ ...options.sentinelLimits });
   const before = await captureSourceSentinel(root, limits);
   assertSourceIdentity(chain);

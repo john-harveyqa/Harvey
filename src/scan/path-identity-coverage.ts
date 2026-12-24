@@ -104,7 +104,7 @@ export function isConfigurationInput(path: string): boolean {
 }
 
 function unreadableConsequence(path: string): string | undefined {
-  if (path.endsWith("/")) return "a directory the audit was not permitted to list or search: no file beneath it was read";
+  if (path.endsWith("/")) return "a directory the audit could not list or search: no file beneath it was read";
   const name = path.split("/").at(-1) ?? path;
   return CONFIGURATION_INPUTS.find(([pattern]) => pattern.test(name))?.[1];
 }
@@ -123,8 +123,8 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
   return [{
     id,
     title: directories
-      ? `${paths.length} ${paths.length === 1 ? "path" : "files or directories"} the audit was not permitted to read not assessed`
-      : `${paths.length} file${paths.length === 1 ? "" : "s"} the audit was not permitted to read not assessed`,
+      ? `${paths.length} ${paths.length === 1 ? "path" : "files or directories"} the audit could not read not assessed`
+      : `${paths.length} file${paths.length === 1 ? "" : "s"} the audit could not read not assessed`,
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",
@@ -133,9 +133,9 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
     coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system refused it read access to these paths, so they were left out of the copy:"} ${listed}${more}.`,
-    impact: words?.impact ?? "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a directory it was not permitted to list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.",
-    fix: "Grant the audit read access to these paths (for example `chmod u+r`), then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
+    evidence: `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system did not let it read these paths (access was refused, or a path is longer than the system allows), so they were left out of the copy:"} ${listed}${more}.`,
+    impact: words?.impact ?? "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a directory it could not list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.",
+    fix: "Grant the audit read access to these paths (for example `chmod u+r`), or shorten a path that is longer than the system allows, then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
     value: 1,
     ease: 4,
     safety: 5,

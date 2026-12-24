@@ -188,7 +188,7 @@ export async function inspectHistoryPublication(options: {
   const present = [...new Set(listed.filter((line) => !line.startsWith("?")))];
   report.objects.total = present.length + report.objects.missing.length;
 
-  const work = realpathSync(mkdtempSync(join(tmpdir(), "harvey-publication-inspection-")));
+  const work = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-publication-inspection-")));
   const payloads: Payload[] = [];
   let decodedTotal = 0;
   const decode = (bytes: Buffer, blobOid: string, chain: string[], depth: number, originalSha256: string): void => {

@@ -12,7 +12,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, readEntriesSafe, readNamesBounded, readNamesSafe, readNamesVolatile, readRecursiveSafe, statSafe, WalkedFolders } from "./fs-walk.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
-import { BANNED, GUARD_MODULE, UNBANNED, discoverSourceFiles, findBannedStatSites, populationDrift, readSourceFiles, unbannedPopulations } from "./fs-walk-guard.js";
+import { BANNED, GUARD_MODULE, UNBANNED, discoverSourceFiles, findBannedStatSites, findNonNativeRealpathSites, populationDrift, readSourceFiles, unbannedPopulations } from "./fs-walk-guard.js";
 import { buildResidualScopeInventory } from "./residual-scope.js";
 import { planMutationWorkspaces } from "./mutation-workspace.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
@@ -476,6 +476,25 @@ describe("the gate (#1451)", () => {
     expect(paths.length).toBeGreaterThan(100);
     expect(paths).toContain(GUARD_MODULE);
     expect(findBannedStatSites(readSourceFiles(REPO_ROOT, paths))).toEqual([]);
+  });
+
+  // GitLab #3378: Harvey uses one real-path call everywhere.
+  it("reports every spelling of a real-path call that is not the native one", () => {
+    const planted = [
+      { path: "src/a.ts", text: "import { realpathSync } from \"node:fs\";\nrealpathSync(p);\n" },
+      { path: "src/b.ts", text: "import { realpathSync as real } from \"node:fs\";\n[p].map(real);\n" },
+      { path: "src/c.mjs", text: "import fs from \"node:fs\";\nfs.realpathSync(p);\n" },
+      { path: "src/d.ts", text: "import { realpath } from \"node:fs\";\nrealpath(p, done);\n" },
+      { path: "src/e.ts", text: "import * as fs from \"node:fs\";\nfs.realpath(p, done);\n" },
+      { path: "src/f.ts", text: "const script = `\nconst x = fs.realpathSync(p);\n`;\n" },
+    ];
+    expect(findNonNativeRealpathSites(planted).map((site) => site.file)).toEqual(["src/a.ts", "src/b.ts", "src/c.mjs", "src/d.ts", "src/e.ts", "src/f.ts"]);
+    const native = [{ path: "src/g.ts", text: "import { realpathSync } from \"node:fs\";\nimport { realpath } from \"node:fs/promises\";\nrealpathSync.native(p); await realpath(p); // realpathSync(p)\n" }];
+    expect(findNonNativeRealpathSites(native)).toEqual([]);
+  });
+
+  it("finds no real-path call over the real tree that is not the native one", () => {
+    expect(findNonNativeRealpathSites(readSourceFiles(REPO_ROOT, discoverSourceFiles(REPO_ROOT).filter((path) => !/\.test\.[cm]?[jt]sx?$|(^|\/)__tests__\//.test(path))))).toEqual([]);
   });
 
   it("bans the tokens it says it bans, and not lstatSync", () => {

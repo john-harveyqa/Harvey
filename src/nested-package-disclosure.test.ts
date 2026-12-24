@@ -9,17 +9,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { AUDIT_MODULES, formatAuditCoverage, buildAuditCoverage, type EngagementEnv } from "./audit-coverage.js";
 import { createAuditReplayBinding, replayAuditBundle, writeAuditReplayBundle, type AuditEvidenceInput } from "./audit-replay.js";
-import { assembleEngagementDocument } from "./audit-report.js";
+import { assembleEngagementDocument, deriveCoverage, recordedWithDerivedStatuses } from "./audit-report.js";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { runAudit, type ModuleRunner, type ProbeResult, type RunContext } from "./audit-runner.js";
-import type { ReportMeta } from "./findings.js";
+import type { Finding, ReportMeta } from "./findings.js";
 import { discoverTargets } from "./pentest/targets.js";
+import { toSarif } from "./sarif.js";
 import { findUndeclaredPackages } from "./workspaces.js";
 
 // The hosted runner is root, which lists a mode-000 folder anyway, so the walk's answer for a refused folder is given here.
-const refused = vi.hoisted(() => ({ folder: undefined as string | undefined }));
+const refused = vi.hoisted(() => ({ folder: undefined as string | undefined, throws: false }));
 vi.mock("./fs-walk.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./fs-walk.js")>();
   return { ...actual, findEntriesNamed: (...args: Parameters<typeof actual.findEntriesNamed>) => {
+    if (refused.throws) throw new Error("walk failed");
     const walk = actual.findEntriesNamed(...args);
     return refused.folder === undefined ? walk : { found: walk.found, complete: false, stopped: `${refused.folder}: EACCES` };
   } };
@@ -28,6 +31,7 @@ vi.mock("./fs-walk.js", async (importOriginal) => {
 const dirs: string[] = [];
 afterEach(() => {
   refused.folder = undefined;
+  refused.throws = false;
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
@@ -170,7 +174,8 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
   });
 
   it("says the search did not finish, and records all ten modules, when the search itself throws", async () => {
-    const targetDir = makeTarget({ "package.json": pkg("client", { workspaces: BAD_GLOB }), "a/x": "", ...owned("server") });
+    const targetDir = makeTarget({ "package.json": pkg("client"), ...owned("server") });
+    refused.throws = true;
     const { recorded } = await runAudit(runners, { targetDir, env: ENV, apps: [], exec: async () => ({ ok: true, output: "" }), exists: () => false });
     expect(recorded.map((r) => r.module)).toEqual([...AUDIT_MODULES]);
     for (const module of ["M4", "M5", "M8"]) expect(recorded.find((r) => r.module === module)).toMatchObject({ status: "partial", reason: "The search for undeclared nested packages did not finish, so there may be more that were not enumerated." });
@@ -178,7 +183,7 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
 
   it("redacts and encodes the name of the app a folder is folded into", async () => {
     const { row } = await audit({ "package.json": pkg("mono", { workspaces: ["apps/*"] }), "apps/w\u202Eb/package.json": pkg("web"), "apps/api/package.json": pkg("api"), ...owned("apps/w\u202Eb/worker") });
-    const said = textOf(row("M4", "apps/w\u202Eb"));
+    const said = textOf(row("M4", "apps/w%E2%80%AEb"));
     expect(said).toContain("folded into `apps/w%E2%80%AEb`");
     expect(said).not.toContain("\u202E");
   });
@@ -204,7 +209,7 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
     const printed = [row("M5").reason!, ledger, html];
     for (const text of printed) {
       for (const raw of ["\u202E", "tick`", "\nRAN  M1", "\u001b", redactable]) expect(text).not.toContain(raw);
-      for (const shown of ["bidi%E2%80%AEdir", "tick%60dir", "line%0ARAN%20%20M1", "esc%1B%5B2Jdir", "REDACTED"]) expect(text).toContain(shown);
+      for (const shown of ["bidi%E2%80%AEdir", "tick%60dir", "line%0ARAN%20%20M1", "esc%1B[2Jdir", "REDACTED"]) expect(text).toContain(shown);
     }
   });
 
@@ -260,12 +265,186 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
       ...["node_modules/dep", "fixtures/a", "src/__fixtures__/b", "test/c", "tests/d", "src/__tests__/e", "examples/f", "vendor/g", "third_party/h", ".cache/i"].reduce((all, path) => ({ ...all, ...owned(path) }), {}),
       ...owned("server"),
     });
-    expect(findUndeclaredPackages(dir)).toEqual({ packages: [{ dir: "server", lockfile: "package-lock.json" }] });
+    const found = findUndeclaredPackages(dir);
+    expect(found.packages).toEqual([{ dir: "server", lockfile: "package-lock.json" }]);
+    // GitLab#3387: those left out by folder name are listed apart; a dependency folder is not a package of the repository.
+    expect(found.leftOut?.map((p) => p.dir)).toEqual([".cache/i", "examples/f", "fixtures/a", "src/__fixtures__/b", "src/__tests__/e", "test/c", "tests/d", "third_party/h", "vendor/g"]);
+    expect(Object.keys(found)).toEqual(["packages", "leftOut"]);
   });
 
   it("adds nothing to a single-package repository", async () => {
     const { doc } = await audit({ "package.json": pkg("client"), "package-lock.json": "{}" });
     expect(doc.coverage!.map(textOf).join(" ")).not.toContain("Not enumerated");
     expect(doc.coverage!.find((r) => r.module === "M5")!.status).toBe("ran");
+  });
+});
+
+const LEFT_OUT = "Harvey's search for undeclared packages leaves out, by name, the folders .next, .turbo, .vercel, __fixtures__, __tests__, build, coverage, dist, examples, fixture, fixtures, generated, test, tests, third_party, vendor, vendored and any folder whose name starts with a dot:";
+
+describe("a package under a folder left out by name is named with the rule (GitLab#3387)", () => {
+  it("names tests/e2e and vendor/server in the rows, the console ledger and the report", async () => {
+    const { row, console: ledger, html } = await audit({ "package.json": pkg("client"), "package-lock.json": "{}", ...owned("tests/e2e"), ...owned("vendor/server", "yarn.lock") });
+    const seen = `Not enumerated as targets of their own, although each has its own package.json and lockfile, because ${LEFT_OUT} \`tests/e2e/\` (package-lock.json, folded into the root package), \`vendor/server/\` (yarn.lock, folded into the root package).`;
+    for (const module of ["M4", "M9", "M10"]) expect(row(module)).toMatchObject({ status: "ran", notes: [`${seen} No separate ${module} pass was run on any of them.`] });
+    for (const module of ["M5", "M8"]) expect(row(module)).toMatchObject({ status: "partial", reason: expect.stringContaining(seen) });
+    expect(row("M2")).toMatchObject({ status: "ran", notes: [seen] });
+    expect(ledger).toContain(seen);
+    expect(html).toContain("tests/e2e/");
+    expect(html).toContain("vendor/server/");
+  });
+
+  it("words one package, beside a folded one, and counts past five", async () => {
+    const one = await audit({ "package.json": pkg("client"), ...owned("server"), ...owned("tests/e2e") });
+    expect(textOf(one.row("M4"))).toContain(`Not enumerated as a target of its own, although it has its own package.json and lockfile, because ${LEFT_OUT} \`tests/e2e/\` (`);
+    expect(textOf(one.row("M4"))).toContain("No separate M4 pass was run on any of them.");
+    const many = await audit(["a", "b", "c", "d", "e", "f", "g"].reduce((all, name) => ({ ...all, ...owned(`fixtures/${name}`) }), { "package.json": pkg("client") } as Record<string, string>));
+    expect(textOf(many.row("M4"))).toContain("`fixtures/e/` (package-lock.json, folded into the root package), and 2 more.");
+  });
+});
+
+describe("a workspace pattern that is not expanded is disclosed, and the audit goes on (GitLab#3372)", () => {
+  it.each([
+    ["a class that does not compile", "apps/[z-a]*", "apps/[z-a]*", "it holds a character class that cannot be compiled"],
+    ["an exclusion that does not compile", "!apps/[z-a]*", "!apps/[z-a]*", "it holds a character class that cannot be compiled"],
+    ["half a surrogate pair", "apps/\uD800[z-a]", "apps/\uFFFD[z-a]", "it holds a character class that cannot be compiled"],
+    ["an overlong pattern", `apps/${"a".repeat(600)}`, `apps/${"a".repeat(115)}…`, "it is longer than 512 characters"],
+  ])("%s", async (_name, glob, shown, reason) => {
+    const { apps, recorded, row, html } = await audit({ "package.json": pkg("mono", { workspaces: ["apps/*", glob] }), "apps/web/package.json": pkg("web") });
+    expect(apps.map((a) => a.name)).toEqual(["apps/web"]);
+    expect(new Set(recorded.map((r) => r.module)).size).toBe(10);
+    const said = `A workspace pattern declared at the audited root was not expanded (\`${shown}\`: ${reason}), so the packages enumerated may differ from the ones the declaration names.`;
+    for (const module of ["M2", "M4", "M5", "M8", "M9", "M10"]) expect(row(module)).toMatchObject({ status: "partial", reason: said });
+    expect(html).toContain(shown);
+  });
+
+  it("says how many patterns were left once there are more than the cap", async () => {
+    const { row } = await audit({ "package.json": pkg("mono", { workspaces: Array.from({ length: 1_007 }, (_unused, i) => `p${i}`) }) });
+    expect(row("M4").reason).toContain("`p1000`: more than 1000 workspace patterns are declared");
+    expect(row("M4").reason).toContain("and 2 more), so the packages enumerated");
+  });
+});
+
+describe("an app folder's name is printed redacted and encoded, and stays the key (GitLab#3369)", () => {
+  // Built here, so no credential-shaped string sits in the source.
+  const token = (last: string): string => ["ghp", "_", "a1B2c3D4".repeat(5).slice(0, -1), last].join("");
+  const NAMES = ["apps/w\u202Eb", "apps/e\u001b[2Jc", `apps/${token("x")}`];
+
+  it("in the coverage row, the console ledger and the report", async () => {
+    const files = NAMES.reduce((all, dir) => ({ ...all, [`${dir}/package.json`]: pkg("app") }), { "package.json": pkg("mono", { workspaces: ["apps/*"] }) } as Record<string, string>);
+    const { apps, recorded, doc, console: ledger, html } = await auditDir(makeTarget(files));
+    expect(apps.map((a) => a.name).sort()).toEqual([...NAMES].sort());
+    expect(recorded.filter((r) => r.module === "M4").map((r) => r.instance).sort()).toEqual([...NAMES].sort());
+    const labels = doc.coverage!.filter((r) => r.module === "M4").map((r) => r.instance).sort();
+    expect(labels).toEqual(["apps/[REDACTED]", "apps/e%1B[2Jc", "apps/w%E2%80%AEb"]);
+    for (const text of [ledger, html]) {
+      for (const shown of labels) expect(text).toContain(shown);
+      for (const raw of ["\u202E", "\u001b", token("x")]) expect(text).not.toContain(raw);
+    }
+  });
+
+  it("in a row's own text that quotes the app's folder", async () => {
+    const targetDir = makeTarget({ "package.json": pkg("mono") });
+    const name = NAMES[0]!;
+    const quoting = runners.map((runner) => runner.module === "M4" ? { ...runner, run: (): ProbeResult[] => [{ kind: "examined", instance: name, unitsExamined: 1, scope: "files", detail: `read ${targetDir}/${name}`, reason: `${name} was skipped`, notes: [`see ${name}`], findings: [] }] } : runner);
+    const { recorded } = await runAudit(quoting, { targetDir, env: ENV, apps: [], exec: async () => ({ ok: true, output: "" }), exists: () => false });
+    const m4 = recorded.find((r) => r.module === "M4")!;
+    const said = " (The app folder name here is printed encoded or redacted, so a quoted command that names it does not run as written.)";
+    expect(m4).toMatchObject({ instance: name, reason: `apps/w%E2%80%AEb was skipped${said}`, notes: [`see apps/w%E2%80%AEb${said}`], detail: expect.stringContaining("read <target>/apps/w%E2%80%AEb") });
+  });
+
+  it("inserts a folder name as literal text in a row's own detail and reason", async () => {
+    const targetDir = makeTarget({ "package.json": pkg("mono") });
+    const [name, label] = ["apps/w\u202Eb$&$$", "apps/w%E2%80%AEb$&$$"];
+    const quoting = runners.map((runner) => runner.module === "M4" ? { ...runner, run: (): ProbeResult[] => [{ kind: "examined", instance: name, unitsExamined: 1, scope: "files", detail: `read ${name}`, reason: `${name} was skipped`, findings: [] }] } : runner);
+    const { recorded } = await runAudit(quoting, { targetDir, env: ENV, apps: [], exec: async () => ({ ok: true, output: "" }), exists: () => false });
+    const m4 = recorded.find((r) => r.module === "M4")!;
+    expect(m4.detail).toContain(`read ${label} [`);
+    expect(m4.reason).toContain(`${label} was skipped (`);
+    const { coverage } = deriveCoverage(recorded, ENV, []);
+    const console_ = formatAuditCoverage(buildAuditCoverage(recorded, ENV));
+    for (const text of [m4.detail, m4.reason, console_, JSON.stringify(coverage), JSON.stringify(toSarif([], { coverage }))]) {
+      expect(text).not.toContain("\u202E");
+    }
+  });
+
+  it("keeps two names that print alike apart when derived statuses are written back", () => {
+    const [first, second] = [`apps/${token("x")}`, `apps/${token("y")}`];
+    const entries = [first, second].map((instance) => ({ module: "M4" as const, status: "ran" as const, instance }));
+    const derived = buildAuditCoverage(entries).rows.map((r) => r.module === "M4"
+      ? { module: r.module, name: r.name, instance: "apps/[REDACTED]", status: r.instance === second ? "partial" as const : "ran" as const, ...(r.instance === second ? { reason: "noticed" } : {}) }
+      : { module: r.module, name: r.name, status: r.status });
+    expect(recordedWithDerivedStatuses(entries, derived).map((r) => r.status)).toEqual(["ran", "partial"]);
+  });
+});
+
+// Notices are paired to rows by the raw name at the end of a finding id, so these go through runAudit and the assembler.
+describe("a printed app label does not break what pairs findings with rows (GitLab#3369)", () => {
+  const notice = (): Finding => ({ id: "M9-NOTRUN-00", title: "The pass did not run", severity: "Info", confidence: "N/A", category: "Coverage", taxonomy: "M9 — Coverage", location: "(app)", status: "Open", evidence: "measured", impact: "not assessed", fix: "rerun", value: 1, ease: 1, safety: 1, mechanical: true, coverageClass: "core-not-run" });
+
+  async function noticed(dirsOfApps: readonly string[]) {
+    const files = dirsOfApps.reduce((all, dir) => ({ ...all, [`${dir}/package.json`]: pkg(dir) }), { "package.json": pkg("mono", { workspaces: ["packages/@acme/*"] }) } as Record<string, string>);
+    const targetDir = makeTarget(files);
+    const apps = discoverTargets(targetDir).apps.map((a) => ({ name: a.name, path: a.path }));
+    const withNotice = runners.map((runner) => runner.module === "M9"
+      ? { ...runner, run: (): ProbeResult[] => apps.map((app) => ({ kind: "examined", instance: app.name, unitsExamined: 1, scope: "files", detail: "probe M9", findings: app.name === dirsOfApps[0] ? [notice()] : [] })) }
+      : runner);
+    const { recorded, findings } = await runAudit(withNotice, { targetDir, env: ENV, apps, exec: async () => ({ ok: true, output: "" }), exists: () => false });
+    return { recorded, findings, ...deriveCoverage(recorded, ENV, findings) };
+  }
+
+  it.each([
+    ["a scoped folder", "packages/@acme/web", "packages/@acme/web"],
+    ["a folder whose name is printed encoded", "packages/@acme/my web", "packages/@acme/my%20web"],
+  ])("lands one app's notice on its own row only, with %s", async (_name, dir, label) => {
+    const { recorded, findings, coverage, prepared } = await noticed([dir, "packages/@acme/api"]);
+    const m9 = coverage.filter((r) => r.module === "M9").map((r) => [r.instance, r.status]);
+    expect(m9.sort()).toEqual([["packages/@acme/api", "ran"], [label, "partial"]].sort());
+    expect(prepared.map((f) => f.id)).not.toContain("COVERAGE-NOTICE-00");
+    expect(recordedWithDerivedStatuses(recorded, coverage).filter((r) => r.module === "M9" && r.status === "partial").map((r) => r.instance)).toEqual([dir]);
+    const sarif = JSON.stringify(toSarif(findings, { coverage }));
+    expect(sarif).toContain(`[${label}]: partial`);
+    expect(sarif).not.toContain("[packages/@acme/api]: partial");
+  });
+
+  it("inserts a folder name as literal text in a demoted row's reason", async () => {
+    const [dir, label] = ["packages/@acme/my web$&$$", "packages/@acme/my%20web$&$$"];
+    const { recorded, coverage } = await noticed([dir, "packages/@acme/api"]);
+    const row = coverage.find((r) => r.module === "M9" && r.instance === label)!;
+    expect(row.reason).toContain(`M9-NOTRUN-00@${label}`);
+    for (const text of [row.reason, formatAuditCoverage(buildAuditCoverage(recordedWithDerivedStatuses(recorded, coverage), ENV)), JSON.stringify(toSarif([], { coverage: coverage.map((r) => ({ ...r, notices: [] })) }))]) {
+      expect(text).not.toContain("my web");
+    }
+  });
+
+  it("prints the name in the row for a notice that matches no app", async () => {
+    const { recorded } = await noticed(["packages/@acme/web", "packages/@acme/api"]);
+    const stray = { ...notice(), id: "M9-NOTRUN-00@packages/@acme/gone\u202E" };
+    const row = deriveCoverage(recorded, ENV, [stray]).prepared.find((f) => f.id === "COVERAGE-NOTICE-00")!;
+    expect(row.evidence).toContain("M9-NOTRUN-00@packages/@acme/gone%E2%80%AE (module M9; instance `packages/@acme/gone%E2%80%AE` matched no coverage row)");
+    expect(row.evidence).not.toContain("\u202E");
+  });
+
+  it("prints the name in coverage-gap messages and in the M10 not-run reason", () => {
+    const instance = "apps/w\u202Eb";
+    const gaps = buildAuditCoverage([{ module: "M4", status: "partial", instance }, { module: "M4", status: "ran", instance }]).gaps.map((g) => g.problem).join(" ");
+    expect(gaps).toContain("recorded twice — ambiguous coverage for M4 (instance apps/w%E2%80%AEb)");
+    expect(gaps).toContain("M4 (apps/w%E2%80%AEb) recorded \"partial\" with no reason");
+    expect(gaps).not.toContain("\u202E");
+    const { prepared } = deriveCoverage([{ module: "M10", status: "requires-live-run", reason: "no schema", instance }], ENV, []);
+    const escalation = prepared.find((f) => f.id === "M10-ESCALATION-00")!;
+    expect(JSON.stringify(escalation)).toContain("apps/w%E2%80%AEb: no schema");
+    expect(JSON.stringify(escalation)).not.toContain("\u202E");
+  });
+
+  // A command in a row has to run as written, or say why it does not.
+  it("keeps a scoped app's name in the M10 re-run command, and writes a placeholder for a name printed otherwise", async () => {
+    const targetDir = makeTarget({ "package.json": pkg("mono") });
+    const apps = ["packages/@acme/web", "apps/my web"].map((name) => ({ name, path: join(targetDir, name) }));
+    const m10 = AUDIT_RUNNERS.find((r) => r.module === "M10")!;
+    const reports = await m10.run({ targetDir, env: ENV, apps, exec: async () => ({ ok: true, output: "" }), exists: () => false });
+    const [scoped, spaced] = (reports as ProbeResult[]).map((r) => (r.kind === "not-assessed" ? r.falsifier : ""));
+    expect(scoped).toContain("run-audit --schema packages/@acme/web=<path>");
+    expect(spaced).toContain("run-audit --schema <app>=<path>, where <app> is this app's folder name, printed here encoded or redacted");
+    expect(spaced).not.toContain("my web");
   });
 });

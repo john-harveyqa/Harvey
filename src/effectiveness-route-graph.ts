@@ -921,7 +921,7 @@ export function symlinkedNodeModulesNote(root: string): string {
   const modules = join(root, "node_modules");
   try {
     if (!lstatSync(modules).isSymbolicLink()) return "";
-    return `\nnote: ${modules} is a symlink to ${realpathSync(modules)}. TypeScript resolves imports through the real path, outside this checkout, so call targets in dependencies cannot be mapped to repository files and are reported as unresolved. This is an environment problem, not a source defect: run a real \`CI=true pnpm install\` in this checkout.`;
+    return `\nnote: ${modules} is a symlink to ${realpathSync.native(modules)}. TypeScript resolves imports through the real path, outside this checkout, so call targets in dependencies cannot be mapped to repository files and are reported as unresolved. This is an environment problem, not a source defect: run a real \`CI=true pnpm install\` in this checkout.`;
   } catch {
     return "";
   }

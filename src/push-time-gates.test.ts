@@ -58,6 +58,14 @@ describe("the committed list", () => {
     }
   });
 
+  // GitLab #3494: both read the tree, passed the changed-file runs and then failed the hosted verify job.
+  it("keeps the lockfile whole-tree tests", () => {
+    const paths = gates.wholeTreeTestFiles.map((file) => file.path);
+    for (const bitten of ["src/installed-lockfiles.test.ts", "src/pnpm-lockfile-readers.test.ts"]) {
+      expect(paths, `${bitten} left the whole-tree list`).toContain(bitten);
+    }
+  });
+
   it("lists the source-quote discovery test as required once it exists, never both required and optional", () => {
     const required = gates.wholeTreeTestFiles.map((file) => file.path);
     const optional = gates.optionalTestFiles.map((file) => file.path);

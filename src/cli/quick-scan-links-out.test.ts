@@ -205,7 +205,7 @@ describe.skipIf(IS_ROOT)("free-scan walks past a link out of the target (#2618)"
         const f = fixture();
         put(join(f.target, "supabase", "migrations", "locked", "001.sql"), sql("users"));
         lock(join(f.target, "supabase", "migrations", "locked"));
-        expect(gapWith(f.target, ["supabase/migrations/locked/"])).toBe(`supabase/migrations/locked/ is present but the audit was not permitted to read it (M1-UNREAD-00 names it)${TAIL}`);
+        expect(gapWith(f.target, ["supabase/migrations/locked/"])).toBe(`supabase/migrations/locked/ is present but the audit could not read it (M1-UNREAD-00 names it)${TAIL}`);
       });
 
       it("names the files the scan disclosed beneath the folder when it named those (a Git target), the same paths its row lists", () => {
@@ -214,21 +214,21 @@ describe.skipIf(IS_ROOT)("free-scan walks past a link out of the target (#2618)"
         put(join(f.target, "supabase", "migrations", "locked", "002.sql"), sql("orders"));
         lock(join(f.target, "supabase", "migrations", "locked"));
         const disclosed = ["supabase/migrations/locked/001.sql", "supabase/migrations/locked/002.sql", "supabase/", "supabase/migrations/", "supabase/migrations/locked/"];
-        expect(gapWith(f.target, disclosed)).toBe(`supabase/migrations/locked/001.sql, supabase/migrations/locked/002.sql are present but the audit was not permitted to read them (M1-UNREAD-00 names them)${TAIL}`);
+        expect(gapWith(f.target, disclosed)).toBe(`supabase/migrations/locked/001.sql, supabase/migrations/locked/002.sql are present but the audit could not read them (M1-UNREAD-00 names them)${TAIL}`);
       });
 
       it("names an unreadable .sql file the same way", () => {
         const f = fixture();
         put(join(f.target, "supabase", "migrations", "001.sql"), sql("users"));
         lock(join(f.target, "supabase", "migrations", "001.sql"));
-        expect(gapWith(f.target, ["supabase/migrations/001.sql"])).toBe(`supabase/migrations/001.sql is present but the audit was not permitted to read it (M1-UNREAD-00 names it)${TAIL}`);
+        expect(gapWith(f.target, ["supabase/migrations/001.sql"])).toBe(`supabase/migrations/001.sql is present but the audit could not read it (M1-UNREAD-00 names it)${TAIL}`);
       });
 
       it("names supabase/migrations itself when that folder is the unreadable one", () => {
         const f = fixture();
         put(join(f.target, "supabase", "migrations", "001.sql"), sql("users"));
         lock(join(f.target, "supabase", "migrations"));
-        expect(gapWith(f.target, ["supabase/migrations/"])).toBe(`supabase/migrations/ is present but the audit was not permitted to read it (M1-UNREAD-00 names it)${TAIL}`);
+        expect(gapWith(f.target, ["supabase/migrations/"])).toBe(`supabase/migrations/ is present but the audit could not read it (M1-UNREAD-00 names it)${TAIL}`);
       });
 
       it("gives each cause its own words and row when a link out and an unreadable folder are both present", () => {
@@ -238,7 +238,7 @@ describe.skipIf(IS_ROOT)("free-scan walks past a link out of the target (#2618)"
         symlinkSync(join(f.parent, "outside", "sql"), join(f.target, "supabase", "migrations", "linked"));
         lock(join(f.target, "supabase", "migrations", "locked"));
         expect(gapWith(f.target, ["supabase/migrations/locked/"])).toBe(
-          `supabase/migrations/linked is a link that leaves the scanned tree, so the audit did not follow it (M1-ALIAS-00 names it); supabase/migrations/locked/ is present but the audit was not permitted to read it (M1-UNREAD-00 names it)${TAIL}`,
+          `supabase/migrations/linked is a link that leaves the scanned tree, so the audit did not follow it (M1-ALIAS-00 names it); supabase/migrations/locked/ is present but the audit could not read it (M1-UNREAD-00 names it)${TAIL}`,
         );
       });
 

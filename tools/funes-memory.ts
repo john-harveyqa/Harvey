@@ -226,7 +226,7 @@ function validateStateSymlinks(root: string): void {
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
     throw new CliFailure(`Local Funes state must be a real directory: ${root}`);
   }
-  const realRoot = realpathSync(root);
+  const realRoot = realpathSync.native(root);
   const pending = [root];
   while (pending.length > 0) {
     const directory = pending.pop();
@@ -235,7 +235,7 @@ function validateStateSymlinks(root: string): void {
       if (entry.isSymbolicLink) {
         let realTarget: string;
         try {
-          realTarget = realpathSync(entry.path);
+          realTarget = realpathSync.native(entry.path);
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
           throw new CliFailure(`Local Funes state contains an unresolved symlink: ${entry.path} (${detail})`);

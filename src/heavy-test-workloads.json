@@ -210,6 +210,7 @@
       "testFile": "src/cli/quick-scan-workspace.test.ts",
       "weightSeconds": 235,
       "paths": [
+        "src/__tests__/client-links.ts",
         "src/cli/quick-scan.ts",
         "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
@@ -358,6 +359,7 @@
       "paths": [
         "src/cli/quality-scan.ts",
         "src/cli/quality-scan.test.ts",
+        "src/__tests__/client-links.ts",
         "src/quality-scan.ts",
         "src/clone-evidence.ts",
         "src/clone-severity.ts",

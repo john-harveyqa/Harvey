@@ -220,7 +220,7 @@ process.stdin.on('end',()=>{
   if(r.shell!==false||argv.some(x=>typeof x!=='string'||x.includes('\0'))||q.approvedEnvNames.some(n=>typeof n!=='string'||(r.env[n]&&argv.some(a=>a.includes(r.env[n])))))throw Error();
   const marker=q.root+'/.harvey-mount-'+q.nonce;if(asTarget(()=>fs.readFileSync(marker,'utf8'))!==q.nonce)throw Error();asTarget(()=>fs.unlinkSync(marker));
   prerequisite='IMAGE_TOOLCHAIN_UNTRUSTED';
-  const imagePath=(p,directory)=>{const resolved=fs.realpathSync(p);if(resolved===q.root||resolved.startsWith(q.root+'/')||resolved===dir||resolved.startsWith(dir+'/'))throw Error();const s=fs.statSync(resolved);if(directory?!s.isDirectory():!s.isFile())throw Error();let current=resolved;for(;;){const entry=fs.statSync(current);if(entry.uid!==0||(entry.mode&0o022)!==0)throw Error();if(current==='/')break;current=path.dirname(current);}return resolved;};
+  const imagePath=(p,directory)=>{const resolved=fs.realpathSync.native(p);if(resolved===q.root||resolved.startsWith(q.root+'/')||resolved===dir||resolved.startsWith(dir+'/'))throw Error();const s=fs.statSync(resolved);if(directory?!s.isDirectory():!s.isFile())throw Error();let current=resolved;for(;;){const entry=fs.statSync(current);if(entry.uid!==0||(entry.mode&0o022)!==0)throw Error();if(current==='/')break;current=path.dirname(current);}return resolved;};
   const search=r.env.PATH.split(':');for(const p of search){if(!path.isAbsolute(p))throw Error();imagePath(p,true);}
   const candidates=r.bin.includes('/')?[r.bin]:search.map(p=>path.join(p,r.bin));for(const p of candidates){try{fs.accessSync(p,fs.constants.X_OK);}catch(e){if(e.code==='ENOENT'||e.code==='ENOTDIR'||e.code==='EACCES')continue;throw e;}imagePath(p,false);break;}
   prerequisite='OBSERVER_PREREQUISITE_FAILED';
