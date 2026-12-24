@@ -50,7 +50,7 @@ import { buildCoverageMatrix, CORPUS, fatalRecallMisses, isLiveTier, mechanicalC
 import { m4m5Entries } from "./scan/calibration/m4-m5.entries.js";
 import { m6HandrolledEntries } from "./scan/calibration/m6-handrolled.entries.js";
 import { m8VacuousPolyglotEntries } from "./scan/calibration/m8-vacuous-polyglot.entries.js";
-import { detectionMetrics, type DetectionMetrics } from "./scan/detection-metrics.js";
+import { detectionMetrics, formatMetrics, type DetectionMetrics } from "./scan/detection-metrics.js";
 import { HEURISTIC_CORPUS, measureHeuristicPrecision } from "./scan/heuristic-precision.js";
 import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
 import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./m7-capacity-corpus.js";
@@ -127,11 +127,14 @@ interface ScoredPairing {
   readonly masking: MaskingCheck;
 }
 
+/** The counts always; a rate only where the row's population measures it (GitLab #3421). */
+type RowConfusion = Pick<DetectionMetrics, "tp" | "fp" | "tn" | "fn"> & Partial<Pick<DetectionMetrics, "precision" | "recall" | "f1" | "fpr" | "youden">>;
+
 export interface ScoredObservation extends ObservationBase {
   readonly state: "scored";
   readonly metric: "precision-recall-f1" | "recall-only" | "specificity-only";
   readonly population: { readonly positives: number; readonly negatives: number; readonly liveNotScored: number; readonly noRuleGaps: number };
-  readonly confusion: DetectionMetrics;
+  readonly confusion: RowConfusion;
   readonly rows: readonly EffectivenessRow[];
   readonly provenance: EffectivenessProvenance;
   /** Why this population may be read as a pair (criterion 3). */
@@ -933,6 +936,28 @@ function cellState(observations: readonly EffectivenessObservation[]): Effective
   return "not-assessed";
 }
 
+/**
+ * GitLab #3421: a one-sided row keeps its counts and drops every rate its empty side gives no measure
+ * of. The metric is read off the population, so a producer that states one by hand cannot widen it.
+ */
+function withAllowedRates(o: EffectivenessObservation): EffectivenessObservation {
+  if (o.state !== "scored") return o;
+  const { positives, negatives } = o.population;
+  if (positives > 0 && negatives > 0) return o;
+  const { tp, fp, tn, fn, recall } = o.confusion;
+  return negatives === 0 ? { ...o, metric: "recall-only", confusion: { tp, fp, tn, fn, recall } } : { ...o, metric: "specificity-only", confusion: { tp, fp, tn, fn } };
+}
+
+/** A scored row's counts and the rates its population measures, on one line. */
+export function formatRowRates(o: Pick<ScoredObservation, "confusion" | "population">): string {
+  const { positives, negatives } = o.population;
+  if (positives > 0 && negatives > 0) return formatMetrics(o.confusion as DetectionMetrics);
+  const { tp, fn, fp, tn } = o.confusion;
+  const rate = (name: string, num: number, den: number): string => (den === 0 ? `${name} not measured` : `${name} ${((num / den) * 100).toFixed(1)}%`);
+  const measured = negatives === 0 ? [rate("recall", tp, tp + fn), "precision not measured"] : [rate("specificity", tn, tn + fp), "precision not measured", "recall not measured"];
+  return `TP ${tp} FN ${fn} FP ${fp} TN ${tn} | ${measured.join(", ")}`;
+}
+
 export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {}): EffectivenessResult {
   const root = inputs.root ?? REPO_ROOT;
   const corpus = inputs.corpus ?? CORPUS;
@@ -1258,7 +1283,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     ...(inputs.sourceRevision ? { sourceRevision: inputs.sourceRevision } : {}),
     denominator: { producers: bindings.length, trueFindingProducers, corpusRows: corpus.length, modules: AUDIT_MODULES.length, tiers: PRODUCER_TIERS.length },
     cells,
-    observations,
+    observations: observations.map(withAllowedRates),
     problems: [],
     ok: false,
   };

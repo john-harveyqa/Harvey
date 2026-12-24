@@ -298,6 +298,8 @@ function observationProblems(o: unknown, index: number): string[] {
     // The rates the artifact quotes must be the ones its own counts give; a rate edited apart from its counts is refused.
     for (const [name, quoted] of [["recall", confusion.recall], ["precision", confusion.precision], ["specificity", typeof confusion.fpr === "number" ? 1 - confusion.fpr : undefined]] as const) {
       const [numerator, denominator] = RATE_PARTS[name](confusion as Record<string, number>);
+      // GitLab #3421: a one-sided row may leave out the rates its empty side gives no measure of; one it does quote is still checked.
+      if (quoted === undefined && (o.metric === "specificity-only" || (o.metric === "recall-only" && name !== "recall"))) continue;
       if (denominator > 0 && (typeof quoted !== "number" || Math.abs(quoted - numerator / denominator) > 1e-9)) out.push(`${at}: quoted ${name} does not follow from its own counts (${numerator}/${denominator})`);
     }
     const provenance = isObject(o.provenance) ? o.provenance : {};
