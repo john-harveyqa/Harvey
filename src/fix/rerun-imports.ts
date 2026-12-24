@@ -135,19 +135,28 @@ function pnpmRecords(text: string, out: Recorded): void {
 // Classic and Berry: a header at no indent names the entry, and `resolved` or `resolution` below says where from.
 function yarnRecords(text: string, out: Recorded): void {
   let names: string[] = [];
+  // An entry's header names go into each set once, however many record lines follow it.
+  const held = new Set<Set<string>>();
+  const record = (into: Set<string>): void => {
+    if (held.has(into)) return;
+    held.add(into);
+    for (const name of names) into.add(name);
+  };
   for (const line of text.split("\n")) {
     const body = line.trim();
     if (body === "") continue;
     if (line[0] !== " ") {
       names = body.endsWith(":") ? body.slice(0, -1).split(", ").map((entry) => nameOf(unquoted(entry))) : [];
+      held.clear();
     } else if (body.startsWith("resolved ")) {
       const from = unquoted(body.slice("resolved ".length));
-      for (const name of names) (isLocal(from) ? out.local : out.registry).add(name);
+      record(isLocal(from) ? out.local : out.registry);
     } else if (body.startsWith("resolution: ")) {
       const resolution = unquoted(body.slice("resolution: ".length));
       const name = nameOf(resolution);
-      const local = isLocal(resolution.slice(name.length + 1));
-      for (const each of [...names, name]) (local ? out.local : out.registry).add(each);
+      const into = isLocal(resolution.slice(name.length + 1)) ? out.local : out.registry;
+      record(into);
+      into.add(name);
     }
   }
 }

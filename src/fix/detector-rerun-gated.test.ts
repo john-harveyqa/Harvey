@@ -634,6 +634,33 @@ describe("the lost-import filter withholds on doubt (#3389)", () => {
     expect(longest).toBeLessThan(10_000);
   });
 
+  it.each<[string, string]>([
+    ["resolved", '  resolved "https://registry.yarnpkg.com/x/-/x-1.0.0.tgz"'],
+    ["resolution", '  resolution: "rec-0@npm:1.0.0"'],
+  ])("records a yarn entry's header names once, however many %s lines follow", (_name, record) => {
+    const names = Array.from({ length: 50 }, (_, i) => `rec-${i}`);
+    const lock = `${[...names, "utils"].map((name) => `${name}@1.0.0`).join(", ")}:\n${`${record}\n`.repeat(100)}`;
+    const dir = tree({ ...unlocked(stale("utils", member)), "yarn.lock": lock });
+    const reader = importReader(loadSources(dir), dir);
+    const add = Set.prototype.add;
+    let recorded = 0;
+    Set.prototype.add = function (this: Set<unknown>, value: unknown) {
+      if (typeof value === "string" && value.startsWith("rec-")) recorded++;
+      return add.call(this, value);
+    };
+    try {
+      expect(reader.lost(["src/a.ts"], false).gaps.size).toBe(0);
+    } finally {
+      Set.prototype.add = add;
+    }
+    expect(recorded).toBeLessThan(300);
+  });
+
+  it("still counts a name as a folder's when a later line of its yarn entry says so", async () => {
+    const lock = 'utils@1.0.0:\n  resolved "https://registry.yarnpkg.com/utils/-/utils-1.0.0.tgz"\n  resolved "file:packages/u"\n';
+    expect(await statuses(baseline(), [{ ...unlocked(stale("utils", member)), "src/a.ts": reworked("utils"), "yarn.lock": lock }])).toEqual(["unverifiable"]);
+  });
+
   it("parses a lockfile once, however many findings and imports ask", () => {
     const lock = JSON.stringify({ packages: { "node_modules/utils": { version: "1.0.0" }, "node_modules/other": { version: "1.0.0" } } });
     const dir = tree({ ...stale("utils", member), "package.json": pkg({ utils: "1.0.0", other: "1.0.0" }), "package-lock.json": lock, "src/a.ts": 'import { a } from "utils";\nimport { b } from "other";\n' });
