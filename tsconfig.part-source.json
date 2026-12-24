@@ -6,6 +6,20 @@
     "emitDeclarationOnly": true,
     "outDir": ".harvey-verify/typecheck-parts/source"
   },
-  "include": ["src"],
-  "exclude": ["src/**/*.test.*"]
+  "include": [
+    "src"
+  ],
+  "files": [
+    "src/cli/dry-run-scorecard.ts",
+    "src/cli/sync-stdio.ts"
+  ],
+  "exclude": [
+    "src/**/*.test.*",
+    "src/cli",
+    "src/fix",
+    "src/trackers",
+    "src/epic-builder",
+    "src/functional-proof",
+    "src/__tests__"
+  ]
 }
