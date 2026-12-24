@@ -1302,6 +1302,8 @@ export interface OsvInputInventory {
     selectedBy?: string;
     /** GitLab #3322: covered only by an importer the line pattern does not read. */
     inlineImporter?: true;
+    /** GitLab#3367: the lockfile covering this manifest was refused, so its declared versions are still queried. */
+    lockfileNotRead?: true;
     /** GitLab #3322: a pnpm lockfile's: a pnpmfile hook may apply with nothing in the lockfile to say so. */
     hookMayApply?: true;
     resolvedPackages?: string[];
@@ -1444,6 +1446,7 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
     if (!prior || OSV_LOCKFILES.indexOf(basename(path)) < OSV_LOCKFILES.indexOf(basename(prior))) selected.set(dirname(path), path);
   }
   const workspaceSources = new Map<string, string>();
+  const refusedLockfiles = new Set<string>();
   for (const path of selected.values()) {
     const text = textByPath.get(path)!;
     if (basename(path) === "pnpm-lock.yaml") {
@@ -1451,7 +1454,8 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
       // A refused file still names its importers, in any document and between conflict markers: such a manifest has a
       // lockfile, which the invocation reports as not read (GitLab#3367).
       const refused = project === "" && env === undefined;
-      const importers = refused ? [...text.matchAll(/^importers:\s*\n([\s\S]*?)(?=^[^\s<=>]|$(?![\s\S]))/gm)].map((section) => section[1]).join("")
+      if (refused) refusedLockfiles.add(path);
+      const importers = refused ? [...text.matchAll(/^importers:\s*\n([\s\S]*?)(?=^[^\s<=>|]|$(?![\s\S]))/gm)].map((section) => section[1]).join("")
         : /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(project)?.[1] ?? "";
       // Nothing is compared against a refused file, so there an importer written inline (`apps/a: {}`) counts as well.
       for (const match of importers.matchAll(refused ? /^ {2}['"]?([^'"\n]+?)['"]?:(?:\s.*)?$/gm : /^ {2}['"]?([^'"\n]+?)['"]?:\s*$/gm)) workspaceSources.set(join(dirname(path), match[1]!, "package.json"), path);
@@ -1527,7 +1531,8 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
     }
     if (basename(path) === "pnpm-workspace.yaml") return { ...base, disposition: own ? "covered" : "not-applicable", ...(own ? { selectedBy: own } : {}), reason: `Supporting pnpm workspace metadata; not passed to OSV --lockfile and contributes zero resolved examined units. ${own ? `Resolved packages and workspace importers are assessed through ${own}.` : "No selected supported lockfile belongs to this metadata root."}` };
     if (basename(path) !== "package.json") return { ...base, disposition: "unsupported", reason: "Not assessed: this input format is outside Harvey's pnpm/package-lock/yarn OSV invocation policy." };
-    const source = own ?? workspaceSources.get(path);
+    const importedBy = workspaceSources.get(path);
+    const source = own ?? (importedBy && !refusedLockfiles.has(importedBy) ? importedBy : undefined);
     if (source) return { ...base, disposition: "covered", selectedBy: source, reason: `Resolved package assessment uses ${source}; declared ranges are not counted as resolved packages.` };
     const notRead = (what: string): OsvInputInventory["inputs"][number] => ({ ...base, disposition: "missing-input", reason: `Not assessed: this manifest ${what}, so its dependency declarations could not be read and no dependency was checked against advisories. Fix the manifest and re-run.` });
     let pkg: unknown;
@@ -1539,6 +1544,7 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
     if (sections.every((section) => !pkg[section] || Object.keys(pkg[section] as object).length === 0)) {
       return { ...base, disposition: "not-applicable", reason: "No external dependency declarations or selected lockfile in this manifest root." };
     }
+    if (importedBy) return { ...base, disposition: "covered", selectedBy: importedBy, lockfileNotRead: true, reason: `Resolved package assessment uses ${importedBy}; declared ranges are not counted as resolved packages.` };
     return { ...base, disposition: "missing-input", reason: NO_LOCKFILE_REASON };
   });
   for (const input of inputs) {

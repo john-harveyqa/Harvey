@@ -1250,11 +1250,13 @@ export function pnpmLockfileDocuments(text: string): [project: string, env?: str
   const held = documents.flatMap((document, index) => {
     let value: unknown;
     try { value = document.toJS(); } catch { /* A document whose value cannot be built is present and is neither kind. */ }
-    return value === null ? [] : [{ value, index, broken: document.errors.length > 0 }];
+    const broken = document.errors.length > 0;
+    return value === null && !broken ? [] : [{ value, index, broken }];
   });
   const cut = (index: number): string => `${"\n".repeat(plain.slice(0, starts[index]).split("\n").length - 1)}${plain.slice(starts[index], starts[index + 1])}`;
   const [first, second] = held;
-  if (!first || !second) return first && isPnpmEnvDocument(first.value) ? ["", cut(first.index)] : [text];
+  // The parser puts a stray token's error on the document before it, so a broken project document can show up as pnpm's.
+  if (!first || !second) return !first || !isPnpmEnvDocument(first.value) ? [text] : first.broken ? [""] : ["", cut(first.index)];
   if (held.length > 2 || first.broken || second.broken) return [""];
   const isProject = (value: unknown): boolean => isRecord(value) && isRecord(value.importers) && !isPnpmEnvDocument(value);
   if (isProject(first.value) && isPnpmEnvDocument(second.value)) return [text];

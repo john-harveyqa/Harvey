@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseAllDocuments } from "yaml";
+import type { ManifestAdvisorySource } from "./manifest-osv.js";
 
 const scanned: string[] = [];
 // osv-scanner 2.3.8 as MEASURED on both fixtures: it reports the packages of the first document and says nothing of a second.
@@ -65,11 +66,11 @@ function target(lockfile: string, root = manifest, lib = LIB): string {
   return dir;
 }
 
-async function delivered(lockfile: string, root = manifest, lib = LIB) {
+async function delivered(lockfile: string, root = manifest, lib = LIB, manifestAdvisories?: ManifestAdvisorySource) {
   const dir = target(lockfile, root, lib);
   const context = new MechanicalScanContext(dir);
   const osv = runOsvScanner(dir, inventoryOsvInputs(dir, context.paths));
-  const input = { context, pkg: root as never, osv, skipNetworkChecks: true };
+  const input = { context, pkg: root as never, osv, skipNetworkChecks: true, ...(manifestAdvisories ? { manifestAdvisories } : {}) };
   const early = await runRegisteredDependencyDetectors(input, "early");
   const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
   const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, [...early.findings, ...supply.findings], {
@@ -123,6 +124,7 @@ describe("a two-document pnpm lockfile in the delivered report (GitLab#3367)", (
     ["pnpm's own document that does not parse", `---\n${envDocument}\n  bad: [\n---\n${projectDocument}`],
     ["a project document that does not parse", `${written}\nbad: [\n`],
     ["conflict markers around its importers", written.replace(/\n---\n/, "\n---\n<<<<<<< HEAD\n").replace("\n  packages/lib:", "\n=======\n>>>>>>> branch\n  packages/lib:")],
+    ["diff3 conflict markers around its importers", written.replace(/\n---\n/, "\n---\n<<<<<<< HEAD\n").replace("\n  packages/lib:", "\n||||||| base\n=======\n>>>>>>> branch\n  packages/lib:")],
     ["a first document that is neither", `--- note\n---\n${projectDocument}`],
     ["documents of two lockfile formats", written.replace(/9\.0(?![\s\S]*9\.0)/, "6.0")],
   ];
@@ -135,9 +137,40 @@ describe("a two-document pnpm lockfile in the delivered report (GitLab#3367)", (
     expect(report.html).toContain("input completeness is not established");
     expect(lockfileRows(report.ids)).toEqual([]);
     expect(report.html).not.toContain("no selected supported lockfile or recorded workspace importer");
-    expect(report.osv.assessment.inventory.inputs.find(({ path }) => path === "packages/lib/package.json")).toMatchObject({ disposition: "covered", selectedBy: "pnpm-lock.yaml" });
+    expect(report.osv.assessment.inventory.inputs.find(({ path }) => path === "packages/lib/package.json")).toMatchObject({ disposition: "covered", selectedBy: "pnpm-lock.yaml", lockfileNotRead: true });
     expect(report.aggregate).toBe("incomplete");
     expect(report.sbom).not.toContain("is-number@7.0.0");
+  });
+
+  // osv-scanner is not started on a refused file, so the query of the declared version is a member's only advisory check.
+  const advisories: ManifestAdvisorySource = {
+    provenance: "a stub",
+    advisories: async (name) => name !== "minimist" ? [] : [{ id: "GHSA-xvch-5gv4-984h", summary: "Prototype Pollution in minimist", database_specific: { severity: "CRITICAL" },
+      affected: [{ package: { name, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "1.0.0" }, { fixed: "1.2.6" }] }] }] }],
+    dependencySpecs: async () => ({ dependencies: {}, optionalDependencies: {} }),
+  };
+  const declaredRows = (ids: string[]): string[] => ids.filter((id) => id.startsWith("DEP-OSVQ-"));
+  it.each(unidentified)("still checks the declared versions of a member a file with %s names", async (_shape, lockfile) => {
+    const report = await delivered(lockfile, manifest, LIB, advisories);
+    expect(declaredRows(report.ids)).toEqual(["DEP-OSVQ-GHSA-xvch-5gv4-984h-minimist#packages/lib/package.json"]);
+    expect(report.document.findings.find(({ id }) => id.startsWith("DEP-OSVQ-"))).toMatchObject({ severity: "Critical", precisionTier: "high" });
+    // The row a member no lockfile names draws, word for word.
+    const rows = ({ document }: typeof report) => document.findings.filter(({ id }) => id.startsWith("DEP-OSVQ-"));
+    expect(rows(report)).toEqual(rows(await delivered(projectDocument.replaceAll("  packages/lib:", "  packages/other:"), manifest, LIB, advisories)));
+    expect(lockfileRows(report.ids)).toEqual([]);
+  });
+
+  it("names a member's declared versions as unchecked when there is no advisory source, and leaves a read lockfile's member to osv-scanner", async () => {
+    const refused = await delivered(`${written}\n---\n${projectDocument}`);
+    expect(refused.document.findings.find(({ id }) => id === "DEP-OSVQ-00")!.evidence).toContain("packages/lib/package.json#minimist");
+    expect(declaredRows((await delivered(written, manifest, LIB, advisories)).ids)).toEqual([]);
+  });
+
+  it.each(["}", "&a &b"])("refuses pnpm's own document followed by a broken document that holds nothing: %s", async (broken) => {
+    const lockfile = `---\n${envDocument}\n---\n${broken}\n`;
+    expect(pnpmLockfileDocuments(lockfile)).toEqual([""]);
+    const report = await delivered(lockfile);
+    expect([report.aggregate, report.osv.assessment.status, report.sbom.includes("is-number@7.0.0")]).toEqual(["incomplete", "not-assessed", false]);
   });
 
   it("keeps the no-lockfile row for a manifest a refused file does not name", async () => {
