@@ -66,9 +66,12 @@ export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?
   // through a target named by a link every package lookup in the copy was refused.
   const linkNM = join(realpathSync.native(targetDir), "node_modules");
   const mirror: NodeModulesMirror = { repointed: [], unresolvedWorkspacePkgs: [] };
-  mkdirSync(copyNM, { recursive: true });
   const copyRoot = workspace?.copy ?? copyDir;
   const realCopyRoot = realpathSync.native(copyRoot);
+  // GitLab #3401: the mirror makes its folder only inside the copy.
+  const realCopyDir = realPathOf(copyDir);
+  if (realCopyDir === undefined || !inside(realCopyRoot, realCopyDir)) throw new SourceCopyError(`Cannot stage installed packages ${encodedTargetPath(relative(realTargetDir, linkNM))}: their folder in the copy is not inside the copy`);
+  mkdirSync(copyNM, { recursive: true });
 
   const linkEntry = (rel: string) => {
     const src = join(targetNM, rel);
