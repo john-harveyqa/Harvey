@@ -1,6 +1,7 @@
 // GitLab #3419: a CLI entry run in a spawned child is invisible to the coverage ratchet, so its wiring (flags, exit codes,
 // which function it hands them to) is tested by importing the entry in-process, with process.exit stood in for so the
 // worker survives it.
+import "./sync-stdio.js";
 import { vi } from "vitest";
 
 class Exit extends Error {
