@@ -13,7 +13,9 @@
 // is the minimum honest replacement: it can't make the reviewer think, but it can stop M6's absence
 // from being invisible.
 
-import { relative, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
 import type { Finding } from "./findings.js";
 import { readFileInside } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
@@ -91,13 +93,19 @@ export interface PacketOmissions {
   unresolved: string[];
 }
 
-// GitLab #2942: the lists a verdict recorder stores with the verdict. The file must name the target it was written for,
-// so another engagement's file, or one from before it named a target, is refused rather than recorded.
-export function omissionsForTarget(value: unknown, target: string): PacketOmissions {
+export const packetDigest = (packet: string | Buffer): string => createHash("sha256").update(packet).digest("hex");
+
+// GitLab #2942: the lists a verdict recorder stores with the verdict. The file must name the target it was written for and
+// match the packet beside it, so another engagement's file, or one a different run of simplify-scan wrote, is refused.
+export function readPacketOmissions(path: string, target: string): PacketOmissions {
+  const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
   const lists = parseUnreadableSidecar(value);
   const scanned = (value as { target?: unknown } | null)?.target;
   if (!lists || typeof scanned !== "string") throw new Error("not a simplify-scan omissions file (it needs a target and the lists of what the packet left out)");
   if (resolve(scanned) !== resolve(target)) throw new Error(`the omissions file was written for ${scanned}, not ${resolve(target)}`);
+  const { packet, packetSha256 } = value as { packet?: unknown; packetSha256?: unknown };
+  if (typeof packet !== "string" || typeof packetSha256 !== "string") throw new Error("the omissions file names no packet, so it cannot be checked against what the reviewers read; rebuild the packet with simplify-scan --out");
+  if (packetDigest(readFileSync(resolve(dirname(path), packet))) !== packetSha256) throw new Error(`the packet ${packet} beside the omissions file is not the one it was written with`);
   return lists;
 }
 

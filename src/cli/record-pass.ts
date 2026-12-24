@@ -30,7 +30,7 @@ import type { Finding } from "../findings.js";
 import { assertUniqueProducerExecutionReceipts, type ProducerExecutionReceipt } from "../producer-execution-receipt.js";
 import { findingsFromRecordPassInput, recordedAdvisorInput } from "../triage-findings.js";
 import { testQualityFromArtifact } from "../mutation-scan.js";
-import { omissionsForTarget } from "../simplify-scan.js";
+import { readPacketOmissions } from "../simplify-scan.js";
 
 const args = process.argv.slice(2);
 const flag = (name: string): string | undefined => {
@@ -125,7 +125,7 @@ try {
   const testQuality = mutationArtifactPath ? testQualityFromArtifact(JSON.parse(readFileSync(mutationArtifactPath, "utf8"))) : undefined;
   if (mutationArtifactPath && !testQuality) throw new Error("--mutation-artifact contains no measured M8 test-quality table");
   if (args.includes("--packet-omissions") && (!omissionsPath || module !== "M6")) throw new Error("--packet-omissions needs a file, and is M6's only");
-  const packetOmissions = omissionsPath ? omissionsForTarget(JSON.parse(readFileSync(omissionsPath, "utf8")), resolve(target)) : undefined;
+  const packetOmissions = omissionsPath ? readPacketOmissions(omissionsPath, target) : undefined;
   const artifact = buildPassArtifact({
     module: module as AuditModule,
     target: resolve(target),

@@ -23,7 +23,7 @@ import "./sync-stdio.js";
 import { readFileSync } from "node:fs";
 import { writePassArtifact } from "../audit-pass-artifact.js";
 import { buildM6PassArtifact, compareReviewerPasses, parseReviewerPass, renderAgreementReport } from "../m6-agreement.js";
-import { omissionsForTarget } from "../simplify-scan.js";
+import { readPacketOmissions } from "../simplify-scan.js";
 
 const args = process.argv.slice(2);
 const flag = (name: string): string | undefined => {
@@ -48,7 +48,7 @@ if (args.includes("--packet-omissions") && (!omissionsPath || !target)) {
   console.error("--packet-omissions needs a file, with --target and --artifacts-dir");
   process.exit(2);
 }
-const omissions = omissionsPath && target ? omissionsForTarget(JSON.parse(readFileSync(omissionsPath, "utf8")), target) : undefined;
+const omissions = omissionsPath && target ? readPacketOmissions(omissionsPath, target) : undefined;
 
 const passA = parseReviewerPass(JSON.parse(readFileSync(pathA, "utf8")), pathA);
 const passB = parseReviewerPass(JSON.parse(readFileSync(pathB, "utf8")), pathB);

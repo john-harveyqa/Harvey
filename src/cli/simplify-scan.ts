@@ -16,7 +16,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isPermissionError, readEntriesSafe, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
-import { buildPacket, renderPacket, scopePacketFiles } from "../simplify-scan.js";
+import { buildPacket, packetDigest, renderPacket, scopePacketFiles } from "../simplify-scan.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -153,8 +153,12 @@ targetRoot = targetDir;
 const allFiles = sourceFiles(targetDir);
 const manifestPaths = manifestFiles(targetDir);
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
-const writeUnreadableList = (): void => {
-  if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify({ target: targetDir, unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort(), unresolved: [...unresolved].sort() })}\n`);
+// GitLab #2942: the digest ties the list to the packet it was built with. A run that writes no packet writes only an
+// explicit --unreadable-out, so it cannot replace the list beside an earlier packet.
+const writeUnreadableList = (written?: string): void => {
+  const path = written === undefined && unreadableOutIdx < 0 ? undefined : unreadableOutPath;
+  const tied = written !== undefined && outPath && path ? { packet: relative(dirname(resolve(path)), resolve(outPath)), packetSha256: packetDigest(written) } : {};
+  if (path) writeFileSync(path, `${JSON.stringify({ target: targetDir, ...tied, unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort(), unresolved: [...unresolved].sort() })}\n`);
 };
 const notAssessed = (refusal: string): string => `${unreadable.size ? ` Not assessed: the audit was not permitted to ${refusal} ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}${outsideTarget.size ? ` Not assessed: links that resolve outside the target, not followed: ${[...outsideTarget].sort().join(", ")}.` : ""}${unresolved.size ? ` Not assessed: links that could not be resolved, not read: ${[...unresolved].sort().map(encodedTargetPath).join(", ")}.` : ""}`;
 if (!allFiles.length) {
@@ -182,8 +186,8 @@ if (hotspotsPath && !scoped.length) {
 const files = scoped.filter(readable);
 const manifests = manifestPaths.filter(readable);
 const totalSourceFiles = allFiles.length - (scoped.length - files.length);
-writeUnreadableList();
 if (!files.length) {
+  writeUnreadableList();
   console.error(`M6: no source files under ${targetDir} could be read — nothing to review.${notAssessed("read")}`);
   process.exit(1);
 }
@@ -203,8 +207,10 @@ if (hotspotsPath) {
 
 if (outPath) {
   writeFileSync(outPath, packet);
+  writeUnreadableList(packet);
   console.error(`M6 review packet: ${files.length} file(s) → ${outPath}`);
 } else {
+  writeUnreadableList(packet);
   console.log(packet);
 }
 console.error("M6 is a judgment pass, not a detector — this packet needs TWO independent reviewers (#813): compare their verdict blocks with `tools/harvey-tsx src/cli/m6-agreement.ts`, send splits to a human adjudicator, and the writeup still needs human triage before a client sees it.");
@@ -212,4 +218,4 @@ console.error("M6 is a judgment pass, not a detector — this packet needs TWO i
 // `ran`) on the strength of this run, so it never clears M6's never-run alarm — only a recorded
 // reviewed verdict does (see src/audit-runners.ts m6, and the #416 durable-artifact path).
 console.error("This packet is an input to M6's verdict, not the verdict — it does not count as M6 having run (#351).");
-if (unreadableOutPath) console.error(`When you record the verdict, pass --packet-omissions ${unreadableOutPath} (m6-agreement or record-pass); without it the report says what the packet left out is unknown.`);
+if (outPath) console.error(`When you record the verdict, pass --packet-omissions ${unreadableOutPath} (m6-agreement or record-pass); without it the report says what the packet left out is unknown.`);

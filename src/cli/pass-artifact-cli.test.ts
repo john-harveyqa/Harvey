@@ -214,11 +214,35 @@ describe("the M6 verdict recorders store what the packet left out (GitLab#2942, 
     expect(recorded(byAgreement)).toEqual(lists);
   });
 
+  // 278-R1-1: the failed rerun used to replace the earlier list with an empty one that the recorders accepted.
+  it("a rerun that writes no packet leaves the earlier packet's list as it was", async () => {
+    const kept = [readFileSync(packet, "utf8"), readFileSync(listed, "utf8")];
+    const none = join(dir, "m6-no-hotspot.txt");
+    writeFileSync(none, "no/such/file.ts\n");
+    await expect(runCli("src/cli/simplify-scan.ts", [target, "--hotspots", none, "--out", packet])).rejects.toThrow(/refusing to fall back/);
+    expect([readFileSync(packet, "utf8"), readFileSync(listed, "utf8")]).toEqual(kept);
+  });
+
+  it("refuses a list whose packet has changed, and one that names no packet", async () => {
+    const out = join(dir, "m6-omissions-unchecked");
+    const record = (file: string) => runCli("src/cli/record-pass.ts", ["--module", "M6", "--target", target, "--pass", "verdict", "--out", out, "--packet-omissions", file]);
+    const changedPacket = join(dir, "m6-changed.md");
+    await runCli("src/cli/simplify-scan.ts", [target, "--out", changedPacket]);
+    writeFileSync(changedPacket, "another run's packet");
+    await expect(record(`${changedPacket}.omissions.json`)).rejects.toThrow(/is not the one it was written with/);
+    const untied = join(dir, "untied.omissions.json");
+    writeFileSync(untied, JSON.stringify({ target, unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] }));
+    await expect(record(untied)).rejects.toThrow(/names no packet/);
+    expect(existsSync(join(out, "M6.pass.json"))).toBe(false);
+  });
+
   it("NEGATIVE CONTROL: a list written for another target is refused and nothing is recorded", async () => {
     const out = join(dir, "m6-omissions-wrong-target");
     const other = join(dir, "other.omissions.json");
     writeFileSync(other, JSON.stringify({ target: "/another/engagement", unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] }));
     await expect(runCli("src/cli/record-pass.ts", ["--module", "M6", "--target", target, "--pass", "verdict", "--out", out, "--packet-omissions", other])).rejects.toThrow(/written for \/another\/engagement/);
+    expect(existsSync(join(out, "M6.pass.json"))).toBe(false);
+    await expect(runCli("src/cli/m6-agreement.ts", [...verdicts(), "--target", target, "--artifacts-dir", out, "--packet-omissions", other])).rejects.toThrow(/written for \/another\/engagement/);
     expect(existsSync(join(out, "M6.pass.json"))).toBe(false);
   });
 });
