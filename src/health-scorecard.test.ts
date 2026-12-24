@@ -406,7 +406,7 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
     const m1 = buildHealthScorecard(input({ m1: { grade: "F", score: 50, gradedCount: 1, indicatorCount: 0 } })).dimensions.find((d) => d.module === "M1")!;
     expect(m1.grade).toBe("F");
     expect(m1.score).toBe(50);
-    expect(m1.scope).toContain("one verified Critical is an F");
+    expect(m1.scope).toContain("one Critical is an F");
   });
 });
 

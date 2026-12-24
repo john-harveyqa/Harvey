@@ -585,7 +585,8 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
     const counts = SEVERITY_ORDER.filter((s) => r.countsBySeverity[s] > 0)
       .map((s) => `${r.countsBySeverity[s]} ${s}`)
       .join(", ");
-    lines.push(`  ${r.total} verified hygiene issue${r.total === 1 ? "" : "s"}: ${counts}`);
+    // GitLab #2898: "verified" is not said of the count, which holds credentials no run tested.
+    lines.push(`  ${r.total} hygiene issue${r.total === 1 ? "" : "s"}: ${counts}`);
     lines.push(`  By category: ${r.categories.map((c) => `${c.count}× ${c.category}`).join(", ")}`);
     lines.push("");
 
@@ -656,7 +657,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
   if (informational.length > 0) {
     lines.push("  ── Informational — not graded ─────────────");
     lines.push(...wrap(
-      "Facts we verified but won't grade you on: dependency findings that are not a per-package advisory (a runtime version, a coverage note), " +
+      "Rows we report but won't grade you on: credential-shaped matches that were not tested and whose pattern alone does not prove a credential, dependency findings that are not a per-package advisory (a runtime version, a coverage note), " +
         "licence terms, credential-shaped strings in docs/example deployment files (near-certainly placeholders), credentials in test files, " +
         "dev or deploy tooling, seed code or on lines marked as a placeholder (confirm whether real: a key that was ever used there still needs rotating), " +
         "and confirm-intent configuration — wildcard CORS with no credentials signal (correct for public endpoints) or a wildcard postMessage (a leak only if the data is sensitive). " +

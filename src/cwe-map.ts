@@ -186,6 +186,7 @@ const SECURITY: Record<string, [string, string | null]> = {
   // #934: still a hard-coded credential FACT (same CWE) — the doc/example-context taxonomy only
   // changes the exploitability prior and the grading route, not the weakness class.
   "Committed credential — docs/example context": ["798", "A07"],
+  "Committed credential — unconfirmed pattern match, not tested": ["798", "A07"],
   // GitLab #1715: the same fact in test, dev-tooling or marked-placeholder context; same weakness class.
   "Committed credential — test, dev-tooling or marked-placeholder context": ["798", "A07"],
   "Supabase service_role key hardcoded as a JWT literal (service-role-literal)": ["798", "A07"],

@@ -24,7 +24,7 @@ import { SEVERITIES } from "./findings.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
 import { COMPOSE_CATEGORY } from "./scan/compose-config.js";
 import { CI_PIPELINE_CATEGORY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY } from "./scan/semgrep.js";
-import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
+import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY, UNCONFIRMED_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
 import { isDependencyAdvisoryRow, rollUpDependencyAdvisories, type DependencyAdvisoryRollup } from "./quick-scan-dependency-rollup.js";
 
 export type Grade = "A" | "B" | "C" | "D" | "F";
@@ -410,12 +410,14 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const graded = free.filter((f) => !isNonGrading(f));
   // #874: the CVE list ships ordered — most-reachable first, severity as the tiebreak — so the row
   // a reader should look at first is first. The grade is untouched: these are still non-grading.
-  const nonGrading = free.filter(isNonGrading).sort(byReachabilityThenSeverity((f) => severityRank(f.severity)));
+  // GitLab #2898: an untested match that is not graded is review tier, and still listed: a real key must not go unseen.
+  const unconfirmed = findings.filter((f) => f.taxonomy === UNCONFIRMED_CREDENTIAL_TAXONOMY);
+  const nonGrading = [...free.filter(isNonGrading), ...unconfirmed].sort(byReachabilityThenSeverity((f) => severityRank(f.severity)));
   const informational = nonGrading.filter((f) => !isDependencyAdvisoryRow(f));
   const dependencyRollups = rollUpDependencyAdvisories(nonGrading.filter(isDependencyAdvisoryRow), findings, (f) => toDiagnosis(f, unlocked));
   const indicators = selectIndicators(findings);
   const handrolled = rollupHandrolled(findings);
-  const shownAsIndicator = new Set([...indicators, ...selectHandrolledIndicators(findings)]);
+  const shownElsewhere = new Set([...indicators, ...selectHandrolledIndicators(findings), ...unconfirmed]);
   const { grade, score } = computeGrade(graded);
   const m1AssessmentGap = opts.m1AssessmentGap || (opts.m1SourcePopulation?.productJsTs.files === 0
     ? `No JS/TS product source was inspected by the mechanical scan. ${opts.m1SourcePopulation.provenance} ${opts.m1SourcePopulation.falsifier}`
@@ -440,8 +442,8 @@ export function buildQuickScanReport(findings: Finding[], opts: {
     sample: sample ? toDiagnosis(sample, true) : null,
     // Heuristic signals kept out of the grade. Indicators (both kinds) are surfaced rather
     // than merely counted, so they aren't part of this "excluded" tally. A row with no
-    // precisionTier says what was not assessed; it is not a signal (GitLab #2637).
-    reviewTierExcluded: findings.filter((f) => f.precisionTier === "review" && !shownAsIndicator.has(f)).length,
+    // row saying what was not assessed is not a signal, whatever tier it carries (GitLab #2637).
+    reviewTierExcluded: findings.filter((f) => f.precisionTier === "review" && !shownElsewhere.has(f) && f.confidence !== "N/A" && f.category !== "Coverage").length,
     locked: !unlocked,
     gated: unlocked ? [] : GATED_CAPABILITIES,
   };

@@ -65,7 +65,8 @@ import { MechanicalScanContext } from "./mechanical-context.js";
 import { buildQuickScanReport } from "../quick-scan.js";
 import { connectToHostDetectors, freeScanCredentialTesting } from "./trufflehog-verification-policy.js";
 import { routeTreeFramework } from "./route-tree-evidence.js";
-import { egressSnapshot, resetEgress } from "./egress.js";
+import { egressSentences, egressSnapshot, resetEgress } from "./egress.js";
+import { render } from "../cli/quick-scan.js";
 
 // Real `gitleaks 8.30.1` output against Harvey's OWN custom ruleset, captured from a planted-secret
 // corpus — NOT hand-written. See __fixtures__/gitleaks/PROVENANCE.md for the command, the builder,
@@ -503,6 +504,51 @@ describe("free-scan credential testing (GitLab #2909)", () => {
       { ...postgresHit(file), DetectorName: "Stripe", Raw: ["sk", "live", "notarealkeyvalue"].join("_") },
       { ...postgresHit(join(dir, "server", "public.js")), DetectorName: "Stripe", Raw: publishable },
     ]);
+  });
+
+  // GitLab #2898, review 286-R1-1: a keyword-near-a-hash match is listed, not graded, and nothing calls it verified.
+  it.each([
+    ["a lockfile integrity hash", "Circle", "yarn.lock"],
+    ["a workflow action pinned to a commit", "Circle", join(".github", "workflows", "ci.yml")],
+    ["an md5 in a lockfile", "Box", "yarn.lock"],
+    ["a keyword-only GitHub match", "Github", "yarn.lock"],
+  ])("without agreement %s (%s) leaves the grade at A and stays listed", (_shape, detector, path) => {
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      const report = buildQuickScanReport(findings);
+      expect(report).toMatchObject({ grade: "A", score: 100, total: 0, reviewTierExcluded: 0 });
+      expect(report.informational.map((row) => row.title)).toContain(`Credential found, not tested: ${detector}`);
+      expect(report.informational.find((row) => row.title.endsWith(detector))?.evidence).toContain("Not graded:");
+      const text = render(report);
+      expect(text).toContain(`Credential found, not tested: ${detector}`);
+      expect(text).not.toMatch(/verified hygiene|we verified/);
+    }, (dir) => [{ ...postgresHit(join(dir, path)), DetectorName: detector, Raw: "0123456789abcdef".repeat(2) + "01234567" }]);
+  });
+
+  it("without agreement a match carrying the issuer's prefix is graded, and the headline does not call it verified", () => {
+    withTree((dir) => {
+      const report = buildQuickScanReport(scanSecrets(dir, dir));
+      expect(report.findings.map((row) => row.title)).toEqual(["Credential found, not tested: Github"]);
+      expect(render(report)).toContain("1 hygiene issue: 1 High");
+    }, (_dir, file) => [{ ...postgresHit(file), DetectorName: "Github", Raw: ["ghp", "a1B2".repeat(9)].join("_") }]);
+  });
+
+  // Review 286-R1-3: the account says what the run did, whether it matched nothing, never started or confirmed a match.
+  it.each([
+    ["ran and matched nothing", { status: 0, signal: null, stdout: "" }, ["any API key or token the testing tool matched", "This run confirmed none as working."]],
+    ["did not start", { status: null, signal: null, stdout: "", error: Object.assign(new Error("spawn EACCES"), { code: "EACCES" }) }, ["the testing tool was not started, so nothing found in your code was sent"]],
+    ["started and was killed", { status: null, signal: "SIGKILL", stdout: "" }, ["any API key or token the testing tool matched", "A testing run did not finish"]],
+    ["confirmed a match", { status: 0, signal: null, stdout: `${JSON.stringify({ DetectorName: "Stripe", Verified: true, SourceMetadata: { Data: { Filesystem: { file: "a.js", line: 1 } } } })}\n` }, ["This run confirmed 1 match as working."]],
+  ])("an agreed run that %s says so", (_label, verifying, sentences) => {
+    withTree((dir) => {
+      const inner = vi.mocked(spawnSync).getMockImplementation()!;
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) =>
+        bin === "trufflehog" && args.includes("--only-verified") ? { pid: 1, output: [], stderr: "", ...verifying } : inner(bin, args, opts as never)) as never);
+      resetEgress();
+      scanSecrets(dir, dir, undefined, { verificationTier: "free" });
+      const sent = egressSentences(egressSnapshot(), true)[0]!;
+      for (const sentence of sentences) expect(sent).toContain(sentence);
+    });
   });
 
   it("only an explicit \"paid\" verifies connect-to-host detectors", () => {

@@ -563,11 +563,11 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       grade: input.m1.grade,
       score: input.m1.score,
       count: input.m1.gradedCount,
-      measure: `${input.m1.gradedCount} mechanically-verified hygiene issue(s)`,
+      measure: `${input.m1.gradedCount} mechanically-detected hygiene issue(s)`,
       scope:
         "Mechanically-verifiable hygiene only — dependency, secret and dangerous-config classes. " +
         "Tenant isolation and authorization are NOT graded from source; they ride as indicators below " +
-        `(${input.m1.indicatorCount}) and are confirmed or cleared only by the deep scan. Severity-weighted, not density: one verified Critical is an F.`,
+        `(${input.m1.indicatorCount}) and are confirmed or cleared only by the deep scan. Severity-weighted, not density: one Critical is an F.`,
       ...(input.m1.findings ? { evidence: rollupExamples(input.m1.findings) } : {}),
       ...coverageFields(m1Parts),
       ...partialFields(m1Parts.core),

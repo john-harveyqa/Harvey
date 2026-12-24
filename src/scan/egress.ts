@@ -4,14 +4,18 @@
 
 import type { Finding } from "../findings.js";
 
-// credential-test: TruffleHog ran with live verification (the item is the engagement tier, which bounds what it may
-// contact). osv-lockfile: a package osv-scanner was handed. osv-query: a name asked of api.osv.dev directly.
-// npm-registry: a name or name@version asked of registry.npmjs.org.
-type EgressChannel = "credential-test" | "osv-lockfile" | "osv-query" | "npm-registry";
+// credential-test: TruffleHog started with live verification (the item is the engagement tier, which bounds what it may
+// contact). credential-confirmed: a match it confirmed working. credential-unfinished: a verifying run that did not
+// finish. osv-scanner-run: a lockfile osv-scanner was started on. osv-lockfile: a package it was handed or listed.
+// osv-query: a name asked of api.osv.dev directly. npm-registry: a name or name@version asked of registry.npmjs.org.
+type EgressChannel = "credential-test" | "credential-confirmed" | "credential-unfinished" | "osv-scanner-run" | "osv-lockfile" | "osv-query" | "npm-registry";
 
 type EgressSnapshot = Readonly<Record<EgressChannel, readonly string[]>>;
 
-const sent: Record<EgressChannel, Set<string>> = { "credential-test": new Set(), "osv-lockfile": new Set(), "osv-query": new Set(), "npm-registry": new Set() };
+const sent: Record<EgressChannel, Set<string>> = {
+  "credential-test": new Set(), "credential-confirmed": new Set(), "credential-unfinished": new Set(),
+  "osv-scanner-run": new Set(), "osv-lockfile": new Set(), "osv-query": new Set(), "npm-registry": new Set(),
+};
 
 export function recordEgress(channel: EgressChannel, ...items: readonly string[]): void {
   for (const item of items) sent[channel].add(item);
@@ -22,12 +26,7 @@ export function resetEgress(): void {
 }
 
 export function egressSnapshot(): EgressSnapshot {
-  return {
-    "credential-test": [...sent["credential-test"]],
-    "osv-lockfile": [...sent["osv-lockfile"]],
-    "osv-query": [...sent["osv-query"]],
-    "npm-registry": [...sent["npm-registry"]],
-  };
+  return Object.fromEntries(Object.entries(sent).map(([channel, items]) => [channel, [...items]])) as Record<EgressChannel, string[]>;
 }
 
 const counted = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
@@ -36,9 +35,13 @@ function credentialSentence(snapshot: EgressSnapshot, agreed: boolean): string {
   if (!agreed) return "Credential testing was off: no password, API key or token found in your code was sent anywhere to be tested.";
   const tiers = snapshot["credential-test"];
   if (tiers.length === 0) return "Credential testing was switched on, but the testing tool was not started, so nothing found in your code was sent to be tested.";
-  return tiers.includes("paid")
-    ? "Credential testing was on, with your agreement: API keys, tokens and logins found in your code, its git history or its built output were sent to the services they belong to, including servers named in your code, to see whether they work."
-    : "Credential testing was on, with your agreement: API keys and tokens found in your code, its git history or its built output were sent to the companies that issued them, to see whether they work. Logins that point at a server named in your code were not tested.";
+  // The tool lists only what it confirmed, not what it tried and rejected, so what was sent is stated of any match.
+  const confirmed = snapshot["credential-confirmed"].length;
+  const outcome = `${confirmed === 0 ? " This run confirmed none as working." : ` This run confirmed ${counted(confirmed, "match", "matches")} as working.`}${
+    snapshot["credential-unfinished"].length ? " A testing run did not finish, so this may not cover everything it matched." : ""}`;
+  return (tiers.includes("paid")
+    ? "Credential testing was on, with your agreement: any API key, token or login the testing tool matched in your code, its git history or its built output was sent to the service it belongs to, including a server named in your code, to see whether it works."
+    : "Credential testing was on, with your agreement: any API key or token the testing tool matched in your code, its git history or its built output was sent to the company that issued it, to see whether it works. Logins that point at a server named in your code were not tested.") + outcome;
 }
 
 /** The client-facing account of what left the machine, one sentence each for credentials, osv.dev and the npm registry. */
@@ -50,11 +53,14 @@ export function egressSentences(snapshot: EgressSnapshot, agreed: boolean): stri
     ...(queried ? [counted(queried, "package name from your manifests", "package names from your manifests")] : []),
   ];
   const registry = snapshot["npm-registry"].length;
+  const unsent = snapshot["osv-scanner-run"].length
+    ? "osv-scanner was run on your lockfiles to ask the OSV vulnerability database (osv.dev) about their packages, so names and versions from them may have been sent; this run could not count them."
+    : "No dependency names were sent to the OSV vulnerability database (osv.dev).";
   return [
     credentialSentence(snapshot, agreed),
     osv.length
-      ? `Dependency names and versions were sent to the OSV vulnerability database (osv.dev): ${osv.join(" and ")}, including any private package names among them.`
-      : "No dependency names were sent to the OSV vulnerability database (osv.dev).",
+      ? `Dependency names and versions were sent to the OSV vulnerability database (osv.dev): ${osv.join(" and ")}, including any workspace or private packages of yours among them.`
+      : unsent,
     registry
       ? `Dependency names, some with versions, were sent to the public npm registry (registry.npmjs.org): ${counted(registry, "lookup", "lookups")}, including any private package names among them.`
       : "No dependency names were sent to the public npm registry.",

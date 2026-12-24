@@ -97,7 +97,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — no scratch-sco
   // more headroom.
   it("does not leak the harvey-scan-scope-* mkdtemp prefix into the rendered report", async () => {
     const { stdout } = await run([CLI, "--dir", CALIBRATION]);
-    expect(stdout).toMatch(/verified hygiene issue/); // sanity: the calibration fixture DOES produce findings
+    expect(stdout).toMatch(/\d+ hygiene issues?:/); // sanity: the calibration fixture DOES produce findings
     expect(stdout).not.toMatch(SCRATCH_PREFIX);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 

@@ -1,4 +1,9 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { MechanicalScanContext } from "./scan/mechanical-context.js";
+import { runRegisteredMechanicalDetectors } from "./scan/mechanical-detector-registry.js";
 import type { Finding, PrecisionTier, Severity } from "./findings.js";
 import { MODULES } from "./audit-coverage.js";
 import { mechanicalFinding } from "./scan/common.js";
@@ -218,6 +223,22 @@ describe("the excluded-signals count over a scan that produced findings and cove
 
   it("is zero when the scan produced coverage rows and no review-tier finding", () => {
     expect(buildQuickScanReport(coverage).reviewTierExcluded).toBe(0);
+  });
+
+  // Review 286-R1-2: these coverage rows carry precisionTier "review", so a missing tier does not identify them.
+  it("counts no review-tier coverage row a real scan of a TypeScript and Python tree produces", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-polyglot-count-"));
+    try {
+      writeFileSync(join(dir, "index.ts"), "export const one = 1;\n");
+      writeFileSync(join(dir, "job.py"), "def run():\n    return 1\n");
+      const context = new MechanicalScanContext(dir);
+      const { findings } = runRegisteredMechanicalDetectors(context, { handrolledIndicators: true });
+      context.dispose();
+      expect(findings.filter((row) => row.precisionTier === "review" && row.confidence === "N/A").map((row) => row.id)).toContain("M5-SOURCE-COVERAGE-PYTHON");
+      expect(buildQuickScanReport(findings).reviewTierExcluded).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
