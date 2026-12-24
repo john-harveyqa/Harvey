@@ -2793,7 +2793,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
   it("finds a Supabase project below the root with the real detectors, through to the rendered cover (220-S2-1)", async () => {
     const tree = (rootManifest: object, app: (dir: string) => void): string => {
-      const dir = mkdtempSync(join(tmpdir(), "m1-monorepo-"));
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "m1-monorepo-"))); // a recorded pass names the real path (GitLab#3423)
       writeFileSync(join(dir, "package.json"), JSON.stringify(rootManifest));
       mkdirSync(join(dir, "apps", "web"), { recursive: true });
       app(join(dir, "apps", "web"));
@@ -2820,7 +2820,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
   /** The M1 delivery of a real tree, read by the real detectors, with `passes` recorded. */
   const deliverTree = async (rootManifest: object, members: Record<string, string>, passes = ["semantic", "live"]) => {
-    const dir = mkdtempSync(join(tmpdir(), "m1-tree-"));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "m1-tree-")));
     try {
       for (const [path, text] of Object.entries({ "package.json": JSON.stringify(rootManifest), ...members })) {
         mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -3401,7 +3401,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     const LOCAL_URL = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
     const made: string[] = [];
     const target = (): string => {
-      const dir = mkdtempSync(join(tmpdir(), "own-names-"));
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "own-names-")));
       made.push(dir);
       mkdirSync(join(dir, "src/lib"), { recursive: true });
       writeFileSync(join(dir, "src/lib/postgres.ts"), "export const postgresClient = 1;\n");
@@ -3529,7 +3529,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       // 432-R1-1: the folders the target is checked out under are not part of the judgment. Each parent is its own
       // temporary folder, since `Vendor` and `vendor` are one folder on a case-insensitive filesystem.
       it.each(["Vendor", "Pods", "vendor", "node_modules"])("keeps the project's own path when the target is checked out under a folder named %s", async (parent) => {
-        const outer = mkdtempSync(join(tmpdir(), "own-names-parent-"));
+        const outer = realpathSync(mkdtempSync(join(tmpdir(), "own-names-parent-")));
         made.push(outer);
         const dir = join(outer, parent, "app");
         mkdirSync(join(dir, "src/lib"), { recursive: true });
@@ -3677,7 +3677,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
         }
       });
       it("hides the name when the target's root part holds the held word", async () => {
-        const outer = mkdtempSync(join(tmpdir(), "own-names-parent-"));
+        const outer = realpathSync(mkdtempSync(join(tmpdir(), "own-names-parent-")));
         made.push(outer);
         const dir = join(outer, "postgres-home", "app");
         mkdirSync(join(dir, "src/lib"), { recursive: true });
