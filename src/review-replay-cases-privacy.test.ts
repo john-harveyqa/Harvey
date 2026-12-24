@@ -30,11 +30,11 @@ const REFUSED: [PrivacyRule, string, number][] = [
   ["local-path", "scratch files in /private/tmp/session/x and /tmp/probe-1/y", 2],
   ["local-path", "at C:\\Users\\somebody\\run", 1],
   ["mail-address", "reported by first.last@somecompany.io yesterday", 1],
-  ["product-measurement", "on real working trees (ATC fresh clone 7013 of 8861)", 1],
-  ["product-measurement", "AoP: 93 changed on both sides", 1],
-  ["product-measurement", "it blanked 4873 of AoP's 5309 previews", 1],
-  ["product-measurement", "| ATC | 9,417 | 8,209 |", 1],
-  ["product-measurement", "the walk on atc-fresh took 83.7 s", 1],
+  ["product-measurement", "on real working trees (ATC fresh clone 7013582 of 8861047)", 1],
+  ["product-measurement", "AoP: 9300418 changed on both sides", 1],
+  ["product-measurement", "it blanked 4873019 of AoP's 5309264 previews", 1],
+  ["product-measurement", "| ATC | 9,417,305 | 8,209,641 |", 1],
+  ["product-measurement", "the walk on atc-fresh took 8370259.4 s", 1],
   ["credential", `the value was ${"sk_" + "live_"}${"q7".repeat(10)}`, 1],
   ["credential", `${"sk_" + "live_"}${"q7".repeat(10)} and ${"whsec" + "_"}${"v3".repeat(10)}`, 2],
   ["credential", `-----BEGIN RSA ${"PRIVATE"} KEY-----`, 1],
@@ -50,19 +50,29 @@ const HARMLESS: string[] = [
   "report-template/findings.atc.json, findings.quality.json and findings.annotated.json",
   "no `/Users/`, `/home/` or `/private/tmp` path survives; /var/run/some.sock and /opt/tool/bin are system paths",
   "git@github.com:someorg/somerepo.git, https://x:y@h/z, user@example.com, a@b.test and minimist@1.2.5",
-  "AoP and ATC jobs on the same runners. 9371 targets were measured.",
-  "a measurement of 7013 of 8861 files with no product named",
-  "`findings.atc.json` holds 9473 findings and an ATC-shaped row",
+  "AoP and ATC jobs on the same runners. 9371406 targets were measured.",
+  "a measurement of 7013582 of 8861047 files with no product named",
+  "`findings.atc.json` holds 9473860 findings and an ATC-shaped row",
 ];
 
 describe("privacyHits", () => {
   // The values here must be made up: a figure or id copied from a case would repeat it where nothing looks.
-  // Figures of one or two characters, and dates, occur by chance and are left to the whole-input check.
-  it("is tested with no input, id or figure that the committed cases hold", () => {
+  // A measured figure is short, and a short one turns up by chance in a sha or a line number. So a figure in a
+  // row about a product, a note or a count has seven digits or more, which no real measurement here reaches
+  // and chance does not repeat. Dates and single digits are left to the whole-input check.
+  it("is tested with made-up values only", () => {
     const committed = readFileSync(join(ROOT, "src", "review-replay-cases.json"), "utf8");
     const inputs = [...REFUSED.map(([, text]) => text), ...HARMLESS];
-    const figures = inputs.filter((text) => /ATC|AoP|atc-fresh|notes? \d/.test(text)).flatMap((text) => text.match(/(?<![\d-])\d[\d,.]+\d(?![\d-])/g) ?? []);
-    expect([...inputs, ...figures].filter((value) => committed.includes(value))).toEqual([]);
+    const figures = inputs
+      .filter((text) => /ATC|AoP|atc-fresh|notes? \d|\d+ of \d+/.test(text))
+      .flatMap((text) => text.replace(/\d{4}-\d\d-\d\d/g, "").match(/\d(?:[\d,.]*\d)?/g) ?? []);
+    const short = figures.filter((figure) => /^\d{2,6}$/.test(figure.replace(/\D/g, "")));
+    expect(short, "a figure in the TEST TABLE of this file is short enough to be a real one: change it there to a made-up one of seven or more digits").toEqual([]);
+    const held = [
+      ...inputs.filter((input) => committed.includes(input)),
+      ...figures.filter((figure) => figure.length > 1 && new RegExp(`(?<!\\d)${figure.replaceAll(".", "\\.")}(?!\\d)`).test(committed)),
+    ];
+    expect(held, "a value in the TEST TABLE of this file also stands in the cases file: change it in the table, not in the case").toEqual([]);
   });
   it.each(REFUSED)("counts %s in %j", (rule, text, count) => {
     expect(privacyHits(text, OWN)).toEqual({ [rule]: count });
