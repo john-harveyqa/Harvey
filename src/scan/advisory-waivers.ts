@@ -85,6 +85,7 @@ const ingestedBy = (pkg: string, recorded: string, issue: string) => (advisory: 
 
 const ingested = ingestedBy("undici", "2026-10-30", "#1553");
 const wsIngested = ingestedBy("ws", "2026-12-02", "#2462");
+const axiosIngested = ingestedBy("axios", "2026-12-24", "#3418");
 
 /**
  * GitLab #2485: curated entries that were retired because OSV now carries the advisory, and that reached the free report
@@ -94,6 +95,7 @@ const wsIngested = ingestedBy("ws", "2026-12-02", "#2462");
  */
 export const RETIRED_FREE_REPORT_CURATED: readonly { pkg: string; advisory: string; retired: string }[] = [
   { pkg: "ws", advisory: "GHSA-37g9-w4hg-h9qr", retired: "GHSA-37g9-w4hg-h9qr" },
+  { pkg: "axios", advisory: "GHSA-6746-99mh-37fc", retired: "GHSA-6746-99mh-37fc" },
 ];
 
 export const ADVISORY_WAIVERS: readonly AdvisoryWaiver[] = [
@@ -104,6 +106,7 @@ export const ADVISORY_WAIVERS: readonly AdvisoryWaiver[] = [
   waive("axios", "GHSA-43fc-jf86-j433", "Axios is Vulnerable to Denial of Service via __proto__ Key in mergeConfig"),
   waive("axios", "GHSA-4hjh-wcwx-xvwj", "Axios is vulnerable to DoS attack through lack of data size check"),
   waive("axios", "GHSA-542g-h47m-68v8", "Axios: Denial of Service via Unhandled 'error' Event in HTTP/2 ClientHttp2Session Initialization"),
+  axiosIngested("GHSA-6746-99mh-37fc", "Prototype-polluted unsubscribe causes an uncaught exception in fetch signal cleanup", "GHSA-6746-99mh-37fc"),
   waive("axios", "GHSA-6chq-wfr3-2hj9", "Axios: Header Injection via Prototype Pollution"),
   waive("axios", "GHSA-777c-7fjr-54vf", "Allocation of Resources Without Limits or Throttling in Axios"),
   waive("axios", "GHSA-8hc4-vh64-cxmj", "Server-Side Request Forgery in axios"),

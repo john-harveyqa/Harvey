@@ -7,7 +7,8 @@
 //   5. the generated tables are what the generator writes from the recorded run and the registries.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { runEntry } from "./cli/run-entry-test-support.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import { RECORDED_ADVISOR_EVIDENCE } from "./perf-scan.js";
 import {
@@ -177,5 +178,31 @@ describe("the kind registry", () => {
     const block = /const OWNERS: Record<string, string> = \{([\s\S]*?)\n\};/.exec(census)?.[1] ?? "";
     const owners = Object.fromEntries([...block.matchAll(/^\s*"([^"]+)":\s*"(M\d+)"/gm)].map((m) => [m[1], m[2]]));
     expect(KIND_OWNERS).toEqual(owners);
+  });
+});
+
+describe("sample-app-key CLI entry", () => {
+  const run = (...args: string[]) => runEntry(() => import("./cli/sample-app-key.js"), args);
+
+  it("passes --check on the committed key, and exits 2 on findings with no measurement date", async () => {
+    const current = await run("--check");
+    expect([current.code, current.err]).toEqual([0, ""]);
+    expect(current.out).toContain("registry kinds");
+    const undated = await run("--findings", join(APP, "answer-key.produced.json"));
+    expect([undated.code, undated.err]).toEqual([2, "--measured-on <YYYY-MM-DD> is required with --findings"]);
+  });
+
+  it("fails --check when the registries hold a kind no table of the key accounts for", async () => {
+    vi.doMock("./sample-app-kinds.js", async (original) => {
+      const real = await original<typeof import("./sample-app-kinds.js")>();
+      return { ...real, registryKinds: (root: string) => new Map([...real.registryKinds(root)].map(([module, kinds]) => [module, new Set([...kinds, "planted-unkeyed-kind"])])) };
+    });
+    try {
+      const result = await run("--check");
+      expect(result.code).toBe(1);
+      expect(result.err).toContain("planted-unkeyed-kind");
+    } finally {
+      vi.doUnmock("./sample-app-kinds.js");
+    }
   });
 });
