@@ -15,7 +15,7 @@
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -1053,15 +1053,17 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     chmodSync(join(bin, "pnpm"), 0o755);
     const childArgs = (module: string): string[] => readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith(`${module} `));
     const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // run-audit hands each child the target's real path (GitLab#3163); on macOS the temporary folder is a link.
+    const audited = realpathSync(member);
     const rooted = await runCapturing(["--checkout-root", root, member, "--allow-target-install", "--out", join(base, "checkout-root-coverage.json")], { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
     expect(rooted.code, rooted.out).not.toBe(2);
-    expect(childArgs("mutation-scan")).toEqual([expect.stringMatching(new RegExp(`^mutation-scan ${literal(member)} --install --checkout-root ${literal(root)}( |$)`))]);
+    expect(childArgs("mutation-scan")).toEqual([expect.stringMatching(new RegExp(`^mutation-scan ${literal(audited)} --install --checkout-root ${literal(root)}( |$)`))]);
     expect(childArgs("quality-scan").length).toBeGreaterThan(0);
-    for (const line of childArgs("quality-scan")) expect(line).toMatch(new RegExp(`^quality-scan ${literal(member)} (.* )?--checkout-root ${literal(root)}( |$)`));
+    for (const line of childArgs("quality-scan")) expect(line).toMatch(new RegExp(`^quality-scan ${literal(audited)} (.* )?--checkout-root ${literal(root)}( |$)`));
     rmSync(calls);
     const alone = await runCapturing([member, "--allow-target-install", "--out", join(base, "checkout-root-alone.json")], { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
     expect(alone.code, alone.out).not.toBe(2);
-    expect(childArgs("mutation-scan")).toEqual([expect.stringMatching(new RegExp(`^mutation-scan ${literal(member)} --install( --out |$)`))]);
+    expect(childArgs("mutation-scan")).toEqual([expect.stringMatching(new RegExp(`^mutation-scan ${literal(audited)} --install( --out |$)`))]);
     expect(readFileSync(calls, "utf8")).not.toContain("--checkout-root");
     rmSync(calls);
     const elsewhere = await runCapturing([member, "--checkout-root", join(base, "checkout-root-bin")], { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
