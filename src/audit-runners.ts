@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
-import type { AuditModule } from "./audit-coverage.js";
+import { printedTreeName, type AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
@@ -1911,31 +1911,35 @@ const handrolledFindings = (findings: Finding[]): Finding[] => findings.filter((
 // coverage, never `ran` (that stays gated on a reviewed verdict, #351) and never a silent
 // requires-live-run when it demonstrably executed. Derived from detect-static's file count
 // (#350), not its exit code, so an empty/non-source target still reads requires-live-run honestly.
+const M6_PATHS_NAMED = 10;
+// The M6 reason sentences name as many paths as their coverage rows do (GitLab #2942).
+const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().slice(0, M6_PATHS_NAMED).map(encodedTargetPath).join(", ")}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
+
 // The M6 module reason for the folders and files simplify-scan left out of the packet, worded as the packet note and the
 // M6-UNREAD-00 row word them: folders are listed and have files beneath them, a file is read and has nothing beneath it.
 function unreadableReason(paths: readonly string[]): string {
   const { folders, files, clause } = unreadableClause(paths);
   const left = [folders ? `the source files beneath ${folders === 1 ? "that folder" : "those folders"}` : undefined, files ? `${files === 1 ? "that file" : "those files"}` : undefined].filter(Boolean).join(" and ");
-  return ` Not assessed: the audit could not ${clause} (${paths.map(encodedTargetPath).join(", ")}), so ${left} ${files === 1 && folders === 0 ? "was" : "were"} not in the packet (M6-UNREAD-00).`;
+  return ` Not assessed: the audit could not ${clause} (${namedPaths(paths)}), so ${left} ${files === 1 && folders === 0 ? "was" : "were"} not in the packet (M6-UNREAD-00).`;
 }
 
 // The M6 module reason for files that are not regular files (a named pipe, a device or a link to one): no permission was
 // refused for them, so it says what they are and that they were not opened, and gives no permission advice.
 function notRegularReason(paths: readonly string[]): string {
   const many = paths.length !== 1;
-  return ` Not assessed: ${paths.length} file${many ? "s" : ""} (${paths.map(encodedTargetPath).join(", ")}) ${many ? "are" : "is"} not ${many ? "regular files" : "a regular file"} (a named pipe or a device), so the audit did not open ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-UNREAD-01).`;
+  return ` Not assessed: ${paths.length} file${many ? "s" : ""} (${namedPaths(paths)}) ${many ? "are" : "is"} not ${many ? "regular files" : "a regular file"} (a named pipe or a device), so the audit did not open ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-UNREAD-01).`;
 }
 
 // The M6 module reason for links whose real path leaves the target: simplify-scan did not follow them (GitLab #2920).
 function outsideTargetReason(paths: readonly string[]): string {
   const many = paths.length !== 1;
-  return ` Not assessed: ${paths.length} symbolic link${many ? "s" : ""} (${paths.map(encodedTargetPath).join(", ")}) ${many ? "resolve" : "resolves"} outside the scanned target, so simplify-scan did not follow ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-ALIAS-00).`;
+  return ` Not assessed: ${paths.length} symbolic link${many ? "s" : ""} (${namedPaths(paths)}) ${many ? "resolve" : "resolves"} outside the scanned target, so simplify-scan did not follow ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-ALIAS-00).`;
 }
 
 // GitLab #2923: links simplify-scan could not resolve at all, so where they lead is not known.
 function unresolvedReason(paths: readonly string[]): string {
   const many = paths.length !== 1;
-  return ` Not assessed: ${paths.length} symbolic link${many ? "s" : ""} (${paths.map(encodedTargetPath).join(", ")}) could not be resolved, so simplify-scan did not read ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-ALIAS-01).`;
+  return ` Not assessed: ${paths.length} symbolic link${many ? "s" : ""} (${namedPaths(paths)}) could not be resolved, so simplify-scan did not read ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-ALIAS-01).`;
 }
 
 // GitLab #2942: what the reviewed packet left out, as M6 reason sentences and coverage rows; the packet and verdict paths share it.
@@ -1948,14 +1952,21 @@ function packetGaps(left: PacketOmissions): { reason: string; findings: Finding[
 
 // GitLab #2942: the lists are the ones recorded with each verdict, not re-derived now: the tree can have changed since the
 // reviewers' packet was built, so only the record says what they were not shown.
-function verdictGaps(passes: readonly RecordedPass[]): { reason: string; findings: Finding[] } {
+// GitLab #3424: that includes a packet scoped to part of the target's source files.
+function verdictGaps(passes: readonly RecordedPass[]): { reason: string; findings: Finding[]; scoped: boolean } {
   const recorded = passes.map((pass) => parseUnreadableSidecar(pass.packetOmissions));
-  const all = (key: keyof PacketOmissions): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
+  const all = (key: Exclude<keyof PacketOmissions, "scope">): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
   const gaps = packetGaps({ unreadable: all("unreadable"), notRegular: all("notRegular"), outsideTarget: all("outsideTarget"), unresolved: all("unresolved") });
+  const partScopes = new Map(recorded.flatMap((lists) => (lists?.scope && lists.scope.packaged < lists.scope.total ? [[`${lists.scope.packaged}/${lists.scope.total}`, lists.scope] as const] : [])));
+  const scoped = [...partScopes].sort(([a], [b]) => a.localeCompare(b)).map(([, { packaged, total }]) =>
+    ` Not assessed: the review packet behind a recorded M6 verdict was scoped to M3 hotspots and covered ${packaged} of ${total} source files, so the other ${total - packaged} ${total - packaged === 1 ? "was" : "were"} not put before those reviewers.`).join("");
   const unknown = recorded.includes(undefined)
-    ? " Not assessed: a recorded M6 verdict carries no list of what its review packet left out, so whether files the audit could not read, files that are not regular files, or links it did not follow were missing from what the reviewers judged is not known."
+    ? " Not assessed: a recorded M6 verdict carries no list of what its review packet left out, so whether files the audit could not read, files that are not regular files, or links it did not follow were missing from what the reviewers judged is not known, and neither is whether the packet covered every source file."
     : "";
-  return { reason: (gaps.reason + unknown).trim(), findings: gaps.findings };
+  const unscoped = recorded.some((lists) => lists !== undefined && !lists.scope)
+    ? " Not assessed: a recorded M6 verdict does not say how many of the source files its review packet covered, so whether the reviewers judged the whole target is not known."
+    : "";
+  return { reason: (scoped + gaps.reason + unknown + unscoped).trim(), findings: gaps.findings, scoped: partScopes.size > 0 };
 }
 
 const m6: ModuleRunner = {
@@ -1987,7 +1998,7 @@ const m6: ModuleRunner = {
       const fresh = passSlotCensus(pass.artifact, ctx.now ?? Date.now()).fresh;
       const recordedAt = fresh.map((p) => p.generatedAt).join(", ");
       const gaps = verdictGaps(fresh);
-      const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;
+      const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of ${gaps.scoped ? "part of " : ""}the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;
       if (!layer.indicatorScanned) {
         // The verdict still stands, but the indicator tier did not execute, so the row says so rather than reading as a full run.
         return {
@@ -2596,7 +2607,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
       kind: "not-assessed",
       reason: `no live DB and no schema found — nothing to classify. Probed: ${probed.join(", ")}. pii-classify --schema accepts a migrations dir (supabase/prisma/drizzle) or a schema.sql file (GitLab #295)`,
       provenance: "MEASURED",
-      falsifier: `pnpm pii-classify --schema <path> — point it at this target's schema (run-audit --schema ${instanceName ? `${instanceName}=` : ""}<path>) and the reason is false`,
+      falsifier: `pnpm pii-classify --schema <path> — point it at this target's schema (run-audit --schema ${!instanceName ? "<path>" : printedTreeName(instanceName, heldCredentials()) === instanceName ? `${instanceName}=<path>` : "<app>=<path>, where <app> is this app's folder name, printed here encoded or redacted"}) and the reason is false`,
       ...instance,
     };
   }

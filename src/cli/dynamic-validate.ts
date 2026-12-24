@@ -25,6 +25,7 @@ import "./sync-stdio.js";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { realFolder } from "../audit-pass-artifact.js";
 import { cloneAtPin } from "../scan/corpus-clone.js";
 import {
   assessStandUpAbility,
@@ -146,10 +147,10 @@ if (args.includes("--checkout-root")) {
   else {
     const problem = checkoutRootProblem(resolve(targetArg), resolve(value));
     if (problem) refuseFlag(`--checkout-root ${value}`, problem);
-    checkoutRoot = resolve(value);
+    checkoutRoot = realFolder(resolve(value));
   }
 }
-const targetDir = isUrl ? mkdtempSync(join(tmpdir(), "harvey-dynval-clone-")) : resolve(targetArg);
+const targetDir = isUrl ? mkdtempSync(join(tmpdir(), "harvey-dynval-clone-")) : realFolder(resolve(targetArg));
 if (isUrl) {
   const pin = flag("--pin");
   if (!pin) {
@@ -234,7 +235,7 @@ const layout = readRepoLayout(targetDir, tree);
 if (serviceCredentialContractPath && splitLayoutByProject(targetDir, layout).length > 1) {
   refuseFlag(`--service-credential-contract ${serviceCredentialContractPath}`, `${targetDir} holds ${layout.migrationDirs.length} Supabase projects, and a service-credential contract describes one app; it is not supported on a multi-project target yet, so remove the flag or audit one project's folder`);
 }
-const verdict = assessStandUpAbility(layout);
+const verdict = assessStandUpAbility(layout, tree);
 console.log(`Dynamic-validation assessment — ${targetDir}`);
 console.log(`  verdict:  ${verdict.canStandUp ? "GO" : "NO-GO"} (${verdict.coverage})`);
 console.log(`  reason:   ${verdict.reason}`);

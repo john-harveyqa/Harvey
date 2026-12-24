@@ -1,0 +1,27 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "composite": true,
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "outDir": ".harvey-verify/typecheck-parts/source-cli"
+  },
+  "include": [
+    "src/cli",
+    "src/fix",
+    "src/trackers",
+    "src/epic-builder",
+    "src/functional-proof",
+    "src/__tests__"
+  ],
+  "exclude": [
+    "src/**/*.test.*",
+    "src/cli/dry-run-scorecard.ts",
+    "src/cli/sync-stdio.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.part-source.json"
+    }
+  ]
+}

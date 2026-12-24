@@ -18,7 +18,7 @@ import type { DiagnosisFinding } from "./quick-scan.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
 import { instanceSource, instanceVersion } from "./scan/dep-review-queue.js";
 import { BERRY_DISCLOSURE } from "./scan/lockfile-artifact-source.js";
-import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, upgradeTarget, type UpgradeTarget } from "./scan/osv-remediation.js";
+import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, EXACT_PIN_UNCHECKED_LEFT_OUT, upgradeTarget, type UpgradeTarget } from "./scan/osv-remediation.js";
 
 /** A limit on what a row's high tier rests on, restated once per package so a reader of the free report,
  *  which prints no per-row evidence, can tell these rows from content-matched ones. The sentence is the
@@ -45,6 +45,8 @@ export interface DependencyAdvisoryRollup {
   devStatus: "dev-only" | "production-graph" | "unproven";
   /** What a "dev-only" status rests on: the lockfile's graph proof, or the manifest's own devDependencies declaration (GitLab #1558). */
   devBasis?: "lockfile" | "manifest";
+  /** GitLab #3374: the "manifest" basis, for a manifest whose lockfile leaves the declaration out. */
+  devLockfileLeavesOut?: true;
   provenanceCaveats: ProvenanceCaveat[];
   reachability?: DependencyReachability;
   /** The most severe advisory's one-line summary. */
@@ -56,6 +58,7 @@ export interface DependencyAdvisoryRollup {
 const CAVEATS: readonly { kind: ProvenanceCaveat["kind"]; label: string; sentence: string }[] = [
   { kind: "yarn-berry-checksum-not-compared", label: "checksum not compared with the npm registry's", sentence: BERRY_DISCLOSURE },
   { kind: "exact-pin-no-provenance-check", label: "pinned version, no provenance check possible", sentence: EXACT_PIN_UNCHECKED },
+  { kind: "exact-pin-no-provenance-check", label: "pinned version, no provenance check possible", sentence: EXACT_PIN_UNCHECKED_LEFT_OUT },
 ];
 
 /** The rows the rollup replaces in the free report's list: one advisory against one named package. A
@@ -102,6 +105,8 @@ export function rollUpDependencyAdvisories(rows: readonly Finding[], all: readon
       ...(upgrade ? { upgrade } : {}),
       devStatus: lockfileDev || manifestDev ? "dev-only" : statuses.some((s) => s === "unknown") ? "unproven" : "production-graph",
       ...(lockfileDev ? { devBasis: "lockfile" as const } : manifestDev ? { devBasis: "manifest" as const } : {}),
+      // Every exact pin of a left-out declaration carries this sentence, and only exact pins reach the free report.
+      ...(!lockfileDev && manifestDev && members.some((f) => f.evidence.includes(EXACT_PIN_UNCHECKED_LEFT_OUT)) ? { devLockfileLeavesOut: true as const } : {}),
       provenanceCaveats: CAVEATS.flatMap(({ kind, label, sentence }) => {
         const carrying = members.filter((f) => f.evidence.includes(sentence)).length;
         // GitLab #3260: the checksum belongs to the lockfile entry, which every row of this package, version and source

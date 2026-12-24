@@ -446,7 +446,10 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     expect(rendered).not.toMatch(/harvey-tsx|pnpm |GitLab ?#/);
     // A PDF of a document without the section lacks every row of this one.
     const without = pdfProblems("", made).filter((problem) => problem.includes("effectiveness"));
-    expect(without).toHaveLength(AUDIT_MODULES.length + made.effectiveness.rows.length);
+    const partly = made.effectiveness.cells.filter((cell) => cell.coverage?.unscored.length);
+    expect(partly.length).toBeGreaterThan(0);
+    expect(without).toHaveLength(AUDIT_MODULES.length + made.effectiveness.rows.length + partly.length);
+    for (const cell of partly) expect(without).toContain(`the PDF does not carry the ${cell.module} ${cell.tier} effectiveness detectors not scored`);
     expect(pdfProblems("", document).filter((problem) => problem.includes("effectiveness"))).toEqual([]);
   });
 

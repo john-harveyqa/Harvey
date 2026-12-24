@@ -49,34 +49,34 @@ const plan = (l: RepoLayout = layout()): ProvisioningPlan => buildProvisioningPl
 
 describe("assessStandUpAbility (#450 — can we stand this up, and how fully?)", () => {
   it("is a hard no-go with no migrations — there is no RLS surface to probe", () => {
-    const v = assessStandUpAbility(layout({ migrationDirs: [] }));
+    const v = assessStandUpAbility(layout({ migrationDirs: [] }), "/repo");
     expect(v.canStandUp).toBe(false);
     expect(v.coverage).toBe("none");
     expect(v.reason).toMatch(/no supabase\/migrations/);
   });
 
   it("is full coverage with migrations + a runnable app", () => {
-    const v = assessStandUpAbility(layout());
+    const v = assessStandUpAbility(layout(), "/repo");
     expect(v.canStandUp).toBe(true);
     expect(v.coverage).toBe("full");
     expect(v.limitations).toEqual([]);
   });
 
   it("degrades to postgrest-only when the app can't be run — and SAYS so, never silently", () => {
-    const v = assessStandUpAbility(layout({ scripts: {} }));
+    const v = assessStandUpAbility(layout({ scripts: {} }), "/repo");
     expect(v.canStandUp).toBe(true);
     expect(v.coverage).toBe("postgrest-only");
     expect(v.limitations.join(" ")).toMatch(/no dev\/build\/start script/);
   });
 
   it("discloses an external backend it can't stand up as a limitation, not a silent gap", () => {
-    const v = assessStandUpAbility(layout({ externalSeamDeps: ["@pinecone-database/pinecone"] }));
+    const v = assessStandUpAbility(layout({ externalSeamDeps: ["@pinecone-database/pinecone"] }), "/repo");
     expect(v.canStandUp).toBe(true);
     expect(v.limitations.join(" ")).toMatch(/external backend/);
   });
 
   it("discloses multiple discovered Supabase projects as distinct backends (#508 monorepo)", () => {
-    const v = assessStandUpAbility(layout({ migrationDirs: ["/repo/apps/main/supabase/migrations", "/repo/apps/rag/supabase/migrations"] }));
+    const v = assessStandUpAbility(layout({ migrationDirs: ["/repo/apps/main/supabase/migrations", "/repo/apps/rag/supabase/migrations"] }), "/repo");
     expect(v.canStandUp).toBe(true);
     expect(v.limitations.join(" ")).toMatch(/2 separate Supabase projects/);
   });
@@ -137,7 +137,7 @@ describe("readRepoLayout → assessStandUpAbility over fixture repo directories 
 
   it("stand-up-able fixture (top-level migrations + build script) reads as a full GO", () => {
     const dir = fixture("standupable", { migrations: { files: ["0001_init.sql"] }, pkg: { scripts: { build: "next build" } } });
-    const v = assessStandUpAbility(readRepoLayout(dir));
+    const v = assessStandUpAbility(readRepoLayout(dir), "/repo");
     expect(v.canStandUp).toBe(true);
     expect(v.coverage).toBe("full");
   });
@@ -146,12 +146,12 @@ describe("readRepoLayout → assessStandUpAbility over fixture repo directories 
     const dir = fixture("monorepo", { migrations: { rel: "apps/main", files: ["0001_init.sql"] }, pkg: { scripts: { build: "next build" } } });
     const l = readRepoLayout(dir);
     expect(l.migrationDirs.some((d) => d.includes(join("apps", "main")))).toBe(true);
-    expect(assessStandUpAbility(l).canStandUp).toBe(true);
+    expect(assessStandUpAbility(l, "/repo").canStandUp).toBe(true);
   });
 
   it("missing-migrations fixture is a hard NO-GO — nothing to probe", () => {
     const dir = fixture("no-migrations", { pkg: { scripts: { build: "next build" } } });
-    const v = assessStandUpAbility(readRepoLayout(dir));
+    const v = assessStandUpAbility(readRepoLayout(dir), "/repo");
     expect(v.canStandUp).toBe(false);
     expect(v.coverage).toBe("none");
   });
@@ -169,7 +169,7 @@ describe("readRepoLayout → assessStandUpAbility over fixture repo directories 
     writeFileSync(join(dir, "package.json"), manifest);
     const layout = readRepoLayout(dir);
     expect(layout.manifestNote).toContain("package.json");
-    const verdict = assessStandUpAbility(layout);
+    const verdict = assessStandUpAbility(layout, "/repo");
     expect(verdict.canStandUp).toBe(true);
     expect(verdict.coverage).toBe("postgrest-only");
     expect(verdict.limitations[0]).toContain("package.json");
@@ -179,7 +179,7 @@ describe("readRepoLayout → assessStandUpAbility over fixture repo directories 
   it("keeps the manifest note on a NO-GO verdict and leaves a healthy manifest note-free", () => {
     const dir = fixture("unreadable-no-schema", {});
     writeFileSync(join(dir, "package.json"), "{");
-    expect(assessStandUpAbility(readRepoLayout(dir))).toMatchObject({ canStandUp: false, limitations: [expect.stringContaining("package.json")] });
+    expect(assessStandUpAbility(readRepoLayout(dir), "/repo")).toMatchObject({ canStandUp: false, limitations: [expect.stringContaining("package.json")] });
     const healthy = fixture("healthy-manifest", { migrations: { files: ["0001_init.sql"] }, pkg: { scripts: { build: "next build" } } });
     expect(readRepoLayout(healthy).manifestNote).toBeUndefined();
   });
@@ -201,7 +201,7 @@ describe("readRepoLayout → assessStandUpAbility over fixture repo directories 
     });
     const l = readRepoLayout(dir);
     expect(l.externalSeamDeps).toContain("@pinecone-database/pinecone");
-    expect(assessStandUpAbility(l).limitations.join(" ")).toMatch(/external backend/);
+    expect(assessStandUpAbility(l, "/repo").limitations.join(" ")).toMatch(/external backend/);
   });
 });
 
@@ -619,7 +619,7 @@ describe("#574 — standalone root schema.sql discovery + stand-up ability", () 
 
   it("stands up a schema-file target (GO) and applies it as the schema", () => {
     const layout: RepoLayout = { migrationDirs: [], schemaFiles: [join(root, "vite-export", "schema.sql")], scripts: { build: "vite build" }, externalSeamDeps: [] };
-    const v = assessStandUpAbility(layout);
+    const v = assessStandUpAbility(layout, "/repo");
     expect(v.canStandUp).toBe(true);
     expect(v.limitations.join(" ")).toMatch(/standalone schema file/);
     expect(readSchemaSql(layout, root)).toContain("create table notes");
@@ -633,7 +633,7 @@ describe("#574 — standalone root schema.sql discovery + stand-up ability", () 
     const bare = join(root, "bare");
     mkdirSync(bare, { recursive: true });
     writeFileSync(join(bare, "package.json"), "{}");
-    const v = assessStandUpAbility(readRepoLayout(bare));
+    const v = assessStandUpAbility(readRepoLayout(bare), "/repo");
     expect(v.canStandUp).toBe(false);
     expect(v.reason).toMatch(/Probed: supabase\/migrations/);
     expect(v.reason).toMatch(/schema\.sql/);

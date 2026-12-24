@@ -7,8 +7,8 @@
 // to passes that outlive the orchestrator process: a tier flag is intent, an artifact is evidence
 // (#311/#356/#351 each refused to bank `ran` off a flag for exactly this reason).
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { M2ScopeReceiptV1 } from "./m2-scope-receipt.js";
@@ -80,6 +80,23 @@ export const MAX_PASS_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 // minutes tolerates ordinary NTP skew without letting a far-future timestamp stay fresh forever.
 export const MAX_PASS_FUTURE_SKEW_MS = 5 * 60 * 1000;
 
+// GitLab #3423: run-audit audits the target's real path, while a recorder is handed the folder as typed, which can go
+// through a link. A folder is resolved once, when the evidence is made, and stored as its real path. A stored path is
+// never resolved again: it could lead elsewhere by then, and credit one folder's evidence to another.
+export function realFolder(dir: string): string {
+  if (!isAbsolute(dir)) return dir;
+  try {
+    return realpathSync.native(dir);
+  } catch {
+    return dir;
+  }
+}
+
+// `stored` is compared exactly as written; only the folder this caller names is resolved.
+export const recordedFor = (stored: string, named: string): boolean => stored === realFolder(named);
+
+const RE_RECORD = "a record is matched on the real path of the folder it was made for, so if this is that folder, record it again";
+
 // The conventional filename a pass writes under the engagement's artifacts dir.
 const passArtifactName = (module: AuditModule): string => `${module}.pass.json`;
 
@@ -113,8 +130,8 @@ export function findFreshPass(ctx: PassArtifactSource, module: AuditModule): Pas
   if (!raw || raw.module !== module) {
     return { fresh: false, reason: `pass artifact at ${path} is missing or names a different module — cannot derive ${module} ran` };
   }
-  if (raw.target !== ctx.targetDir) {
-    return { fresh: false, reason: `pass artifact at ${path} covers target ${raw.target ?? "<none>"}, not the audited target ${ctx.targetDir} — not evidence THIS target's ${module} ran` };
+  if (typeof raw.target !== "string" || !recordedFor(raw.target, ctx.targetDir)) {
+    return { fresh: false, reason: `pass artifact at ${path} covers target ${raw.target ?? "<none>"}, not the audited target ${ctx.targetDir} — not evidence THIS target's ${module} ran (${RE_RECORD})` };
   }
   if (module === "M3" && raw.rankedCount === 0) {
     return { fresh: false, reason: `pass artifact at ${path} ranked 0 files — an empty capture cannot prove M3 ran` };
@@ -158,7 +175,7 @@ export function writeNotAssessedRecord(dir: string, record: NotAssessedRecord): 
   if (Number.isNaN(Date.parse(record.generatedAt))) throw new Error(`not-assessed record generatedAt is not a valid ISO-8601 timestamp: ${record.generatedAt}`);
   mkdirSync(dir, { recursive: true });
   const path = join(dir, notAssessedName(record.module));
-  writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
+  writeFileSync(path, `${JSON.stringify({ ...record, target: realFolder(record.target) }, null, 2)}\n`);
   return path;
 }
 
@@ -170,8 +187,8 @@ export function findFreshNotAssessed(ctx: PassArtifactSource, module: AuditModul
   if (!raw || raw.module !== module || typeof raw.reason !== "string" || !raw.reason.trim()) {
     return { fresh: false, reason: `not-assessed record at ${path} is malformed or names a different module` };
   }
-  if (raw.target !== ctx.targetDir) {
-    return { fresh: false, reason: `not-assessed record at ${path} covers target ${raw.target ?? "<none>"}, not the audited target ${ctx.targetDir}` };
+  if (typeof raw.target !== "string" || !recordedFor(raw.target, ctx.targetDir)) {
+    return { fresh: false, reason: `not-assessed record at ${path} covers target ${raw.target ?? "<none>"}, not the audited target ${ctx.targetDir} (${RE_RECORD})` };
   }
   const rejected = timestampRejection("not-assessed record", path, module, raw.generatedAt, ctx.now ?? Date.now());
   return rejected ? { fresh: false, reason: rejected } : { fresh: true, record: raw as NotAssessedRecord };
@@ -241,14 +258,15 @@ export function buildPassArtifact(parts: {
   if (!parts.pass.trim()) throw new Error("pass artifact needs a non-empty pass name (e.g. semantic, dynamic, verdict)");
   if (Number.isNaN(Date.parse(parts.generatedAt))) throw new Error(`pass artifact generatedAt is not a valid ISO-8601 timestamp: ${parts.generatedAt}`);
   if (parts.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(parts.producerExecutionReceipts);
+  const target = realFolder(parts.target);
   const producerExecutionReceipts = parts.producerExecutionReceipts?.map((receipt) => extendProducerExecutionReceipt(
     receipt,
     { kind: "artifact-produce", from: receipt.edges.at(-1)!.to, to: `pass-artifact:${parts.module}:${parts.pass}` },
-    { module: parts.module, target: parts.target, pass: parts.pass, generatedAt: parts.generatedAt },
+    { module: parts.module, target, pass: parts.pass, generatedAt: parts.generatedAt },
   ));
   return {
     module: parts.module,
-    target: parts.target,
+    target,
     pass: parts.pass,
     generatedAt: parts.generatedAt,
     ...(parts.summary ? { summary: parts.summary } : {}),
@@ -313,6 +331,11 @@ export function writePassArtifact(dir: string, artifact: PassArtifact): string {
       // Overwriting would discard whatever tiers this slot holds, unread. Refuse loudly instead.
       throw new Error(`${path} exists but is not valid JSON (${err instanceof Error ? err.message : String(err)}) — recording ${artifact.pass} would discard the passes it holds. Move or delete it first.`);
     }
+  }
+  // GitLab #3423: a slot recorded under another spelling of a folder is not carried, so the recorder says which tiers went.
+  if (existing?.module === artifact.module && existing.target !== artifact.target) {
+    const dropped = [existing, ...(existing.priorPasses ?? [])].map((p) => `${p.pass} (${p.generatedAt})`).join(", ");
+    console.error(`  Dropped from the ${artifact.module} slot: ${dropped}. It was recorded under a different folder path (a link's spelling or another folder). Record each again if it was for this folder.`);
   }
   writeFileSync(path, `${JSON.stringify(mergePassArtifact(existing, artifact), null, 2)}\n`);
   return path;

@@ -45,9 +45,17 @@ const pct = (n: number): string => `${(n * 100).toFixed(1)}%`;
 
 // One line, always carrying the counts the rates were derived from — a rate whose denominator is
 // off-screen is exactly the blended number #881 exists to stop.
-export function formatMetrics(m: DetectionMetrics): string {
-  return (
-    `TP ${m.tp} FN ${m.fn} FP ${m.fp} TN ${m.tn} | ` +
-    `precision ${pct(m.precision)}, recall ${pct(m.recall)}, F1 ${pct(m.f1)}, FPR ${pct(m.fpr)}, Youden's J ${m.youden.toFixed(3)}`
-  );
+// GitLab #3421: with one side of the population empty, only the other side's rate was measured, so no
+// precision, F1, FPR or Youden's J is printed.
+export function formatMetrics(m: Confusion | DetectionMetrics): string {
+  const counts = `TP ${m.tp} FN ${m.fn} FP ${m.fp} TN ${m.tn} | `;
+  const all = detectionMetrics(m);
+  const noPositives = m.tp + m.fn === 0;
+  const noNegatives = m.fp + m.tn === 0;
+  if (!noPositives && !noNegatives) {
+    return `${counts}precision ${pct(all.precision)}, recall ${pct(all.recall)}, F1 ${pct(all.f1)}, FPR ${pct(all.fpr)}, Youden's J ${all.youden.toFixed(3)}`;
+  }
+  const recall = noPositives ? "recall not measured" : `recall ${pct(all.recall)}`;
+  if (noPositives && !noNegatives) return `${counts}specificity ${pct(1 - all.fpr)}, precision not measured, ${recall}`;
+  return `${counts}${recall}, precision not measured`;
 }

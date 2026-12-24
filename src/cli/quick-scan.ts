@@ -482,7 +482,10 @@ export function renderDependencyRollups(rollups: readonly DependencyAdvisoryRoll
     const many = r.advisoryCount > 1;
     lines.push(...wrap(upgradeSentence(r), "      "));
     lines.push(...wrap(`${many ? "Most severe" : "Advisory"}: ${r.mostSevere}`, "      "));
-    if (r.devStatus === "dev-only") lines.push(...wrap(r.devBasis === "manifest"
+    // GitLab #3374: the left-out sentence is operator-approved, 2026-12-24.
+    if (r.devStatus === "dev-only") lines.push(...wrap(r.devLockfileLeavesOut
+      ? "Dev dependency: the manifest declares it only under devDependencies; the lockfile records no version for this declaration, so whether anything else pulls it into production is not established."
+      : r.devBasis === "manifest"
       ? "Dev dependency: the manifest declares it only under devDependencies; with no lockfile, whether anything else pulls it into production is not established."
       : "Dev dependency: the lockfile records it as reachable only through devDependencies.", "      "));
     for (const c of r.provenanceCaveats) lines.push(...wrap(`Provenance caveat, ${c.label} (${c.rows} of ${r.advisoryCount}): ${c.sentence.replace(/\.$/, "")}.`, "      "));

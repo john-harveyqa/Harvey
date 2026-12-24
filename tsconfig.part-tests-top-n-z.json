@@ -1,0 +1,29 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/n*.test.*",
+    "src/o*.test.*",
+    "src/p*.test.*",
+    "src/q*.test.*",
+    "src/r*.test.*",
+    "src/s*.test.*",
+    "src/t*.test.*",
+    "src/u*.test.*",
+    "src/v*.test.*",
+    "src/w*.test.*",
+    "src/x*.test.*",
+    "src/y*.test.*",
+    "src/z*.test.*",
+    "src/**/*.d.ts",
+    "src/**/*.d.mts",
+    "src/**/*.d.cts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.part-source.json"
+    },
+    {
+      "path": "./tsconfig.part-source-cli.json"
+    }
+  ]
+}

@@ -18,11 +18,13 @@
 // and passed on a developer laptop while failing on every CI runner (see its comment).
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { findFreshPass, ingestPassArtifactReceipts, ranFromPass } from "../audit-pass-artifact.js";
+import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, ranFromPass, writeNotAssessedRecord } from "../audit-pass-artifact.js";
+import { resolveAuditedFolder } from "../scan/common.js";
 import { readNamesSafe } from "../fs-walk.js";
 import type { RunContext } from "../audit-runner.js";
 import type { AuditModule } from "../audit-coverage.js";
@@ -203,7 +205,7 @@ describe("the M6 verdict recorders store what the packet left out (GitLab#2942, 
     writeFileSync(join(target, "a.ts"), "export const a = 1;\n");
     symlinkSync("nothing.ts", join(target, "gone.ts"));
     await runCli("src/cli/simplify-scan.ts", [target, "--out", packet]);
-    const lists = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: ["gone.ts"] };
+    const lists = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: ["gone.ts"], scope: { packaged: 1, total: 1 } };
 
     const byRecordPass = join(dir, "m6-omissions-record-pass");
     await runCli("src/cli/record-pass.ts", ["--module", "M6", "--target", target, "--pass", "verdict", "--out", byRecordPass, "--packet-omissions", listed]);
@@ -212,6 +214,28 @@ describe("the M6 verdict recorders store what the packet left out (GitLab#2942, 
     const byAgreement = join(dir, "m6-omissions-agreement");
     await runCli("src/cli/m6-agreement.ts", [...verdicts(), "--target", target, "--artifacts-dir", byAgreement, "--packet-omissions", listed]);
     expect(recorded(byAgreement)).toEqual(lists);
+  });
+
+  it("a --hotspots packet records how many of the source files it held, and both recorders store that (GitLab#3424)", async () => {
+    const two = join(dir, "m6-scoped-target");
+    mkdirSync(two, { recursive: true });
+    writeFileSync(join(two, "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(two, "b.ts"), "export const b = 2;\n");
+    const hot = join(dir, "m6-one-hotspot.txt");
+    writeFileSync(hot, "a.ts\n");
+    const scopedPacket = join(dir, "m6-scoped.md");
+    await runCli("src/cli/simplify-scan.ts", [two, "--hotspots", hot, "--out", scopedPacket]);
+    const omissions = ["--packet-omissions", `${scopedPacket}.omissions.json`];
+    const stored = (out: string) => {
+      const fresh = derives(out, "M6", two);
+      return fresh.fresh ? fresh.artifact.packetOmissions?.scope : "not fresh";
+    };
+    const byRecordPass = join(dir, "m6-scope-record-pass");
+    await runCli("src/cli/record-pass.ts", ["--module", "M6", "--target", two, "--pass", "verdict", "--out", byRecordPass, ...omissions]);
+    expect(stored(byRecordPass)).toEqual({ packaged: 1, total: 2 });
+    const byAgreement = join(dir, "m6-scope-agreement");
+    await runCli("src/cli/m6-agreement.ts", [...verdicts(), "--target", two, "--artifacts-dir", byAgreement, ...omissions]);
+    expect(stored(byAgreement)).toEqual({ packaged: 1, total: 2 });
   });
 
   // 278-R1-1: the failed rerun used to replace the earlier list with an empty one that the recorders accepted.
@@ -519,5 +543,135 @@ describe("record-pass schema-v3 effectiveness receipt boundary", () => {
     await runCli("src/cli/record-pass.ts", ["--module", "M1", "--target", "/target", "--pass", "semantic", "--out", out, "--execution-receipts", receipts, "--require-effectiveness-receipts"]);
     const stored = JSON.parse(readFileSync(join(out, "M1.pass.json"), "utf8"));
     expect(ingestPassArtifactReceipts(stored, "audit-runner:M1")[0]?.edges.map((edge) => edge.kind)).toEqual(["callback", "artifact-produce", "artifact-ingest"]);
+  });
+});
+
+// run-audit audits resolveAuditedFolder's real path (src/cli/run-audit.ts); the recorders are handed the folder as typed.
+describe("a record for a target named through a link (GitLab#3423)", () => {
+  const real = join(dir, "linked-real");
+  const link = join(dir, "linked-name");
+  const other = join(dir, "linked-other");
+  const out = join(dir, "linked-artifacts");
+  const audited = (folder: string) => {
+    const resolved = resolveAuditedFolder(folder);
+    if (!("real" in resolved)) throw new Error(`no audited folder for ${folder}`);
+    return resolved.real;
+  };
+  const record = (target: string, pass: string, into = out) => runCli("src/cli/record-pass.ts", ["--module", "M2", "--target", target, "--pass", pass, "--out", into]);
+  const context = (targetDir: string, artifactsDir: string) => ({
+    targetDir,
+    artifactsDir,
+    exists: (p: string) => existsSync(p),
+    readArtifact: (p: string) => (existsSync(p) ? (JSON.parse(readFileSync(p, "utf8")) as unknown) : undefined),
+  });
+
+  it("is accepted under either spelling, keeps the tier recorded under the other, and is refused for another folder", async () => {
+    mkdirSync(join(real, "app"), { recursive: true });
+    mkdirSync(join(other, "app"), { recursive: true });
+    symlinkSync(real, link);
+    await record(join(link, "app"), "dynamic");
+    await record(join(real, "app"), "second");
+    for (const spelling of [link, real]) {
+      const found = derives(out, "M2", audited(join(spelling, "app")));
+      expect(found.fresh, JSON.stringify(found)).toBe(true);
+      expect(found.fresh && found.artifact.priorPasses?.map((p) => p.pass)).toEqual(["dynamic"]);
+    }
+    expect(derives(out, "M2", audited(join(other, "app")))).toMatchObject({ fresh: false, reason: expect.stringContaining("not the audited target") });
+  });
+
+  it("refuses a record that stored a link's spelling and says to record again, and accepts a not-assessed record written through a link", () => {
+    const legacy = join(dir, "linked-legacy");
+    mkdirSync(legacy, { recursive: true });
+    const generatedAt = new Date().toISOString();
+    writeFileSync(join(legacy, "M2.pass.json"), JSON.stringify({ module: "M2", target: join(link, "app"), pass: "dynamic", generatedAt }));
+    writeFileSync(join(legacy, "M2.not-assessed.json"), JSON.stringify({ module: "M2", target: join(link, "app"), generatedAt, reason: "r", provenance: "MEASURED", falsifier: "f" }));
+    const refused = { fresh: false, reason: expect.stringContaining("record it again") };
+    for (const folder of [audited(join(real, "app")), audited(join(other, "app"))]) {
+      expect(derives(legacy, "M2", folder)).toMatchObject(refused);
+      expect(findFreshNotAssessed(context(folder, legacy), "M2")).toMatchObject(refused);
+    }
+    writeNotAssessedRecord(legacy, { module: "M2", target: join(link, "app"), generatedAt, reason: "r", provenance: "MEASURED", falsifier: "f" });
+    expect(findFreshNotAssessed(context(audited(join(link, "app")), legacy), "M2").fresh).toBe(true);
+    expect(findFreshNotAssessed(context(audited(join(other, "app")), legacy), "M2").fresh).toBe(false);
+  });
+
+  it("says which tiers it drops when a slot stored under a link's spelling is recorded over", async () => {
+    const into = join(dir, "linked-dropped");
+    mkdirSync(into, { recursive: true });
+    writeFileSync(join(into, "M1.pass.json"), JSON.stringify({ module: "M1", target: join(link, "app"), pass: "semantic", generatedAt: new Date().toISOString() }));
+    const run = await runChild("node", ["--import", "tsx", join(REPO_ROOT, "src/cli/record-pass.ts"), "--module", "M1", "--target", join(link, "app"), "--pass", "live", "--out", into], REPO_ROOT, process.env);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).toContain("Dropped from the M1 slot: semantic (");
+  });
+
+  it("is not carried to the folder a recorded real folder is later replaced with a link to", async () => {
+    const web = join(dir, "replaced", "web");
+    const api = join(dir, "replaced", "api");
+    const into = join(dir, "replaced-artifacts");
+    mkdirSync(web, { recursive: true });
+    mkdirSync(api, { recursive: true });
+    await record(web, "dynamic", into);
+    writeNotAssessedRecord(into, { module: "M2", target: web, generatedAt: new Date().toISOString(), reason: "r", provenance: "MEASURED", falsifier: "f" });
+    rmSync(web, { recursive: true });
+    symlinkSync(api, web);
+    expect(derives(into, "M2", audited(api)).fresh).toBe(false);
+    expect(derives(into, "M2", audited(web)).fresh).toBe(false);
+    expect(findFreshNotAssessed(context(audited(api), into), "M2").fresh).toBe(false);
+    await record(api, "second", into);
+    const found = derives(into, "M2", audited(api));
+    expect(found.fresh && found.artifact.priorPasses).toBeUndefined();
+  });
+
+  it("refuses a packet built through a link that was re-pointed before the verdict was recorded", async () => {
+    const first = join(dir, "packet-first");
+    const second = join(dir, "packet-second");
+    const current = join(dir, "packet-current");
+    const into = join(dir, "packet-artifacts");
+    for (const folder of [first, second]) {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, "a.ts"), "export const a = 1;\n");
+    }
+    symlinkSync(first, current);
+    const packet = join(dir, "packet-moved.md");
+    await runCli("src/cli/simplify-scan.ts", [current, "--out", packet]);
+    rmSync(current);
+    symlinkSync(second, current);
+    const verdict = (target: string) => runCli("src/cli/record-pass.ts", ["--module", "M6", "--target", target, "--pass", "verdict", "--out", into, "--packet-omissions", `${packet}.omissions.json`]);
+    for (const target of [second, current]) await expect(verdict(target)).rejects.toThrow(/written for .*packet-first/);
+    expect(existsSync(join(into, "M6.pass.json"))).toBe(false);
+    await verdict(first);
+    expect(derives(into, "M6", audited(first)).fresh).toBe(true);
+  });
+
+  // The --findings pipe holds hotspot-scan after it has resolved its target and before it writes the pass.
+  it("names the folder a hotspot scan read when the link is re-pointed while it runs", async () => {
+    const before = join(dir, "scan-before");
+    const after = join(dir, "scan-after");
+    const current = join(dir, "scan-current");
+    const into = join(dir, "scan-artifacts");
+    for (const folder of [before, after]) mkdirSync(folder, { recursive: true });
+    symlinkSync(before, current);
+    const vitals = join(REPO_ROOT, "src/__fixtures__/vitals-report.json");
+    const pipe = join(dir, "scan-findings.pipe");
+    await runCommand("mkfifo", [pipe], dir, process.env);
+    const scan = runCli("src/cli/hotspot-scan.ts", [current, "--report", vitals, "--findings", pipe, "--artifacts-dir", into]);
+    const writer = await open(pipe, "w");
+    rmSync(current);
+    symlinkSync(after, current);
+    await writer.writeFile("[]");
+    await writer.close();
+    await scan;
+    expect((JSON.parse(readFileSync(join(into, "M3.pass.json"), "utf8")) as { target: string }).target).toBe(audited(before));
+  });
+
+  it("stays with the folder it was recorded for when the link is pointed elsewhere afterwards", async () => {
+    const moved = join(dir, "linked-moving");
+    const into = join(dir, "linked-moving-artifacts");
+    symlinkSync(real, moved);
+    await record(join(moved, "app"), "dynamic", into);
+    rmSync(moved);
+    symlinkSync(other, moved);
+    expect(derives(into, "M2", audited(join(moved, "app"))).fresh).toBe(false);
+    expect(derives(into, "M2", audited(join(real, "app"))).fresh).toBe(true);
   });
 });

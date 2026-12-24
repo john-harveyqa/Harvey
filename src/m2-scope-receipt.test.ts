@@ -2,20 +2,22 @@
 // outcome each surface's own probe reported. The seam under test is the whole path a client sees: dynamic-validate writes the
 // pass, run-audit reads it into the M2 coverage row, and the report renders that row.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { toSarif } from "./sarif.js";
+import { relativizeChildOutput } from "./terminal-text.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { M2_SINGLE_INSTANCE_NOTE } from "./m2-brief-gaps.js";
 import { RequestTimeoutError } from "./pentest/client.js";
 import { driveAppBehaviorSuite, storageSeedOutcome, storageSeedRow } from "./pentest/live-standup.js";
+import { seedDerivationScope } from "./pentest/exploit-seed-derivation.js";
 import type { HttpClient } from "./pentest/types.js";
 import { runUploadAttackSuite, uploadSuiteCoverage, type UploadTarget } from "./pentest/upload-attack.js";
-import { buildProvisioningPlan, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
+import { buildProvisioningPlan, readRepoLayout, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { buildM2ScopeProject, m2FamilyOfSurface, m2ScopeVerdict, readM2ScopeReceipt, type M2Family, type M2Outcome, type M2ScopeReceiptV1, type SurfaceOutcome } from "./m2-scope-receipt.js";
 import { type AppBehaviorProbed, appBehaviorSurfaceRows, appRouteDiscoveryRow, authAttackRow, reconcileRowsWithOutcomes, type ScopeRow, supabaseSurfaceRows } from "./pentest/scope-ledger.js";
@@ -376,6 +378,49 @@ describe("an upload the server refused before inspecting it reaches the M2 cover
     expect(html).toContain("no answer in time from /api/upload");
   });
 
+  // GitLab #3439: an images-only endpoint takes the PNG control and refuses the text control, so the row may not say an acceptable file was refused.
+  it("says only that the comparison upload was not accepted, in the row and the rendered report", async () => {
+    // The only byte body the suite sends is the PNG control.
+    const imagesOnly: HttpClient = { async send(req) { return req.body instanceof Uint8Array ? { status: 201, headers: {}, body: {} } : { status: 400, headers: {}, body: { error: "Invalid file type" } }; } };
+    const results = await runUploadAttackSuite({ client: imagesOnly, safeScope: { allowDestructive: true }, targets: [targets[1]!] });
+    expect(results.map((r) => r.unread)).toContain("control-refused");
+    const out = join(scratch(), "upload.json");
+    writeFileSync(out, JSON.stringify({ results, findings: [], coverage: uploadSuiteCoverage(results), requestsDispatched: 5 }));
+    const driven = driveAppBehaviorSuite({ id: "M2-UPLOAD-COVERAGE", suite: "upload-attack", derivation: "1 target(s)", appUrl: "http://127.0.0.1:3000", run: { ok: true, output: "" }, out, derivedCases: 1 });
+    const { target, artifacts } = fixture();
+    record(target, artifacts, {
+      behavior: { ...ALL_PROBED, upload: driven.state },
+      outcomes: ALL_ASSESSED.map((o) => (o.family === "file-upload" ? { family: o.family, outcome: "partial" as const, unread: driven.unread } : o)),
+    });
+    const { row, result } = await m2Row(target, artifacts);
+    expect(row.reason).toContain("requests without a verdict because the comparison upload sent after the refusal was not accepted either");
+    expect(row.reason).not.toContain("acceptable file");
+    const html = await renderedHtml(result, auditContext(target, artifacts));
+    expect(html).toContain("the comparison upload sent after the refusal was not accepted either");
+  });
+
+  // GitLab #3439: an endpoint may store the file and then redirect, so no client text may call that answer a refusal.
+  it("says a redirected upload is neither acceptance nor refusal, through to the rendered report", async () => {
+    const redirecting: HttpClient = { async send() { return { status: 303, headers: { location: "/done" }, body: "" }; } };
+    const results = await runUploadAttackSuite({ client: redirecting, safeScope: { allowDestructive: true }, targets: [targets[1]!] });
+    const out = join(scratch(), "upload.json");
+    writeFileSync(out, JSON.stringify({ results, findings: [], coverage: uploadSuiteCoverage(results), requestsDispatched: 2 }));
+    const driven = driveAppBehaviorSuite({ id: "M2-UPLOAD-COVERAGE", suite: "upload-attack", derivation: "1 target(s)", appUrl: "http://127.0.0.1:3000", run: { ok: true, output: "" }, out, derivedCases: 1 });
+    expect(driven.unread).toBeUndefined();
+    const evidence = driven.findings.find((f) => f.id === "M2-UPLOAD-COVERAGE")!.evidence;
+    expect(evidence).toContain("answered with status 303, which is neither an acceptance nor a refusal (a redirect is not followed)");
+    expect(evidence).not.toMatch(/a refusal that does not show|was rejected/);
+    const { target, artifacts } = fixture();
+    record(target, artifacts, {
+      behavior: { ...ALL_PROBED, upload: driven.state },
+      outcomes: ALL_ASSESSED.map((o) => (o.family === "file-upload" ? { family: o.family, outcome: "partial" as const, unread: driven.unread } : o)),
+    });
+    const { row, result } = await m2Row(target, artifacts);
+    expect(row.status).toBe("partial");
+    expect(row.reason).not.toContain("refusal");
+    expect(await renderedHtml(result, auditContext(target, artifacts))).not.toContain("the refusal did not show that the upload was inspected");
+  });
+
   it("the reader refuses a cause id or a path it did not write", () => {
     const receipt = (extra: Record<string, unknown>) => ({ version: 1, projects: [{ label: "a", coverage: "full", rows: [{ family: "file-upload", status: "probed", outcome: "partial", ...extra }] }] });
     expect(readM2ScopeReceipt(receipt({ unread: ["timeout"], unanswered: ["/api/upload"] }))).toBeDefined();
@@ -432,6 +477,140 @@ describe("M2 finding locations are named against the audited tree (GitLab #2977)
     const tree = linkedTree(["."]);
     runDynamicValidation({ targetDir: tree.target, layout: { ...layout(), migrationDirs: [join(tree.target, "supabase", "migrations")] }, plan: plan(), artifactsDir: tree.artifacts, now, runner: failing(false) });
     expect(await delivered(tree)).toMatchObject({ "M2-PROVISION-MIGRATE": "." });
+  });
+
+  // GitLab #3432 — the database client names the schema file by the path it was given, in either spelling, and the home folder.
+  it("one project whose standalone schema does not apply: the evidence names the file in the tree", async () => {
+    const tree = linkedTree(["."]);
+    const schema = join(tree.target, "supabase", "schema.sql");
+    const output = `applying schema ${schema}: psql:${join(tree.real, "supabase", "schema.sql")}:1: ERROR: syntax error; see file://${tree.real}/supabase/schema.sql and ${join(homedir(), ".psqlrc")}`;
+    runDynamicValidation({ targetDir: tree.target, layout: { ...layout(), migrationDirs: [], schemaFiles: [schema] }, plan: plan(), artifactsDir: tree.artifacts, now, runner: { ...failing(false), standUpDb: () => ({ ok: false, output, migrationApplyFailed: true }) } });
+    expect(await delivered(tree)).toMatchObject({ "M2-PROVISION-MIGRATE": "." });
+    const evidence = readPass(tree.artifacts).findings as Finding[];
+    expect(evidence.find((f) => f.id === "M2-PROVISION-MIGRATE")!.evidence).toContain("applying schema <target>/supabase/schema.sql: psql:<target>/supabase/schema.sql:1: ERROR: syntax error; see <target>/supabase/schema.sql and ~/.psqlrc");
+  });
+
+  // GitLab #3481 — a target with a standalone schema file and no script to run the app with: the sentence that says which
+  // file was applied is Harvey's own, and it is the reason on the row for the app routes it did not probe.
+  it("a standalone schema file and no script to run the app: the app-route row names the file in the tree", async () => {
+    const tree = linkedTree(["."]);
+    writeFileSync(join(tree.real, "supabase", "schema.sql"), "create table orders (id uuid primary key, tenant_id uuid);");
+    const read = readRepoLayout(tree.target);
+    expect(read.schemaFiles).toEqual([join(tree.target, "supabase", "schema.sql")]);
+    runDynamicValidation({ targetDir: tree.target, layout: read, plan: plan(), artifactsDir: tree.artifacts, now, runner: { ...failing(true) } });
+    expect(await delivered(tree)).toMatchObject({ "M2-APP-ROUTE-COVERAGE": "." });
+    const row = (readPass(tree.artifacts).findings as Finding[]).find((f) => f.id === "M2-APP-ROUTE-COVERAGE")!;
+    expect(row.evidence).toContain("applying the standalone schema file(s) directly to the local stack: supabase/schema.sql (#574)");
+  });
+
+  // GitLab #3480 — the same sentence and the scope statement, for a file named after a value only the stand-up knows.
+  it("a schema file named after a value the stand-up holds is named in neither the app-route row nor the scope statement", async () => {
+    const tree = linkedTree(["."]);
+    const held = "zq7 held|value {3480} Xm9Pq2Rt";
+    const schema = join(tree.target, "supabase", `${held}.sql`);
+    runDynamicValidation({ targetDir: tree.target, layout: { ...layout(), migrationDirs: [], schemaFiles: [schema], scripts: {} }, plan: buildProvisioningPlan({ ...layout(), migrationDirs: [], schemaFiles: [schema] }, "", tree.target), artifactsDir: tree.artifacts, now, runner: { ...failing(true), credentialEnvironment: () => ({ HARVEY_CUSTOM_AUTH_SECRET: held }) } });
+    const findings = readPass(tree.artifacts).findings as Finding[];
+    for (const id of ["M2-APP-ROUTE-COVERAGE", "M2-SCOPE-RECONSTRUCTION"]) expect(findings.find((f) => f.id === id)!.evidence).toContain("(a file whose name looks like a credential, not named)");
+    expect(JSON.stringify(findings)).not.toContain("%20held");
+  });
+
+  it.each([["outside the tree", false, "upstream-findings.json"], ["inside the tree", true, "reports/upstream-findings.json"]])("a run seeded from upstream findings %s: the seeding row names the artifact and every quoted path without this machine's folders", async (_where, inside, name) => {
+    const tree = linkedTree(["."]);
+    const operator = inside ? tree.target : realpathSync(scratch());
+    const skipped = [{ findingId: "M1-1", reason: `location "${join(tree.real, "app", "a.ts")}" is not a file:line the route discovery can map` }];
+    const seeding = seedDerivationScope({ ssrfSinks: [], xssSinks: [], injectionSinks: [], skipped, unreadable: [] }, join(operator, name), 1, tree.target);
+    runDynamicValidation({ targetDir: tree.target, layout: layout(), plan: plan(), artifactsDir: tree.artifacts, now, runner: { ...failing(true), pentest: () => ({ ok: true, findings: [seeding], output: "" }) } });
+    expect(await delivered(tree)).toMatchObject({ "M2-SEED-SCOPE": name });
+    const row = (readPass(tree.artifacts).findings as Finding[]).find((f) => f.id === "M2-SEED-SCOPE")!;
+    expect(row.evidence).toContain(`upstream finding(s) in ${name}: `);
+    expect(row.evidence).toContain('location "<target>/app/a.ts" is not a file:line');
+    if (!inside) expect(JSON.stringify(row)).not.toContain(operator);
+  });
+
+  // GitLab #3432 — the record a run with no pass leaves carries its own re-run command into the M2 row.
+  it("a stand-up that probed nothing: the recorded re-run command names no folder of this machine", async () => {
+    const tree = linkedTree(["."]);
+    runDynamicValidation({ targetDir: tree.target, layout: layout(), plan: plan(), artifactsDir: tree.artifacts, now, runner: { ...failing(true), standUpDb: () => ({ ok: false, output: "docker daemon not reachable" }) } });
+    const ctx = auditContext(tree.target, tree.artifacts);
+    const { row, result } = await m2Row(tree.target, tree.artifacts);
+    expect(row.reason).toContain("--execute --out <artifacts-dir>");
+    const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, meta);
+    for (const text of [JSON.stringify(document.coverage), JSON.stringify(toSarif(document.findings, { coverage: document.coverage! })), await renderedHtml(result, ctx)]) expect(text).not.toContain(tree.artifacts);
+  });
+
+  // A thrown error reaches that record without passing through the stand-up's own redaction.
+  it("a stand-up that threw: the recorded reason names no home folder", async () => {
+    const tree = linkedTree(["apps/a", "apps/b"]);
+    const thrown = `ENOENT: no such file or directory, open '${join(homedir(), ".supabase", "profile")}'`;
+    runMultiProjectDynamicValidation({
+      targetDir: tree.target,
+      layout: { ...layout(), migrationDirs: ["apps/a", "apps/b"].map((folder) => join(tree.target, folder, "supabase", "migrations")) },
+      artifactsDir: tree.artifacts,
+      now,
+      makeProject: () => ({ runner: { ...failing(true), standUpDb: () => { throw new Error(thrown); } }, stop: () => {} }),
+    });
+    const { row } = await m2Row(tree.target, tree.artifacts);
+    expect(row.reason).toContain("harness exception: ENOENT: no such file or directory, open '~/.supabase/profile'");
+  });
+
+  // GitLab #3432 (287-R1-1) — the stand-up writes the home folder `~` before run-audit knows the checkout root, which holds the
+  // target and lies under the home folder. Two routes to the record: a child's quoted output (dynamic-validate run without
+  // --checkout-root), and a thrown error, which reaches the record with no stand-up quoting at all.
+  describe.each([["with the checkout root", true, "<checkout>/node_modules/x.js"], ["without a checkout root", false, "~/clients/acme/node_modules/x.js"]])("a checkout above the target, both under the home folder, %s", (_how, named, written) => {
+    const underHome = () => {
+      // Not a `harvey-*` scratch folder, which is renamed `<tmp>/…` whatever HOME says.
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "zq-home-3432-")));
+      dirs.push(home);
+      vi.stubEnv("HOME", home);
+      const checkout = join(home, "clients", "acme");
+      const target = join(checkout, "app");
+      for (const folder of ["apps/a", "apps/b"]) mkdirSync(join(target, folder, "supabase", "migrations"), { recursive: true });
+      const said = `Cannot find module '${join(checkout, "node_modules", "x.js")}'`;
+      return { home, checkout, target, artifacts: scratch(), said };
+    };
+    afterEach(() => vi.unstubAllEnvs());
+    const rowOf = async (at: ReturnType<typeof underHome>) => {
+      const { row } = await m2Row(at.target, at.artifacts, named ? at.checkout : undefined);
+      expect(row.reason).toContain(`Cannot find module '${written}'`);
+      expect(row.reason).not.toContain(at.home);
+    };
+
+    it("a child's quoted output", async () => {
+      const at = underHome();
+      runDynamicValidation({ targetDir: at.target, layout: layout(), plan: plan(), artifactsDir: at.artifacts, now, runner: { ...failing(true), standUpDb: () => ({ ok: false, output: relativizeChildOutput(at.said, at.target) }) } });
+      await rowOf(at);
+    });
+
+    it("an error a stand-up threw, on a run of several projects", async () => {
+      const at = underHome();
+      runMultiProjectDynamicValidation({
+        targetDir: at.target,
+        layout: { ...layout(), migrationDirs: ["apps/a", "apps/b"].map((folder) => join(at.target, folder, "supabase", "migrations")) },
+        artifactsDir: at.artifacts,
+        now,
+        makeProject: () => ({ runner: { ...failing(true), standUpDb: () => { throw new Error(at.said); } }, stop: () => {} }),
+      });
+      await rowOf(at);
+    });
+  });
+
+  // 287-S1-1 — percent-encoding hides a credential's shape from every later redactor, so the name is judged as written.
+  it("an upstream findings file named like a credential is not named", async () => {
+    const tree = linkedTree(["."]);
+    const seeding = seedDerivationScope({ ssrfSinks: [], xssSinks: [], injectionSinks: [], skipped: [], unreadable: [] }, join(realpathSync(scratch()), "password=Zq9fakeValue1234.json"), 1, tree.target);
+    runDynamicValidation({ targetDir: tree.target, layout: layout(), plan: plan(), artifactsDir: tree.artifacts, now, runner: { ...failing(true), pentest: () => ({ ok: true, findings: [seeding], output: "" }) } });
+    expect(await delivered(tree)).toMatchObject({ "M2-SEED-SCOPE": "(a file whose name looks like a credential, not named)" });
+    expect(JSON.stringify(readPass(tree.artifacts))).not.toContain("Zq9fakeValue1234");
+  });
+
+  // 287-S1-1, round 2: a download saved under its link's query string. Only the pentest CLI's own redactor knows these parameters.
+  it.each(["sig", "X-Amz-Signature", "key"].flatMap((parameter) => [[parameter, "inside", true], [parameter, "outside", false]] as const))("an upstream findings file saved under a signed link's %s parameter, %s the tree, is not named", async (parameter, _where, inside) => {
+    const tree = linkedTree(["."]);
+    const source = join(inside ? tree.target : realpathSync(scratch()), `findings.json?sv=2022&${parameter}=Zq9fakeValue1234abcdEFGH5678`);
+    const seeding = seedDerivationScope({ ssrfSinks: [], xssSinks: [], injectionSinks: [], skipped: [], unreadable: [] }, source, 1, tree.target);
+    runDynamicValidation({ targetDir: tree.target, layout: layout(), plan: plan(), artifactsDir: tree.artifacts, now, runner: { ...failing(true), pentest: () => ({ ok: true, findings: [seeding], output: "" }) } });
+    expect(await delivered(tree)).toMatchObject({ "M2-SEED-SCOPE": "(a file whose name looks like a credential, not named)" });
+    expect(JSON.stringify(readPass(tree.artifacts))).not.toContain("Zq9fakeValue1234abcdEFGH5678");
   });
 
   it.each([["forward", false], ["reversed", true]])("several projects in one run, %s: each is named by its encoded folder in the tree", async (_order, reversed) => {

@@ -31,7 +31,7 @@ import {
 } from "./mechanical-phase-cache.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
 import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
-import { type ImporterDeclaration, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
+import { entryAnswer, syncVerdict, type ImporterDeclaration, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import type { CuratedSourceGap } from "./curated-source-gaps.js";
 import semver from "semver";
 import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
@@ -244,6 +244,8 @@ interface DependencyState extends DependencyInput {
   allNames: string[];
   license: ReturnType<typeof licenseScope>;
   lockfileLess: { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] };
+  advisoryTargets: { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] };
+  leftOutManifests: number;
   /** GitLab #1719: every direct dependency of a lockfile-covered manifest, and whether that lockfile records it. */
   lockfileSync: JudgedSyncUnit[];
   /** GitLab #1625: the supply-chain populations of every nested dependency root (built for the "supply" stage only). */
@@ -482,26 +484,17 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
   const nameOf = (unit: LockfileSyncUnit): string | undefined => unit.quietWhenExplained ? unit.importerName : names.get(unit.manifest);
   const ask = (unit: LockfileSyncUnit, name: string): ImporterRecord => {
     const importerName = nameOf(unit);
-    return importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers: [unit.range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) });
+    return importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers: [unit.range], ...(optional.has(`${unit.manifest}#${unit.name}`) ? { optional: true as const } : {}), ...(importerName === undefined ? { anyParent: true as const } : { importerName }) });
   };
-  // GitLab #3322: an unrecorded name draws no row where its pnpm entry selects a `link:`, and, where no row was drawn
-  // for that lockfile or importer before (a quiet unit), where an override, a hook or an ignored optional dependency
-  // may be why, or a package for what the entry selects (a `file:` source names no version, so no name is recorded).
-  // A selection the lockfile holds no package for is a broken lockfile, and keeps the row.
-  const stands = (unit: LockfileSyncUnit): boolean => {
-    if (posix.basename(unit.lockfile) !== "pnpm-lock.yaml") return true;
-    // An importer's entry may list a `jsr:` alias under either name.
-    const jsr = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1];
-    const answers = [unit.name, ...(jsr ? [jsr] : [])].map((name) => ask(unit, name));
-    if (answers.some((answer) => answer.linked === true)) return false;
-    const explained = answers.some((answer) => answer.state === "uncertain" || (answer.state === "unrecorded" && answer.ignored === true));
-    const packaged = answers.some((answer) => answer.packaged === true);
-    return !(unit.quietWhenExplained && (packaged || explained || hooked(unit.lockfile)));
-  };
-  const elsewhere = (unit: LockfileSyncUnit): JudgedSyncUnit["elsewhere"] => {
+  const optional = new Set(units.filter((unit) => unit.section === "optionalDependencies").map((unit) => `${unit.manifest}#${unit.name}`));
+  const heldAs = (unit: LockfileSyncUnit, jsr: string | undefined): string | undefined => {
     const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(unit.range.trim())?.[1];
+    return [real, jsr && `@jsr/${jsr.slice(1).replace("/", "__")}`].find((name) => name !== undefined && recorded.get(unit.lockfile)?.has(name));
+  };
+  const jsrOf = (unit: LockfileSyncUnit): string | undefined => /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1] ?? (/^jsr:/.test(unit.range.trim()) && unit.name.startsWith("@") ? unit.name : undefined);
+  const elsewhere = (unit: LockfileSyncUnit): JudgedSyncUnit["elsewhere"] => {
     // An importer's entry may list a `jsr:` alias under either name, and a lockfile records it as @jsr/<scope>__<name>.
-    const jsr = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1] ?? (/^jsr:/.test(unit.range.trim()) && unit.name.startsWith("@") ? unit.name : undefined);
+    const jsr = jsrOf(unit);
     let refusesFrozen = false;
     const unlisted = [unit.name, ...(jsr ? [jsr] : [])].every((name) => {
       const answer = ask(unit, name);
@@ -510,13 +503,25 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
       return true;
     });
     if (!unlisted || hooked(unit.lockfile)) return undefined;
-    const held = [real, jsr && `@jsr/${jsr.slice(1).replace("/", "__")}`].find((name) => name !== undefined && recorded.get(unit.lockfile)?.has(name));
-    return { recordedAs: held ?? unit.name, refusesFrozen };
+    return { recordedAs: heldAs(unit, jsr) ?? unit.name, refusesFrozen };
   };
-  return units.map((unit) => {
-    if (!unit.recorded && !stands(unit)) return { ...unit, recorded: true };
+  const withElsewhere = (unit: LockfileSyncUnit): JudgedSyncUnit => {
     const found = unit.recorded ? elsewhere(unit) : undefined;
     return found ? { ...unit, elsewhere: found } : unit;
+  };
+  // Every section's range for one declaration: a package manager records one of them.
+  const ranges = new Map<string, string[]>();
+  for (const unit of units) ranges.set(`${unit.manifest}#${unit.name}`, [...(ranges.get(`${unit.manifest}#${unit.name}`) ?? []), unit.range]);
+  // GitLab #3374: a pnpm declaration is judged by `syncVerdict`, the answer the inventory counted an importer by.
+  return units.flatMap((unit): JudgedSyncUnit[] => {
+    if (posix.basename(unit.lockfile) !== "pnpm-lock.yaml") return [withElsewhere(unit)];
+    const said = entryAnswer({ recordFor: ({ name, specifiers, importerName, anyParent, optional }) => importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers, ...(optional ? { optional } : {}), ...(anyParent ? { anyParent } : { importerName }) }) },
+      { dir: "", name: unit.name, specifiers: ranges.get(`${unit.manifest}#${unit.name}`)!, importerName: nameOf(unit), optional: optional.has(`${unit.manifest}#${unit.name}`) });
+    const verdict = syncVerdict(said, { hooked: hooked(unit.lockfile), compared: !unit.uncompared, recorded: unit.recorded, quiet: unit.quietWhenExplained === true });
+    if (verdict === "left-out") return [{ ...unit, leftOut: true,  }];
+    if (unit.uncompared) return [];
+    if (verdict === "elsewhere") return [{ ...unit, elsewhere: { recordedAs: heldAs(unit, jsrOf(unit)) ?? unit.name, refusesFrozen: said.refusesFrozen } }];
+    return [verdict === "drift" ? unit : { ...unit, recorded: true }];
   });
 }
 
@@ -552,6 +557,16 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);
   const importers = lockfileRecords(input.context.legacyAdapterRoot());
   const lockfileSync = judgeByImporter(input.context, importers, inventory, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
+  // GitLab #3374: what a covered manifest's lockfile entry leaves out is queried by declared range, as a manifest
+  // with no lockfile is. Kept apart from `lockfileLess`, which also roots the curated and supply-chain checks.
+  const leftOut = new Map(inventory.inputs.flatMap((entry) => entry.unlisted?.length ? [[entry.path, new Set(entry.unlisted)] as const] : []));
+  for (const unit of lockfileSync.filter((each) => each.leftOut)) leftOut.set(unit.manifest, (leftOut.get(unit.manifest) ?? new Set()).add(unit.name));
+  const targets = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory, leftOut);
+  // The advisory rows of a name the covering lockfile's settings name as removed or ignored say so.
+  const advisoryTargets = { ...targets, manifests: targets.manifests.map((manifest) => {
+    const lockfile = manifest.leftOut ? inventory.inputs.find((entry) => entry.path === manifest.path)?.selectedBy : undefined;
+    return lockfile ? { ...manifest, namesAsRemoved: (name: string): boolean => importers.namesAsRemoved(lockfile, name) } : manifest;
+  }) };
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
   const nestedManifests: NestedManifests = new Map();
   const { roots: curatedRoots, unrooted, unlistedMembers } = nestedCuratedRoots(input, inventory, nestedManifests, lockfileLess.manifests, rootLabels);
@@ -644,28 +659,35 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
       return [{ manifest: nested.manifest, specifier, ...(importer ? { importer } : {}), lock: { tree: nested.tree, rootJudgedCopies: locked }, ...(locked ? { idSuffix: "#declared" } : {}) }];
     }),
   ];
-  return { ...input, emittedFindings: {}, curatedRoots, curatedPlans, rootPlans, nextMembers, rootNextUnrecorded, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync,
+  return { ...input, emittedFindings: {}, curatedRoots, curatedPlans, rootPlans, nextMembers, rootNextUnrecorded, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, advisoryTargets, leftOutManifests: leftOut.size, lockfileSync,
     nestedSupply: nested, sourceGaps, sourceLockfiles };
 }
 
 // GitLab #3268: what each lockfile records per importer, read once per lockfile. `lock.source` is the lockfile's path
 // from the scanned root, and a manifest's importer is its directory relative to the lockfile's.
-function lockfileRecords(scanRoot: string): (lock: Pick<ResolvedTree, "source" | "candidates">, manifest: string, declaration: Omit<ImporterDeclaration, "dir">) => ImporterRecord {
+function lockfileRecords(scanRoot: string): {
+  (lock: Pick<ResolvedTree, "source" | "candidates">, manifest: string, declaration: Omit<ImporterDeclaration, "dir">): ImporterRecord;
+  namesAsRemoved(lockfile: string, name: string): boolean;
+} {
   const read = new Map<string, LockfileImporters>();
-  return (lock, manifest, declaration) => {
+  const of = (lockfile: string): LockfileImporters => {
+    let records = read.get(lockfile);
+    if (!records) {
+      records = readLockfileImporters(scanRoot, lockfile);
+      read.set(lockfile, records);
+    }
+    return records;
+  };
+  const recordOf = (lock: Pick<ResolvedTree, "source" | "candidates">, manifest: string, declaration: Omit<ImporterDeclaration, "dir">): ImporterRecord => {
     // Reading a client's lockfile must never end the scan: a failure leaves the declaration named, not judged.
     try {
-      let records = read.get(lock.source);
-      if (!records) {
-        records = readLockfileImporters(scanRoot, lock.source);
-        read.set(lock.source, records);
-      }
       const dir = posix.relative(posix.dirname(lock.source), posix.dirname(manifest));
-      return records.recordFor({ ...declaration, dir: dir === "." ? "" : dir }, lock.candidates.get(declaration.name) ?? []);
+      return of(lock.source).recordFor({ ...declaration, dir: dir === "." ? "" : dir }, lock.candidates.get(declaration.name) ?? []);
     } catch {
       return { state: "uncertain" };
     }
   };
+  return Object.assign(recordOf, { namesAsRemoved: (lockfile: string, name: string): boolean => of(lockfile).namesAsRemoved?.(name) === true });
 }
 
 // The declared claims `supplyPopulation` does not list (it reads no peerDependencies, and nothing without a root manifest).
@@ -808,10 +830,10 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     ...nestedSupply.flatMap((root) => checkKnownIoc(root.allNames, root.manifest, { declared: new Set(root.declaredNames), source: root.source })),
   ] }),
   definition({ id: "manifest-osv-advisories", order: 55, implementation: { file: "src/scan/manifest-osv.ts", exportName: "checkManifestOsvAdvisories" }, additionalImplementations: [{ file: "src/scan/manifest-osv.ts", exportName: "lockfileLessManifests" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — declared range not assessed"],
-    applicableFiles: population("declared dependencies of lockfile-less manifests (OSV inventory missing-input)", ({ lockfileLess }) => lockfileLess.units),
-    enabled: ({ lockfileLess }) => lockfileLess.manifests.length > 0,
-    invoke: ({ lockfileLess, manifestAdvisories, skipNetworkChecks, emittedFindings, priorFindings }) => checkManifestOsvAdvisories({
-      manifests: lockfileLess.manifests,
+    applicableFiles: population("declared dependencies of lockfile-less manifests (OSV inventory missing-input)", ({ advisoryTargets }) => advisoryTargets.units),
+    enabled: ({ advisoryTargets }) => advisoryTargets.manifests.length > 0,
+    invoke: ({ advisoryTargets, manifestAdvisories, skipNetworkChecks, emittedFindings, priorFindings }) => checkManifestOsvAdvisories({
+      manifests: advisoryTargets.manifests,
       source: manifestAdvisories ?? { unavailable: skipNetworkChecks
         ? "this run makes no network requests (skipNetworkChecks) and no committed OSV snapshot was supplied"
         : "no OSV advisory source was supplied to the dependency registry" },
@@ -836,8 +858,8 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
   ] }),
   definition({ id: "dependency-slopsquat", order: 100, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkSlopsquat" }, additionalImplementations: [{ file: "src/scan/supply-chain.ts", exportName: "slopsquatCoverageFinding" }], taxonomies: ["Slopsquatted/hallucinated dependency", "Coverage — npm-registry existence check not assessed"], applicableFiles: population("declared external registry package names", ({ declaredNames }) => declaredNames), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ declaredNames, skipNetworkChecks }) => skipNetworkChecks ? [slopsquatCoverageFinding(declaredNames, NETWORK_SKIPPED_REASON)] : checkSlopsquat(declaredNames) }),
   definition({ id: "dependency-license", order: 110, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLicenseCompliance" }, taxonomies: ["Unknown/missing dependency license", "Copyleft license conflict", "Install lifecycle script (dependency)", "Coverage — dependency metadata assessment", "Coverage — dependency license not assessed"], applicableFiles: resolvedDependencies, enabled: ({ pkg }) => Boolean(pkg), invoke: ({ license, skipNetworkChecks }) => checkLicenseCompliance(license, { skipRegistry: skipNetworkChecks, cacheDir: join(tmpdir(), "harvey-dependency-metadata-v1"), emitAssessment: true }) }),
-  definition({ id: "supply-chain-scope", order: 120, implementation: { file: "src/scan/supply-chain.ts", exportName: "supplyChainScopeFinding" }, taxonomies: ["Coverage — supply-chain check scope"], applicableFiles: population("declared, workspace-internal, and resolved dependency populations", ({ declaredNames, workspaceInternalNames, license }) => [...declaredNames, ...workspaceInternalNames, ...license.candidates]), enabled: ({ pkg, license }) => Boolean(pkg) || license.rangeScopes.length > 0 || license.declaredFrom.unreadable.length > 0, invoke: ({ license, declared, declaredNames, workspaceInternalNames, osv, emittedFindings }) => [supplyChainScopeFinding({ license, treeNames: new Set(license.candidates.map((candidate) => candidate.name)).size, declaredNames: declaredNames.length, manifestDeclarations: declared.length, workspaceInternalNames, osvAssessment: osv.assessment, dependencyMetadataEvidence: emittedFindings["dependency-license"]?.find((finding) => finding.id === "SUP-METADATA-00")?.dependencyMetadataEvidence })] }),
-  definition({ id: "lockfile-sync", order: 125, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfileSync" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "lockfileSyncUnits" }], taxonomies: ["Lockfile out of sync with manifest"],
+  definition({ id: "supply-chain-scope", order: 120, implementation: { file: "src/scan/supply-chain.ts", exportName: "supplyChainScopeFinding" }, taxonomies: ["Coverage — supply-chain check scope"], applicableFiles: population("declared, workspace-internal, and resolved dependency populations", ({ declaredNames, workspaceInternalNames, license }) => [...declaredNames, ...workspaceInternalNames, ...license.candidates]), enabled: ({ pkg, license }) => Boolean(pkg) || license.rangeScopes.length > 0 || license.declaredFrom.unreadable.length > 0, invoke: ({ license, declared, declaredNames, workspaceInternalNames, osv, emittedFindings, leftOutManifests }) => [supplyChainScopeFinding({ leftOutNotLookedUp: leftOutManifests > 0 && emittedFindings["manifest-osv-advisories"]?.some((finding) => finding.id === "DEP-OSVQ-00") === true, license, treeNames: new Set(license.candidates.map((candidate) => candidate.name)).size, declaredNames: declaredNames.length, manifestDeclarations: declared.length, workspaceInternalNames, osvAssessment: osv.assessment, dependencyMetadataEvidence: emittedFindings["dependency-license"]?.find((finding) => finding.id === "SUP-METADATA-00")?.dependencyMetadataEvidence })] }),
+  definition({ id: "lockfile-sync", order: 125, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfileSync" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "lockfileSyncUnits" }, { file: "src/scan/importer-declarations.ts", exportName: "entryAnswer" }, { file: "src/scan/importer-declarations.ts", exportName: "syncVerdict" }], taxonomies: ["Lockfile out of sync with manifest", "Lockfile out of sync with manifest — coverage not assessed"],
     applicableFiles: population("direct dependencies of manifests a selected lockfile covers (peerDependencies only for npm lockfile v2+ without legacy-peer-deps; pnpm and Yarn peers are not checked)", ({ lockfileSync }) => [...new Map(lockfileSync.map((unit) => [`${unit.manifest}#${unit.name}`, { manifest: unit.manifest, name: unit.name }])).values()]),
     enabled: ({ lockfileSync }) => lockfileSync.length > 0,
     invoke: ({ lockfileSync }) => checkLockfileSync(lockfileSync) }),

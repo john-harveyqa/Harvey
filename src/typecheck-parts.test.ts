@@ -163,6 +163,11 @@ describe("the part rule on file spellings it could miss", () => {
     "src/a.test.ts", "src/b.test.mts", "src/c.test.cts", "src/d.test.tsx",
     "src/helpers/test-support.ts", "src/helpers/fixture.spec-like.ts",
     "src/brand-new-dir/deeper/still/e.test.ts", "src/brand-new-dir/deeper/f.ts", "src/__fixtures__/g.ts",
+    // Both sides of the tests-top, tests-nested and source splits (GitLab #3490).
+    "src/m-last.test.ts", "src/n-first.test.ts", "src/z.test.tsx", "src/Z-capital.test.ts", "src/scan/h.test.ts", "src/scan/deeper/i.test.mts",
+    "src/scan/j.ts", "src/cli/k.ts", "src/fix/l.ts", "src/trackers/m.mts", "src/epic-builder/n.ts", "src/functional-proof/o.ts", "src/__tests__/p.ts",
+    // The files `source` lists by name out of a folder `source-cli` includes.
+    "src/cli/dry-run-scorecard.ts", "src/cli/sync-stdio.ts",
   ];
 
   function tree(edit?: (dir: string) => void): string {
@@ -195,16 +200,23 @@ describe("the part rule on file spellings it could miss", () => {
       writeFileSync(path, JSON.stringify({ ...config, include: config.include.map((glob) => glob.replace("src/*/**/*.test.*", "src/*/*.test.*")) }));
     });
     const overlapping = tree((dir) => {
-      const path = join(dir, "tsconfig.part-tests-top.json");
+      const path = join(dir, "tsconfig.part-tests-nested-scan.json");
       const config = JSON.parse(readFileSync(path, "utf8")) as { include: string[] };
-      writeFileSync(path, JSON.stringify({ ...config, include: [...config.include, "src/**/*.test.*"] }));
+      writeFileSync(path, JSON.stringify({ ...config, include: [...config.include, "src/brand-new-dir/**/*.test.*"] }));
+    });
+    const unbalanced = tree((dir) => {
+      const path = join(dir, "tsconfig.part-tests-top.json");
+      const config = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      writeFileSync(path, JSON.stringify({ ...config, exclude: [] }));
     });
     try {
       expect(partition(narrowed, discoverTypecheckParts(narrowed)).missing).toEqual(["src/brand-new-dir/deeper/still/e.test.ts"]);
-      expect(partition(overlapping, discoverTypecheckParts(overlapping)).doubled).toEqual(["src/brand-new-dir/deeper/still/e.test.ts (tests-nested, tests-top)"]);
+      expect(partition(overlapping, discoverTypecheckParts(overlapping)).doubled).toEqual(["src/brand-new-dir/deeper/still/e.test.ts (tests-nested, tests-nested-scan)"]);
+      expect(partition(unbalanced, discoverTypecheckParts(unbalanced)).doubled).toEqual(["src/n-first.test.ts (tests-top, tests-top-n-z)", "src/z.test.tsx (tests-top, tests-top-n-z)"]);
     } finally {
       rmSync(narrowed, { recursive: true, force: true });
       rmSync(overlapping, { recursive: true, force: true });
+      rmSync(unbalanced, { recursive: true, force: true });
     }
   });
 
@@ -219,7 +231,7 @@ describe("the part rule on file spellings it could miss", () => {
         "tests-top: noUncheckedIndexedAccess is false, tsconfig.json has true",
         "tests-top: skipLibCheck is false, tsconfig.json has true",
       ]);
-      expect(referenceOrderProblems(weakened, ["tests-top", "source", "tests-nested"])).toEqual(["tests-top runs before source, which it references"]);
+      expect(referenceOrderProblems(weakened, ["tests-top", "source", "source-cli", "tests-nested"])).toEqual(["tests-top runs before source, which it references", "tests-top runs before source-cli, which it references"]);
     } finally {
       rmSync(weakened, { recursive: true, force: true });
     }

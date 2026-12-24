@@ -41,7 +41,7 @@ const scratchDir = (): string => {
   return dir;
 };
 
-const NOTHING_LEFT_OUT: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] };
+const NOTHING_LEFT_OUT: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 12, total: 12 } };
 
 // Each entry of `passes` is one recorded verdict pass: its packet's omission lists, or undefined for one recorded without them.
 async function deliver(withVerdict: boolean, detectStaticOk = true, detectOutput = "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited", passes: (PacketOmissions | undefined)[] = [NOTHING_LEFT_OUT]) {
@@ -128,7 +128,7 @@ describe("M6 indicator rows sit beside a recorded verdict in the delivered repor
 });
 
 describe("a recorded M6 verdict carries what its review packet left out (GitLab#2942)", () => {
-  const LEFT: PacketOmissions = { unreadable: ["locked/"], notRegular: ["src/pipe.ts"], outsideTarget: ["src/out.ts"], unresolved: ["src/gone.ts"] };
+  const LEFT: PacketOmissions = { ...NOTHING_LEFT_OUT, unreadable: ["locked/"], notRegular: ["src/pipe.ts"], outsideTarget: ["src/out.ts"], unresolved: ["src/gone.ts"] };
   const IDS = ["M6-UNREAD-00", "M6-UNREAD-01", "M6-ALIAS-00", "M6-ALIAS-01"];
   const UNKNOWN = "a recorded M6 verdict carries no list of what its review packet left out";
 
@@ -169,5 +169,59 @@ describe("a recorded M6 verdict carries what its review packet left out (GitLab#
     expect(m6).toContain("src/pipe.ts");
     expect(m6).toContain("src/out.ts");
     expect(m6).toContain(UNKNOWN);
+  });
+});
+
+describe("a recorded M6 verdict on a packet scoped to part of the target (GitLab#3424)", () => {
+  const scoped = (packaged: number, total: number): PacketOmissions => ({ ...NOTHING_LEFT_OUT, scope: { packaged, total } });
+  const UNSCOPED_RECORD: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] };
+  const UNRECORDED = "a recorded M6 verdict does not say how many of the source files its review packet covered";
+  const partOf = (packaged: number, total: number) => `covered ${packaged} of ${total} source files`;
+
+  it("names how many of how many source files the packet covered, and the row is partial", async () => {
+    const { document, m6 } = await deliver(true, true, undefined, [scoped(1, 4)]);
+    expect(m6).toContain("was scoped to M3 hotspots and covered 1 of 4 source files, so the other 3 were not put before those reviewers");
+    expect(m6).toContain("over a review packet of part of the target");
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
+    expect(document.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+    expect(validateFindings(document).errors).toEqual([]);
+  });
+
+  it("keeps the scope when the indicator layer cannot scan", async () => {
+    const { m6 } = await deliver(true, false, undefined, [scoped(1, 4)]);
+    expect(m6).toContain(partOf(1, 4));
+  });
+
+  it("leaves a packet that held every source file as it was", async () => {
+    const { document, m6 } = await deliver(true, true, undefined, [scoped(4, 4)]);
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("ran");
+    expect(m6).not.toContain("Not assessed");
+    expect(m6).toContain("over a review packet of the target");
+  });
+
+  it("says the scope is unknown for a verdict recorded before the scope was", async () => {
+    const { document, m6 } = await deliver(true, true, undefined, [UNSCOPED_RECORD]);
+    expect(m6).toContain(UNRECORDED);
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
+  });
+
+  it.each([
+    ["scoped first", [scoped(1, 4), scoped(4, 4), UNSCOPED_RECORD, scoped(2, 5)]],
+    ["scoped last", [scoped(2, 5), UNSCOPED_RECORD, scoped(4, 4), scoped(1, 4)]],
+  ])("names every scoped packet among several recorded passes, and the unrecorded one: %s", async (_label, passes) => {
+    const { m6 } = await deliver(true, true, undefined, passes);
+    expect(m6).toContain(partOf(1, 4));
+    expect(m6).toContain(partOf(2, 5));
+    expect(m6).not.toContain(partOf(4, 4));
+    expect(m6).toContain(UNRECORDED);
+  });
+
+  it("names at most ten left-out paths in the reason sentence and counts the rest, as the coverage row does", async () => {
+    const paths = Array.from({ length: 13 }, (_, i) => `src/pipe${String(i).padStart(2, "0")}.ts`);
+    const { document } = await deliver(true, true, undefined, [{ ...NOTHING_LEFT_OUT, notRegular: paths }]);
+    const reason = document.coverage?.find((row) => row.module === "M6")?.reason ?? "";
+    expect(reason).toContain("13 files (");
+    expect(reason).toContain("src/pipe09.ts, and 3 more)");
+    expect(reason).not.toContain("src/pipe10.ts");
   });
 });

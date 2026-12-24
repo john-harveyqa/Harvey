@@ -20,16 +20,17 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, type SafeDirEntry, statSafe, WalkedFolders } from "./fs-walk.js";
-import { targetRelativeName } from "./pentest/target-links.js";
+import { operatorFileName, targetRelativeName } from "./pentest/target-links.js";
 import { parseJsonObject } from "./workspaces.js";
 import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
 import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";
+import { childOutputExcerpt, relativizeChildOutput, stripTerminalControls } from "./terminal-text.js";
 import { environmentCredentialValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
+import { redactArtifact } from "./pentest/report.js";
 import { settleOutcomes } from "./pentest/surface-outcomes.js";
 import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
 import { buildM2ScopeProject, type SurfaceOutcome } from "./m2-scope-receipt.js";
@@ -313,7 +314,9 @@ function refusedSourcesRows(layout: RepoLayout): ScopeRow[] {
 }
 
 // The decision: given a repo's layout, can we stand it up, and how fully?
-export function assessStandUpAbility(layout: RepoLayout): StandUpVerdict {
+// GitLab #3481: the limitations reach client text, so a file in them is named against `tree`, the audited tree the layout was
+// read under; `alsoMasks` is the stand-up's redaction, once there is one (GitLab #3480, heldNameMask).
+export function assessStandUpAbility(layout: RepoLayout, tree: string, alsoMasks?: (name: string) => string): StandUpVerdict {
   if (layout.migrationDirs.length === 0 && layout.schemaFiles.length === 0) {
     const refused = layout.refusedSources ?? [];
     return {
@@ -329,7 +332,7 @@ export function assessStandUpAbility(layout: RepoLayout): StandUpVerdict {
   }
   const limitations: string[] = layout.manifestNote ? [layout.manifestNote] : [];
   if (layout.migrationDirs.length === 0 && layout.schemaFiles.length > 0) {
-    limitations.push(`no supabase/migrations dir — applying the standalone schema file(s) directly to the local stack: ${layout.schemaFiles.join(", ")} (#574)`);
+    limitations.push(`no supabase/migrations dir — applying the standalone schema file(s) directly to the local stack: ${layout.schemaFiles.map((file) => operatorFileName(tree, file, alsoMasks)).join(", ")} (#574)`);
   }
   const canRunApp = Boolean(layout.scripts.dev || layout.scripts.build || layout.scripts.start);
   if (!canRunApp) {
@@ -661,6 +664,14 @@ export function redactChildOutput(output: string, credentialValues: readonly str
   return redactSecretsWithoutQuotedValues(stripTerminalControls(output), [...credentialValues, ...environmentCredentialValues(process.env)]);
 }
 
+// GitLab #3480: a file name is judged as written, before percent-encoding hides from every later pass a value the stand-up
+// holds, or a shape only the pentest CLI's redactor knows (a signed link's parameter, a Basic or Cookie value; 291-S1-1).
+// Returns something else than the name when either would change it; dropping control characters is not that.
+export const heldNameMask = (credentialValues: readonly string[]) => (name: string): string => {
+  const written = stripTerminalControls(name);
+  return redactChildOutput(name, credentialValues) === written && redactArtifact(written) === written ? name : "[REDACTED]";
+};
+
 export interface DynamicValidationResult {
   target: string;
   standUp: boolean;
@@ -709,9 +720,10 @@ function probeOneProject(opts: {
 }): ProbeResult {
   const { targetDir, appDir, layout, plan, runner, clientSuite, driftPass, tree } = opts;
   const appName = targetRelativeName(tree ?? targetDir, appDir);
-  const scrub = (output: string): string => redactChildOutput(output, standUpCredentials(runner));
+  const scrub = (output: string): string => relativizeChildOutput(redactChildOutput(output, standUpCredentials(runner)), tree ?? targetDir);
 
-  const verdict = assessStandUpAbility(layout);
+  const root = tree ?? targetDir;
+  const verdict = assessStandUpAbility(layout, root);
   if (!verdict.canStandUp) {
     return { standUp: false, coverage: "none", reason: `could not stand up ${targetDir}: ${verdict.reason}`, limitations: verdict.limitations, notes: [], findings: [], producedEvidence: false };
   }
@@ -732,7 +744,10 @@ function probeOneProject(opts: {
   }
 
   let coverage = verdict.coverage;
-  const limitations = [...verdict.limitations];
+  // Worded again now that the stand-up holds its values: these are the limitations that reach the deliverable.
+  const alsoMasks = heldNameMask(standUpCredentials(runner));
+  const described = assessStandUpAbility(layout, root, alsoMasks).limitations;
+  const limitations = [...described];
   const notes: string[] = [];
   for (const w of plan.seed.warnings) limitations.push(`seed: ${w}`);
   // #649 — every table the per-table SAVEPOINT seed skipped is disclosed as a limitation (fail-loud):
@@ -749,7 +764,7 @@ function probeOneProject(opts: {
   // #1672 — pruned deps are disclosed whether or not the app then booted: the install DID happen
   // against a modified manifest, so the narrowing is a fact about the run either way.
   let prunedDeps: PrunedDep[] = [];
-  let appNotRun = coverage === "full" ? undefined : verdict.limitations.join("; ") || `the stand-up verdict was ${coverage}`;
+  let appNotRun = coverage === "full" ? undefined : described.join("; ") || `the stand-up verdict was ${coverage}`;
   let appRefused = false;
   if (coverage === "full") {
     const app = runner.runApp(appDir);
@@ -797,6 +812,7 @@ function probeOneProject(opts: {
   const scope = buildScopeLedger({
     targetDir,
     ...(tree === undefined ? {} : { auditedTree: tree }),
+    alsoMasks,
     stack: "a Harvey-owned local Supabase stack (`supabase start`)",
     sources: [...plan.migrationDirs, ...plan.schemaFiles],
     revision: db.revision ?? null,
@@ -886,9 +902,9 @@ export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: str
     module: "M2",
     target: opts.targetDir,
     generatedAt: opts.now(),
-    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${redactSecretsThen(stripTerminalControls(opts.reason), [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)], (redacted) => childOutputExcerpt(redacted, 1500, opts.targetDir))}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
+    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${redactSecretsThen(stripTerminalControls(opts.reason), [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)], (redacted) => childOutputExcerpt(relativizeChildOutput(redacted, opts.targetDir), 1500, opts.targetDir))}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
     provenance: "MEASURED",
-    falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out ${opts.artifactsDir}\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
+    falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out <artifacts-dir>\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
   });
 }
 
@@ -964,7 +980,8 @@ export function splitLayoutByProject(targetDir: string, layout: RepoLayout): Pro
   return layout.migrationDirs.map((dir) => {
     const appDir = join(dir, "..", ".."); // <app>/supabase/migrations → <app>
     return {
-      label: relative(targetDir, appDir) || basename(appDir),
+      // A project at the root of a monorepo is never labelled by the operator's folder name: the label reaches finding ids.
+      label: relative(targetDir, appDir) || "(repository root)",
       appDir,
       layout: { migrationDirs: [dir], schemaFiles: [], scripts: layout.scripts, externalSeamDeps: layout.externalSeamDeps, ...(layout.manifestNote ? { manifestNote: layout.manifestNote } : {}), ...(layout.refusedSources ? { refusedSources: layout.refusedSources } : {}), ...(layout.aliasedSources ? { aliasedSources: layout.aliasedSources } : {}) },
     };

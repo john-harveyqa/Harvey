@@ -38,6 +38,8 @@ export function classifyMigrationSql(sql: string): {
   dataMap: Record<string, TableDataMapEntry>;
   unknownType: ColumnInfo[];
 };
+/** One finding per table that holds a classified column: the free tier's rows and the live tier's. */
+export function dataMapToFindings(dataMap: Record<string, TableDataMapEntry>, options: { tier: "schema" | "live" }): import("../src/findings.js").Finding[];
 export function classifyPrismaSchema(schema: string): { columns: ColumnInfo[]; dataMap: Record<string, TableDataMapEntry> };
 export function gatherProtectionFacts(
   sql: { unsafe: (query: string, parameters?: string[]) => Promise<Record<string, unknown>[]> },

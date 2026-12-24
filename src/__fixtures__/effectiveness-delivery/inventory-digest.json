@@ -1,6 +1,6 @@
 {
- "sha256": "0066c3283804ce11add0e1a0634fdc3c52bac52f9c3ae790cb15476e1c365f8e",
- "registryProjectionSha256": "4d29d73faffde379ac23f05328b7b9b88ea8bbd8b49ec845381bc1ec16003199",
- "seal": "6832873b7a348789c8ce1da9ba0159260c5950636cdde62ee0a86101871193be",
- "movedBy": "GitLab#1592 (branch feature/sweep-1118-m7-m10-scorers on origin/main 6e29c8574): MEASURED 2026-12-22. validate-connected's cadence moved from none to the .gitlab-ci.yml job heavy:connected in src/scored-gates.ts, so the inventory gains one venue row, validate-connected, with no corpus ids and no covered families (scorerCorpus has no branch for that gate; GitLab#3328 tracks it). A full-inventory diff of `detector-census --effectiveness-json` before and after the registration is 29 lines, all inside that one venue row; no producer, family or exemption row moved. The M7 dynamic scorer and its captures (GitLab#1118) move nothing here: the digest after them equals the digest after the registration alone. Re-pinned with `detector-census --write-effectiveness-pin`."
+ "sha256": "4fbc92f99502e5e0ae4d7bc99ed7d465126fb8a0fdb5497fd30f27f8438f4265",
+ "registryProjectionSha256": "d924a5e3459b0904822b5f7902eac5cc011127c12675786b11aaf8a95703bc01",
+ "seal": "cde02958c177222e3db830f26e18dc7f1536ecdba0a2ea89dd609fb060061440",
+ "movedBy": "GitLab#3374 (branch feature/sweep-3374-lockfile-omitted-declarations rebased on origin/main 7c7c4d199): MEASURED 2026-12-24 by a diff of `detector-census --effectiveness-json` between main's seven changed src files and this branch's. 321 producers before and after. Only mechanical:dependency-advisory:lockfile-sync moved: one finding family (not-assessed, `Lockfile out of sync with manifest — coverage not assessed`), which exemption:coverage-notice:M1 now lists, two implementations (entryAnswer and syncVerdict in src/scan/importer-declarations.ts) and four route ids with their call receipts and consumers. No exemption was added or removed."
 }

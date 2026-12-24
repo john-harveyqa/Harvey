@@ -9,7 +9,8 @@
 // and found nothing (a "ran" row) — those are different claims and the report must not collapse
 // them into the same silence (#349).
 
-import { AUDIT_MODULES, buildAuditCoverage, type AuditModule, type EngagementEnv, type ModuleCoverage } from "./audit-coverage.js";
+import { AUDIT_MODULES, buildAuditCoverage, printedTreeName, type AuditModule, type EngagementEnv, type ModuleCoverage } from "./audit-coverage.js";
+import { heldCredentials } from "./secret-redact.js";
 import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClass } from "./data-class-escalation.js";
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
@@ -36,6 +37,18 @@ export function coverageLedger(recorded: ModuleCoverage[], env?: EngagementEnv):
     ...(r.notes?.length ? { notes: r.notes.map(stripTerminalControls) } : {}),
     ...(r.subStatus ? { subStatus: r.subStatus } : {}),
   }));
+}
+
+// Finished rows as a person reads them. A row's instance is the raw app name until here, because notices are paired to
+// rows by the name at the end of their finding ids (src/coverage-notices.ts).
+export function printedCoverage(rows: readonly CoverageRow[]): CoverageRow[] {
+  const held = heldCredentials();
+  return rows.map((row) => {
+    if (!row.instance) return row;
+    const instance = printedTreeName(row.instance, held);
+    // A demoted row's reason names its notices by id.
+    return { ...row, instance, ...(row.reason && instance !== row.instance ? { reason: row.reason.replaceAll(row.instance, () => instance) } : {}) };
+  });
 }
 
 // Drops byte-identical duplicates (same id AND same content). The two shared-CLI seams that once
@@ -107,7 +120,7 @@ export function deriveCoverage(recorded: ModuleCoverage[], env: EngagementEnv, f
   const ledger = coverageLedger(recorded, env);
   const unmatched = unmatchedCoverageNotices(ledger, weighted);
   const prepared = prepareFindings(unmatched.length === 0 || weighted.some((finding) => finding.id === NOTICE_FALLBACK_ID) ? weighted : [...weighted, noticeFallbackDisclosure(unmatched)]);
-  return { prepared, coverage: applyCoverageClasses(ledger, prepared) };
+  return { prepared, coverage: printedCoverage(applyCoverageClasses(ledger, prepared)) };
 }
 
 /**
@@ -141,8 +154,11 @@ export function withDerivedStatuses<T extends ReturnType<typeof buildAuditCovera
 
 /** The `--out` ledger: each recorded entry whose derived row changed status carries that status and its reason; every other entry is written as recorded. */
 export function recordedWithDerivedStatuses(recorded: ModuleCoverage[], derived: readonly CoverageRow[]): ModuleCoverage[] {
+  // Derived rows pair with the report's by position (withDerivedStatuses). Their instance is the printed spelling, which
+  // two redacted names can share, so an entry is found by its raw one.
+  const rows = buildAuditCoverage(recorded).rows;
   return recorded.map((entry) => {
-    const row = derived.find((candidate) => candidate.module === entry.module && (candidate.instance ?? "") === (entry.instance ?? ""));
+    const row = derived[rows.findIndex((candidate) => candidate.module === entry.module && (candidate.instance ?? "") === (entry.instance ?? ""))];
     return row && row.status !== entry.status ? { ...entry, status: row.status, ...(row.reason ? { reason: row.reason } : {}) } : entry;
   });
 }
@@ -150,6 +166,6 @@ export function recordedWithDerivedStatuses(recorded: ModuleCoverage[], derived:
 // The M10 rows' own words for why nothing was classified — quoted into M10-ESCALATION-00 so the
 // not-assessed row names the actual cause instead of restating that it is absent.
 function m10NotRunReason(recorded: ModuleCoverage[]): string {
-  const reasons = recorded.filter((r) => r.module === "M10" && r.reason).map((r) => `${r.instance ? `${r.instance}: ` : ""}${r.reason}`);
+  const reasons = recorded.filter((r) => r.module === "M10" && r.reason).map((r) => `${r.instance ? `${printedTreeName(r.instance, heldCredentials())}: ` : ""}${r.reason}`);
   return reasons.length ? reasons.join(" | ") : "M10 emitted no data-map artifact this run (no --findings-out/--sarif-out capture, or the classifier wrote none).";
 }
