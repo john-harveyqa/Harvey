@@ -24,6 +24,7 @@ import { readRecursiveSafe } from "../fs-walk.js";
 import { toSarif } from "../sarif.js";
 import { createQualityScanTestHarness } from "./quality-scan-test-support.js";
 import { writeFakeJscpdPreload } from "../__tests__/fake-jscpd.js";
+import { plantOverlongFolders } from "../__tests__/client-links.js";
 import { buildHtml } from "../../report-template/render.mjs";
 import { detectKnipSandbox } from "../scan/knip-sandbox.js";
 
@@ -2477,14 +2478,33 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
   it("refuses a workspaces glob match whose real path does not resolve", async () => {
     const { fixture, repo, sibling, outside } = knipFixture("knip.json", { workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, "pkgs/*": {} } });
     mkdirSync(join(repo, "pkgs"), { recursive: true });
-    write(repo, ".gitignore", "pkgs/linked\n");
     symlinkSync(sibling, join(repo, "pkgs", "linked"), "dir");
     const watch = watchedKnip(fixture, sibling);
     const preload = join(fixture, "unanswered.cjs");
-    writeFileSync(preload, `require(${JSON.stringify(watch.preload)});const fs=require("node:fs");const native=fs.realpathSync.native;fs.realpathSync.native=(path)=>{if(String(path).endsWith("/pkgs/linked"))throw Object.assign(new Error("name too long"),{code:"ENAMETOOLONG"});return native(path);};`);
+    writeFileSync(preload, `require(${JSON.stringify(watch.preload)});const fs=require("node:fs");const native=fs.realpathSync.native;fs.realpathSync.native=(path)=>{if(String(path).endsWith("/pkgs/linked"))throw Object.assign(new Error("made to fail"),{code:"EIO"});return native(path);};`);
     const { findings } = await scan(repo, fixture, preload);
     expect(existsSync(join(outside, "sibling-config-ran"))).toBe(false);
     expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain("the knip setting workspaces matches a folder that links outside the project");
+  }, 180_000);
+
+  // GitLab #3378, #3379: a folder that is not read takes no refusal away. macOS only: Linux allows a longer path.
+  it.skipIf(process.platform !== "darwin").each([
+    ["a match of its own", "deep/*/*/*/*/*", "the knip setting workspaces matches a folder that links outside the project"],
+    ["a folder inside a wider match", "deep/**", "the knip setting workspaces reaches a folder whose path is longer than the system allows"],
+  ])("refuses the workspaces setting when a folder is not read: %s", async (_name, key, refusal) => {
+    const { fixture, repo, sibling, outside } = knipFixture("knip.json", { workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, "pkgs/*": {}, [key]: {} } });
+    mkdirSync(join(repo, "pkgs"), { recursive: true });
+    symlinkSync(sibling, join(repo, "pkgs", "linked"), "dir");
+    mkdirSync(join(repo, "deep"));
+    const remove = plantOverlongFolders(join(repo, "deep"));
+    try {
+      const { findings } = await scan(repo, fixture, watchedKnip(fixture, sibling).preload);
+      expect(existsSync(join(outside, "sibling-config-ran"))).toBe(false);
+      expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(refusal);
+      expect(findings.find((finding) => finding.id === "M4-UNREAD-00")?.evidence).toContain("deep/");
+    } finally {
+      remove();
+    }
   }, 180_000);
 
   async function plainScan(target: string, fixture: string, extra: string[] = []): Promise<Finding[]> {

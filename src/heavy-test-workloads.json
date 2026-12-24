@@ -359,6 +359,7 @@
       "paths": [
         "src/cli/quality-scan.ts",
         "src/cli/quality-scan.test.ts",
+        "src/__tests__/client-links.ts",
         "src/quality-scan.ts",
         "src/clone-evidence.ts",
         "src/clone-severity.ts",

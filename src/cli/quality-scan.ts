@@ -207,6 +207,9 @@ const sourceInventory = productSourceInventoryForTarget(targetDir);
 // scanned in that case.
 const packageWorkspaceDirs = discoverTargets(targetDir).apps.map((a) => a.path);
 const knipWorkspaceDiscoveryFailures: string[] = [];
+// The folders and files M4-UNREAD-00 names, relative to the target (GitLab #2499). Declared before the workspace
+// discovery below, which adds to it.
+const unreadablePaths = new Set<string>();
 
 interface ScanGap {
   scope: string;
@@ -411,22 +414,30 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
     };
     const physicalRoot = realpathSync.native(root);
     const dirs = await _dirGlob({ cwd: root, patterns: expandable, gitignore: false });
+    let notRead = 0;
     const inside = dirs.filter((dir) => {
       try {
         const physical = realpathSync.native(resolve(root, dir));
         return physical === physicalRoot || physical.startsWith(`${physicalRoot}/`);
-      } catch (error) {
-        if (pathIsTooLong(resolve(root, dir))) throw error;
+      } catch {
+        // Each matched folder is judged on its own: one that is not read leaves the others' refusals in place.
+        if (!pathIsTooLong(resolve(root, dir))) return false;
+        notRead++;
+        if (withinDirectory(resolve(root, dir), targetDir)) unreadablePaths.add(`${relative(targetDir, resolve(root, dir)).split(sep).join("/")}/`);
         return false;
       }
     });
     // A key whose static base is inside can still match a folder that is a link out (367-S1-4); knip would read it and
     // load its plugin configuration files, so the configuration is refused rather than noted, and the link is no member.
-    if (inside.length < dirs.length) {
+    if (inside.length + notRead < dirs.length) {
       refusal ??= "the knip setting workspaces matches a folder that links outside the project, which this scan does not apply, so the dead-code pass was not run; remove the link or the key in the project's knip configuration";
     }
     return { dirs: inside.map((dir) => resolve(root, dir)), ...(refusal ? { refusal } : {}) };
   } catch (err) {
+    // GitLab #3379: an expansion a long path cut short has matches nobody judged, so the configuration is refused.
+    if ((err as NodeJS.ErrnoException).code === "ENAMETOOLONG") {
+      refusal ??= "the knip setting workspaces reaches a folder whose path is longer than the system allows, so the folders it matches could not all be checked and the dead-code pass was not run; shorten that path, or remove the key in the project's knip configuration";
+    }
     // Above the target, the cause could name the outer configuration's folders: only the fact is reported (367-S2-1).
     knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed${quote ? `: ${renderClientText(errorCause(err), reportFrame(targetDir))}` : ""}`);
     return { dirs: [], ...(refusal ? { refusal } : {}) };
@@ -938,7 +949,6 @@ function excludedProductPath(relPath: string): boolean {
 // GitLab #2499: a folder the process may not list is recorded and read as empty, so one of them does not end every
 // in-process walk below (and with it the findings file); M4-UNREAD-00 names each, relative to the target. The target
 // itself, or a folder outside it, is not a folder inside the project, so its error still ends the run.
-const unreadablePaths = new Set<string>();
 function listFolder(dir: string, rel: string): ReturnType<typeof readEntriesSafe>["entries"] {
   const path = join(dir, rel);
   try {
