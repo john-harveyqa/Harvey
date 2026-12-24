@@ -129,7 +129,7 @@ import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
-import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckReachLimitModuleRecord, stubCheckUnresolvedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
+import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckReachLimitModuleRecord, stubCheckUncheckedModuleRecord, stubCheckUnresolvedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
 import { heldCredentials, redactConfiguredSecrets, redactSecrets, safeNativeDiagnostic } from "../secret-redact.js";
@@ -1635,17 +1635,19 @@ if (stubCheck) {
         },
       };
       const reachedBy = (tests: string[]): string[] => project === undefined ? [] : linksReachedByTests(tests, sources, leftOut, project);
-      const runs = runStubCheck(sources, runner, reachedBy);
+      const { runs, unchecked } = runStubCheck(sources, runner, reachedBy);
       const findings = stubSurvivalFindings(runs);
       const checkedFiles = new Set(runs.map((r) => r.file)).size;
       console.error(`M8 stub-check: ${runs.length} exported function(s) stubbed across ${checkedFiles} covered file(s); ${findings.length} suite(s) survive deletion`);
-      if (runs.length === 0) {
+      const uncheckedRecord = stubCheckUncheckedModuleRecord(unchecked, testCmd);
+      if (uncheckedRecord) console.error(`⚠ ${uncheckedRecord.note}`);
+      if (runs.length === 0 && unchecked.length === 0) {
         console.error("⚠ no covered source files found (no test file imports or sits beside a source file) — nothing was checked; this is NOT a clean result");
       }
       const interruptedRuns = runs.filter((r) => r.verdict === "interrupted").length;
       const interrupted = stubCheckInterruptedModuleRecord({ phase: "stubbed", runs, testCmd });
       const unresolvedRecord = stubCheckUnresolvedModuleRecord(runs, testCmd);
-      const records = [interrupted, unresolvedRecord, stubCheckReachLimitModuleRecord(runs, leftOut)].flatMap((record) => record ?? []);
+      const records = [interrupted, unresolvedRecord, stubCheckReachLimitModuleRecord(runs, leftOut), uncheckedRecord].flatMap((record) => record ?? []);
       const moduleRecord = records.length ? { status: "partial" as const, note: records.map((record) => record.note).join(" ") } : undefined;
       if (unresolvedRecord) console.error(`⚠ ${unresolvedRecord.note}`);
       if (interrupted) console.error(`⚠ M8 stub-check: ${interruptedRuns} of ${runs.length} stubbed run(s) were INTERRUPTED (signal/timeout/output limit) and are reported as not assessed, not as caught — the result is PARTIAL.`);
@@ -1653,8 +1655,8 @@ if (stubCheck) {
       // it means every deletion was caught, but the number belongs in the artifact either way.
       // #1357: only COMPLETED failures count — an interrupted child is not a caught deletion.
       const allRunsFailed = runs.length > 0 && runs.every((r) => r.verdict === "caught");
-      if (allRunsFailed) console.error(`M8 stub-check: every one of the ${runs.length} stubbed run(s) completed and failed its covering tests — the suite is green unmutated, so this reads as full deletion coverage.`);
-      stubOutput = { runs, findings, baselineFailed: false, baselineReceipt: baseline, allRunsFailed, interruptedRuns, ...(moduleRecord ? { moduleRecord } : {}) };
+      if (allRunsFailed) console.error(`M8 stub-check: every one of the ${runs.length} stubbed run(s) completed and failed its covering tests — the suite is green unmutated, so ${unchecked.length ? `every stubbed deletion was caught; ${unchecked.length} covered file(s) were not checked in full, so this is not full deletion coverage.` : "this reads as full deletion coverage."}`);
+      stubOutput = { runs, findings, unchecked, baselineFailed: false, baselineReceipt: baseline, allRunsFailed, interruptedRuns, ...(moduleRecord ? { moduleRecord } : {}) };
     }
 
     // #600 acceptance: prove the live checkout is still exactly what it was — fail loud (not a

@@ -1070,6 +1070,27 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(existsSync(calls)).toBe(false);
   }, CASE_TIMEOUT_MS);
 
+  // GitLab #3459: the CLI's flag reaches M8's runner, which starts the stub check beside the mutation scan.
+  it("starts the stub check with --stub-check and its --test-cmd, and refuses --test-cmd alone (GitLab#3459)", async () => {
+    const dir = tinyTarget("stub-check-flag");
+    const bin = join(base, "stub-check-bin");
+    mkdirSync(bin);
+    const calls = join(base, "stub-check-calls.txt");
+    writeFileSync(join(bin, "pnpm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexit 1\n`);
+    chmodSync(join(bin, "pnpm"), 0o755);
+    const scans = (): string[] => readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith("mutation-scan "));
+    const env = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
+    // The flag's value comes before the target and is not taken for it.
+    const asked = await runCapturing(["--stub-check", "--test-cmd", "node --test", dir, "--out", join(base, "stub-check-coverage.json")], env);
+    expect(asked.code, asked.out).not.toBe(2);
+    expect(scans().filter((line) => line.includes("--stub-check"))).toEqual([expect.stringMatching(/ --stub-check --test-cmd node --test --out .*M8-stub\.json$/)]);
+    rmSync(calls);
+    const alone = await runCapturing([dir, "--test-cmd", "node --test"], env);
+    expect(alone.code, alone.out).toBe(2);
+    expect(alone.out).toContain("--test-cmd requires --stub-check");
+    expect(existsSync(calls)).toBe(false);
+  }, CASE_TIMEOUT_MS);
+
   // GitLab #1910 criterion 3: a graded run and a grant to start a new one contradict each other.
   it("refuses --journey-run together with --journey-authorization with exit 2 and runs no module (#1910)", async () => {
     const dir = tinyTarget("journey-flags");

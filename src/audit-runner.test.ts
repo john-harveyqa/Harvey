@@ -42,7 +42,7 @@ import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { commandRunnerNothingDetected, detectDryRunFailure, dryRunFailureFinding, dryRunFailureModuleRecord } from "./mutation-scan.js";
-import { runStubCheck, stubCheckInterruptedModuleRecord, stubSurvivalFindings, type StubRunReceipt } from "./stub-check.js";
+import { runStubCheck, stubCheckInterruptedModuleRecord, stubCheckUncheckedModuleRecord, stubSurvivalFindings, type StubRunReceipt } from "./stub-check.js";
 import { toSarif } from "./sarif.js";
 import { knipNoJavaScriptSourceFinding, knipUnavailableFinding } from "./quality-scan.js";
 import { divergedLanguageScopeFinding } from "./diverged-clones.js";
@@ -1455,7 +1455,7 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
       exportName === "double"
         ? { state: "signaled", exitCode: null, signal: "SIGKILL", stderrTail: "RUNS src/calc.test.ts | collected 3 tests" }
         : { state: "exited", exitCode: exportName === "add" ? 0 : 1, signal: null };
-    const runs = runStubCheck(files, (stub) => receipt(stub.exportName));
+    const runs = runStubCheck(files, (stub) => receipt(stub.exportName)).runs;
     const findings = stubSurvivalFindings(runs);
     expect(findings.map((f) => f.id)).toEqual(["M8-01-01"]);
     const moduleRecord = stubCheckInterruptedModuleRecord({ phase: "stubbed", runs, testCmd: "npm test --" });
@@ -1482,6 +1482,92 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
       expect(html).toContain("Covering tests pass with `add` deleted");
     } finally { rmSync(directory, { recursive: true, force: true }); }
     expect(conservationLedger(result.findings, document.findings).unaccounted).toBe(0);
+  });
+
+  // GitLab #3459, #3451: the stub check's results, from the producer's own functions, through runAudit to the report.
+  const stubArtifact = () => {
+    const files = [
+      { path: "src/calc.js", text: "exports.add = function (a, b) { return a + b; };\n" },
+      { path: "src/api.js", text: "class Api {}\nmodule.exports = new Api();\n" },
+      { path: "src/calc.test.js", text: `require("./calc.js"); require("./api.js");` },
+    ];
+    const { runs, unchecked } = runStubCheck(files, () => ({ state: "exited", exitCode: 0, signal: null }));
+    return { runs, unchecked, findings: stubSurvivalFindings(runs), baselineFailed: false };
+  };
+  const deliverM8 = async (context: RunContext) => {
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+    expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+    expect(conservationLedger(result.findings, document.findings).unaccounted).toBe(0);
+    const directory = mkdtempSync(join(tmpdir(), "stub-check-delivery-"));
+    try {
+      const htmlPath = join(directory, "report.html");
+      await renderReport(document, { htmlPath });
+      return { m8: result.recorded.find((row) => row.module === "M8")!, document, html: readFileSync(htmlPath, "utf8") };
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  };
+
+  it("M8 delivers the M8-01 findings of a stub-check result that has no module record (GitLab#3459)", async () => {
+    const artifact = stubArtifact();
+    const context = ctx({ captureDir: "/capture", readFindings: () => [], readArtifact: (path) => (path.endsWith("M8.json") ? artifact : undefined), exec: async (_c, argv) => (argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv)) });
+    const { m8, document, html } = await deliverM8(context);
+    expect(m8.status).toBe("partial");
+    expect(m8.reason).toContain("the result it returned is a stub-check result");
+    expect(m8.reason).not.toContain("no recognizable verdict");
+    expect(m8.reason).not.toContain("stub check did not run");
+    expect(document.findings.map((f) => f.id)).toContain("M8-01-01");
+    expect(html).toContain("Covering tests pass with `add` deleted");
+  });
+
+  it("M8 says the stub check did not run when the audit was not asked to run it (GitLab#3459)", async () => {
+    const commands: string[][] = [];
+    const { m8, html } = await deliverM8(ctx({ exec: async (_c, argv) => (commands.push(argv), cleanRun(argv)) }));
+    expect(commands.filter((argv) => argv.includes("--stub-check"))).toEqual([]);
+    expect(m8.status).toBe("partial");
+    expect(m8.reason).toContain("M8 stub check did not run: this audit was not asked to run it");
+    expect(m8.reason).toContain("[MEASURED from the audit's own options; falsifier: re-run the audit with --stub-check");
+    expect(html).toContain("M8 stub check did not run: this audit was not asked to run it");
+  });
+
+  it("M8 runs the stub check when asked and delivers its findings and unchecked files beside a full mutation run (GitLab#3459, GitLab#3451)", async () => {
+    const stub = stubArtifact();
+    const artifact = { ...stub, moduleRecord: stubCheckUncheckedModuleRecord(stub.unchecked, "node --test") };
+    const commands: string[][] = [];
+    const context = ctx({
+      stubCheck: { testCmd: "node --test" }, captureDir: "/capture", readFindings: () => [],
+      readArtifact: (path) => (path.endsWith("M8-stub.json") ? artifact : path.endsWith("M8.json") ? { summary: { overall: { totalMutants: 4 } }, reportRows: [] } : undefined),
+      exec: async (_c, argv) => (commands.push(argv), cleanRun(argv)),
+    });
+    const { m8, document, html } = await deliverM8(context);
+    expect(commands.filter((argv) => argv.includes("--stub-check"))).toEqual([["mutation-scan", "/target", "--stub-check", "--test-cmd", "node --test", "--out", "/capture/M8-stub.json"]]);
+    expect(m8.status).toBe("partial");
+    expect(m8.reason).toContain("1 with no function stubbed (src/api.js)");
+    expect(m8.reason).not.toContain("was not asked");
+    expect(document.findings.map((f) => f.id)).toContain("M8-01-01");
+    expect(html).toContain("Covering tests pass with `add` deleted");
+    expect(html).toContain("1 with no function stubbed (src/api.js)");
+  });
+
+  it.each([
+    ["the child exits non-zero", { ok: false, output: "boom" }, "M8 stub check did not run to a readable result"],
+    ["the child's result is unreadable", { ok: true, output: "not json" }, "produced no recognizable verdict"],
+    ["the check re-ran no function", { ok: true, output: JSON.stringify({ runs: [], findings: [], baselineFailed: false }) }, "M8 stub check re-ran no function"],
+  ])("M8 reads partial with the reason when an asked-for stub check gives nothing: %s (GitLab#3459)", async (_name, child, expected) => {
+    const context = ctx({ stubCheck: {}, exec: async (_c, argv) => (argv.includes("--stub-check") ? child : cleanRun(argv)) });
+    const { m8, html } = await deliverM8(context);
+    expect(m8).toMatchObject({ status: "partial", reason: expect.stringContaining(expected) });
+    expect(html).toContain(expected);
+  });
+
+  it("M8 with no test suite stays ran, does not start the stub check and says why (GitLab#3459)", async () => {
+    const artifact = { finding: { id: "M8-00" }, moduleRecord: { status: "partial", noSuite: true, note: "No automated test suite found." } };
+    const commands: string[][] = [];
+    const context = ctx({ stubCheck: {}, captureDir: "/capture", readFindings: () => [], readArtifact: () => artifact, exec: async (_c, argv) => (commands.push(argv), argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv)) });
+    const { recorded } = await runAudit(AUDIT_RUNNERS, context);
+    const m8 = recorded.find((row) => row.module === "M8")!;
+    expect(commands.filter((argv) => argv.includes("--stub-check"))).toEqual([]);
+    expect(m8.status).toBe("ran");
+    expect(m8.notes?.join(" ")).toContain("M8 stub check did not run: there is no test suite for it to run.");
   });
 
   it("M8 preserves zero-measurement workspace disclosures without fabricating test quality", async () => {

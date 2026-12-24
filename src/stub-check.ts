@@ -42,6 +42,11 @@ interface StubVariant {
 }
 
 export function stubExportedFunctions(file: SourceInput): StubVariant[] {
+  return readExports(file).variants;
+}
+
+// GitLab #3451: the stubs a file yields, and whether it exports anything that may run code and got none.
+function readExports(file: SourceInput): { variants: StubVariant[]; unread: boolean } {
   const sf = parse(file.path, file.text);
   const out: StubVariant[] = [];
   const splice = (start: number, end: number, replacement: string) => file.text.slice(0, start) + replacement + file.text.slice(end);
@@ -52,25 +57,49 @@ export function stubExportedFunctions(file: SourceInput): StubVariant[] {
     stubbed.add(body);
     out.push({ exportName, line: lineOf(sf, at), stubbedText: splice(body.getStart(sf), body.end, ts.isBlock(body) ? "{ return undefined; }" : "(undefined)") });
   };
+  let unread = false;
+  // The names this loop stubs, so `export default name` and `export { name }` of one of them are read.
+  const stubbedNames = new Set<string>();
   for (const stmt of sf.statements) {
-    const exported = ts.canHaveModifiers(stmt) && ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-    if (!exported) continue;
+    const modifiers = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) : undefined;
+    if (!modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) || modifiers.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) continue;
     if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
+      stubbedNames.add(stmt.name.text);
       stubbed.add(stmt.body);
       out.push({ exportName: stmt.name.text, line: lineOf(sf, stmt), stubbedText: splice(stmt.body.getStart(sf), stmt.body.end, "{ return undefined; }") });
     } else if (ts.isVariableStatement(stmt)) {
       for (const decl of stmt.declarationList.declarations) {
-        if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
         const init = decl.initializer;
-        if (!ts.isArrowFunction(init) && !ts.isFunctionExpression(init)) continue;
+        if (!init) continue;
+        if (!ts.isIdentifier(decl.name) || (!ts.isArrowFunction(init) && !ts.isFunctionExpression(init))) {
+          unread ||= !isData(init);
+          continue;
+        }
+        stubbedNames.add(decl.name.text);
         const replacement = ts.isBlock(init.body) ? "{ return undefined; }" : "(undefined)";
         stubbed.add(init.body);
         out.push({ exportName: decl.name.text, line: lineOf(sf, decl), stubbedText: splice(init.body.getStart(sf), init.body.end, replacement) });
       }
-    }
+    } else if (ts.isClassDeclaration(stmt) || ts.isModuleDeclaration(stmt) || ts.isImportEqualsDeclaration(stmt) || (ts.isFunctionDeclaration(stmt) && stmt.body)) unread = true;
   }
-  stubCommonJsExports(sf, stub);
-  return out;
+  const isStubbedName = (e: ts.ModuleExportName | ts.Expression): boolean => ts.isIdentifier(e) && stubbedNames.has(e.text);
+  for (const stmt of sf.statements) {
+    if (ts.isExportAssignment(stmt)) unread ||= !isData(stmt.expression) && !isStubbedName(stmt.expression);
+    if (!ts.isExportDeclaration(stmt) || stmt.isTypeOnly) continue;
+    const clause = stmt.exportClause;
+    unread ||= !clause || !ts.isNamedExports(clause) || clause.elements.some((e) => !e.isTypeOnly && (stmt.moduleSpecifier !== undefined || !isStubbedName(e.propertyName ?? e.name)));
+  }
+  const commonJsUnread = stubCommonJsExports(sf, stub);
+  return { variants: out, unread: unread || commonJsUnread };
+}
+
+// A value that holds no code: literals, and arrays and objects of them.
+function isData(e: ts.Expression): boolean {
+  if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) return isData(e.expression);
+  if (ts.isPrefixUnaryExpression(e)) return isData(e.operand);
+  if (ts.isArrayLiteralExpression(e)) return e.elements.every(isData);
+  if (ts.isObjectLiteralExpression(e)) return e.properties.every((p) => ts.isPropertyAssignment(p) && isData(p.initializer));
+  return ts.isLiteralExpression(e) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === "undefined");
 }
 
 // GitLab #3311: an export is named only by an identifier, or a string literal that spells one; a computed key, or any
@@ -81,51 +110,110 @@ const exportKey = (key: ts.PropertyName | undefined): string | undefined =>
 
 const isModuleExports = (e: ts.Expression): boolean => ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "module" && e.name.text === "exports";
 
+const isExportsRoot = (e: ts.Node): boolean =>
+  (ts.isPropertyAccessExpression(e) && isModuleExports(e)) || (ts.isIdentifier(e) && e.text === "exports" && !(ts.isPropertyAccessExpression(e.parent) && e.parent.name === e) && !(ts.isPropertyAssignment(e.parent) && e.parent.name === e));
+
+const isAssigned = (e: ts.Node): boolean => ts.isBinaryExpression(e.parent) && e.parent.left === e && e.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && e.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+
+// The longest `a.b["c"]` member chain that starts at `e`.
+function memberChain(e: ts.Node): ts.Node {
+  let top = e;
+  while ((ts.isPropertyAccessExpression(top.parent) || ts.isElementAccessExpression(top.parent)) && top.parent.expression === top) top = top.parent;
+  return top;
+}
+
+const writesMember = (e: ts.Node): boolean => {
+  const top = memberChain(e);
+  return top !== e && (isAssigned(top) || ts.isDeleteExpression(top.parent));
+};
+
+// A member read, a call or `typeof` leaves the value as it was declared.
+const onlyReads = (e: ts.Node): boolean =>
+  ts.isTypeOfExpression(e.parent) || (ts.isCallExpression(e.parent) && e.parent.expression === e) || (memberChain(e) !== e && !writesMember(e));
+
+function nodesWhere(sf: ts.SourceFile, wanted: (node: ts.Node) => boolean): ts.Node[] {
+  const found: ts.Node[] = [];
+  const visit = (node: ts.Node): void => {
+    if (wanted(node)) found.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
 // GitLab #3311: the CommonJS export shapes, at the top level of a file: `module.exports = { ... }`, `module.exports = fn`
-// and `module.exports.name =` / `exports.name =`, each holding a function or naming one the file declares.
-function stubCommonJsExports(sf: ts.SourceFile, stub: (exportName: string, at: ts.Node, fn: ts.FunctionLikeDeclaration) => void): void {
+// and `module.exports.name =` / `exports.name =`, each holding a function or naming one the file declares; #3451:
+// `module.exports = name` of an object literal too. Returns whether some use of `exports` may export code with no stub.
+function stubCommonJsExports(sf: ts.SourceFile, stub: (exportName: string, at: ts.Node, fn: ts.FunctionLikeDeclaration) => void): boolean {
   const local = new Map<string, { at: ts.Node; fn: ts.FunctionLikeDeclaration }>();
+  const objects = new Map<string, ts.ObjectLiteralExpression>();
   for (const stmt of sf.statements) {
     if (ts.isFunctionDeclaration(stmt) && stmt.name) local.set(stmt.name.text, { at: stmt, fn: stmt });
     if (!ts.isVariableStatement(stmt)) continue;
     for (const decl of stmt.declarationList.declarations) {
       const init = decl.initializer;
-      if (ts.isIdentifier(decl.name) && init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) local.set(decl.name.text, { at: decl, fn: init });
+      if (!ts.isIdentifier(decl.name) || !init) continue;
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) local.set(decl.name.text, { at: decl, fn: init });
+      else if (ts.isObjectLiteralExpression(init)) objects.set(decl.name.text, init);
     }
   }
-  const exportValue = (name: string, value: ts.Expression): void => {
-    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) stub(name, value, value);
-    else if (ts.isIdentifier(value)) {
-      const declared = local.get(value.text);
-      if (declared) stub(name, declared.at, declared.fn);
-    }
-  };
-  for (const stmt of sf.statements) {
+  const chains = sf.statements.flatMap((stmt) => {
     // `const api = module.exports = { ... }` and `exports = module.exports = { ... }` assign in a chain.
-    let value: ts.Expression | undefined = ts.isExpressionStatement(stmt) ? stmt.expression : ts.isVariableStatement(stmt) ? stmt.declarationList.declarations[0]?.initializer : undefined;
+    const declaration = ts.isVariableStatement(stmt) ? stmt.declarationList.declarations[0] : undefined;
+    let value: ts.Expression | undefined = ts.isExpressionStatement(stmt) ? stmt.expression : declaration?.initializer;
     const targets: ts.Expression[] = [];
     while (value && ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       targets.push(value.left);
       value = value.right;
     }
-    if (!value) continue;
-    if (targets.some(isModuleExports)) {
-      if (ts.isObjectLiteralExpression(value)) {
-        for (const property of value.properties) {
-          const name = exportKey(property.name);
-          if (name === undefined) continue;
-          if (ts.isMethodDeclaration(property)) stub(name, property, property);
-          else if (ts.isPropertyAssignment(property)) exportValue(name, property.initializer);
-          else if (ts.isShorthandPropertyAssignment(property)) exportValue(name, property.name);
-        }
-      } else exportValue(ts.isFunctionExpression(value) && value.name ? value.name.text : "module.exports", value);
+    return value && targets.length ? [{ targets, value, alias: declaration && ts.isIdentifier(declaration.name) ? declaration.name.text : undefined }] : [];
+  });
+  const assignsModuleExports = nodesWhere(sf, (node) => ts.isPropertyAccessExpression(node) && isModuleExports(node) && isAssigned(node)).length;
+  const usesOf = (name: string): ts.Node[] => nodesWhere(sf, (node) => ts.isIdentifier(node) && node.text === name);
+  // Whether every use of a local name leaves what it holds as it was declared.
+  const unchanged = (name: string): boolean =>
+    usesOf(name).every((node) => {
+      const parent = node.parent;
+      if ((ts.isVariableDeclaration(parent) || ts.isFunctionDeclaration(parent)) && parent.name === node) return true;
+      if ((ts.isPropertyAccessExpression(parent) && parent.name === node) || (ts.isPropertyAssignment(parent) && parent.name === node)) return true;
+      return onlyReads(node) || (ts.isBinaryExpression(parent) && parent.right === node && isExportsRoot(ts.isPropertyAccessExpression(parent.left) && !isModuleExports(parent.left) ? parent.left.expression : parent.left));
+    });
+  let unread = false;
+  const exportObject = (object: ts.ObjectLiteralExpression): void => {
+    for (const property of object.properties) {
+      const name = exportKey(property.name);
+      if (name !== undefined && ts.isMethodDeclaration(property)) stub(name, property, property);
+      else if (name !== undefined && ts.isPropertyAssignment(property)) exportValue(name, property.initializer);
+      else if (name !== undefined && ts.isShorthandPropertyAssignment(property)) exportValue(name, property.name);
+      else unread ||= !(ts.isPropertyAssignment(property) && isData(property.initializer));
     }
-    for (const target of targets) {
-      if (!ts.isPropertyAccessExpression(target)) continue;
-      const base = target.expression;
-      if (isModuleExports(base) || (ts.isIdentifier(base) && base.text === "exports")) exportValue(target.name.text, value);
+  };
+  const exportValue = (name: string, value: ts.Expression): void => {
+    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) stub(name, value, value);
+    else if (ts.isIdentifier(value) && local.has(value.text)) {
+      const declared = local.get(value.text)!;
+      stub(name, declared.at, declared.fn);
+      unread ||= usesOf(value.text).some(writesMember);
+    } else unread ||= !isData(value);
+  };
+  const read = new Set<ts.Node>();
+  for (const { targets, value, alias } of chains) {
+    const whole = targets.some(isModuleExports);
+    const named = targets.flatMap((target) => (ts.isPropertyAccessExpression(target) && isExportsRoot(target.expression) ? [target] : []));
+    if (!whole && named.length === 0) continue;
+    targets.filter(isExportsRoot).forEach((target) => read.add(target));
+    named.forEach((target) => read.add(target.expression));
+    if (alias !== undefined) unread ||= !unchanged(alias);
+    if (whole) {
+      const object = ts.isIdentifier(value) ? objects.get(value.text) : undefined;
+      if (ts.isObjectLiteralExpression(value)) exportObject(value);
+      // A second assignment, or a change to the object after it is declared, can replace what the literal holds.
+      else if (object && assignsModuleExports === 1 && unchanged((value as ts.Identifier).text)) exportObject(object);
+      else exportValue(ts.isFunctionExpression(value) && value.name ? value.name.text : "module.exports", value);
     }
+    for (const target of named) exportValue(target.name.text, value);
   }
+  return unread || nodesWhere(sf, isExportsRoot).some((node) => !read.has(node) && !onlyReads(node));
 }
 
 // The specifier of each `require("...")` anywhere in a file, inside a test body too.
@@ -277,12 +365,19 @@ interface StubCheckRun {
 
 export type StubTestRunner = (stub: { file: string; exportName: string; stubbedText: string }, coveringTests: string[]) => StubRunReceipt;
 
+// GitLab #3451: a covered file the check did not examine in full. `stubbed` counts the functions it did stub.
+interface UncheckedFile {
+  file: string;
+  stubbed: number;
+}
+
 // Every covered exported function is stubbed and re-run — a file with NO covering tests is
 // skipped, not failed: "nothing covers this" is the mutation scan's NoCoverage / #224 signal,
 // while this instrument's question is "the covering tests exist; do they notice deletion?".
 // All runs are returned (not just survivals) so the caller can account for what was checked.
-export function runStubCheck(files: SourceInput[], runTests: StubTestRunner, linksReachedBy: (tests: string[]) => string[] = () => []): StubCheckRun[] {
+export function runStubCheck(files: SourceInput[], runTests: StubTestRunner, linksReachedBy: (tests: string[]) => string[] = () => []): { runs: StubCheckRun[]; unchecked: UncheckedFile[] } {
   const runs: StubCheckRun[] = [];
+  const unchecked: UncheckedFile[] = [];
   const reached = new Map<string, string[]>();
   const linksOf = (tests: string[]): string[] => {
     const key = tests.join("\n");
@@ -294,7 +389,9 @@ export function runStubCheck(files: SourceInput[], runTests: StubTestRunner, lin
     if (!PARSEABLE.test(file.path) || isTestFile(file.path)) continue;
     const tests = coveringTests(file.path, files);
     if (tests.length === 0) continue;
-    for (const v of stubExportedFunctions(file)) {
+    const { variants, unread } = readExports(file);
+    if (variants.length === 0 || unread) unchecked.push({ file: file.path, stubbed: variants.length });
+    for (const v of variants) {
       const receipt = runTests({ file: file.path, exportName: v.exportName, stubbedText: v.stubbedText }, tests);
       const completed = stubRunVerdict(receipt);
       const links = completed === "survived" ? linksOf(tests) : [];
@@ -302,7 +399,22 @@ export function runStubCheck(files: SourceInput[], runTests: StubTestRunner, lin
       runs.push({ file: file.path, exportName: v.exportName, line: v.line, coveringTests: tests, receipt, verdict, suitePassed: verdict === "survived", ...(links.length ? { unresolvedLinks: links } : {}) });
     }
   }
-  return runs;
+  return { runs, unchecked };
+}
+
+// GitLab #3451: M8's partial record for covered files with no deletion check, or with only part of one.
+export function stubCheckUncheckedModuleRecord(unchecked: UncheckedFile[], testCmd: string): { status: "partial"; note: string } | undefined {
+  if (unchecked.length === 0) return undefined;
+  const none = unchecked.filter((u) => u.stubbed === 0).map((u) => u.file);
+  const some = unchecked.filter((u) => u.stubbed > 0).map((u) => u.file);
+  const named = [
+    ...(none.length ? [`${none.length} with no function stubbed (${encodedNames(none)})`] : []),
+    ...(some.length ? [`${some.length} with only part of their exports stubbed (${encodedNames(some)})`] : []),
+  ].join("; ");
+  return {
+    status: "partial",
+    note: `M8 stub-check is PARTIAL: ${unchecked.length} source file(s) that a test file imports or sits beside were not checked in full: ${named}. The check deletes a function's body only where the file exports it in a form the check reads, so it says nothing about whether the tests would notice the rest of these files being deleted. [MEASURED by reading the export statements of each covered file; falsifier: export what these files hold as function declarations or const-bound functions, re-run \`pnpm mutation-scan <target> --stub-check --test-cmd "${testCmd}"\` and observe none of them named here.]`,
+  };
 }
 
 function describeReceipt(receipt: StubRunReceipt): string {

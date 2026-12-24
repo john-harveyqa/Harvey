@@ -173,7 +173,7 @@ const deliveredNothing = (assembled: number, why: string): string =>
 
 const args = process.argv.slice(2);
 // A flag's value is never the target, whichever order the flags come in (438-R6-1, as quality-scan and mutation-scan).
-const VALUED_FLAGS = new Set(["--artifacts-dir", "--assemble", "--baseline", "--checkout-root", "--conservation-out", "--findings-out", "--html-out", "--journey-authorization", "--journey-confirmation", "--journey-run", "--meta", "--out", "--pdf-out", "--readiness-authorizations", "--readiness-execute-out", "--readiness-plan-out", "--replay-config", "--replay-manifest-sha256", "--retain-artifacts", "--sarif-out", "--sbom-out", "--schema", "--semgrep-registry-dir", "--supabase"]);
+const VALUED_FLAGS = new Set(["--artifacts-dir", "--assemble", "--baseline", "--checkout-root", "--conservation-out", "--findings-out", "--html-out", "--journey-authorization", "--journey-confirmation", "--journey-run", "--meta", "--out", "--pdf-out", "--readiness-authorizations", "--readiness-execute-out", "--readiness-plan-out", "--replay-config", "--replay-manifest-sha256", "--retain-artifacts", "--sarif-out", "--sbom-out", "--schema", "--semgrep-registry-dir", "--supabase", "--test-cmd"]);
 const targetArg = args.find((a, index) => !a.startsWith("--") && !VALUED_FLAGS.has(args[index - 1] ?? ""));
 const flagValue = (flag: string): string | undefined => {
   const i = args.indexOf(flag);
@@ -277,7 +277,7 @@ supabaseRefsArg.forEach((ref, i) => {
 });
 
 if (!targetArg) {
-  console.error("usage: tools/harvey-tsx src/cli/run-audit.ts <target-dir> [--connected] [--dynamic] [--llm] [--out coverage.json] [--findings-out engagement.json] [--sarif-out findings.sarif] [--sbom-out sbom.json] [--readiness-plan-out readiness-plan.json] [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json --readiness-allow-target-install] [--meta meta.json] [--artifacts-dir dir] [--supabase <project-ref>] [--schema <path> | --schema <app-name>=<path>] [--allow-target-install] [--checkout-root <dir>] [--journey-run run-dir | --journey-authorization authority.json] [--journey-confirmation journeys.json] [--baseline prior-findings.json]");
+  console.error("usage: tools/harvey-tsx src/cli/run-audit.ts <target-dir> [--connected] [--dynamic] [--llm] [--out coverage.json] [--findings-out engagement.json] [--sarif-out findings.sarif] [--sbom-out sbom.json] [--readiness-plan-out readiness-plan.json] [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json --readiness-allow-target-install] [--meta meta.json] [--artifacts-dir dir] [--supabase <project-ref>] [--schema <path> | --schema <app-name>=<path>] [--allow-target-install] [--stub-check [--test-cmd \"<cmd>\"]] [--checkout-root <dir>] [--journey-run run-dir | --journey-authorization authority.json] [--journey-confirmation journeys.json] [--baseline prior-findings.json]");
   process.exit(2);
 }
 
@@ -338,10 +338,18 @@ if (metaPath) {
   }
 }
 
+// GitLab #3459: the stub check runs the target's test command once per exported function, so it is asked for by name.
+const stubTestCmd = flagValue("--test-cmd");
+if (args.includes("--test-cmd") && (!args.includes("--stub-check") || !stubTestCmd || stubTestCmd.startsWith("--"))) {
+  console.error("--test-cmd requires --stub-check and the command that starts the target's tests");
+  process.exit(2);
+}
+const stubCheck = args.includes("--stub-check") ? { ...(stubTestCmd ? { testCmd: stubTestCmd } : {}) } : undefined;
+
 // The assembly branch is before discovery, probing and execution. Tier flags authorize fresh
 // execution; importing existing evidence never needs them and refuses them to avoid ambiguity.
 if (assembleDir) {
-  const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--checkout-root", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations", "--readiness-allow-target-install", "--semgrep-registry-dir", "--journey-run", "--journey-authorization", "--journey-confirmation"].filter((flag) => args.includes(flag));
+  const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--checkout-root", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations", "--readiness-allow-target-install", "--semgrep-registry-dir", "--journey-run", "--journey-authorization", "--journey-confirmation", "--stub-check", "--test-cmd"].filter((flag) => args.includes(flag));
   if (incompatible.length) { console.error(`--assemble cannot be combined with execution/discovery flags: ${incompatible.join(", ")}`); process.exit(2); }
   try {
     await deliverAuditReplay({ target: targetDir, bundle: resolve(assembleDir), findingsOut, coverageOut: outPath, sarifOut, sbomOut, htmlOut, pdfOut, metaPath, baselinePath, baseline, conservationOut: flagValue("--conservation-out"), configPath: flagValue("--replay-config"), manifestSha256: flagValue("--replay-manifest-sha256") });
@@ -425,7 +433,7 @@ let replayBinding = retainDir ? createAuditReplayBinding(targetDir, { env, schem
 if (replayBinding && retainedEffectivenessJson) replayBinding = { ...replayBinding, effectivenessSha256: effectivenessCarrierSha256(retainedEffectivenessJson) };
 const freshCapture = captureDir ? beginFreshAuditContext({
   target: targetDir,
-  configuration: { ...env, ...(checkoutRoot ? { checkoutRoot: auditContextDigest(checkoutRoot) } : {}), schemaHint: schemaHint ? auditContextDigest(resolve(schemaHint)) : null, schemaHints: Object.fromEntries(Object.entries(schemaHints).map(([name, path]) => [name, auditContextDigest(resolve(path))])), apps: appList.map((app) => ({ name: app.name, path: auditContextDigest(app.path) })), supabaseRefs: supabaseRefsArg.map((ref) => auditContextDigest(ref)), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch } },
+  configuration: { ...env, ...(checkoutRoot ? { checkoutRoot: auditContextDigest(checkoutRoot) } : {}), schemaHint: schemaHint ? auditContextDigest(resolve(schemaHint)) : null, schemaHints: Object.fromEntries(Object.entries(schemaHints).map(([name, path]) => [name, auditContextDigest(resolve(path))])), apps: appList.map((app) => ({ name: app.name, path: auditContextDigest(app.path) })), supabaseRefs: supabaseRefsArg.map((ref) => auditContextDigest(ref)), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(stubCheck ? { stubCheck: auditContextDigest(stubCheck.testCmd ?? "") } : {}), ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch } },
   inputs: [...(schemaHint ? [{ role: "schema", path: schemaHint }] : []), ...Object.entries(schemaHints).map(([name, path]) => ({ role: `schema:${name}`, path })), ...(artifactsDir ? [{ role: "historical pass artifacts", path: artifactsDir, historical: true }] : [])],
   retainedBinding: replayBinding,
   ...(checkoutRoot ? { checkoutRoot } : {}),
@@ -550,6 +558,7 @@ const ctx: RunContext = {
   apps: appList,
   ...(checkoutRoot ? { checkoutRoot } : {}),
   allowTargetInstall: args.includes("--allow-target-install"),
+  ...(stubCheck ? { stubCheck } : {}),
   ...(journeyRun || journeyAuthorization || journeyConfirmation ? { journey: {
     ...(journeyRun ? { runDir: resolve(journeyRun) } : {}),
     ...(journeyAuthorization ? { authorizationPath: resolve(journeyAuthorization) } : {}),

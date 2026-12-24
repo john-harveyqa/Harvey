@@ -1251,6 +1251,25 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
     ]);
   });
 
+  // GitLab #3451: a covered file with no export the check reads is named, and no line claims it was checked.
+  it.each([
+    { name: "beside no other file", extra: {} as Record<string, string>, load: "", runs: 0, says: "M8 stub-check is PARTIAL: 1 source file(s)" },
+    { name: "beside a file whose deletion is caught", extra: { "src/ok.js": "exports.ok = () => 1;\n" }, load: "assert.strictEqual(require('../ok').ok(), 1);\n", runs: 1, says: "so this is not full deletion coverage" },
+  ])("names a covered file it could not read, $name (GitLab#3451)", ({ extra, load, runs, says }) => {
+    const repo = fixtureRepo({ ...extra, "src/api.js": "class Api { run() {} }\nmodule.exports = new Api();\n", "src/__tests__/api.test.js": `const { test } = require('node:test');\nconst assert = require('node:assert');\ntest('loads', () => {\nassert.ok(require('../api'));\n${load}});\n` });
+    const result = join(repo, "m8-out.json");
+    const child = spawnSync(process.execPath, ["--import", "tsx", CLI, repo, "--stub-check", "--test-cmd", "node --test", "--out", result], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(child.status, child.stderr).toBe(0);
+    const parsed = JSON.parse(readFileSync(result, "utf8")) as { runs: unknown[]; unchecked: unknown[]; moduleRecord?: { status: string; note: string } };
+    expect(parsed.runs).toHaveLength(runs);
+    expect(parsed.unchecked).toEqual([{ file: "src/api.js", stubbed: 0 }]);
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain("1 with no function stubbed (src/api.js)");
+    expect(child.stderr).toContain(says);
+    expect(child.stderr).not.toContain("no covered source files found");
+    expect(child.stderr).not.toContain("this reads as full deletion coverage");
+  });
+
   // GitLab #3316: a member's link into a sibling's build output, which the copy leaves out.
   it.each([
     { where: "no covering test can reach it", test: "src/add.test.js", load: "const { add } = require('./add')", verdict: "survived", findings: 1 },

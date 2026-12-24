@@ -374,6 +374,8 @@ export interface RunContext {
   // off and a cold target degrades to the loud "re-run with --install" partial. Consent unlocks the
   // attempt; the status is still derived from what actually ran.
   allowTargetInstall?: boolean;
+  /** GitLab #3459: run-audit --stub-check. M8 then runs the stub check, with `testCmd` in place of `npm test --` when given. */
+  stubCheck?: { testCmd?: string };
   // #537: whether ctx.targetDir is a git repository ROOT — the same signal quick-scan's mechanical
   // scan uses internally (src/scan/secrets.ts's isGitRepoRoot, exported in #533) to decide whether
   // the git-history secrets tier can run at all. Checking it directly lets the M1 probe disclose that
