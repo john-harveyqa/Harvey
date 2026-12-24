@@ -4,6 +4,7 @@
 
 import { basename, posix } from "node:path";
 import { isComparableVersion, pnpmLockfileDocuments } from "../sbom.js";
+import semver from "semver";
 import { parse as parseYaml } from "yaml";
 
 export type ImporterRecord =
@@ -11,21 +12,21 @@ export type ImporterRecord =
    * The importer declares it in the lockfile. `copy` is the one of the caller's copies that importer resolves, where
    * the lockfile says. It is the caller's string, so no text read here reaches a report.
    */
-  | { state: "recorded"; copy?: string; linked?: true; packaged?: true; absent?: never; removed?: never; refusesFrozen?: never }
+  | { state: "recorded"; copy?: string; linked?: true; packaged?: true; absent?: never; removed?: never; dropped?: never; inert?: never; refusesFrozen?: never }
   /**
    * The lockfile keeps a record per importer, holds none for this declaration, and nothing it records explains that.
    * `linked` on any state: the entry selects a `link:`. `packaged`: the `packages` section has a key for its selection.
    * `unlisted` when it has an entry for the importer and that entry names the package in no section.
    * `refusesFrozen` when its format is one whose package manager was measured to refuse a frozen install then.
    */
-  | { state: "unrecorded"; unlisted?: true; refusesFrozen?: true; listed?: true; ignored?: true; linked?: true; packaged?: true; absent?: true; removed?: true }
+  | { state: "unrecorded"; unlisted?: true; refusesFrozen?: true; listed?: true; ignored?: true; linked?: true; packaged?: true; absent?: true; removed?: true; dropped?: true; inert?: never }
   /**
    * An override or a hook may account for the difference, and whether it does is not established here. `unlisted` when
    * the lockfile holds no specifier at all for the declaration.
    */
-  | { state: "uncertain"; unlisted?: true; linked?: true; packaged?: true; absent?: true; removed?: true; refusesFrozen?: true }
+  | { state: "uncertain"; unlisted?: true; linked?: true; packaged?: true; absent?: true; removed?: true; dropped?: true; inert?: true; refusesFrozen?: true }
   /** No record of the declaration that Harvey reads (Yarn Berry, package-lock v1, a specifier yarn.lock has no key for, unparseable text). */
-  | { state: "unknown"; linked?: true; packaged?: true; absent?: never; removed?: never; refusesFrozen?: never };
+  | { state: "unknown"; linked?: true; packaged?: true; absent?: never; removed?: never; dropped?: never; inert?: never; refusesFrozen?: never };
 
 /** One manifest's declaration of one package, as the lockfile is asked about it. */
 export interface ImporterDeclaration {
@@ -111,12 +112,37 @@ function globTakes(pattern: string, name: string): boolean {
   });
 }
 
-// Whether `ignoredOptionalDependencies` takes `name`, as pnpm's matcher reads the list: the last pattern to apply
-// decides, a `!` one taking the name back, and a list of nothing but `!` patterns takes every name they leave.
-function ignoreTakes(patterns: readonly unknown[], name: string): boolean {
-  const written = patterns.filter((pattern): pattern is string => typeof pattern === "string");
-  return written.reduce((taken, pattern) => pattern.startsWith("!") ? taken && !globTakes(pattern.slice(1), name) : taken || globTakes(pattern, name),
-    written.length > 0 && written.every((pattern) => pattern.startsWith("!")));
+// Whether `ignoredOptionalDependencies` takes a name, as pnpm's matcher reads the list: the last pattern to apply
+// decides, a `!` one taking the name back, and a list of nothing but `!` patterns takes every name they leave. Split
+// once per lockfile and answered once per name: both lists are the client's.
+function ignoreMatcher(patterns: readonly unknown[]): (name: string) => boolean {
+  const written = patterns.filter((pattern): pattern is string => typeof pattern === "string")
+    .map((pattern, at) => ({ at, negated: pattern.startsWith("!"), glob: pattern.startsWith("!") ? pattern.slice(1) : pattern }));
+  const exact = new Map(written.filter((each) => !each.glob.includes("*")).map((each) => [each.glob, each]));
+  const wild = written.filter((each) => each.glob.includes("*")).reverse();
+  const onlyNegated = written.length > 0 && written.every((each) => each.negated);
+  const answered = new Map<string, boolean>();
+  return (name) => {
+    let taken = answered.get(name);
+    if (taken === undefined) {
+      let last = exact.get(name);
+      const later = wild.find((each) => each.at < (last?.at ?? -1) || globTakes(each.glob, name));
+      if (later && later.at > (last?.at ?? -1)) last = later;
+      answered.set(name, taken = last ? !last.negated : onlyNegated);
+    }
+    return taken;
+  };
+}
+
+// Whether an override key's range takes any version a declared range allows. `undefined` where either is not a range
+// semver reads, or is too long to parse.
+function rangesOverlap(keyRange: string, specifier: string): boolean | undefined {
+  if (keyRange.length > 1_024 || specifier.length > 1_024) return undefined;
+  try {
+    return semver.intersects(keyRange, specifier);
+  } catch {
+    return undefined;
+  }
 }
 
 // pnpm writes a selection as `1.2.3`, `1.2.3(peer@2.0.0)`, `1.2.3_peer@2.0.0`, `name@1.2.3` or `/name/1.2.3`.
@@ -170,21 +196,47 @@ export function pnpmImporterKeys(text: string): string[] {
  * `link:`, `packaged` when the lockfile has a package for what it selects, `explained` when an override, the
  * lockfile's pnpmfile checksum or `ignoredOptionalDependencies` may account for what the lockfile does not record,
  * `removed` when one of them can have left the declaration out of the entry altogether (GitLab #3374): a pnpmfile,
- * an override of `-`, or an ignored optional dependency.
+ * an override of `-` whose key range is not shown to miss the declared one, or an ignored optional dependency.
+ * `dropped` when an override of `-` is shown to remove it, `inert` when one names it under a range that misses, and `absent`
+ * when the importer's entry omits it with nothing that can have left it out.
  */
-export function entryAnswer(records: LockfileImporters, declaration: { dir: string; name: string; specifiers: readonly string[]; importerName?: string; optional?: boolean }): { recorded: boolean; linked: boolean; packaged: boolean; listed: boolean; explained: boolean; removed: boolean } {
+export function entryAnswer(records: LockfileImporters, declaration: { dir: string; name: string; specifiers: readonly string[]; importerName?: string; optional?: boolean }): { recorded: boolean; linked: boolean; packaged: boolean; listed: boolean; explained: boolean; removed: boolean; dropped: boolean; inert: boolean; absent: boolean; refusesFrozen: boolean } {
   const { dir, name, specifiers, importerName, optional } = declaration;
   // An importer's entry may list a `jsr:` alias under either name.
   const jsr = specifiers.map((range) => /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(range.trim())?.[1]).find((found) => found !== undefined);
   const answers = [name, ...(jsr ? [jsr] : [])].map((each) => records.recordFor({ dir, name: each, specifiers, ...(optional ? { optional: true as const } : {}), ...(importerName === undefined ? { anyParent: true as const } : { importerName }) }, []));
   return {
     removed: answers.some((answer) => answer.removed === true),
+    dropped: answers.some((answer) => answer.dropped === true),
+    inert: answers.some((answer) => answer.inert === true),
+    absent: answers.every((answer) => answer.absent === true),
+    refusesFrozen: answers.at(-1)!.refusesFrozen === true,
     recorded: answers.some((answer) => answer.state === "recorded"),
     linked: answers.some((answer) => answer.linked === true),
     packaged: answers.some((answer) => answer.packaged === true),
     listed: answers.some((answer) => answer.state === "recorded" || (answer.state === "unrecorded" && answer.listed === true) || (answer.state === "uncertain" && answer.unlisted !== true)),
     explained: answers.some((answer) => answer.state === "uncertain" || (answer.state === "unrecorded" && answer.ignored === true)),
   };
+}
+
+export type EntryAnswer = ReturnType<typeof entryAnswer>;
+
+/**
+ * GitLab #3374: the row the lockfile-sync check draws for one pnpm declaration, if any. The inventory asks the same
+ * function before it counts an importer as covered. `recorded`: the lockfile records the package under some name.
+ * `quiet`: see `quietWhenExplained`. `compared`: not a local or source range, or a workspace sibling.
+ *
+ * GitLab #3322: an unrecorded name draws no drift where its entry selects a `link:`, or where a package stands for
+ * what the entry selects (a `file:` source names no version), for an entry that records the declaration, one an
+ * override or hook may have rewritten, and a quiet unit. A selection with no package is a broken lockfile.
+ */
+export function syncVerdict(said: EntryAnswer, unit: { hooked: boolean; compared: boolean; recorded: boolean; quiet: boolean }): "left-out" | "elsewhere" | "drift" | undefined {
+  if (!said.listed && (said.removed || unit.hooked)) return "left-out";
+  if (!unit.compared) return undefined;
+  if (unit.recorded) return said.absent && !unit.hooked ? "elsewhere" : undefined;
+  const rewritten = said.listed && said.explained;
+  if (said.linked || (said.packaged && (said.recorded || rewritten || unit.quiet)) || (unit.quiet && (unit.hooked || rewritten))) return undefined;
+  return "drift";
 }
 
 // Whether a line of a pnpm settings file, comments apart, names a pnpmfile.
@@ -214,6 +266,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
     const patterns: unknown[] = Array.isArray(lock.ignoredOptionalDependencies) ? lock.ignoredOptionalDependencies : [];
     const anyMayBeIgnored = patterns.some((pattern) => typeof pattern !== "string" || pattern.includes("*") || pattern.startsWith("!"));
     const ignoredNames = new Set(patterns);
+    const ignoreTakes = ignoreMatcher(patterns);
     const packageKeys = new Set(isRecord(lock.packages) ? Object.keys(lock.packages) : []);
     return { recordFor: ({ dir, name, specifiers, importerName, anyParent, optional }, copies) => {
       const key = importerKey(importers, dir);
@@ -241,14 +294,18 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
       if (listed && (typeof locked !== "string" || specifiers.includes(locked))) return recorded();
       // A .pnpmfile hook rewrites specifiers in ways the lockfile does not record.
       const uncertain: ImporterRecord = { state: "uncertain", ...holds, ...(listed ? {} : { unlisted: true as const }) };
-      if (lock.pnpmfileChecksum !== undefined) return listed ? uncertain : { ...uncertain, removed: true };
       // A `parent>name` override reaches a direct dependency only of the package named `parent`.
       const applicable = (overrides.get(name) ?? []).filter((entry) => anyParent || entry.parent === undefined || entry.parent === importerName);
-      // GitLab #3374: a version override rewrites an entry and never leaves one out. A `-` under a range `rangeTakes`
-      // does not read is left as unsettled: neither left out nor `absent`.
-      const removed = !listed && (applicable.some((entry) => entry.value === "-" && (entry.range === undefined || specifiers.some((specifier) => rangeTakes(entry.range!, specifier))))
-        || (optional === true && ignoreTakes(patterns, name)));
-      const absence = listed ? {} : removed ? { removed: true as const } : isRecord(importer) && !applicable.some((entry) => entry.value === "-") ? { absent: true as const, ...(refusesFrozen ? { refusesFrozen: true as const } : {}) } : {};
+      const removals = listed ? [] : applicable.filter((entry) => entry.value === "-")
+        .map((entry) => ({ entry, overlaps: entry.range === undefined ? specifiers.map(() => true) : specifiers.map((specifier) => rangesOverlap(entry.range!, specifier)) }));
+      const mayRemove = removals.some((each) => each.overlaps.some((overlap) => overlap !== false));
+      // Established only where every declared range is shown to be taken, by a key known to be this importer's.
+      const dropped = removals.some((each) => !(anyParent && each.entry.parent !== undefined) && each.overlaps.every((overlap) => overlap === true));
+      const removal = { removed: true as const, ...(dropped ? { dropped: true as const } : {}) };
+      if (lock.pnpmfileChecksum !== undefined) return listed ? uncertain : { ...uncertain, ...removal };
+      // GitLab #3374: a version override rewrites an entry and never leaves one out.
+      const removed = !listed && (mayRemove || (optional === true && ignoreTakes(name)));
+      const absence = listed ? {} : removed ? removal : isRecord(importer) ? { absent: true as const, ...(refusesFrozen ? { refusesFrozen: true as const } : {}) } : {};
       if (applicable.length === 0) {
         // pnpm leaves a name matched by `ignoredOptionalDependencies` out of the importer's entry on purpose.
         const ignored = anyMayBeIgnored || ignoredNames.has(name);
@@ -256,7 +313,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
       }
       // pnpm writes the override's value as the specifier it records for a direct dependency the override took.
       const took = listed && applicable.some((entry) => entry.value === locked && (entry.range === undefined || specifiers.some((specifier) => rangeTakes(entry.range!, specifier))));
-      return took ? recorded() : { ...uncertain, ...absence };
+      return took ? recorded() : { ...uncertain, ...absence, ...(removals.length > 0 && !removed ? { inert: true as const } : {}) };
     } };
   }
 

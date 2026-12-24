@@ -18,7 +18,7 @@ import type { DiagnosisFinding } from "./quick-scan.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
 import { instanceSource, instanceVersion } from "./scan/dep-review-queue.js";
 import { BERRY_DISCLOSURE } from "./scan/lockfile-artifact-source.js";
-import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, upgradeTarget, type UpgradeTarget } from "./scan/osv-remediation.js";
+import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, EXACT_PIN_UNCHECKED_LEFT_OUT, upgradeTarget, type UpgradeTarget } from "./scan/osv-remediation.js";
 
 /** A limit on what a row's high tier rests on, restated once per package so a reader of the free report,
  *  which prints no per-row evidence, can tell these rows from content-matched ones. The sentence is the
@@ -56,6 +56,7 @@ export interface DependencyAdvisoryRollup {
 const CAVEATS: readonly { kind: ProvenanceCaveat["kind"]; label: string; sentence: string }[] = [
   { kind: "yarn-berry-checksum-not-compared", label: "checksum not compared with the npm registry's", sentence: BERRY_DISCLOSURE },
   { kind: "exact-pin-no-provenance-check", label: "pinned version, no provenance check possible", sentence: EXACT_PIN_UNCHECKED },
+  { kind: "exact-pin-no-provenance-check", label: "pinned version, no provenance check possible", sentence: EXACT_PIN_UNCHECKED_LEFT_OUT },
 ];
 
 /** The rows the rollup replaces in the free report's list: one advisory against one named package. A

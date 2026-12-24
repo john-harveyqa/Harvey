@@ -27,7 +27,7 @@
 // independently confirms exploitability in the scanned codebase (not just a version overlap), set
 // exploitabilityVerified: true on that finding so it grades correctly.
 
-import { entryAnswer, lockfileImporters, namesPnpmfile, pnpmImporterKeys, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
+import { entryAnswer, syncVerdict, lockfileImporters, namesPnpmfile, pnpmImporterKeys, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -1302,7 +1302,7 @@ export interface OsvInputInventory {
     selectedBy?: string;
     /** GitLab #3322: covered only by an importer the line pattern does not read. */
     inlineImporter?: true;
-    /** GitLab #3374: the declarations an inline importer's entry does not list, still queried by declared range. */
+    /** GitLab #3374: what an inline importer's entry does not list and no override is shown to remove, still queried by declared range. */
     unlisted?: string[];
     /** GitLab#3367: the lockfile covering this manifest was refused, so its declared versions are still queried. */
     lockfileNotRead?: true;
@@ -1559,9 +1559,9 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
 const NO_LOCKFILE_REASON = "Not assessed: this manifest has no selected supported lockfile or recorded workspace importer; manifest ranges are not resolved versions.";
 
 /**
- * GitLab #3322: counts a manifest's inline importer (`apps/a: {}`) where a row of the lockfile-sync check stands for
- * what its entry lacks: a drift row, or GitLab #3374's disclosure where an override of `-`, a hook or an ignored
- * optional dependency may have left it out. Where neither would be drawn, the manifest keeps its missing-lockfile row.
+ * GitLab #3322: counts a manifest's inline importer (`apps/a: {}`) where `syncVerdict` draws a row for what its entry
+ * lacks (GitLab #3374: a drift row or the left-out disclosure). Where it draws none, the manifest keeps its
+ * missing-lockfile row.
  */
 function countInlineImporters(inputs: OsvInputInventory["inputs"], textByPath: ReadonlyMap<string, string>, inlineImporter: (manifest: string) => string | undefined): void {
   const candidates = inputs.flatMap((input, index) => {
@@ -1602,9 +1602,9 @@ function countInlineImporters(inputs: OsvInputInventory["inputs"], textByPath: R
       const said = answer(name, declared.filter(([other]) => other === name).map(([, specifier]) => specifier));
       const compared = !LOCAL_OR_SOURCE_SPEC.test(range.trim()) && !siblings.has(name);
       const unaccounted = !said.linked && !(said.listed && (!compared || said.packaged || recordsName(names, name, range)));
-      const leftOut = !said.listed && (said.removed || hooked);
-      const drift = compared && unaccounted && !hooked && !(said.listed && said.explained);
-      return { name, unlisted: !said.listed, unaccounted, drawn: leftOut || drift };
+      const verdict = syncVerdict(said, { hooked, compared, recorded: recordsName(names, name, range), quiet: true });
+      // An override of `-` keyed past the declared range: that declaration alone leaves the importer uncounted, as before.
+      return { name, unlisted: !said.listed && !said.dropped, unaccounted, drawn: verdict !== undefined && !said.inert };
     });
     if (judged.some((each) => each.unaccounted) && !judged.some((each) => each.drawn)) inputs[index] = before;
     else inputs[index] = { ...inputs[index]!, unlisted: [...new Set(judged.filter((each) => each.unlisted).map((each) => each.name))] };

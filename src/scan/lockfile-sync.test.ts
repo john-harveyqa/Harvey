@@ -226,8 +226,9 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     for (const extra of ["overrides:\n  'other>axios': '-'\n", "overrides:\n  axios: 1.22.0\n", "overrides:\n  'axios@>=1.0.0': 1.22.0\n", "ignoredOptionalDependencies:\n  - axios\n", "ignoredOptionalDependencies:\n  - 'ax*'\n", "ignoredOptionalDependencies:\n  - fsevents-*\n"]) {
       expect(await ids(pnpmFiles(moved, extra)), extra).toEqual([ID]);
     }
-    // A removal whose key range is not read may apply, so neither row is claimed for a name recorded elsewhere.
-    for (const key of ["axios@^1.0.0", "axios@^2.0.0"]) expect(await ids(pnpmFiles(moved, `overrides:\n  '${key}': '-'\n`)), key).toEqual([]);
+    // A removal keyed by a range that takes the declared one, or that is not read, is disclosed; one that misses it is not a cause.
+    for (const key of ["axios@^1.0.0", "axios@1", "axios@latest"]) expect(await ids(pnpmFiles(moved, `overrides:\n  '${key}': '-'\n`)), key).toEqual([LEFT]);
+    expect(await ids(pnpmFiles(moved, "overrides:\n  'axios@^2.0.0': '-'\n"))).toEqual([ID]);
     const optional = { a: { ...stale, section: "optionalDependencies" }, b: holder };
     for (const patterns of [["axios"], ["ax*"], ["*io*"], ["!ms"], ["!axios", "a*"]]) {
       expect(await ids(pnpmFiles(optional, `ignoredOptionalDependencies:\n${patterns.map((each) => `  - '${each}'\n`).join("")}`)), patterns.join()).toEqual([LEFT]);
@@ -474,7 +475,7 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
   };
 
   it.each([
-    ["an override of '-'", "overrides:\n  axios: '-'\n\n", {}],
+    ["an override of '-' under a key range that is not read", "overrides:\n  'axios@latest': '-'\n\n", {}],
     ["a pnpmfile checksum", "pnpmfileChecksum: sha256-abc\n\n", {}],
     ["an ignored optional dependency", "ignoredOptionalDependencies:\n  - axios\n\n", {}],
     ["a pnpmfile with no checksum", "", { ".pnpmfile.cjs": "module.exports = {}" }],
@@ -495,9 +496,62 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     }
   });
 
+  it.each(["axios", "axios@^1", "axios@~1.0.0", "axios@>=0.5.0"])("looks up nothing an override of '-' keyed %s is shown to remove, and discloses it", async (key) => {
+    for (const [shape, files] of Object.entries(shapes(`overrides:\n  '${key}': '-'\n\n`, {}, { axios: "1.0.0" }))) {
+      const found = await looked(files, stubbed);
+      expect(found.map((row) => row.id), shape).toContain(LEFT);
+      expect(found.filter((row) => row.id.startsWith("DEP-OSVQ")), shape).toEqual([]);
+    }
+  });
+
+  // 271-R2-1: PROPOSED wording for a manifest that has a lockfile.
+  it("says nothing of a missing lockfile on the advisory rows of a manifest that has one", async () => {
+    for (const [shape, files] of Object.entries(shapes("pnpmfileChecksum: sha256-abc\n\n", {}, { axios: "1.0.0" }))) {
+      for (const found of [await looked(files, stubbed), await looked(files)]) {
+        const advisory = found.filter((row) => row.id.startsWith("DEP-OSVQ"));
+        expect(advisory.length, shape).toBe(1);
+        const text = JSON.stringify(advisory);
+        expect(text, shape).not.toMatch(/no lockfile|No lockfile|lockfile-less|install of this manifest resolves/);
+        expect(text, shape).toContain(advisory[0]!.id === "DEP-OSVQ-00" ? "1 manifest(s) whose lockfile entry leaves out a declaration" : "(pinned, not recorded in the lockfile)");
+        if (advisory[0]!.id !== "DEP-OSVQ-00") expect(advisory[0]!.evidence).toContain("the lockfile records no integrity hash for this declaration");
+      }
+    }
+    const bare = { "package.json": { name: "root", private: true, dependencies: { axios: "1.0.0" } } };
+    expect((await looked(bare, stubbed)).find((row) => row.id.startsWith("DEP-OSVQ-"))!.title).toContain("(pinned, no lockfile)");
+    expect((await looked(bare)).find((row) => row.id === "DEP-OSVQ-00")!.impact).toContain("these manifests ship no lockfile");
+  });
+
+  // 271-R2-2, 271-S2-1: every declaration an entry omits ends in a delivered row that names its manifest.
+  const importerOf = (at: string, name: string, version: string) => `  ${at}:\n    dependencies:\n      ${name}:\n        specifier: ${version}\n        version: ${version}\n`;
+  const omitting = (shape: "root" | "block" | "{}", key: string, elsewhere: boolean): Record<string, string | object> => {
+    const manifest = shape === "root" ? "package.json" : "apps/a/package.json";
+    const own = shape === "{}" ? "  apps/a: {}\n" : shape === "block" ? "  apps/a:\n    dependencies: {}\n" : "  apps/a: {}\n";
+    const lock = [
+      "lockfileVersion: '9.0'\n\n", `overrides:\n  '${key}': '-'\n\n`, "importers:\n\n",
+      shape === "root" ? "  .:\n    dependencies: {}\n" : "  .: {}\n", own,
+      ...(elsewhere ? [importerOf("apps/b", "axios", "1.5.0"), "\npackages:\n\n  axios@1.5.0:\n    resolution: {integrity: sha512-aaaa}\n\nsnapshots:\n\n  axios@1.5.0: {}\n"] : []),
+    ].join("");
+    return {
+      "package.json": { name: "root", private: true }, "pnpm-workspace.yaml": "packages:\n  - apps/*\n", "apps/a/package.json": { name: "a" }, "apps/b/package.json": { name: "b", ...(elsewhere ? { dependencies: { axios: "1.5.0" } } : {}) },
+      [manifest]: { name: shape === "root" ? "root" : "a", private: true, dependencies: { axios: "1.0.0" } },
+      "pnpm-lock.yaml": lock,
+    };
+  };
+  const CELLS = (["root", "block", "{}"] as const).flatMap((shape) => [true, false].map((elsewhere) => [shape, elsewhere] as const));
+
+  it.each(CELLS)("names the manifest of a %s importer (package recorded elsewhere: %s) under every form of removal key", async (shape, elsewhere) => {
+    const manifest = shape === "root" ? "package.json" : "apps/a/package.json";
+    for (const key of ["axios", "axios@^1", "axios@~1.0.0", "axios@1", "axios@>=0.5.0", "axios@latest", "axios@^2"]) {
+      const named = (await delivered(omitting(shape, key, elsewhere))).filter((row) => JSON.stringify([row.id, row.location, row.evidence]).includes(manifest));
+      const expected = key !== "axios@^2" ? LEFT : shape === "{}" ? `SUP-NO-LOCKFILE-${manifest}` : `SUP-LOCKFILE-DRIFT-${manifest}#axios`;
+      expect(named.map((row) => row.id), key).toContain(expected);
+      expect(named.filter((row) => row.id !== expected && row.id.startsWith("SUP-LOCKFILE")), key).toEqual([]);
+    }
+  });
+
   it("asks the advisory source about the names the lockfile entry does not list, and no other", async () => {
     const asked: string[] = [];
-    const files = leftOut("overrides:\n  fsevents: '-'\n\n", {}, "  apps/a:\n    optionalDependencies:\n      ms:\n        specifier: ^2.1.3\n        version: 2.1.3", recordsMs, { fsevents: "^2.3.3", ms: "^2.1.3" });
+    const files = leftOut("pnpmfileChecksum: sha256-abc\n\n", {}, "  apps/a:\n    optionalDependencies:\n      ms:\n        specifier: ^2.1.3\n        version: 2.1.3", recordsMs, { fsevents: "^2.3.3", ms: "^2.1.3" });
     await looked(files, { ...stubbed, advisories: async (name) => { asked.push(name); return []; } });
     expect(asked).toEqual(["fsevents"]);
   });
@@ -713,9 +767,9 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
       expect(html).toContain("libs/x/package.json");
     });
 
-  it("keeps the declared-range advisory row of an unlisted {} member an override of '-' leaves out, and discloses it", async () => {
+  it("keeps the declared-range advisory row of an unlisted {} member a pnpmfile may leave out, and discloses it", async () => {
     const files = unlistedMember("dependencies", "  libs/x: {}");
-    const found = await looked({ ...files, "pnpm-lock.yaml": (files["pnpm-lock.yaml"] as string).replace("importers:", "overrides:\n  axios: '-'\n\nimporters:") }, stubbed);
+    const found = await looked({ ...files, "pnpm-lock.yaml": (files["pnpm-lock.yaml"] as string).replace("importers:", "pnpmfileChecksum: sha256-abc\n\nimporters:") }, stubbed);
     expect(found.filter((row) => row.id.startsWith("DEP-OSVQ-")).map((row) => row.id)).toEqual(["DEP-OSVQ-GHSA-left-out-axios#libs/x/package.json"]);
     expect(found.map((row) => row.id)).toContain(LEFT);
     expect(found.map((row) => row.id)).not.toContain("SUP-NO-LOCKFILE-libs/x/package.json");
