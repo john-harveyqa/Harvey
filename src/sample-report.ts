@@ -76,7 +76,7 @@ type Kinds = ReturnType<typeof registryKinds>;
  * The one source run, by the digest of its engagement document, whose capture predates the effectiveness section. Its sample states the
  * gap; any other capture without a delivered section is refused. The entry goes when the sample is captured again (GitLab #3336).
  */
-export const PRE_EFFECTIVENESS_SOURCE_RUN = "e557b2dc08d63b43def4016928160a38c2dccbb9d5a3d0337746332df98772b3";
+const PRE_EFFECTIVENESS_SOURCE_RUN = "e557b2dc08d63b43def4016928160a38c2dccbb9d5a3d0337746332df98772b3";
 
 /** The rule that picks the one finding shown for a kind. It is applied to every finding of the run and is written into the capture. */
 export const SELECTION_RULE = "one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)";

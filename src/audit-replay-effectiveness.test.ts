@@ -59,25 +59,25 @@ function edited(): string {
   return effectivenessCarrier(copy);
 }
 
-beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), "harvey-replay-effectiveness-"));
-  target = join(root, "source");
-  mkdirSync(target);
-  writeFileSync(join(target, "sample.ts"), "export const value = 1;\n");
-  const raw = join(root, "raw.json");
-  writeFileSync(raw, '{"owningRun":"unchanged"}\n');
-  passes = AUDIT_MODULES.map((module) => {
-    const finding: Finding = { id: `${module}-EFF`, title: `${module} delivery`, severity: "Medium", confidence: "Confirmed", category: "Maintainability", taxonomy: `${module} — replay`, location: "sample.ts:1", status: "Open", evidence: "Retained producer evidence", impact: "Measured issue", fix: "Repair", value: 2, ease: 2, safety: 2 };
-    return { scope: { module, workspace: ".", tier: "source", surface: "module", wholeModule: true }, generatedAt: new Date().toISOString(), producer: { name: module, version: "fixture" }, rawArtifacts: [raw], result: { kind: "examined", unitsExamined: 1, scope: "files", detail: "Retained scope", findings: [finding], ...(module === "M10" ? { dataMap: {} } : {}) } };
-  });
-  const built = engagementEffectiveness();
-  if (built.state !== "delivered") throw new Error(`this checkout produced no section: ${built.reasonCode}`);
-  section = built;
-  carrier = effectivenessCarrier(section);
-});
-afterAll(() => rmSync(root, { recursive: true, force: true }));
-
 describe("replay delivery of the retained effectiveness section", () => {
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), "harvey-replay-effectiveness-"));
+    target = join(root, "source");
+    mkdirSync(target);
+    writeFileSync(join(target, "sample.ts"), "export const value = 1;\n");
+    const raw = join(root, "raw.json");
+    writeFileSync(raw, '{"owningRun":"unchanged"}\n');
+    passes = AUDIT_MODULES.map((module) => {
+      const finding: Finding = { id: `${module}-EFF`, title: `${module} delivery`, severity: "Medium", confidence: "Confirmed", category: "Maintainability", taxonomy: `${module} — replay`, location: "sample.ts:1", status: "Open", evidence: "Retained producer evidence", impact: "Measured issue", fix: "Repair", value: 2, ease: 2, safety: 2 };
+      return { scope: { module, workspace: ".", tier: "source", surface: "module", wholeModule: true }, generatedAt: new Date().toISOString(), producer: { name: module, version: "fixture" }, rawArtifacts: [raw], result: { kind: "examined", unitsExamined: 1, scope: "files", detail: "Retained scope", findings: [finding], ...(module === "M10" ? { dataMap: {} } : {}) } };
+    });
+    const built = engagementEffectiveness();
+    if (built.state !== "delivered") throw new Error(`this checkout produced no section: ${built.reasonCode}`);
+    section = built;
+    carrier = effectivenessCarrier(section);
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
   it("delivers the run's section unchanged, with every module, state and reason in the written report", async () => {
     const { document, html } = await deliver(retain("with", carrier), "with");
     expect(document.effectiveness).toEqual(JSON.parse(JSON.stringify(section)));
