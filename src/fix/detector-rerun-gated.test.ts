@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
@@ -16,6 +16,7 @@ import type { TargetFramework } from "../scan/framework-detect.js";
 import { MECHANICAL_DETECTORS } from "../scan/mechanical-detector-registry.js";
 import { ProducerReplay, rerunDetector } from "./detector-rerun.js";
 import { runGate, type GateStatus } from "./gate.js";
+import { importReader } from "./rerun-imports.js";
 import { AST_ENGINES, PRODUCER_GATES, rerunOwner } from "./rerun-engines.js";
 
 const created: string[] = [];
@@ -558,28 +559,88 @@ describe("the lost-import filter withholds on doubt (#3389)", () => {
     }
   });
 
+  const member = { "packages/u/package.json": pkg({}, { name: "helpers" }) };
   const stale = (dependency: string, extra: Files = {}): Files => under(tilde, usingHelper(dependency, extra), pkg({ [dependency]: "1.0.0" }));
   const unlocked = (files: Files): Files => Object.fromEntries(Object.entries(files).filter(([path]) => path !== "package-lock.json"));
+  /** src/a.ts with the helper doing its own work, so only an import could keep the finding open. */
+  const reworked = (specifier: string): string => `import { fmt } from ${JSON.stringify(specifier)};\nfunction label(x: string) {\n  return fetch(x);\n}\nexport async function run(x: string) {\n  return label(x);\n}\n`;
 
   it.each<[string, Files]>([
-    ["an unscoped workspace package renamed", unlocked(stale("utils", { "packages/u/package.json": pkg({}, { name: "helpers" }) }))],
+    ["an unscoped workspace package renamed", unlocked(stale("utils", member))],
     ["a whole workspace scope renamed", unlocked(stale("@old/utils", { "packages/u/package.json": pkg({}, { name: "@new/utils" }) }))],
-    ["a lockfile that records the name only as a workspace link", { ...stale("utils"), "package-lock.json": JSON.stringify({ packages: { "node_modules/utils": { link: true, resolved: "packages/u" }, "packages/u": { name: "utils", version: "1.0.0" } } }) }],
-    ["a pnpm lockfile that links the name", { ...unlocked(stale("utils")), "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utils:\n        specifier: 1.0.0\n        version: link:packages/u\n" }],
+    ["a lockfile that records the name only as a workspace link", { ...stale("utils", member), "package-lock.json": JSON.stringify({ packages: { "node_modules/utils": { link: true, resolved: "packages/u" }, "packages/u": { name: "utils", version: "1.0.0" } } }) }],
+    ["a pnpm lockfile that links the name", { ...unlocked(stale("utils", member)), "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utils:\n        specifier: 1.0.0\n        version: link:packages/u\npackages:\n  utils@1.0.0:\n    resolution: {integrity: sha512-a}\n" }],
+    ["a bun.lock that records the name as a workspace member", { ...unlocked(stale("utils", member)), "bun.lock": '{\n  "packages": {\n    "utils": ["utils@workspace:packages/u"],\n  }\n}\n' }],
+    ["a Berry yarn.lock that records the name as a workspace member", { ...unlocked(stale("utils", member)), "yarn.lock": '__metadata:\n  version: 8\n\n"utils@workspace:packages/u":\n  version: 0.0.0-use.local\n  resolution: "utils@workspace:packages/u"\n' }],
+    ["a classic yarn.lock that records the name from a folder", { ...unlocked(stale("utils", member)), "yarn.lock": 'utils@1.0.0:\n  version "1.0.0"\n  resolved "file:packages/u"\n' }],
   ])("%s is lost", async (_name, files) => {
     expect(await statuses(baseline(), [files])).toEqual(["unverifiable"]);
   });
 
-  it.each<[string, Files]>([
-    ["package-lock.json", {}],
-    ["pnpm-lock.yaml", { "pnpm-lock.yaml": "lockfileVersion: '9.0'\npackages:\n  utils@1.0.0:\n    resolution: {integrity: sha512-a}\n" }],
-    ["yarn.lock", { "yarn.lock": '# yarn lockfile v1\n\nutils@1.0.0:\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/utils/-/utils-1.0.0.tgz"\n' }],
-    ["a Berry yarn.lock", { "yarn.lock": '__metadata:\n  version: 8\n\n"utils@npm:1.0.0":\n  version: 1.0.0\n  resolution: "utils@npm:1.0.0"\n' }],
-    ["node_modules", { "node_modules/utils/package.json": pkg({}, { name: "utils" }) }],
-  ])("a registry package shown by %s is not lost, so a real fix closes", async (name, evidence) => {
-    const files = stale("utils", evidence);
-    const fixed = { ...(name === "package-lock.json" ? files : unlocked(files)), "src/a.ts": 'import { fmt } from "utils";\nfunction label(x: string) {\n  return fetch(x);\n}\nexport async function run(x: string) {\n  return label(x);\n}\n' };
+  it.each<[string, string, string]>([
+    ["package-lock.json with a URL", "package-lock.json", JSON.stringify({ packages: { "node_modules/utils": { resolved: "https://registry.npmjs.org/utils/-/utils-1.0.0.tgz" } } })],
+    ["package-lock.json with a version and no URL", "package-lock.json", JSON.stringify({ packages: { "node_modules/utils": { version: "1.0.0" } } })],
+    ["a version 1 npm lock", "package-lock.json", JSON.stringify({ dependencies: { utils: { version: "1.0.0" } } })],
+    ["an npm alias entry", "package-lock.json", JSON.stringify({ packages: { "node_modules/utils": { name: "other", version: "2.0.0" } } })],
+    ["an npm git entry", "package-lock.json", JSON.stringify({ packages: { "node_modules/utils": { resolved: "git+ssh://git@github.com/o/utils.git#abc" } } })],
+    ["npm-shrinkwrap.json", "npm-shrinkwrap.json", JSON.stringify({ packages: { "node_modules/utils": { version: "1.0.0" } } })],
+    ["a pnpm package key", "pnpm-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  utils@1.0.0:\n    resolution: {integrity: sha512-a}\n"],
+    ["a pnpm version 5 package key", "pnpm-lock.yaml", "lockfileVersion: 5.4\npackages:\n  /utils/1.0.0:\n    resolution: {integrity: sha512-a}\n"],
+    ["a pnpm alias", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utils:\n        specifier: npm:other@^1\n        version: other@1.0.0\n"],
+    ["a pnpm git dependency", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utils:\n        specifier: github:o/utils\n        version: https://codeload.github.com/o/utils/tar.gz/abc\n"],
+    ["a classic yarn.lock", "yarn.lock", '# yarn lockfile v1\r\n\r\nutils@^1.0.0, utils@1.x:\r\n  version "1.0.0"\r\n  resolved "https://registry.yarnpkg.com/utils/-/utils-1.0.0.tgz"\r\n'],
+    ["a classic yarn alias", "yarn.lock", '"utils@npm:other@^1":\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/other/-/other-1.0.0.tgz"\n'],
+    ["a Berry yarn.lock", "yarn.lock", '"utils@npm:1.0.0":\n  version: 1.0.0\n  resolution: "utils@npm:1.0.0"\n'],
+    ["a Berry alias", "yarn.lock", '"utils@npm:other@^1":\n  version: 1.0.0\n  resolution: "other@npm:1.0.0"\n'],
+    ["a Berry git dependency", "yarn.lock", '"utils@https://github.com/o/utils.git":\n  version: 1.0.0\n  resolution: "utils@https://github.com/o/utils.git#commit=abc"\n'],
+    ["bun.lock", "bun.lock", '{\n  "packages": {\n    "utils": ["utils@1.0.0", "", {}, "sha512-a"],\n  }\n}\n'],
+    ["node_modules", "node_modules/utils/package.json", pkg({}, { name: "utils" })],
+  ])("in a workspace, a package recorded by %s is not lost, so a real fix closes", async (_name, path, text) => {
+    const fixed = { ...unlocked(stale("utils", member)), "src/a.ts": reworked("utils"), [path]: text };
     expect(await statuses(baseline(), [fixed])).toEqual(["resolved"]);
+  });
+
+  it.each<[string, string, string]>([
+    ["with no lockfile", "utils", "1.0.0"],
+    ["under the project's own scope", "@app/published", "1.0.0"],
+    ["declared as *", "utils", "*"],
+  ])("in a tree with one package.json, a dependency %s closes a real fix", async (_name, name, version) => {
+    const fixed = { "package.json": pkg({ [name]: version }, { name: "@app/web" }), "tsconfig.json": tilde, "src/a.ts": reworked(name), "src/fmt.ts": fmt };
+    expect(await statuses(baseline(), [fixed])).toEqual(["resolved"]);
+  });
+
+  it("in a tree with one package.json, still counts a folder dependency as lost", async () => {
+    expect(await statuses(baseline(), [{ "package.json": pkg({ utils: "file:../u" }), "src/a.ts": reworked("utils"), "src/fmt.ts": fmt }])).toEqual(["unverifiable"]);
+  });
+
+  // A lockfile is the audited project's text, so a reader that runs a pattern over it can backtrack without bound.
+  it.each<[string, string]>([
+    ["one long line", `${"utils@ ".repeat(20_000)}\n`],
+    ["blank lines", "\n".repeat(100_000)],
+  ])("reads a yarn.lock of %s without running a pattern over it", (_name, text) => {
+    const dir = tree({ ...unlocked(stale("utils", member)), "yarn.lock": text });
+    const reader = importReader(loadSources(dir), dir);
+    const exec = RegExp.prototype.exec;
+    let longest = 0;
+    RegExp.prototype.exec = function (this: RegExp, input: string) {
+      longest = Math.max(longest, input.length);
+      return exec.call(this, input);
+    };
+    try {
+      expect([...reader.lost(["src/a.ts"], false).gaps]).toEqual(["absent"]);
+    } finally {
+      RegExp.prototype.exec = exec;
+    }
+    expect(longest).toBeLessThan(10_000);
+  });
+
+  it("parses a lockfile once, however many findings and imports ask", () => {
+    const lock = JSON.stringify({ packages: { "node_modules/utils": { version: "1.0.0" }, "node_modules/other": { version: "1.0.0" } } });
+    const dir = tree({ ...stale("utils", member), "package.json": pkg({ utils: "1.0.0", other: "1.0.0" }), "package-lock.json": lock, "src/a.ts": 'import { a } from "utils";\nimport { b } from "other";\n' });
+    const parse = vi.spyOn(JSON, "parse");
+    for (let finding = 0; finding < 3; finding++) expect(importReader(loadSources(dir), dir).lost(["src/a.ts"], false).gaps.size).toBe(0);
+    expect(parse.mock.calls.filter(([text]) => text === lock)).toHaveLength(1);
+    parse.mockRestore();
   });
 
   const admin = (specifier: string): Files => ({ "src/c.ts": keyed["src/c.ts"]!.replace('"~/key"', JSON.stringify(specifier)) });
@@ -596,12 +657,21 @@ describe("the lost-import filter withholds on doubt (#3389)", () => {
     ["another workspace declares the same alias", apps(tilde, "~/key"), apps(noPaths, "~/key")],
     ["the path names a generated folder the tree holds", under(tilde, { ...admin("~/generated/key"), "src/generated/key.ts": keyed["src/key.ts"]! }), under(noPaths, { ...admin("~/generated/key"), "src/generated/key.ts": keyed["src/key.ts"]! })],
     ["a baseUrl import shares a built-in's name", under(paths({}), { ...admin("constants"), "constants.ts": keyed["src/key.ts"]! }), under(noPaths, { ...admin("constants"), "constants.ts": keyed["src/key.ts"]! })],
+    ["a baseUrl under src is gone and the name is a built-in's", under(JSON.stringify({ compilerOptions: { baseUrl: "src" } }), { ...admin("constants"), "src/constants.ts": keyed["src/key.ts"]! }), under(noPaths, { ...admin("constants"), "src/constants.ts": keyed["src/key.ts"]! })],
   ])("is lost when %s", async (_name, raised, lost) => {
     expect(await statuses(raisedOn(raised, KEYED), [raised, lost])).toEqual(["persistent", "unverifiable"]);
   });
 
   it.each([["a generated folder the tree does not hold", "~/generated/client"], ["a node: built-in", "node:constants"], ["a built-in no file is named for", "constants"]])("closes a real fix beside an import of %s", async (_name, specifier) => {
     const fixed = under(noPaths, { "src/c.ts": `import x from ${JSON.stringify(specifier)};\n${keyed["src/c.ts"]!.replace('"~/key"', '"./key"')}`, "src/key.ts": cleanKey });
+    expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
+  });
+
+  it.each<[string, string, Files]>([
+    ["with a baseUrl", tilde, {}],
+    ["beside lib/crypto.ts", noPaths, { "src/lib/crypto.ts": "export const x = 1;\n" }],
+  ])("closes a real fix beside an import of crypto %s", async (_name, config, extra) => {
+    const fixed = under(config, { "src/c.ts": `import x from "crypto";\n${keyed["src/c.ts"]!.replace('"~/key"', '"./key"')}`, "src/key.ts": cleanKey, ...extra });
     expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
   });
 

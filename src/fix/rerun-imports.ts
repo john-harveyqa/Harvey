@@ -22,7 +22,11 @@ const MODULE_EXTS = ["tsx", "ts", "jsx", "js", "mjs", "cjs", "mts", "cts"];
 // A bound on what one probe or lockfile read holds; a larger file counts as not there.
 const PROBE_MAX_BYTES = 32 * 1024 * 1024;
 // A dependency version that names a directory in the tree rather than a registry release.
-const LOCAL_VERSION = /^(?:workspace|file|link|portal):|^\*$/;
+const LOCAL_VERSION = /^(?:workspace|file|link|portal):/;
+// The same, or `*`, which a workspace tree also writes for a member.
+const MEMBER_VERSION = /^(?:workspace|file|link|portal):|^\*$/;
+// Folders whose package.json is never a workspace member.
+const NOT_MEMBER_FOLDERS = ["node_modules", ".git", ".next", ".turbo", ".vercel", ".svelte-kit"];
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 
 /** The value imports of a module: what a check can follow. Type-only imports are erased and skipped. */
@@ -49,58 +53,165 @@ function valueSpecifiers(sf: ts.SourceFile): ts.StringLiteralLike[] {
 
 const packageOf = (specifier: string): string => specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
 
-// The registry packages the tree's manifests declare. A name sharing a scope with a package of this
-// tree is left out: a renamed workspace member often keeps its old entry in a consumer's manifest.
-function registryPackages(files: readonly SourceInput[]): Set<string> {
+// The registry packages the tree's manifests declare. In a workspace, a name sharing a scope with a package of this
+// tree is left out: a renamed member often keeps its old entry in a consumer's manifest.
+function declaredPackages(files: readonly SourceInput[], workspace: boolean): Set<string> {
   const manifests: Record<string, unknown>[] = files.filter((f) => /(^|\/)package\.json$/.test(f.path)).flatMap((f) => { const m = parseJsonObject(f.text); return m ? [m] : []; });
-  const ownScopes = new Set(manifests.flatMap((m) => (typeof m.name === "string" && m.name.startsWith("@") ? [m.name.split("/")[0]!] : [])));
+  const ownScopes = new Set(workspace ? manifests.flatMap((m) => (typeof m.name === "string" && m.name.startsWith("@") ? [m.name.split("/")[0]!] : [])) : []);
+  const local = workspace ? MEMBER_VERSION : LOCAL_VERSION;
   return new Set(
     manifests
       .flatMap((m) => DEPENDENCY_FIELDS.flatMap((field) => Object.entries((m[field] ?? {}) as Record<string, unknown>)))
-      .filter(([name, version]) => !LOCAL_VERSION.test(String(version)) && !ownScopes.has(name.split("/")[0]!))
+      .filter(([name, version]) => !local.test(String(version)) && !ownScopes.has(name.split("/")[0]!))
       .map(([name]) => name),
   );
 }
 
-const lockfileRecords: Record<string, (text: string, name: string, quoted: string) => boolean> = {
-  "package-lock.json": (text, name) => {
-    const lock = parseJsonObject(text) as { packages?: Record<string, LockEntry>; dependencies?: Record<string, LockEntry> } | undefined;
-    const entries = Object.entries(lock?.packages ?? {}).filter(([at]) => at === `node_modules/${name}` || at.endsWith(`/node_modules/${name}`)).map(([, entry]) => entry);
-    if (entries.some((entry) => entry?.link)) return false;
-    return [...entries, lock?.dependencies?.[name]].some((entry) => typeof entry?.resolved === "string" && /^https?:/.test(entry.resolved));
-  },
-  // A registry entry's key is the name and a version number; a folder or workspace copy is keyed `file:` or `link:`.
-  "pnpm-lock.yaml": (text, _name, quoted) => !new RegExp(`^ {6}'?${quoted}'?:\\r?\\n(?: {8}specifier:.*\\n)? {8}version: link:`, "m").test(text) && new RegExp(`^ {2}'?/?${quoted}[@/]\\d`, "m").test(text),
-  // Berry records `resolution: "name@npm:…"`; the classic format a `resolved` URL under the entry's header.
-  "yarn.lock": (text, _name, quoted) =>
-    new RegExp(`^\\s+resolution: "${quoted}@npm:`, "m").test(text)
-    || text.split(/\r?\n\r?\n/).some((block) => new RegExp(`^(?:.*[ "])?"?${quoted}@[^\\n]*:\\r?$`, "m").test(block) && /^ {2}resolved "https?:/m.test(block)),
-};
-type LockEntry = { resolved?: unknown; link?: unknown } | undefined;
+// The lockfile readers split on newlines and compare with string methods only: a lockfile is the audited project's
+// text, and a pattern that backtracks over it can hold a run for hours.
+interface Recorded {
+  registry: Set<string>;
+  /** Names the lockfile ties to a folder of the tree. */
+  local: Set<string>;
+}
 
-// GitLab #3389: a name alone does not show a package comes from a registry, since a renamed workspace member keeps
-// its old entry. An installed copy under node_modules or a lockfile's registry record does.
+const LOCAL_PROTOCOLS = ["workspace:", "file:", "link:", "portal:"];
+const isLocal = (value: string): boolean => LOCAL_PROTOCOLS.some((protocol) => value.startsWith(protocol));
+const unquoted = (value: string): string => (value.length > 1 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0] ? value.slice(1, -1) : value);
+/** The package name before the range or version of `name@range`. */
+const nameOf = (entry: string): string => {
+  const at = entry.indexOf("@", 1);
+  return at < 0 ? entry : entry.slice(0, at);
+};
+
+function npmRecords(text: string, out: Recorded): void {
+  const lock = parseJsonObject(text) as { packages?: Record<string, LockEntry>; dependencies?: Record<string, LockEntry> } | undefined;
+  const add = (name: string, entry: LockEntry): void => {
+    const from = [entry?.resolved, entry?.version].filter((value): value is string => typeof value === "string");
+    if (entry?.link || from.some(isLocal)) out.local.add(name);
+    else if (from.length > 0) out.registry.add(name);
+  };
+  for (const [at, entry] of Object.entries(lock?.packages ?? {})) {
+    const nested = at.lastIndexOf("node_modules/");
+    if (nested >= 0) add(at.slice(nested + "node_modules/".length), entry);
+  }
+  for (const [name, entry] of Object.entries(lock?.dependencies ?? {})) add(name, entry);
+}
+type LockEntry = { resolved?: unknown; version?: unknown; link?: unknown } | undefined;
+
+// Registry entries are keyed by name and version (`name@1.0.0:`, `/name/1.0.0:`); a dependency listed with any other
+// version than a folder's (an alias, a git source) is recorded under the name it was declared by.
+function pnpmRecords(text: string, out: Recorded): void {
+  let listed: number | undefined;
+  let named: { indent: number; name: string } | undefined;
+  const record = (name: string, value: string): void => void (isLocal(value) ? out.local : out.registry).add(name);
+  for (const line of text.split("\n")) {
+    const body = line.trim();
+    if (body === "") continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 2 && body.endsWith(":")) {
+      const key = unquoted(body.slice(0, -1));
+      const entry = key.startsWith("/") ? key.slice(1) : key;
+      const at = entry.indexOf("@", 1);
+      const slash = entry.indexOf("/", entry.startsWith("@") ? entry.indexOf("/") + 1 : 0);
+      const end = at >= 0 ? at : slash;
+      const first = end >= 0 ? entry[end + 1] : undefined;
+      if (first !== undefined && first >= "0" && first <= "9") out.registry.add(entry.slice(0, end));
+    }
+    if (body === "dependencies:" || body === "devDependencies:" || body === "optionalDependencies:") {
+      listed = indent;
+      continue;
+    }
+    if (listed !== undefined && indent <= listed) listed = undefined;
+    if (listed === undefined) continue;
+    const colon = body.indexOf(": ");
+    if (indent === listed + 2) {
+      named = body.endsWith(":") ? { indent, name: unquoted(body.slice(0, -1)) } : undefined;
+      if (colon > 0) record(unquoted(body.slice(0, colon)), unquoted(body.slice(colon + 2)));
+    } else if (named && indent === named.indent + 2 && body.startsWith("version: ")) record(named.name, unquoted(body.slice("version: ".length)));
+  }
+}
+
+// Classic and Berry: a header at no indent names the entry, and `resolved` or `resolution` below says where from.
+function yarnRecords(text: string, out: Recorded): void {
+  let names: string[] = [];
+  for (const line of text.split("\n")) {
+    const body = line.trim();
+    if (body === "") continue;
+    if (line[0] !== " ") {
+      names = body.endsWith(":") ? body.slice(0, -1).split(", ").map((entry) => nameOf(unquoted(entry))) : [];
+    } else if (body.startsWith("resolved ")) {
+      const from = unquoted(body.slice("resolved ".length));
+      for (const name of names) (isLocal(from) ? out.local : out.registry).add(name);
+    } else if (body.startsWith("resolution: ")) {
+      const resolution = unquoted(body.slice("resolution: ".length));
+      const name = nameOf(resolution);
+      const local = isLocal(resolution.slice(name.length + 1));
+      for (const each of [...names, name]) (local ? out.local : out.registry).add(each);
+    }
+  }
+}
+
+// bun.lock writes one package to a line: `"name": ["name@1.0.0", …`.
+function bunRecords(text: string, out: Recorded): void {
+  for (const line of text.split("\n")) {
+    const body = line.trim();
+    if (body[0] !== '"') continue;
+    const close = body.indexOf('"', 1);
+    const open = close < 0 ? -1 : body.indexOf('["', close);
+    const end = open < 0 ? -1 : body.indexOf('"', open + 2);
+    if (end < 0) continue;
+    const spec = body.slice(open + 2, end);
+    (isLocal(spec.slice(nameOf(spec).length + 1)) ? out.local : out.registry).add(body.slice(1, close));
+  }
+}
+
+const LOCKFILE_READERS: Record<string, (text: string, out: Recorded) => void> = {
+  "package-lock.json": npmRecords,
+  "npm-shrinkwrap.json": npmRecords,
+  "pnpm-lock.yaml": pnpmRecords,
+  "yarn.lock": yarnRecords,
+  "bun.lock": bunRecords,
+};
+
+// Read once and shared by every finding of a run; an edited lockfile no longer equals the text it was read from.
+const lastRead = new Map<string, { text: string; names: Set<string> }>();
+function registryNames(path: string, file: string, text: string): Set<string> {
+  const held = lastRead.get(path);
+  if (held?.text === text) return held.names;
+  const out: Recorded = { registry: new Set(), local: new Set() };
+  LOCKFILE_READERS[file]!(text, out);
+  const names = new Set([...out.registry].filter((name) => !out.local.has(name)));
+  lastRead.set(path, { text, names });
+  return names;
+}
+
+// GitLab #3389: in a workspace a name alone does not show a package comes from a registry, since a renamed member keeps
+// its old entry. An installed copy under node_modules or a lockfile's record does.
 function registryEvidence(targetDir: string): (from: string, name: string) => boolean {
-  const locks = new Map<string, string | undefined>();
-  const read = (path: string): string | undefined => {
-    if (!locks.has(path)) locks.set(path, readCitedTextInside(targetDir, path, PROBE_MAX_BYTES));
-    return locks.get(path);
+  const read = new Map<string, string | undefined>();
+  const textOf = (path: string): string | undefined => {
+    if (!read.has(path)) read.set(path, readCitedTextInside(targetDir, path, PROBE_MAX_BYTES));
+    return read.get(path);
   };
   const installed = (dir: string, name: string): boolean => {
     const path = posix.join(dir, "node_modules", name);
     // A workspace member is a link out of node_modules; a registry copy's real path stays inside one.
-    return read(posix.join(path, "package.json")) !== undefined && relative(realpathSync.native(targetDir), realpathSync.native(join(targetDir, path))).split(sep).includes("node_modules");
+    return textOf(posix.join(path, "package.json")) !== undefined && relative(realpathSync.native(targetDir), realpathSync.native(join(targetDir, path))).split(sep).includes("node_modules");
+  };
+  const locks = new Map<string, Set<string> | undefined>();
+  const locked = (path: string, file: string): Set<string> | undefined => {
+    if (!locks.has(path)) {
+      const text = textOf(path);
+      locks.set(path, text === undefined ? undefined : registryNames(join(targetDir, path), file, text));
+    }
+    return locks.get(path);
   };
   return (from, name) => {
-    const quoted = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const above = from.split("/").slice(0, -1);
     for (;;) {
       const dir = above.join("/");
-      if (installed(dir, name)) return true;
-      for (const [file, records] of Object.entries(lockfileRecords)) {
-        const text = read(posix.join(dir, file));
-        if (text !== undefined && records(text, name, quoted)) return true;
-      }
+      if (installed(dir, name) || Object.keys(LOCKFILE_READERS).some((file) => locked(posix.join(dir, file), file)?.has(name))) return true;
       if (above.pop() === undefined) return false;
     }
   };
@@ -113,22 +224,32 @@ export function importReader(files: readonly SourceInput[], targetDir: string) {
   const texts = new Map(files.map((f) => [f.path, f.text]));
   const paths = new Set(texts.keys());
   const aliases = collectPathAliases([...files]);
-  const external = registryPackages(files);
   const fromRegistry = registryEvidence(targetDir);
   // Another workspace's alias answers nothing for this file: resolveImport's repo-wide last resort would hide a removed one.
   const own = (from: string): PathAlias[] => aliases.filter((a) => a.scope === "" || from.startsWith(`${a.scope}/`));
   const resolve = (from: string, specifier: string): string | undefined => resolveImport(from, specifier, paths, own(from));
   // The resolver's own candidate paths, asked of the disk; a link out of the checkout answers nothing.
   const onDisk = { has: (path: string) => paths.has(path) || readCitedTextInside(targetDir, path, PROBE_MAX_BYTES) !== undefined } as Set<string>;
-  // True when the finished walk of the tree found no entry by any of these names.
-  const absent = new Map<string, boolean>();
-  const nowhere = (names: string[]): boolean => {
+  // Every entry by any of these names; undefined when the walk of the tree did not finish.
+  const walks = new Map<string, string[] | undefined>();
+  const entries = (names: string[], skipFolders: string[]): string[] | undefined => {
     const key = names.join("/");
-    if (!absent.has(key)) {
-      const walk = findEntriesNamed(targetDir, names, { skipFolders: ["node_modules", ".git"] });
-      absent.set(key, walk.complete && walk.found.length === 0);
+    if (!walks.has(key)) {
+      const walk = findEntriesNamed(targetDir, names, { skipFolders });
+      walks.set(key, walk.complete ? walk.found : undefined);
     }
-    return absent.get(key)!;
+    return walks.get(key);
+  };
+  // Where a baseUrl would plausibly point: the root, a folder holding a tsconfig or package.json, and its src folder.
+  const bases = new Set([...files.filter((f) => /(^|\/)(?:package|[jt]sconfig(?:\.[\w.-]+)?)\.json$/.test(f.path)).map((f) => posix.dirname(f.path)), "."].flatMap((dir) => [dir, posix.join(dir, "src")]));
+  // Only a second package.json makes a workspace, where a declared name may be a member that was renamed.
+  let declared: { workspace: boolean; names: Set<string> } | undefined;
+  const isExternal = (from: string, name: string): boolean => {
+    if (!declared) {
+      const workspace = entries(["package.json"], NOT_MEMBER_FOLDERS)?.length !== 1;
+      declared = { workspace, names: declaredPackages(files, workspace) };
+    }
+    return declared.names.has(name) && (!declared.workspace || fromRegistry(from, name));
   };
   const classify = (from: string, specifier: string): ImportGap | undefined => {
     if (resolve(from, specifier) !== undefined || NEVER_A_MODULE.test(specifier)) return undefined;
@@ -138,15 +259,14 @@ export function importReader(files: readonly SourceInput[], targetDir: string) {
     if (dotted && (beside === ".." || beside.startsWith("../"))) return "absent";
     if (resolveImport(from, specifier, onDisk, own(from)) !== undefined) return "unread";
     const generated = specifier.match(GENERATED);
-    if (generated && nowhere(generated)) return undefined;
+    if (generated && entries(generated, ["node_modules", ".git"])?.length === 0) return undefined;
     if (dotted) return "absent";
     if (isBuiltin(specifier)) {
       const name = specifier.split("/")[0]!;
-      if (!own(from).some((a) => a.kind === "base-url") && nowhere([name, ...MODULE_EXTS.map((ext) => `${name}.${ext}`)])) return undefined;
-      return "absent";
+      const found = entries([name, ...MODULE_EXTS.map((ext) => `${name}.${ext}`)], ["node_modules", ".git"]);
+      return found?.every((path) => !bases.has(posix.dirname(path))) ? undefined : "absent";
     }
-    const name = packageOf(specifier);
-    return external.has(name) && fromRegistry(from, name) ? undefined : "absent";
+    return isExternal(from, packageOf(specifier)) ? undefined : "absent";
   };
   // A probe that fails (a name too long for the file system, a NUL, no permission) proves nothing, so the import is lost.
   const gap = (from: string, specifier: string): ImportGap | undefined => {
