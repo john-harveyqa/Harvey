@@ -419,7 +419,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     expect(JSON.parse(readFileSync(sidecar, "utf8"))).toMatchObject({ target: repo, unreadable: ["locked/", "src/b.ts"], notRegular: [], outsideTarget: [], unresolved: [] });
-    expect(run.stdout).toContain("list 1 folder or to read 1 file");
+    expect(run.stdout).toContain("list 1 folder or read 1 file");
   });
 
   it.skipIf(canListMode000)("reaches the M6 row, a not-assessed finding and the rendered report for an unreadable file, with no machine path", async () => {
@@ -575,7 +575,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       expect(run.status, run.stderr).toBe(0);
       const notes = readFileSync(out, "utf8").split("\n").filter((line) => line.startsWith("**NOT REVIEWED**"));
       expect(notes).toHaveLength(2);
-      expect(notes[0]).toContain("list 1 folder or to read 1 file");
+      expect(notes[0]).toContain("list 1 folder or read 1 file");
       expect(notes[1]).toContain("1 file under the target (src/p.ts) is not regular");
     });
   });
