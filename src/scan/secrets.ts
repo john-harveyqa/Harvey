@@ -435,7 +435,7 @@ export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], sco
             ? " Reported at Low: the value is a replace-me placeholder (GitLab #1715)."
             : "";
       const low = docContext || nonShipping || placeholder;
-      const unconfirmed = tier === "none" && !low && !connectToHost.includes(r.DetectorName ?? "") && DISTINCTIVE_CREDENTIAL_SHAPES[r.DetectorName ?? ""]?.test(r.Raw ?? "") !== true;
+      const unconfirmed = tier === "none" && !low && !connectToHost.includes(r.DetectorName ?? "") && !(Object.hasOwn(DISTINCTIVE_CREDENTIAL_SHAPES, r.DetectorName ?? "") && DISTINCTIVE_CREDENTIAL_SHAPES[r.DetectorName!]!.test(r.Raw ?? ""));
       return mechanicalFinding({
         id: `SEC-TH-UNTESTED-${scope}-${i + 1}`,
         title: `Credential found, not tested: ${detector}`,
@@ -964,7 +964,8 @@ function runTruffleHogPasses(target: string, source: "filesystem" | "git", tier:
     if (!pass.untested && tier !== "none" && run.started) {
       recordEgress("credential-test", tier);
       if (run.failure) recordEgress("credential-unfinished", `${source}:${target}`);
-      recordEgress("credential-confirmed", ...run.results.filter((r) => r.Verified).map((r) => JSON.stringify([source, r.DetectorName, r.SourceMetadata?.Data])));
+      // One item per verified result, as the findings are counted: two keys on one line share detector, file and line.
+      recordEgress("credential-confirmed", ...run.results.filter((r) => r.Verified).map((_, at) => JSON.stringify([source, target, at])));
     }
     if (run.failure) return { verified, untested, failure: run.failure };
     if (pass.untested) untested.push(...run.results);

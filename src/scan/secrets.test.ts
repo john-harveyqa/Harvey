@@ -551,6 +551,25 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     });
   });
 
+  // Review 286-R2-1: the confirmed count is the count of verified rows, two keys on one line included, in both passes.
+  it.each(["free", "paid"] as const)("an agreed %s run counts confirmed matches as it counts verified rows", (verificationTier) => {
+    withTree((dir) => {
+      execFileSync("git", ["init", "-q", dir]);
+      const inner = vi.mocked(spawnSync).getMockImplementation()!;
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog" || !args.includes("--only-verified")) return inner(bin, args, opts as never);
+        const at = { file: "bundle.min.js", line: 1 };
+        const data = args.includes("git") ? { Git: { ...at, commit: "abc123" } } : { Filesystem: at };
+        const hits = ["first", "second"].map((Raw) => JSON.stringify({ DetectorName: "Stripe", Verified: true, Raw, SourceMetadata: { Data: data } }));
+        return { status: 0, signal: null, stdout: `${hits.join("\n")}\n`, stderr: "", pid: 1, output: [] };
+      }) as never);
+      resetEgress();
+      const rows = scanSecrets(dir, dir, undefined, { verificationTier }).filter((f) => f.title.startsWith("Verified secret:"));
+      expect(rows.map((f) => f.location.split("]")[0])).toEqual(["[source", "[source", "[git-history", "[git-history"]);
+      expect(egressSentences(egressSnapshot(), true)[0]).toContain(`This run confirmed ${rows.length} matches as working.`);
+    });
+  });
+
   it("only an explicit \"paid\" verifies connect-to-host detectors", () => {
     withTree((dir) => {
       resetEgress();
