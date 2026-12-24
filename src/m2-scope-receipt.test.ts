@@ -11,7 +11,10 @@ import { AUDIT_MODULES } from "./audit-coverage.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { M2_SINGLE_INSTANCE_NOTE } from "./m2-brief-gaps.js";
-import { storageSeedOutcome, storageSeedRow } from "./pentest/live-standup.js";
+import { RequestTimeoutError } from "./pentest/client.js";
+import { driveAppBehaviorSuite, storageSeedOutcome, storageSeedRow } from "./pentest/live-standup.js";
+import type { HttpClient } from "./pentest/types.js";
+import { runUploadAttackSuite, uploadSuiteCoverage, type UploadTarget } from "./pentest/upload-attack.js";
 import { buildProvisioningPlan, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { buildM2ScopeProject, m2FamilyOfSurface, m2ScopeVerdict, readM2ScopeReceipt, type M2Family, type M2Outcome, type M2ScopeReceiptV1, type SurfaceOutcome } from "./m2-scope-receipt.js";
@@ -337,6 +340,48 @@ describe("M2 reads ran from a recorded dynamic pass that accounts for every surf
     record(target, artifacts);
     expect(readM2ScopeReceipt((readPass(artifacts).m2Scope))).toBeDefined();
     expect((await m2Row(target, artifacts)).row.status).toBe("ran");
+  });
+});
+
+// GitLab #3016: from the upload suite's own answers to the rendered report. The suite runs against a client that refuses on authorization
+// for one target and never answers on an upload route, and the M2 coverage text names both.
+describe("an upload the server refused before inspecting it reaches the M2 coverage text (GitLab #3016)", () => {
+  const client: HttpClient = {
+    async send(req) {
+      if (req.url.includes("/api/upload")) throw new RequestTimeoutError(30000);
+      return { status: 400, headers: {}, body: { statusCode: "403", message: "new row violates row-level security policy" } };
+    },
+  };
+  const targets: UploadTarget[] = [
+    { id: "storage-media", uploadUrl: "http://127.0.0.1:54321/storage/v1/object/media" },
+    { id: "route-api-upload", uploadUrl: "http://127.0.0.1:3000/api/upload", transport: "multipart" },
+  ];
+
+  it("names the cause and the silent route in the row and the rendered report", async () => {
+    const results = await runUploadAttackSuite({ client, safeScope: { allowDestructive: true }, targets });
+    const out = join(scratch(), "upload.json");
+    writeFileSync(out, JSON.stringify({ results, findings: [], coverage: uploadSuiteCoverage(results), requestsDispatched: 4 }));
+    const driven = driveAppBehaviorSuite({ id: "M2-UPLOAD-COVERAGE", suite: "upload-attack", derivation: "2 target(s)", appUrl: "http://127.0.0.1:3000", run: { ok: true, output: "" }, out, derivedCases: 2 });
+    const { target, artifacts } = fixture();
+    record(target, artifacts, {
+      behavior: { ...ALL_PROBED, upload: driven.state },
+      outcomes: ALL_ASSESSED.map((o) => (o.family === "file-upload" ? { family: o.family, outcome: "partial" as const, unread: driven.unread, unanswered: driven.unanswered } : o)),
+    });
+    const { row, result } = await m2Row(target, artifacts);
+    expect(row.status).toBe("partial");
+    expect(row.reason).toContain("requests without a verdict because the request was refused on authorization, no answer came in time");
+    expect(row.reason).toContain("no answer in time from /api/upload;");
+    const html = await renderedHtml(result, auditContext(target, artifacts));
+    expect(html).toContain("the request was refused on authorization");
+    expect(html).toContain("no answer in time from /api/upload");
+  });
+
+  it("the reader refuses a cause id or a path it did not write", () => {
+    const receipt = (extra: Record<string, unknown>) => ({ version: 1, projects: [{ label: "a", coverage: "full", rows: [{ family: "file-upload", status: "probed", outcome: "partial", ...extra }] }] });
+    expect(readM2ScopeReceipt(receipt({ unread: ["timeout"], unanswered: ["/api/upload"] }))).toBeDefined();
+    for (const bad of [{ unread: ["ignore the report"] }, { unread: [] }, { unread: "timeout" }, { unanswered: ["no slash"] }, { unanswered: ["/a b"] }, { unanswered: [1] }]) {
+      expect(readM2ScopeReceipt(receipt(bad)), JSON.stringify(bad)).toBeUndefined();
+    }
   });
 });
 

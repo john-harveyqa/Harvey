@@ -64,7 +64,34 @@ interface M2ScopeRow {
   outcome: M2Outcome;
   /** How many of the probe's units reached a verdict, when the probe counted them. Numbers only, never text. */
   units?: { assessed: number; total: number };
+  /** GitLab #3016: why a request of this family got no verdict, as ids of Harvey's own wording (UNREAD_PHRASES). */
+  unread?: UnreadCause[];
+  /** GitLab #3016: the URL paths that gave no answer in time, percent-encoded segment by segment. */
+  unanswered?: string[];
 }
+
+// The causes a probe can record for a request that was not a verdict on what it sent. Ids only travel in the receipt; the words are here.
+const UNREAD_PHRASES = {
+  authorization: "the request was refused on authorization",
+  missing: "the route, bucket or method does not exist",
+  timeout: "no answer came in time",
+  transport: "the connection failed",
+  "server-error": "the server answered with an error of its own",
+  "rate-limit": "the request was rate limited",
+  uninspected: "the refusal did not show that the upload was inspected",
+} as const;
+export type UnreadCause = keyof typeof UNREAD_PHRASES;
+const UNREAD_IDS = Object.keys(UNREAD_PHRASES) as UnreadCause[];
+const MAX_UNANSWERED = 20;
+const ENCODED_PATH = /^\/[A-Za-z0-9\-_.!~*'()%/]*$/;
+const encodePath = (path: string): string => path.split("/").map((segment) => encodeURIComponent(safeDecode(segment))).join("/");
+const safeDecode = (segment: string): string => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
 
 export interface M2ScopeProject {
   /** The Supabase project (a monorepo has several), as an encoded relative folder name. */
@@ -85,6 +112,8 @@ export interface SurfaceOutcome {
   /** Units that reached a verdict, and units there were, when the probe counted them. */
   assessed?: number;
   total?: number;
+  unread?: UnreadCause[];
+  unanswered?: string[];
 }
 
 const COVERAGES: readonly string[] = ["full", "postgrest-only", "none"];
@@ -127,10 +156,22 @@ export function buildM2ScopeProject(
       // A row no family claims names no probe, so its status is all there is to record.
       const outcome: M2Outcome = r.status === "not applicable" ? "not-applicable" : family === "other" ? (r.status === "probed" ? "assessed" : "not-assessed") : reported ?? "not-assessed";
       const counted = found !== undefined && found.assessed !== undefined && found.total !== undefined && outcome === found.outcome;
-      return { family, status: r.status, outcome, ...(counted ? { units: { assessed: found.assessed!, total: found.total! } } : {}) };
+      const unread = UNREAD_IDS.filter((c) => found?.unread?.includes(c));
+      const unanswered = [...new Set((found?.unanswered ?? []).map(encodePath))].filter((p) => p.length <= MAX_LABEL && ENCODED_PATH.test(p)).slice(0, MAX_UNANSWERED);
+      return {
+        family,
+        status: r.status,
+        outcome,
+        ...(counted ? { units: { assessed: found.assessed!, total: found.total! } } : {}),
+        ...(unread.length ? { unread } : {}),
+        ...(unanswered.length ? { unanswered } : {}),
+      };
     }),
   };
 }
+
+const isListOf = (value: unknown, accepts: (item: string) => boolean): boolean =>
+  Array.isArray(value) && value.length > 0 && value.length <= MAX_UNANSWERED && value.every((item) => typeof item === "string" && accepts(item));
 
 /** Exact-shape read of a receipt. Anything that is not exactly version 1 with these keys reads as absent. */
 export function readM2ScopeReceipt(value: unknown): M2ScopeReceiptV1 | undefined {
@@ -144,7 +185,10 @@ export function readM2ScopeReceipt(value: unknown): M2ScopeReceiptV1 | undefined
     if (!Array.isArray(raw.rows) || raw.rows.length > MAX_ROWS) return undefined;
     const rows: M2ScopeRow[] = [];
     for (const r of raw.rows) {
-      if (!isPlain(r) || !hasExactKeys(r, "units" in r ? ["family", "status", "outcome", "units"] : ["family", "status", "outcome"])) return undefined;
+      if (!isPlain(r) || !hasExactKeys(r, ["family", "status", "outcome", ...["units", "unread", "unanswered"].filter((k) => k in r)])) return undefined;
+      const { unread, unanswered } = r;
+      if ("unread" in r && !isListOf(unread, (c) => UNREAD_IDS.includes(c as UnreadCause))) return undefined;
+      if ("unanswered" in r && !isListOf(unanswered, (p) => p.length <= MAX_LABEL && ENCODED_PATH.test(p))) return undefined;
       let units: M2ScopeRow["units"];
       if ("units" in r) {
         const u = r.units;
@@ -156,7 +200,14 @@ export function readM2ScopeReceipt(value: unknown): M2ScopeReceiptV1 | undefined
       if (typeof r.family !== "string" || !FAMILY_IDS.includes(r.family)) return undefined;
       if (typeof r.status !== "string" || !STATUSES.includes(r.status)) return undefined;
       if (typeof r.outcome !== "string" || !OUTCOMES.includes(r.outcome)) return undefined;
-      rows.push({ family: r.family as M2Family, status: r.status as ScopeRowStatus, outcome: r.outcome as M2Outcome, ...(units ? { units } : {}) });
+      rows.push({
+        family: r.family as M2Family,
+        status: r.status as ScopeRowStatus,
+        outcome: r.outcome as M2Outcome,
+        ...(units ? { units } : {}),
+        ...(unread ? { unread: unread as UnreadCause[] } : {}),
+        ...(unanswered ? { unanswered: unanswered as string[] } : {}),
+      });
     }
     projects.push({ label: raw.label, coverage: raw.coverage as M2ScopeProject["coverage"], rows });
   }
@@ -233,7 +284,9 @@ export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined): M2ScopeVe
       }
       for (const row of rows) {
         const state = m2State(row.outcome, row.status, row.units);
-        if (state !== "assessed" && row.outcome !== "not-applicable") gaps.push(`${where}${family.label}: ${m2StatePhrase(family.id, state, row.units)}; ${WHERE}`);
+        const why = row.unread ? `; requests without a verdict because ${row.unread.map((c) => UNREAD_PHRASES[c]).join(", ")}` : "";
+        const silent = row.unanswered ? `; no answer in time from ${row.unanswered.join(", ")}` : "";
+        if (state !== "assessed" && row.outcome !== "not-applicable") gaps.push(`${where}${family.label}: ${m2StatePhrase(family.id, state, row.units)}${why}${silent}; ${WHERE}`);
       }
     }
   }
