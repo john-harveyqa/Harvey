@@ -790,9 +790,11 @@ export const EFFECTIVENESS_FALLBACK = {
   limit: `A further limit on what this row establishes ${KEPT_INTERNALLY}`,
 } as const;
 
+// These two are stored in the section, so its own check reads them: they must pass isPlainClientText themselves. The
+// words they replace are in Harvey's result only, not in the engagement document.
 const UNSCORED_FALLBACK = {
-  name: "A detector this report has no plain-language name for",
-  why: `The reason why this detector is not scored ${KEPT_INTERNALLY}`,
+  name: "A detector this report has no plain name for",
+  why: "The reason why this detector is not scored is in Harvey's own result, and it has no plain wording for this report.",
 };
 
 const NO_PRODUCER_WORDS = {

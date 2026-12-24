@@ -405,6 +405,28 @@ describe("the client report names every detector that was not scored", () => {
     expect(withheld(sectionOf((a) => { (a.cells[1]!.coverage as ReturnType<typeof cover>).scored = 1; })).reasonCode).toBe("effectiveness-result-incomplete");
   });
 
+  // PR 282 security review: the stand-in sentences were refused by the check they exist to satisfy, so one name or
+  // reason without plain words withheld the whole section. Several cells in one section, name and reason both ways.
+  it("a detector whose name or reason has no plain words costs that one sentence, not the section", () => {
+    const real = { ...unscored("real"), name: "detector:hook-deps", why: "Run pnpm verify, see #3420." };
+    const section = delivered(sectionOf((a) => {
+      const at = (cell: string) => a.cells.find((c) => `${String(c.module)}/${String(c.tier)}` === cell)!;
+      Object.assign(at("M7/free"), { coverage: cover(1, { ...unscored("named"), name: real.name }, { ...unscored("explained"), why: real.why }) });
+      Object.assign(at("M1/connected"), { coverage: cover(1, real) });
+      Object.assign(at("M3/free"), { coverage: cover(3, { ...unscored("part", false), name: real.name, why: real.why }) });
+    }));
+    const held = (at: string) => section.cells.find((cell) => `${cell.module}/${cell.tier}` === at)!.coverage!.unscored;
+    const name = "A detector this report has no plain name for", why = "The reason why this detector is not scored is in Harvey's own result, and it has no plain wording for this report.";
+    expect(held("M7/free")).toEqual([{ name, part: false, why: "No planted example exists for named." }, { name: "Seeded check explained", part: false, why }]);
+    expect(held("M1/connected")).toEqual([{ name, part: false, why }]);
+    expect(held("M3/free")).toEqual([{ name, part: true, why }]);
+    const page = buildHtml(doc({ effectiveness: section }));
+    expect(reconcileEffectivenessHtml(section, coverage, page)).toMatchObject({ ok: true, errors: [] });
+    expect(visible(frontHtml(page))).toContain(`Not scored: ${name}; Seeded check explained.`);
+    expect(visible(appendixHtml(page)).replace(/&#39;/g, "'")).toContain(`${name} : ${why}`);
+    for (const internal of [real.name, "pnpm verify", "#3420"]) expect(page).not.toContain(internal);
+  });
+
   it("a section retained from before detectors were counted is still admitted, and says what its states leave out", () => {
     const retained = clone(delivered(sectionOf()));
     for (const cell of retained.cells) delete cell.coverage;

@@ -1,10 +1,11 @@
 // GitLab #3420 — every registered detector is scored or named with its own reason, "scored" is derived from the
 // findings that satisfied planted examples, and an exemption the tree contradicts fails.
 
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
 import { cellCoverage, coverageProblems, exemptionProblems, familyCredits, findingAttributor, scoredProducerVerdict } from "./effectiveness-coverage.js";
-import { buildExemptions, effectivenessProducerBindings, exemptionCadenceProblems, familyIdentity } from "./effectiveness-registry.js";
+import { buildExemptions, effectivenessProducerBindings, exemptionCadenceProblems, familyIdentity, patternMatches } from "./effectiveness-registry.js";
 import { isPlainClientText } from "./effectiveness-report.js";
 import { buildEffectivenessResult, validateEffectivenessResult, type EffectivenessResult } from "./effectiveness-result.js";
 import type { EffectivenessExemption, ProducerTier, ProductionProducerBinding } from "./effectiveness-schema.js";
@@ -152,6 +153,53 @@ describe("scored is derived from the findings that satisfied planted examples", 
         expect(unscoredFalsifier(entry, tier)).toContain(`--scored-producer ${entry.producerId} --tier ${tier}`);
         expect(exit(entry.producerId, tier), `${entry.producerId} ${tier}`).toBe(1);
       }
+    }
+  });
+});
+
+// PR 282 review, 282-R1-1: reasons said no planted example exists, from one application's answer key, while the sample
+// application behind the public report plants several. Its recorded run is evidence no scorer reads, so it can hold the
+// reasons to account: where it holds a finding of an unscored detector, the reason's claim says so, and nowhere else.
+describe("a reason is held to the sample application as well as to the scored ones", () => {
+  type Finding = { id: string; taxonomy: string };
+  let shown: { finding: Finding; owner: ReturnType<ReturnType<typeof findingAttributor>> }[], key: string;
+  beforeEach(() => {
+    if (shown) return;
+    const attribute = findingAttributor(ROOT, bindings);
+    shown = (JSON.parse(readFileSync("report-template/sample-capture.json", "utf8")) as { rows: { finding: Finding }[] }).rows.map(({ finding }) => ({ finding, owner: attribute(finding) }));
+    key = readFileSync("targets/sample-app/ANSWER-KEY.md", "utf8");
+  });
+  const familiesOf = (entry: UnscoredProducer) => bindings.filter((b) => b.id === entry.producerId).flatMap((b) => b.findingFamilies.filter((f) => f.kind === "finding" && (entry.families?.includes(f.taxonomyPattern) ?? true)));
+  /** The sample's findings that are this entry's, by attribution or by the id its family registers: a live probe's finding may carry another taxonomy than the registered one. */
+  const holds = (entry: UnscoredProducer): Finding[] => {
+    const families = familiesOf(entry), ids = new Set(families.map((f) => familyIdentity(entry.producerId, f)));
+    return shown.filter(({ finding, owner }) => (owner?.producerId === entry.producerId ? ids.has(owner.familyId) : families.some((f) => patternMatches(f.idPattern, finding.id)))).map(({ finding }) => finding);
+  };
+  /** An id the sample's answer key spells out, for a probe added after the recorded run. */
+  const keyed = (entry: UnscoredProducer): boolean => familiesOf(entry).some((f) => f.idPattern.endsWith("*") && !f.idPattern.includes("|") && key.includes(`\`${f.idPattern.slice(0, -1)}`));
+  const problems = (entries: readonly UnscoredProducer[]): string[] => entries.flatMap((entry) => {
+    const found = holds(entry), says = entry.claim.includes("targets/sample-app");
+    if (found.length > 0 && !says) return [`${entry.producerId}: the sample application's run holds ${found[0]!.id}, and the claim does not say so`];
+    return says && found.length === 0 && !keyed(entry) ? [`${entry.producerId}: the claim cites targets/sample-app, and its run and answer key hold no such finding`] : [];
+  });
+
+  it("holds for every reason, over detectors the sample shows and detectors it does not", () => {
+    expect(problems(UNSCORED_PRODUCERS)).toEqual([]);
+    const held = UNSCORED_PRODUCERS.filter((entry) => holds(entry).length > 0).map((entry) => entry.producerId);
+    expect(held).toEqual(expect.arrayContaining(["m2:graphql", "m2:powered-by", "m2:auth-and-session-suites", "m2:storage", "detector:hook-deps", "mutation:no-coverage"]));
+    expect(held).not.toContain("detector:prisma-app-perf");
+  });
+
+  it("fails on the claims the review found, and on one that cites the sample for something it does not hold", () => {
+    const old: Record<string, string> = {
+      "m2:graphql": "no answer key names a GraphQL defect on a recorded target",
+      "m2:powered-by": "no answer-key row names the header and no pass records it",
+      "m2:auth-and-session-suites": "no answer-key row names an auth-attack or session class",
+      "detector:prisma-app-perf": "targets/sample-app plants one",
+    };
+    const edited = UNSCORED_PRODUCERS.map((entry) => (old[entry.producerId] ? { ...entry, claim: old[entry.producerId]! } : entry));
+    for (const entries of [edited, [...edited].reverse()]) {
+      expect(problems(entries).map((p) => p.split(": ")[0]).sort()).toEqual(Object.keys(old).sort());
     }
   });
 });
