@@ -446,8 +446,8 @@ function childDirs(dir: string, physicalRoot: string): string[] {
   }
 }
 
-// GitLab#3372: a workspace pattern is the audited repository's text, so it is matched without a backtracking
-// expression, and its length, the number of patterns and the work of expanding them are all bounded.
+// GitLab#3372: a workspace pattern is the audited repository's text, so matching it is bounded, as are its length, the
+// number of patterns and the work of expanding them.
 const MAX_GLOB_LENGTH = 512;
 const MAX_GLOBS = 1_000;
 const EXPANSION_WORK_LIMIT = 200_000_000;
@@ -555,8 +555,8 @@ function expandGlob(repoRoot: string, segments: readonly GlobSegment[], expansio
   }
   if (segments.length === 0) return existsSync(logicalRoot) ? [logicalRoot] : [];
   const out = new Set<string>();
-  // A folder met again with the same segments left adds nothing, whichever way it was reached: this ends link loops
-  // and keeps several `**` from re-walking a subtree once per way of splitting it.
+  // A folder met again with the same segments left adds nothing, whichever way it was reached: each folder is visited
+  // once per remaining segment, and link loops end.
   const seen = new Set<string>();
   const walk = (dir: string, at: number): void => {
     if (expansion.work <= 0) return;

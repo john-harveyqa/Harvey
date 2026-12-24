@@ -418,8 +418,8 @@ describe("workspace patterns are the audited repository's text (GitLab#3372)", (
     expect(members(repo([glob], ["a/ab", "a/b", "a/ba", "a/bb"]))).toEqual(expected);
   });
 
-  // A backtracking expression takes seconds on this shape (five stars, 200 characters), and far longer with each star added.
-  it("matches repeated stars against a long folder name without backtracking", () => {
+  // Bounded time on a long name (GitLab#3372).
+  it("matches a wildcard pattern against a long folder name in bounded time", () => {
     const root = repo([`a/${"*a".repeat(4)}*b`], [`a/${"a".repeat(200)}`]);
     const started = performance.now();
     expect(members(root)).toEqual([]);

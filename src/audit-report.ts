@@ -27,17 +27,28 @@ import { parseJourneyCoverageV1, type JourneyCoverageV1 } from "./journey-grade-
 // detail can quote a child process's terminal output, so escape sequences and control characters
 // are removed here, at the one projection every deliverable passes through (GitLab #1593).
 export function coverageLedger(recorded: ModuleCoverage[], env?: EngagementEnv): CoverageRow[] {
-  const held = heldCredentials();
   return buildAuditCoverage(recorded, env).rows.map((r) => ({
     module: r.module,
     name: r.name,
     status: r.status,
-    ...(r.instance ? { instance: printedTreeName(r.instance, held) } : {}),
+    ...(r.instance ? { instance: r.instance } : {}),
     ...(r.reason ? { reason: stripTerminalControls(r.reason) } : {}),
     ...(r.detail ? { detail: stripTerminalControls(r.detail) } : {}),
     ...(r.notes?.length ? { notes: r.notes.map(stripTerminalControls) } : {}),
     ...(r.subStatus ? { subStatus: r.subStatus } : {}),
   }));
+}
+
+// Finished rows as a person reads them. A row's instance is the raw app name until here, because notices are paired to
+// rows by the name at the end of their finding ids (src/coverage-notices.ts).
+export function printedCoverage(rows: readonly CoverageRow[]): CoverageRow[] {
+  const held = heldCredentials();
+  return rows.map((row) => {
+    if (!row.instance) return row;
+    const instance = printedTreeName(row.instance, held);
+    // A demoted row's reason names its notices by id.
+    return { ...row, instance, ...(row.reason && instance !== row.instance ? { reason: row.reason.replaceAll(row.instance, instance) } : {}) };
+  });
 }
 
 // Drops byte-identical duplicates (same id AND same content). The two shared-CLI seams that once
@@ -109,7 +120,7 @@ export function deriveCoverage(recorded: ModuleCoverage[], env: EngagementEnv, f
   const ledger = coverageLedger(recorded, env);
   const unmatched = unmatchedCoverageNotices(ledger, weighted);
   const prepared = prepareFindings(unmatched.length === 0 || weighted.some((finding) => finding.id === NOTICE_FALLBACK_ID) ? weighted : [...weighted, noticeFallbackDisclosure(unmatched)]);
-  return { prepared, coverage: applyCoverageClasses(ledger, prepared) };
+  return { prepared, coverage: printedCoverage(applyCoverageClasses(ledger, prepared)) };
 }
 
 /**

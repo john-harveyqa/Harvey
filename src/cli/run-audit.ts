@@ -104,7 +104,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
 import { basename, delimiter, join, resolve } from "node:path";
-import { assembleEngagementDocument, coverageLedger, deriveCoverage, modulesRanInReport, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
+import { assembleEngagementDocument, coverageLedger, deriveCoverage, modulesRanInReport, printedCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
 import { applyCoverageClasses } from "../coverage-notices.js";
 import { rewriteCapturedOutputPaths } from "../captured-output-paths.js";
 import { beginFreshAuditContext, auditContextDigest } from "../audit-context.js";
@@ -871,7 +871,7 @@ if (sarifOut) {
   // still gets a row), so the two exports of one run cannot disagree about what ran.
   // The delivered document's own ledger when there is one: it is derived once, before the baseline comparison, and the
   // comparison keeps it, so the SARIF and the findings document read the declared notices alike (GitLab #3037).
-  const ledger = exportDocument?.coverage ?? applyCoverageClasses(coverageLedger(recorded, env), exportFindings);
+  const ledger = exportDocument?.coverage ?? printedCoverage(applyCoverageClasses(coverageLedger(recorded, env), exportFindings));
   const sarif = toSarif(exportFindings, { coverage: ledger }, { baseUri: targetDir, auditContext: exportDocument?.auditContext, baseline: exportDocument?.baseline, conservation: exportDocument?.conservation, readiness: exportDocument?.readiness ?? readinessDelivery, readinessDiff: exportDocument?.readinessDiff });
   const sarifWritten = writeRequestedArtifact("--sarif-out", sarifOut, `${JSON.stringify(sarif, null, 2)}\n`);
   const gaps = ledger.filter((r) => r.status !== "ran").length;

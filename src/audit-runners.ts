@@ -2573,7 +2573,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
       kind: "not-assessed",
       reason: `no live DB and no schema found — nothing to classify. Probed: ${probed.join(", ")}. pii-classify --schema accepts a migrations dir (supabase/prisma/drizzle) or a schema.sql file (GitLab #295)`,
       provenance: "MEASURED",
-      falsifier: `pnpm pii-classify --schema <path> — point it at this target's schema (run-audit --schema ${instanceName ? `${printedTreeName(instanceName, heldCredentials()) === instanceName ? instanceName : "<app>"}=` : ""}<path>) and the reason is false`,
+      falsifier: `pnpm pii-classify --schema <path> — point it at this target's schema (run-audit --schema ${!instanceName ? "<path>" : printedTreeName(instanceName, heldCredentials()) === instanceName ? `${instanceName}=<path>` : "<app>=<path>, where <app> is this app's folder name, printed here encoded or redacted"}) and the reason is false`,
       ...instance,
     };
   }

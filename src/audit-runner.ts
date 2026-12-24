@@ -669,7 +669,11 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       const instance = outcome.instance ? { instance: outcome.instance } : {};
       // GitLab#3369: a row's own text quotes its app's folder in paths under the target; it is written as the label is.
       const printed = outcome.instance ? printedTreeName(outcome.instance, heldCredentials()) : undefined;
-      const rowText = (text: string): string => (outcome.instance && printed !== outcome.instance ? clientText(text).replaceAll(outcome.instance, printed!) : clientText(text));
+      const rowText = (text: string): string => {
+        const written = clientText(text);
+        if (!outcome.instance || printed === outcome.instance || !written.includes(outcome.instance)) return written;
+        return `${written.replaceAll(outcome.instance, printed!)} (The app folder name here is printed encoded or redacted, so a quoted command that names it does not run as written.)`;
+      };
       recorded.push(
         outcome.status === "requires-live-run"
           ? { module, status: "requires-live-run", reason: rowText(outcome.reason), ...instance }

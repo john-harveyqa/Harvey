@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { AUDIT_MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
+import { AUDIT_MODULES, moduleOfFinding, printedTreeName, type AuditModule } from "./audit-coverage.js";
 import { createAuditReplayBinding, readAuditReplayBundle, supersededHistory, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope, type AuditReplayBuiltBundleInputV1, type AuditReplayReadinessInput, type OriginalBundleProvenanceV1 } from "./audit-replay.js";
 import { type Examined } from "./audit-runner.js";
 import type { FindingsDocument } from "./findings.js";
 import { testQualityFromArtifact } from "./mutation-scan.js";
+import { heldCredentials } from "./secret-redact.js";
 
 const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -84,6 +85,25 @@ export async function bundleAuditEvidenceRecipe(recipePath: string, out: string)
     ...(builtBundle === undefined ? {} : { builtBundle }), ...(readiness === undefined ? {} : { readiness }) });
 }
 
+/** The raw app name a finding id ends with, when the row labelled `label` is that app's: a document prints the label. */
+function appSuffix(id: string, label: string, held: readonly string[]): string | undefined {
+  for (let at = id.indexOf("@"); at >= 0; at = id.indexOf("@", at + 1)) {
+    const name = id.slice(at + 1);
+    if (name === label || printedTreeName(name, held) === label) return name;
+  }
+  return undefined;
+}
+
+/** The name behind a label no finding carries, so a replay prints it once more as it was and not encoded twice. */
+function rawAppName(label: string, held: readonly string[]): string {
+  try {
+    const name = decodeURIComponent(label);
+    return printedTreeName(name, held) === label ? name : label;
+  } catch {
+    return label;
+  }
+}
+
 interface LegacyReconciliation {
   generated_at: string;
   target_commit: string;
@@ -119,18 +139,25 @@ export function importLegacyAuditEvidence(options: {
   const rawArtifacts = [options.document, options.snapshot, options.validation, ...(options.reconciliation ? [options.reconciliation] : [])];
   const scopes: AuditEvidenceScope[] = [];
   const passes: AuditEvidenceInput[] = [];
+  const held = heldCredentials();
   for (const module of AUDIT_MODULES) {
     const coverage = (document.coverage ?? []).filter((row) => row.module === module);
     const moduleFindings = document.findings.filter((finding) => moduleOfFinding(finding.taxonomy) === module);
     const instances = coverage.flatMap((row) => row.instance ? [row.instance] : []);
-    const unattributed = moduleFindings.filter((finding) => !instances.some((instance) => finding.id.endsWith(`@${instance}`)));
+    const unattributed = moduleFindings.filter((finding) => !instances.some((instance) => appSuffix(finding.id, instance, held) !== undefined));
     const rows = coverage.length ? [...coverage] : [{ module, name: module, status: "partial" as const, reason: "No original module coverage row" }];
     if (!rows.some((row) => !row.instance) && unattributed.length) rows.push({ module, name: module, status: "partial", reason: "These accepted findings have no original workspace attribution" });
-    for (const row of rows) {
-      const workspace = row.instance ?? ".";
-      const findings = row.instance
-        ? moduleFindings.filter((finding) => finding.id.endsWith(`@${row.instance}`)).map((finding) => ({ ...finding, id: finding.id.slice(0, -row.instance!.length - 1) }))
-        : unattributed;
+    for (const [index, row] of rows.entries()) {
+      let workspace = ".";
+      let findings = unattributed;
+      if (row.instance) {
+        const label = row.instance;
+        // Two redacted names can share a label, so each row of that label takes the next raw name.
+        const nth = rows.slice(0, index).filter((earlier) => earlier.instance === label).length;
+        const names = [...new Set(moduleFindings.flatMap((finding) => appSuffix(finding.id, label, held) ?? []))];
+        workspace = names[nth] ?? (nth ? `${label} (${nth + 1})` : rawAppName(label, held));
+        findings = moduleFindings.filter((finding) => appSuffix(finding.id, label, held) === workspace).map((finding) => ({ ...finding, id: finding.id.slice(0, -workspace.length - 1) }));
+      }
       const scope: AuditEvidenceScope = { module, workspace, tier: "accepted-historical-union", surface: "original-delivery", wholeModule: false };
       scopes.push(scope);
       const base: Examined = { kind: "examined", unitsExamined: 1, scope: "accepted historical findings document", detail: row.detail ?? "Retained module receipt", ...(row.notes?.length ? { notes: row.notes } : {}), findings, reason: row.reason ?? "Historical evidence only" };
