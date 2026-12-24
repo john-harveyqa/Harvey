@@ -67,7 +67,9 @@ function target(lockfile: string, root = manifest, lib = LIB): string {
 }
 
 async function delivered(lockfile: string, root = manifest, lib = LIB, manifestAdvisories?: ManifestAdvisorySource) {
-  const dir = target(lockfile, root, lib);
+  return deliveredFrom(target(lockfile, root, lib), root, manifestAdvisories);
+}
+async function deliveredFrom(dir: string, root: typeof manifest, manifestAdvisories?: ManifestAdvisorySource) {
   const context = new MechanicalScanContext(dir);
   const osv = runOsvScanner(dir, inventoryOsvInputs(dir, context.paths));
   const input = { context, pkg: root as never, osv, skipNetworkChecks: true, ...(manifestAdvisories ? { manifestAdvisories } : {}) };
@@ -171,6 +173,19 @@ describe("a two-document pnpm lockfile in the delivered report (GitLab#3367)", (
     expect(pnpmLockfileDocuments(lockfile)).toEqual([""]);
     const report = await delivered(lockfile);
     expect([report.aggregate, report.osv.assessment.status, report.sbom.includes("is-number@7.0.0")]).toEqual(["incomplete", "not-assessed", false]);
+  });
+
+  // GitLab#3399: the sibling sorts before the root's lockfile in one row and after it in the other.
+  const inlined = (lockfile: string): string => lockfile.replace(/ {2}packages\/lib:\n(?: {4}.*\n)+/g, "  packages/lib: {}\n");
+  it.each(["another", "zother"].flatMap((sibling) => [["block", "block"], ["block", "inline"], ["inline", "block"], ["inline", "inline"]].map(([read, unread]) => [sibling, read!, unread!] as const)))("leaves a member to the lockfile that was read when %s/pnpm-lock.yaml is refused (%s importer read, %s importer refused)", async (sibling, read, unread) => {
+    const lib = { ...LIB, dependencies: { "never-locked": "1.0.0" } };
+    const dir = target(read === "inline" ? inlined(projectDocument) : projectDocument, manifest, lib);
+    const refused = `${written}\n---\n${projectDocument}`.replaceAll("  packages/lib:", "  ../packages/lib:");
+    mkdirSync(join(dir, sibling));
+    writeFileSync(join(dir, sibling, "pnpm-lock.yaml"), unread === "inline" ? refused.replace(/ {2}\.\.\/packages\/lib:\n(?: {4}.*\n)+/g, "  ../packages/lib: {}\n") : refused);
+    const report = await deliveredFrom(dir, manifest);
+    expect(report.osv.assessment.inventory.inputs.find(({ path }) => path === "packages/lib/package.json")).toMatchObject({ disposition: "covered", selectedBy: "pnpm-lock.yaml" });
+    expect(lockfileRows(report.ids)).toEqual(["SUP-LOCKFILE-DRIFT-packages/lib/package.json#never-locked"]);
   });
 
   it("keeps the no-lockfile row for a manifest a refused file does not name", async () => {
