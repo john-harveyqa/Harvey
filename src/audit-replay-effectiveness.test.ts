@@ -77,8 +77,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-// Each delivery hashes the engine tree and validates the whole section, so the wall budget is above the suite's default.
-describe("replay delivery of the retained effectiveness section", { timeout: 120_000 }, () => {
+describe("replay delivery of the retained effectiveness section", () => {
   it("delivers the run's section unchanged, with every module, state and reason in the written report", async () => {
     const { document, html } = await deliver(retain("with", carrier), "with");
     expect(document.effectiveness).toEqual(JSON.parse(JSON.stringify(section)));
@@ -131,21 +130,28 @@ describe("replay delivery of the retained effectiveness section", { timeout: 120
     expect(() => writeAuditReplayBundle(join(root, "w3"), { ...base, binding: { ...binding, effectivenessSha256: effectivenessCarrierSha256(partial) }, effectiveness: partial })).toThrow("Retained effectiveness section is invalid");
   });
 
-  it("carries the section through a rebundle only when every selected source holds the same one, in either order", async () => {
-    const holding = retain("source-with", carrier), bare = retain("source-without", undefined), other = retain("source-other", edited());
-    const receiptsOf = (bundle: string) => readAuditReplayBundle(bundle, target).receipts;
-    const rebundle = async (name: string, sources: [string, string]) => {
-      const recipePath = join(root, `${name}.recipe.json`);
-      // M1 from the first source and M2 from the second, so one new bundle mixes two retained runs.
-      const rows = sources.map((bundle, index) => ({ bundle, receiptId: receiptsOf(bundle).find((receipt) => receipt.scope.module === AUDIT_MODULES[index])!.id }));
-      writeFileSync(recipePath, JSON.stringify({ target, effectiveConfig: { fixture: "effectiveness" }, expectedRevision: "unversioned", scopes: passes.slice(0, 2).map((pass) => pass.scope), passes: rows }));
-      const out = join(root, name);
-      await bundleAuditEvidenceRecipe(recipePath, out);
-      return readAuditReplayBundle(out, target).effectivenessCarrierJson;
-    };
-    expect(await rebundle("same", [holding, retain("source-with-2", carrier)])).toBe(carrier);
-    expect(await rebundle("mixed", [holding, bare])).toBeUndefined();
-    expect(await rebundle("mixed-reversed", [bare, holding])).toBeUndefined();
-    expect(await rebundle("differing", [holding, other])).toBeUndefined();
+  // Each rebundle reads both sources whole, so the cases are separate tests under the suite's one budget.
+  async function rebundled(name: string, sources: [string, string]): Promise<string | undefined> {
+    const recipePath = join(root, `${name}.recipe.json`);
+    // M1 from the first source and M2 from the second, so one new bundle mixes two retained runs.
+    const rows = sources.map((bundle, index) => ({ bundle, receiptId: readAuditReplayBundle(bundle, target).receipts.find((receipt) => receipt.scope.module === AUDIT_MODULES[index])!.id }));
+    writeFileSync(recipePath, JSON.stringify({ target, effectiveConfig: { fixture: "effectiveness" }, expectedRevision: "unversioned", scopes: passes.slice(0, 2).map((pass) => pass.scope), passes: rows }));
+    const out = join(root, name);
+    await bundleAuditEvidenceRecipe(recipePath, out);
+    return readAuditReplayBundle(out, target).effectivenessCarrierJson;
+  }
+
+  it("carries the section through a rebundle when every selected source holds the same one", async () => {
+    expect(await rebundled("same", [retain("source-with", carrier), retain("source-with-2", carrier)])).toBe(carrier);
+  });
+
+  it("carries none through a rebundle when one source holds none, in either order", async () => {
+    const holding = retain("mixed-with", carrier), bare = retain("mixed-without", undefined);
+    expect(await rebundled("mixed", [holding, bare])).toBeUndefined();
+    expect(await rebundled("mixed-reversed", [bare, holding])).toBeUndefined();
+  });
+
+  it("carries none through a rebundle when the sources hold different sections", async () => {
+    expect(await rebundled("differing", [retain("differing-a", carrier), retain("differing-b", edited())])).toBeUndefined();
   });
 });
