@@ -4437,8 +4437,11 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     "audit-execution-log.json": "a record of audit runs, read by no guard",
     "epic-builder-web/tsconfig.json": "type-check settings of another workspace",
     "tsconfig.part-source.json": "type-check partition settings: which files a type-check program holds",
+    "tsconfig.part-source-cli.json": "type-check partition settings: which files a type-check program holds",
     "tsconfig.part-tests-nested.json": "type-check partition settings: which files a type-check program holds",
+    "tsconfig.part-tests-nested-scan.json": "type-check partition settings: which files a type-check program holds",
     "tsconfig.part-tests-top.json": "type-check partition settings: which files a type-check program holds",
+    "tsconfig.part-tests-top-n-z.json": "type-check partition settings: which files a type-check program holds",
   };
   const NOT_AN_ALLOWLIST_TREES: Record<string, string> = {
     "targets/": "calibration and corpus targets: client-shaped data, never read as a guard's rows",

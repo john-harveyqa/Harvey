@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/scan/**/*.test.*",
+    "src/**/*.d.ts",
+    "src/**/*.d.mts",
+    "src/**/*.d.cts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.part-source.json"
+    },
+    {
+      "path": "./tsconfig.part-source-cli.json"
+    }
+  ]
+}
