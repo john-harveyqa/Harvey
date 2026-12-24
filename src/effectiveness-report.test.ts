@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, MODULES } from "./audit-coverage.js";
 import { engagementEffectiveness } from "./effectiveness-engagement.js";
-import { EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_FALLBACK, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, clientReferenceText, effectivenessClientRow, effectivenessClientView, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, effectivenessWithheldText, formatEffectivenessSummary, isPlainClientText, validateEffectivenessSectionV1, type EffectivenessRowV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
+import { EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_FALLBACK, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, clientReferenceText, effectivenessClientRow, effectivenessClientSource, effectivenessClientView, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, effectivenessWithheldText, formatEffectivenessSummary, isPlainClientText, validateEffectivenessSectionV1, type EffectivenessRowV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import { buildEffectivenessResult, serializeEffectivenessResult } from "./effectiveness-result.js";
 import { PRODUCER_TIERS, UNNAMED_STAND_IN, UNRECORDED_SCHEDULE } from "./effectiveness-schema.js";
 import { validateFindings, type CoverageRow, type FindingsDocument, type ReportMeta } from "./findings.js";
@@ -500,19 +500,23 @@ describe("a projection this report's own checks refuse is withheld, not delivere
 });
 
 describe("a path on the measuring machine does not reach the client", () => {
-  it("removes it from a row's id and the fields that are not prose, and keeps the cell pointing at the row", () => {
-    const section = delivered(sectionOf((a) => {
+  it("removes it from the fields that are not prose, and withholds the section over a row id that is a path", () => {
+    const withPaths = (rowId?: string) => sectionOf((a) => {
       const row = a.observations.find((o) => o.id === "M6/connected/seeded-gap")!;
-      row.id = "M6/connected/file:///Users/operator/capture.json";
+      if (rowId) {
+        row.id = rowId;
+        a.cells.find((cell) => cell.module === "M6" && cell.tier === "connected")!.observationIds = [rowId];
+      }
       (row.reason as Record<string, unknown>).kind = "unreadable /opt/harvey/capture.json";
-      a.cells.find((cell) => cell.module === "M6" && cell.tier === "connected")!.observationIds = [row.id];
       a.measuredAt = "2026-12-01 on /Volumes/work/harvey";
-    }));
-    const json = JSON.stringify(section);
-    for (const leaked of ["operator", "/opt/harvey", "/Volumes/work"]) expect(json).not.toContain(leaked);
-    expect(section.rows.map((row) => row.id)).toContain("M6/connected/[machine path removed]");
-    expect(section.cells.find((cell) => cell.module === "M6" && cell.tier === "connected")!.rowIds).toEqual(["M6/connected/[machine path removed]"]);
+    });
+    const section = delivered(withPaths());
+    for (const leaked of ["/opt/harvey", "/Volumes/work"]) expect(JSON.stringify(section)).not.toContain(leaked);
     expect(validateFindings(doc({ effectiveness: section }))).toEqual({ ok: true, errors: [] });
+    const refused = withheld(withPaths("M6/connected/file:///Users/operator/capture.json"));
+    expect(refused.reasonCode).toBe("effectiveness-section-invalid");
+    expect(JSON.stringify(refused)).not.toMatch(/operator|capture\.json|\/opt\/harvey|\/Volumes\/work/);
+    expect(validateFindings(doc({ effectiveness: refused }))).toEqual({ ok: true, errors: [] });
   });
 
   const PATHS = ["file:///Users/operator/Harvey/src/x.ts", "/opt/harvey-ci/bin/capture.json", "/Volumes/work/Harvey/capture.json", "/Users/operator/Harvey/src/x.ts", "/home/runner/work/capture.json", "/private/tmp/run-1/capture.json", "/var/folders/ab/T/capture.json", "/tmp/harvey-capture/capture.json", "C:\\Users\\operator\\capture.json"];
@@ -682,6 +686,121 @@ describe("what stands where a producer's plain words should (GitLab #3364)", () 
     expect(client.whyNoScore).toContain("has a planted example but no harmless lookalike");
     const all = section.rows.filter((candidate) => candidate.module === "M2").map((candidate) => JSON.stringify(effectivenessClientRow(candidate))).join(" ");
     expect(all.match(/no planted example|nothing planted/)).toBeNull();
+  });
+});
+
+describe("effectiveness section: the shape is closed (GitLab #3407)", () => {
+  type Delivered = Extract<EffectivenessSectionV1, { state: "delivered" }>;
+  type Loose = Record<string, unknown>;
+  const MARKER = "MARKER-3407";
+  const clean = (): Delivered => clone(delivered(sectionOf()));
+  const rowOf = (s: Delivered, id: string): EffectivenessRowV1 => s.rows.find((row) => row.id === id)!;
+  const scoredRow = (s: Delivered) => rowOf(s, "M5/free/seeded-pair");
+  const reasonedRow = (s: Delivered) => s.rows.find((row) => row.state === "not-assessed" && row.substitutes.length > 0)!;
+  const rename = (s: Delivered, id: string): void => {
+    const row = scoredRow(s);
+    for (const cell of s.cells) cell.rowIds = cell.rowIds.map((listed) => (listed === row.id ? id : listed));
+    row.id = id;
+  };
+
+  // Every object a delivered section is made of. Each takes one key nothing declares.
+  const LEVELS: [string, (s: Delivered) => unknown][] = [
+    ["effectiveness", (s) => s],
+    ["effectiveness.source", (s) => s.source],
+    ["effectiveness.denominator", (s) => s.denominator],
+    ["effectiveness.cells[0]", (s) => s.cells[0]],
+    ["effectiveness.accounting", (s) => s.accounting],
+    ["effectiveness.accounting.rows", (s) => s.accounting.rows],
+    ["effectiveness.accounting.cells", (s) => s.accounting.cells],
+    ["(M5/free/seeded-pair)", scoredRow],
+    ["(M5/free/seeded-pair).population", (s) => scoredRow(s).population],
+    ["(M5/free/seeded-pair).rates", (s) => scoredRow(s).rates[0]],
+    ["(M5/free/seeded-pair).provenance", (s) => scoredRow(s).provenance],
+    ["(M5/free/seeded-pair).provenance.inputs", (s) => scoredRow(s).provenance!.inputs[0]],
+    ["(M3/free/seeded-recall-only).notMeasured", (s) => rowOf(s, "M3/free/seeded-recall-only").notMeasured[0]],
+    ["(M3/free/seeded-recall-only).reason", (s) => rowOf(s, "M3/free/seeded-recall-only").reason],
+    [".substitutes", (s) => reasonedRow(s).substitutes[0]],
+  ];
+
+  it.each(LEVELS)("refuses an extra key at %s, without quoting it back", (at, pick) => {
+    const section = clean();
+    (pick(section) as Loose)[MARKER] = MARKER;
+    const problems = validateEffectivenessSectionV1(section);
+    expect(problems.filter((problem) => problem.includes(`${at}: only `))).toHaveLength(1);
+    expect(problems.join("\n")).not.toContain(MARKER);
+    expect(() => buildHtml(doc({ effectiveness: section }))).toThrow("Invalid effectiveness section");
+  });
+
+  it("refuses an extra key on a section that was not assessed", () => {
+    const section = clone(withheld(buildEffectivenessSection(undefined))) as unknown as Loose;
+    section.note = MARKER;
+    expect(validateEffectivenessSectionV1(section).join("\n")).toContain("effectiveness: only schemaVersion, kind, state, reasonCode");
+  });
+
+  // A declared key is no way round: a value that could hold further keys or text is refused too.
+  it.each<[string, (s: Delivered) => void, RegExp]>([
+    ["an object as a reason's owner", (s) => { (rowOf(s, "M3/free/seeded-recall-only").reason as unknown as Loose).owner = { note: MARKER }; }, /reason: provenance, falsifier, owner and decision are each text or null/],
+    ["an object as a source revision", (s) => { (s.source as unknown as Loose).sourceRevision = { note: MARKER }; }, /effectiveness\.source: schema is a number or null/],
+    ["an object as a cadence", (s) => { (scoredRow(s) as unknown as Loose).cadence = { note: MARKER }; }, /cadence: expected text or null/],
+    ["an object as an input path", (s) => { (scoredRow(s).provenance!.inputs[0] as unknown as Loose).path = { note: MARKER }; }, /provenance\.inputs: each input names its path and digest/],
+    ["a list in place of a cell's row id", (s) => { const cell = s.cells.find((candidate) => candidate.rowIds.length > 0)!; (cell.rowIds as unknown[])[0] = [cell.rowIds[0]]; }, /expected module, tier, state, producers and rowIds/],
+    ["provenance on a row that was not scored", (s) => { (reasonedRow(s) as unknown as Loose).provenance = { note: MARKER }; }, /only a scored row carries one; expected null/],
+  ])("refuses %s", (_name, mutate, problem) => {
+    const section = clean();
+    mutate(section);
+    expect(validateEffectivenessSectionV1(section).join("\n")).toMatch(problem);
+  });
+
+  it.each([
+    "/Users/operator/MARKER-3407",
+    "M5/free//Users/operator/MARKER-3407",
+    "M5/free/seeded-pair/MARKER-3407",
+    "M5/free/MARKER-3407",
+    "M5/free/seeded pair",
+    "M5/free/seeded-pair\n",
+    "M4/free/seeded-pair-elsewhere",
+    "M5/paid/seeded-pair",
+    `M5/free/${"a".repeat(65)}`,
+  ])("refuses the row id %j, and says so without quoting it", (id) => {
+    const section = clean();
+    rename(section, id);
+    const problems = validateEffectivenessSectionV1(section);
+    expect(problems.join("\n")).toContain(".id: expected the row's module and tier followed by a lower-case hyphenated name");
+    expect(problems.join("\n")).not.toContain(id);
+  });
+
+  it("quotes no refused id when the row is also duplicated or listed in no cell", () => {
+    const section = clean();
+    const id = "M5/free//Users/operator/MARKER-3407";
+    rename(section, id);
+    section.rows.push(clone(rowOf(section, id)));
+    for (const cell of section.cells) cell.rowIds = cell.rowIds.filter((listed) => listed !== id);
+    const problems = validateEffectivenessSectionV1(section).join("\n");
+    expect(problems).toContain("effectiveness.rows: duplicate row (a row with a refused id)");
+    expect(problems).toContain("effectiveness.rows: (a row with a refused id) belongs to no module/tier cell");
+    expect(problems).not.toContain("MARKER");
+  });
+
+  // Admission is one guard; the client projection is the other and must hold by itself.
+  it("the client projection takes each count by name, whatever else the objects hold", () => {
+    const section = clean();
+    (scoredRow(section).population as unknown as Loose).note = MARKER;
+    (section.denominator as unknown as Loose).note = MARKER;
+    expect(effectivenessClientRow(scoredRow(section)).population).toEqual({ positives: scoredRow(section).population.positives, negatives: scoredRow(section).population.negatives, listedNotScored: 0, recordedGaps: 0 });
+    expect(Object.keys(effectivenessClientSource(section).denominator as object)).toEqual(["producers", "trueFindingProducers", "answerKeyRows", "modules", "tiers"]);
+    expect(JSON.stringify([effectivenessClientRow(scoredRow(section)), effectivenessClientSource(section)])).not.toContain(MARKER);
+  });
+
+  it("admits every row id this checkout's producer emits or spells out", () => {
+    const result = buildEffectivenessResult({});
+    const spelled = ["./effectiveness-result.ts", "./effectiveness-m2-dynamic.ts"].flatMap((file) => [...readFileSync(new URL(file, import.meta.url), "utf8").matchAll(/"(M(?:10|[1-9])\/(?:free|connected|dynamic|paid)\/[^"$]*)"/g)].map((match) => match[1]!));
+    expect(spelled.length).toBeGreaterThan(10);
+    const section = clean();
+    for (const id of [...spelled, ...result.observations.map((o) => o.id)]) {
+      const [module, tier] = id.split("/") as [EffectivenessRowV1["module"], EffectivenessRowV1["tier"]];
+      section.rows = [{ ...clone(section.rows[0]!), id, module, tier }];
+      expect(validateEffectivenessSectionV1(section).filter((problem) => problem.includes(".id:")), id).toEqual([]);
+    }
   });
 });
 

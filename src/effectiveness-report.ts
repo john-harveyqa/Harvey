@@ -146,6 +146,42 @@ const isModule = (value: unknown): value is AuditModule => (AUDIT_MODULES as rea
 const isTier = (value: unknown): value is ProducerTier => (PRODUCER_TIERS as readonly unknown[]).includes(value);
 const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 const duplicates = (ids: readonly string[]): string[] => [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))];
+const isTextOrNull = (value: unknown): boolean => value === null || typeof value === "string";
+
+// A key nothing here declares is refused rather than carried: the renderer prints what it is handed.
+// The names are not echoed back, because an undeclared key is as much unreviewed text as its value.
+const unknownKeys = (value: unknown, known: readonly string[], at: string): string[] =>
+  isObject(value) && Object.keys(value).some((key) => !known.includes(key)) ? [`${at}: only ${known.join(", ")} are known`] : [];
+/** The declared keys of a shape; a field added to the type and not listed here fails the typecheck. */
+const keysOf = <T>(keys: Record<keyof T, true>): string[] => Object.keys(keys);
+type DeliveredSection = Extract<EffectivenessSectionV1, { state: "delivered" }>;
+type Population = EffectivenessRowV1["population"];
+const KEYS = {
+  delivered: keysOf<DeliveredSection>({ schemaVersion: true, kind: true, state: true, source: true, denominator: true, cells: true, rows: true, accounting: true }),
+  notAssessed: keysOf<Extract<EffectivenessSectionV1, { state: "not-assessed" }>>({ schemaVersion: true, kind: true, state: true, reasonCode: true, reason: true, provenance: true, falsifier: true, source: true, accounting: true }),
+  source: keysOf<EffectivenessSourceV1>({ sha256: true, schema: true, measuredAt: true, sourceRevision: true, command: true }),
+  denominator: keysOf<DeliveredSection["denominator"]>({ producers: true, trueFindingProducers: true, answerKeyRows: true, modules: true, tiers: true }),
+  cell: keysOf<EffectivenessCellV1>({ module: true, tier: true, state: true, producers: true, rowIds: true }),
+  row: keysOf<EffectivenessRowV1>({ id: true, module: true, tier: true, state: true, metric: true, rates: true, notMeasured: true, population: true, observation: true, reason: true, substitutes: true, provenance: true, cadence: true, limitations: true, plain: true }),
+  population: keysOf<Population>({ positives: true, negatives: true, producers: true, listedNotScored: true, recordedGaps: true }),
+  rate: keysOf<EffectivenessRateV1>({ name: true, numerator: true, denominator: true }),
+  notMeasured: keysOf<EffectivenessRowV1["notMeasured"][number]>({ name: true, reason: true }),
+  reason: keysOf<EffectivenessReasonV1>({ kind: true, claim: true, provenance: true, falsifier: true, owner: true, decision: true }),
+  substitute: keysOf<EffectivenessRowV1["substitutes"][number]>({ what: true, cadence: true }),
+  provenance: keysOf<NonNullable<EffectivenessRowV1["provenance"]>>({ producer: true, tool: true, command: true, inputs: true }),
+  input: keysOf<NonNullable<EffectivenessRowV1["provenance"]>["inputs"][number]>({ path: true, sha256: true }),
+  accounting: keysOf<EffectivenessAccountingV1>({ rows: true, cells: true }),
+  counts: keysOf<EffectivenessAccountingV1["rows"]>({ produced: true, delivered: true, withheld: true }),
+};
+
+// A row id is written into the page's attributes, so it is held to the shape the result gives it:
+// its own module and tier, then a short lower-case hyphenated name.
+const ROW_NAME = /^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+function isRowId(id: unknown, module: unknown, tier: unknown): id is string {
+  if (typeof id !== "string" || !isModule(module) || !isTier(tier)) return false;
+  const prefix = `${module}/${tier}/`;
+  return id.startsWith(prefix) && ROW_NAME.test(id.slice(prefix.length));
+}
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -204,7 +240,7 @@ function plainProblems(value: unknown, at: string): string[] {
   const sentence = (entry: unknown): boolean => isText(entry) && entry.length <= SENTENCE_MAX;
   const expected = `expected text of at most ${SENTENCE_MAX} characters`;
   const known: readonly string[] = [...PLAIN_SENTENCES, ...PLAIN_LISTS];
-  const out = Object.keys(value).some((key) => !known.includes(key)) ? [`${at}: only ${known.join(", ")} are known`] : [];
+  const out = unknownKeys(value, known, at);
   for (const key of PLAIN_SENTENCES) if (!(key === "why" && value[key] === undefined) && !sentence(value[key])) out.push(`${at}.${key}: ${expected}`);
   for (const key of PLAIN_LISTS) {
     const list = value[key];
@@ -419,9 +455,10 @@ function cellStateOf(states: readonly RowState[]): CellState {
 
 function rowProblems(row: unknown, index: number): string[] {
   if (!isObject(row)) return [`effectiveness.rows[${index}]: expected an object`];
-  const at = `effectiveness.rows[${index}]${isText(row.id) ? ` (${row.id})` : ""}`;
-  const out: string[] = [];
-  if (!isText(row.id)) out.push(`${at}.id: expected a non-empty string`);
+  const shapedId = isRowId(row.id, row.module, row.tier);
+  const at = `effectiveness.rows[${index}]${shapedId ? ` (${String(row.id)})` : ""}`;
+  const out = unknownKeys(row, KEYS.row, at);
+  if (!shapedId) out.push(`${at}.id: expected the row's module and tier followed by a lower-case hyphenated name, as in M1/free/heuristic-corpus`);
   if (!isModule(row.module)) out.push(`${at}.module: expected M1-M10`);
   if (!isTier(row.tier)) out.push(`${at}.tier: expected one of ${PRODUCER_TIERS.join(", ")}`);
   if (!(ROW_STATES as readonly unknown[]).includes(row.state)) out.push(`${at}.state: expected one of ${ROW_STATES.join(", ")}`);
@@ -429,6 +466,7 @@ function rowProblems(row: unknown, index: number): string[] {
   for (const key of ["metric", "observation"]) if (!isText(row[key])) out.push(`${at}.${key}: expected a non-empty string`);
   if (!Array.isArray(row.limitations) || !row.limitations.every(isText)) out.push(`${at}.limitations: expected an array of strings`);
   const population = isObject(row.population) ? row.population : {};
+  out.push(...unknownKeys(population, KEYS.population, `${at}.population`));
   if (!["positives", "negatives", "listedNotScored", "recordedGaps"].every((key) => isCount(population[key])) || !(population.producers === null || isCount(population.producers))) out.push(`${at}.population: the assessed population must be counted`);
   if (isCount(population.recordedGaps) && isCount(population.listedNotScored) && Array.isArray(row.limitations)) {
     for (const sentence of outsideRateLimitations({ recordedGaps: population.recordedGaps, listedNotScored: population.listedNotScored })) if (!row.limitations.includes(sentence)) out.push(`${at}.limitations: the planted defects and rows left out of this row's counts (${population.recordedGaps} recorded gap(s), ${population.listedNotScored} live-only row(s)) must be stated in words, or its rate reads as covering them`);
@@ -436,6 +474,7 @@ function rowProblems(row: unknown, index: number): string[] {
   const rates = Array.isArray(row.rates) ? row.rates : null;
   const notMeasured = Array.isArray(row.notMeasured) ? row.notMeasured : null;
   if (!rates || !notMeasured) return [...out, `${at}: rates and notMeasured must be arrays`];
+  out.push(...rates.flatMap((rate) => unknownKeys(rate, KEYS.rate, `${at}.rates`)), ...notMeasured.flatMap((entry) => unknownKeys(entry, KEYS.notMeasured, `${at}.notMeasured`)));
   for (const rate of rates) {
     if (!isObject(rate) || !(RATE_NAMES as readonly unknown[]).includes(rate.name) || !isCount(rate.numerator) || !isCount(rate.denominator)) { out.push(`${at}.rates: each rate names itself, its numerator and its denominator`); continue; }
     if (rate.denominator === 0) out.push(`${at}.rates.${String(rate.name)}: zero denominator: a rate over nothing is not a score`);
@@ -448,16 +487,26 @@ function rowProblems(row: unknown, index: number): string[] {
   const reason = isObject(row.reason) ? row.reason : null;
   const reasoned = reason !== null && isText(reason.kind) && isText(reason.claim);
   if (row.reason !== null && !reasoned) out.push(`${at}.reason: expected null or a reason with a kind and a claim`);
+  out.push(...unknownKeys(reason, KEYS.reason, `${at}.reason`));
+  if (reason && !["provenance", "falsifier", "owner", "decision"].every((key) => reason[key] === undefined || isTextOrNull(reason[key]))) out.push(`${at}.reason: provenance, falsifier, owner and decision are each text or null`);
+  if (Array.isArray(row.substitutes)) out.push(...row.substitutes.flatMap((gate) => unknownKeys(gate, KEYS.substitute, `${at}.substitutes`)));
+  if (!isTextOrNull(row.cadence)) out.push(`${at}.cadence: expected text or null`);
   if (!Array.isArray(row.substitutes) || !row.substitutes.every((gate) => isObject(gate) && isText(gate.what) && isText(gate.cadence))) out.push(`${at}.substitutes: each substitute names what runs and when`);
   if (row.state === "scored") {
     if (rates.length === 0) out.push(`${at}: a scored row must state at least one rate with its denominator`);
     if (effectivenessJson([...named].sort()) !== effectivenessJson([...RATE_NAMES].sort())) out.push(`${at}: each of ${RATE_NAMES.join(", ")} must be either quoted with its counts or listed as not measured with a reason`);
     const provenance = isObject(row.provenance) ? row.provenance : {};
     if (!isText(provenance.producer) || !isText(provenance.tool) || !isText(provenance.command) || !Array.isArray(provenance.inputs) || provenance.inputs.length === 0) out.push(`${at}.provenance: a scored row names its producer, tool, command and inputs`);
+    out.push(...unknownKeys(provenance, KEYS.provenance, `${at}.provenance`));
+    if (Array.isArray(provenance.inputs)) {
+      out.push(...provenance.inputs.flatMap((input) => unknownKeys(input, KEYS.input, `${at}.provenance.inputs`)));
+      if (!provenance.inputs.every((input) => isObject(input) && isText(input.path) && isText(input.sha256))) out.push(`${at}.provenance.inputs: each input names its path and digest`);
+    }
     if (!isText(row.cadence)) out.push(`${at}.cadence: a scored row says when it is re-measured`);
     if (rates.length < RATE_NAMES.length && notMeasured.some((entry) => isObject(entry) && String(entry.reason).startsWith("Not quoted")) && !reasoned) out.push(`${at}.reason: a one-sided score needs the reason its other side is empty`);
   } else {
     if (rates.length || notMeasured.length) out.push(`${at}: only a scored row may quote a rate; a count is not a score`);
+    if (row.provenance !== null) out.push(`${at}.provenance: only a scored row carries one; expected null`);
     if (row.state === "scored-by-venue" && (!Array.isArray(row.substitutes) || row.substitutes.length === 0 || !isText(row.cadence))) out.push(`${at}: a row scored elsewhere names the venue and when it runs`);
     if (row.state === "not-assessed" && (!reasoned || !isText(reason?.provenance))) out.push(`${at}.reason: a not-assessed row carries its reason and provenance`);
     if (row.state === "not-applicable" && !reasoned) out.push(`${at}.reason: a not-applicable row says why`);
@@ -468,9 +517,10 @@ function rowProblems(row: unknown, index: number): string[] {
 
 function accountingProblems(accounting: unknown, delivered: { rows: number; cells: number } | null): string[] {
   if (!isObject(accounting)) return ["effectiveness.accounting: expected an object"];
-  const out: string[] = [];
+  const out = unknownKeys(accounting, KEYS.accounting, "effectiveness.accounting");
   for (const population of ["rows", "cells"] as const) {
     const counts = isObject(accounting[population]) ? (accounting[population] as Record<string, unknown>) : {};
+    out.push(...unknownKeys(counts, KEYS.counts, `effectiveness.accounting.${population}`));
     if (!isCount(counts.produced) || !isCount(counts.delivered) || !isCount(counts.withheld)) { out.push(`effectiveness.accounting.${population}: produced, delivered and withheld must be counted`); continue; }
     if (counts.produced !== counts.delivered + counts.withheld) out.push(`effectiveness.accounting.${population}: produced ${counts.produced} is not delivered ${counts.delivered} plus withheld ${counts.withheld}`);
     if (delivered ? counts.delivered !== delivered[population] : counts.delivered !== 0) out.push(`effectiveness.accounting.${population}: ${counts.delivered} declared delivered, ${delivered ? delivered[population] : 0} present in the document`);
@@ -486,12 +536,16 @@ export function validateEffectivenessSectionV1(value: unknown): string[] {
   const out: string[] = [];
   const source = value.source;
   if (source !== null && !(isObject(source) && isText(source.sha256) && isText(source.command))) out.push("effectiveness.source: expected null or the digest and command of the result it was read from");
+  out.push(...unknownKeys(source, KEYS.source, "effectiveness.source"));
+  if (isObject(source) && !((source.schema === null || typeof source.schema === "number") && isTextOrNull(source.measuredAt) && isTextOrNull(source.sourceRevision))) out.push("effectiveness.source: schema is a number or null, and the date and revision are text or null");
   if (value.state === "not-assessed") {
+    out.push(...unknownKeys(value, KEYS.notAssessed, "effectiveness"));
     for (const key of ["reasonCode", "reason", "provenance", "falsifier"]) if (!isText(value[key])) out.push(`effectiveness.${key}: a section that was not assessed states it`);
     if ("rows" in value || "cells" in value) out.push("effectiveness: a section that was not assessed cannot carry rows or cells");
     return [...out, ...accountingProblems(value.accounting, null)];
   }
   if (value.state !== "delivered") return [...out, `effectiveness.state: expected delivered or not-assessed, got ${JSON.stringify(value.state)}`];
+  out.push(...unknownKeys(value, KEYS.delivered, "effectiveness"), ...unknownKeys(value.denominator, KEYS.denominator, "effectiveness.denominator"));
   if (!isObject(source)) out.push("effectiveness.source: a delivered section names the result it was read from");
   const denominator = isObject(value.denominator) ? value.denominator : {};
   if (!["producers", "trueFindingProducers", "answerKeyRows", "modules", "tiers"].every((key) => isCount(denominator[key]))) out.push("effectiveness.denominator: every count must be stated");
@@ -499,11 +553,14 @@ export function validateEffectivenessSectionV1(value: unknown): string[] {
   out.push(...value.rows.flatMap(rowProblems));
   const rows = value.rows.filter(isObject);
   const ids = rows.map((row) => String(row.id));
-  for (const id of duplicates(ids)) out.push(`effectiveness.rows: duplicate row ${id}`);
+  // A refused id is not quoted back: it is the unreviewed text the refusal is about.
+  const named = new Map(rows.map((row) => [String(row.id), isRowId(row.id, row.module, row.tier) ? String(row.id) : "(a row with a refused id)"]));
+  for (const id of duplicates(ids)) out.push(`effectiveness.rows: duplicate row ${named.get(id)}`);
   const keys: string[] = [];
   const listed = new Set<string>();
   for (const [index, cell] of value.cells.entries()) {
-    if (!isObject(cell) || !isModule(cell.module) || !isTier(cell.tier) || !(CELL_STATES as readonly unknown[]).includes(cell.state) || !isCount(cell.producers) || !Array.isArray(cell.rowIds)) { out.push(`effectiveness.cells[${index}]: expected module, tier, state, producers and rowIds`); continue; }
+    out.push(...unknownKeys(cell, KEYS.cell, `effectiveness.cells[${index}]`));
+    if (!isObject(cell) || !isModule(cell.module) || !isTier(cell.tier) || !(CELL_STATES as readonly unknown[]).includes(cell.state) || !isCount(cell.producers) || !Array.isArray(cell.rowIds) || !cell.rowIds.every(isText)) { out.push(`effectiveness.cells[${index}]: expected module, tier, state, producers and rowIds`); continue; }
     const key = `${cell.module}/${cell.tier}`;
     keys.push(key);
     const mine = rows.filter((row) => row.module === cell.module && row.tier === cell.tier);
@@ -517,7 +574,7 @@ export function validateEffectivenessSectionV1(value: unknown): string[] {
     const missing = PRODUCER_TIERS.filter((tier) => !keys.includes(`${module}/${tier}`));
     if (missing.length) out.push(`effectiveness: ${module} is missing its ${missing.join(", ")} tier(s); a module that is absent must not read as clean`);
   }
-  for (const id of ids) if (!listed.has(id)) out.push(`effectiveness.rows: ${id} belongs to no module/tier cell`);
+  for (const id of ids) if (!listed.has(id)) out.push(`effectiveness.rows: ${named.get(id)} belongs to no module/tier cell`);
   return [...out, ...accountingProblems(value.accounting, { rows: value.rows.length, cells: value.cells.length })];
 }
 
@@ -685,6 +742,11 @@ export function effectivenessClientView(row: EffectivenessRowV1): { client: Effe
   return { client, fixedSentence: printed.some((sentence) => FIXED_SENTENCE_MARKS.some((mark) => sentence?.includes(mark))) };
 }
 
+/** Each count by name, never a spread; an uncounted producer total is left out of the page. */
+function clientPopulation({ positives, negatives, producers, listedNotScored, recordedGaps }: Population): Population {
+  return { positives, negatives, listedNotScored, recordedGaps, ...(producers === null ? {} : { producers }) } as Population;
+}
+
 export function effectivenessClientRow(row: EffectivenessRowV1): EffectivenessClientRow {
   const outside = outsideRateLimitations(row.population);
   const own = [...outside, UNRECOGNISED_LIMIT];
@@ -708,7 +770,7 @@ export function effectivenessClientRow(row: EffectivenessRowV1): EffectivenessCl
     limitations: listed.length ? listed : [NO_LIMIT_RECORDED],
     ...(row.rates.length ? { rates: row.rates.map(({ name, numerator, denominator }) => ({ name, numerator, denominator })) } : {}),
     ...(row.notMeasured.length ? { notMeasured: row.notMeasured.map(({ name, reason }) => ({ name, reason: plainOr(reason, EFFECTIVENESS_FALLBACK.why) })) } : {}),
-    population: (({ producers, ...counts }) => (producers === null ? counts : { ...counts, producers }))(row.population) as EffectivenessRowV1["population"],
+    population: clientPopulation(row.population),
   };
 }
 
@@ -720,7 +782,7 @@ export function effectivenessClientSource(section: Extract<EffectivenessSectionV
     measuredOn: shaped(source.measuredAt, /^\d{4}-\d{2}-\d{2}$/),
     harveyRevision: shaped(source.sourceRevision, /^[0-9a-f]{40}$/),
     resultDigest: shaped(source.sha256, /^[0-9a-f]{64}$/),
-    denominator,
+    denominator: { producers: denominator.producers, trueFindingProducers: denominator.trueFindingProducers, answerKeyRows: denominator.answerKeyRows, modules: denominator.modules, tiers: denominator.tiers },
   };
 }
 
