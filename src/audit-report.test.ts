@@ -403,7 +403,9 @@ describe("M8 captures findings from a real Stryker run (#435)", () => {
       exec: async (_c, argv) => ({ ok: true, output: argv.includes("detect-static") ? "loaded 42 source files (30 product source, 2 config, 10 test/story) from /target" : "" }),
       captureDir: "/cap",
       readFindings: () => [],
-      readArtifact: (p) => (basename(p, ".json") === "M8" ? { summary: { overall: {} }, reportRows: [], findings: [finding("M8-DENIAL")] } : basename(p, ".json") === "M8-journeys" ? journeyGrade : undefined),
+      readArtifact: (p) => (basename(p, ".json") === "M8" ? { summary: { overall: {} }, reportRows: [], findings: [finding("M8-DENIAL")] } : basename(p, ".json") === "M8-stub" ? { runs: [{}], findings: [] } : basename(p, ".json") === "M8-journeys" ? journeyGrade : undefined),
+      // GitLab #3459: M8 reads `ran` only when the stub check ran too.
+      stubCheck: {},
     });
     const { recorded, findings } = await runAudit(AUDIT_RUNNERS, realRunCtx);
     expect(recorded.find((r) => r.module === "M8")?.status).toBe("ran");

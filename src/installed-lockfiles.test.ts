@@ -198,7 +198,7 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "src/audit-readiness.test.ts": { calls: 3, none: EXPECTED },
   "src/audit-readiness.ts": { calls: 2, none: `the readiness stage names, and the npm install stage's offline \`npm ci\` argv (GitLab#3155); the install stage ${RUN_TIME_TARGET}` },
   "src/audit-replay.test.ts": { calls: 1, none: EXPECTED },
-  "src/audit-runners.ts": { calls: 15, none: HARVEY_CLI },
+  "src/audit-runners.ts": { calls: 16, none: HARVEY_CLI },
   "src/cli/breadth-sweep.ts": { calls: 1, none: HARVEY_CLI },
   "src/cli/corpus-drift.ts": { calls: 1, none: HARVEY_CLI },
   "src/cli/corpus-m8.ts": { calls: 1, none: `\`pnpm corpus-drift --target <name> --install\`, which ${RUN_TIME_TARGET}` },
