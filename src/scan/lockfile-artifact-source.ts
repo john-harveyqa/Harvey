@@ -123,7 +123,7 @@ function packageLockSources(text: string): Map<string, ArtifactEvidence[]> {
 }
 
 function pnpmSources(text: string): Map<string, ArtifactEvidence[]> {
-  const documents: unknown[] = pnpmLockfileDocuments(text).map((document) => parseYaml(document!));
+  const documents: unknown[] = pnpmLockfileDocuments(text).filter((document, _index, all) => document !== "" || all.length === 1).map((document) => parseYaml(document!));
   const entries = new Entries();
   for (const [key, meta] of documents.flatMap((raw) => {
     if (!record(raw)) throw new Error("pnpm-lock.yaml is not a mapping");

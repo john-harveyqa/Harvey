@@ -164,7 +164,9 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
   if (file === "pnpm-lock.yaml") {
     let lock: unknown;
     try {
-      lock = parseYaml(pnpmLockfileDocuments(text)[0]);
+      const [project, env] = pnpmLockfileDocuments(text);
+      // pnpm's own document with no project document yet records no declaration of the root manifest.
+      lock = project === "" && env !== undefined ? { importers: { ".": {} } } : parseYaml(project);
     } catch {
       return unknown;
     }

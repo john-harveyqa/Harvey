@@ -49,13 +49,14 @@ beforeEach(() => { scanned.length = 0; });
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 const manifest = { name: "app", version: "1.0.0", private: true, dependencies: { lodash: "4.17.11", ms: "^2.1.3" } as Record<string, string> };
-function target(lockfile: string, root = manifest): string {
+const LIB = { name: "lib", version: "1.0.0", private: true, dependencies: { minimist: "1.2.5" } as Record<string, string> };
+function target(lockfile: string, root = manifest, lib = LIB): string {
   const dir = mkdtempSync(join(tmpdir(), "harvey-two-doc-"));
   dirs.push(dir);
   for (const [path, body] of Object.entries({
     "package.json": JSON.stringify(root),
     "pnpm-workspace.yaml": "packages:\n  - packages/*\nconfigDependencies:\n  is-number: 7.0.0\n",
-    "packages/lib/package.json": JSON.stringify({ name: "lib", version: "1.0.0", private: true, dependencies: { minimist: "1.2.5" } }),
+    "packages/lib/package.json": JSON.stringify(lib),
     "pnpm-lock.yaml": lockfile,
   })) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -64,8 +65,8 @@ function target(lockfile: string, root = manifest): string {
   return dir;
 }
 
-async function delivered(lockfile: string, root = manifest) {
-  const dir = target(lockfile, root);
+async function delivered(lockfile: string, root = manifest, lib = LIB) {
+  const dir = target(lockfile, root, lib);
   const context = new MechanicalScanContext(dir);
   const osv = runOsvScanner(dir, inventoryOsvInputs(dir, context.paths));
   const input = { context, pkg: root as never, osv, skipNetworkChecks: true };
@@ -117,13 +118,11 @@ describe("a two-document pnpm lockfile in the delivered report (GitLab#3367)", (
 
   const unidentified: [string, string][] = [
     ["three documents", `${written}\n---\n${projectDocument}`],
-    ["pnpm's own document alone", `---\n${envDocument}\n---\n`],
-    ["pnpm's own document with no separator", `---\n${envDocument}\n`],
-    ["the documents in the other order", `---\n${projectDocument}\n---\n${envDocument}`],
-    ["no start marker", written.slice(4)],
     ["two project documents", `---\n${projectDocument}\n---\n${projectDocument}`],
     ["pnpm's own document that does not parse", `---\n${envDocument}\n  bad: [\n---\n${projectDocument}`],
     ["a project document that does not parse", `${written}\nbad: [\n`],
+    ["conflict markers around its importers", written.replace(/\n---\n/, "\n---\n<<<<<<< HEAD\n").replace("\n  packages/lib:", "\n=======\n>>>>>>> branch\n  packages/lib:")],
+    ["a first document that is neither", `--- note\n---\n${projectDocument}`],
     ["documents of two lockfile formats", written.replace(/9\.0(?![\s\S]*9\.0)/, "6.0")],
   ];
   it.each(unidentified)("discloses a file with %s as not read, and judges no declaration by it", async (_shape, lockfile) => {
@@ -133,9 +132,55 @@ describe("a two-document pnpm lockfile in the delivered report (GitLab#3367)", (
     expect(report.osv.assessment.status).toBe("not-assessed");
     expect(report.ids).toContain("DEP-OSV-00");
     expect(report.html).toContain("input completeness is not established");
-    expect(report.ids.filter((id) => id.startsWith("SUP-LOCKFILE-DRIFT"))).toEqual([]);
+    expect(lockfileRows(report.ids)).toEqual([]);
+    expect(report.html).not.toContain("no selected supported lockfile or recorded workspace importer");
+    expect(report.osv.assessment.inventory.inputs.find(({ path }) => path === "packages/lib/package.json")).toMatchObject({ disposition: "covered", selectedBy: "pnpm-lock.yaml" });
     expect(report.aggregate).toBe("incomplete");
     expect(report.sbom).not.toContain("is-number@7.0.0");
+  });
+
+  it("keeps the no-lockfile row for a manifest a refused file does not name", async () => {
+    const report = await delivered(`${written}\n---\n${projectDocument}`.replaceAll("  packages/lib:", "  packages/other:"));
+    expect(lockfileRows(report.ids)).toEqual(["SUP-NO-LOCKFILE-packages/lib/package.json"]);
+  });
+
+  const asOneDocument: [string, string][] = [
+    ["a comment line before its marker", `# locked by CI\n---\n${projectDocument}`],
+    ["a comment as its first document", `---\n# locked by CI\n---\n${projectDocument}`],
+    ["a trailing marker", `${projectDocument}\n---\n`],
+    ["pnpm's own document after it", `---\n${projectDocument}\n---\n${envDocument}`],
+  ];
+  it.each(asOneDocument)("reads a project document with %s as given", async (shape, lockfile) => {
+    expect(pnpmLockfileDocuments(lockfile)).toEqual([lockfile]);
+    const [report, control] = [await delivered(lockfile), await delivered(projectDocument)];
+    expect(report.sbom).toEqual(PROJECT);
+    expect([report.sbom, report.aggregate, lockfileRows(report.ids)]).toEqual([control.sbom, "complete", []]);
+    // osv-scanner reads the first document, which in the second shape is the comment: that is disclosed as not assessed.
+    const read = shape !== "a comment as its first document";
+    expect(report.osv.assessment.status).toBe(read ? "assessed" : "not-assessed");
+    expect(report.html.includes("GHSA-jf85-cpcp-j695")).toBe(read);
+    if (read) expect(report.ids).toEqual(control.ids);
+    else expect(report.ids).toContain("DEP-OSV-00");
+  });
+
+  it.each([["with no start marker", written.slice(4)], ["separated by an end marker", written.replace("\n---\n", "\n...\n")], ["after a comment", `# locked by CI\n${written}`]])("reads two documents %s", async (_shape, lockfile) => {
+    const report = await delivered(lockfile);
+    expect([report.sbom, report.osv.assessment.status, lockfileRows(report.ids)]).toEqual([["is-number@7.0.0", ...PROJECT], "assessed", []]);
+  });
+
+  // pnpm writes this when the project itself has not been resolved yet.
+  const pnpmAlone = (name: string): string => `${fixture(name).split("\n---\n")[0]}\n---\n`;
+  it("lists and scans pnpm's own packages when the project document is empty", async () => {
+    const report = await delivered(pnpmAlone("dev-engines"), { ...manifest, dependencies: {} }, { ...LIB, dependencies: {} });
+    expect(report.sbom).toHaveLength(19);
+    expect(report.sbom).toEqual(expect.arrayContaining(["pnpm@11.18.0", "@pnpm/exe@11.18.0"]));
+    expect([report.aggregate, report.osv.assessment.status, lockfileRows(report.ids)]).toEqual(["complete", "assessed", []]);
+    expect(report.osv.assessment.invocations[0]!.examinedPackages).toHaveLength(19);
+  });
+
+  it("answers no declaration from pnpm's own packages when the project document is empty", async () => {
+    const report = await delivered(pnpmAlone("config-dependencies"), { ...manifest, dependencies: { ...manifest.dependencies, "is-number": "7.0.0" } }, { ...LIB, dependencies: {} });
+    expect(lockfileRows(report.ids)).toEqual(["is-number", "lodash", "ms"].map((name) => `SUP-LOCKFILE-DRIFT-package.json#${name}`));
   });
 });
 
@@ -186,5 +231,9 @@ describe("the readers of a pnpm lockfile agree on the project's document (GitLab
     const files: Record<string, string> = { "pnpm-lock.yaml": text, "package.json": JSON.stringify(manifest) };
     const groups = buildDependencyReviewQueue(rows as never, [], (path) => files[path]);
     expect(Object.fromEntries(groups.flatMap(({ instances }) => instances.map((instance) => [instance.package, instance.devOnly])))).toEqual({ "is-number": "unknown", lodash: false, ms: true });
+    // Which wording a row takes is direct status, read from the project document as well.
+    const queue = JSON.stringify(groups);
+    expect(queue).toContain("lodash is declared directly in the project's own manifest");
+    expect(queue).toContain("No first-party production file imports is-number; it is present transitively.");
   });
 });

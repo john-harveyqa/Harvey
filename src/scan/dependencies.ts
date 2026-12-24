@@ -1447,7 +1447,12 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
   for (const path of selected.values()) {
     const text = textByPath.get(path)!;
     if (basename(path) === "pnpm-lock.yaml") {
-      const importers = /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(pnpmLockfileDocuments(text)[0])?.[1] ?? "";
+      const [project, env] = pnpmLockfileDocuments(text);
+      // A refused file still names its importers, in any document and between conflict markers: such a manifest has a
+      // lockfile, which the invocation reports as not read (GitLab#3367).
+      const refused = project === "" && env === undefined;
+      const importers = refused ? [...text.matchAll(/^importers:\s*\n([\s\S]*?)(?=^[^\s<=>]|$(?![\s\S]))/gm)].map((section) => section[1]).join("")
+        : /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(project)?.[1] ?? "";
       for (const match of importers.matchAll(/^ {2}['"]?([^'"\n]+?)['"]?:\s*$/gm)) workspaceSources.set(join(dirname(path), match[1]!, "package.json"), path);
     } else if (basename(path) === "package-lock.json") {
       try {

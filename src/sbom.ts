@@ -32,7 +32,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parse as parseYaml, parseAllDocuments, stringify as stringifyYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
@@ -1234,43 +1234,39 @@ function isPnpmEnvDocument(lock: unknown): boolean {
 }
 
 /**
- * GitLab#3367: the documents of a pnpm-lock.yaml, `[project, env]`. pnpm 11 writes two when the project has `configDependencies` or a
- * `devEngines.packageManager` pin: `env`, the packages pnpm installs for itself, then `project`, the only one that
- * records what a manifest declares. They are cut where pnpm cuts them (its extractMainDocument). `project` is empty
- * text when the file does not show for certain which document is the project's (another count or order, a document that
- * does not parse), so every reader finds nothing in it and says so instead of answering from the wrong document. Blank
- * lines stand in for the text before each document, so a line number still names the client's line.
+ * GitLab#3367: the documents of a pnpm-lock.yaml, `[project, env]`. pnpm 11 writes two when the project has
+ * `configDependencies` or a `devEngines.packageManager` pin: `env`, the packages pnpm installs for itself, then
+ * `project`, the only one that records what a manifest declares and empty until pnpm has resolved the project. The
+ * documents present decide, not the markers between them: a file whose one document is the project's, or whose
+ * project document comes first, is returned as given. Anything else is refused: `project` is empty text and there is
+ * no `env`, so every reader finds nothing in the file and says so instead of answering from the wrong document.
+ * Blank lines stand in for the text before each document, so a line number still names the client's line.
  */
 export function pnpmLockfileDocuments(text: string): [project: string, env?: string] {
   const plain = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
-  const starts = plain.match(/^---(?=\s|$)/gm)?.length ?? 0;
-  if (starts === 0) return [text];
-  const cut = plain.startsWith("---\n") ? plain.indexOf("\n---\n", 4) : -1;
-  if (starts === 1 && plain.startsWith("---")) {
-    // One document behind a start marker. pnpm 11 takes it for its own; older versions read it as the project's.
-    try {
-      return [isPnpmEnvDocument(parseYaml(plain)) ? "" : text];
-    } catch {
-      return [text];
-    }
-  }
-  if (starts !== 2 || cut === -1) return [""];
-  const env = `\n${plain.slice(4, cut)}\n`;
-  const project = `${"\n".repeat(plain.slice(0, cut + 5).split("\n").length - 1)}${plain.slice(cut + 5)}`;
-  try {
-    const [own, lock]: unknown[] = [parseYaml(env), parseYaml(project)];
-    const identified = isRecord(own) && isPnpmEnvDocument(own) && isRecord(lock) && isRecord(lock.importers) && !isPnpmEnvDocument(lock)
-      && own.lockfileVersion === lock.lockfileVersion && (pnpmLockfileVersion(lock, "") ?? 0) >= 9;
-    return identified ? [project, env] : [""];
-  } catch {
-    return [""];
-  }
+  if (!/^(?:---|\.\.\.)(?=\s|$)/m.test(plain)) return [text];
+  const documents = parseAllDocuments(plain);
+  const starts = documents.map((document) => document.range[0]);
+  const held = documents.flatMap((document, index) => {
+    let value: unknown;
+    try { value = document.toJS(); } catch { /* A document whose value cannot be built is present and is neither kind. */ }
+    return value === null ? [] : [{ value, index, broken: document.errors.length > 0 }];
+  });
+  const cut = (index: number): string => `${"\n".repeat(plain.slice(0, starts[index]).split("\n").length - 1)}${plain.slice(starts[index], starts[index + 1])}`;
+  const [first, second] = held;
+  if (!first || !second) return first && isPnpmEnvDocument(first.value) ? ["", cut(first.index)] : [text];
+  if (held.length > 2 || first.broken || second.broken) return [""];
+  const isProject = (value: unknown): boolean => isRecord(value) && isRecord(value.importers) && !isPnpmEnvDocument(value);
+  if (isProject(first.value) && isPnpmEnvDocument(second.value)) return [text];
+  const version = pnpmLockfileVersion(first.value, "") ?? 0;
+  return isPnpmEnvDocument(first.value) && isProject(second.value) && version >= 9 && version === pnpmLockfileVersion(second.value, "")
+    ? [cut(second.index), cut(first.index)] : [""];
 }
 
 /** A two-document lockfile's packages as one document, for a reader that stops at the first; undefined for any other file. */
 export function pnpmLockfileAsOneDocument(text: string): [text: string, entries: number] | undefined {
   const [project, env] = pnpmLockfileDocuments(text);
-  if (env === undefined) return undefined;
+  if (env === undefined || project === "") return undefined;
   const [own, lock] = [parseYaml(env), parseYaml(project)] as Record<string, unknown>[];
   const packages = { ...(isRecord(own!.packages) ? own!.packages : {}), ...(isRecord(lock!.packages) ? lock!.packages : {}) };
   return [stringifyYaml({ ...lock, packages }), Object.keys(packages).length];
@@ -1390,7 +1386,7 @@ export function parsePnpmLock(text: string): ParsedLock {
   // 17-S3-1: with no stated version, the document's shape decides. pnpm 9 always writes `snapshots:` and pnpm 7 and 8
   // never do (MEASURED 2026-12-09 on lockfiles pnpm 7.33.7, 8.15.9 and 9.15.9 wrote); YAML that does not parse has no
   // shape and is read as below 9, so a pnpm 5 or 6 tarball key whose path is one segment is not read as `@scope/name`.
-  const lockfileVersion = pnpmLockfileVersion(document, project) ?? (isRecord(document) && Object.hasOwn(document, "snapshots") ? 9 : 0);
+  const lockfileVersion = pnpmLockfileVersion(document, project) ?? pnpmLockfileVersion(undefined, env) ?? (isRecord(document) && Object.hasOwn(document, "snapshots") ? 9 : 0);
   for (const [index, line] of [project, env].flatMap(pnpmPackageLines)) {
     if (sourceEntry && /^\s{4}\S/.test(line)) {
       sourceEntry.version = /^\s{4}version:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line)?.[1] ?? sourceEntry.version;
