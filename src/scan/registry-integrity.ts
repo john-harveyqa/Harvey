@@ -12,6 +12,7 @@
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { recordEgress } from "./egress.js";
 
 export interface RegistryIntegritySource {
   /** Where the published integrity came from, as the row states it. */
@@ -73,6 +74,7 @@ export function liveRegistryIntegritySource(fetchImpl: typeof fetch = fetch, lim
       const deadlineBound = remaining <= requestTimeoutMs;
       let body: unknown;
       try {
+        recordEgress("npm-registry", `${name}@${version}`);
         const res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(Math.min(requestTimeoutMs, remaining)) });
         if (res.status === 404) return null;
         if (!res.ok) throw new Error(`${NPM_REGISTRY} returned HTTP ${res.status} for ${name}@${version}`);

@@ -106,7 +106,7 @@ function fixture(mark: string, treeMark = marker()): { repo: string; supplied: s
   return { repo, supplied, container, treeMark };
 }
 
-const scan = (dir: string, bundleDir?: string): Promise<Finding[]> => runMechanicalScan({ dir, ...(bundleDir === undefined ? {} : { bundleDir }), skipNetworkChecks: true });
+const scan = (dir: string, bundleDir?: string): Promise<Finding[]> => runMechanicalScan({ dir, ...(bundleDir === undefined ? {} : { bundleDir }), skipNetworkChecks: true, secretVerificationTier: "free" });
 const bundleLocations = (findings: Finding[]): string[] => findings.filter((f) => f.location.startsWith("[bundle]")).map((f) => f.location).sort();
 const bundleOperands = (): string[] => vi.mocked(spawnSync).mock.calls.filter(([bin]) => bin === "trufflehog").map(([, args]) => (args as string[]).at(-1)!).filter((operand) => basename(operand) !== "");
 
@@ -331,7 +331,7 @@ describe("a supplied built-bundle folder outside the audited tree (GitLab#3145)"
     scanner.secret = ["Zk", "q9Hh7", "Vx2NwLp4", "Rt8Bc"].join("");
     scanner.strayFile = join(tmpdir(), `harvey-${mark}-elsewhere`, "x.js");
     const { repo } = fixture(marker());
-    const result = await runMechanicalScanDetailed({ dir: repo, skipNetworkChecks: true });
+    const result = await runMechanicalScanDetailed({ dir: repo, skipNetworkChecks: true, secretVerificationTier: "free" });
     const stray = result.findings.filter((row) => row.location === "[source] (location outside the audited folder):2");
     expect(stray.length).toBe(1);
     expect(result.withheldLocations).toBe(1);

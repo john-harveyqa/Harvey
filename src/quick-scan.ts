@@ -85,7 +85,8 @@ export interface QuickScanReport {
   indicators: DiagnosisFinding[]; // source-tier tenant-isolation/authz signals, not verdicts (#220)
   handrolled: HandrolledIndicatorClass[]; // M6 "looks hand-rolled" indicators, rolled up (#267)
   sample: DiagnosisFinding | null; // the one teaser, always shown with its fix
-  reviewTierExcluded: number; // heuristic findings deliberately kept out of the free grade
+  reviewTierExcluded: number; // review-tier findings the report shows nowhere else; coverage rows are not findings (GitLab #2637)
+  dataSent?: string[]; // what the run sent from the scanning machine (GitLab #2898); set by the CLI, which made the run
   locked: boolean;
   gated: string[]; // what the unlock delivers
 }
@@ -414,7 +415,7 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const dependencyRollups = rollUpDependencyAdvisories(nonGrading.filter(isDependencyAdvisoryRow), findings, (f) => toDiagnosis(f, unlocked));
   const indicators = selectIndicators(findings);
   const handrolled = rollupHandrolled(findings);
-  const handrolledCount = handrolled.reduce((sum, c) => sum + c.total, 0);
+  const shownAsIndicator = new Set([...indicators, ...selectHandrolledIndicators(findings)]);
   const { grade, score } = computeGrade(graded);
   const m1AssessmentGap = opts.m1AssessmentGap || (opts.m1SourcePopulation?.productJsTs.files === 0
     ? `No JS/TS product source was inspected by the mechanical scan. ${opts.m1SourcePopulation.provenance} ${opts.m1SourcePopulation.falsifier}`
@@ -438,8 +439,9 @@ export function buildQuickScanReport(findings: Finding[], opts: {
     handrolled,
     sample: sample ? toDiagnosis(sample, true) : null,
     // Heuristic signals kept out of the grade. Indicators (both kinds) are surfaced rather
-    // than merely counted, so they aren't part of this "excluded" tally.
-    reviewTierExcluded: findings.length - free.length - indicators.length - handrolledCount,
+    // than merely counted, so they aren't part of this "excluded" tally. A row with no
+    // precisionTier says what was not assessed; it is not a signal (GitLab #2637).
+    reviewTierExcluded: findings.filter((f) => f.precisionTier === "review" && !shownAsIndicator.has(f)).length,
     locked: !unlocked,
     gated: unlocked ? [] : GATED_CAPABILITIES,
   };

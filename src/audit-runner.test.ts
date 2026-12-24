@@ -4409,6 +4409,15 @@ describe("M1 reads quick-scan's report from the file it names, not from stdout (
     }
   });
 
+  // GitLab #2898: live credential testing reaches the child only when the client's agreement was given to the run.
+  it.each([[undefined, false], [true, true]])("passes --verify-credentials to quick-scan only with the client's agreement (%s)", async (verifyCredentials, passed) => {
+    const argvs: string[][] = [];
+    const exec = writesReport([]);
+    await status(AUDIT_RUNNERS, { ...(verifyCredentials ? { verifyCredentials } : {}), exec: async (command, argv, options) => { if (argv.includes("quick-scan")) argvs.push([...argv]); return exec(command, argv, options); }, readArtifact: readJsonFile }, "M1");
+    expect(argvs).toHaveLength(1);
+    expect(argvs[0]!.includes("--verify-credentials")).toBe(passed);
+  });
+
   it("a report printed on stdout and never written to --out is not read as the report", async () => {
     // Built past ctx()'s report adapter on purpose: this double is the old contract, report on stdout.
     const context: RunContext = {

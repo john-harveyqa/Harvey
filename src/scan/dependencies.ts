@@ -43,6 +43,7 @@ import { osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-rem
 import { lockfileArtifactSources, registryArtifactProvenance, type ArtifactEvidence, type ArtifactProvenance } from "./lockfile-artifact-source.js";
 import type { RegistryIntegrityInput } from "./registry-integrity.js";
 import { curatedSourceGaps, type CuratedSourceGap } from "./curated-source-gaps.js";
+import { recordEgress } from "./egress.js";
 
 function parseVersion(v: string): [number, number, number] {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v);
@@ -1875,6 +1876,8 @@ export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)):
         } catch (err) {
           const e = err as { stdout?: string; code?: string; status?: number | null; signal?: string | null };
           if (e.code === "ENOENT") throw new Error("osv-scanner not found on PATH");
+          // It started, so the lockfile's packages may have been asked of osv.dev even though the run failed.
+          recordEgress("osv-lockfile", ...(input.resolvedPackages ?? []));
           if (e.signal || e.status !== 1) {
             const how = e.code === "ENOBUFS" ? `report exceeded the 64 MiB stdout cap, killed by signal ${e.signal ?? "unknown"}` : e.signal ? `killed by signal ${e.signal}` : `exited with code ${e.status ?? "unknown"}`;
             throw new Error(`osv-scanner run did not complete (${how})`);
@@ -1882,6 +1885,7 @@ export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)):
           if (typeof e.stdout !== "string" || !e.stdout.trim()) throw new Error("osv-scanner exited 1 (vulnerabilities found) but printed no report");
           out = e.stdout;
         }
+        recordEgress("osv-lockfile", ...(input.resolvedPackages ?? []));
       } finally {
         if (providerRoot) rmSync(providerRoot, { recursive: true, force: true });
       }

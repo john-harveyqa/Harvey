@@ -8,11 +8,16 @@
 //                    [--tenant-mode per-tenant|per-user] [--json] [--out <file>]
 //                    [--findings-out <file>] [--sarif-out <file>] [--sbom-out <file>]
 //                    [--semgrep-registry-dir <restored-snapshot>] [--engagement-tier free|paid]
+//                    [--verify-credentials]
 //
-// --engagement-tier (GitLab #2909, operator ruling 2026-12-13): `free`, the default, never lets TruffleHog test a
-// credential by connecting to a host named in the scanned code (database, FTP and URL logins and the rest of
-// src/scan/trufflehog-verification-policy.ts); those are reported as "found, not tested". Only `paid`, which the
-// full audit (src/audit-runners.ts) passes, tests them.
+// --verify-credentials (GitLab #2898, operator ruling 2026-12-24): testing a found credential against a live service
+// needs the client's agreement, and this flag records it. Without it no credential is tested or sent anywhere, and each
+// one found is reported as "found, not tested".
+//
+// --engagement-tier (GitLab #2909, operator ruling 2026-12-13) bounds what --verify-credentials may contact: `free`,
+// the default, never lets TruffleHog test a credential by connecting to a host named in the scanned code (database,
+// FTP and URL logins and the rest of src/scan/trufflehog-verification-policy.ts). Only `paid`, which the full audit
+// (src/audit-runners.ts) passes, tests them.
 //
 // --sbom-out (#887): a CycloneDX 1.5 SBOM of the target's dependencies — the procurement artifact
 // buyers ask for contractually. Built from the target's lockfile (src/sbom.ts); when the tree
@@ -29,12 +34,10 @@
 // reads to detect coverage-disclosure findings (e.g. SEC-TH-GH-00, git-history tier unassessed).
 // Distinct from --out, which writes the gated free diagnosis.
 //
-// Privacy: the scan runs locally and NO SOURCE CODE leaves the machine. Two mechanical
-// checks make network calls that send non-source data only — TruffleHog (--only-verified)
-// uses each credential it finds against the service that issued it to test whether it is live,
-// and OSV is sent dependency coordinates to match CVEs. Neither uploads your code. In the free
-// tier TruffleHog contacts only vendor-run services, never a host named in the scanned code
-// (GitLab #2909). The DEEP scan (paid) is the only tier that needs code egress.
+// Privacy: the scan runs locally and no source file is uploaded. It does send data out, and the report says which,
+// from what the run did (src/scan/egress.ts): dependency names and versions to osv.dev and the npm registry, and, only
+// with --verify-credentials, found credentials to the services they belong to. The DEEP scan (paid) is the only tier
+// that needs code egress.
 //
 // --tenant-key / --tenant-mode (#280): the same declaration detect-deeper.ts (connected tier)
 // accepts, so the static RLS-tenancy review (SB-RLS-TENANCY-MODEL) can be told the app's tenancy
@@ -51,6 +54,7 @@ import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isUnreadablePathError, pathIsTooLong, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
+import { egressFinding, egressSentences, egressSnapshot, resetEgress } from "../scan/egress.js";
 import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
 import type { MechanicalSourcePopulation } from "../scan/mechanical.js";
@@ -149,6 +153,7 @@ const FLAGS = [
   "--tenant-key",
   "--tenant-mode",
   "--engagement-tier",
+  "--verify-credentials",
 ] as const;
 
 function engagementTier(raw: string | undefined): "free" | "paid" {
@@ -495,12 +500,16 @@ export function renderDependencyRollups(rollups: readonly DependencyAdvisoryRoll
   return lines;
 }
 
-export function renderScorecard(s: HealthScorecard): string[] {
+export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] = []): string[] {
   const lines: string[] = [];
   lines.push(s.grade && s.score !== undefined
     ? `  Harvey Quick Scan — Codebase Health ${s.grade}${s.partialModules.length ? ` (partial: ${s.partialModules.join(", ")})` : ""}  (${s.score}/100)`
     : "  Harvey Quick Scan — Codebase Health NOT ASSESSED");
-  lines.push("  Ran 100% locally. No source code left your machine.");
+  lines.push("  The scan ran on this machine and your source files were not uploaded.");
+  if (dataSent.length > 0) {
+    lines.push("  What this run sent out (requests that failed are counted too):");
+    for (const sentence of dataSent) lines.push(...wrap(sentence, "    "));
+  }
   lines.push("");
   lines.push(...wrap(s.scopeSentence, "  "));
   lines.push("");
@@ -534,7 +543,7 @@ export function renderScorecard(s: HealthScorecard): string[] {
 export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap?: string, loopRow?: Finding): string {
   const lines: string[] = [];
   lines.push("");
-  if (scorecard) lines.push(...renderScorecard(scorecard));
+  if (scorecard) lines.push(...renderScorecard(scorecard, r.dataSent));
   // Two-part headline (#227): the grade never appears without its scope, and the risk
   // disclosure sits directly under it — a hygiene grade read as a security verdict is the
   // failure mode this tier exists to avoid. Under #1305 this is M1's own dimension rather than the
@@ -707,7 +716,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
   if (r.reviewTierExcluded > 0) {
     lines.push("");
     lines.push(
-      `  (${r.reviewTierExcluded} lower-confidence signal${r.reviewTierExcluded === 1 ? "" : "s"} were found and ` +
+      `  (${r.reviewTierExcluded} lower-confidence signal${r.reviewTierExcluded === 1 ? " was" : "s were"} found and ` +
         (m1AssessmentGap
           ? "deliberately left out of grading — triaged in the deep scan, never counted here.)"
           : "deliberately left out of your grade — triaged in the deep scan, never counted here.)"),
@@ -767,7 +776,9 @@ async function main(): Promise<void> {
   const bundle = arg("--bundle");
   const tenantKey = arg("--tenant-key");
   const mode = tenantMode(arg("--tenant-mode"));
-  const secretVerificationTier = engagementTier(arg("--engagement-tier"));
+  const engagement = engagementTier(arg("--engagement-tier"));
+  const credentialTestingAgreed = process.argv.includes("--verify-credentials");
+  const secretVerificationTier = credentialTestingAgreed ? engagement : "none";
   const tenancyOverride = tenantKey || mode ? { tenantKey, mode } : undefined;
   // #933: runMechanicalScan walks a scratch copy of the target (src/scan/scan-scope.ts, #101),
   // so every raw location carries that run's mkdtemp `harvey-scan-scope-*` prefix. Relativized
@@ -775,16 +786,19 @@ async function main(): Promise<void> {
   // SARIF) — quick-scan is the client-facing free report; a per-run/per-machine scratch path in
   // front of every finding location is unreadable and looks like a leaked internal path.
   // GitLab #2617: a directory-link loop stops the mechanical scan before it starts; the run goes on and says so.
+  resetEgress();
   const mechanical = await runMechanicalScanOrDiscloseLoop({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, secretVerificationTier, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
   const unstaged = "notAssessed" in mechanical ? mechanical.notAssessed : undefined;
+  // Every request this run makes is made by the mechanical scan, so the account is complete here.
+  const dataSent = egressSentences(egressSnapshot(), credentialTestingAgreed);
   const absDir = resolve(dir);
   // GitLab !481 481-S1-2: past the logical-tree budget the in-place passes would read each file many times over, so none
   // runs; every row they feed says why, and the run still writes its outputs.
   if (unstaged?.inPlace) {
-    const rawFindings = mechanical.findings;
+    const rawFindings = [...mechanical.findings, egressFinding(dataSent)];
     const m1SourcePopulation = mechanical.sourcePopulation;
     const m1AssessmentGap = `${unstaged.reason} ${mechanicalInputAvailability(m1SourcePopulation)}`;
-    const report = buildQuickScanReport(rawFindings, { m1SourcePopulation, m1AssessmentGap });
+    const report = { ...buildQuickScanReport(rawFindings, { m1SourcePopulation, m1AssessmentGap }), dataSent };
     const scorecard = buildHealthScorecard({
       m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings), coverageRows: m1CoverageRows(rawFindings) },
       sources: [],
@@ -833,6 +847,7 @@ async function main(): Promise<void> {
     })),
     ...unreadableRow,
     ...aliasRow,
+    egressFinding(dataSent),
   ];
   const sourceScope = { root: absDir, inventory: sourceInventory, disclosedUnreadable };
   const size = measureCodebaseSize(absDir, sourceInventory, disclosedUnreadable);
@@ -853,7 +868,7 @@ async function main(): Promise<void> {
         mechanicalInputAvailability(m1SourcePopulation),
       ].join(" ")
     : undefined;
-  const report = buildQuickScanReport(rawFindings, { size, m1SourcePopulation, m1AssessmentGap });
+  const report = { ...buildQuickScanReport(rawFindings, { size, m1SourcePopulation, m1AssessmentGap }), dataSent };
   // GitLab #2254: a link out of the target puts nothing in the scanned tree, and the inventory already keeps it out of
   // jscpd's input, so it does not stop M4 from grading the rest; the scorecard's rows name it instead. A link that is
   // itself a configuration file, or a rule file jscpd reads (.gitignore, .jscpdignore, .jscpd.json), does stop it: what that

@@ -3,7 +3,8 @@ import type { Finding, PrecisionTier, Severity } from "./findings.js";
 import { MODULES } from "./audit-coverage.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { CI_PIPELINE_CATEGORY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY } from "./scan/semgrep.js";
-import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY, parseGitleaksFindings } from "./scan/secrets.js";
+import { bundleScanSkippedFinding, DOC_CONTEXT_CREDENTIAL_TAXONOMY, gitHistoryNotSuppliedFinding, NON_SHIPPING_CREDENTIAL_TAXONOMY, parseGitleaksFindings, secretScanScopeFinding } from "./scan/secrets.js";
+import { egressFinding, egressSentences, egressSnapshot } from "./scan/egress.js";
 import { toSarif } from "./sarif.js";
 import { buildHtml } from "../report-template/render.mjs";
 import {
@@ -202,6 +203,21 @@ describe("distinct-class penalty curve (#996)", () => {
     const a = [finding("lo", "Low", "high", { taxonomy: "same" }), finding("hi", "High", "high", { taxonomy: "same" })];
     expect(computeGrade(a)).toEqual(computeGrade([...a].reverse()));
     expect(computeGrade(a).score).toBe(77); // 20 full + min(3, 3), never 3 full + min(20, 3)
+  });
+});
+
+// GitLab #2637: a coverage row says what was not assessed. It is not a "lower-confidence signal".
+describe("the excluded-signals count over a scan that produced findings and coverage rows", () => {
+  const coverage = [gitHistoryNotSuppliedFinding(), bundleScanSkippedFinding(), secretScanScopeFinding("none"), egressFinding(egressSentences(egressSnapshot(), false))];
+
+  it("counts only the review-tier findings the report does not show elsewhere", () => {
+    expect(coverage.filter((row) => row.precisionTier !== undefined)).toEqual([]);
+    const report = buildQuickScanReport([finding("shown", "High", "high"), finding("noise", "High", "review", { category: "Leftover auth" }), ...coverage]);
+    expect(report.reviewTierExcluded).toBe(1);
+  });
+
+  it("is zero when the scan produced coverage rows and no review-tier finding", () => {
+    expect(buildQuickScanReport(coverage).reviewTierExcluded).toBe(0);
   });
 });
 

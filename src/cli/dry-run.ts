@@ -229,6 +229,8 @@ export async function generateDryRun(targetDir: string, outDir: string, dynamic?
       // scheduled measurement that runs osv-scanner live and names any delivered row the database
       // would change. Real engagement scans never receive this snapshot.
       runMechanicalScan({
+        // GitLab #2898: the calibration fixtures, not a client's repository; verified as before, so the committed artifacts stand.
+        secretVerificationTier: "free",
         dir: scratch.scanDir, requireOsvExecution: true, skipNetworkChecks: true, skipBundleScan: true, semgrepRegistry,
         manifestAdvisories: calibrationManifestAdvisories(targetDir), registryIntegrity: calibrationRegistryIntegrity(targetDir),
         ...(advisorySnapshot && advisory.observeLive === undefined ? { advisorySnapshot } : {}),
