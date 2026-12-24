@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { coveringTests, runStubCheck, STDOUT_NOT_QUOTED, stdoutWindowText, stubCheckInterruptedModuleRecord, stubExportedFunctions, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "./stub-check.js";
+import { coveringTests, linksReachedByTests, runStubCheck, STDOUT_NOT_QUOTED, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckUnresolvedModuleRecord, stubExportedFunctions, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "./stub-check.js";
 import type { SourceInput } from "./detectors/common.js";
 
 // A COMPLETED child run: the only receipt shape that carries a verdict (#1357).
@@ -123,9 +123,9 @@ describe("interrupted stubbed runs are not caught deletions (#1357)", () => {
 
   it("builds the receipt from a spawnSync result the way the Stryker rung does, keeping the stderr tail", () => {
     expect(stubRunReceipt({ status: 1, signal: null, stderr: "a\nb\nc\nd\ne\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stderrTail: "b | c | d | e" });
-    // GitLab #3307: a runner that reports its failure on stdout (node:test, npm) leaves stderr empty; stdout is the fallback, never both.
+    // GitLab #3307: a runner that reports its failure on stdout (node:test, npm) leaves stderr empty.
     expect(stubRunReceipt({ status: 1, signal: null, stderr: "", stdout: "x\nnot ok 1\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stdoutTail: "x | not ok 1" });
-    expect(stubRunReceipt({ status: 1, signal: null, stderr: "boom\n", stdout: "chatter\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stderrTail: "boom" });
+    expect(stubRunReceipt({ status: 1, signal: null, stderr: "boom\n", stdout: "chatter\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stderrTail: "boom", stdoutTail: "chatter" });
     expect(stubRunReceipt({ status: null, signal: "SIGKILL", stderr: "" })).toEqual({ state: "signaled", exitCode: null, signal: "SIGKILL" });
     expect(stubRunReceipt({ status: null, signal: "SIGTERM", error: Object.assign(new Error("t"), { code: "ETIMEDOUT" }) })).toMatchObject({ state: "timed-out", errorCode: "ETIMEDOUT", signal: "SIGTERM" });
     expect(stubRunReceipt({ status: 0, signal: null, error: Object.assign(new Error("b"), { code: "ENOBUFS" }) })).toMatchObject({ state: "output-limit-exceeded", exitCode: null });
@@ -297,5 +297,103 @@ describe("M8-P-DELETION-SURVIVING calibration pair (executed, not recorded)", ()
     expect(findings).toHaveLength(1);
     expect(findings[0]?.location).toMatch(/^audit-log\.ts:\d+$/);
     expect(findings[0]?.title).toContain("logAuditEvent");
+  });
+});
+
+// GitLab #3331: the two measured shapes of a failed baseline whose cause the last four lines did not hold.
+describe("a failed run's tail names its cause (#3331)", () => {
+  it("keeps the error line node:test prints above its closing summary", () => {
+    const stdout = ["node:internal/modules/cjs/loader:1228", "  throw err;", "Error: Cannot find module '../engine'", "    at Module._resolveFilename", "  code: 'MODULE_NOT_FOUND',", "✖ a.test.js", "ℹ tests 1", "ℹ suites 0", "ℹ pass 0", "✖ test failed"].join("\n");
+    expect(stubRunReceipt({ status: 1, signal: null, stdout }).stdoutTail).toBe("Error: Cannot find module '../engine' | ℹ tests 1 | ℹ suites 0 | ℹ pass 0 | ✖ test failed");
+  });
+
+  it("keeps stdout's cause beside a warning on stderr", () => {
+    const receipt = stubRunReceipt({ status: 1, signal: null, stderr: "(node:1) [DEP0040] DeprecationWarning: punycode\n", stdout: "TypeError: x is not a function\na\nb\nc\nd\n" });
+    expect(receipt).toMatchObject({ stderrTail: "(node:1) [DEP0040] DeprecationWarning: punycode", stdoutTail: "TypeError: x is not a function | a | b | c | d" });
+  });
+
+  it("holds the size limit and the redaction with an error line added", () => {
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const tail = stubRunReceipt({ status: 1, signal: null, stderr: `Error: refused ${token} ${"x".repeat(5_000)}\n${"y".repeat(5_000)}\nb\nc\nd\ne\n` }).stderrTail!;
+    expect(tail.startsWith("Error: refused ")).toBe(true);
+    expect(tail).not.toContain(token);
+    expect(tail.length).toBeLessThanOrEqual(4_096 + 16);
+  });
+});
+
+// GitLab #3311.
+describe("CommonJS subjects (#3311)", () => {
+  const engine: SourceInput = {
+    path: "src/engine.js",
+    text: `function run(a) { return a; }
+const stop = () => 1;
+function hidden() { return 2; }
+module.exports = { run, halt: stop, go: function () { return 3; }, async wait() { return 4; }, VERSION: "1" };
+exports.later = (x) => x + 1;
+module.exports.again = run;
+`,
+  };
+
+  it("stubs what module.exports and exports.name hand out, each body once, and nothing private", () => {
+    const variants = stubExportedFunctions(engine);
+    expect(variants.map((v) => v.exportName)).toEqual(["run", "halt", "go", "wait", "later"]);
+    expect(variants[0]!.stubbedText).toContain("function run(a) { return undefined; }");
+    expect(variants[4]!.stubbedText).toContain("exports.later = (x) => (undefined);");
+    expect(stubExportedFunctions({ path: "one.cjs", text: "module.exports = function one() { return 1; };" }).map((v) => v.exportName)).toEqual(["one"]);
+    expect(stubExportedFunctions({ path: "chain.js", text: "function f() { return 1; }\nexports = module.exports = { f };" }).map((v) => v.exportName)).toEqual(["f"]);
+  });
+
+  it("counts a __tests__ file as covering through its require path, at the top or inside a test", () => {
+    const files: SourceInput[] = [
+      engine,
+      { path: "src/__tests__/top.js", text: `const { run } = require("../engine");` },
+      { path: "src/__tests__/inside.js", text: `test("x", () => { require("../engine").run(1); });` },
+      { path: "src/__tests__/other.js", text: `require("../other");` },
+    ];
+    expect(coveringTests("src/engine.js", files)).toEqual(["src/__tests__/top.js", "src/__tests__/inside.js"]);
+    expect(coveringTests("lib/index.cjs", [{ path: "lib/index.cjs", text: "" }, { path: "__tests__/a.js", text: `require("../lib");` }])).toEqual(["__tests__/a.js"]);
+  });
+});
+
+// GitLab #3316: which left-out member links a covering test can reach.
+describe("reach of a left-out member link (#3316)", () => {
+  const link = { path: "packages/web/node_modules/@repo/ui", member: "packages/web", name: "@repo/ui" };
+  const project = { packages: [{ dir: "packages/web", name: "@repo/web" }, { dir: "packages/core", name: "@repo/core" }], installed: (_: string, name: string) => name === "vitest", testArgs: [] };
+  const web: SourceInput = { path: "packages/web/src/page.ts", text: `import { Button } from "@repo/ui/button"; export const page = () => Button;` };
+  const core: SourceInput = { path: "packages/core/src/add.ts", text: `export const add = () => 1;` };
+  const reach = (test: string, extra: SourceInput[] = [], options = project) => linksReachedByTests(["packages/core/src/add.test.ts"], [web, core, { path: "packages/core/src/add.test.ts", text: test }, ...extra], [link], options);
+
+  it("is not reached by a test whose imports never leave a package that does not name it", () => {
+    expect(reach(`import { it } from "vitest"; import fs from "node:fs"; import data from "./x.json"; import { add } from "./add";`)).toEqual([]);
+  });
+
+  it.each([
+    ["an import of the member's package", `import "@repo/web";`],
+    ["a relative import into the member", `require("../../web/src/page");`],
+    ["a path through the link", `require("../../web/node_modules/@repo/ui");`],
+    ["a computed require", `require(process.env.WHICH);`],
+    ["a name no package has", `import "@/lib/thing";`],
+    ["a child process", `import { execSync } from "node:child_process";`],
+  ])("is reached through %s", (_, test) => {
+    expect(reach(test)).toEqual([link.path]);
+  });
+
+  it("is reached through a setup file the runner's configuration names, or the test command", () => {
+    const setup: SourceInput = { path: "test/boot.ts", text: `import "../packages/web/src/page";` };
+    expect(reach(`import "./add";`, [setup])).toEqual([]);
+    expect(reach(`import "./add";`, [setup, { path: "vitest.config.ts", text: `export default { test: { setupFiles: ["./test/boot.ts"] } };` }])).toEqual([link.path]);
+    expect(reach(`import "./add";`, [setup], { ...project, testArgs: ["<rootDir>/test/boot.ts"] as never[] })).toEqual([link.path]);
+  });
+
+  it("reports a passing run that reaches a link as unresolved, never as an M8-01 finding, and keeps a failing one as caught", () => {
+    const files: SourceInput[] = [calc, { path: "src/calc.test.ts", text: `import { add } from "./calc.js";` }];
+    const runs = runStubCheck(files, (stub) => completed(stub.exportName !== "add"), () => [link.path]);
+    expect(runs.map((r) => [r.exportName, r.verdict])).toEqual([["add", "caught"], ["double", "unresolved"], ["triple", "unresolved"]]);
+    expect(stubSurvivalFindings(runs)).toEqual([]);
+    const record = stubCheckUnresolvedModuleRecord(runs, "npm test --")!;
+    expect(record.status).toBe("partial");
+    expect(record.note).toContain("2 of 3 stubbed run(s) passed their covering tests and are reported as unresolved");
+    expect(record.note).toContain(link.path);
+    expect(stubCheckUnresolvedModuleRecord(runStubCheck(files, () => completed(true)), "npm test --")).toBeUndefined();
   });
 });

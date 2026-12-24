@@ -111,13 +111,13 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { tmpdir, homedir } from "node:os";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
-import { relativizeRunPaths } from "../terminal-text.js";
+import { childOutputExcerpt, relativizeRunPaths } from "../terminal-text.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
@@ -129,7 +129,7 @@ import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
-import { runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
+import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckUnresolvedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
 import { heldCredentials, redactConfiguredSecrets, safeNativeDiagnostic } from "../secret-redact.js";
@@ -666,11 +666,15 @@ const mirrorInstalledPackages = (root: string, destination: string): string[] =>
   return unresolved;
 };
 
-// GitLab #3313: the line-coverage run's and the native vitest comparison's copies, where a root link to a member with a
-// node_modules of its own led the runner's writes into the client's folder. A member's link to source the copy leaves out
-// does not stop these two, as before; whether it should stop a run at all is GitLab #3316.
-const mirrorForSuite = (root: string, destination: string): void => {
-  refuseUnstagedLinks(mirrorInstalledPackages(root, destination).filter((link) => link.split(sep)[0] === "node_modules" || realPathOf(join(root, link)) === undefined));
+// GitLab #3313: the copies of the line-coverage run, the native vitest comparison and the stub check, where a root link to
+// a member with a node_modules of its own led the runner's writes into the client's folder. A member's link to source the
+// copy leaves out does not stop these, and is returned (GitLab #3316); a root link, or one whose real path does not
+// resolve, stops them.
+const mirrorForSuite = (root: string, destination: string): string[] => {
+  const unstaged = mirrorInstalledPackages(root, destination);
+  const member = unstaged.filter((link) => link.split(sep)[0] !== "node_modules" && realPathOf(join(root, link)) !== undefined);
+  refuseUnstagedLinks(unstaged.filter((link) => !member.includes(link)));
+  return member;
 };
 
 /** GitLab #3386: writes `text` at `path` in `copy` through the run-folder guard; false when the guard refuses it or the copy holds no such folder. */
@@ -1534,7 +1538,13 @@ if (stubCheck) {
     // #607: mirror node_modules as a real dir, re-pointing workspace-package symlinks at the copy
     // so a stub in packages/* is honored across package boundaries instead of resolving to the
     // original (unstubbed) source through a wholesale node_modules symlink.
-    refuseUnstagedLinks(mirrorInstalledPackages(targetDir, copyDir));
+    // GitLab #3316: a member's link to source the copy leaves out stays on the original; runs it can reach are unresolved.
+    const leftOut = mirrorForSuite(targetDir, copyDir).map((path) => {
+      const parts = path.split(sep);
+      const at = parts.indexOf("node_modules");
+      return { path: parts.join("/"), member: parts.slice(0, at).join("/"), name: parts.slice(at + 1).join("/") };
+    });
+    if (leftOut.length) console.error(`⚠ M8 stub-check: ${leftOut.length} workspace member link(s) lead to source the disposable copy leaves out, and still resolve to the original: ${leftOut.map((link) => encodedTargetPath(link.path)).join(", ")}`);
     console.error(`M8 stub-check: mutating a disposable copy at ${copyDir} — ${targetDir} is never opened for writing (#600)`);
 
     // In-place stub with backup/restore on the COPY. The finally here is about correctness
@@ -1610,13 +1620,25 @@ if (stubCheck) {
       console.error(`✗ M8 stub-check: the target suite's UNMUTATED run under \`${testCmd}\` was INTERRUPTED (state ${baseline.state}, signal ${baseline.signal ?? "null"}) — it neither passed nor failed, so nothing was measured.`);
       stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord };
     } else if (baselineVerdict === "caught") {
-      const failure = baseline.stderrTail ?? (baseline.stdoutTail ? `exit ${baseline.exitCode}, stdout: ${baseline.stdoutTail}` : `exit ${baseline.exitCode}, no output`);
+      const { stderrTail, stdoutTail } = baseline;
+      const failure = stdoutTail
+        ? `exit ${baseline.exitCode}, ${stderrTail ? `stderr: ${stderrTail}, ` : ""}stdout: ${stdoutTail}`
+        : stderrTail ?? `exit ${baseline.exitCode}, no output`;
       // 239-R4-1: a link left out of the copy can be why the suite failed; withLinksNotMirrored names it in the note.
       const detail = sandbox.kind === "seatbelt" ? `${failure}. ${SANDBOXED_SUITE_NOTE}` : failure;
       console.error(`✗ M8 stub-check: the target suite FAILED its own UNMUTATED run under \`${testCmd}\` — nothing was measured. ${detail}`);
       stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord: stubCheckBaselineModuleRecord(testCmd, detail) };
     } else {
-      const runs = runStubCheck(sources, runner);
+      const packages = walkRelPaths(targetDir).filter((path) => posix.basename(path) === "package.json").flatMap((path) => {
+        const text = readRel(targetDir, path)?.text;
+        const manifest = text === undefined ? undefined : parseJsonObject(text);
+        // The scripts that start tests, and the files a jest block names.
+        const scripts = Object.entries({ ...(manifest?.scripts as Record<string, unknown> | undefined) }).filter(([key]) => /^(?:pre)?test/.test(key) || testBaseArgs.includes(key)).map(([, script]) => script).concat(JSON.stringify(manifest?.jest ?? "").split('"'));
+        return [{ dir: posix.dirname(path) === "." ? "" : posix.dirname(path), name: String(manifest?.name ?? ""), args: scripts.flatMap((script) => String(script).split(/\s+/)) }];
+      });
+      const installed = (folder: string, name: string): boolean => existsSync(join(targetDir, folder, "node_modules", name)) || (folder !== "." && installed(posix.dirname(folder), name));
+      const reachedBy = (tests: string[]): string[] => leftOut.length === 0 ? [] : linksReachedByTests(tests, sources, leftOut, { packages, installed, testArgs: [...testBaseArgs, ...packages.flatMap((pkg) => pkg.args)] });
+      const runs = runStubCheck(sources, runner, reachedBy);
       const findings = stubSurvivalFindings(runs);
       const checkedFiles = new Set(runs.map((r) => r.file)).size;
       console.error(`M8 stub-check: ${runs.length} exported function(s) stubbed across ${checkedFiles} covered file(s); ${findings.length} suite(s) survive deletion`);
@@ -1624,8 +1646,11 @@ if (stubCheck) {
         console.error("⚠ no covered source files found (no test file imports or sits beside a source file) — nothing was checked; this is NOT a clean result");
       }
       const interruptedRuns = runs.filter((r) => r.verdict === "interrupted").length;
-      const moduleRecord = stubCheckInterruptedModuleRecord({ phase: "stubbed", runs, testCmd });
-      if (moduleRecord) console.error(`⚠ M8 stub-check: ${interruptedRuns} of ${runs.length} stubbed run(s) were INTERRUPTED (signal/timeout/output limit) and are reported as not assessed, not as caught — the result is PARTIAL.`);
+      const interrupted = stubCheckInterruptedModuleRecord({ phase: "stubbed", runs, testCmd });
+      const unresolvedRecord = stubCheckUnresolvedModuleRecord(runs, testCmd);
+      const moduleRecord = interrupted && unresolvedRecord ? { status: "partial" as const, note: `${interrupted.note} ${unresolvedRecord.note}` } : interrupted ?? unresolvedRecord;
+      if (unresolvedRecord) console.error(`⚠ ${unresolvedRecord.note}`);
+      if (interrupted) console.error(`⚠ M8 stub-check: ${interruptedRuns} of ${runs.length} stubbed run(s) were INTERRUPTED (signal/timeout/output limit) and are reported as not assessed, not as caught — the result is PARTIAL.`);
       // Recorded because it is the shape a broken invocation used to wear: with the baseline green
       // it means every deletion was caught, but the number belongs in the artifact either way.
       // #1357: only COMPLETED failures count — an interrupted child is not a caught deletion.
@@ -2193,6 +2218,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
   let stdout = "";
   let stderr = "";
   const startedAt = new Date().toISOString();
+  // GitLab #3400: a copy that could not be prepared is why no comparison was made; vitest is not started.
   try {
     copySource(comparisonRoot, runDir);
     if (fromCopy) mirrorCopyPackages(fromCopy, runDir, workDir);
@@ -2201,6 +2227,13 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     const staged = realPathOf(join(runDir, rel)) ?? join(runDir, rel);
     // GitLab #2521 (item 6): the source is the target's, so the bound the operator may lower for a child's files is not its.
     replaceChildFile(workDir, staged, applyReportedMutation(readChildFile(workDir, staged, CHILD_FILE_BYTE_LIMIT), mutant));
+  } catch (error) {
+    launch.cleanup();
+    removeRunFolder(workDir);
+    if (error instanceof RefusedTargetFileError) return { declined: "the copy the comparison runs in holds no file there that Harvey may change" };
+    return { declined: `the copy the comparison runs in could not be prepared: ${childOutputExcerpt(safeNativeDiagnostic((error as Error).message), 600, comparisonRoot).replaceAll(homedir(), "~")}` };
+  }
+  try {
     const child = spawnSync(launch.file, launch.args, { cwd: runDir, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
     exitCode = child.status;
     signal = child.signal;
@@ -2208,11 +2241,6 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     stdout = child.stdout ?? "";
     stderr = child.stderr ?? "";
   } catch (error) {
-    if (error instanceof RefusedTargetFileError) {
-      launch.cleanup();
-      removeRunFolder(workDir);
-      return { declined: "the copy the comparison runs in holds no file there that Harvey may change" };
-    }
     const failure = error as { code?: string; status?: number; signal?: string; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
     exitCode = typeof failure.status === "number" ? failure.status : null;
     signal = failure.signal ?? null;

@@ -1032,6 +1032,22 @@ process.exit(1);
     for (const reason of [notOwn, notHeld]) expect(artifact.moduleRecord?.note).toContain(reason);
   });
 
+  // GitLab #3400: the comparison's copy cannot be prepared (a root link to source it leaves out), so vitest never starts.
+  it("carries the reason the comparison's copy could not be prepared, never that vitest exited", async () => {
+    sandboxOff();
+    const repo = fixtureRepo({ ...SOURCES, "packages/ui/vite.config.ts": "export default { build: { outDir: 'dist' } };\n", "packages/ui/dist/index.js": "", "packages/ui/package.json": "{}", "node_modules/.keep": "" });
+    const survivor = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "src/add.test.ts": { tests: [{ id: "t1", name: "adds" }] } }, files: { "src/add.ts": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", replacement: "a - b", status: "Survived", testsCompleted: 0, coveredBy: ["t1"], location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } } }] } } };
+    strykerIn(repo, "node_modules", `(require("node:fs").symlinkSync("../packages/ui/dist", ${JSON.stringify(join(repo, "node_modules", "ui"))}), Object.assign(report, ${JSON.stringify(survivor)}), null)`);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as Output & { runnerValidity: { issues: { reason: string; nativeComparison?: unknown }[] } };
+    const says = "It was not compared under native Vitest: the copy the comparison runs in could not be prepared: Cannot stage workspace package aliases";
+    expect(artifact.runnerValidity.issues.map((issue) => issue.reason)).toEqual([expect.stringContaining(says)]);
+    expect(artifact.runnerValidity.issues[0]!.nativeComparison).toBeUndefined();
+    expect(artifact.moduleRecord?.note).toContain(says);
+    expect(artifact.moduleRecord?.note).not.toContain("exited before completing a test");
+  });
+
   // 260-R2-1: only a report given with --report is a replayed one.
   it.each([
     { how: "a run with another test runner", args: () => [], says: "It was not compared under native Vitest: that comparison is made for a Vitest suite only, and Stryker's report does not name Vitest as its test runner." },
@@ -1217,6 +1233,51 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
     expect(parsed.runs).toHaveLength(1);
     expect(parsed.findings).toHaveLength(1);
     expect(readFileSync(join(repo, "src/add.ts"), "utf8")).toBe(SUBJECT);
+  });
+
+  // GitLab #3311: a CommonJS project, tested by node:test from a __tests__ folder.
+  it("stubs a CommonJS subject's exports and runs the test that requires it", async () => {
+    const repo = fixtureRepo({
+      "server/engine.js": "function run(a) { return a + 1; }\nmodule.exports = { run };\nexports.halt = () => 0;\n",
+      "server/__tests__/engine.test.js": "const { test } = require('node:test');\nconst assert = require('node:assert');\nconst engine = require('../engine');\ntest('runs', () => assert.strictEqual(engine.run(1), 2));\n",
+    });
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node --test"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineFailed: boolean; runs: { exportName: string; verdict: string; coveringTests: string[] }[] };
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.runs.map((run) => [run.exportName, run.verdict, run.coveringTests])).toEqual([
+      ["run", "caught", ["server/__tests__/engine.test.js"]],
+      ["halt", "survived", ["server/__tests__/engine.test.js"]],
+    ]);
+  });
+
+  // GitLab #3316: a member's link into a sibling's build output, which the copy leaves out.
+  it.each([
+    { where: "no covering test can reach it", test: "src/add.test.js", load: "const { add } = require('./add')", verdict: "survived", findings: 1 },
+    { where: "a covering test can reach it", test: "packages/web/add.test.js", load: "require('@repo/ui'); const { add } = require('../../src/add')", verdict: "unresolved", findings: 0 },
+  ])("runs the stub check past a member's link to left-out source when $where", async ({ test, load, verdict, findings }) => {
+    const repo = fixtureRepo({
+      "src/add.js": "exports.add = (a, b) => a + b;\n",
+      "packages/ui/package.json": JSON.stringify({ name: "@repo/ui" }),
+      "packages/ui/vite.config.ts": "export default { build: { outDir: 'dist' } };\n",
+      "packages/ui/dist/index.js": "module.exports = 1;\n",
+      "packages/web/package.json": JSON.stringify({ name: "@repo/web" }),
+      [test]: `${load};\nconst test = require('node:test');\nconst assert = require('node:assert');\ntest('is there', () => assert.ok(add));\n`,
+    });
+    mkdirSync(join(repo, "packages", "web", "node_modules", "@repo"), { recursive: true });
+    symlinkSync("../../../ui/dist", join(repo, "packages", "web", "node_modules", "@repo", "ui"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineFailed: boolean; runs: { verdict: string }[]; findings: unknown[]; moduleRecord?: { status: string; note: string } };
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.runs.map((run) => run.verdict)).toEqual([verdict]);
+    expect(parsed.findings).toHaveLength(findings);
+    if (verdict === "unresolved") {
+      expect(parsed.moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("packages/web/node_modules/@repo/ui") });
+      const delivered = await m8RowAndReport(repo, repo, JSON.parse(out) as Record<string, unknown>);
+      expect(delivered).toMatchObject({ status: "partial", reason: expect.stringContaining("reported as unresolved") });
+      expect(delivered.html).toContain("reported as unresolved");
+    } else expect(parsed.moduleRecord).toBeUndefined();
   });
 
   // #1067: `false` always exits non-zero — a suite that cannot run at all. Every stubbed run then
