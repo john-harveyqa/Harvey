@@ -422,7 +422,9 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
       const reason = notExaminedReason(file, targetDir, examined, unexamined, `producer ${owner.producer.id} (${owner.producer.applicableFiles.description})`, replay.syntaxVerdicts);
       if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
       const gate = PRODUCER_GATES[owner.producer.id];
-      const gated = typeof gate === "function" ? gate({ selected, finding, file, invoke: (files) => replay.invoke(owner.producer, files) }) : [];
+      const gated = typeof gate === "function"
+        ? gate({ selected, finding, file, targetDir, invoke: (files) => replay.invoke(owner.producer, files), sources: () => (sources ?? loadSources(targetDir)).filter((f) => !NON_PRODUCT.test(f.path)) })
+        : [];
       if (gated.length > 0) return unverifiable(didNotJudge(finding, `producer ${owner.producer.id}`, file, gated));
       const moved = possibleMoves(findings, finding, file, options.delivered ?? [finding], m1);
       if (moved.length > 0) return unverifiable(movedReason(finding, file, `producer ${owner.producer.id}`, moved, m1));

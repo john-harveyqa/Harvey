@@ -8,10 +8,10 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
+import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPerfCodeFindings, nextVersionSettled } from "../detectors/perf-code.js";
 import type { Finding } from "../findings.js";
-import { detectEnvSchemaFindings } from "../scan/env-schema.js";
 import type { TargetFramework } from "../scan/framework-detect.js";
 import { MECHANICAL_DETECTORS } from "../scan/mechanical-detector-registry.js";
 import { ProducerReplay, rerunDetector } from "./detector-rerun.js";
@@ -340,13 +340,192 @@ describe("a barrel import moved to another file does not read as fixed (#3334)",
   });
 });
 
-// The open gap the registry records for env-schema: no approved sentence is true for it, so it reads as it did before.
-describe("the env-schema read on a Vite to Next move (#3334)", () => {
-  it("is recorded as an open gap and left ungated", async () => {
-    const at = (manifest: string) => ({ "package.json": manifest, "src/env.ts": "export const env = { a: process.env.API_URL };\n", "src/use.ts": "export const u = import.meta.env.VITE_MISSING;\n" });
-    const found = detectEnvSchemaFindings(sources(at(vite)), "vite").find((f) => f.taxonomy === "Env var read but not declared in env schema")!;
-    expect(await statuses(found, [at(vite), at(next)])).toEqual(["persistent", "resolved"]);
-    expect(PRODUCER_GATES["env-schema"]).toContain("GitLab #3389");
+const IMPORT_LOST = "an import this check follows no longer resolves on this run";
+const ENV_UNCOUNTED = "this check does not count import.meta.env reads under the detected framework";
+
+/** The first finding of `taxonomy` the owning engine or producer raises on `files`. */
+function raisedOn(files: Files, taxonomy: string): Finding {
+  const owner = rerunOwner({ taxonomy, category: "Security" });
+  const dir = tree(files);
+  let rows: readonly Finding[] = [];
+  if (owner.kind === "engine") rows = owner.engine.run(loadSources(dir).filter((f) => !NON_PRODUCT.test(f.path)), dir);
+  if (owner.kind === "producer") {
+    const replay = new ProducerReplay(dir);
+    rows = replay.run(owner.producer).findings;
+    replay.dispose();
+  }
+  return rows.find((f) => f.taxonomy === taxonomy)!;
+}
+
+const paths = (map: Record<string, string[]>): string => JSON.stringify({ compilerOptions: { baseUrl: ".", paths: map } });
+const noPaths = JSON.stringify({ compilerOptions: {} });
+const tilde = paths({ "~/*": ["src/*"] });
+const atSrc = paths({ "@/*": ["src/*"] });
+const app16 = pkg({ next: "^16.2.10", "next-auth": "^4.24.11", "@supabase/supabase-js": "2.0.0", "@prisma/client": "5.0.0", "@trpc/server": "11.0.0", zod: "3.0.0" });
+const under = (config: string, code: Files, manifest = app16): Files => ({ "package.json": manifest, "tsconfig.json": config, ...code });
+
+interface LostCase {
+  name: string;
+  taxonomy: string;
+  raised: Files;
+  /** The same code with one import no longer resolving. */
+  lost: Files;
+  /** The code fixed, every import resolving. */
+  fixed: Files;
+}
+
+/** `code` under one tsconfig, the same code under one that drops its alias, and `repair` under the first. */
+function aliasGone(name: string, taxonomy: string, code: Files, repair: Files, config = tilde, gone = noPaths, manifest = app16): LostCase {
+  return { name, taxonomy, raised: under(config, code, manifest), lost: under(gone, code, manifest), fixed: under(config, { ...code, ...repair }, manifest) };
+}
+
+const helper = 'import { fmt } from "~/fmt";\nfunction label(x: string) {\n  return fmt(x);\n}\nexport async function run(x: string) {\n  return label(x);\n}\n';
+const fmt = "export function fmt(x: string) {\n  return { x };\n}\n";
+const inlined = 'import { fmt } from "~/fmt";\nexport async function run(x: string) {\n  return fmt(x);\n}\n';
+const secretPage = '"use client";\nimport { k } from "~/secret";\nexport default function P() { return <p>{k}</p> }\n';
+const guardedSecret = `import "server-only";\n${secret}`;
+const view = '"use client";\nexport function View(p: any) { return <p>{p.user.name}</p> }\n';
+const leakPage = 'import { View } from "~/view";\nexport default async function P() { const user = await db.user.findUnique({ where: { id: 1 } }); return <View user={user} /> }\n';
+const projected = leakPage.replace("user={user}", "user={{ name: user.name }}");
+const width = "export function readW() { return window.innerWidth; }\n";
+const ssr: Files = {
+  "app/u/util.tsx": width,
+  "app/page.tsx": 'import { readW } from "~/u/util";\nexport default function P() { return <p>{readW()}</p> }\n',
+  "app/o/page.tsx": 'import { readW } from "../u/util";\nimport { useEffect } from "react";\nexport default function O() { useEffect(() => { readW(); }, []); return null }\n',
+};
+const serviceKey = ["eyJhbGciOiJIUzI1NiJ9", Buffer.from(JSON.stringify({ role: "service_role" })).toString("base64url"), "c2ln"].join(".");
+const keyed: Files = {
+  "src/c.ts": 'import { createClient } from "@supabase/supabase-js";\nimport { KEY } from "~/key";\nexport const admin = createClient(process.env.URL!, KEY);\n',
+  "src/key.ts": `export const KEY = "${serviceKey}";\n`,
+};
+const fetcher = "export async function get(u: string) { return fetch(u); }\n";
+const ssrf: Files = { "pages/api/x.ts": 'import { get } from "@/lib/get";\nexport default async function handler(req: any, res: any) { res.json(await get(req.query.url)); }\n', "lib/get.ts": fetcher };
+const repo = 'import { createClient } from "@supabase/supabase-js";\nconst admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);\nexport async function listOrders(tenantId) { return admin.from("orders").select("*").eq("tenant_id", tenantId); }\n';
+const orders: Files = {
+  "pages/api/o.js": 'import { listOrders } from "@/lib/repo";\nimport { getServerSession } from "next-auth";\nexport default async function handler(req, res) { const session = await getServerSession(req, res); if (!session) return res.status(401).end(); res.json(await listOrders(req.body.tenantId)); }\n',
+  "lib/repo.js": repo,
+};
+const adminRoute = 'import { createClient } from "@supabase/supabase-js";\nimport { authz } from "~/auth/stub";\nconst admin = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);\nexport async function GET(request: Request) { await authz.requireAdmin(request); const { data } = await admin.from("users").select("*"); return Response.json(data); }\n';
+const sessionRoute = adminRoute.replace('import { authz } from "~/auth/stub";', 'import { getServerSession } from "next-auth";')
+  .replace("await authz.requireAdmin(request);", "if (!(await getServerSession())) return new Response(null, { status: 401 });");
+const middleware = `import { NextResponse } from "next/server";
+import { getToken } from "next-auth/jwt";
+export async function middleware(req) {
+  const token = await getToken({ req });
+  if (!token) return NextResponse.redirect(new URL("/login", req.url));
+  return NextResponse.next();
+}
+export const config = { matcher: ["/admin/:path*"] };
+`;
+const metricsPage = (guard: string): string => `import { getMetrics } from "~/lib/admin";\nimport { getServerSession } from "next-auth";\nexport default async function Page() {\n  ${guard}\n  return <pre>{JSON.stringify(await getMetrics())}</pre>;\n}\n`;
+const metrics: Files = {
+  "middleware.ts": middleware,
+  "src/lib/admin.ts": 'import { createClient } from "@supabase/supabase-js";\nconst admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);\nexport async function getMetrics() { const { data } = await admin.from("admin_metrics").select("metric"); return data; }\n',
+  "app/admin/page.tsx": metricsPage(""),
+};
+const workspace = (member: string, code: string): Files => ({
+  // The consumer keeps its old registry-style entry across the rename, as a stale manifest does.
+  "package.json": pkg({ "@a/u": "^1.0.0" }, { workspaces: ["packages/*"] }),
+  "packages/u/package.json": pkg({}, { name: member }),
+  "packages/u/index.ts": fmt,
+  "src/a.ts": code,
+});
+const HELPER = "M5 — Single-use helper";
+const SERVER_ONLY = "M9 — Missing server-only guard";
+const LEAK = "M9 — Server→client data leak";
+
+const lostCases: LostCase[] = [
+  aliasGone("single-use helper", HELPER, { "src/a.ts": helper, "src/fmt.ts": fmt }, { "src/a.ts": inlined }),
+  { name: "single-use helper, its workspace package renamed", taxonomy: HELPER, raised: workspace("@a/u", helper.replace("~/fmt", "@a/u")), lost: workspace("@a/util", helper.replace("~/fmt", "@a/u")), fixed: workspace("@a/u", "export const run = 1;\n") },
+  aliasGone("single-use helper, a wildcard alias turned into an exact key", HELPER, { "src/a.ts": helper, "src/fmt.ts": fmt }, { "src/a.ts": inlined }, tilde, paths({ "~/fmt": ["src/fmt"] })),
+  {
+    name: "single-use helper, its relative import left pointing where the file was",
+    taxonomy: HELPER,
+    raised: under(tilde, { "src/a.ts": helper.replace("~/fmt", "./fmt"), "src/fmt.ts": fmt }),
+    lost: under(tilde, { "src/a.ts": helper.replace("~/fmt", "./fmt"), "src/lib/fmt.ts": fmt }),
+    fixed: under(tilde, { "src/a.ts": inlined.replace("~/fmt", "./fmt"), "src/fmt.ts": fmt }),
+  },
+  aliasGone("server-only guard", SERVER_ONLY, { "app/page.tsx": secretPage, "src/secret.ts": secret }, { "src/secret.ts": guardedSecret }),
+  aliasGone("leak into a Client Component", LEAK, { "app/page.tsx": leakPage, "src/view.tsx": view }, { "app/page.tsx": projected }),
+  aliasGone("SSR helper", "M9 — SSR-only API misuse", ssr, { "app/u/util.tsx": "export function readW() { return 1; }\n" }, paths({ "~/*": ["app/*"] })),
+  aliasGone("service-role literal", "Supabase service_role key hardcoded as a JWT literal (service-role-literal)", keyed, { "src/key.ts": "export const KEY = process.env.SERVICE_ROLE!;\n" }),
+  aliasGone("SSRF wrapper", "M1 — SSRF via an uncurated cross-file fetch wrapper", ssrf, { "lib/get.ts": "export async function get(u: string) { if (!allowed(u)) throw new Error(); return fetch(u); }\n" }, noPaths, atSrc),
+  {
+    name: "BOLA across a module, the repository moved behind a tsconfig path",
+    taxonomy: "Object-level authorization gap across a module boundary",
+    raised: under(noPaths, orders),
+    lost: under(atSrc, { "pages/api/o.js": orders["pages/api/o.js"]!, "src/lib/repo.js": repo, "lib/repo.js": "export const gone = 1;\n" }),
+    fixed: under(noPaths, { ...orders, "lib/repo.js": "export async function listOrders() { return []; }\n" }),
+  },
+  aliasGone("leftover-auth guard judged by its name", "Unauthenticated debug/admin route", { "app/api/admin/users/route.ts": adminRoute, "src/noop/stub.ts": "export const authz = { requireAdmin(_r: Request) {} };\n" }, { "app/api/admin/users/route.ts": sessionRoute }, paths({ "~/auth/*": ["src/noop/*"] })),
+  aliasGone("sole middleware", "Middleware is the sole authorization layer for a privileged route", metrics, { "app/admin/page.tsx": metricsPage('if (!(await getServerSession())) throw new Error("no");') }),
+];
+
+describe("a check that follows an import is withheld when the import stops resolving (#3389)", () => {
+  it.each(lostCases)("$name: withheld once the import is lost, closed by a real fix", async ({ taxonomy, raised, lost, fixed }) => {
+    const found = raisedOn(raised, taxonomy);
+    expect(await statuses(found, [raised, lost, fixed])).toEqual(["persistent", "unverifiable", "resolved"]);
+    expect((await judged(found, lost)).detail).toContain(IMPORT_LOST);
+    // Called as src/fix/interactive.ts and src/fix/acceptance.ts call it: no delivered report.
+    expect(await rerunDetector(found, tree(lost))).toMatchObject({ fired: false, notRun: expect.stringContaining(IMPORT_LOST) });
+    expect((await rerunDetector(found, tree(fixed))).notRun).toBeUndefined();
+  });
+
+  const stray = { "app/stray.tsx": 'import { gone } from "~/gone/away";\nexport const s = gone;\n' };
+  it.each<[string, string, Files, Files]>([
+    ["a helper inlined", HELPER, { "src/a.ts": helper, "src/fmt.ts": fmt }, { "src/a.ts": `import { gone } from "~/gone";\n${inlined}`, "src/fmt.ts": fmt }],
+    ["a server-only guard added", SERVER_ONLY, { "app/page.tsx": secretPage, "src/secret.ts": secret }, { "app/page.tsx": secretPage, "src/secret.ts": guardedSecret, ...stray }],
+    ["a row projected", LEAK, { "app/page.tsx": leakPage, "src/view.tsx": view }, { "app/page.tsx": `import { gone } from "~/gone";\n${projected}`, "src/view.tsx": view }],
+  ])("closes %s beside an unrelated import that does not resolve", async (_name, taxonomy, before, after) => {
+    const found = raisedOn(under(tilde, before), taxonomy);
+    expect(await statuses(found, [under(tilde, after)])).toEqual(["resolved"]);
+  });
+
+  it.each(['import "server-only";', 'import s from "./page.module.css";', 'import "~/styles/globals.css";', 'import type { T } from "~/types";', 'import fs from "node:fs";', 'import m from "virtual:meta";'])(
+    "does not count %s as a lost import",
+    async (line) => {
+      const code = (body: string): Files => under(tilde, { "src/a.ts": `${line}\n${body}`, "src/page.module.css": "a{}\n", "src/fmt.ts": fmt });
+      const found = raisedOn(under(tilde, { "src/a.ts": helper, "src/fmt.ts": fmt }), HELPER);
+      // The helper keeps one call site and now does its own work, so only the imports could withhold it.
+      expect(await statuses(found, [code("function label(x: string) {\n  return fetch(x);\n}\nexport async function run(x: string) {\n  return label(x);\n}\n")])).toEqual(["resolved"]);
+    },
+  );
+
+  // These follow imports only to find what clears a finding, so a lost import leaves it reported.
+  it.each<[string, string, Files]>([
+    ["input validation", "M9 — Server Action missing input validation", { "app/actions.ts": '"use server";\nimport { check } from "~/check";\nexport async function save(data: FormData) { check(data); await db.note.create({ data: { t: data.get("t") } }); }\n', "src/check.ts": "export function check(x: any) { return x; }\n" }],
+    ["a data-fetching waterfall", "M9 — Data-fetching waterfall", { "app/p/page.tsx": 'import { need } from "~/need";\nexport default async function P() {\n  const { data: first } = await supabase.from("teams").select("id");\n  need(first);\n  const { data: other } = await supabase.from("projects").select("id");\n  return <p>{first?.length} {other?.length}</p>;\n}\n', "src/need.ts": "export function need(x: any) { return x; }\n" }],
+    ["a Prisma tenant scope", "Object-level authorization gap: Prisma query filtered by primary key with no tenant scope", { "src/router.ts": 'import { publicProcedure } from "~/trpc";\nimport { db } from "~/db";\nimport { z } from "zod";\nexport const r = { get: publicProcedure.input(z.object({ id: z.string() })).query(async ({ input }) => db.order.findUnique({ where: { id: input.id } })) };\n', "src/db.ts": 'import { PrismaClient } from "@prisma/client";\nexport const db = new PrismaClient();\n', "src/trpc.ts": 'import { initTRPC } from "@trpc/server";\nconst t = initTRPC.create();\nexport const publicProcedure = t.procedure;\n' }],
+  ])("%s still reports with its import lost", async (_name, taxonomy, code) => {
+    const found = raisedOn(under(tilde, code), taxonomy);
+    expect(await statuses(found, [under(noPaths, code)])).toEqual(["persistent"]);
+  });
+});
+
+describe("an import.meta.env read off the Vite family is not a fix (#3334)", () => {
+  const schema = "export const env = { a: process.env.API_URL };\n";
+  const READ = "Env var read but not declared in env schema";
+  const at = (manifest: string, use: string): Files => ({ "package.json": manifest, "src/env.ts": schema, "src/use.ts": use });
+  const meta = "export const u = import.meta.env.VITE_MISSING;\n";
+
+  it("withholds an undeclared read on a move to Next, and closes it once the read is gone", async () => {
+    const found = raisedOn(at(vite, meta), READ);
+    expect(await statuses(found, [at(vite, meta), at(next, meta), at(next, "export const u = 1;\n"), at(vite, "export const u = 1;\n")])).toEqual(["persistent", "unverifiable", "resolved", "resolved"]);
+    expect((await judged(found, at(next, meta))).detail).toContain(ENV_UNCOUNTED);
+    expect(await rerunDetector(found, tree(at(next, meta)))).toMatchObject({ fired: false, notRun: expect.stringContaining(ENV_UNCOUNTED) });
+  });
+
+  it("closes a process.env read declared on Next", async () => {
+    const found = raisedOn(at(next, "export const u = process.env.MISSING;\n"), READ);
+    const declared = { ...at(next, "export const u = process.env.MISSING;\n"), "src/env.ts": "export const env = { a: process.env.API_URL, m: process.env.MISSING };\n" };
+    expect(await statuses(found, [declared])).toEqual(["resolved"]);
+  });
+
+  it("withholds a declaration never read once the schema's import.meta.env wiring stops counting", async () => {
+    const files = (manifest: string, env: string): Files => ({ "package.json": manifest, "src/env.ts": env, "src/u.ts": "export const u = process.env.B;\n" });
+    const wired = "export const env = { a: import.meta.env.VITE_A, b: process.env.B };\n";
+    const found = raisedOn(files(vite, wired), "Env var declared in env schema but never read");
+    expect(await statuses(found, [files(vite, wired), files(next, wired), files(next, "export const env = { b: process.env.B };\n")])).toEqual(["persistent", "unverifiable", "resolved"]);
   });
 });
 
