@@ -11,7 +11,7 @@ import { validateFindings } from '../src/findings.ts';
 const engine = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const runtime = resolve(process.argv[2] ?? '/private/tmp/harvey-stryker-ts7-runtime');
 assert(existsSync(join(runtime, 'node_modules/@stryker-mutator/core/package.json')), 'Provide a provisioned local Stryker/Vitest runtime');
-const root = realpathSync(mkdtempSync(join(tmpdir(), 'harvey-workspace-acceptance-')));
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'harvey-workspace-acceptance-')));
 const put = (base, path, value) => { const full = join(base, path); mkdirSync(dirname(full), {recursive:true}); writeFileSync(full, typeof value === 'string' ? value : JSON.stringify(value)); };
 const tree = (path, base = path) => readEntriesSafe(path).entries.filter(e=>e.name!=='node_modules').flatMap(e => e.isDirectory ? tree(join(path,e.name),base) : [[join(path,e.name).slice(base.length), createHash('sha256').update(readFileSync(join(path,e.name))).digest('hex')]]);
 

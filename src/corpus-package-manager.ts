@@ -66,7 +66,7 @@ const crypto = require("node:crypto");
 const destination = process.env.HARVEY_MANAGER_TRACE;
 process.on("exit", () => {
   try {
-    const executable = fs.realpathSync(process.argv[1]);
+    const executable = fs.realpathSync.native(process.argv[1]);
     let dir = path.dirname(executable);
     for (;;) {
       const manifest = path.join(dir, "package.json");
@@ -76,7 +76,7 @@ process.on("exit", () => {
           fs.appendFileSync(destination, JSON.stringify({
             manager: pkg.name, version: pkg.version, executable,
             executableSha256: crypto.createHash("sha256").update(fs.readFileSync(executable)).digest("hex"),
-            nodeExecutable: fs.realpathSync(process.execPath), nodeVersion: process.version, args: process.argv.slice(2),
+            nodeExecutable: fs.realpathSync.native(process.execPath), nodeVersion: process.version, args: process.argv.slice(2),
           }) + "\n");
           break;
         }
@@ -121,7 +121,7 @@ export async function observePackageManager(
   invocation: InstallInvocation,
   boundSelection?: SelectedPackageManager,
 ): Promise<DependencyPreparationStage> {
-  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "harvey-manager-observation-")));
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-manager-observation-")));
   const trace = join(scratch, "trace.jsonl");
   const preload = join(scratch, "observe.cjs");
   const result: DependencyPreparationStage = { stage, outcome: "failed", exitCode: null, command: [invocation.bin, ...(invocation.launcherArgs ?? []), ...invocation.args] };
@@ -134,7 +134,7 @@ export async function observePackageManager(
     const args = boundSelection
       ? [boundSelection.executable, ...invocation.args]
       : [...(invocation.launcherArgs ?? []), ...invocation.args];
-    const launcherRealpath = realpathSync(launcher);
+    const launcherRealpath = realpathSync.native(launcher);
     const launcherSha256 = createHash("sha256").update(readFileSync(launcherRealpath)).digest("hex");
     result.command = [launcher, ...args];
     writeFileSync(preload, MANAGER_TRACE);
@@ -145,7 +145,7 @@ export async function observePackageManager(
     // read-only, so a manager it has not already downloaded is not provisioned and the stage fails with its reason.
     const sandbox = clientSandbox();
     noteUnsandboxed(sandbox, "the corpus package manager");
-    const launch = sandboxedClientRun(sandbox, { checkout: sandbox.kind === "none" ? invocation.cwd : realpathSync(invocation.root ?? invocation.cwd), checkoutIsRunCopy: true, network: "registry", writeTrees: [scratch, ...(invocation.writeTrees ?? [])], parent: invocation.env }, launcher, args);
+    const launch = sandboxedClientRun(sandbox, { checkout: sandbox.kind === "none" ? invocation.cwd : realpathSync.native(invocation.root ?? invocation.cwd), checkoutIsRunCopy: true, network: "registry", writeTrees: [scratch, ...(invocation.writeTrees ?? [])], parent: invocation.env }, launcher, args);
     cleanupRun = launch.cleanup;
     let stdout = "";
     let terminationNote: string | undefined;

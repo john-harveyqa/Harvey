@@ -197,7 +197,7 @@ function observerHost(files: Map<string, Entry>, enforced: boolean) {
     renameSync(from: string, to: string) { need(posix.dirname(at(from)), 3); need(posix.dirname(at(to)), 3); files.set(at(to), need(from)); files.delete(at(from)); },
     readFileSync(path: string) { return need(path, 4).data; },
     unlinkSync(path: string) { need(posix.dirname(at(path)), 3); need(path); files.delete(at(path)); },
-    realpathSync(path: string) { need(path); return at(path); },
+    realpathSync: { native(path: string) { need(path); return at(path); } },
     statSync(path: string) { const entry = need(path); return { uid: entry.uid, mode: entry.mode, isDirectory: () => entry.kind === "dir", isFile: () => entry.kind === "file" }; },
     accessSync(path: string, bits: number) { need(path, bits); },
   };

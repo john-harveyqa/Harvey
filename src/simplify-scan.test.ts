@@ -386,10 +386,10 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     const { reason, findings, html } = await probe(repo);
     expect(reason).toContain("locked/");
     // 479-R1-2: a folder is listed and has source beneath it
-    expect(reason).toContain("not permitted to list 1 folder (locked/), so the source files beneath that folder were not in the packet");
+    expect(reason).toContain("could not list 1 folder (locked/), so the source files beneath that folder were not in the packet");
     expect(findings.some((finding) => finding.id === "M6-UNREAD-00" && finding.evidence.includes("locked/"))).toBe(true);
     expect(html).toContain("locked/");
-    expect(html).toContain("the audit was not permitted to read not assessed");
+    expect(html).toContain("the audit could not read not assessed");
     expect(html).not.toContain(repo);
   });
 
@@ -419,7 +419,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     expect(JSON.parse(readFileSync(sidecar, "utf8"))).toMatchObject({ target: repo, unreadable: ["locked/", "src/b.ts"], notRegular: [], outsideTarget: [], unresolved: [] });
-    expect(run.stdout).toContain("list 1 folder or to read 1 file");
+    expect(run.stdout).toContain("list 1 folder or read 1 file");
   });
 
   it.skipIf(canListMode000)("reaches the M6 row, a not-assessed finding and the rendered report for an unreadable file, with no machine path", async () => {
@@ -427,20 +427,20 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     const { reason, findings, html } = await probe(repo);
     expect(reason).toContain("src/b.ts");
     // 479-R1-2: a file is read and has nothing beneath it, so the reason must not say it was listed
-    expect(reason).toContain("not permitted to read 1 file (src/b.ts), so that file was not in the packet");
+    expect(reason).toContain("could not read 1 file (src/b.ts), so that file was not in the packet");
     expect(reason).not.toContain("list src/b.ts");
     expect(reason).not.toContain("beneath it");
     const row = findings.find((finding) => finding.id === "M6-UNREAD-00");
     expect(row?.evidence).toContain("src/b.ts");
     expect(html).toContain("src/b.ts");
-    expect(html).toContain("the audit was not permitted to read not assessed");
+    expect(html).toContain("the audit could not read not assessed");
     expect(html).not.toContain(repo);
   });
 
   it.skipIf(canListMode000)("words a folder and a file together as each, in the M6 reason", async () => {
     const repo = target({ lock: true, lockFile: true });
     const { reason } = await probe(repo);
-    expect(reason).toContain("not permitted to list 1 folder and read 1 file (locked/, src/b.ts), so the source files beneath that folder and that file were not in the packet");
+    expect(reason).toContain("could not list 1 folder and read 1 file (locked/, src/b.ts), so the source files beneath that folder and that file were not in the packet");
   });
 
   it.skipIf(canListMode000)("words two files as files", async () => {
@@ -449,7 +449,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     chmodSync(join(repo, "src", "c.ts"), 0);
     lockedFiles.push(join(repo, "src", "c.ts"));
     const { reason } = await probe(repo);
-    expect(reason).toContain("not permitted to read 2 files (src/b.ts, src/c.ts), so those files were not in the packet");
+    expect(reason).toContain("could not read 2 files (src/b.ts, src/c.ts), so those files were not in the packet");
   });
 
   // 479-S1-1: the probe opened every walked file before --hotspots narrowed the packet, and opened links and pipes.
@@ -561,10 +561,10 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     it.skipIf(canListMode000)("reads correctly with a locked file, a pipe and a locked folder together, with each count", async () => {
       const repo = target({ lock: true, lockFile: true, pipe: true });
       const { reason, findings } = await probe(repo);
-      expect(reason).toContain("not permitted to list 1 folder and read 1 file (locked/, src/b.ts), so the source files beneath that folder and that file were not in the packet (M6-UNREAD-00)");
+      expect(reason).toContain("could not list 1 folder and read 1 file (locked/, src/b.ts), so the source files beneath that folder and that file were not in the packet (M6-UNREAD-00)");
       expect(reason).toContain("1 file (src/p.ts) is not a regular file (a named pipe or a device), so the audit did not open it and it was not in the packet (M6-UNREAD-01)");
       const refused = findings.find((finding) => finding.id === "M6-UNREAD-00");
-      expect(refused?.title).toContain("2 files or directories the audit was not permitted to read");
+      expect(refused?.title).toContain("2 files or directories the audit could not read");
       expect(refused?.evidence).not.toContain("src/p.ts");
       const special = findings.find((finding) => finding.id === "M6-UNREAD-01");
       expect(special?.evidence).toContain("src/p.ts");
@@ -575,7 +575,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       expect(run.status, run.stderr).toBe(0);
       const notes = readFileSync(out, "utf8").split("\n").filter((line) => line.startsWith("**NOT REVIEWED**"));
       expect(notes).toHaveLength(2);
-      expect(notes[0]).toContain("list 1 folder or to read 1 file");
+      expect(notes[0]).toContain("list 1 folder or read 1 file");
       expect(notes[1]).toContain("1 file under the target (src/p.ts) is not regular");
     });
   });

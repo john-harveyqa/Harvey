@@ -12,7 +12,7 @@
 import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { realPathOf } from "./client-sandbox.js";
-import { isPermissionError, readNamesSafe } from "./fs-walk.js";
+import { isUnreadablePathError, readNamesSafe } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { SourceCopyError } from "./source-copy.js";
 
@@ -126,7 +126,7 @@ export function mirrorNodeModules(targetDir: string, copyDir: string, workspace?
       } catch (error) {
         // 239-R3-1: a scope folder the auditor may not list is handed to the caller's recorder by its own path and
         // skipped alone, so the packages beside it are still mirrored. Without a recorder it throws, as before.
-        if (unreadable === undefined || !isPermissionError(error)) throw error;
+        if (unreadable === undefined || !isUnreadablePathError(error)) throw error;
         unreadable(src);
         return;
       }

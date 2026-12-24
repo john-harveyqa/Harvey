@@ -203,7 +203,7 @@ const OWN_PATH_USES: Record<string, { note: string; lines: string[] }> = {
   "src/scan/jscpd-primed.mjs": {
     note: "resolves both sides to real paths itself and answers false under `node -e`; a child process that loads only node: modules and jscpd",
     lines: [
-      "return process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));",
+      "return process.argv[1] !== undefined && realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url));",
     ],
   },
   "tools/pii-classify.mjs": {

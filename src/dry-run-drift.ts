@@ -28,7 +28,7 @@ function probe(kind: ProbeKind, path: string): string {
   switch (kind) {
     case "exists": return existsSync(path) ? "1" : "0";
     case "dir": return isDirectorySafe(path) ? "1" : "0";
-    case "real": try { return realpathSync(path); } catch { return "!"; }
+    case "real": try { return realpathSync.native(path); } catch { return "!"; }
     case "read": return createHash("sha256").update(readFileSync(path)).digest("hex");
   }
 }
@@ -45,7 +45,7 @@ const fileExists = (path: string): boolean => observe("exists", path) === "1";
 const directoryExists = (path: string): boolean => observe("dir", path) === "1";
 function realPath(path: string): string {
   const value = observe("real", path);
-  return value === "!" ? realpathSync(path) : value;
+  return value === "!" ? realpathSync.native(path) : value;
 }
 function readSource(path: string): string {
   observe("read", path);

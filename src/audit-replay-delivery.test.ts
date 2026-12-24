@@ -22,6 +22,7 @@ import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
 import { createAuditReplayBinding, readAuditReplayBundle, replayAuditBundle, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope } from "./audit-replay.js";
 import { bundleAuditEvidenceRecipe } from "./audit-evidence-import.js";
 import { deliverAuditReplay } from "./audit-replay-delivery.js";
+import { plantSteppingLink } from "./__tests__/client-links.js";
 import { reconcileBuiltBundleSarif } from "./sarif.js";
 import { reconcileBuiltBundleHtml } from "../report-template/sections.mjs";
 import { prepareFindings } from "../report-template/dispositions.mjs";
@@ -464,6 +465,16 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     expect(replay.result.recorded.filter((row) => row.module === "M1")).toHaveLength(1);
     expect(replay.result.recorded.find((row) => row.module === "M1")?.status).not.toBe("ran");
     expect(replay.retentionIntegrity).toMatchObject({ callerPinned: false, executionAuthenticity: "not-established" });
+  });
+
+  // GitLab #3378: the export's folder is judged by its real path.
+  it("refuses an export whose folder leads into the audited target", async () => {
+    const f = retention(state); f.write();
+    const spelled = join(f.root, "spelled");
+    mkdirSync(join(spelled, "exports"), { recursive: true });
+    mkdirSync(join(state.target, "exports"), { recursive: true });
+    const findingsOut = join(plantSteppingLink(spelled, state.target, "exports"), "findings.json");
+    await expect(deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut })).rejects.toThrow("Replay exports must not overwrite retained evidence, source or configuration inputs");
   });
 
   it("delivers every population and one normal candidate through written JSON, SARIF-only and HTML", async () => {

@@ -10,6 +10,7 @@ import { jscpdToFindings, matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
 import { CLONE_FILE_LIMIT, type CloneSource } from "../clone-evidence.js";
 import { cloneSourceIn, isJscpdRuleFile, jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "./duplication.js";
+import { plantSteppingLink } from "../__tests__/client-links.js";
 import { writeFakeJscpdPreload } from "../__tests__/fake-jscpd.js";
 
 // GitLab #2469: the name rule throws for a path holding this word, so a test can make the credential-file listing fail. Every
@@ -32,10 +33,12 @@ vi.mock("../credential-name.js", async (importOriginal) => {
 // GitLab #2469: realpath throws for a path holding this word, as it does when a listed file goes away before it is resolved.
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
-  const realpathSync = Object.assign((path: Parameters<typeof real.realpathSync>[0], options?: Parameters<typeof real.realpathSync>[1]) => {
-    if (String(path).includes("realpath-throws")) throw Object.assign(new Error("ENOENT: realpath failed (GitLab #2469 test)"), { code: "ENOENT" });
-    return real.realpathSync(path, options);
-  }, { native: real.realpathSync.native }) as typeof real.realpathSync;
+  const realpathSync = Object.assign(real.realpathSync.bind(null), {
+    native: (path: Parameters<typeof real.realpathSync.native>[0]) => {
+      if (String(path).includes("realpath-throws")) throw Object.assign(new Error("ENOENT: realpath failed (GitLab #2469 test)"), { code: "ENOENT" });
+      return real.realpathSync.native(path);
+    },
+  }) as typeof real.realpathSync;
   return { ...real, default: { ...real, realpathSync }, realpathSync };
 });
 
@@ -1491,6 +1494,27 @@ describe("a client ignorePattern gives jscpd's measure whatever the file order (
 // GitLab #2469: the listing of the target's credential-named files caught any error and gave no list, which turned the
 // hiding of a skipped credential file's values off for the whole target, with nothing in the report. A listing that fails
 // now hides every string, number and comment of every clone quoted from its files, and M4-CRED-00 says so.
+// GitLab #3378: the listing judges a linked file by its real path.
+describe("the credential-file listing judges a linked file by its real path (GitLab #3378)", () => {
+  it("lists no file whose real path is outside the target", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-3378-")));
+    const target = join(root, "target");
+    try {
+      for (const folder of [join(target, "config"), join(root, "outside")]) {
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, "other.ts"), "export const other = 1;\n");
+      }
+      mkdirSync(join(target, "lib"), { recursive: true });
+      for (const name of ["a", "b"]) writeFileSync(join(target, "lib", `${name}.ts`), Array.from({ length: 12 }, (_, i) => `export const k${i} = "value${i}";`).join("\n"));
+      plantSteppingLink(join(target, "config"), join(root, "outside"), "other.ts", "secrets.ts");
+      const report = runJscpd(target, { timeoutMs: 60_000, sourceFileCount: () => 2 });
+      expect(report.credentialFilesInTarget).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("a credential-file listing that fails hides every preview value and says so (GitLab #2469)", () => {
   const VALUE = "Qm7vRt9xKp";
   const keys = Array.from({ length: 12 }, (_, i) => `export const k${i} = "${VALUE}${i}";`).join("\n");

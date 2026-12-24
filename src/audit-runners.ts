@@ -446,7 +446,7 @@ function ownNameVouching(held: readonly string[], targetDir: string): { holds: (
   let searched = 0;
   const realRoot = (() => {
     try {
-      return realpathSync(targetDir);
+      return realpathSync.native(targetDir);
     } catch {
       return undefined;
     }
@@ -463,7 +463,7 @@ function ownNameVouching(held: readonly string[], targetDir: string): { holds: (
     const rest = below(name);
     if (realRoot === undefined || rest === undefined) return false;
     try {
-      const real = relative(realRoot, realpathSync(join(targetDir, rest)));
+      const real = relative(realRoot, realpathSync.native(join(targetDir, rest)));
       return real !== "" && !real.startsWith("..") && !isAbsolute(real);
     } catch {
       return false;
@@ -552,7 +552,7 @@ function writtenInDependency(name: string, targetDir: string, realRoot: string |
 }
 function realPathOf(name: string, targetDir: string): string | undefined {
   try {
-    return realpathSync(isAbsolute(name) ? name : join(targetDir, name));
+    return realpathSync.native(isAbsolute(name) ? name : join(targetDir, name));
   } catch {
     return undefined;
   }
@@ -640,7 +640,7 @@ export function redactHeldKeepingNames(text: string, targetDir: string): string 
   if (held.length === 0) return redactSecrets(text, held);
   let realRoot: string | undefined;
   try {
-    realRoot = realpathSync(targetDir);
+    realRoot = realpathSync.native(targetDir);
   } catch {
     realRoot = undefined;
   }
@@ -1887,7 +1887,7 @@ const m5: ModuleRunner = { module: "M5", typed: true, producers: [...forModule(Q
 
 // GitLab #2571: simplify-scan reads the target in place and builds the packet from what it could list.
 const M6_UNREAD_WORDS = {
-  evidenceLead: "simplify-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so no source file beneath them, and none of the files named, is in the review packet:",
+  evidenceLead: "simplify-scan reads the target in place. These folders could not be listed or these files read (access was refused, or a path is longer than the system allows), so no source file beneath them, and none of the files named, is in the review packet:",
   impact: "No file beneath these folders, and none of these files, was put before the M6 reviewers, so an absence of M6 flags in them is not assessed, not clean. simplify-scan packaged every other folder it could list and file it could read.",
 };
 
@@ -1920,7 +1920,7 @@ const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().sl
 function unreadableReason(paths: readonly string[]): string {
   const { folders, files, clause } = unreadableClause(paths);
   const left = [folders ? `the source files beneath ${folders === 1 ? "that folder" : "those folders"}` : undefined, files ? `${files === 1 ? "that file" : "those files"}` : undefined].filter(Boolean).join(" and ");
-  return ` Not assessed: the audit was not permitted to ${clause} (${namedPaths(paths)}), so ${left} ${files === 1 && folders === 0 ? "was" : "were"} not in the packet (M6-UNREAD-00).`;
+  return ` Not assessed: the audit could not ${clause} (${namedPaths(paths)}), so ${left} ${files === 1 && folders === 0 ? "was" : "were"} not in the packet (M6-UNREAD-00).`;
 }
 
 // The M6 module reason for files that are not regular files (a named pipe, a device or a link to one): no permission was

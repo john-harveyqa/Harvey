@@ -33,8 +33,8 @@ function readableTargetFile(dir: string, path: string): string | undefined {
   try {
     const file = isAbsolute(path) ? path : resolve(dir, path);
     if (!lstatSync(file).isFile()) return undefined;
-    const root = realpathSync(dir);
-    const real = realpathSync(file);
+    const root = realpathSync.native(dir);
+    const real = realpathSync.native(file);
     return real === root || real.startsWith(`${root}${sep}`) ? real : undefined;
   } catch {
     return undefined;

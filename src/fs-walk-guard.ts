@@ -42,8 +42,8 @@ interface UnbannedToken {
   why: string;
 }
 
-// realpathSync (and realpathSync.native):
-// REASON: realpathSync is not banned because it is the canonicalisation primitive every confinement check uses, where throwing on an unresolvable root is the intended fail-closed behaviour, and its walker-shaped call sites (residual-scope, mutation-workspace, journey-discovery, journey-run, tools/funes-memory) already catch the throw, so it does not reproduce the #1451 crash
+// realpathSync.native (the other spelling of realpathSync is banned by findNonNativeRealpathSites, GitLab #3378):
+// REASON: realpathSync.native is not banned because it is the canonicalisation primitive every confinement check uses, where throwing on an unresolvable root is the intended fail-closed behaviour, and its walker-shaped call sites (residual-scope, mutation-workspace, journey-discovery, journey-run, tools/funes-memory) already catch the throw, so it does not reproduce the #1451 crash
 // KIND: empirical
 // PROVENANCE: MEASURED 2026-10-20 — AST census over src/ and tools/ on 8243a389 (113 non-test call sites including .native), the five walker-shaped sites read by hand, and three of those walkers run against the planted dangling-link tree in src/fs-walk.test.ts
 // FALSIFIER: pnpm exec vitest run src/fs-walk.test.ts -t "realpathSync walkers survive" > /tmp/harvey-fs-walk-realpathsync.log 2>&1; grep -q " passed" /tmp/harvey-fs-walk-realpathsync.log && ! grep -q " failed" /tmp/harvey-fs-walk-realpathsync.log && exit 1 || { grep -q " failed" /tmp/harvey-fs-walk-realpathsync.log && exit 0 || exit 127; }
@@ -147,6 +147,45 @@ function callSites(file: string, text: string, names: readonly string[]): WalkSi
 
 export function findBannedStatSites(files: { path: string; text: string }[]): WalkSite[] {
   return files.filter((f) => f.path !== GUARD_MODULE).flatMap((f) => callSites(f.path, f.text, BANNED));
+}
+
+/**
+ * GitLab #3378: every `realpathSync` that is not `realpathSync.native`, called or passed as a value, the callback
+ * `realpath` of node:fs, and the call written in a script Harvey holds as a string. Harvey uses one real-path call
+ * everywhere. The promise form of `realpath` is native already.
+ */
+export function findNonNativeRealpathSites(files: { path: string; text: string }[]): WalkSite[] {
+  return files.flatMap(({ path, text }) => {
+    if (!text.includes("realpath")) return [];
+    const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+    const bindings = fsBindings(sf);
+    const out: WalkSite[] = [];
+    const add = (node: ts.Node, name: string): void => {
+      const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+      out.push({ file: path, line: line + 1, snippet: text.split("\n")[line]?.trim() ?? "", name });
+    };
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node)) return;
+      if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
+        if (/\brealpathSync\s*\(/.test(node.text)) add(node, "realpathSync");
+      } else if (ts.isIdentifier(node)) {
+        const member = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : undefined;
+        const name = member ? node.text : bindings.renamed.get(node.text) ?? node.text;
+        const use: ts.Node = member ?? node;
+        const native = ts.isPropertyAccessExpression(use.parent) && use.parent.name.text === "native";
+        const callbackForm = name === "realpath" && member !== undefined && ts.isIdentifier(member.expression) && bindings.callbackApis.has(member.expression.text);
+        if (!native && (name === "realpathSync" || callbackForm)) add(node, name);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    for (const statement of sf.statements) {
+      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) || !["fs", "node:fs"].includes(statement.moduleSpecifier.text)) continue;
+      const named = statement.importClause?.namedBindings;
+      if (named && ts.isNamedImports(named) && named.elements.some((element) => (element.propertyName ?? element.name).text === "realpath")) add(statement, "realpath");
+    }
+    return out;
+  });
 }
 
 export function findGuardedSites(files: { path: string; text: string }[]): WalkSite[] {

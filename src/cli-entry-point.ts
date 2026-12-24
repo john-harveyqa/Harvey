@@ -13,7 +13,7 @@ export function isCliEntryPoint(moduleUrl: string, argv1: string | undefined = p
   if (!argv1) return false;
   const real = (path: string, what: string): string => {
     try {
-      return realpathSync(path);
+      return realpathSync.native(path);
     } catch (error) {
       throw new Error(`Cannot tell whether ${moduleUrl} was started as the program: its ${what} ${path} cannot be resolved to a real path (${error instanceof Error ? error.message : String(error)}).`);
     }

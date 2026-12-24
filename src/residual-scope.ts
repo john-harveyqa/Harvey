@@ -58,11 +58,11 @@ function targetFiles(root: string): { files: string[]; gaps: { file: string; rea
   const gaps: { file: string; reason: string }[] = [];
   const visited = new Set<string>();
   const fileTargets = new Set<string>();
-  const physicalRoot = realpathSync(root);
+  const physicalRoot = realpathSync.native(root);
   const local = (path: string): string => relative(root, path).split(sep).join("/") || ".";
   const inside = (path: string): boolean => path === physicalRoot || path.startsWith(`${physicalRoot}${sep}`);
   const walk = (dir: string): void => {
-    const physical = realpathSync(dir);
+    const physical = realpathSync.native(dir);
     if (!inside(physical) || physical !== join(physicalRoot, local(dir)) || visited.has(physical)) { gaps.push({ file: local(dir), reason: "Directory alias escapes the target or refers to a different canonical path; its separate path is unresolved and is not traversed again." }); return; }
     visited.add(physical);
     const listing = readEntriesSafe(dir);
@@ -74,7 +74,7 @@ function targetFiles(root: string): { files: string[]; gaps: { file: string; rea
         }
       } else {
         try {
-          const target = realpathSync(entry.path);
+          const target = realpathSync.native(entry.path);
           if (!inside(target) || target !== join(physicalRoot, local(entry.path)) || fileTargets.has(target)) gaps.push({ file: local(entry.path), reason: "File alias escapes the target or refers to another canonical path; it is retained as a gap and is not counted as a separate file." });
           else { fileTargets.add(target); files.push(local(entry.path)); }
         } catch (error) { gaps.push({ file: local(entry.path), reason: `Unreadable file identity: ${String(error)}` }); }

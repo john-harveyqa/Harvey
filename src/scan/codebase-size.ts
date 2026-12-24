@@ -22,7 +22,7 @@
 // says so rather than letting a small-LOC regulated app read as a settled Small quote.
 
 import { relative, sep } from "node:path";
-import { isPermissionError, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
+import { isUnreadablePathError, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, matchesGlob } from "../quality-scan.js";
 import { folderLinkLeavesTarget } from "./folder-link-outside-target.js";
 import { productSourceInventory, type ProductSourceInventory } from "../source-inventory.js";
@@ -62,7 +62,7 @@ export function measureCodebaseSize(root: string, inventory: ProductSourceInvent
   let loc = 0;
   let files = 0;
   let excludedFiles = 0;
-  const disclosed = (path: string, error: unknown): boolean => isPermissionError(error) && disclosedUnreadable.has(path);
+  const disclosed = (path: string, error: unknown): boolean => isUnreadablePathError(error) && disclosedUnreadable.has(path);
 
   // `excluded` propagates down: once a directory matched a generated/vendored glob, everything under
   // it is counted as excluded rather than re-tested (and rather than silently vanishing — the count

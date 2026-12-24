@@ -80,7 +80,7 @@ async function git(cwd: string, args: string[]): Promise<string> {
 
 async function gitCommonDir(dir: string): Promise<string> {
   const out = await git(dir, ["rev-parse", "--git-common-dir"]);
-  return realpathSync(isAbsolute(out) ? out : join(dir, out));
+  return realpathSync.native(isAbsolute(out) ? out : join(dir, out));
 }
 
 // Harvey must never be its own fix target: a diff scoped to a client repo that lands here would be
@@ -142,7 +142,7 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
   // hooks (file and configuration ones) and filters the client's configuration names, including configuration only a
   // linked worktree's context includes; a clone copies none of it, and nothing is written into the client's repository.
   // GitLab #2506: the real path, recorded before any client command runs here (src/client-sandbox.ts recordedRunCopy).
-  const worktree = realpathSync(mkdtempSync(join(tmpdir(), "harvey-fix-")));
+  const worktree = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-fix-")));
   try {
     try {
       await checkoutClientCommit(opts.targetDir, worktree, baselineCommit);

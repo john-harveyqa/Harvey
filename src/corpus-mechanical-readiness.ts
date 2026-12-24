@@ -153,11 +153,11 @@ export function currentMechanicalTargetProvenanceAdapter(options: {
   expectedHead: string;
   expectedTree: string;
 }): CurrentMechanicalTargetProvenanceAdapter {
-  const checkoutRoot = realpathSync(options.checkoutDir);
+  const checkoutRoot = realpathSync.native(options.checkoutDir);
   const resolvedPreparedDir = resolve(options.preparedDir);
   const preparedExecutionRoot = existsSync(resolvedPreparedDir)
-    ? realpathSync(resolvedPreparedDir)
-    : join(realpathSync(dirname(resolvedPreparedDir)), basename(resolvedPreparedDir));
+    ? realpathSync.native(resolvedPreparedDir)
+    : join(realpathSync.native(dirname(resolvedPreparedDir)), basename(resolvedPreparedDir));
   const git = (args: string[], proof: string): string => {
     try {
       return execFileSync("git", ["-C", checkoutRoot, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -166,7 +166,7 @@ export function currentMechanicalTargetProvenanceAdapter(options: {
       throw new Error(`current mechanical checkout provenance could not prove ${proof}: ${detail}`);
     }
   };
-  const gitRoot = realpathSync(git(["rev-parse", "--show-toplevel"], "a realpath Git root"));
+  const gitRoot = realpathSync.native(git(["rev-parse", "--show-toplevel"], "a realpath Git root"));
   if (gitRoot !== checkoutRoot) throw new Error(`current mechanical checkout provenance root ${checkoutRoot} is nested under Git root ${gitRoot}`);
   if (preparedExecutionRoot === checkoutRoot) throw new Error("current mechanical prepared execution root must remain distinct from the receipt-only checkout root");
   const head = git(["rev-parse", "HEAD"], "HEAD");
