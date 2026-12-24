@@ -224,9 +224,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
   {
     producerId: "m2:token-identity", kind: "empirical", issue: 3340,
     name: "Exposed credentials of automated accounts",
-    why: "None of Harvey's practice applications has a table made for the credentials of automated accounts, so this probe has nothing to test in them.",
-    claim: "no target's schema has a table whose name the probe reads as a service-account credential store",
-    provenance: "MEASURED 2026-12-24 — no create table statement under targets names one (TOKEN_TABLE in src/pentest/token-identity-probe.ts), and the api_key column of targets/sample-app is in member_records, which it does not match; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
+    why: "The application of the recorded test run has no table for the credentials of automated accounts. Another practice application has one, and no test run of it has been recorded.",
+    claim: "the scored target's schema has no table whose name the probe reads as a service-account credential store; the ApiKey model in targets/prisma-xtenant-app/schema.prisma is one, and no recording of that target is committed",
+    provenance: "MEASURED 2026-12-24 — targets/vuln-seam-app/supabase/migrations/0001_schema.sql creates tenants, profiles and documents only; targets/prisma-xtenant-app/schema.prisma defines ApiKey with a secret column, which TOKEN_TABLE and SECRET_COL in src/pentest/token-identity-probe.ts match; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
   },
   {
     producerId: "m2:service-credential-session", kind: "empirical", issue: 3340,
@@ -274,7 +274,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     producerId: "m2:standup-provisioning", kind: "empirical", issue: 3340,
     name: "Failing database preparation steps, and failing isolation tests of the client's own",
     why: "The database of the recorded test run's application is prepared cleanly on purpose and the application ships no isolation tests, so neither problem is planted there.",
-    claim: "the scored target's migration applies and it holds no client test suite; no other target has a scored live run",
+    claim: "the scored target's migration applies and it holds no client test suite",
     provenance: "MEASURED 2026-12-24 — targets/vuln-seam-app holds app, supabase and configuration files and no test; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
   },
   {
