@@ -16,6 +16,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
+import { sameFolder } from "./audit-pass-artifact.js";
 import type { Finding } from "./findings.js";
 import { readFileInside } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
@@ -91,6 +92,20 @@ export interface PacketOmissions {
   notRegular: string[];
   outsideTarget: string[];
   unresolved: string[];
+  // GitLab #3424: how many of the target's source files the packet held (fewer under --hotspots). Absent means that
+  // was not recorded, not that the packet held them all.
+  scope?: PacketScope;
+}
+
+export interface PacketScope {
+  packaged: number;
+  total: number;
+}
+
+// A scope that is present but not two whole counts, the first no larger than the second, is not a scope.
+function parseScope(value: unknown): PacketScope | undefined {
+  const { packaged, total } = (value ?? {}) as { packaged?: unknown; total?: unknown };
+  return typeof packaged === "number" && typeof total === "number" && Number.isInteger(packaged) && Number.isInteger(total) && packaged >= 0 && packaged <= total ? { packaged, total } : undefined;
 }
 
 export const packetDigest = (packet: string | Buffer): string => createHash("sha256").update(packet).digest("hex");
@@ -102,7 +117,7 @@ export function readPacketOmissions(path: string, target: string): PacketOmissio
   const lists = parseUnreadableSidecar(value);
   const scanned = (value as { target?: unknown } | null)?.target;
   if (!lists || typeof scanned !== "string") throw new Error("not a simplify-scan omissions file (it needs a target and the lists of what the packet left out)");
-  if (resolve(scanned) !== resolve(target)) throw new Error(`the omissions file was written for ${scanned}, not ${resolve(target)}`);
+  if (!sameFolder(resolve(scanned), resolve(target))) throw new Error(`the omissions file was written for ${scanned}, not ${resolve(target)}`);
   const { packet, packetSha256 } = value as { packet?: unknown; packetSha256?: unknown };
   if (typeof packet !== "string" || typeof packetSha256 !== "string") throw new Error("the omissions file names no packet, so it cannot be checked against what the reviewers read; rebuild the packet with simplify-scan --out");
   if (packetDigest(readFileSync(resolve(dirname(path), packet))) !== packetSha256) throw new Error(`the packet ${packet} beside the omissions file is not the one it was written with`);
@@ -118,12 +133,15 @@ export function parseUnreadableSidecar(value: unknown): PacketOmissions | undefi
   const old = parseUnreadableList(value);
   if (old) return { unreadable: old, notRegular: [], outsideTarget: [], unresolved: [] };
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { unreadable, notRegular, outsideTarget, unresolved } = value as { unreadable?: unknown; notRegular?: unknown; outsideTarget?: unknown; unresolved?: unknown };
+  const { unreadable, notRegular, outsideTarget, unresolved, scope } = value as { unreadable?: unknown; notRegular?: unknown; outsideTarget?: unknown; unresolved?: unknown; scope?: unknown };
   const parsedUnreadable = parseUnreadableList(unreadable);
   const parsedNotRegular = parseUnreadableList(notRegular);
   const parsedOutside = outsideTarget === undefined ? [] : parseUnreadableList(outsideTarget);
   const parsedUnresolved = unresolved === undefined ? [] : parseUnreadableList(unresolved);
-  return parsedUnreadable && parsedNotRegular && parsedOutside && parsedUnresolved ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular, outsideTarget: parsedOutside, unresolved: parsedUnresolved } : undefined;
+  const parsedScope = parseScope(scope);
+  return parsedUnreadable && parsedNotRegular && parsedOutside && parsedUnresolved && (scope === undefined || parsedScope)
+    ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular, outsideTarget: parsedOutside, unresolved: parsedUnresolved, ...(parsedScope ? { scope: parsedScope } : {}) }
+    : undefined;
 }
 
 // The M6 row for files that are not regular files. A sibling of the unreadable-path row `M6-UNREAD-00` (which says a

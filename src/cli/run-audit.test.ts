@@ -969,6 +969,22 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(result.out).not.toContain("an operation failed at the public CLI boundary");
   }, CASE_TIMEOUT_MS);
 
+  it("delivers a finding recorded for the target under a link's spelling (GitLab #3423)", async () => {
+    const real = tinyTarget("linked-real");
+    const link = join(base, "linked-name");
+    symlinkSync(real, link);
+    const artifacts = join(base, "linked-artifacts");
+    const recorded = join(base, "linked-findings.json");
+    writeFileSync(recorded, JSON.stringify([{ id: "M2-LINKED-01", title: "recorded through a link", severity: "Info", confidence: "Review", category: "Security", taxonomy: "M2 — recorded probe", location: "index.ts", status: "Open", evidence: "e", impact: "i", fix: "f", value: 1, ease: 1, safety: 1 }]));
+    const written = await startChild("node_modules/.bin/tsx", ["src/cli/record-pass.ts", "--module", "M2", "--target", link, "--pass", "dynamic", "--findings", recorded, "--out", artifacts]).completion;
+    expect(written.code, written.out).toBe(0);
+    const findings = join(base, "linked.json");
+    const result = await runCapturing([link, "--dynamic", "--artifacts-dir", artifacts, "--findings-out", findings]);
+    expect(result.code, result.out).toBe(0);
+    expect(result.out).not.toContain("not the audited target");
+    expect((JSON.parse(readFileSync(findings, "utf8")) as { findings: { title: string }[] }).findings.map((f) => f.title)).toContain("recorded through a link");
+  }, CASE_TIMEOUT_MS);
+
   // GitLab #1848: a module child inherits the environment, so it can print an engagement cookie or a value the operator
   // declared through --readiness-authorizations into a coverage reason. A stand-in `pnpm` first on PATH makes every
   // module child fail and print both; the ledger run-audit writes carries neither. Made-up values.

@@ -7,8 +7,8 @@
 // to passes that outlive the orchestrator process: a tier flag is intent, an artifact is evidence
 // (#311/#356/#351 each refused to bank `ran` off a flag for exactly this reason).
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { M2ScopeReceiptV1 } from "./m2-scope-receipt.js";
@@ -80,6 +80,20 @@ export const MAX_PASS_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 // minutes tolerates ordinary NTP skew without letting a far-future timestamp stay fresh forever.
 export const MAX_PASS_FUTURE_SKEW_MS = 5 * 60 * 1000;
 
+// GitLab #3423: run-audit audits the target's real path, while a recorder is handed the folder as typed, which can go
+// through a link. Both sides are compared by real path. A record is also written with it, so a link pointed elsewhere
+// afterwards does not move the record to the new folder.
+function realFolder(dir: string): string {
+  if (!isAbsolute(dir)) return dir;
+  try {
+    return realpathSync.native(dir);
+  } catch {
+    return dir;
+  }
+}
+
+export const sameFolder = (a: string, b: string): boolean => a === b || realFolder(a) === realFolder(b);
+
 // The conventional filename a pass writes under the engagement's artifacts dir.
 const passArtifactName = (module: AuditModule): string => `${module}.pass.json`;
 
@@ -113,7 +127,7 @@ export function findFreshPass(ctx: PassArtifactSource, module: AuditModule): Pas
   if (!raw || raw.module !== module) {
     return { fresh: false, reason: `pass artifact at ${path} is missing or names a different module — cannot derive ${module} ran` };
   }
-  if (raw.target !== ctx.targetDir) {
+  if (typeof raw.target !== "string" || !sameFolder(raw.target, ctx.targetDir)) {
     return { fresh: false, reason: `pass artifact at ${path} covers target ${raw.target ?? "<none>"}, not the audited target ${ctx.targetDir} — not evidence THIS target's ${module} ran` };
   }
   if (module === "M3" && raw.rankedCount === 0) {
@@ -158,7 +172,7 @@ export function writeNotAssessedRecord(dir: string, record: NotAssessedRecord): 
   if (Number.isNaN(Date.parse(record.generatedAt))) throw new Error(`not-assessed record generatedAt is not a valid ISO-8601 timestamp: ${record.generatedAt}`);
   mkdirSync(dir, { recursive: true });
   const path = join(dir, notAssessedName(record.module));
-  writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
+  writeFileSync(path, `${JSON.stringify({ ...record, target: realFolder(record.target) }, null, 2)}\n`);
   return path;
 }
 
@@ -170,7 +184,7 @@ export function findFreshNotAssessed(ctx: PassArtifactSource, module: AuditModul
   if (!raw || raw.module !== module || typeof raw.reason !== "string" || !raw.reason.trim()) {
     return { fresh: false, reason: `not-assessed record at ${path} is malformed or names a different module` };
   }
-  if (raw.target !== ctx.targetDir) {
+  if (typeof raw.target !== "string" || !sameFolder(raw.target, ctx.targetDir)) {
     return { fresh: false, reason: `not-assessed record at ${path} covers target ${raw.target ?? "<none>"}, not the audited target ${ctx.targetDir}` };
   }
   const rejected = timestampRejection("not-assessed record", path, module, raw.generatedAt, ctx.now ?? Date.now());
@@ -241,14 +255,15 @@ export function buildPassArtifact(parts: {
   if (!parts.pass.trim()) throw new Error("pass artifact needs a non-empty pass name (e.g. semantic, dynamic, verdict)");
   if (Number.isNaN(Date.parse(parts.generatedAt))) throw new Error(`pass artifact generatedAt is not a valid ISO-8601 timestamp: ${parts.generatedAt}`);
   if (parts.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(parts.producerExecutionReceipts);
+  const target = realFolder(parts.target);
   const producerExecutionReceipts = parts.producerExecutionReceipts?.map((receipt) => extendProducerExecutionReceipt(
     receipt,
     { kind: "artifact-produce", from: receipt.edges.at(-1)!.to, to: `pass-artifact:${parts.module}:${parts.pass}` },
-    { module: parts.module, target: parts.target, pass: parts.pass, generatedAt: parts.generatedAt },
+    { module: parts.module, target, pass: parts.pass, generatedAt: parts.generatedAt },
   ));
   return {
     module: parts.module,
-    target: parts.target,
+    target,
     pass: parts.pass,
     generatedAt: parts.generatedAt,
     ...(parts.summary ? { summary: parts.summary } : {}),
@@ -291,7 +306,7 @@ export function ingestPassArtifactReceipts(artifact: PassArtifact, consumerId: s
 // artifact for a different module or a different target is not this engagement's evidence, so it is
 // not carried; findFreshPass would reject it on the next audit anyway.
 export function mergePassArtifact(existing: PassArtifact | undefined, incoming: PassArtifact): PassArtifact {
-  if (!existing || existing.module !== incoming.module || existing.target !== incoming.target) return incoming;
+  if (!existing || existing.module !== incoming.module || !sameFolder(existing.target, incoming.target)) return incoming;
   const { priorPasses, ...newest } = existing;
   const kept = [newest, ...(priorPasses ?? [])].filter((p) => p.pass !== incoming.pass);
   return kept.length ? { ...incoming, priorPasses: kept } : incoming;
