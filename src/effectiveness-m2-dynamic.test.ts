@@ -43,7 +43,7 @@ import { CaptureRefusedError, captureTokens, createHttpRecorder, createReplayCli
 import { APP_ROUTE_REPLAY_IDS } from "./pentest/live-standup.js";
 import { replayM2Capture, serializeM2Replay } from "./pentest/m2-dynamic-replay.js";
 import type { HttpClient, ProbeRequest, ProbeResponse } from "./pentest/types.js";
-import { runEntry } from "./cli/testing/run-entry.js";
+import { runEntry } from "./cli/run-entry-test-support.js";
 import { UPLOAD_ATTACK_PROBE_IDS, runUploadAttackSuite, type UploadTarget } from "./pentest/upload-attack.js";
 import { applyControlRoutes } from "./pentest/verify.js";
 

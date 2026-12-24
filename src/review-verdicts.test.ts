@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runEntry } from "./cli/testing/run-entry.js";
+import { runEntry } from "./cli/run-entry-test-support.js";
 import { createCommentsApi, fetchVerdict, gateSummary, postGate, postHandoff, postVerdict, readHandoff, type CommentsApi, type PrComment } from "./review-verdicts.js";
 
 // GitLab #3267. The repository is public, so a comment is only evidence of who reviewed when its

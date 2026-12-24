@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runEntry } from "../cli/testing/run-entry.js";
+import { runEntry } from "../cli/run-entry-test-support.js";
 import { checkKnownDependencyCVEs, CURATED_CLAIMS, type CuratedClaim } from "./dependencies.js";
 
 // GitLab #3262: a release published after a vendor's inclusive `lastAffected` and before the first `fixed`

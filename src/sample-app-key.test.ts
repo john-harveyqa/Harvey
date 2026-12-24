@@ -8,7 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { runEntry } from "./cli/testing/run-entry.js";
+import { runEntry } from "./cli/run-entry-test-support.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import { RECORDED_ADVISOR_EVIDENCE } from "./perf-scan.js";
 import {

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runEntry } from "./cli/testing/run-entry.js";
+import { runEntry } from "./cli/run-entry-test-support.js";
 import { assessMacLane, enrollMacLane, readMacLaneHost, type MacLaneHost } from "./mac-lane.js";
 
 // The answer decides whether a session attempts work only the shared Mac can finish. Each wrong

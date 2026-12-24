@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runEntry } from "./cli/testing/run-entry.js";
+import { runEntry } from "./cli/run-entry-test-support.js";
 import { privacyCounts, privacyDrift, privacyHits, type PrivacyCounts, type PrivacyRule } from "./review-replay-privacy.js";
 
 const ROOT = join(import.meta.dirname, "..");

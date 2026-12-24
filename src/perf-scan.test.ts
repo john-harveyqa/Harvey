@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runEntry } from "./cli/testing/run-entry.js";
+import { runEntry } from "./cli/run-entry-test-support.js";
 import { fileURLToPath } from "node:url";
 import { readEntriesSafe } from "./fs-walk.js";
 import { buildPassArtifact, passLabel, ranFromPass } from "./audit-pass-artifact.js";
