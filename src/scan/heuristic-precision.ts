@@ -88,7 +88,7 @@ export interface HeuristicRow {
   kind: HeuristicEntry["kind"];
   cls: string;
   fired: number; // relevant findings the entry's dir produced
-  findings: Pick<Finding, "id" | "taxonomy">[]; // the same findings, so the effectiveness result can say which detector they score
+  findings: readonly Finding[]; // the same findings, so the effectiveness result can say which detector they score
   pass: boolean;
   detail: string;
 }
@@ -122,7 +122,7 @@ function scoreHeuristicEntry(entry: HeuristicEntry): HeuristicRow {
         : pass
           ? `cleared — not flagged (scope control ${entry.scopeControl === undefined ? "n/a" : `"${entry.scopeControl}" fired ${control.length}×`})`
           : `FALSE POSITIVE — fired ${fired}×: ${relevant.map((f) => f.taxonomy).join(", ")}`;
-  return { id: entry.id, module: entry.module, kind: entry.kind, cls: entry.cls, fired, findings: relevant.map(({ id, taxonomy }) => ({ id, taxonomy })), pass, detail };
+  return { id: entry.id, module: entry.module, kind: entry.kind, cls: entry.cls, fired, findings: relevant, pass, detail };
 }
 
 interface HeuristicModuleSummary {

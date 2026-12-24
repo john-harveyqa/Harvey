@@ -28,7 +28,7 @@ export interface UnscoredProducer {
   readonly issue: number;
 }
 
-/** Exits 0 once planted examples score every finding family of the detector at the tier, 1 while one is not scored, 127 when it cannot tell. */
+/** The command that asks the measured result whether the detector is scored at the tier (`scoredProducerVerdict`). */
 export const unscoredFalsifier = (entry: UnscoredProducer, tier: ProducerTier): string =>
   `tools/harvey-tsx src/cli/effectiveness-result.ts --scored-producer ${entry.producerId} --tier ${tier}`;
 
