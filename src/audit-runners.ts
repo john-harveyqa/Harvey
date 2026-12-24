@@ -1955,7 +1955,7 @@ function packetGaps(left: PacketOmissions): { reason: string; findings: Finding[
 // GitLab #3424: that includes a packet scoped to part of the target's source files.
 function verdictGaps(passes: readonly RecordedPass[]): { reason: string; findings: Finding[]; scoped: boolean } {
   const recorded = passes.map((pass) => parseUnreadableSidecar(pass.packetOmissions));
-  const all = (key: keyof PacketOmissions): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
+  const all = (key: Exclude<keyof PacketOmissions, "scope">): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
   const gaps = packetGaps({ unreadable: all("unreadable"), notRegular: all("notRegular"), outsideTarget: all("outsideTarget"), unresolved: all("unresolved") });
   const partScopes = new Map(recorded.flatMap((lists) => (lists?.scope && lists.scope.packaged < lists.scope.total ? [[`${lists.scope.packaged}/${lists.scope.total}`, lists.scope] as const] : [])));
   const scoped = [...partScopes].sort(([a], [b]) => a.localeCompare(b)).map(([, { packaged, total }]) =>

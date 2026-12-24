@@ -174,7 +174,7 @@ describe("a recorded M6 verdict carries what its review packet left out (GitLab#
 
 describe("a recorded M6 verdict on a packet scoped to part of the target (GitLab#3424)", () => {
   const scoped = (packaged: number, total: number): PacketOmissions => ({ ...NOTHING_LEFT_OUT, scope: { packaged, total } });
-  const { scope: _whole, ...UNSCOPED_RECORD } = NOTHING_LEFT_OUT;
+  const UNSCOPED_RECORD: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] };
   const UNRECORDED = "a recorded M6 verdict does not say how many of the source files its review packet covered";
   const partOf = (packaged: number, total: number) => `covered ${packaged} of ${total} source files`;
 
