@@ -451,7 +451,7 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     };
   };
 
-  // 271-R1-2: what cannot leave a declaration out of the lockfile does not take its drift row.
+  // 271-R1-2: each of these keeps its drift row.
   it.each([
     ["an unrelated wildcard beside a regular dependency", "ignoredOptionalDependencies:\n  - '@img/*'\n\n", "dependencies"],
     ["a regular dependency named in ignoredOptionalDependencies", "ignoredOptionalDependencies:\n  - axios\n\n", "dependencies"],
