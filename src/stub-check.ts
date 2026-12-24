@@ -452,7 +452,7 @@ export function stubCheckReachLimitModuleRecord(runs: StubCheckRun[], links: str
   if (survived === 0 || links.length === 0) return undefined;
   return {
     status: "partial",
-    note: `M8 stub-check reports ${survived} M8-01 finding(s) although the disposable copy leaves out the source of ${links.length} workspace member link(s) (${encodedNames(links)}). The suite was judged unable to reach them by reading the test command and the covering tests' imports, not by watching what it loaded: a setting or loader outside what that reading covers, for example a bundler alias or a loader set in the environment, could have run the original code in place of the stub. [MEASURED that the copy leaves the linked source out; reach is read from source, not measured; falsifier: point the links at source the copy holds, or remove them, re-run the stub check and observe the same M8-01 findings.]`,
+    note: `M8 stub-check reports ${survived} M8-01 finding(s) although the disposable copy leaves out the source of ${links.length} workspace member link(s) (${encodedNames(links)}). The suite was judged unable to reach them by reading the test command and the covering tests' imports, not by watching what it loaded: a setting or loader outside what that reading covers, for example a loader set in the environment, could have run the original code in place of the stub. [MEASURED that the copy leaves the linked source out; reach is read from source, not measured; falsifier: point the links at source the copy holds, or remove them, re-run the stub check and observe the same M8-01 findings.]`,
   };
 }
 

@@ -359,7 +359,8 @@ module.exports.again = run;
 describe("reach of a left-out member link (#3316)", () => {
   const link = "packages/web/node_modules/@repo/ui";
   const add: SourceInput = { path: "src/add.ts", text: `export const add = () => 1;` };
-  const project = { testCommand: ["node", "--test"], paths: ["package.json", "src/add.ts", "src/add.test.ts"], thirdParty: (_: string, name: string) => name === "chai" || name === "proxyquire" };
+  // The root script is here so that a reading which follows a manager into its script would answer "not reached".
+  const project = { testCommand: ["node", "--test"], manifest: { scripts: { test: "node --test" } }, paths: ["package.json", "src/add.ts", "src/add.test.ts"], thirdParty: (_: string, name: string) => name === "chai" || name === "proxyquire" };
   const reach = (test: string, over: Partial<typeof project> = {}, extra: SourceInput[] = []) =>
     linksReachedByTests(["src/add.test.ts"], [add, { path: "src/add.test.ts", text: test }, ...extra], [link], { ...project, ...over });
 
@@ -419,7 +420,7 @@ describe("reach of a left-out member link (#3316)", () => {
 
   it("states the limit of the reading beside any M8-01 published with a link left out", () => {
     const runs = runStubCheck(files, () => completed(true));
-    expect(stubCheckReachLimitModuleRecord(runs, [link])).toMatchObject({ status: "partial", note: expect.stringContaining("for example a bundler alias") });
+    expect(stubCheckReachLimitModuleRecord(runs, [link])).toMatchObject({ status: "partial", note: expect.stringContaining("for example a loader set in the environment") });
     expect(stubCheckReachLimitModuleRecord(runs, [])).toBeUndefined();
     expect(stubCheckReachLimitModuleRecord(runStubCheck(files, () => completed(false)), [link])).toBeUndefined();
   });
