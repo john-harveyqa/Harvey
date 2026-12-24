@@ -4,6 +4,11 @@
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [
     {
+      "issue": 3427,
+      "reason": "MEASURED 2026-12-23: GitLab #3427 (Introduced-by: PR #165) is a CPU-time ratio row that read 25.9 against its bound of 24 once on a hosted runner and passed on the next run of the same code path; what failed depends on the host, so a replayed reviewer has no deterministic defect to find at a location.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 3427 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
       "issue": 2432,
       "reason": "MEASURED 2026-12-01: GitLab #2432 (Introduced-by: !393, Should-have-caught: defect-review) is the remainder of GitLab #2416 criterion 3, split off when #2416's fix covered the M8 artifact and left the child's own diagnostics (safeNativeDiagnostic, detectDryRunFailure, stubRunReceipt). It is the same escape from the same merge request, and the case m8-artifact-redaction-blanks-client-names (issue 2416) replays !393's head, where the reviewer must report that the held-value redaction blanks the client's own names; a second case on the same range would count one escape twice. Replay fixtures for the three diagnostic sites belong to the MR that fixes #2432.",
       "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2432 && c.kind === \"positive\") ? 0 : 1)'"
