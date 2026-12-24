@@ -1,4 +1,4 @@
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,6 +117,19 @@ export function childOutputExcerpt(output: string, limit = 200, targetRoot?: str
     .join(" | ");
   if (text.length <= limit) return text;
   return `[${text.length - limit} earlier characters elided] …${text.slice(-limit)}`;
+}
+
+/**
+ * childOutputExcerpt for an error that names paths: every spelling of each of `targets`, then of the home folder, is
+ * replaced before the text is cut, so a cut never leaves part of a path the replacement would have matched.
+ */
+export function clientPathExcerpt(message: string, limit: number, targets: readonly string[]): string {
+  let out = message;
+  for (const [roots, placeholder] of [[targets, "<target>"], [[homedir()], "~"]] as const) {
+    const pattern = rootPattern(roots.flatMap(pathSpellings));
+    if (pattern) out = out.replace(pattern, placeholder);
+  }
+  return childOutputExcerpt(out, limit);
 }
 
 export { stripTerminalControls };

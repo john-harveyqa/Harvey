@@ -176,4 +176,15 @@ describe("mirrorNodeModules (#607)", () => {
       expect(existsSync(join(copy, "node_modules", "bar"))).toBe(true);
     });
   });
+
+  // GitLab #3401.
+  it("makes its folder only inside the copy", () => {
+    const { target, copy } = buildMonorepo();
+    const outside = mkdtempSync(join(tmpdir(), "harvey-ws-outside-"));
+    dirs.push(outside);
+    rmSync(join(copy, "packages", "foo"), { recursive: true, force: true });
+    symlinkSync(outside, join(copy, "packages", "foo"), "dir");
+    expect(() => mirrorNodeModules(join(target, "packages", "foo"), join(copy, "packages", "foo"), { source: target, copy })).toThrow(SourceCopyError);
+    expect(readNamesSafe(outside)).toEqual([]);
+  });
 });

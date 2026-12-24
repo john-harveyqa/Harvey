@@ -70,6 +70,9 @@ function dependencies(root: string, copy: string, directories: string[]): string
       outside.push(posix(join(directory, "node_modules")));
       continue;
     }
+    // GitLab #3401: the mirror makes its folder only inside the copy.
+    const member = realPathOf(dirname(dest));
+    if (member === undefined || !inside(realCopy, member)) throw new Error(`Installed packages' folder in the isolated copy is not inside it: ${encodedTargetPath(posix(join(directory, "node_modules")))}`);
     mkdirSync(dest, { recursive: true });
     const mirror = (part: string): void => {
       const input = join(source, part), output = join(dest, part);
