@@ -36,27 +36,32 @@ function importedNames(literal: ts.StringLiteralLike): string[] | undefined {
   return [...(name ? ["default"] : []), ...(namedBindings?.elements.map((e) => (e.propertyName ?? e.name).text) ?? [])];
 }
 
-/** The names a module exports; undefined when its statements do not list them (`export *`, CommonJS, a destructured export). */
-function exportedNames(sf: ts.SourceFile): Set<string> | undefined {
-  if (sf.text.includes("module.exports") || sf.text.includes("exports.")) return undefined;
+/**
+ * Whether the module itself defines one of the names taken from it (any name, when it is taken whole). A name it only
+ * destructures from a call or passes on from a package defines nothing to read there.
+ */
+function defines(sf: ts.SourceFile, wanted: readonly string[] | undefined, inTree: (specifier: string) => boolean): boolean {
+  if (sf.text.includes("module.exports") || sf.text.includes("exports.")) return true;
   const names = new Set<string>();
   for (const statement of sf.statements) {
     if (ts.isExportAssignment(statement)) names.add("default");
     else if (ts.isExportDeclaration(statement)) {
+      const from = statement.moduleSpecifier;
+      if (from && ts.isStringLiteral(from) && !inTree(from.text)) continue;
       const clause = statement.exportClause;
-      if (!clause) return undefined;
+      if (!clause) return true;
       for (const e of ts.isNamedExports(clause) ? clause.elements : [clause]) names.add(e.name.text);
     } else if (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
       if (ts.getModifiers(statement)!.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) names.add("default");
       const declared = ts.isVariableStatement(statement) ? statement.declarationList.declarations.map((d) => d.name) : [(statement as ts.DeclarationStatement).name];
-      for (const name of declared) {
-        if (name && !ts.isIdentifier(name) && !ts.isStringLiteral(name)) return undefined;
-        if (name) names.add(name.text);
-      }
+      for (const name of declared) if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) names.add(name.text);
     }
   }
-  return names;
+  return wanted === undefined ? names.size > 0 : wanted.some((name) => names.has(name));
 }
+
+// The most files one subpath is read as, one re-run of the check each.
+const LOOKALIKE_ROUNDS = 8;
 
 // A dependency version that names a directory in the tree rather than a registry release.
 const LOCAL_VERSION = /^(?:workspace|file|link|portal):/;
@@ -306,20 +311,6 @@ export function importReader(files: readonly SourceInput[], targetDir: string, r
       const first = `${posix.join(a.baseDir, specifier.split("/")[0]!)}/`;
       return [...paths].some((path) => path.startsWith(first));
     });
-  // A declared package's subpath is also what a lost alias of the same first name looks like. It counts as lost when a
-  // file of the tree sits at that subpath and exports a name the import takes.
-  const exportsOf = new Map<string, Set<string> | undefined>();
-  const inTree = (literal: ts.StringLiteralLike, subpath: string): boolean => {
-    const wanted = importedNames(literal);
-    return [...paths].some((path) => {
-      if (!SOURCE_FILE.test(path)) return false;
-      const stem = path.replace(SOURCE_FILE, "").replace(/(?:\.d)?$/, "");
-      if (![stem, stem.replace(/\/index$/, "")].some((s) => s === subpath || s.endsWith(`/${subpath}`))) return false;
-      if (!exportsOf.has(path)) exportsOf.set(path, exportedNames(parse(path, texts.get(path)!)));
-      const held = exportsOf.get(path);
-      return wanted === undefined || held === undefined || wanted.some((name) => held.has(name));
-    });
-  };
   const classify = (from: string, literal: ts.StringLiteralLike): ImportGap | undefined => {
     const specifier = literal.text;
     if (NEVER_A_MODULE.test(specifier) || ASSET.test(bare(specifier)) || (specifier.startsWith("node:") && isBuiltin(specifier))) return undefined;
@@ -337,9 +328,7 @@ export function importReader(files: readonly SourceInput[], targetDir: string, r
       const found = entries([name, ...MODULE_EXTS.map((ext) => `${name}.${ext}`)], ["node_modules", ".git"]);
       return found?.every((path) => !bases.has(posix.dirname(path))) ? undefined : "absent";
     }
-    const name = packageOf(specifier);
-    const subpath = bare(specifier).slice(name.length + 1);
-    return isExternal(from, name) && !(subpath && inTree(literal, subpath)) ? undefined : "absent";
+    return isExternal(from, packageOf(specifier)) ? undefined : "absent";
   };
   // A probe that fails (a name too long for the file system, a NUL, no permission) proves nothing, so the import is lost.
   const gap = (from: string, literal: ts.StringLiteralLike): ImportGap | undefined => {
@@ -353,9 +342,61 @@ export function importReader(files: readonly SourceInput[], targetDir: string, r
     const text = texts.get(path);
     return text === undefined || !SOURCE_FILE.test(path) ? [] : valueSpecifiers(parse(path, text));
   };
+  // The tree's source files by the last segment of each way a subpath can name them, built once for every import.
+  let index: Map<string, { path: string; stems: string[] }[]> | undefined;
+  const found = new Map<string, string[]>();
+  const atSubpath = (subpath: string): string[] => {
+    if (!index) {
+      index = new Map();
+      for (const path of paths) {
+        if (!SOURCE_FILE.test(path)) continue;
+        const stem = path.replace(SOURCE_FILE, "").replace(/\.d$/, "");
+        const entry = { path, stems: [stem, stem.replace(/\/index$/, "")] };
+        for (const key of new Set(entry.stems.map((s) => s.slice(s.lastIndexOf("/") + 1)))) index.set(key, [...(index.get(key) ?? []), entry]);
+      }
+    }
+    let held = found.get(subpath);
+    if (!held) {
+      held = (index.get(subpath.slice(subpath.lastIndexOf("/") + 1)) ?? []).filter((e) => e.stems.some((s) => s === subpath || s.endsWith(`/${subpath}`))).map((e) => e.path);
+      found.set(subpath, held);
+    }
+    return held;
+  };
+  // A declared package's subpath is also what a lost alias of the same first name looks like. These are the files of
+  // the tree it could then have named.
+  const candidates = (from: string, literal: ts.StringLiteralLike): string[] => {
+    const specifier = literal.text;
+    const name = packageOf(specifier);
+    const subpath = specifier.slice(name.length + 1);
+    if (!subpath || specifier.startsWith(".") || bare(specifier) !== specifier || resolve(from, specifier) !== undefined) return [];
+    if (NEVER_A_MODULE.test(specifier) || ASSET.test(specifier) || isBuiltin(specifier)) return [];
+    try {
+      if (!isExternal(from, name)) return [];
+    } catch {
+      return [];
+    }
+    const wanted = importedNames(literal);
+    return atSubpath(subpath).filter((path) => path !== from && defines(parse(path, texts.get(path)!), wanted, (next) => resolve(path, next) !== undefined));
+  };
   return {
     resolve,
     specifiers,
+    /**
+     * The files of `files` with each such import pointed at a file of the tree, one rewriting for each file it could
+     * name. A check that fires again under one of them has not been shown a fix (GitLab #3434).
+     */
+    lookalikes(sources: readonly SourceInput[]): Map<string, SourceInput>[] {
+      const doubts = sources.flatMap((file) => {
+        const pointed = specifiers(file.path).map((literal) => ({ literal, at: candidates(file.path, literal) })).filter((p) => p.at.length > 0);
+        return pointed.length > 0 ? [{ file, pointed }] : [];
+      });
+      const rounds = Math.min(LOOKALIKE_ROUNDS, Math.max(0, ...doubts.flatMap((d) => d.pointed.map((p) => p.at.length))));
+      return Array.from({ length: rounds }, (_, round) =>
+        new Map(doubts.map(({ file, pointed }) => {
+          const to = new Map(pointed.map((p) => [p.literal, relativeSpecifier(file.path, p.at[Math.min(round, p.at.length - 1)]!)]));
+          return [file.path, repoint(file, [...to.keys()], (literal) => to.get(literal))] as const;
+        })));
+    },
     /** Each file among `roots` (and, when `deep`, every file they import) with the imports no file answers. */
     lost(roots: Iterable<string>, deep: boolean): { at: Map<string, ts.StringLiteralLike[]>; gaps: Set<ImportGap> } {
       const at = new Map<string, ts.StringLiteralLike[]>();

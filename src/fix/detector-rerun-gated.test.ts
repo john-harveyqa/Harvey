@@ -900,13 +900,42 @@ describe("a module moved where the check does not read it is not a fix (#3434)",
     expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
   });
 
-  it.each<[string, string, string]>([
-    ["a named import of an export the file has", 'import { createClient } from "next/server";', "export function createClient() {}\n"],
-    ["a namespace import", 'import * as server from "next/server";', "export const other = 1;\n"],
-    ["a file that re-exports everything", 'import { NextResponse } from "next/server";', 'export * from "./other";\n'],
-    ["a CommonJS file", 'import { NextResponse } from "next/server";', "module.exports = {};\n"],
-  ])("withholds a package subpath that a tree file could answer: %s", async (_name, line, text) => {
-    const tree = under(tilde, { "src/c.ts": `${line}\n${keyed["src/c.ts"]!.replace("~/key", "./key")}`, "src/key.ts": cleanKey, "src/server.ts": text });
-    expect((await judged(raisedOn(under(tilde, keyed), KEYED), tree)).detail).toContain(IMPORT_LOST);
+  // A tree file at a declared package's subpath only raises the question: the check decides.
+  const fixedRoute = (line: string): string => `${line}\n${keyed["src/c.ts"]!.replace("~/key", "./key")}`;
+  const nextIntl = 'import { createNavigation } from "next-intl/navigation";\nimport { routing } from "./routing";\nexport const { Link, redirect, usePathname } = createNavigation(routing);\n';
+  it.each<[string, string, Files]>([
+    ["next/navigation beside a destructured i18n/navigation.ts", 'import { notFound, redirect } from "next/navigation";', { "src/i18n/navigation.ts": nextIntl }],
+    ["next/link beside a default-exporting link.tsx", 'import Link from "next/link";', { "src/components/link.tsx": 'export default function Link() { return <a /> }\n' }],
+    ["a package subpath beside a file exporting the same name", 'import { NextResponse } from "next/server";', { "src/utils/server.ts": "export const NextResponse = 1;\n" }],
+  ])("closes a real fix beside %s", async (_name, line, extra) => {
+    const fixed = under(tilde, { "src/c.ts": fixedRoute(line), "src/key.ts": cleanKey, ...extra });
+    expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
+  });
+
+  it("closes a sole-middleware repair that redirects through next/navigation beside an i18n/navigation.ts", async () => {
+    const repaired = metricsPage('if (!(await getServerSession())) redirect("/login");').replace("\n", '\nimport { redirect } from "next/navigation";\n');
+    const taxonomy = "Middleware is the sole authorization layer for a privileged route";
+    const found = raisedOn(under(tilde, metrics), taxonomy);
+    expect(await statuses(found, [under(tilde, metrics), under(tilde, { ...metrics, "app/admin/page.tsx": repaired, "src/i18n/navigation.ts": nextIntl })])).toEqual(["persistent", "resolved"]);
+  });
+
+  it("withholds when a later file at the subpath is the one holding the defect", async () => {
+    const raised = under(paths({ "zod/*": ["src/*"] }), { ...keyed, "src/c.ts": keyed["src/c.ts"]!.replace("~/key", "zod/key") });
+    const found = raisedOn(raised, KEYED);
+    const lost = under(noPaths, { "a/key.ts": cleanKey, "src/c.ts": raised["src/c.ts"]!, "src/key.ts": keyed["src/key.ts"]! });
+    expect((await judged(found, lost)).detail).toContain(IMPORT_LOST);
+  });
+
+  it("finds the files at a subpath once, not by reading every path for every import", () => {
+    const dir = tree({
+      "package.json": pkg({ next: "14.2.0" }),
+      ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`src/f${i}.ts`, 'import Link from "next/link";\nimport { redirect } from "next/navigation";\n'])),
+    });
+    const loaded = loadSources(dir);
+    const reader = importReader(loaded, dir);
+    const compared = vi.spyOn(String.prototype, "endsWith");
+    expect(reader.lookalikes(loaded)).toEqual([]);
+    expect(compared.mock.calls.length).toBeLessThan(loaded.length * 5);
+    compared.mockRestore();
   });
 });

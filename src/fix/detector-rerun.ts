@@ -23,6 +23,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Finding } from "../findings.js";
 import { loadValidatedSemgrepRegistryInput, materializeSemgrepRegistryExecution, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import ts from "typescript";
+import { buildImportGraphFromSources } from "../detectors/app-router.js";
 import { parseFresh, type SourceInput } from "../detectors/common.js";
 import { isGeneratedSource, loadSources, NON_PRODUCT, SOURCE_FILE } from "../detectors/load-sources.js";
 import { pythonCode, pythonLexicalProblem } from "../detectors/m8-vacuous-assertion.js";
@@ -318,10 +319,21 @@ export class ProducerReplay {
     return run;
   }
 
-  /** The producer over other input files, sharing this run's context. */
-  invoke(producer: MechanicalDetectorDefinition, files: readonly SourceInput[]): Finding[] {
+  /**
+   * The producer over other input files, sharing this run's context. With `rewritten`, the context's source list and
+   * import graph hold those files in place of the ones on disk.
+   */
+  invoke(producer: MechanicalDetectorDefinition, files: readonly SourceInput[], rewritten?: ReadonlyMap<string, SourceInput>): Finding[] {
     const context = (this.#context ??= new MechanicalScanContext(this.#targetDir));
-    return context.withAstCache(() => producer.invoke(context, [...files]));
+    return context.withAstCache(() => {
+      if (rewritten === undefined) return producer.invoke(context, [...files]);
+      const swap = (list: readonly SourceInput[]): SourceInput[] => list.map((f) => rewritten.get(f.path) ?? f);
+      const view = Object.create(context, {
+        sourceFiles: { value: swap(context.sourceFiles) },
+        importGraph: { value: buildImportGraphFromSources(swap(context.envSourceFiles), [...context.pathAliases]) },
+      }) as MechanicalScanContext;
+      return producer.invoke(view, [...files]);
+    });
   }
 
   dispose(): void {
@@ -427,7 +439,7 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
       if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
       const gate = PRODUCER_GATES[owner.producer.id];
       const gated = typeof gate === "function"
-        ? gate({ selected, reads, finding, file, targetDir, invoke: (files) => replay.invoke(owner.producer, files), sources: () => (sources ?? loadSources(targetDir)).filter((f) => !NON_PRODUCT.test(f.path)) })
+        ? gate({ selected, reads, finding, file, targetDir, invoke: (files, rewritten) => replay.invoke(owner.producer, files, rewritten), sources: () => (sources ?? loadSources(targetDir)).filter((f) => !NON_PRODUCT.test(f.path)) })
         : [];
       if (gated.length > 0) return unverifiable(didNotJudge(finding, `producer ${owner.producer.id}`, file, gated));
       const moved = possibleMoves(findings, finding, file, options.delivered ?? [finding], m1);
