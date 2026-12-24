@@ -1273,11 +1273,40 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
     expect(parsed.runs.map((run) => run.verdict)).toEqual([verdict]);
     expect(parsed.findings).toHaveLength(findings);
     if (verdict === "unresolved") {
-      expect(parsed.moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("packages/web/node_modules/@repo/ui") });
+      expect(parsed.moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("packages/web/node_modules/%40repo/ui") });
       const delivered = await m8RowAndReport(repo, repo, JSON.parse(out) as Record<string, unknown>);
       expect(delivered).toMatchObject({ status: "partial", reason: expect.stringContaining("reported as unresolved") });
       expect(delivered.html).toContain("reported as unresolved");
-    } else expect(parsed.moduleRecord).toBeUndefined();
+    } else expect(parsed.moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("The suite was judged unable to reach them by reading") });
+  });
+
+  // GitLab #3316: two loads the imports' names do not show. The test asserts the sum the left-out build computes.
+  it.each([
+    { how: "a root link under a name that is not the package's", load: "require('web-alias')", flags: "", alias: true },
+    { how: "a preload written into the test command", load: "globalThis.sum", flags: " --require=./packages/web/index.js", alias: false },
+  ])("publishes no M8-01 when a left-out link is reached through $how", async ({ load, flags, alias }) => {
+    const repo = fixtureRepo({
+      "src/add.js": "exports.add = (a, b) => a + b;\n",
+      "packages/ui/package.json": JSON.stringify({ name: "@repo/ui" }),
+      "packages/ui/vite.config.ts": "export default { build: { outDir: 'dist' } };\n",
+      "packages/ui/dist/index.js": "exports.add = (a, b) => a + b;\n",
+      "packages/web/package.json": JSON.stringify({ name: "@repo/web" }),
+      "packages/web/index.js": "globalThis.sum = require('@repo/ui').add(1, 2);\nmodule.exports = globalThis.sum;\n",
+      "src/add.test.js": `const { add } = require('./add');\nconst test = require('node:test');\nconst assert = require('node:assert');\ntest('adds', () => assert.strictEqual(${load}, 3));\n`,
+    });
+    mkdirSync(join(repo, "packages", "web", "node_modules", "@repo"), { recursive: true });
+    symlinkSync("../../../ui/dist", join(repo, "packages", "web", "node_modules", "@repo", "ui"));
+    if (alias) {
+      mkdirSync(join(repo, "node_modules"));
+      symlinkSync("../packages/web", join(repo, "node_modules", "web-alias"));
+    }
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", `node${flags}`]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineFailed: boolean; runs: { verdict: string }[]; findings: unknown[]; moduleRecord?: { status: string; note: string } };
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.runs.map((run) => run.verdict)).toEqual(["unresolved"]);
+    expect(parsed.findings).toEqual([]);
+    expect(parsed.moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("reported as unresolved") });
   });
 
   // #1067: `false` always exits non-zero — a suite that cannot run at all. Every stubbed run then

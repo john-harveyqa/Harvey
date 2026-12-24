@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { coveringTests, linksReachedByTests, runStubCheck, STDOUT_NOT_QUOTED, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckUnresolvedModuleRecord, stubExportedFunctions, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "./stub-check.js";
+import { coveringTests, linksReachedByTests, runStubCheck, STDOUT_NOT_QUOTED, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckReachLimitModuleRecord, stubCheckUnresolvedModuleRecord, stubExportedFunctions, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "./stub-check.js";
 import type { SourceInput } from "./detectors/common.js";
 
 // A COMPLETED child run: the only receipt shape that carries a verdict (#1357).
@@ -355,45 +355,92 @@ module.exports.again = run;
   });
 });
 
-// GitLab #3316: which left-out member links a covering test can reach.
+// GitLab #3316: which left-out member links count as reached.
 describe("reach of a left-out member link (#3316)", () => {
-  const link = { path: "packages/web/node_modules/@repo/ui", member: "packages/web", name: "@repo/ui" };
-  const project = { packages: [{ dir: "packages/web", name: "@repo/web" }, { dir: "packages/core", name: "@repo/core" }], installed: (_: string, name: string) => name === "vitest", testArgs: [] };
-  const web: SourceInput = { path: "packages/web/src/page.ts", text: `import { Button } from "@repo/ui/button"; export const page = () => Button;` };
-  const core: SourceInput = { path: "packages/core/src/add.ts", text: `export const add = () => 1;` };
-  const reach = (test: string, extra: SourceInput[] = [], options = project) => linksReachedByTests(["packages/core/src/add.test.ts"], [web, core, { path: "packages/core/src/add.test.ts", text: test }, ...extra], [link], options);
+  const link = "packages/web/node_modules/@repo/ui";
+  const add: SourceInput = { path: "src/add.ts", text: `export const add = () => 1;` };
+  const project = { testCommand: ["node", "--test"], manifest: { scripts: { test: "vitest run" } }, paths: ["package.json", "src/add.ts", "src/add.test.ts"], thirdParty: (_: string, name: string) => name === "vitest" };
+  const reach = (test: string, over: Partial<typeof project> = {}, extra: SourceInput[] = []) =>
+    linksReachedByTests(["src/add.test.ts"], [add, { path: "src/add.test.ts", text: test }, ...extra], [link], { ...project, ...over });
 
-  it("is not reached by a test whose imports never leave a package that does not name it", () => {
-    expect(reach(`import { it } from "vitest"; import fs from "node:fs"; import data from "./x.json"; import { add } from "./add";`)).toEqual([]);
+  it("is not reached when the command and every import are of a form read in full", () => {
+    const test = `import { it, vi } from "vitest"; import assert from "node:assert"; import data from "./x.json"; const { add } = require("./add.js"); vi.fn(); module.exports = process.env.X;`;
+    expect(reach(test)).toEqual([]);
+    expect(reach(test, { testCommand: ["npm", "test", "--"] })).toEqual([]);
   });
 
   it.each([
-    ["an import of the member's package", `import "@repo/web";`],
-    ["a relative import into the member", `require("../../web/src/page");`],
-    ["a path through the link", `require("../../web/node_modules/@repo/ui");`],
-    ["a computed require", `require(process.env.WHICH);`],
-    ["a name no package has", `import "@/lib/thing";`],
+    ["a package by name", `import "@repo/web";`],
+    ["a package not on the read list", `import proxyquire from "proxyquire";`],
     ["a child process", `import { execSync } from "node:child_process";`],
+    ["a computed require", `require(process.env.WHICH);`],
+    ["require under another name", `const load = require; load("./add");`],
+    ["module.require", `module.require("./add");`],
+    ["node:test's run", `const { run } = require("node:test"); run({ files: ["x"] });`],
+    ["an import-equals of a package", `import web = require("@repo/web");`],
+    ["import.meta.glob", `const all = import.meta.glob("./*.ts");`],
+    ["an unknown mock call", `vi.hoisted(() => 1);`],
+    ["an alias path", `import "@/add";`],
+    ["a relative import that is not read", `require("../packages/web/page");`],
+    ["a path through node_modules", `require("../packages/web/node_modules/@repo/ui");`],
+    ["an environment comment", `// @vitest-environment ./env.ts`],
   ])("is reached through %s", (_, test) => {
-    expect(reach(test)).toEqual([link.path]);
+    expect(reach(test)).toEqual([link]);
   });
 
-  it("is reached through a setup file the runner's configuration names, or the test command", () => {
-    const setup: SourceInput = { path: "test/boot.ts", text: `import "../packages/web/src/page";` };
-    expect(reach(`import "./add";`, [setup])).toEqual([]);
-    expect(reach(`import "./add";`, [setup, { path: "vitest.config.ts", text: `export default { test: { setupFiles: ["./test/boot.ts"] } };` }])).toEqual([link.path]);
-    expect(reach(`import "./add";`, [setup], { ...project, testArgs: ["<rootDir>/test/boot.ts"] as never[] })).toEqual([link.path]);
+  it("is reached through a load in a file the test imports", () => {
+    expect(reach(`require("./helper");`, {}, [{ path: "src/helper.ts", text: `require("@repo/web");` }])).toEqual([link]);
   });
+
+  it.each([
+    ["a preload flag", { testCommand: ["node", "--require=./boot", "--test"] }],
+    ["an unknown program", { testCommand: ["tsx", "--test"] }],
+    ["a script with a second command", { testCommand: ["npm", "test"], manifest: { scripts: { test: "node --test && node x.js" } } }],
+    ["a pretest script", { testCommand: ["npm", "test"], manifest: { scripts: { pretest: "node x.js", test: "node --test" } } }],
+    ["a vitest workspace file", { testCommand: ["vitest", "run"], paths: ["vitest.workspace.ts"] }],
+    ["a mocha settings file", { testCommand: ["mocha"], paths: [".mocharc.js"] }],
+    ["a jest preset", { testCommand: ["jest"], paths: ["tools/jest-preset.js"] }],
+    ["a jest block in the manifest", { testCommand: ["jest"], manifest: { jest: {} } as never }],
+    ["an .npmrc under an npm command", { testCommand: ["npm", "test"], paths: [".npmrc"] }],
+  ])("is reached under %s", (_, over) => {
+    expect(reach(`const { add } = require("./add");`, over)).toEqual([link]);
+  });
+
+  const files: SourceInput[] = [calc, { path: "src/calc.test.ts", text: `import { add } from "./calc.js";` }];
 
   it("reports a passing run that reaches a link as unresolved, never as an M8-01 finding, and keeps a failing one as caught", () => {
-    const files: SourceInput[] = [calc, { path: "src/calc.test.ts", text: `import { add } from "./calc.js";` }];
-    const runs = runStubCheck(files, (stub) => completed(stub.exportName !== "add"), () => [link.path]);
+    const runs = runStubCheck(files, (stub) => completed(stub.exportName !== "add"), () => [link]);
     expect(runs.map((r) => `${r.exportName} ${r.verdict}`)).toEqual(["add caught", "double unresolved", "triple unresolved"]);
     expect(stubSurvivalFindings(runs)).toEqual([]);
     const record = stubCheckUnresolvedModuleRecord(runs, "npm test --")!;
     expect(record.status).toBe("partial");
     expect(record.note).toContain("2 of 3 stubbed run(s) passed their covering tests and are reported as unresolved");
-    expect(record.note).toContain(link.path);
+    expect(record.note).toContain("packages/web/node_modules/%40repo/ui");
     expect(stubCheckUnresolvedModuleRecord(runStubCheck(files, () => completed(true)), "npm test --")).toBeUndefined();
+  });
+
+  it("states the limit of the reading beside any M8-01 published with a link left out", () => {
+    const runs = runStubCheck(files, () => completed(true));
+    expect(stubCheckReachLimitModuleRecord(runs, [link])).toMatchObject({ status: "partial", note: expect.stringContaining("for example a bundler alias") });
+    expect(stubCheckReachLimitModuleRecord(runs, [])).toBeUndefined();
+    expect(stubCheckReachLimitModuleRecord(runStubCheck(files, () => completed(false)), [link])).toBeUndefined();
+  });
+
+  it("encodes client-chosen names in the records and names five links", () => {
+    const names = ["a\nb", "c\u001bd", "e f", "g", "h", "i"];
+    const runs = runStubCheck(files, () => completed(true), () => names);
+    const notes = [stubCheckUnresolvedModuleRecord(runs, "npm test --")!.note, stubCheckReachLimitModuleRecord(runStubCheck(files, () => completed(true)), names)!.note];
+    for (const note of notes) {
+      expect(note).toContain("a%0Ab, c%1Bd, e%20f, g, h, and 1 more");
+      expect(note).not.toContain("\n");
+      expect(note).not.toContain("\u001b");
+    }
+  });
+});
+
+describe("CommonJS export names (#3311)", () => {
+  it("takes a name only from an identifier or a string literal that spells one", () => {
+    const text = `module.exports = { "plain": () => 1, "two words": () => 2, "line\\nbreak": () => 3, ["computed"]: () => 4, [\`t\`]: () => 5, 7: () => 6, ok() { return 7; } };`;
+    expect(stubExportedFunctions({ path: "names.js", text }).map((v) => v.exportName)).toEqual(["plain", "ok"]);
   });
 });

@@ -17,6 +17,8 @@ import type { Finding } from "./findings.js";
 import type { CommandTerminalState } from "./producer-execution-receipt.js";
 import { parse, type SourceInput } from "./detectors/common.js";
 import { isTestFile, resolveModule } from "./detectors/test-intent.js";
+import { encodedNames } from "./mutation-sandbox.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
 
 const PARSEABLE = /\.([cm]?[jt]s|[jt]sx)$/;
@@ -71,6 +73,12 @@ export function stubExportedFunctions(file: SourceInput): StubVariant[] {
   return out;
 }
 
+// GitLab #3311: an export is named only by an identifier, or a string literal that spells one; a computed key, or any
+// other, is the project's free text and is not stubbed under it.
+const IDENTIFIER = /^[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d]*$/u;
+const exportKey = (key: ts.PropertyName | undefined): string | undefined =>
+  key && (ts.isIdentifier(key) || ts.isStringLiteral(key)) && IDENTIFIER.test(key.text) ? key.text : undefined;
+
 const isModuleExports = (e: ts.Expression): boolean => ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "module" && e.name.text === "exports";
 
 // GitLab #3311: the CommonJS export shapes, at the top level of a file: `module.exports = { ... }`, `module.exports = fn`
@@ -104,7 +112,7 @@ function stubCommonJsExports(sf: ts.SourceFile, stub: (exportName: string, at: t
     if (targets.some(isModuleExports)) {
       if (ts.isObjectLiteralExpression(value)) {
         for (const property of value.properties) {
-          const name = property.name?.getText(sf);
+          const name = exportKey(property.name);
           if (name === undefined) continue;
           if (ts.isMethodDeclaration(property)) stub(name, property, property);
           else if (ts.isPropertyAssignment(property)) exportValue(name, property.initializer);
@@ -339,86 +347,142 @@ export function stubCheckInterruptedModuleRecord(
 export function stubCheckUnresolvedModuleRecord(runs: StubCheckRun[], testCmd: string): { status: "partial"; note: string } | undefined {
   const unresolved = runs.filter((r) => r.verdict === "unresolved");
   if (unresolved.length === 0) return undefined;
-  const named = unresolved.slice(0, 5).map((r) => `\`${r.exportName}\` (${r.file}:${r.line})`).join("; ");
+  const named = unresolved.slice(0, 5).map((r) => `\`${r.exportName}\` (${encodedTargetPath(r.file)}:${r.line})`).join("; ");
   const more = unresolved.length > 5 ? `; +${unresolved.length - 5} more` : "";
-  const links = [...new Set(unresolved.flatMap((r) => r.unresolvedLinks ?? []))].join(", ");
+  const links = encodedNames([...new Set(unresolved.flatMap((r) => r.unresolvedLinks ?? []))]);
   return {
     status: "partial",
-    note: `M8 stub-check is PARTIAL: ${unresolved.length} of ${runs.length} stubbed run(s) passed their covering tests and are reported as unresolved, not as M8-01 findings: ${named}${more}. A covering test can reach a workspace member's node_modules link to source the disposable copy leaves out (${links}), so the suite may have run the original code in place of the stub. [MEASURED that the copy leaves the linked source out; reach is read from the source's imports, and assumed where they do not settle it; falsifier: point the link at source the copy holds, or remove it, re-run \`pnpm mutation-scan <target> --stub-check --test-cmd "${testCmd}"\` and observe no run reported unresolved.]`,
+    note: `M8 stub-check is PARTIAL: ${unresolved.length} of ${runs.length} stubbed run(s) passed their covering tests and are reported as unresolved, not as M8-01 findings: ${named}${more}. The disposable copy leaves out the source a workspace member's node_modules link leads to (${links}), and Harvey could not rule out from the test command and the covering tests' imports that the suite reached it, so it may have run the original code in place of the stub. [MEASURED that the copy leaves the linked source out; reach is not measured: a run is counted as unable to reach it only when the test command and every import followed from its covering tests are of a form Harvey reads in full; falsifier: point the link at source the copy holds, or remove it, re-run \`pnpm mutation-scan <target> --stub-check --test-cmd "${testCmd}"\` and observe no run reported unresolved.]`,
   };
 }
 
+// GitLab #3316: "not reached" has to be proven. Everything below is what Harvey reads in full; any other command, runner
+// file, import or way of loading counts every left-out link as reached.
+const RUNNERS: Record<string, { args: Set<string>; settings?: RegExp; manifestKeys: string[] }> = {
+  node: { args: new Set(["--test"]), manifestKeys: [] },
+  vitest: { args: new Set(["run", "--run", "--silent", "--passWithNoTests"]), settings: /(^|\/)(vite|vitest)\.(config|workspace)\b|(^|\/)__mocks__\//, manifestKeys: [] },
+  jest: { args: new Set(["--ci", "--silent", "--runInBand", "--passWithNoTests"]), settings: /(^|\/)(jest\.(config|preset|setup)|jest-preset\.|babel\.config\.|\.babelrc)|(^|\/)__mocks__\//, manifestKeys: ["jest", "babel"] },
+  mocha: { args: new Set(["--exit"]), settings: /(^|\/)\.mocharc/, manifestKeys: ["mocha"] },
+};
+const SAFE_BUILTIN = /^(?:node:)?(?:assert|assert\/strict|test|path|util|events|url|os|buffer|crypto|querystring|string_decoder|timers|stream|fs|fs\/promises)$/;
+const SAFE_PACKAGES = new Set(["vitest", "@jest/globals", "chai"]);
 // An import of one of these is data.
-const ASSET = /\.(?:json|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|txt|md|html|snap)$/i;
-// Each of these can load code by a path no import names.
-const LOADS_BY_PATH = /^(?:node:)?(?:child_process|worker_threads|module|vm|cluster)$/;
-const RUNNER_FILE = /(?:config|setup)[^/]*\.[cm]?[jt]sx?$/i;
+const ASSET = /\.(?:json|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|txt|md)$/i;
+const SOURCE_SUFFIXES = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"];
+const MOCK_LOADS = new Set(["mock", "doMock", "unmock", "importActual", "importMock", "requireActual", "requireMock"]);
+const MOCK_ONLY = new Set(["fn", "spyOn", "mocked", "clearAllMocks", "resetAllMocks", "restoreAllMocks", "useFakeTimers", "useRealTimers", "advanceTimersByTime"]);
+const PROCESS_DATA = new Set(["env", "argv", "cwd", "platform", "nextTick"]);
 
-/**
- * GitLab #3316: which of `links` (a workspace member's `node_modules/<name>`, `member` its folder) a run of `tests` can
- * reach. Node looks in that folder only for code under the member, so a link is reached when such code, loaded from the
- * tests or the runner's own files, names the package. Where the imports do not settle what is loaded (a computed path, a
- * name no installed or first-party package has, a child process), every link counts as reached.
- */
-export function linksReachedByTests(
-  tests: string[],
-  files: SourceInput[],
-  links: { path: string; member: string; name: string }[],
-  project: { packages: { dir: string; name: string }[]; installed: (fromFolder: string, packageName: string) => boolean; testArgs: string[] },
-): string[] {
+interface ReachProject {
+  // The test command's words, the program first, and the root manifest, whose script an npm command runs.
+  testCommand: string[];
+  manifest: Record<string, unknown> | undefined;
+  // Every file of the target outside node_modules, by its path from the root.
+  paths: string[];
+  // Whether the package of this name, as resolved from this folder, is an installed third-party package.
+  thirdParty: (fromFolder: string, packageName: string) => boolean;
+}
+
+/** The runner the test command is proven to start and nothing else, with the settings files of that runner absent. */
+function provenRunner(project: ReachProject): boolean {
+  let words = project.testCommand;
+  const managed = /^(?:npm|pnpm|yarn)$/.test(words[0] ?? "");
+  if (managed) {
+    const [, verb, ...rest] = words;
+    const script = verb === "run" ? rest.shift() : verb === "test" || verb === "t" ? "test" : undefined;
+    const scripts = (project.manifest?.scripts ?? {}) as Record<string, unknown>;
+    const body = script === undefined ? undefined : scripts[script];
+    if (typeof body !== "string" || scripts[`pre${script}`] !== undefined || scripts[`post${script}`] !== undefined || rest.join(" ").replace(/^--$/, "")) return false;
+    words = body.trim().split(/\s+/);
+  }
+  const [program = "", ...args] = words;
+  const runner = Object.hasOwn(RUNNERS, program) ? RUNNERS[program] : undefined;
+  if (!runner || !args.every((arg) => runner.args.has(arg))) return false;
+  if (runner.manifestKeys.some((key) => project.manifest?.[key] !== undefined)) return false;
+  // npm reads node options from .npmrc.
+  return !project.paths.some((path) => runner.settings?.test(path) || (managed && /(^|\/)\.npmrc$/.test(path)));
+}
+
+/** Whether every file the tests load is read, and no load in them is of a form that is not followed. */
+function loadsOnlyReadCode(tests: string[], files: SourceInput[], project: ReachProject): boolean {
   const byPath: ReadonlyMap<string, SourceInput> = new Map(files.filter((f) => PARSEABLE.test(f.path)).map((f) => [f.path, f]));
-  const above = (path: string) => tests.some((test) => posix.dirname(path) === "." || test.startsWith(`${posix.dirname(path)}/`));
-  const named = project.testArgs.map((arg) => byPath.get(posix.normalize(arg.replace(/^<rootDir>\//, "")))?.path).filter((path) => path !== undefined);
-  const queue = [...tests, ...named, ...[...byPath.keys()].filter((path) => RUNNER_FILE.test(path) && above(path))];
+  const manifests = new Set(project.paths.filter((path) => posix.basename(path) === "package.json").map((path) => posix.dirname(path)));
+  const queue = [...tests];
   const seen = new Set<string>();
-  const reached = new Set<string>();
-  let unsettled = false;
+  let proven = true;
   const follow = (from: string, specifier: string): void => {
-    if (LOADS_BY_PATH.test(specifier)) unsettled = true;
-    if (isBuiltin(specifier)) return;
-    const local = resolveSource(from, specifier, byPath);
-    if (local) return void queue.push(local.path);
-    if (specifier.startsWith(".")) {
-      unsettled ||= !ASSET.test(specifier);
+    if (isBuiltin(specifier)) {
+      proven &&= SAFE_BUILTIN.test(specifier);
       return;
     }
-    const packageName = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-    const own = project.packages.find((pkg) => pkg.name === packageName);
-    if (own) queue.push(...[...byPath.keys()].filter((path) => own.dir === "" || path.startsWith(`${own.dir}/`)));
-    else if (!project.installed(posix.dirname(from), packageName)) unsettled = true;
+    if (!/^\.\.?(?:\/|$)/.test(specifier)) {
+      const packageName = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+      proven &&= SAFE_PACKAGES.has(packageName) && project.thirdParty(posix.dirname(from), packageName);
+      return;
+    }
+    const base = posix.join(posix.dirname(from), specifier).replace(/\/$/, "");
+    const typed = base.replace(/\.([cm]?)js(x?)$/, ".$1ts$2");
+    const candidates = [base, typed, ...SOURCE_SUFFIXES.flatMap((suffix) => [`${base}${suffix}`, posix.join(base, `index${suffix}`)])];
+    const hits = [...new Set(candidates)].filter((path) => byPath.has(path));
+    // A folder with its own manifest can name any file as its entry.
+    if (specifier.split("/").includes("node_modules") || manifests.has(base) || (hits.length === 0 && !ASSET.test(specifier))) proven = false;
+    queue.push(...hits);
   };
-  for (let path = queue.pop(); path !== undefined; path = queue.pop()) {
+  const literal = (from: string, argument: ts.Node | undefined): void => {
+    if (argument && ts.isStringLiteralLike(argument)) follow(from, argument.text);
+    else proven = false;
+  };
+  const visit = (from: string, node: ts.Node): void => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) literal(from, node.moduleSpecifier);
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) literal(from, node.moduleReference.expression);
+    if (ts.isImportSpecifier(node) && node.propertyName && /^(?:vi|jest)$/.test(node.propertyName.text)) proven = false;
+    if (ts.isMetaProperty(node)) proven = false;
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) literal(from, node.arguments[0]);
+    if (ts.isIdentifier(node)) {
+      const parent = node.parent;
+      const member = ts.isPropertyAccessExpression(parent) && parent.expression === node ? parent : undefined;
+      // node:test's `run` starts files in processes of their own.
+      if (node.text === "run" && (ts.isImportSpecifier(parent) || ts.isBindingElement(parent) || ts.isPropertyAccessExpression(parent)) && /["'](?:node:)?test["']/.test(node.getSourceFile().text)) proven = false;
+      const call = (callee: ts.Node): ts.CallExpression | undefined => ts.isCallExpression(callee.parent) && callee.parent.expression === callee ? callee.parent : undefined;
+      if (node.text === "require") {
+        const load = call(node) ?? (member?.name.text === "resolve" ? call(member) : undefined);
+        literal(from, load?.arguments[0]);
+      } else if (node.text === "vi" || node.text === "jest") {
+        if (member && MOCK_LOADS.has(member.name.text)) literal(from, call(member)?.arguments[0]);
+        else if (!(member && MOCK_ONLY.has(member.name.text)) && !ts.isImportSpecifier(parent)) proven = false;
+      } else if (node.text === "module") proven &&= member?.name.text === "exports";
+      else if (node.text === "process") proven &&= member !== undefined && PROCESS_DATA.has(member.name.text);
+      else if (/^(?:eval|Function|global|globalThis)$/.test(node.text)) proven = false;
+    }
+    ts.forEachChild(node, (child) => visit(from, child));
+  };
+  for (let path = queue.pop(); proven && path !== undefined; path = queue.pop()) {
     if (seen.has(path)) continue;
     seen.add(path);
     const file = byPath.get(path);
-    if (!file) continue;
-    const visit = (node: ts.Node): void => {
-      if (ts.isStringLiteralLike(node)) {
-        for (const link of links) {
-          const inMember = path.startsWith(`${link.member}/`) && (node.text === link.name || node.text.startsWith(`${link.name}/`));
-          if (inMember || node.text.includes(`node_modules/${link.name}`)) reached.add(link.path);
-        }
-        // A runner's file names its setup files as strings.
-        if (RUNNER_FILE.test(path)) {
-          const referenced = resolveSource(path, node.text.replace(/^<rootDir>\//, "./"), byPath);
-          if (referenced) queue.push(referenced.path);
-        }
-      }
-      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) follow(path, node.moduleSpecifier.text);
-      if (ts.isCallExpression(node)) {
-        const callee = node.expression;
-        const loads = callee.kind === ts.SyntaxKind.ImportKeyword
-          || (ts.isIdentifier(callee) && callee.text === "require")
-          || (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && /^(?:require|jest|vi)$/.test(callee.expression.text) && /^(?:resolve|requireActual|importActual|requireMock|importMock)$/.test(callee.name.text));
-        const argument = loads ? node.arguments[0] : undefined;
-        if (argument && ts.isStringLiteralLike(argument)) follow(path, argument.text);
-        else if (argument) unsettled = true;
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(parse(file.path, file.text));
+    if (!file || /@(?:jest|vitest)-environment/.test(file.text)) return false;
+    visit(path, parse(file.path, file.text));
   }
-  return links.filter((link) => unsettled || reached.has(link.path)).map((link) => link.path);
+  return proven;
+}
+
+/**
+ * GitLab #3316: which of `links` (workspace members' node_modules links to source the copy leaves out) a run of `tests`
+ * may reach. None only when that is proven from the test command, the runner's settings and every import followed from
+ * the tests; otherwise all of them.
+ */
+export function linksReachedByTests(tests: string[], files: SourceInput[], links: string[], project: ReachProject): string[] {
+  return provenRunner(project) && loadsOnlyReadCode(tests, files, project) ? [] : links;
+}
+
+// GitLab #3316: M8-01 is published beside a left-out link on a reading of the source, and the record says so.
+export function stubCheckReachLimitModuleRecord(runs: StubCheckRun[], links: string[]): { status: "partial"; note: string } | undefined {
+  const survived = runs.filter((r) => r.verdict === "survived").length;
+  if (survived === 0 || links.length === 0) return undefined;
+  return {
+    status: "partial",
+    note: `M8 stub-check reports ${survived} M8-01 finding(s) although the disposable copy leaves out the source of ${links.length} workspace member link(s) (${encodedNames(links)}). The suite was judged unable to reach them by reading the test command and the covering tests' imports, not by watching what it loaded: a setting or loader outside what that reading covers, for example a bundler alias or a loader set in the environment, could have run the original code in place of the stub. [MEASURED that the copy leaves the linked source out; reach is read from source, not measured; falsifier: point the links at source the copy holds, or remove them, re-run the stub check and observe the same M8-01 findings.]`,
+  };
 }
 
 // Distinct taxonomy/id family from a genuine Stryker survived-mutant (M8-00 is #224's

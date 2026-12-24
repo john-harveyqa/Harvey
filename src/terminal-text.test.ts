@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { readRecursiveSafe } from "./fs-walk.js";
-import { childOutputExcerpt, pathSpellings, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
+import { childOutputExcerpt, clientPathExcerpt, pathSpellings, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
 
 // GitLab #1723: the run-audit "emits readiness from the same app inventory" control compares the M3 reason of two
 // separate real runs. Their capture directories are different mkdtemp names and only the retaining run numbers its
@@ -242,5 +242,25 @@ describe("relativizeRunPaths: every spelling, and checkout names that hold any c
       // The relative spelling itself is never a pattern: a word that is a folder's name is left alone.
       expect(relativizeRunPaths("the acme folder", pathSpellings("acme"))).toBe("the acme folder");
     });
+  });
+});
+
+describe("clientPathExcerpt (GitLab #3400)", () => {
+  it("replaces every spelling of a linked target, and the home folder, before the cut", () => {
+    const home = mkdtempSync(join(tmpdir(), "harvey-home-3400-"));
+    const real = join(home, "work", "app");
+    mkdirSync(real, { recursive: true });
+    const named = join(home, "named");
+    symlinkSync(real, named);
+    vi.stubEnv("HOME", home);
+    try {
+      const long = `copyfile '${realpathSync(real)}/src/a.ts' then '${realpathSync(home)}/cache/${"x".repeat(300)}'`;
+      expect(clientPathExcerpt(`copyfile '${realpathSync(real)}/src/a.ts'`, 600, [named])).toBe("copyfile '<target>/src/a.ts'");
+      expect(clientPathExcerpt(`open '${realpathSync(home)}/cache/store'`, 600, [named])).toBe("open '~/cache/store'");
+      for (let limit = 300; limit < long.length; limit += 7) expect(clientPathExcerpt(long, limit, [named])).not.toContain("harvey-home-3400");
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

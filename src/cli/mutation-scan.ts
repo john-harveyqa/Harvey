@@ -111,13 +111,13 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir, homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
-import { childOutputExcerpt, relativizeRunPaths } from "../terminal-text.js";
+import { clientPathExcerpt, relativizeRunPaths } from "../terminal-text.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { planMutationWorkspaces } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
@@ -129,10 +129,10 @@ import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
-import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckUnresolvedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
+import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckReachLimitModuleRecord, stubCheckUnresolvedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
-import { heldCredentials, redactConfiguredSecrets, safeNativeDiagnostic } from "../secret-redact.js";
+import { heldCredentials, redactConfiguredSecrets, redactSecrets, safeNativeDiagnostic } from "../secret-redact.js";
 import { commandReceiptSucceeded, createCommandExecutionReceipt, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import {
   coveredScopeLine,
@@ -1539,12 +1539,8 @@ if (stubCheck) {
     // so a stub in packages/* is honored across package boundaries instead of resolving to the
     // original (unstubbed) source through a wholesale node_modules symlink.
     // GitLab #3316: a member's link to source the copy leaves out stays on the original; runs it can reach are unresolved.
-    const leftOut = mirrorForSuite(targetDir, copyDir).map((path) => {
-      const parts = path.split(sep);
-      const at = parts.indexOf("node_modules");
-      return { path: parts.join("/"), member: parts.slice(0, at).join("/"), name: parts.slice(at + 1).join("/") };
-    });
-    if (leftOut.length) console.error(`⚠ M8 stub-check: ${leftOut.length} workspace member link(s) lead to source the disposable copy leaves out, and still resolve to the original: ${leftOut.map((link) => encodedTargetPath(link.path)).join(", ")}`);
+    const leftOut = mirrorForSuite(targetDir, copyDir).map((path) => path.split(sep).join("/"));
+    if (leftOut.length) console.error(`⚠ M8 stub-check: ${leftOut.length} workspace member link(s) lead to source the disposable copy leaves out, and still resolve to the original: ${encodedNames(leftOut)}`);
     console.error(`M8 stub-check: mutating a disposable copy at ${copyDir} — ${targetDir} is never opened for writing (#600)`);
 
     // In-place stub with backup/restore on the COPY. The finally here is about correctness
@@ -1629,15 +1625,17 @@ if (stubCheck) {
       console.error(`✗ M8 stub-check: the target suite FAILED its own UNMUTATED run under \`${testCmd}\` — nothing was measured. ${detail}`);
       stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord: stubCheckBaselineModuleRecord(testCmd, detail) };
     } else {
-      const packages = walkRelPaths(targetDir).filter((path) => posix.basename(path) === "package.json").flatMap((path) => {
-        const text = readRel(targetDir, path)?.text;
-        const manifest = text === undefined ? undefined : parseJsonObject(text);
-        // The scripts that start tests, and the files a jest block names.
-        const scripts = Object.entries({ ...(manifest?.scripts as Record<string, unknown> | undefined) }).filter(([key]) => /^(?:pre)?test/.test(key) || testBaseArgs.includes(key)).map(([, script]) => script).concat(JSON.stringify(manifest?.jest ?? "").split('"'));
-        return [{ dir: posix.dirname(path) === "." ? "" : posix.dirname(path), name: String(manifest?.name ?? ""), args: scripts.flatMap((script) => String(script).split(/\s+/)) }];
-      });
-      const installed = (folder: string, name: string): boolean => existsSync(join(targetDir, folder, "node_modules", name)) || (folder !== "." && installed(posix.dirname(folder), name));
-      const reachedBy = (tests: string[]): string[] => leftOut.length === 0 ? [] : linksReachedByTests(tests, sources, leftOut, { packages, installed, testArgs: [...testBaseArgs, ...packages.flatMap((pkg) => pkg.args)] });
+      // GitLab #3316: what the reach of a left-out link is proven from, read only when there is one.
+      const project = leftOut.length === 0 ? undefined : {
+        testCommand: [testBin, ...testBaseArgs],
+        manifest: parseJsonObject(readRel(targetDir, "package.json")?.text ?? ""),
+        paths: walkRelPaths(targetDir, true),
+        thirdParty: function installed(folder: string, name: string): boolean {
+          const real = realPathOf(join(targetDir, folder, "node_modules", name));
+          return real === undefined ? folder !== "." && installed(posix.dirname(folder), name) : real.split(sep).includes("node_modules");
+        },
+      };
+      const reachedBy = (tests: string[]): string[] => project === undefined ? [] : linksReachedByTests(tests, sources, leftOut, project);
       const runs = runStubCheck(sources, runner, reachedBy);
       const findings = stubSurvivalFindings(runs);
       const checkedFiles = new Set(runs.map((r) => r.file)).size;
@@ -1648,7 +1646,8 @@ if (stubCheck) {
       const interruptedRuns = runs.filter((r) => r.verdict === "interrupted").length;
       const interrupted = stubCheckInterruptedModuleRecord({ phase: "stubbed", runs, testCmd });
       const unresolvedRecord = stubCheckUnresolvedModuleRecord(runs, testCmd);
-      const moduleRecord = interrupted && unresolvedRecord ? { status: "partial" as const, note: `${interrupted.note} ${unresolvedRecord.note}` } : interrupted ?? unresolvedRecord;
+      const records = [interrupted, unresolvedRecord, stubCheckReachLimitModuleRecord(runs, leftOut)].flatMap((record) => record ?? []);
+      const moduleRecord = records.length ? { status: "partial" as const, note: records.map((record) => record.note).join(" ") } : undefined;
       if (unresolvedRecord) console.error(`⚠ ${unresolvedRecord.note}`);
       if (interrupted) console.error(`⚠ M8 stub-check: ${interruptedRuns} of ${runs.length} stubbed run(s) were INTERRUPTED (signal/timeout/output limit) and are reported as not assessed, not as caught — the result is PARTIAL.`);
       // Recorded because it is the shape a broken invocation used to wear: with the baseline green
@@ -2231,7 +2230,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     launch.cleanup();
     removeRunFolder(workDir);
     if (error instanceof RefusedTargetFileError) return { declined: "the copy the comparison runs in holds no file there that Harvey may change" };
-    return { declined: `the copy the comparison runs in could not be prepared: ${childOutputExcerpt(safeNativeDiagnostic((error as Error).message), 600, comparisonRoot).replaceAll(homedir(), "~")}` };
+    return { declined: `the copy the comparison runs in could not be prepared: ${clientPathExcerpt(redactSecrets((error as Error).message, heldCredentials()), 600, [comparisonRoot, targetDir])}` };
   }
   try {
     const child = spawnSync(launch.file, launch.args, { cwd: runDir, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
