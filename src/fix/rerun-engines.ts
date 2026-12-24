@@ -21,16 +21,19 @@ import type { SourceInput } from "../detectors/common.js";
 import { detectAppRouterFindings, isPagesRouterOnly, owningWorkspace } from "../detectors/app-router.js";
 import { barrelCheckRan, detectPerfCodeFindings, nextVersionSettled, perfApplicationCodeFiles, perfSyncIoCandidateFiles, reactCompilerEnabled } from "../detectors/perf-code.js";
 import { leadingDirective, parse } from "../detectors/common.js";
+import { SOURCE_FILE } from "../detectors/load-sources.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { notAssessedCheckNote, type BoundaryAdapter, type M9Check } from "../detectors/boundary-model.js";
 import { fileOfLocation } from "./produce-plan.js";
-import { detectSlopFindings } from "../detectors/slop.js";
+import { type ImportGap, importReader, relativeSpecifier, repoint } from "./rerun-imports.js";
+import { classifySingleUseHelperCandidates, detectSlopFindings } from "../detectors/slop.js";
 import { M5_UNUSED_CSS_NOT_ASSESSED_ID, m5UnusedCssUnparseable } from "../detectors/m5-unused-css.js";
+import { envSchemaModuleCandidates, detectEnvSchemaFindings } from "../scan/env-schema.js";
 import { detectOrm, detectTargetFramework, isViteTooling, nonNextWorkspaces, type TargetFramework } from "../scan/framework-detect.js";
 import type { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { MECHANICAL_DETECTORS, type MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
 
-interface AstEngine {
+export interface AstEngine {
   id: string;
   implementation: { file: string; exportName: string };
   /** Every taxonomy this engine can emit; `*` matches any run of characters. */
@@ -68,6 +71,11 @@ const NOT_THIS_FRAMEWORK = "the detected framework is not one this check reports
 const NOT_THIS_FILE = "this file is not among those this check reads on this run";
 const NEXT_UNSETTLED = "the Next version this check depends on could not be settled from the package.json files";
 const LIBRARY_UNDECLARED = "no package.json declares a library this check depends on, and it reports only when one does";
+
+const IMPORT_LOST = "an import this check follows does not resolve on this run";
+const IMPORT_UNREAD = "an import this check follows points to a file this check does not read";
+const importReasons = (gaps: ReadonlySet<ImportGap>): string[] => [...gaps].sort().map((gap) => (gap === "unread" ? IMPORT_UNREAD : IMPORT_LOST));
+const ENV_UNCOUNTED = "this check does not count import.meta.env reads under the detected framework";
 
 const viteNow = (targetDir: string): boolean => isViteTooling(detectTargetFramework(targetDir));
 
@@ -107,7 +115,51 @@ const barrelGate: Gate = ({ taxonomy, file, emitted, sources, delivered }) => {
 
 const OWN_SOURCE = "it reads only the source files; no framework, project setting or manifest fact decides whether it reports";
 const WORDING_ONLY = "the framework or react version changes its severity or wording, not whether it reports";
-const FOLLOWS_IMPORTS = "no alias gate: it follows imports through tsconfig/jsconfig paths and workspace package names, so a changed alias is not ruled out as the reason for its silence (GitLab #3389)";
+
+const firesAt = (findings: readonly Finding[], taxonomy: string, file: string): boolean => findings.some((f) => globMatch(taxonomy, f.taxonomy) && fileOfLocation(f.location) === file);
+const beside = (file: string, name: string): string => `${file.slice(0, file.lastIndexOf("/") + 1)}${name}`;
+const first = (a: Gate, b: Gate): Gate => (input) => {
+  const reasons = a(input);
+  return reasons.length > 0 ? reasons : b(input);
+};
+
+// GitLab #3389: the single-use check spares a helper whose callee it does not reach. A helper no longer
+// there with one call site is a change to the code, whatever the imports do.
+const helperGate: Gate = ({ evidence, file, sources, targetDir }) => {
+  const name = /^`([^`]+)`/.exec(evidence)?.[1];
+  if (name !== undefined && !classifySingleUseHelperCandidates(sources.filter((s) => s.path === file)).some((c) => c.name === name)) return [];
+  return importReasons(importReader(sources, targetDir).lost([file], true).gaps);
+};
+
+// The leak check follows the finding file's own imports to a Client Component. Read each lost one as such a component.
+const leakGate: Gate = ({ taxonomy, file, sources, targetDir }) => {
+  const { at, gaps } = importReader(sources, targetDir).lost([file], false);
+  const lost = at.get(file);
+  const own = sources.find((s) => s.path === file);
+  if (lost === undefined || own === undefined) return [];
+  const stub = { path: beside(file, "harvey-import-stub.tsx"), text: '"use client";\n' };
+  return firesAt(runAppRouter([repoint(own, lost, () => "./harvey-import-stub"), stub], targetDir), taxonomy, file) ? importReasons(gaps) : [];
+};
+
+// The server-only check reports a module a Client Component reaches. Where an import on a client's path is
+// lost, read the module as imported by one: a module the check would still report has not been fixed.
+const clientReachGate: Gate = ({ taxonomy, file, sources, targetDir }) => {
+  const clients = sources.filter((s) => SOURCE_FILE.test(s.path) && leadingDirective(parse(s.path, s.text)) === "use client").map((s) => s.path);
+  const own = sources.find((s) => s.path === file);
+  if (own === undefined) return [];
+  const { gaps } = importReader(sources, targetDir).lost(clients, true);
+  if (gaps.size === 0) return [];
+  const stub = { path: beside(file, "harvey-client-stub.tsx"), text: `"use client";\nimport ${JSON.stringify(relativeSpecifier(file, file))};\n` };
+  return firesAt(runAppRouter([own, stub], targetDir), taxonomy, file) ? importReasons(gaps) : [];
+};
+
+// The SSR check spares a helper whose callers in other files are all off the render path. Read alone, a
+// file the check would still report depends on those callers, and a lost import drops one.
+const callerGate: Gate = ({ taxonomy, file, sources, targetDir }) => {
+  const { gaps } = importReader(sources, targetDir).lost(sources.map((s) => s.path), false);
+  if (gaps.size === 0) return [];
+  return firesAt(runAppRouter(sources.filter((s) => s.path === file), targetDir), taxonomy, file) ? importReasons(gaps) : [];
+};
 
 const SLOP_CHECKS: AstEngine["checks"] = {
   "M5 — Orphan TODO": OWN_SOURCE,
@@ -123,7 +175,7 @@ const SLOP_CHECKS: AstEngine["checks"] = {
   "M5 — Redundant JSDoc": OWN_SOURCE,
   "M5 — Unused parameter": OWN_SOURCE,
   "M5 — Unused import": OWN_SOURCE,
-  "M5 — Single-use helper": FOLLOWS_IMPORTS,
+  "M5 — Single-use helper": helperGate,
   "M5 — Unreachable branch": OWN_SOURCE,
 };
 
@@ -233,14 +285,16 @@ const serverOnlyGate: Gate = (input) => {
   return isPagesRouterOnly(input.sources.filter((s) => owningWorkspace(spaces, s.path)?.rel === scope)) ? [NOT_THIS_FILE] : otherReading(input);
 };
 
-// The leak, input-validation, server-only, waterfall and SSR checks also follow imports through path aliases;
-// their gates here isolate the framework only. GitLab #3389 tracks the alias half.
+// GitLab #3389: the input-validation and waterfall checks follow imports only to find a gate that clears a
+// finding, so a lost import makes them report more, not less; the other checks without an import gate follow none.
 const APP_ROUTER_CHECKS: AstEngine["checks"] = {
   "M9 — SPA missing root error boundary": m9Gate(spaBoundaryGate),
-  "M9 — Missing server-only guard": m9Gate(serverOnlyGate),
+  "M9 — Missing server-only guard": m9Gate(first(serverOnlyGate, clientReachGate)),
+  "M9 — Server→client data leak": m9Gate(first(otherReading, leakGate)),
+  "M9 — SSR-only API misuse": m9Gate(first(otherReading, callerGate)),
   ...Object.fromEntries([
-    "M9 — Server→client data leak", "M9 — * missing input validation", "M9 — Unsafe/missing cache config", "M9 — Cross-user cache bleed",
-    "M9 — Data-fetching waterfall", "M9 — Accidental dynamic rendering", "M9 — SSR-only API misuse", "M9 — Unbounded/self-calling route or edge fn",
+    "M9 — * missing input validation", "M9 — Unsafe/missing cache config", "M9 — Cross-user cache bleed",
+    "M9 — Data-fetching waterfall", "M9 — Accidental dynamic rendering", "M9 — Unbounded/self-calling route or edge fn",
     "M9 — Uncapped retry/fan-out", "M9 — Unsafe route segment config", "M9 — Conflicting route segment config", "M9 — Missing Suspense boundary",
   ].map((taxonomy) => [taxonomy, m9Gate(otherReading)])),
 };
@@ -377,25 +431,56 @@ interface ProducerGateInput {
   file: string;
   /** The producer over other input files, with this run's context. */
   invoke: (files: readonly SourceInput[]) => readonly Finding[];
+  /** The checkout's product sources, tsconfig and manifests included. */
+  sources: () => readonly SourceInput[];
+  targetDir: string;
 }
 type ProducerGate = (input: ProducerGateInput) => readonly string[];
 
+// GitLab #3389: `deep` for a producer that follows imports of imports, else the finding file's own.
+const producerLost = (deep: boolean): ProducerGate => ({ file, sources, targetDir }) =>
+  importReasons(importReader(sources(), targetDir).lost([file], deep).gaps);
+
+// These two resolve from their own input, which holds no tsconfig or manifest: beside a lost import, read the
+// finding's file with its imports placed as the checkout's configuration places them.
+const placedImports: ProducerGate = (input) => {
+  const { selected, finding, file, invoke, sources, targetDir } = input;
+  const lost = producerLost(false)(input);
+  if (lost.length > 0) return lost;
+  const reader = importReader(sources(), targetDir);
+  const placed = selected.map((s) => (s.path !== file ? s : repoint(s, reader.specifiers(file), (literal) => {
+    const target = reader.resolve(file, literal.text);
+    return target === undefined ? undefined : relativeSpecifier(file, target);
+  })));
+  return firesAt(invoke(placed), finding.taxonomy, file) ? [IMPORT_LOST] : [];
+};
+
 export const PRODUCER_GATES: Readonly<Record<string, ProducerGate | string>> = {
-  "prisma-tenant-scope": `a wrapper dependency withholds its call sites under a disclosure row naming the file, which the re-run already reads; for imports, ${FOLLOWS_IMPORTS}`,
-  "bola-cross-file": FOLLOWS_IMPORTS,
-  "leftover-auth": FOLLOWS_IMPORTS,
-  "service-role-literal": FOLLOWS_IMPORTS,
-  "ssrf-wrapper": FOLLOWS_IMPORTS,
+  "prisma-tenant-scope": "a wrapper dependency withholds its call sites under a disclosure row naming the file, which the re-run already reads; it follows imports only to prove a procedure scopes the query, so a lost import makes it report more, not less",
+  "bola-cross-file": placedImports,
+  // Only this leftover-auth check follows imports: an unresolved guard is judged by the name in its specifier.
+  "leftover-auth": (input) => (input.finding.taxonomy === "Unauthenticated debug/admin route" ? producerLost(true)(input) : []),
+  "service-role-literal": producerLost(false),
+  "ssrf-wrapper": placedImports,
   "m5-unused-css": "the framework only words the scope row, not which selectors are reported",
-  "env-schema": "no gate, an open gap (GitLab #3389): moving off the Vite family stops import.meta.env reads being counted, so that silence reads as fixed",
+  // Off the Vite family, import.meta.env reads stop counting. Read the schema modules and the finding's file (the
+  // whole input for a declaration never read, which any file may read) again as a Vite app.
+  "env-schema": ({ selected, finding, file, invoke }) => {
+    const read = finding.taxonomy === "Env var read but not declared in env schema"
+      ? [...new Set([...envSchemaModuleCandidates(selected), ...selected.filter((s) => s.path === file)])]
+      : selected;
+    const fires = (rows: readonly Finding[]): boolean => rows.some((f) => f.taxonomy === finding.taxonomy && f.title === finding.title);
+    return !fires(invoke(read)) && fires(detectEnvSchemaFindings([...read], "vite")) ? [ENV_UNCOUNTED] : [];
+  },
   "handrolled-indicators": ({ selected, finding, file }) =>
     detectHandrolledFindings([...selected], { librariesAssumed: true }).some((f) => f.taxonomy === finding.taxonomy && fileOfLocation(f.location) === file)
       ? [LIBRARY_UNDECLARED] : [],
-  // The route is replaced by an unguarded one: a gate still confirmed reports it. It also follows imports,
-  // and this gate does not isolate a changed alias (GitLab #3389).
-  "mw-sole-authz": ({ selected, finding, file, invoke }) =>
-    invoke(selected.map((s) => (s.path === file ? { ...s, text: UNGUARDED_ROUTE } : s))).some((f) => f.taxonomy === finding.taxonomy && fileOfLocation(f.location) === file)
-      ? [] : [MIDDLEWARE_UNCONFIRMED],
+  // The route is replaced by an unguarded one: a gate still confirmed reports it. It also follows imports.
+  "mw-sole-authz": (input) => {
+    const { selected, finding, file, invoke } = input;
+    const unguarded = invoke(selected.map((s) => (s.path === file ? { ...s, text: UNGUARDED_ROUTE } : s)));
+    return firesAt(unguarded, finding.taxonomy, file) ? producerLost(true)(input) : [MIDDLEWARE_UNCONFIRMED];
+  },
 };
 
 export function globMatch(pattern: string, value: string): boolean {
