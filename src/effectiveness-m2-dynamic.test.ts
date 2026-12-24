@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { familyCredits, findingAttributor } from "./effectiveness-coverage.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import {
   M2_DYNAMIC_CAPTURE,
@@ -327,10 +328,17 @@ describe("M2 dynamic effectiveness — the cell in the effectiveness result", ()
     }
   });
 
+  // The result builder says which detectors a scored row scores; a row scored on its own says it here.
+  const credited = (o: EffectivenessObservation): EffectivenessObservation => {
+    if (o.state !== "scored") return o;
+    const { evidence, ...rest } = o;
+    return { ...rest, credits: familyCredits(evidence ?? [], findingAttributor(ROOT, bindings)) };
+  };
+
   // The gate itself: the same validator the CLI exits on, given the cell as a scored row.
   const withScored = (o: EffectivenessObservation): EffectivenessResult => ({
     ...clean,
-    observations: clean.observations.map((x) => (x.id === o.id ? o : x)),
+    observations: clean.observations.map((x) => (x.id === o.id ? credited(o) : x)),
     cells: clean.cells.map((c) => (c.module === "M2" && c.tier === "dynamic" ? { ...c, state: "partially-scored" as const } : c)),
   });
 

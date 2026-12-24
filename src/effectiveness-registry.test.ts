@@ -271,6 +271,12 @@ function withExecutionReceipts(
   };
 }
 
+/** What the exemptions say about the detections of a producer: one claim per kind, its notices left out. */
+function detectionClaims(inventory: EffectivenessInventory, id: string): string[] {
+  const claims = producer(inventory, id).findingFamilies.filter((family) => family.kind === "finding").map((family) => inventory.exemptions.find((row) => row.id === family.exemptionId)?.claim ?? "none");
+  return [...new Set(claims)].sort();
+}
+
 function producer(inventory: EffectivenessInventory, id: string): EffectivenessProducer {
   const row = inventory.producers.find((candidate) => candidate.id === id);
   expect(row, `missing producer ${id}`).toBeDefined();
@@ -924,23 +930,20 @@ describe("effectiveness producer inventory (#1910)", () => {
 
   it("reconciles #1948 producers without manufacturing scored venue coverage", () => {
     const inventory = freshInventory();
-    const unscored = [
+    const unvenued = [
       "mechanical:structural-ast:m5-exception-flow",
       "mechanical:structural-ast:m5-hardcoded-deployment",
       "mechanical:structural-ast:m5-polyglot-quality",
       "mechanical:structural-ast:m5-type-escape",
       "mechanical:structural-ast:m8-vacuous-assertion",
     ];
-    for (const id of unscored) {
-      expect(producer(inventory, id)).toMatchObject({
-        populationClass: "true-finding-producer",
-        venueIds: [],
-        exemptionId: expect.stringMatching(/^exemption:unscored:/),
-      });
+    for (const id of unvenued) {
+      expect(producer(inventory, id)).toMatchObject({ populationClass: "true-finding-producer", venueIds: [] });
+      expect(detectionClaims(inventory, id), id).toEqual(["scored-outside-gates"]);
     }
 
     // d9ba3e2eb (2026-10-29) scores the M1EXC-* rows live in validate-calibration, so the M1 exception-flow
-    // producer is the one #1948 producer with a real venue; it carries no unscored exemption.
+    // producer is the one #1948 producer with a real venue; it carries no exemption.
     expect(producer(inventory, "mechanical:structural-ast:m1-exception-flow")).toMatchObject({
       populationClass: "true-finding-producer",
       venueIds: ["validate-calibration"],
@@ -962,7 +965,7 @@ describe("effectiveness producer inventory (#1910)", () => {
   });
 
   // GitLab #1731 / #1605. The linkage rule is documented once, on familyCorpusIds in effectiveness-registry.ts. Each producer
-  // below has calibration rows validate-calibration scores, and gained its venue (and lost exemption:unscored) when the
+  // below has calibration rows validate-calibration scores, and gained its venue (and lost its exemption) when the
   // rule learned to read them. MEASURED 2026-11-09: the census inventory built before and after the rule change.
   const NOW_SCORED: Readonly<Record<string, readonly string[]>> = {
     "mechanical:structural-ast:bola-cross-file": ["validate-calibration"],
@@ -1001,13 +1004,15 @@ describe("effectiveness producer inventory (#1910)", () => {
     // taxonomy, or detector name, so it stays exempt rather than inherit another producer's row through a generic keyword.
     // A producer missing the call receipt is exempt for a different reason: leftover-auth was, until !260 made its registry
     // entry call classifyLeftoverAuth directly, and it now sits in NOW_SCORED above.
-    for (const id of [
-      "mechanical:structural-ast:client-supplied-tenant",
-      "mechanical:structural-ast:raw-body-limit",
-      "mechanical:structural-ast:secret-rotation",
-      "mechanical:structural-ast:stale-quota-read",
-    ]) {
-      expect(producer(inventory, id), id).toMatchObject({ venueIds: [], exemptionId: expect.stringMatching(/^exemption:unscored:/) });
+    // Two of them are scored all the same, from the committed scan; the other two are scored nowhere (GitLab #3420).
+    for (const [id, claim] of [
+      ["mechanical:structural-ast:client-supplied-tenant", "scored-outside-gates"],
+      ["mechanical:structural-ast:raw-body-limit", "unscored"],
+      ["mechanical:structural-ast:secret-rotation", "unscored"],
+      ["mechanical:structural-ast:stale-quota-read", "scored-outside-gates"],
+    ] as const) {
+      expect(producer(inventory, id).venueIds, id).toEqual([]);
+      expect(detectionClaims(inventory, id), id).toEqual([claim]);
     }
   });
 
@@ -1045,7 +1050,7 @@ describe("effectiveness producer inventory (#1910)", () => {
       populationClass: "true-finding-producer",
       venueIds: [],
     });
-    expect(m1.exemptionId).toBeDefined();
+    expect(m1.exemptionId).toBe("exemption:scored-outside-gates:M1");
     expect(m1.findingFamilies).toEqual([
       expect.objectContaining({
         module: "M1",
@@ -1055,21 +1060,22 @@ describe("effectiveness producer inventory (#1910)", () => {
     ]);
   });
 
-  it("gives the current M2 true population one empirical no-cadence exemption", () => {
+  it("exempts each M2 detector for a reason of its own, and M3, M4 and M10 only where nothing scores them (GitLab #3420)", () => {
     const inventory = freshInventory();
     const expected = inventory.producers
       .filter((row) => row.populationClass === "true-finding-producer" && row.modules.includes("M2") && row.venueIds.length === 0)
       .map((row) => row.id)
       .sort();
-    const exemption = inventory.exemptions.find((row) => row.id === "exemption:m2-live-score");
-    expect(exemption).toMatchObject({
-      kind: "empirical",
-      provenance: "src/scored-gates.ts#validate-connected; tracked by #1491",
-      cadence: "none",
-    });
-    expect(exemption?.applicableProducerIds).toEqual(expected);
+    const unscored = inventory.exemptions.filter((row) => row.claim === "unscored" && row.applicableProducerIds.some((id) => id.startsWith("m2:")));
+    const outside = inventory.exemptions.find((row) => row.id === "exemption:scored-outside-gates:M2");
+    expect(outside).toMatchObject({ kind: "structural", cadence: "verify" });
     expect(expected).not.toHaveLength(0);
-    for (const id of expected) expect(producer(inventory, id).exemptionId).toBe(exemption?.id);
+    expect([...new Set([...unscored.flatMap((row) => row.applicableProducerIds), ...(outside?.applicableProducerIds ?? [])])].sort()).toEqual(expected);
+    expect(unscored.every((row) => row.cadence === "none" && row.applicableProducerIds.length === 1)).toBe(true);
+    expect(new Set(unscored.map((row) => row.reason)).size).toBe(unscored.length);
+    expect(detectionClaims(inventory, "analytics:m3-facts")).toEqual(["scored-outside-gates", "unscored"]);
+    expect(detectionClaims(inventory, "quality:jscpd")).toEqual(["scored-outside-gates"]);
+    expect(detectionClaims(inventory, "m10:data-map")).toEqual(["scored-outside-gates"]);
   });
 
   it("keeps normalization and applyVerifyResults outside the true-producer denominator", () => {
@@ -1210,7 +1216,8 @@ describe("effectiveness producer inventory (#1910)", () => {
   it("fails a stale exemption after a real venue is assigned and passes when restored", async () => {
     const baseline = freshInventory();
     const id = "detector:hook-deps";
-    expect(producer(baseline, id)).toMatchObject({ venueIds: [], exemptionId: expect.any(String) });
+    expect(producer(baseline, id).venueIds).toEqual([]);
+    expect(producer(baseline, id).findingFamilies[0]!.exemptionId).toEqual(expect.any(String));
     const planted = withProducer(baseline, id, (row) => ({
       ...row,
       venueIds: ["validate-precision"],
@@ -1337,14 +1344,17 @@ describe("effectiveness producer inventory (#1910)", () => {
   // real default-root rebuild in the same process instead of concealing it.
   coldSourceValidation("cold source validation after temporary-root cache replacement");
 
-  it("fails an incomplete structured exemption and passes when restored", async () => {
+  it("fails an incomplete structured exemption, and one that contradicts its claim or a gate's cadence, and passes when restored", async () => {
     const baseline = freshInventory();
-    const id = "exemption:m2-live-score";
+    const id = "exemption:unscored:m2:graphql";
     const planted: EffectivenessInventory = {
       ...baseline,
-      exemptions: baseline.exemptions.map((row) => row.id === id ? { ...row, owner: "" } : row),
+      exemptions: baseline.exemptions.map((row) => row.id === id ? { ...row, owner: "", cadence: "verify" as const, reason: "validate-connected is the named scorer and has cadence none." } : row),
     };
-    expect(await validateEffectivenessInventory(planted)).toContain(`${id}: exemption metadata is incomplete`);
+    const problems = await validateEffectivenessInventory(planted);
+    expect(problems).toContain(`${id}: exemption metadata is incomplete`);
+    expect(problems).toContain(`${id}: exemption cadence verify does not follow from its claim unscored`);
+    expect(problems.join("\n")).toContain(`${id}: says validate-connected has no cadence, and it has one`);
     await expectRestoredBaseline();
   });
 
