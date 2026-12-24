@@ -536,6 +536,16 @@ describe("M2 finding locations are named against the audited tree (GitLab #2977)
     expect(JSON.stringify(readPass(tree.artifacts))).not.toContain("Zq9fakeValue1234");
   });
 
+  // 287-S1-1, round 2: a download saved under its link's query string. Only the pentest CLI's own redactor knows these parameters.
+  it.each(["sig", "X-Amz-Signature", "key"].flatMap((parameter) => [[parameter, "inside", true], [parameter, "outside", false]] as const))("an upstream findings file saved under a signed link's %s parameter, %s the tree, is not named", async (parameter, _where, inside) => {
+    const tree = linkedTree(["."]);
+    const source = join(inside ? tree.target : realpathSync(scratch()), `findings.json?sv=2022&${parameter}=Zq9fakeValue1234abcdEFGH5678`);
+    const seeding = seedDerivationScope({ ssrfSinks: [], xssSinks: [], injectionSinks: [], skipped: [], unreadable: [] }, source, 1, tree.target);
+    runDynamicValidation({ targetDir: tree.target, layout: layout(), plan: plan(), artifactsDir: tree.artifacts, now, runner: { ...failing(true), pentest: () => ({ ok: true, findings: [seeding], output: "" }) } });
+    expect(await delivered(tree)).toMatchObject({ "M2-SEED-SCOPE": "(a file whose name looks like a credential, not named)" });
+    expect(JSON.stringify(readPass(tree.artifacts))).not.toContain("Zq9fakeValue1234abcdEFGH5678");
+  });
+
   it.each([["forward", false], ["reversed", true]])("several projects in one run, %s: each is named by its encoded folder in the tree", async (_order, reversed) => {
     const folders = ["apps/my app", "apps/b"];
     const tree = linkedTree(folders);
