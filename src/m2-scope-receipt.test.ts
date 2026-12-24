@@ -470,6 +470,21 @@ describe("M2 finding locations are named against the audited tree (GitLab #2977)
     for (const text of [JSON.stringify(document.coverage), JSON.stringify(toSarif(document.findings, { coverage: document.coverage! })), await renderedHtml(result, ctx)]) expect(text).not.toContain(tree.artifacts);
   });
 
+  // A thrown error reaches that record without passing through the stand-up's own redaction.
+  it("a stand-up that threw: the recorded reason names no home folder", async () => {
+    const tree = linkedTree(["apps/a", "apps/b"]);
+    const thrown = `ENOENT: no such file or directory, open '${join(homedir(), ".supabase", "profile")}'`;
+    runMultiProjectDynamicValidation({
+      targetDir: tree.target,
+      layout: { ...layout(), migrationDirs: ["apps/a", "apps/b"].map((folder) => join(tree.target, folder, "supabase", "migrations")) },
+      artifactsDir: tree.artifacts,
+      now,
+      makeProject: () => ({ runner: { ...failing(true), standUpDb: () => { throw new Error(thrown); } }, stop: () => {} }),
+    });
+    const { row } = await m2Row(tree.target, tree.artifacts);
+    expect(row.reason).toContain("harness exception: ENOENT: no such file or directory, open '~/.supabase/profile'");
+  });
+
   it.each([["forward", false], ["reversed", true]])("several projects in one run, %s: each is named by its encoded folder in the tree", async (_order, reversed) => {
     const folders = ["apps/my app", "apps/b"];
     const tree = linkedTree(folders);

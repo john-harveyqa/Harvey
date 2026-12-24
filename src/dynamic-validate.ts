@@ -886,7 +886,7 @@ export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: str
     module: "M2",
     target: opts.targetDir,
     generatedAt: opts.now(),
-    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${redactSecretsThen(stripTerminalControls(opts.reason), [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)], (redacted) => childOutputExcerpt(redacted, 1500, opts.targetDir))}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
+    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${redactSecretsThen(stripTerminalControls(opts.reason), [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)], (redacted) => childOutputExcerpt(relativizeChildOutput(redacted, opts.targetDir), 1500, opts.targetDir))}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
     provenance: "MEASURED",
     falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out <artifacts-dir>\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
   });
