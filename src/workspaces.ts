@@ -359,11 +359,11 @@ interface UndeclaredPackage {
 
 // Dependencies and git's own folder: nothing in them is a package of this repository.
 const NEVER_SEARCHED_DIRS = ["node_modules", ".git"];
-const LEFT_OUT_DIRS = new Set(
-  TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS)).filter((name) => !NEVER_SEARCHED_DIRS.includes(name)),
-);
 /** GitLab#3387: the folder names whose packages are listed apart, beside every name that starts with a dot. */
-export const LEFT_OUT_FOLDER_NAMES: readonly string[] = Array.from(LEFT_OUT_DIRS).sort();
+export function leftOutFolderNames(): string[] {
+  const names = TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS));
+  return names.filter((name) => !NEVER_SEARCHED_DIRS.includes(name)).sort();
+}
 
 interface UndeclaredPackages {
   packages: UndeclaredPackage[];
@@ -379,17 +379,18 @@ interface UndeclaredPackages {
 
 /**
  * GitLab#3308: folders below the root that hold their own package.json and lockfile and that no workspace declaration
- * names, so nothing enumerates them as a target. Those under a dot folder or one of LEFT_OUT_FOLDER_NAMES are listed
+ * names, so nothing enumerates them as a target. Those under a dot folder or one of leftOutFolderNames() are listed
  * apart (GitLab#3387). Dependency folders and linked folders are not searched.
  */
 export function findUndeclaredPackages(repoRoot: string): UndeclaredPackages {
   const names = ["package.json", ...LOCKFILES];
+  const leftOutNames = new Set(leftOutFolderNames());
   const everywhere = findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS });
   // A walk that stops inside a left-out folder must not cost the packages outside them.
-  const outside = everywhere.complete ? everywhere : findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS.concat(LEFT_OUT_FOLDER_NAMES) });
+  const outside = everywhere.complete ? everywhere : findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS.concat(Array.from(leftOutNames)) });
   const inventory = discoverWorkspaceInventory(repoRoot);
   const declared = new Set(inventory.packages.map((entry) => entry.dir));
-  const byName = (dir: string): boolean => dir.split("/").some((segment) => segment.startsWith(".") || LEFT_OUT_DIRS.has(segment));
+  const byName = (dir: string): boolean => dir.split("/").some((segment) => segment.startsWith(".") || leftOutNames.has(segment));
   const found = new Set([...everywhere.found, ...outside.found]);
   const undeclared = [...found]
     .filter((path) => posix.basename(path) === "package.json")

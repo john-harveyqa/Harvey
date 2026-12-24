@@ -22,7 +22,7 @@ import type { ProductionProducerBinding } from "./effectiveness-schema.js";
 import { assertUniqueProducerExecutionReceipts, type CommandExecutionReceipt, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
-import { findUndeclaredPackages, LEFT_OUT_FOLDER_NAMES } from "./workspaces.js";
+import { findUndeclaredPackages, leftOutFolderNames } from "./workspaces.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
@@ -210,7 +210,7 @@ function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], left
     sentences.push(`Not enumerated as ${rows.length === 1 ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it: ${listed(rows, entry)}.`);
   }
   if (leftOut.length) {
-    sentences.push(`Not enumerated as ${leftOut.length === 1 ? "a target of its own, although it has" : "targets of their own, although each has"} its own package.json and lockfile, because Harvey's search for undeclared packages leaves out, by name, the folders ${LEFT_OUT_FOLDER_NAMES.join(", ")} and any folder whose name starts with a dot: ${listed(leftOut, entry)}.`);
+    sentences.push(`Not enumerated as ${leftOut.length === 1 ? "a target of its own, although it has" : "targets of their own, although each has"} its own package.json and lockfile, because Harvey's search for undeclared packages leaves out, by name, the folders ${leftOutFolderNames().join(", ")} and any folder whose name starts with a dot: ${listed(leftOut, entry)}.`);
   }
   const total = rows.length + leftOut.length;
   const one = total === 1;
