@@ -45,6 +45,8 @@ export interface DependencyAdvisoryRollup {
   devStatus: "dev-only" | "production-graph" | "unproven";
   /** What a "dev-only" status rests on: the lockfile's graph proof, or the manifest's own devDependencies declaration (GitLab #1558). */
   devBasis?: "lockfile" | "manifest";
+  /** GitLab #3374: the "manifest" basis, for a manifest whose lockfile leaves the declaration out. */
+  devLockfileLeavesOut?: true;
   provenanceCaveats: ProvenanceCaveat[];
   reachability?: DependencyReachability;
   /** The most severe advisory's one-line summary. */
@@ -103,6 +105,8 @@ export function rollUpDependencyAdvisories(rows: readonly Finding[], all: readon
       ...(upgrade ? { upgrade } : {}),
       devStatus: lockfileDev || manifestDev ? "dev-only" : statuses.some((s) => s === "unknown") ? "unproven" : "production-graph",
       ...(lockfileDev ? { devBasis: "lockfile" as const } : manifestDev ? { devBasis: "manifest" as const } : {}),
+      // Every exact pin of a left-out declaration carries this sentence, and only exact pins reach the free report.
+      ...(!lockfileDev && manifestDev && members.some((f) => f.evidence.includes(EXACT_PIN_UNCHECKED_LEFT_OUT)) ? { devLockfileLeavesOut: true as const } : {}),
       provenanceCaveats: CAVEATS.flatMap(({ kind, label, sentence }) => {
         const carrying = members.filter((f) => f.evidence.includes(sentence)).length;
         // GitLab #3260: the checksum belongs to the lockfile entry, which every row of this package, version and source

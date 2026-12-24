@@ -565,7 +565,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   // The advisory rows of a name the covering lockfile's settings name as removed or ignored say so.
   const advisoryTargets = { ...targets, manifests: targets.manifests.map((manifest) => {
     const lockfile = manifest.leftOut ? inventory.inputs.find((entry) => entry.path === manifest.path)?.selectedBy : undefined;
-    return lockfile ? { ...manifest, namedAsRemoved: Object.keys(manifest.dependencies).filter((name) => importers.namesAsRemoved(lockfile, name)) } : manifest;
+    return lockfile ? { ...manifest, namesAsRemoved: (name: string): boolean => importers.namesAsRemoved(lockfile, name) } : manifest;
   }) };
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
   const nestedManifests: NestedManifests = new Map();

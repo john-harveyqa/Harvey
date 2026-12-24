@@ -1,4 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { render } from "../cli/quick-scan.js";
+import { buildQuickScanReport } from "../quick-scan.js";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -559,6 +561,44 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
       overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Advisories", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
     });
     expect(buildHtml(document)).toContain("so an install may leave it out; this advisory applies wherever it is installed.");
+  });
+
+  // The free report, through its own builder and renderer, over the registry's rows.
+  const freeReport = async (files: Record<string, string | object>) => render(buildQuickScanReport(await looked(files, stubbed))).replace(/\s+/g, " ");
+  const DEV = "Dev dependency: the manifest declares it only under devDependencies;";
+  const LEFT_DEV = `${DEV} the lockfile records no version for this declaration, so whether anything else pulls it into production is not established.`;
+  const BARE_DEV = `${DEV} with no lockfile, whether anything else pulls it into production is not established.`;
+
+  it("says the lockfile records no version, not that there is none, for a left-out dev pin in the free report", async () => {
+    for (const [shape, files] of Object.entries(shapes("pnpmfileChecksum: sha256-abc\n\n", {}, { axios: "1.0.0" }, "devDependencies"))) {
+      const text = await freeReport(files);
+      expect(text, shape).toContain(LEFT_DEV);
+      expect(text, shape).not.toContain(BARE_DEV);
+    }
+    const bare = await freeReport({ "package.json": { name: "root", private: true, devDependencies: { axios: "1.0.0" } } });
+    expect(bare).toContain(BARE_DEV);
+    expect(bare).not.toContain(LEFT_DEV);
+  });
+
+  // A package pulled in by another: the note follows the settings that name that package, never the parent's.
+  const pulling = { provenance: "a stubbed source", advisories: async (name: string) => (name === "sharp" ? [{ ...critical, id: "GHSA-child", affected: [{ ...critical.affected[0]!, package: { name: "sharp", ecosystem: "npm" }, versions: [] }] }] : []), dependencySpecs: async () => ({ dependencies: { sharp: "^1.0.0" }, optionalDependencies: {} }) };
+  it.each([
+    ["an override of '-' names the child", "overrides:\n  'next>sharp': '-'\n\n", true],
+    ["an ignore pattern names the child", "ignoredOptionalDependencies:\n  - sharp\n\n", true],
+    ["only the parent is named", "overrides:\n  next: '-'\n\nignoredOptionalDependencies:\n  - next\n\n", false],
+    ["neither is named", "", false],
+  ])("notes a transitive advisory row only where %s", async (_case, header, noted) => {
+    for (const [shape, files] of Object.entries(shapes(`pnpmfileChecksum: sha256-abc\n\n${header}`, {}, { next: "15.0.0" }))) {
+      const found = await looked(files, pulling);
+      const [row, ...rest] = found.filter((each) => each.dependency === "sharp");
+      expect([row?.location?.endsWith("(next > sharp)"), rest.length], shape).toEqual([true, 0]);
+      expect(row!.evidence.includes(NOTE), shape).toBe(noted);
+      const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, [row!], {
+        client: "Fixture", subtitle: "Audit", date: "2026-12-24", commit: "fixture", auditor: "Harvey", confidential: true,
+        overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Advisories", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+      });
+      expect(buildHtml(document).includes("so an install may leave it out; this advisory applies wherever it is installed."), shape).toBe(noted);
+    }
   });
 
   // 271-R2-1: the wording for a manifest that has a lockfile.

@@ -448,8 +448,8 @@ function validateManifestOsvSnapshot(value: unknown, label: string): ManifestOsv
 export interface DeclaredManifest {
   /** GitLab #3374: the manifest has a committed lockfile, and `dependencies` holds only what its entry leaves out. */
   leftOut?: true;
-  /** GitLab #3374: the names of `dependencies` the lockfile's settings name as removed or ignored. */
-  namedAsRemoved?: readonly string[];
+  /** GitLab #3374: whether the lockfile's settings name a package, declared or pulled in, as removed or ignored. */
+  namesAsRemoved?: (name: string) => boolean;
   path: string;
   dependencies: Readonly<Record<string, string>>;
   /** Names declared under devDependencies and under none of dependencies, optionalDependencies or peerDependencies. */
@@ -563,7 +563,7 @@ function stateManifestClaims(manifests: readonly DeclaredManifest[], curatedFind
       const pinned = `Installed ${name}@${spec.trim().replace(/^v/, "")} falls in `;
       for (const row of curatedFindings.filter((f) => f.dependency === name && f.location === `${manifest.path} (${name})`)) {
         if (manifest.devOnly?.includes(name)) state(row, DEV_ONLY_DECLARED);
-        if (manifest.namedAsRemoved?.includes(name)) state(row, SETTINGS_NAME_REMOVED);
+        if (manifest.namesAsRemoved?.(name)) state(row, SETTINGS_NAME_REMOVED);
         if (row.evidence.startsWith(pinned)) state(row, wordingFor(manifest.leftOut).pinUnchecked);
       }
     }
@@ -576,7 +576,7 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
     // An npm alias ("npm:real-name@^1.2.3") installs the aliased package, so that is what is queried.
     // The target name is what the OSV query sends, so only a name with no scheme, path or space is read as one (GitLab #2700).
     const alias = /^npm:((?:@[^/@:\s]+\/)?[^/@:\s]+)@(.+)$/.exec(raw.trim());
-    return { manifest: manifest.path, declaredAs: name, name: alias?.[1] ?? name, spec: alias?.[2] ?? raw, devOnly: manifest.devOnly?.includes(name) === true, leftOut: manifest.leftOut === true, namedAsRemoved: manifest.namedAsRemoved?.includes(name) === true };
+    return { manifest: manifest.path, declaredAs: name, name: alias?.[1] ?? name, spec: alias?.[2] ?? raw, devOnly: manifest.devOnly?.includes(name) === true, leftOut: manifest.leftOut === true, namedAsRemoved: manifest.namesAsRemoved?.(name) === true };
   }));
   const unassessed: Unassessed[] = input.manifests.filter((m) => m.unreadable).map((m) => ({ subject: m.path, reason: m.unreadable! }));
   const represented: string[] = [];
@@ -665,11 +665,14 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
           continue;
         }
         transitiveChecks++;
-        const direct = input.manifests.find((m) => m.path === dep.manifest)?.dependencies[child];
+        const manifest = input.manifests.find((m) => m.path === dep.manifest);
+        const direct = manifest?.dependencies[child];
+        // The note on a transitive row is about the child, so the parent's being named does not draw it.
+        const childNamed = manifest?.namesAsRemoved?.(child) === true;
         for (const vuln of result) {
           emit({ manifest: dep.manifest, name: child }, vuln, (affected) => {
             const match = matchDeclared(childRange, affected);
-            return match ? transitiveRow(dep, show(floor), child, childSpec, direct, vuln, match, source.provenance) : undefined;
+            return match ? transitiveRow({ ...dep, namedAsRemoved: childNamed }, show(floor), child, childSpec, direct, vuln, match, source.provenance) : undefined;
           }, subject);
         }
       }
@@ -752,7 +755,7 @@ function declaredRow(dep: { manifest: string; declaredAs: string; name: string; 
   });
 }
 
-function transitiveRow(dep: { manifest: string; declaredAs: string; name: string; spec: string; leftOut: boolean }, floor: string, child: string, childSpec: string, direct: string | undefined, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
+function transitiveRow(dep: { manifest: string; declaredAs: string; name: string; spec: string; leftOut: boolean; namedAsRemoved: boolean }, floor: string, child: string, childSpec: string, direct: string | undefined, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
   const { severity, sentence } = rating(vuln);
   const fixed = fixBoundaries(child, match.allowed, vuln);
   const words = wordingFor(dep.leftOut);
@@ -767,7 +770,7 @@ function transitiveRow(dep: { manifest: string; declaredAs: string; name: string
     fixedBoundaries: fixed.map((version) => ({ package: child, version })),
     vulnerableFunctions: osvVulnerableFunctions(vuln, child),
     ...(vuln.database_specific?.cwe_ids?.length ? { cwe: vuln.database_specific.cwe_ids } : {}),
-    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against a transitive dependency spec. ${dep.manifest} declares ${dep.name}@${dep.spec}; its floor ${dep.name}@${floor} itself declares ${child}@${childSpec} (${NPM_REGISTRY}/${dep.name}/${floor}), which allows ${child}@${show(match.allowed)}, a version ${vuln.id} lists as affected (affected range ${match.affected}). The framework version can be outside every ${dep.name} advisory and still admit a vulnerable ${child}.${direct ? ` ${dep.manifest} also declares ${child}@${direct} directly, which a package manager may dedupe to; only a lockfile records which ${child} resolves.` : ""} ${words.declaredCaveat}${sentence} OSV data was ${provenance}.${TRANSITIVE_TIER}${links(vuln)}`,
+    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against a transitive dependency spec. ${dep.manifest} declares ${dep.name}@${dep.spec}; its floor ${dep.name}@${floor} itself declares ${child}@${childSpec} (${NPM_REGISTRY}/${dep.name}/${floor}), which allows ${child}@${show(match.allowed)}, a version ${vuln.id} lists as affected (affected range ${match.affected}). The framework version can be outside every ${dep.name} advisory and still admit a vulnerable ${child}.${direct ? ` ${dep.manifest} also declares ${child}@${direct} directly, which a package manager may dedupe to; only a lockfile records which ${child} resolves.` : ""} ${words.declaredCaveat}${dep.namedAsRemoved ? ` ${SETTINGS_NAME_REMOVED}` : ""}${sentence} OSV data was ${provenance}.${TRANSITIVE_TIER}${links(vuln)}`,
     impact: osvImpact(vuln),
     fix: fixed.length
       ? `Make the ${child} that ${dep.name} resolves sit outside every affected range of ${vuln.id} (OSV fix boundaries: ${fixed.join(" / ")}) — declare it directly at a fixed version or add a package-manager override — and ${words.commit} so the resolved ${child} is auditable.`
