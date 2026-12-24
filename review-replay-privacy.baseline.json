@@ -1,0 +1,270 @@
+{
+  "about": "Matches already on main when the guard of GitLab #3410 landed, excused by case and rule. Operator ruling: those cases are not rewritten. Counts only go down; write it with tools/harvey-tsx src/cli/replay-case-privacy.ts --update-baseline.",
+  "excused": {
+    "1711-redaction-narrowing": {
+      "private-note": 1,
+      "local-path": 2
+    },
+    "1856-m10-cause-frame": {
+      "private-note": 1,
+      "local-path": 1
+    },
+    "1857-nested-tracer": {
+      "private-note": 1,
+      "local-path": 2
+    },
+    "1870-rusage-helper-latches-on-all-pids-exited-exit-3": {
+      "local-path": 1
+    },
+    "1928-escape-rate-cli-untested-infra-window": {
+      "local-path": 2
+    },
+    "1933-diff-header-tab": {
+      "local-path": 3
+    },
+    "1934-trigger-redaction-alias": {
+      "local-path": 3
+    },
+    "1936-verdict-criteria-no-thread": {
+      "local-path": 1
+    },
+    "1938-tracer-node-options": {
+      "private-note": 2,
+      "local-path": 3
+    },
+    "1962-destructured-cookie-name-marked-raw": {
+      "local-path": 1
+    },
+    "1965-helper-presence-clears-on-data-access-name": {
+      "local-path": 3
+    },
+    "1972-drizzle-scope-row-claims-unrecognized-entry-points": {
+      "local-path": 2
+    },
+    "1980-focused-gate-names-deleted-tests": {
+      "local-path": 4,
+      "foreign-revision": 1
+    },
+    "1996-validate-connected-unguarded-url-parse": {
+      "digest": 3,
+      "local-path": 1,
+      "foreign-revision": 1
+    },
+    "2004-brief-names-case-and-reads-live-gitlab": {
+      "private-note": 2,
+      "local-path": 4
+    },
+    "2005-owner-check-clears-on-caller-chosen-value": {
+      "private-note": 3,
+      "local-path": 1
+    },
+    "2008-effectiveness-pin-left-exempt-after-scoring-change": {
+      "local-path": 4
+    },
+    "2013-tenant-scope-skips-scripts-and-seed-route-segments": {
+      "private-note": 3,
+      "local-path": 1
+    },
+    "2042-coupon-hidden-in-rendered-curl": {
+      "local-path": 1,
+      "foreign-revision": 1
+    },
+    "2045-session-binding-trusted-by-initializer-alone": {
+      "private-note": 3,
+      "local-path": 1
+    },
+    "2046-cpu-bound-runner-decodes-output-per-chunk": {
+      "local-path": 2
+    },
+    "2051-pentest-linearity-rows-compare-wall-clock": {
+      "local-path": 1,
+      "foreign-revision": 1
+    },
+    "2055-replay-checkout-is-linked-worktree-of-primary-repo": {
+      "private-note": 2,
+      "local-path": 4
+    },
+    "2059-replay-reviewer-keeps-home-and-reads-earlier-results": {
+      "local-path": 5,
+      "private-note": 2
+    },
+    "2067-classifier-work-is-not-bounded-on-crafted-input": {
+      "private-note": 4,
+      "local-path": 3,
+      "foreign-revision": 2
+    },
+    "2082-m2-not-assessed-reason-carries-raw-standup-output-to-the-client-row": {
+      "local-path": 10
+    },
+    "2116-declined-files-disclosed-as-unread-are-read-by-directory-listing-producers": {
+      "digest": 1,
+      "local-path": 6
+    },
+    "2147-semgrep-trace-parser-reads-only-warning-glyph": {
+      "digest": 1,
+      "local-path": 2
+    },
+    "2161-twin-falsifier-escaped-backslash-never-exits-1": {
+      "private-note": 1,
+      "local-path": 6
+    },
+    "2234-coupon-timing-row-fails-under-load": {
+      "local-path": 1
+    },
+    "2235-trust-rules-clear-code-before-the-guard": {
+      "local-path": 9
+    },
+    "2255-side-effect-test-misses-code-run-without-a-call": {
+      "local-path": 4
+    },
+    "2270-intent-errors-accepts-home-relative-paths": {
+      "private-note": 4
+    },
+    "2304-journey-falsifier-prints-operator-input-paths": {
+      "engagement-name": 1,
+      "local-path": 4
+    },
+    "2346-error-packet-answer-is-reported-as-a-tls-refusal": {
+      "local-path": 1
+    },
+    "2354-node-modules-linked-out-is-held-as-a-source-alias": {
+      "local-path": 1
+    },
+    "2389-light-verify-resource-group-behind-the-manual-ci-ready-gate": {
+      "foreign-revision": 1
+    },
+    "2427-general-redactor-rereads-the-clone-placeholder": {
+      "private-note": 3
+    },
+    "2444-refusal-path-scrubber-stops-at-a-space": {
+      "private-note": 1
+    },
+    "2464-clone-preview-walk-ignores-jscpd-ignore-regions": {
+      "foreign-revision": 3
+    },
+    "2469-credential-files-listing-fails-open": {
+      "product-measurement": 6
+    },
+    "2471-survivor-liveness-is-asserted-at-one-instant": {
+      "local-path": 2
+    },
+    "2491-control-run-without-proof-blames-a-project-setting-when-the-runner-failed": {
+      "local-path": 1
+    },
+    "2497-playwright-journey-run-writes-test-results-into-the-checkout": {
+      "local-path": 1
+    },
+    "2498-credential-named-yaml-and-env-files-skipped-without-a-row": {
+      "product-measurement": 6
+    },
+    "2500-runner-crash-reason-reaches-capture-raw-and-coverage-row-client-text": {
+      "local-path": 2
+    },
+    "2506-sandbox-run-copy-root-replaced-by-link": {
+      "local-path": 1
+    },
+    "2509-chained-third-copy-in-an-unnamed-credential-file-never-hides-the-tail": {
+      "local-path": 1
+    },
+    "2510-stub-run-temp-file-created-in-a-subfolder-a-leftover-process-can-swap": {
+      "private-note": 1
+    },
+    "2516-uncompared-literal-judged-by-its-own-statement-misses-ignore-region": {
+      "local-path": 2
+    },
+    "2524-m8-cleanups-skip-the-run-folder-identity-check": {
+      "private-note": 1
+    },
+    "2527-sandbox-toolchain-read-trees-open-the-real-prefix-only": {
+      "local-path": 1
+    },
+    "2546-in-frame-literals-get-the-parted-sentence-after-the-copies-stop-matching": {
+      "product-measurement": 5
+    },
+    "2548-no-path-assertion-spans-the-receipt-and-compares-one-temp-spelling": {
+      "local-path": 2,
+      "private-note": 1
+    },
+    "2576-sandbox-path-entry-that-does-not-exist-grants-its-whole-link-chain": {
+      "local-path": 2
+    },
+    "2586-snippet-clip-cuts-a-line-after-its-quoted-values-are-hidden-so-text-past-mains-cut-prints": {
+      "private-note": 3,
+      "private-url": 2
+    },
+    "2589-m4-cred-00-says-a-value-can-show-when-an-unread-file-hid-every-preview": {
+      "product-measurement": 2
+    },
+    "2606-planted-token-row-builds-four-fixtures-and-after-each-closes-only-the-last-server": {
+      "private-note": 2
+    },
+    "2615-skipped-json-credential-file-hashes-values-and-leaves-its-keys-so-a-secret-key-prints": {
+      "product-measurement": 6,
+      "credential": 1
+    },
+    "2842-work-directory-cleanup-in-a-finally-replaces-the-error-that-stopped-the-case-loop": {
+      "private-note": 2
+    },
+    "2935-camel-case-branch-names-hidden-as-redacted": {
+      "foreign-revision": 1,
+      "credential": 1
+    },
+    "3278-dependency-free-manifest-never-marked-lockfile-absent": {
+      "foreign-revision": 1
+    },
+    "3288-valid-empty-lockfile-read-as-step-not-run": {
+      "foreign-revision": 1
+    },
+    "escapeExclusions:2044": {
+      "foreign-revision": 2
+    },
+    "escapeExclusions:2064": {
+      "foreign-revision": 2
+    },
+    "escapeExclusions:2123": {
+      "foreign-revision": 3
+    },
+    "escapeExclusions:2130": {
+      "foreign-revision": 3
+    },
+    "escapeExclusions:2250": {
+      "private-note": 1
+    },
+    "escapeExclusions:2318": {
+      "foreign-revision": 4
+    },
+    "escapeExclusions:2409": {
+      "foreign-revision": 3
+    },
+    "escapeExclusions:2458": {
+      "foreign-revision": 3
+    },
+    "escapeExclusions:2579": {
+      "local-path": 1
+    },
+    "escapeExclusions:2610": {
+      "foreign-revision": 3
+    },
+    "escapeExclusions:2859": {
+      "foreign-revision": 2
+    },
+    "escapeExclusions:3159": {
+      "foreign-revision": 4
+    },
+    "escapeExclusions:3193": {
+      "foreign-revision": 4
+    },
+    "escapeExclusions:3222": {
+      "foreign-revision": 4
+    },
+    "escapeExclusions:3225": {
+      "foreign-revision": 3
+    },
+    "neg-1560-eperm-cleanup": {
+      "local-path": 2
+    },
+    "review-scope-rates-an-mr-with-the-rule-code-it-ships": {
+      "private-note": 3
+    }
+  }
+}

@@ -1,0 +1,123 @@
+// src/review-replay-cases.json is public, and a case's text is mostly reduced from private text
+// (GitLab #3410). Every value below is made up by hand; digest, revision and key shapes are built at run
+// time so this file holds none.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { privacyCounts, privacyDrift, privacyHits, type PrivacyCounts, type PrivacyRule } from "./review-replay-privacy.js";
+
+const ROOT = join(import.meta.dirname, "..");
+const hex = (length: number, seed = "3f9a1c7e"): string => seed.repeat(Math.ceil(length / seed.length)).slice(0, length);
+const OWN = [hex(40, "a1b2c3d4"), hex(40, "e5f60718")];
+
+const REFUSED: [PrivacyRule, string, number][] = [
+  ["private-note", "posted as note 1234567890 on the issue", 1],
+  ["private-note", "operator rulings (notes 1234567890, 2345678901 and `3456789012`)", 3],
+  ["private-note", "see issues/12#note_55 for the wording", 1],
+  ["digest", `both files read ${hex(64)}`, 1],
+  ["digest", `the output's sha256 \`${hex(8)}...\` did not move`, 1],
+  ["digest", `the output's SHA-256: ${hex(64)}`, 1],
+  ["digest", `integrity sha512-${"Ab3d".repeat(12)}`, 1],
+  ["foreign-revision", `the audited source was at ${hex(40, "0fedcba9")}`, 1],
+  ["private-url", "see https://gitlab.com/example-group/example-project/-/issues/3", 1],
+  ["private-url", "cloned from git@gitlab.com:example-group/example-project.git", 1],
+  ["engagement-name", "written under harvey-engagements/some-slug/ on the run", 1],
+  ["engagement-name", "the folder audit-runs/2026-01-02-some-slug holds it", 1],
+  ["engagement-name", "carried forward as engagement-findings.json and engagement.sarif", 2],
+  ["engagement-name", "rendered from findings.somebody.json", 1],
+  ["local-path", "log at /Users/somebody/work/run.log", 1],
+  ["local-path", "log at ~/.cache/some-tool/run.log", 1],
+  ["local-path", "scratch files in /private/tmp/session/x and /tmp/probe-1/y", 2],
+  ["local-path", "at C:\\Users\\somebody\\run", 1],
+  ["mail-address", "reported by first.last@somecompany.io yesterday", 1],
+  ["product-measurement", "on real working trees (ATC fresh clone 219 of 463)", 1],
+  ["product-measurement", "AoP: 0 changed on both sides", 1],
+  ["product-measurement", "it blanked 110 of AoP's 258 previews", 1],
+  ["product-measurement", "| ATC | 6,355 | 3,998 |", 1],
+  ["product-measurement", "the walk on atc-fresh took 2.4 s", 1],
+  ["credential", `the value was ${"sk_" + "live_"}${"q7".repeat(10)}`, 1],
+];
+
+const HARMLESS: string[] = [
+  "note 2 of the list, and the note, 2026-10-01, says so",
+  "footnote 1234567890 is not a note id",
+  `head ${OWN[1]} on base ${OWN[0]}, merged as ${hex(12)}`,
+  "the reviewedSourceSha256 field on 15 rows moved, and sha256 of the file is compared",
+  "see https://github.com/john-harveyqa/Harvey/pull/1 and https://example.com/a.tgz",
+  "docs/runbooks/engagement-access.md, engagement-requirements.ts and the engagement directory",
+  "report-template/findings.atc.json, findings.quality.json and findings.annotated.json",
+  "no `/Users/`, `/home/` or `/private/tmp` path survives; /var/run/docker.sock and /opt/tool/bin are system paths",
+  "git@github.com:acme/app.git, https://u:p@h/x, user@example.com, a@b.test and minimist@1.2.5",
+  "AoP and ATC jobs on the same runners. 14 targets were measured.",
+  "a measurement of 219 of 463 files with no product named",
+  "`findings.atc.json` holds 12 findings and an ATC-shaped row",
+];
+
+describe("privacyHits", () => {
+  it.each(REFUSED)("counts %s in %j", (rule, text, count) => {
+    expect(privacyHits(text, OWN)).toEqual({ [rule]: count });
+  });
+  it.each(HARMLESS)("passes %j", (text) => {
+    expect(privacyHits(text, OWN)).toEqual({});
+  });
+});
+
+describe("privacyCounts", () => {
+  const note = "note 1234567890";
+  const found = (where: object): PrivacyCounts => privacyCounts(JSON.stringify(where));
+  const entry = { id: "c", base: OWN[0], head: OWN[1], intent: "x" };
+
+  it.each([
+    ["intent", { intent: note }],
+    ["provenance", { provenance: note }],
+    ["a known note", { known: [{ file: "f", note }] }],
+    ["an expected class", { expected: [{ class: note }] }],
+    ["baseline evidence", { baseline: { evidence: note } }],
+    ["a commit message", { headMessage: note }],
+    ["a citation", { citedAs: [note] }],
+    ["a field added later", { extra: { deeper: [note] } }],
+  ])("reads %s", (_name, fields) => {
+    expect(found({ cases: [{ ...entry, ...fields }] })).toEqual({ c: { "private-note": 1 } });
+  });
+
+  it("reads the entries that are not cases and the file header", () => {
+    expect(found({ about: note, cases: [entry], escapeExclusions: [{ issue: 7, reason: note }], notReplayable: [{ reason: note }] }))
+      .toEqual({ "(file header)": { "private-note": 1 }, "escapeExclusions:7": { "private-note": 1 }, "notReplayable:0": { "private-note": 1 } });
+  });
+
+  it("keeps each case's own shas apart when several are read together, in either order", () => {
+    const other = { id: "d", base: hex(40, "11223344"), head: hex(40, "55667788"), intent: `at ${OWN[1]}` };
+    for (const cases of [[{ ...entry, intent: `at ${OWN[1]}` }, other], [other, { ...entry, intent: `at ${OWN[1]}` }]]) {
+      expect(found({ cases })).toEqual({ d: { "foreign-revision": 1 } });
+    }
+  });
+});
+
+describe("privacyDrift", () => {
+  const counts: PrivacyCounts = { old: { "private-note": 2 } };
+
+  it("is quiet at exactly the excused count", () => {
+    expect(privacyDrift(counts, { old: { "private-note": 2 } })).toEqual({ over: [], under: [] });
+  });
+  it.each([
+    ["a new case", counts, {}],
+    ["one more match in an excused case", counts, { old: { "private-note": 1 } }],
+    ["another rule in an excused case", counts, { old: { digest: 2 } }],
+  ])("refuses %s", (_name, now, baseline) => {
+    expect(privacyDrift(now, baseline as PrivacyCounts).over).toHaveLength(1);
+  });
+  it("says what to lower or remove once a case is cleaned", () => {
+    expect(privacyDrift(counts, { old: { "private-note": 3 }, gone: { digest: 1 } }).under).toEqual([
+      "old: rule private-note matches 2, 3 excused; lower it to 2 (--update-baseline does)",
+      "gone: rule digest matches 0, 1 excused; remove the row (--update-baseline does)",
+    ]);
+  });
+});
+
+describe("the committed cases", () => {
+  it("hold no private text beyond what review-replay-privacy.baseline.json excuses, and every excuse is still needed", () => {
+    const counts = privacyCounts(readFileSync(join(ROOT, "src", "review-replay-cases.json"), "utf8"));
+    const { excused } = JSON.parse(readFileSync(join(ROOT, "review-replay-privacy.baseline.json"), "utf8")) as { excused: PrivacyCounts };
+    expect(privacyDrift(counts, excused)).toEqual({ over: [], under: [] });
+  });
+});
