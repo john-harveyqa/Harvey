@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { coveringTests, linksReachedByTests, runStubCheck, STDOUT_NOT_QUOTED, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckReachLimitModuleRecord, stubCheckUncheckedModuleRecord, stubCheckUnresolvedModuleRecord, stubExportedFunctions, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "./stub-check.js";
 import type { SourceInput } from "./detectors/common.js";
 
@@ -70,7 +70,7 @@ describe("coveringTests", () => {
 describe("runStubCheck / stubSurvivalFindings", () => {
   const files: SourceInput[] = [calc, { path: "src/calc.test.ts", text: `import { add } from "./calc.js";` }, { path: "src/uncovered.ts", text: "export function lonely(): number {\n  return 1;\n}\n" }];
 
-  it("re-runs the covering suite once per stubbed export and skips files with no covering tests", () => {
+  it("re-runs the covering suite once per stubbed export and skips files with no covering tests", async () => {
     const seen: string[] = [];
     const runner: StubTestRunner = (stub, tests) => {
       seen.push(stub.exportName);
@@ -78,7 +78,7 @@ describe("runStubCheck / stubSurvivalFindings", () => {
       expect(tests).toEqual(["src/calc.test.ts"]);
       return completed(stub.exportName === "add");
     };
-    const runs = runStubCheck(files, runner).runs;
+    const runs = (await runStubCheck(files, runner)).runs;
     expect(seen).toEqual(["add", "double", "triple"]);
     expect(runs.filter((r) => r.file === "src/uncovered.ts")).toHaveLength(0); // NoCoverage territory, not survival
     expect(runs.map((r) => [r.exportName, r.suitePassed])).toEqual([
@@ -88,8 +88,8 @@ describe("runStubCheck / stubSurvivalFindings", () => {
     ]);
   });
 
-  it("emits a Confirmed M8-01-* finding per survival, distinct from Stryker/M8-00 output", () => {
-    const runs = runStubCheck(files, (stub) => completed(stub.exportName === "add")).runs;
+  it("emits a Confirmed M8-01-* finding per survival, distinct from Stryker/M8-00 output", async () => {
+    const runs = (await runStubCheck(files, (stub) => completed(stub.exportName === "add"))).runs;
     const findings = stubSurvivalFindings(runs);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({
@@ -182,8 +182,8 @@ describe("interrupted stubbed runs are not caught deletions (#1357)", () => {
     expect(stdoutWindowText(Buffer.from("frag\n-----BEGIN X-----\nb\n-----END X-----\nok\n"), true)).toBe("-----BEGIN X-----\nb\n-----END X-----\nok\n");
   });
 
-  it("an interrupted run is neither a survival nor a catch, and emits no finding", () => {
-    const runs = runStubCheck(files, (stub) => (stub.exportName === "double" ? signaled : completed(stub.exportName === "add"))).runs;
+  it("an interrupted run is neither a survival nor a catch, and emits no finding", async () => {
+    const runs = (await runStubCheck(files, (stub) => (stub.exportName === "double" ? signaled : completed(stub.exportName === "add")))).runs;
     expect(runs.map((r) => [r.exportName, r.verdict, r.suitePassed])).toEqual([
       ["add", "survived", true],
       ["double", "interrupted", false],
@@ -193,8 +193,8 @@ describe("interrupted stubbed runs are not caught deletions (#1357)", () => {
     expect(stubSurvivalFindings(runs).map((f) => f.title)).toEqual(["Covering tests pass with `add` deleted"]);
   });
 
-  it("names the interrupted exports, their receipts, provenance and a falsifier in a partial record — and nothing when every run completed", () => {
-    const runs = runStubCheck(files, (stub) => (stub.exportName === "double" ? signaled : completed(false))).runs;
+  it("names the interrupted exports, their receipts, provenance and a falsifier in a partial record — and nothing when every run completed", async () => {
+    const runs = (await runStubCheck(files, (stub) => (stub.exportName === "double" ? signaled : completed(false)))).runs;
     const record = stubCheckInterruptedModuleRecord({ phase: "stubbed", runs, testCmd: "npm test --" });
     expect(record?.status).toBe("partial");
     expect(record?.note).toMatch(/1 of 3 stubbed run\(s\) did not complete/);
@@ -203,7 +203,7 @@ describe("interrupted stubbed runs are not caught deletions (#1357)", () => {
     expect(record?.note).toMatch(/2 failed their covering tests \(deletion caught\) and 0 still passed/);
     expect(record?.note).toMatch(/\[MEASURED from the test child's native exit receipt/);
     expect(record?.note).toMatch(/falsifier: re-run `pnpm mutation-scan <target> --stub-check --test-cmd "npm test --"`/);
-    expect(stubCheckInterruptedModuleRecord({ phase: "stubbed", runs: runStubCheck(files, () => completed(false)).runs, testCmd: "npm test --" })).toBeUndefined();
+    expect(stubCheckInterruptedModuleRecord({ phase: "stubbed", runs: (await runStubCheck(files, () => completed(false))).runs, testCmd: "npm test --" })).toBeUndefined();
   });
 
   it("an interrupted BASELINE voids the measurement without claiming the suite failed", () => {
@@ -283,7 +283,7 @@ describe("M8-P-DELETION-SURVIVING calibration pair (executed, not recorded)", ()
     expect(runSuite(discountTest.text, execModule(stub.stubbedText, () => ({})))).toEqual({ passed: 0, failed: 1 });
   });
 
-  it("the full pipeline flags exactly logAuditEvent when the runner executes the suites for real", () => {
+  it("the full pipeline flags exactly logAuditEvent when the runner executes the suites for real", async () => {
     const files = [auditLog, auditLogTest, discount, discountTest];
     const bySubject = new Map([
       [auditLog.path, auditLogTest],
@@ -293,7 +293,7 @@ describe("M8-P-DELETION-SURVIVING calibration pair (executed, not recorded)", ()
       const test = bySubject.get(stub.file)!;
       return completed(runSuite(test.text, execModule(stub.stubbedText, () => ({}))).failed === 0);
     };
-    const findings = stubSurvivalFindings(runStubCheck(files, runner).runs);
+    const findings = stubSurvivalFindings((await runStubCheck(files, runner)).runs);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.location).toMatch(/^audit-log\.ts:\d+$/);
     expect(findings[0]?.title).toContain("logAuditEvent");
@@ -329,7 +329,7 @@ describe("CommonJS subjects (#3311)", () => {
 const stop = () => 1;
 function hidden() { return 2; }
 module.exports = { run, halt: stop, go: function () { return 3; }, async wait() { return 4; }, VERSION: "1" };
-exports.later = (x) => x + 1;
+module.exports.later = (x) => x + 1;
 module.exports.again = run;
 `,
   };
@@ -407,28 +407,28 @@ describe("reach of a left-out member link (#3316)", () => {
 
   const files: SourceInput[] = [calc, { path: "src/calc.test.ts", text: `import { add } from "./calc.js";` }];
 
-  it("reports a passing run that reaches a link as unresolved, never as an M8-01 finding, and keeps a failing one as caught", () => {
-    const runs = runStubCheck(files, (stub) => completed(stub.exportName !== "add"), () => [link]).runs;
+  it("reports a passing run that reaches a link as unresolved, never as an M8-01 finding, and keeps a failing one as caught", async () => {
+    const runs = (await runStubCheck(files, (stub) => completed(stub.exportName !== "add"), () => [link])).runs;
     expect(runs.map((r) => `${r.exportName} ${r.verdict}`)).toEqual(["add caught", "double unresolved", "triple unresolved"]);
     expect(stubSurvivalFindings(runs)).toEqual([]);
     const record = stubCheckUnresolvedModuleRecord(runs, "npm test --")!;
     expect(record.status).toBe("partial");
     expect(record.note).toContain("2 of 3 stubbed run(s) passed their covering tests and are reported as unresolved");
     expect(record.note).toContain("packages/web/node_modules/%40repo/ui");
-    expect(stubCheckUnresolvedModuleRecord(runStubCheck(files, () => completed(true)).runs, "npm test --")).toBeUndefined();
+    expect(stubCheckUnresolvedModuleRecord((await runStubCheck(files, () => completed(true))).runs, "npm test --")).toBeUndefined();
   });
 
-  it("states the limit of the reading beside any M8-01 published with a link left out", () => {
-    const runs = runStubCheck(files, () => completed(true)).runs;
+  it("states the limit of the reading beside any M8-01 published with a link left out", async () => {
+    const runs = (await runStubCheck(files, () => completed(true))).runs;
     expect(stubCheckReachLimitModuleRecord(runs, [link])).toMatchObject({ status: "partial", note: expect.stringContaining("for example a loader set in the environment") });
     expect(stubCheckReachLimitModuleRecord(runs, [])).toBeUndefined();
-    expect(stubCheckReachLimitModuleRecord(runStubCheck(files, () => completed(false)).runs, [link])).toBeUndefined();
+    expect(stubCheckReachLimitModuleRecord((await runStubCheck(files, () => completed(false))).runs, [link])).toBeUndefined();
   });
 
-  it("encodes client-chosen names in the records and names five links", () => {
+  it("encodes client-chosen names in the records and names five links", async () => {
     const names = ["a\nb", "c\u001bd", "e f", "g", "h", "i"];
-    const runs = runStubCheck(files, () => completed(true), () => names).runs;
-    const notes = [stubCheckUnresolvedModuleRecord(runs, "npm test --")!.note, stubCheckReachLimitModuleRecord(runStubCheck(files, () => completed(true)).runs, names)!.note];
+    const runs = (await runStubCheck(files, () => completed(true), () => names)).runs;
+    const notes = [stubCheckUnresolvedModuleRecord(runs, "npm test --")!.note, stubCheckReachLimitModuleRecord((await runStubCheck(files, () => completed(true))).runs, names)!.note];
     for (const note of notes) {
       expect(note).toContain("a%0Ab, c%1Bd, e%20f, g, h, and 1 more");
       expect(note).not.toContain("\n");
@@ -446,9 +446,9 @@ describe("CommonJS export names (#3311)", () => {
 
 // GitLab #3451: a covered file the check does not read in full is returned beside the runs.
 describe("covered files the stub check does not read in full", () => {
-  const check = (...sources: string[]) => {
+  const check = async (...sources: string[]) => {
     const files = sources.map((text, i) => ({ path: `src/s${i}.js`, text }));
-    return runStubCheck(
+    return await runStubCheck(
       [...files, { path: "src/all.test.js", text: files.map((_, i) => `require("./s${i}");`).join("\n") }],
       () => ({ state: "exited", exitCode: 1, signal: null }),
     );
@@ -467,8 +467,27 @@ describe("covered files the stub check does not read in full", () => {
     ["an object passed on before it is exported", "const api = { run() {} }; patch(api); module.exports = api"],
     ["a second assignment of module.exports", "const api = { run() {} }; module.exports = api; if (x) module.exports = other"],
     ["no export at all", "start();"],
-  ])("returns a file with %s as unchecked, with nothing stubbed", (_shape, source) => {
-    const { runs, unchecked } = check(source);
+    ["a member assigned again through module.exports", "const api = { run() {} }; module.exports = api; module.exports.run = function () {}"],
+    ["a member assigned again through exports", "exports = module.exports = { run() {} }; exports.run = function () {}; exports.run = 1"],
+    ["a member of an inline object assigned again", "module.exports = { run() {} }; module.exports.run = 2"],
+    ["a key repeated in the exported object", "module.exports = { run() {}, run: 1 }"],
+    ["a spread after the only method", "module.exports = { run() {}, ...rest }"],
+    ["a computed key after the only method", "module.exports = { run() {}, [name]: 1 }"],
+    ["a member assigned twice", "exports.run = function () {}; exports.run = function () {}"],
+    ["a member deleted", "exports.run = function () {}; delete exports.run"],
+    ["a member assigned by destructuring", "exports.run = function () {}; [exports.run] = others"],
+    ["a member written under a computed name", "exports.run = function () {}; exports[name] = other"],
+    ["a member on exports left behind", "module.exports = make(); exports.run = function () {}"],
+    ["a member written before module.exports is replaced", "module.exports.run = function () {}; module.exports = make()"],
+    ["a rebound exports", "exports = {}; exports.run = function () {}"],
+    ["module.exports assigned twice", "module.exports = function one() {}; module.exports = function two() {}"],
+    ["module reached by a computed member", "exports.run = function () {}; module['exports'].run = other"],
+    ["a reassigned local function", "function run() {}\nrun = other; module.exports = { run }"],
+    ["a function declared twice", "function run() {}\nvar run = () => 2; exports.run = run"],
+    ["a reassigned ES export", "export let run = () => 1; run = wrap(run)"],
+    ["a reassigned exported declaration", "export function run() {}\nrun = other"],
+  ])("returns a file with %s as unchecked, with nothing stubbed", async (_shape, source) => {
+    const { runs, unchecked } = await check(source);
     expect(runs).toEqual([]);
     expect(unchecked).toEqual([{ file: "src/s0.js", stubbed: 0 }]);
   });
@@ -479,9 +498,10 @@ describe("covered files the stub check does not read in full", () => {
     ["a member of an export member", "exports.ok = function () {}; module.exports.ns.run = function () {}"],
     ["a helper added to an exported function", "function ok() {}\nok.help = () => 1; module.exports = ok"],
     ["a class beside a function", "export function ok() {}\nexport class Api {}"],
-    ["a spread into the exported object", "module.exports = { ok() {}, ...rest }"],
-  ])("returns a file with %s as checked only in part", (_shape, source) => {
-    const { runs, unchecked } = check(source);
+    ["a spread into the exported object", "module.exports = { ...rest, ok() {} }"],
+    ["a member assigned again beside another", "const api = { run() {}, ok() {} }; module.exports = api; module.exports.run = function () {}"],
+  ])("returns a file with %s as checked only in part", async (_shape, source) => {
+    const { runs, unchecked } = await check(source);
     expect(runs).toHaveLength(1);
     expect(unchecked).toEqual([{ file: "src/s0.js", stubbed: 1 }]);
   });
@@ -491,19 +511,50 @@ describe("covered files the stub check does not read in full", () => {
     ["exported data and types beside a function", "export const limit = 10; export const names = ['a']; export function ok() {}"],
     ["a self-read of module.exports", "exports.ok = function () { return module.exports.ok; }"],
     ["a function export also handed to a caller", "function ok() {}\nregister(ok); module.exports = ok"],
-  ])("reads %s in full", (_shape, source) => {
-    const { runs, unchecked } = check(source);
+  ])("reads %s in full", async (_shape, source) => {
+    const { runs, unchecked } = await check(source);
     expect(runs).toHaveLength(1);
     expect(unchecked).toEqual([]);
   });
 
-  it("stubs an object literal or a function bound to the name assigned to module.exports", () => {
-    const { runs, unchecked } = check(
+  it("stubs an object literal or a function bound to the name assigned to module.exports", async () => {
+    const { runs, unchecked } = await check(
       "const api = { run(a) { return a; }, stop: () => 2 };\nmodule.exports = api;",
       "const go = function () { return 1; };\nmodule.exports = go;",
     );
     expect(runs.map((r) => `${r.file} ${r.exportName}`)).toEqual(["src/s0.js run", "src/s0.js stop", "src/s1.js module.exports"]);
     expect(unchecked).toEqual([]);
+  });
+
+  it("reads a very long expression, and checks the other files", async () => {
+    const long = `export const run = () => 1;\nconst joined = ${Array.from({ length: 12000 }, () => "'a'").join(" + ")};`;
+    const { runs, unchecked } = await check(long);
+    expect(runs.map((r) => r.exportName)).toEqual(["run"]);
+    expect(unchecked).toEqual([]);
+  });
+
+  it("names a file the parser cannot finish and still checks the next one", async () => {
+    const deep = `module.exports = ${"[".repeat(20000)}${"]".repeat(20000)};`;
+    const { runs, unchecked } = await check(deep, "exports.ok = function () {};");
+    expect(runs.map((r) => r.exportName)).toEqual(["ok"]);
+    expect(unchecked).toEqual([{ file: "src/s0.js", stubbed: 0 }]);
+  });
+
+  it("walks a file a fixed number of times however many names it exports", () => {
+    const visits = (names: number): number => {
+      const text = Array.from({ length: names }, (_, i) => `const a${i} = exports.b${i} = 1;`).join("\n");
+      // Every node the reader walks is asked for its children through this one method.
+      const spy = vi.spyOn(Object.getPrototypeOf(ts.createSourceFile("a.js", "x;", ts.ScriptTarget.Latest).statements[0]) as ts.Node, "forEachChild");
+      try {
+        stubExportedFunctions({ path: "many.js", text });
+        return spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const [small, large] = [visits(100), visits(400)];
+    expect(small).toBeGreaterThan(100);
+    expect(large / small).toBeLessThan(5);
   });
 
   it("names the unchecked files, encoded and capped, with their two counts, a reason and a falsifier", () => {

@@ -1036,7 +1036,7 @@ const mutationVerdict = (
     }
     if (parsed.summary) return { kind: "ran" };
     // GitLab #3459: a stub-check result with no module record. It is no mutation score, and its findings are delivered.
-    if (stubCheckedCount(parsed) !== undefined) return { kind: "partial", note: STUB_RESULT_ONLY };
+    if (stubCheckedCount(parsed) !== undefined) return { kind: "partial", note: [STUB_RESULT_ONLY, sandboxStateSentence(parsed)].filter(Boolean).join(" ") };
     return { kind: "unknown" };
   } catch {
     return { kind: "unknown" };
@@ -2378,9 +2378,11 @@ const stubTier = async (ctx: RunContext, mutationArtifact: Record<string, unknow
   const dir = ctx.captureDir ?? mkdtempSync(join(tmpdir(), "harvey-m8-stub-"));
   const outPath = join(dir, "M8-stub.json");
   const options = [...(ctx.stubCheck.testCmd ? ["--test-cmd", ctx.stubCheck.testCmd] : []), ...checkoutRootArgs(ctx)];
-  const hide = heldValueHider(heldCredentials(), ctx.targetDir);
-  // Printed in the report, so the operator's command is quoted as one word and redacted like a child's.
-  const command = hide(`pnpm ${["mutation-scan", ctx.targetDir, "--stub-check", ...options].map((word) => (/\s/.test(word) ? `"${word}"` : word)).join(" ")}`) as string;
+  const held = heldCredentials();
+  const hide = heldValueHider(held, ctx.targetDir);
+  // Printed in the report: the operator's test command goes through the full redactor before anything is composed of it.
+  const shown = [...(ctx.stubCheck.testCmd ? ["--test-cmd", redactSecrets(ctx.stubCheck.testCmd, held)] : []), ...checkoutRootArgs(ctx)];
+  const command = hide(`pnpm ${["mutation-scan", ctx.targetDir, "--stub-check", ...shown].map((word) => (/\s/.test(word) ? `"${word}"` : word)).join(" ")}`) as string;
   const failed = (why: string): StubTierResult => ({ findings: [], reason: `M8 stub check did not run to a readable result: ${command} ${why} [TRIED; falsifier: ${command}]` });
   let artifact: Record<string, unknown>;
   try {
@@ -2393,13 +2395,30 @@ const stubTier = async (ctx: RunContext, mutationArtifact: Record<string, unknow
     if (!ctx.captureDir) rmSync(dir, { recursive: true, force: true });
   }
   const findings = artifactFindings(artifact);
-  const note = (artifact.moduleRecord as { note?: unknown } | undefined)?.note;
+  const record = artifact.moduleRecord as { note?: unknown } | undefined;
+  const note = typeof record?.note === "string" ? redactSecrets(record.note, held) : undefined;
   const checked = stubCheckedCount(artifact);
-  if (typeof note === "string") return { findings, reason: note, checked, command };
-  if (checked === undefined) return { ...failed("produced no recognizable verdict: the result holds no run list and no module record"), findings };
-  if (checked === 0) return { findings, reason: `M8 stub check re-ran no function: ${command} found no exported function in a source file that a test file imports or sits beside. [MEASURED from the stub check's own run list; falsifier: ${command} reports at least one run.]` };
-  return { findings, checked, command };
+  const sandbox = sandboxStateSentence(artifact);
+  const said = (reason: string): string => [reason, sandbox && !reason.includes(sandbox) ? sandbox : undefined].filter(Boolean).join(" ");
+  // No run list: the child stopped before the stub check. Its suite-gap finding is the mutation tier's to report, which
+  // may have measured those suites, so only the rows naming unread paths are delivered from here.
+  if (checked === undefined) {
+    if (!record) return { ...failed("produced no recognizable verdict: the result holds no run list and no module record"), findings: [] };
+    const why = findings.some((finding) => finding.id === "M8-04")
+      ? "the test suites found for this project are in its workspaces or at the workspace root, and the stub check starts its test command in the audited folder only"
+      : "its own scan stopped before it ran any test";
+    return { findings: findings.filter((finding) => finding.id.startsWith("M8-UNREAD")), reason: said(`M8 stub check did not run: ${why}, so it re-ran no function with its body deleted. [MEASURED from the stub check's own result, which holds no run list; falsifier: ${command} reports at least one run.]`) };
+  }
+  if (note !== undefined) return { findings, reason: said(note), checked, command };
+  if (checked === 0) return { findings, reason: said(`M8 stub check re-ran no function: ${command} found no exported function in a source file that a test file imports or sits beside. [MEASURED from the stub check's own run list; falsifier: ${command} reports at least one run.]`) };
+  return { findings, checked, command, ...(sandbox ? { note: sandbox } : {}) };
 };
+
+// GitLab #2522: whether the client's tests ran sandboxed, as the artifact's top level records it.
+function sandboxStateSentence(artifact: unknown): string | undefined {
+  const note = (artifact as { clientSandbox?: { note?: unknown } } | undefined)?.clientSandbox?.note;
+  return typeof note === "string" ? `${note}.` : undefined;
+}
 
 // The number of functions a stub-check result re-ran, or undefined when the artifact is no stub-check result.
 function stubCheckedCount(artifact: unknown): number | undefined {
@@ -2412,17 +2431,17 @@ const STUB_RESULT_ONLY = "M8 mutation (Stryker) tier gave no score: the result i
 const withStubTier = (result: ProbeResult, stub: StubTierResult | undefined): ProbeResult => {
   if (!stub) return result;
   const findings = uniqueEvidence([...(result.findings ?? []), ...stub.findings]);
-  const reason = stub.reason && result.reason?.includes(stub.reason) ? undefined : stub.reason;
+  const reason = stub.reason;
+  const notes = [...(result.kind === "examined" ? (result.notes ?? []) : []), ...(stub.note ? [stub.note] : [])];
   if (result.kind === "examined") {
     const joined = [result.reason, reason].filter(Boolean).join(" ");
-    const notes = [...(result.notes ?? []), ...(stub.note ? [stub.note] : [])];
     return { ...result, ...(joined ? { reason: joined } : {}), ...(notes.length ? { notes } : {}), findings };
   }
   if (!stub.checked) return { ...result, reason: [result.reason, reason].filter(Boolean).join(" "), findings };
   return {
     kind: "examined", detail: stub.command!, unitsExamined: stub.checked, scope: "exported functions re-run with their bodies deleted (stub check)",
     reason: [`${result.reason} [${result.provenance}; falsifier: ${result.falsifier}]`, reason].filter(Boolean).join(" "),
-    findings, ...(result.instance ? { instance: result.instance } : {}),
+    findings, ...(result.instance ? { instance: result.instance } : {}), ...(notes.length ? { notes } : {}),
   };
 };
 
