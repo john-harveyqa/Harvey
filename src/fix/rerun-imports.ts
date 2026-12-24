@@ -1,15 +1,15 @@
 // GitLab #3389: a check that follows imports goes silent when one stops resolving (a changed tsconfig
-// path, workspace package name or other alias), with the code it reported unchanged. This reads which
-// imports the check's own resolver (resolveImport) cannot place on this run. A re-run has no earlier
-// tree to compare with, so an import that never resolved counts too: it withholds, it never closes.
+// path, workspace package name or other alias), with the code it reported unchanged. This lists the
+// imports the check's own resolver (resolveImport) finds no file for on this run. A re-run has no
+// earlier tree to compare with, so an import that never resolved counts too: it withholds.
 
-import { existsSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { posix, join } from "node:path";
 import ts from "typescript";
 import { collectPathAliases, resolveImport } from "../detectors/app-router.js";
 import { parse, type SourceInput } from "../detectors/common.js";
 import { SOURCE_FILE } from "../detectors/load-sources.js";
+import { statSafe } from "../fs-walk.js";
 import { parseJsonObject } from "../workspaces.js";
 
 // Specifiers no file in the tree answers to: a URL-like scheme, a framework's virtual module, an asset.
@@ -69,8 +69,7 @@ export function importReader(files: readonly SourceInput[], targetDir: string) {
     const beside = posix.join(posix.dirname(from), specifier);
     // A specifier climbing out of the checkout is not probed: nothing outside it is part of the audit.
     if (beside === ".." || beside.startsWith("../")) return true;
-    const onDisk = join(targetDir, beside);
-    return !(existsSync(onDisk) && statSync(onDisk).isFile());
+    return statSafe(join(targetDir, beside))?.isFile() !== true;
   };
   const specifiers = (path: string): ts.StringLiteralLike[] => {
     const text = texts.get(path);

@@ -121,7 +121,7 @@ const first = (a: Gate, b: Gate): Gate => (input) => {
   return reasons.length > 0 ? reasons : b(input);
 };
 
-// GitLab #3389: the single-use check spares a helper whose callee it cannot follow. A helper no longer
+// GitLab #3389: the single-use check spares a helper whose callee it does not reach. A helper no longer
 // there with one call site is a change to the code, whatever the imports do.
 const helperGate: Gate = ({ evidence, file, sources, targetDir }) => {
   const name = /^`([^`]+)`/.exec(evidence)?.[1];
