@@ -17,6 +17,8 @@ import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { readRepoLayout, runMultiProjectDynamicValidation } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { createLiveStandUp } from "./pentest/live-standup.js";
+import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
+import { assessPrismaStandUp, readPrismaLayout, runPrismaDynamicValidation } from "./prisma-dynamic.js";
 import { INTROSPECTION_QUERY, type Introspection } from "./pentest/schema-introspect.js";
 import { toSarif } from "./sarif.js";
 import { renderReport } from "../report-template/render.mjs";
@@ -120,8 +122,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-// The whole path a client sees: the live stand-up, the pass, run-audit's M2 row, and the findings, SARIF and HTML.
-async function deliver({ target, artifacts }: { target: string; artifacts: string }, reversed = false, absent: readonly string[] = []): Promise<Finding[]> {
+function supabaseStandUp({ target, artifacts }: { target: string; artifacts: string }, reversed: boolean): void {
   const read = readRepoLayout(target);
   const layout = reversed ? { ...read, migrationDirs: [...read.migrationDirs].reverse() } : read;
   runMultiProjectDynamicValidation({
@@ -131,6 +132,12 @@ async function deliver({ target, artifacts }: { target: string; artifacts: strin
     now: () => new Date(NOW).toISOString(),
     makeProject: (_project, plan) => createLiveStandUp({ plan, installBound: { target, checkoutRoot: undefined }, safeScope: {} }),
   });
+}
+
+// The whole path a client sees: the stand-up, the pass, run-audit's M2 row, and the findings, SARIF and HTML.
+async function deliver(tree: { target: string; artifacts: string }, reversed = false, absent: readonly string[] = [], standUp = supabaseStandUp): Promise<Finding[]> {
+  const { target, artifacts } = tree;
+  standUp(tree, reversed);
   const ctx: RunContext = {
     targetDir: target,
     env: { connected: false, dynamic: true, llm: false },
@@ -198,5 +205,74 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     const ids = (await deliver(tree, reversed)).map((f) => f.id);
     expect(ids).toContain("M2-SCOPE-RECONSTRUCTION-repository-root");
     expect(ids).toContain("M2-SCOPE-RECONSTRUCTION-apps-b");
+  });
+});
+
+// GitLab #3479 — the connected pass M2's scope statement looks for is refused when it was recorded for another folder, and
+// the refusal is quoted in that statement. The record's folder here can name another client, so none of it is delivered.
+function recordM1(artifacts: string, target: string, generatedAt = new Date(NOW).toISOString()): void {
+  const artifact = buildPassArtifact({ module: "M1", target, pass: "connected", generatedAt: new Date(NOW).toISOString(), findings: [] });
+  writePassArtifact(artifacts, { ...artifact, generatedAt });
+}
+
+function prismaStandUp({ target, artifacts }: { target: string; artifacts: string }): void {
+  const layout = readPrismaLayout(target);
+  expect(assessPrismaStandUp(layout).canStandUp).toBe(true);
+  runPrismaDynamicValidation({
+    targetDir: target,
+    layout,
+    artifactsDir: artifacts,
+    now: () => new Date(NOW).toISOString(),
+    runner: {
+      standUpDb: () => ({ ok: true, output: "database up" }),
+      runApp: () => ({ ok: true, output: "app up" }),
+      pentest: () => ({ ok: true, findings: [], output: "probed" }),
+    },
+  });
+}
+
+describe("a refused M1 record leaves no folder in the M2 scope statement (GitLab #3479)", () => {
+  const statement = (findings: Finding[]): string => evidenceOf(findings, "M2-SCOPE-RECONSTRUCTION");
+  const tree = (): { target: string; artifacts: string } => linkedTree({ ...app("", SCRIPTS), "supabase/schema.sql": SCHEMA });
+  const notObserved = "PROD-VS-MIGRATION DRIFT WAS NOT OBSERVED ON THIS ENGAGEMENT: pass artifact for M1 ";
+
+  it("recorded for another folder", async () => {
+    const audited = tree();
+    recordM1(audited.artifacts, scratch(`${MARKER}-other-client-`));
+    expect(statement(await deliver(audited))).toContain(`${notObserved}covers a different folder from the audited one`);
+  });
+
+  it("recorded for the checkout root above the audited app", async () => {
+    const root = linkedTree({ ...app("apps/web/", SCRIPTS), "apps/web/supabase/schema.sql": SCHEMA });
+    recordM1(root.artifacts, root.target);
+    const findings = await deliver({ target: join(root.target, "apps/web"), artifacts: root.artifacts });
+    expect(statement(findings)).toContain(`${notObserved}covers a different folder from the audited one`);
+  });
+
+  it("with a timestamp that is not one", async () => {
+    const audited = tree();
+    recordM1(audited.artifacts, audited.target, "not a date");
+    expect(statement(await deliver(audited))).toContain(`${notObserved}has no valid generatedAt timestamp`);
+  });
+
+  it("with a stale timestamp that carries a path beside the date", async () => {
+    const audited = tree();
+    recordM1(audited.artifacts, audited.target, `1 January 2020 (/srv/${MARKER}-other-client)`);
+    expect(statement(await deliver(audited))).toContain(`${notObserved.replace("pass artifact for M1 ", "pass artifact for M1 is stale (generated 2020-")}`);
+  });
+
+  it("on the Prisma path", async () => {
+    const audited = linkedTree({ ...app("", SCRIPTS), "prisma/schema.prisma": 'datasource db {\n  provider = "postgresql"\n  url = env("DATABASE_URL")\n}\nmodel Tenant {\n  id String @id\n}\n', "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0", "@prisma/client": "5.0.0" } }) });
+    recordM1(audited.artifacts, scratch(`${MARKER}-other-client-`));
+    expect(statement(await deliver(audited, false, [], prismaStandUp))).toContain(`${notObserved}covers a different folder from the audited one`);
+  });
+});
+
+describe("a refused folder named like a credential is not named (GitLab #3489)", () => {
+  it("in the M2 row and scope statement", async () => {
+    const audited = linkedTree({ ...app("", SCRIPTS), "supabase/migrations/0001.sql": SCHEMA });
+    symlinkSync(scratch(`${MARKER}-outside-`), join(audited.target, "password=Zq9fakeValue1234"));
+    const findings = await deliver(audited, false, ["Zq9fakeValue1234"]);
+    expect(evidenceOf(findings, "M2-SCOPE-RECONSTRUCTION")).toContain("(a file whose name looks like a credential, not named)/ (present, a link that leaves the audited tree, not read)");
   });
 });
