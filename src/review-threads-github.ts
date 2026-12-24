@@ -431,7 +431,7 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
       return text;
     }
     // No excerpt and no override: an excerpt cut from the other readings would not have this value hidden.
-    const inPaths = [...new Set([body, bare].flatMap((b) => rulesNamedInPaths(b, secrets, !laidOut)))];
+    const inPaths = [...new Set([...new Set([body, bare])].flatMap((b) => rulesNamedInPaths(b, secrets, !laidOut)))];
     if (inPaths.length) {
       refused.push(`  ${id}: ${inPaths.join(", ")}, after a name in a local path; no excerpt is shown`);
       lifted.push([]);
