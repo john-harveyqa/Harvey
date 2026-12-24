@@ -14,8 +14,9 @@ import "./sync-stdio.js";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
-import { buildEffectivenessResult, formatEffectivenessCells, formatRowRates, serializeEffectivenessResult, type EffectivenessObservation, type ScoredObservation } from "../effectiveness-result.js";
+import { buildEffectivenessResult, formatEffectivenessCells, serializeEffectivenessResult, type EffectivenessObservation, type ScoredObservation } from "../effectiveness-result.js";
 import { readSourceRevision } from "../source-revision.js";
+import { formatMetrics } from "../scan/detection-metrics.js";
 
 const FLAGS = ["--json", "--revision"] as const;
 assertKnownFlags(FLAGS);
@@ -40,7 +41,7 @@ const unpairedReason = (o: ScoredObservation): string => {
 const line = (o: EffectivenessObservation): string => {
   switch (o.state) {
     case "scored":
-      return `  SCORED        ${o.id}\n                ${formatRowRates(o)}${o.population.liveNotScored ? ` | ${o.population.liveNotScored} live-tier row(s) listed, not scored here` : ""}${o.population.noRuleGaps ? ` | ${o.population.noRuleGaps} recorded no-rule gap(s) held` : ""}${unpairedReason(o)}\n                ${o.observation}\n                tool: ${o.provenance.tool}\n                inputs: ${o.provenance.inputs.map((i) => `${i.path}@${i.sha256.slice(0, 12)}`).join(", ")}${o.problems.length ? `\n                PROBLEMS: ${o.problems.join(" | ")}` : ""}`;
+      return `  SCORED        ${o.id}\n                ${formatMetrics(o.confusion)}${o.population.liveNotScored ? ` | ${o.population.liveNotScored} live-tier row(s) listed, not scored here` : ""}${o.population.noRuleGaps ? ` | ${o.population.noRuleGaps} recorded no-rule gap(s) held` : ""}${unpairedReason(o)}\n                ${o.observation}\n                tool: ${o.provenance.tool}\n                inputs: ${o.provenance.inputs.map((i) => `${i.path}@${i.sha256.slice(0, 12)}`).join(", ")}${o.problems.length ? `\n                PROBLEMS: ${o.problems.join(" | ")}` : ""}`;
     case "scored-by-venue":
       return `  BY VENUE      ${o.id}\n                ${o.population.positives} positive(s) + ${o.population.negatives} negative(s) — verdict belongs to ${o.venue.invokes}\n                RUNS: ${o.venue.cadence}\n                ${o.observation}`;
     case "not-assessed":

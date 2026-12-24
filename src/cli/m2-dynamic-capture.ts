@@ -28,7 +28,7 @@ import { M2_DYNAMIC_CAPTURE, M2_DYNAMIC_RECORD_COMMAND, M2_DYNAMIC_REPLAY, M2_DY
 import { effectivenessProducerBindings } from "../effectiveness-registry.js";
 import { CAPTURE_PASSES, HTTP_CAPTURE_SCHEMA, recordingProblems, type CapturedPass } from "../pentest/http-capture.js";
 import { replayM2Capture, serializeM2Replay } from "../pentest/m2-dynamic-replay.js";
-import { formatRowRates } from "../effectiveness-result.js";
+import { formatMetrics } from "../scan/detection-metrics.js";
 
 assertKnownFlags(["--mode", "--from", "--recorded-on"]);
 const command = arg("--mode");
@@ -58,7 +58,7 @@ async function report(captureText: Buffer, write: boolean): Promise<number> {
     inputs: [{ path: M2_DYNAMIC_CAPTURE, sha256: captureSha256 }],
     cadence: "this command",
   });
-  console.log(`${scored.id}\n  ${formatRowRates(scored)}`);
+  console.log(`${scored.id}\n  ${formatMetrics(scored.confusion)}`);
   for (const r of scored.rows) console.log(`  ${r.pass ? "ok  " : "FAIL"} ${r.kind.padEnd(8)} ${r.id} — ${r.detail}`);
   for (const p of scored.problems) console.log(`  PROBLEM: ${p}`);
   if (drift) console.log(`  PROBLEM: ${M2_DYNAMIC_REPLAY} is not what the probes make of the recording at this revision; run this command with --mode replay`);

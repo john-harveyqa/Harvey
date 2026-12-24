@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildEffectivenessSection } from "../effectiveness-report.js";
-import { formatRowRates, type EffectivenessResult, type ScoredObservation } from "../effectiveness-result.js";
+import { type EffectivenessResult, type ScoredObservation } from "../effectiveness-result.js";
 import { cleanCiEnv } from "./ci-context-test-support.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -76,10 +76,5 @@ describe("tools/harvey-tsx src/cli/effectiveness-result.ts on one-sided rows (Gi
     expect(refusal((o) => ({ ...o, confusion: { ...o.confusion, precision: 0.5 } }), zeroNegatives)).toContain("quoted precision does not follow");
     expect(refusal((o) => ({ ...o, confusion: { ...o.confusion, recall: undefined } }), zeroNegatives)).toContain("quoted recall does not follow");
     expect(refusal((o) => ({ ...o, confusion: { ...o.confusion, precision: undefined } }), (o) => o.population.negatives > 0 && o.confusion.tp > 0)).toContain("quoted precision does not follow");
-  });
-
-  it("prints specificity alone for a row with zero positives", () => {
-    const line = formatRowRates({ population: { positives: 0, negatives: 4, liveNotScored: 0, noRuleGaps: 0 }, confusion: { tp: 0, fn: 0, fp: 1, tn: 3 } });
-    expect(line).toBe("TP 0 FN 0 FP 1 TN 3 | specificity 75.0%, precision not measured, recall not measured");
   });
 });

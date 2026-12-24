@@ -50,7 +50,7 @@ import { buildCoverageMatrix, CORPUS, fatalRecallMisses, isLiveTier, mechanicalC
 import { m4m5Entries } from "./scan/calibration/m4-m5.entries.js";
 import { m6HandrolledEntries } from "./scan/calibration/m6-handrolled.entries.js";
 import { m8VacuousPolyglotEntries } from "./scan/calibration/m8-vacuous-polyglot.entries.js";
-import { detectionMetrics, formatMetrics, type DetectionMetrics } from "./scan/detection-metrics.js";
+import { detectionMetrics, type DetectionMetrics } from "./scan/detection-metrics.js";
 import { HEURISTIC_CORPUS, measureHeuristicPrecision } from "./scan/heuristic-precision.js";
 import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
 import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./m7-capacity-corpus.js";
@@ -946,16 +946,6 @@ function withAllowedRates(o: EffectivenessObservation): EffectivenessObservation
   if (positives > 0 && negatives > 0) return o;
   const { tp, fp, tn, fn, recall } = o.confusion;
   return negatives === 0 ? { ...o, metric: "recall-only", confusion: { tp, fp, tn, fn, recall } } : { ...o, metric: "specificity-only", confusion: { tp, fp, tn, fn } };
-}
-
-/** A scored row's counts and the rates its population measures, on one line. */
-export function formatRowRates(o: Pick<ScoredObservation, "confusion" | "population">): string {
-  const { positives, negatives } = o.population;
-  if (positives > 0 && negatives > 0) return formatMetrics(o.confusion as DetectionMetrics);
-  const { tp, fn, fp, tn } = o.confusion;
-  const rate = (name: string, num: number, den: number): string => (den === 0 ? `${name} not measured` : `${name} ${((num / den) * 100).toFixed(1)}%`);
-  const measured = negatives === 0 ? [rate("recall", tp, tp + fn), "precision not measured"] : [rate("specificity", tn, tn + fp), "precision not measured", "recall not measured"];
-  return `TP ${tp} FN ${fn} FP ${fp} TN ${tn} | ${measured.join(", ")}`;
 }
 
 export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {}): EffectivenessResult {
