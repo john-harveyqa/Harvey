@@ -147,18 +147,28 @@ function isSentence(line: string): boolean {
     && FUNCTION_WORD.test(found.join(" ")) && plainWords(found) && readsAsProse(line) && !line.split(/\s+/).some(looksRandom);
 }
 
-// Whether the text from `from`, just past a file name's colon, is a sentence or nothing. A YAML block or a
-// wrapped value shows as an indented next line, a line of one word or a line that is not prose, so all stay
-// refused. When the colon
-// ends its line, the sentence is looked for on the next one.
+// Whether the line after a released sentence holds no value: a YAML block or a wrapped value shows as an
+// indented line, a line of one word, a line that is not prose or a random-looking word.
+const mayFollow = (line: string): boolean => !/^[ \t]/.test(line) && words(line, 0, line.length, 2).found.length !== 1
+  && readsAsProse(line) && !line.split(/\s+/).some(looksRandom);
+
+// Whether the text from `from`, just past a file name's colon, is a sentence or nothing. When the colon ends
+// its line, the sentence is the next line holding a letter or digit. The next such line after the sentence
+// is read too, whichever line held it. A line cut off by the look-ahead is never judged: it refuses, as does
+// a following line that lies beyond the look-ahead.
 function saysProse(text: string, from: number, below: boolean): boolean {
   const ahead = text.slice(from, from + LONGEST_REMAINDER + 1);
-  const [line = "", ...later] = ahead.split(/\r\n|[\n\r\u2028\u2029]/);
-  const next = later.find((l) => /[\p{L}\p{N}]/u.test(l));
-  if (ahead.length > LONGEST_REMAINDER && !later.length) return false;
-  if (!line.trim()) return next === undefined || (!/^[ \t]/.test(next) && isSentence(next));
-  if (below && next !== undefined && (/^[ \t]/.test(next) || words(next, 0, next.length, 2).found.length === 1 || !readsAsProse(next))) return false;
-  return isSentence(line);
+  const cut = ahead.length > LONGEST_REMAINDER;
+  const lines = ahead.split(/\r\n|[\n\r\u2028\u2029]/);
+  if (cut) lines.pop();
+  if (!lines.length) return false;
+  const lettered = (after: number): number => lines.findIndex((l, i) => i > after && /[\p{L}\p{N}]/u.test(l));
+  const at = lines[0]!.trim() ? 0 : lettered(0);
+  if (at < 0) return !cut;
+  if (!isSentence(lines[at]!) || (at > 0 && /^[ \t]/.test(lines[at]!))) return false;
+  if (!below) return true;
+  const next = lettered(at);
+  return next < 0 ? !cut : mayFollow(lines[next]!);
 }
 
 // The colon of each file name that a sentence follows. A name that opens an indented line reads as a key

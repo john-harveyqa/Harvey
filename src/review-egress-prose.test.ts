@@ -457,6 +457,9 @@ describe("token prefixes before JWT or PEM", () => {
 const POLICY = "src/secret-spawn-policy.json";
 const SECRETS = "config/secrets.yml";
 const WORDS = "the value of it is";
+const SENTENCE = "the rows of this file were not changed";
+const ALONE = "Zq8x" + "Y2wVuT6s";
+const LONG = "the rows and reasons ".repeat(200).trim();
 
 const FILE_HARMLESS: [string, string][] = [
   ["a path, a colon and a sentence", `${POLICY}: read the re-stamped rows and visible reasons only; the fingerprints were not recomputed.`],
@@ -497,6 +500,17 @@ const FILE_REFUSED: [string, string][] = [
   ["a sentence with an indented line after it", `${SECRETS}: ${WORDS}\n  folded onto this line`],
   ["a colon ending its line before one word", `${SECRETS}:\nsunshine`],
   ["a colon ending its line before an indented sentence", `${SECRETS}:\n  ${WORDS} sunshine`],
+  ["a sentence below the colon, then a value alone", `${SECRETS}:\n${SENTENCE}\n${ALONE}`],
+  ["a sentence below the colon, then an indented line", `${SECRETS}:\n${SENTENCE}\n  ${WORDS} sunshine`],
+  ["a sentence below the colon, then a value after a blank line", `${SECRETS}:\n${SENTENCE}\n\n${ALONE}`],
+  ["a sentence below the colon, then a value, with CRLF", `${SECRETS}:\r\n${SENTENCE}\r\n${ALONE}`],
+  ["a sentence below the colon, then one word", `${SECRETS}:\n${SENTENCE}\nsunshine`],
+  ["a sentence below the colon, then a short mixed value", `${SECRETS}:\n${SENTENCE}\nnow ${"hun" + "ter2xy"}`],
+  ["an over-long next line with a value at its end", `${SECRETS}: ${WORDS}\n${LONG} ${"hun" + "ter2xy"}`],
+  ["an over-long line below the colon with a value at its end", `${SECRETS}:\n${LONG} ${"hun" + "ter2xy"}`],
+  ["an over-long third line with a value at its end", `${SECRETS}:\n${SENTENCE}\n${LONG} ${"hun" + "ter2xy"}`],
+  ["a following line that lies beyond the look-ahead", `${SECRETS}: ${WORDS}${"\n".repeat(4100)}sunshine`],
+  ["words and numbers joined at random-token length on the next line", `${SECRETS}: ${WORDS}\nthen ${"Correct" + "Horse-Battery-42"}`],
   ["a YAML key in a quoted block", `${YAML_BLOCK}  secrets.yml: the quick brown fox of\n\`\`\``],
   ["a YAML block scalar in a code block", "```yaml\nsecrets.yml: |\n  sunshine and roses\n```"],
   ["a dotenv file", `config/secrets.env: ${WORDS} sunshine`],
