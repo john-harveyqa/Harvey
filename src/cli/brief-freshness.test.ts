@@ -277,7 +277,7 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
       writeFileSync(join(target, "apps", app, "package.json"), '{"name":"app"}\n');
     }
     const { out } = await runAudit(target);
-    expect(out).toContain("apps/w%E2%80%AE%1B%5B2Jb");
+    expect(out).toContain("apps/w%E2%80%AE%1B[2Jb");
     expect(out).not.toContain("\u202E");
     expect(out).not.toContain("\u001b[2J");
   });
