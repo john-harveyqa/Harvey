@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
-import type { AuditModule } from "./audit-coverage.js";
+import { printedTreeName, type AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
@@ -2607,7 +2607,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
       kind: "not-assessed",
       reason: `no live DB and no schema found — nothing to classify. Probed: ${probed.join(", ")}. pii-classify --schema accepts a migrations dir (supabase/prisma/drizzle) or a schema.sql file (GitLab #295)`,
       provenance: "MEASURED",
-      falsifier: `pnpm pii-classify --schema <path> — point it at this target's schema (run-audit --schema ${instanceName ? `${instanceName}=` : ""}<path>) and the reason is false`,
+      falsifier: `pnpm pii-classify --schema <path> — point it at this target's schema (run-audit --schema ${!instanceName ? "<path>" : printedTreeName(instanceName, heldCredentials()) === instanceName ? `${instanceName}=<path>` : "<app>=<path>, where <app> is this app's folder name, printed here encoded or redacted"}) and the reason is false`,
       ...instance,
     };
   }

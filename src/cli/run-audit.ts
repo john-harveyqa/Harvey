@@ -104,7 +104,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
 import { basename, delimiter, join, resolve } from "node:path";
-import { assembleEngagementDocument, coverageLedger, deriveCoverage, modulesRanInReport, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
+import { assembleEngagementDocument, coverageLedger, deriveCoverage, modulesRanInReport, printedCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
 import { applyCoverageClasses } from "../coverage-notices.js";
 import { rewriteCapturedOutputPaths } from "../captured-output-paths.js";
 import { beginFreshAuditContext, auditContextDigest } from "../audit-context.js";
@@ -130,7 +130,7 @@ import { journeyCoverageAssemblyLedger, planJourneyCoverageDelivery } from "../j
 import { engagementTextClaims } from "../effectiveness-claims.js";
 import { effectivenessLedger, formatEffectivenessSummary } from "../effectiveness-report.js";
 import { buildExecutionPlan, formatExecutionPlan } from "../audit-plan.js";
-import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage } from "../audit-coverage.js";
+import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage, printedTreeName } from "../audit-coverage.js";
 import { applyBaseline } from "../audit-diff.js";
 import { briefFreshnessBanner } from "../brief-freshness.js";
 import { EXECUTION_LOG_PATH, readExecutionLog, recordExecutions } from "../audit-execution-log.js";
@@ -138,7 +138,7 @@ import { formatFailures, formatIdCollisions, runAudit, type RunContext } from ".
 import { createAuditReplayBinding, effectivenessCarrier, effectivenessCarrierSha256, replayClientPaths, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
 import { deliverAuditReplay, readBaselinePrior } from "../audit-replay-delivery.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "../audit-runners.js";
-import { declareCredentialNamesToChildren } from "../secret-redact.js";
+import { declareCredentialNamesToChildren, heldCredentials } from "../secret-redact.js";
 import { discoverSchemaFiles } from "../dynamic-validate.js";
 import { probeExec } from "../probe-exec.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
@@ -575,7 +575,7 @@ const ctx: RunContext = {
 
 console.log(`\nFull audit — ${targetDir}`);
 console.log(`Tiers in scope: source${env.connected ? " + connected" : ""}${env.dynamic ? " + dynamic" : ""}${env.llm ? " + llm" : ""}`);
-if (appList.length > 1) console.log(`Monorepo apps enumerated (per-app tiers fan out): ${appList.map((a) => a.name).join(", ")}`);
+if (appList.length > 1) console.log(`Monorepo apps enumerated (per-app tiers fan out): ${appList.map((a) => printedTreeName(a.name, heldCredentials())).join(", ")}`);
 if (supabaseRefsArg.length > 1) console.log(`Supabase projects enumerated (M7 advisors fan out): ${supabaseRefsArg.join(", ")}`);
 if (Object.keys(schemaHints).length) console.log(`Per-app schema hints (M10, #538): ${Object.entries(schemaHints).map(([app, path]) => `${app}=${path}`).join(", ")}`);
 
@@ -876,7 +876,7 @@ if (sarifOut) {
   // still gets a row), so the two exports of one run cannot disagree about what ran.
   // The delivered document's own ledger when there is one: it is derived once, before the baseline comparison, and the
   // comparison keeps it, so the SARIF and the findings document read the declared notices alike (GitLab #3037).
-  const ledger = exportDocument?.coverage ?? applyCoverageClasses(coverageLedger(recorded, env), exportFindings);
+  const ledger = exportDocument?.coverage ?? printedCoverage(applyCoverageClasses(coverageLedger(recorded, env), exportFindings));
   const sarif = toSarif(exportFindings, { coverage: ledger }, { baseUri: targetDir, auditContext: exportDocument?.auditContext, baseline: exportDocument?.baseline, conservation: exportDocument?.conservation, readiness: exportDocument?.readiness ?? readinessDelivery, readinessDiff: exportDocument?.readinessDiff });
   const sarifWritten = writeRequestedArtifact("--sarif-out", sarifOut, `${JSON.stringify(sarif, null, 2)}\n`);
   const gaps = ledger.filter((r) => r.status !== "ran").length;
