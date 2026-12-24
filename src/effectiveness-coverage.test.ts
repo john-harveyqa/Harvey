@@ -1,7 +1,7 @@
 // GitLab #3420 — every registered detector is scored or named with its own reason, "scored" is derived from the
 // findings that satisfied planted examples, and an exemption the tree contradicts fails.
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
 import { cellCoverage, coverageProblems, exemptionProblems, familyCredits, findingAttributor, scoredProducerVerdict } from "./effectiveness-coverage.js";
 import { buildExemptions, effectivenessProducerBindings, exemptionCadenceProblems, familyIdentity } from "./effectiveness-registry.js";
@@ -12,8 +12,13 @@ import { UNSCORED_PRODUCERS, unscoredFalsifier, type UnscoredProducer } from "./
 import { CORPUS } from "./scan/calibration.js";
 
 const ROOT = process.cwd();
-const bindings = effectivenessProducerBindings();
-const clean = buildEffectivenessResult({ bindings });
+let bindings: readonly ProductionProducerBinding[];
+let clean: EffectivenessResult;
+// In a hook, not at collection: a throw while collecting would leave no test to fail (#1490). Built once.
+beforeEach(() => {
+  bindings ??= effectivenessProducerBindings();
+  clean ??= buildEffectivenessResult({ bindings });
+});
 const cellAt = (r: EffectivenessResult, module: AuditModule, tier: ProducerTier) => r.cells.find((c) => c.module === module && c.tier === tier)!;
 const familyIds = (id: string): string[] => bindings.filter((b) => b.id === id).flatMap((b) => b.findingFamilies.filter((f) => f.kind === "finding").map((f) => familyIdentity(id, f)));
 
@@ -108,7 +113,8 @@ describe("scored is derived from the findings that satisfied planted examples", 
     expect(cellAt(dark, "M7", "free").coverage).toEqual(cellAt(clean, "M7", "free").coverage);
   });
 
-  const attribute = findingAttributor(ROOT, bindings);
+  let attribute: ReturnType<typeof findingAttributor>;
+  beforeEach(() => { attribute ??= findingAttributor(ROOT, bindings); });
   const copy = { id: "M4-DUPDW-1", taxonomy: "M4 — Duplication" };
   const csrf = { id: "SEM-1", taxonomy: "src.scan.rules.semgrep.harvey-csrf-missing" };
   const noauth = { id: "SEM-2", taxonomy: "src.scan.rules.semgrep.harvey-server-action-noauth" };
@@ -151,7 +157,8 @@ describe("scored is derived from the findings that satisfied planted examples", 
 });
 
 describe("an exemption the tree contradicts fails", () => {
-  const exemptions = buildExemptions(bindings, new Map());
+  let exemptions: EffectivenessExemption[];
+  beforeEach(() => { exemptions ??= buildExemptions(bindings, new Map()); });
   const claimOf = (id: string) => [...new Set(familyIds(id).map((familyId) => exemptions.find((e) => e.applicableFamilyIds.includes(familyId))?.claim))].sort();
 
   it("holds on the committed tree, with M3, M4 and M10 exempted for what is true of them", () => {

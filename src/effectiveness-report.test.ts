@@ -454,7 +454,7 @@ describe("a state this report version was not written for", () => {
       const html = buildHtml(doc({ effectiveness: section }));
       expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true });
       const cellText = visible(/<td data-effectiveness-cell="M1\/connected"[\s\S]*?<\/td>/.exec(html)![0]);
-      expect(cellText).toContain("Partly scored elsewhere, no rate here; the rest not assessed (2 producers)");
+      expect(cellText).toContain("Partly scored elsewhere, no rate here; the rest not assessed (2 of 2 detectors)");
       expect(visible(sectionHtml(html))).toContain(effectivenessHeadline(section.rows.find((row) => row.id === "M1/connected/extra-gap")!));
     });
   }
@@ -490,7 +490,7 @@ describe("a state this report version was not written for", () => {
     expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true });
     const text = visible(sectionHtml(html));
     expect(text).toContain(effectivenessHeadline(row));
-    expect(text).toContain("State not recognised by this report version; read as not assessed (2 producers)");
+    expect(text).toContain("State not recognised by this report version; read as not assessed (0 of 2 detectors)");
     expect(text).not.toContain("someone");
   });
 
