@@ -30,6 +30,7 @@ import { mechanicalFinding } from "./scan/common.js";
 import { childOutputExcerpt, relativizeChildOutput, stripTerminalControls } from "./terminal-text.js";
 import { environmentCredentialValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
+import { redactArtifact } from "./pentest/report.js";
 import { settleOutcomes } from "./pentest/surface-outcomes.js";
 import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
 import { buildM2ScopeProject, type SurfaceOutcome } from "./m2-scope-receipt.js";
@@ -664,8 +665,12 @@ export function redactChildOutput(output: string, credentialValues: readonly str
 }
 
 // GitLab #3480: a file name is judged as written, before percent-encoding hides from every later pass a value the stand-up
-// holds. Returns something else than the name when the redaction would change it; dropping control characters is not that.
-export const heldNameMask = (credentialValues: readonly string[]) => (name: string): string => (redactChildOutput(name, credentialValues) === stripTerminalControls(name) ? name : "[REDACTED]");
+// holds, or a shape only the pentest CLI's redactor knows (a signed link's parameter, a Basic or Cookie value; 291-S1-1).
+// Returns something else than the name when either would change it; dropping control characters is not that.
+export const heldNameMask = (credentialValues: readonly string[]) => (name: string): string => {
+  const written = stripTerminalControls(name);
+  return redactChildOutput(name, credentialValues) === written && redactArtifact(written) === written ? name : "[REDACTED]";
+};
 
 export interface DynamicValidationResult {
   target: string;

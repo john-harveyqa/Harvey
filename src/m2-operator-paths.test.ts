@@ -121,7 +121,7 @@ afterEach(() => {
 });
 
 // The whole path a client sees: the live stand-up, the pass, run-audit's M2 row, and the findings, SARIF and HTML.
-async function deliver({ target, artifacts }: { target: string; artifacts: string }, reversed = false): Promise<Finding[]> {
+async function deliver({ target, artifacts }: { target: string; artifacts: string }, reversed = false, absent: readonly string[] = []): Promise<Finding[]> {
   const read = readRepoLayout(target);
   const layout = reversed ? { ...read, migrationDirs: [...read.migrationDirs].reverse() } : read;
   runMultiProjectDynamicValidation({
@@ -154,8 +154,10 @@ async function deliver({ target, artifacts }: { target: string; artifacts: strin
     html: readFileSync(htmlPath, "utf8"),
   };
   for (const [name, text] of Object.entries(delivered)) {
-    const at = text.indexOf(MARKER);
-    expect(at < 0 ? undefined : `${name}: …${text.slice(Math.max(0, at - 150), at + 100)}…`).toBeUndefined();
+    for (const forbidden of [MARKER, ...absent]) {
+      const at = text.indexOf(forbidden);
+      expect(at < 0 ? undefined : `${name}: …${text.slice(Math.max(0, at - 150), at + 100)}…`).toBeUndefined();
+    }
   }
   return document.findings;
 }
@@ -175,6 +177,20 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     expect(evidenceOf(findings, "M2-RACE-TOCTOU-COVERAGE")).toContain("app/api/orders/route.ts (app route discovery");
     expect(evidenceOf(findings, "M2-RACE-TOCTOU-COVERAGE")).toContain('"provenance":');
     expect(evidenceOf(findings, "M2-BIZLOGIC-COVERAGE")).toContain("app/api/coupon/redeem/route.ts (app route discovery");
+  });
+
+  // 291-S1-1 — folder names that only the pentest CLI's redactor reads as credentials. Each is a coupon route, so each
+  // is named by both the race seeds and the coupon seeds. Percent-encoded, no later pass can know them, so the encoded
+  // spelling is what must be absent; the route's own URL, written raw, goes through that redactor and is not asserted here.
+  it("a route folder named like a signed link's parameter or a header value is not named", async () => {
+    const shapes = ["cb?code=Zq9fake;Value!1234abcd", "cb?sid=Zq9fake;Value!1234abcd", "cb?X-Amz-Credential=Zq9fake;Value!1234abcd", "Basic Zq9fakeValue1234abcd==", "Cookie: sid=Zq9fake;Value!1234abcd", "Set-Cookie: sid=Zq9fake;Value!1234abcd"];
+    const route = "export async function POST() { return Response.json({}); }\n";
+    const tree = linkedTree({ ...app("", SCRIPTS), ...Object.fromEntries(shapes.map((shape) => [`app/api/coupon/${shape}/route.ts`, route])), "supabase/schema.sql": SCHEMA });
+    const findings = await deliver(tree, false, shapes.map((shape) => encodeURIComponent(shape)));
+    for (const id of ["M2-RACE-TOCTOU-COVERAGE", "M2-BIZLOGIC-COVERAGE"]) {
+      expect(evidenceOf(findings, id).split("(a file whose name looks like a credential, not named) (app route discovery")).toHaveLength(shapes.length + 1);
+      expect(evidenceOf(findings, id)).toContain("app/api/coupon/redeem/route.ts (app route discovery");
+    }
   });
 
   it.each([["forward", false], ["reversed", true]])("a monorepo with a project at its root, %s: no label takes the folder's name", async (_order, reversed) => {
