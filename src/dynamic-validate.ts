@@ -27,7 +27,7 @@ import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";
+import { childOutputExcerpt, relativizeChildOutput, stripTerminalControls } from "./terminal-text.js";
 import { environmentCredentialValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { settleOutcomes } from "./pentest/surface-outcomes.js";
@@ -709,7 +709,7 @@ function probeOneProject(opts: {
 }): ProbeResult {
   const { targetDir, appDir, layout, plan, runner, clientSuite, driftPass, tree } = opts;
   const appName = targetRelativeName(tree ?? targetDir, appDir);
-  const scrub = (output: string): string => redactChildOutput(output, standUpCredentials(runner));
+  const scrub = (output: string): string => relativizeChildOutput(redactChildOutput(output, standUpCredentials(runner)), tree ?? targetDir);
 
   const verdict = assessStandUpAbility(layout);
   if (!verdict.canStandUp) {
@@ -888,7 +888,7 @@ export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: str
     generatedAt: opts.now(),
     reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${redactSecretsThen(stripTerminalControls(opts.reason), [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)], (redacted) => childOutputExcerpt(redacted, 1500, opts.targetDir))}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
     provenance: "MEASURED",
-    falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out ${opts.artifactsDir}\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
+    falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out <artifacts-dir>\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
   });
 }
 

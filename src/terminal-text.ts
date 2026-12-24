@@ -92,6 +92,17 @@ export function relativizeRunPaths(text: string, targetRoot?: PathRoots, checkou
   return out.replace(SCRATCH_PATH, (_match, name: string) => `<tmp>/${name.replace(/-[A-Za-z0-9]{6}$/, "-*")}`);
 }
 
+/**
+ * A child's output as M2 quotes it into a finding (GitLab #3432): the audited folders in every spelling, written
+ * relativizeRunPaths's way, then the home folder as `~`. A `file://` URL is read as its path. Applied before any cut.
+ */
+export function relativizeChildOutput(output: string, targetRoot: string, checkoutRoot?: string): string {
+  const paths = output.replace(/file:\/\/(?=\/)/g, "");
+  const out = relativizeRunPaths(paths, pathSpellings(targetRoot), checkoutRoot === undefined ? undefined : pathSpellings(checkoutRoot));
+  const home = rootPattern(pathSpellings(homedir()));
+  return home ? out.replace(home, "~") : out;
+}
+
 /** `value` with every string in it (not its keys) written by relativizeRunPaths, so a document holds no operator path. */
 export function relativizeRunPathsDeep<T>(value: T, targetRoot?: PathRoots, checkoutRoot?: PathRoots, options: RunPathOptions = {}): T {
   if (typeof value === "string") return relativizeRunPaths(value, targetRoot, checkoutRoot, options) as T;
