@@ -341,7 +341,7 @@ describe("a barrel import moved to another file does not read as fixed (#3334)",
   });
 });
 
-const IMPORT_LOST = "an import this check follows no longer resolves on this run";
+const IMPORT_LOST = "an import this check follows does not resolve on this run";
 const ENV_UNCOUNTED = "this check does not count import.meta.env reads under the detected framework";
 
 /** The first finding of `taxonomy` the owning engine or producer raises on `files`. */

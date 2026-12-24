@@ -72,8 +72,7 @@ const NOT_THIS_FILE = "this file is not among those this check reads on this run
 const NEXT_UNSETTLED = "the Next version this check depends on could not be settled from the package.json files";
 const LIBRARY_UNDECLARED = "no package.json declares a library this check depends on, and it reports only when one does";
 
-const IMPORT_LOST = "an import this check follows no longer resolves on this run";
-// PROPOSED wording, not yet approved by an operator (GitLab #3389).
+const IMPORT_LOST = "an import this check follows does not resolve on this run";
 const IMPORT_UNREAD = "an import this check follows points to a file this check does not read";
 const importReasons = (gaps: ReadonlySet<ImportGap>): string[] => [...gaps].sort().map((gap) => (gap === "unread" ? IMPORT_UNREAD : IMPORT_LOST));
 const ENV_UNCOUNTED = "this check does not count import.meta.env reads under the detected framework";
