@@ -79,6 +79,8 @@ const UNREAD_PHRASES = {
   "server-error": "the server answered with an error of its own",
   "rate-limit": "the request was rate limited",
   uninspected: "the refusal did not show that the upload was inspected",
+  "control-refused": "an upload of an acceptable file was refused as well",
+  unreadable: "the answer could not be read",
 } as const;
 export type UnreadCause = keyof typeof UNREAD_PHRASES;
 const UNREAD_IDS = Object.keys(UNREAD_PHRASES) as UnreadCause[];
