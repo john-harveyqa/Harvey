@@ -1906,7 +1906,12 @@ export function nextVersionSettled(files: SourceInput[], file: string): boolean 
   const manifests = files.filter((f) => /(^|\/)package\.json$/.test(f.path));
   const owners = manifests.filter((m) => file.startsWith(m.path.slice(0, -"package.json".length))).sort((a, b) => b.path.length - a.path.length);
   const read = (m: SourceInput): { name?: string; needs: string[] } => {
-    const pkg = JSON.parse(m.text) as Record<string, unknown> | null;
+    let pkg: Record<string, unknown> | null = null;
+    try {
+      pkg = JSON.parse(m.text) as Record<string, unknown> | null;
+    } catch {
+      // A manifest that does not parse has already unsettled the version above.
+    }
     const needs = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].flatMap((section) => Object.keys((pkg?.[section] as object | undefined) ?? {}));
     return { name: typeof pkg?.name === "string" ? pkg.name : undefined, needs };
   };
