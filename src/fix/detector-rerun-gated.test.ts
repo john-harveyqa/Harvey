@@ -14,7 +14,7 @@ import type { Finding } from "../findings.js";
 import { detectEnvSchemaFindings } from "../scan/env-schema.js";
 import type { TargetFramework } from "../scan/framework-detect.js";
 import { MECHANICAL_DETECTORS } from "../scan/mechanical-detector-registry.js";
-import { ProducerReplay } from "./detector-rerun.js";
+import { ProducerReplay, rerunDetector } from "./detector-rerun.js";
 import { runGate, type GateStatus } from "./gate.js";
 import { AST_ENGINES, PRODUCER_GATES, rerunOwner } from "./rerun-engines.js";
 
@@ -281,6 +281,32 @@ it("follows a long chain of dependent packages without overflowing the stack (#3
     }));
   expect(nextVersionSettled(chain({ next: "15.0.0" }), "p0/x.tsx")).toBe(true);
   expect(nextVersionSettled(chain({}), "p0/x.tsx")).toBe(false);
+});
+
+describe("a removed import closes where the check ran, whatever else still imports a barrel (#3334)", () => {
+  const second = 'import { LineChart } from "recharts";\nexport default function C() { return <LineChart /> }\n';
+  const at = (extra: Files, code = barrel): Files => ({ "package.json": pkg({ next: "13.4.0" }), "app/page.tsx": code, "app/chart.tsx": second, ...extra });
+  const found = (taxonomyFile: string) => perf("next")(sources(at({}))).find((f) => f.taxonomy === "M7 — Unoptimized barrel import" && f.location.startsWith(taxonomyFile))!;
+
+  it.each<[string, Files]>([
+    ["a template package.json that does not parse", { "templates/app/package.json": "{{ name }}" }],
+    ["an unrelated project overriding its own next", { "docs/package.json": pkg({ next: "15.0.0" }, { overrides: { next: "15.0.0" } }) }],
+    ["a sibling with an unreadable optional next", { "apps/b/package.json": JSON.stringify({ optionalDependencies: { next: "latest" } }) }],
+  ])("beside %s", async (_name, unrelated) => {
+    const fixed = at(unrelated, nothing);
+    expect((await runGate([found("app/page.tsx")], tree(fixed))).results[0]!.status).toBe("resolved");
+    expect((await runGate([found("app/page.tsx"), found("app/chart.tsx")], tree(fixed))).results.map((r) => r.status)).toEqual(["resolved", "persistent"]);
+    // Called as src/fix/interactive.ts calls it: no delivered report.
+    expect(await rerunDetector(found("app/page.tsx"), tree(fixed))).toMatchObject({ fired: false, output: "clean at app/page.tsx" });
+    // The config fix (GitLab #3406).
+    const configured = at({ ...unrelated, "next.config.js": 'module.exports = { experimental: { optimizePackageImports: ["lucide-react"] } };\n' });
+    expect((await runGate([found("app/page.tsx")], tree(configured))).results[0]!.status).toBe("resolved");
+  });
+
+  it("withholds a lone re-run beside any other barrel import where the check was silent everywhere", async () => {
+    const dropped = { ...at({}, nothing), "package.json": vite };
+    expect(await rerunDetector(found("app/page.tsx"), tree(dropped))).toMatchObject({ fired: false, notRun: expect.stringContaining("the Next version this check depends on could not be settled") });
+  });
 });
 
 // The import leaves the finding's file for a new one. Silence at the old file is not a fix in any of these states.

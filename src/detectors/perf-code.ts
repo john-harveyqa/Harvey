@@ -2011,9 +2011,14 @@ function configOptimizesPackage(files: SourceInput[], pkg: string): boolean {
   );
 }
 
+// The barrel check reads the source files only for a readable `next` below the 13.5 floor.
+const barrelFloorReached = (lowest: [number, number] | undefined): lowest is [number, number] => lowest !== undefined && belowBarrelFloor(lowest);
+
+export const barrelCheckRan = (files: SourceInput[]): boolean => barrelFloorReached(lowestNextVersion(files).lowest);
+
 function detectUnoptimizedBarrelImports(files: SourceInput[], sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
   const { lowest: nextVersion, unread, otherRead } = lowestNextVersion(files);
-  const belowFloor = nextVersion !== undefined && belowBarrelFloor(nextVersion);
+  const belowFloor = barrelFloorReached(nextVersion);
   const checkedOn = belowFloor ? nextVersion.join(".") : undefined;
   const findings: Finding[] = Object.entries(unread).flatMap(([cause, paths]) =>
     paths.length ? [unreadNextVersionRow(cause as UnreadCause, paths, checkedOn, otherRead)] : [],

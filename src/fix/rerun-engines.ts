@@ -19,7 +19,7 @@
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectAppRouterFindings, isPagesRouterOnly, owningWorkspace } from "../detectors/app-router.js";
-import { detectPerfCodeFindings, nextVersionSettled, perfApplicationCodeFiles, perfSyncIoCandidateFiles, reactCompilerEnabled } from "../detectors/perf-code.js";
+import { barrelCheckRan, detectPerfCodeFindings, nextVersionSettled, perfApplicationCodeFiles, perfSyncIoCandidateFiles, reactCompilerEnabled } from "../detectors/perf-code.js";
 import { leadingDirective, parse } from "../detectors/common.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { notAssessedCheckNote, type BoundaryAdapter, type M9Check } from "../detectors/boundary-model.js";
@@ -95,8 +95,10 @@ const barrelGate: Gate = ({ taxonomy, file, emitted, sources, delivered }) => {
   const settled = nextVersionSettled(sources, file);
   // A not-run row withholds whatever the code says: no file was read, so a moved import could not be seen.
   if (rows.length > 0) return settled ? rows : [...rows, NEXT_UNSETTLED];
-  if (settled) return [];
-  // No row, yet the check may be silent for every file: read them all as an old app would.
+  // Where the check ran, silence at the file is evidence and possibleMoves sees an import that reappears elsewhere.
+  if (settled || barrelCheckRan(sources)) return [];
+  // No row and no version below the floor, so the check was silent for every file: read them all as an old app would.
+  // An empty delivered list (a lone re-run) lists nothing elsewhere, so a barrel import in any file withholds.
   const code = sources.filter((s) => !/(^|\/)(package\.json|next\.config\.[cm]?[jt]s)$/.test(s.path));
   const listed = new Set(delivered.filter((d) => d.taxonomy === taxonomy).map((d) => fileOfLocation(d.location)));
   listed.delete(file);
