@@ -385,6 +385,80 @@ describe("an upload the server refused before inspecting it reaches the M2 cover
   });
 });
 
+// GitLab #2977: no M2 finding location carries a folder of the operator's machine, followed to the findings, SARIF and HTML of a
+// tree reached through a linked prefix. Every stand-up here fails to boot or migrate, prunes a dependency and fails the client's suite, so
+// each finding dynamic-validate builds from a folder is in the document.
+describe("M2 finding locations are named against the audited tree (GitLab #2977)", () => {
+  const linkedTree = (folders: readonly string[]): { real: string; target: string; artifacts: string } => {
+    const real = realpathSync(scratch());
+    const link = join(realpathSync(scratch()), "linked");
+    for (const folder of folders) mkdirSync(join(real, folder, "supabase", "migrations"), { recursive: true });
+    symlinkSync(real, link);
+    return { real, target: link, artifacts: scratch() };
+  };
+  const failing = (migrates: boolean): StandUpRunner => ({
+    standUpDb: () => (migrates ? { ok: true, output: "", scopeRows: identityRows } : { ok: false, output: "syntax error", migrationApplyFailed: true }),
+    runApp: () => ({ ok: false, output: "no dev script", prunedDeps: [{ name: "x", spec: "1", reason: "private" }] }),
+    pentest: () => ({ ok: true, findings: [], output: "" }),
+    clientSuite: () => ({ ok: false, output: "1 failed" }),
+  });
+  const clientSuite = { present: true, detail: "test:security", command: "test:security" };
+
+  // `tree` names a location that is not a finding's to carry: the machine folders, in either spelling.
+  const delivered = async (tree: { real: string; target: string; artifacts: string }) => {
+    const { row, result } = await m2Row(tree.target, tree.artifacts);
+    expect(row.reason).not.toContain("not evidence THIS target's M2 ran");
+    const ctx = auditContext(tree.target, tree.artifacts);
+    const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, meta);
+    const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }));
+    const html = await renderedHtml(result, ctx);
+    for (const text of [JSON.stringify(document.findings), sarif, html]) {
+      expect(text).not.toContain(tree.real);
+      expect(text).not.toContain(tree.target);
+    }
+    return Object.fromEntries(document.findings.filter((f) => f.id.startsWith("M2-")).map((f) => [f.id, f.location]));
+  };
+
+  it("one project: a booting failure, pruned dependencies and a failed client suite", async () => {
+    const tree = linkedTree(["."]);
+    const migrationDirs = [join(tree.target, "supabase", "migrations")];
+    const one = { ...layout(), migrationDirs };
+    runDynamicValidation({ targetDir: tree.target, layout: one, plan: plan(), artifactsDir: tree.artifacts, now, runner: failing(true), clientSuite });
+    const locations = await delivered(tree);
+    expect(locations).toMatchObject({ "M2-APP-ROUTE-COVERAGE": ".", "M2-DEPPRUNE-00": "package.json", "M2-CLIENT-SUITE": ".", "M2-SCOPE-RECONSTRUCTION": "." });
+  });
+
+  it("one project whose migrations do not apply", async () => {
+    const tree = linkedTree(["."]);
+    runDynamicValidation({ targetDir: tree.target, layout: { ...layout(), migrationDirs: [join(tree.target, "supabase", "migrations")] }, plan: plan(), artifactsDir: tree.artifacts, now, runner: failing(false) });
+    expect(await delivered(tree)).toMatchObject({ "M2-PROVISION-MIGRATE": "." });
+  });
+
+  it.each([["forward", false], ["reversed", true]])("several projects in one run, %s: each is named by its encoded folder in the tree", async (_order, reversed) => {
+    const folders = ["apps/my app", "apps/b"];
+    const tree = linkedTree(folders);
+    const ordered = reversed ? [...folders].reverse() : folders;
+    runMultiProjectDynamicValidation({
+      targetDir: tree.target,
+      layout: { ...layout(), migrationDirs: ordered.map((folder) => join(tree.target, folder, "supabase", "migrations")) },
+      artifactsDir: tree.artifacts,
+      now,
+      makeProject: () => ({ runner: failing(true), clientSuite, stop: () => {} }),
+    });
+    const locations = await delivered(tree);
+    for (const [slug, name] of [["apps-my-app", "apps/my%20app"], ["apps-b", "apps/b"]]) {
+      expect(locations[`M2-APP-ROUTE-COVERAGE-${slug}`]).toBe(`${name}: ${name}`);
+      expect(locations[`M2-DEPPRUNE-00-${slug}`]).toBe(`${name}: ${name}/package.json`);
+      expect(locations[`M2-CLIENT-SUITE-${slug}`]).toBe(`${name}: ${name}`);
+      expect(locations[`M2-SCOPE-RECONSTRUCTION-${slug}`]).toBe(`${name}: ${name}`);
+    }
+    // The audited tree reaches the scope statement, so a project's folders are named against it and not against the project.
+    const ledger = JSON.parse(readFileSync(join(tree.artifacts, "M2.pass.json"), "utf8")).findings.find((f: Finding) => f.id === "M2-SCOPE-RECONSTRUCTION-apps-my-app").evidence;
+    expect(ledger).toContain("replayed:   apps/my%20app/supabase/migrations");
+    expect(ledger).not.toContain("the folder this stand-up was given");
+  });
+});
+
 describe("each surface family's own probe outcome decides, not the ledger row it was stood up with (GitLab #3002)", () => {
   const families = M2_REQUIRED_FAMILIES.map(({ id, label }) => [id, label] as const);
 
