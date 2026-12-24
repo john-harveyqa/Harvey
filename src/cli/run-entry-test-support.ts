@@ -4,7 +4,7 @@
 import { vi } from "vitest";
 
 class Exit extends Error {
-  constructor(readonly code: number) { super(`process.exit(${code})`); }
+  constructor(readonly code: number) { super(`the entry exited ${code}`); }
 }
 
 interface EntryRun { code: number; out: string; err: string }
