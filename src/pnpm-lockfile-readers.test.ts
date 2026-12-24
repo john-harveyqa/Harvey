@@ -19,6 +19,7 @@ const REVIEWED: Record<string, string> = {
   "sbom.ts#(module): parseYaml(text)": "asks whether a lockfile is empty; a second document makes the parse throw, and the caller answers that it is not proven empty",
   "sbom.ts#pnpmLockfileDocuments: parseAllDocuments(plain)": "the splitter itself",
   "sbom.ts#pnpmRanges: parseYaml(text)": "called once, by parsePnpmLock, with the project document",
+  "scan/importer-declarations.ts#pnpmSettings: parseYaml(workspace)": "pnpm-workspace.yaml, not the lockfile",
   "workspaces.ts#parseWorkspaceGlobs: parseYaml(text)": "pnpm-workspace.yaml, not the lockfile",
 };
 
