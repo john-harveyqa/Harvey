@@ -359,7 +359,7 @@ module.exports.again = run;
 describe("reach of a left-out member link (#3316)", () => {
   const link = "packages/web/node_modules/@repo/ui";
   const add: SourceInput = { path: "src/add.ts", text: `export const add = () => 1;` };
-  const project = { testCommand: ["node", "--test"], manifest: { scripts: { test: "vitest run" } }, paths: ["package.json", "src/add.ts", "src/add.test.ts"], thirdParty: (_: string, name: string) => name === "vitest" };
+  const project = { testCommand: ["node", "--test"], manifest: { scripts: { test: "vitest run" } }, paths: ["package.json", "src/add.ts", "src/add.test.ts"], thirdParty: (_: string, name: string) => name === "vitest" || name === "proxyquire" };
   const reach = (test: string, over: Partial<typeof project> = {}, extra: SourceInput[] = []) =>
     linksReachedByTests(["src/add.test.ts"], [add, { path: "src/add.test.ts", text: test }, ...extra], [link], { ...project, ...over });
 
