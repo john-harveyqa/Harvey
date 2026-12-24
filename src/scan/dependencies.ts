@@ -1453,7 +1453,8 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
       const refused = project === "" && env === undefined;
       const importers = refused ? [...text.matchAll(/^importers:\s*\n([\s\S]*?)(?=^[^\s<=>]|$(?![\s\S]))/gm)].map((section) => section[1]).join("")
         : /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(project)?.[1] ?? "";
-      for (const match of importers.matchAll(/^ {2}['"]?([^'"\n]+?)['"]?:\s*$/gm)) workspaceSources.set(join(dirname(path), match[1]!, "package.json"), path);
+      // Nothing is compared against a refused file, so there an importer written inline (`apps/a: {}`) counts as well.
+      for (const match of importers.matchAll(refused ? /^ {2}['"]?([^'"\n]+?)['"]?:(?:\s.*)?$/gm : /^ {2}['"]?([^'"\n]+?)['"]?:\s*$/gm)) workspaceSources.set(join(dirname(path), match[1]!, "package.json"), path);
     } else if (basename(path) === "package-lock.json") {
       try {
         const raw = JSON.parse(text) as { packages?: Record<string, unknown> };

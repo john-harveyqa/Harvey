@@ -118,6 +118,7 @@ describe("a two-document pnpm lockfile in the delivered report (GitLab#3367)", (
 
   const unidentified: [string, string][] = [
     ["three documents", `${written}\n---\n${projectDocument}`],
+    ["three documents and an importer written {}", `${written}\n---\n${projectDocument}`.replace(/ {2}packages\/lib:\n(?: {4}.*\n)+/g, "  packages/lib: {}\n")],
     ["two project documents", `---\n${projectDocument}\n---\n${projectDocument}`],
     ["pnpm's own document that does not parse", `---\n${envDocument}\n  bad: [\n---\n${projectDocument}`],
     ["a project document that does not parse", `${written}\nbad: [\n`],
@@ -142,6 +143,27 @@ describe("a two-document pnpm lockfile in the delivered report (GitLab#3367)", (
   it("keeps the no-lockfile row for a manifest a refused file does not name", async () => {
     const report = await delivered(`${written}\n---\n${projectDocument}`.replaceAll("  packages/lib:", "  packages/other:"));
     expect(lockfileRows(report.ids)).toEqual(["SUP-NO-LOCKFILE-packages/lib/package.json"]);
+  });
+
+  // GitLab #3322's inline importer, in the project's document of two.
+  it.each([["minimist", "1.2.5"], ["lodash", "4.17.11"], ["never-locked", "1.0.0"]])("judges an importer written {} that declares %s as its one-document control does", async (name, range) => {
+    const inline = projectDocument.replace(/ {2}packages\/lib:\n(?: {4}.*\n)+/, "  packages/lib: {}\n");
+    expect(inline).not.toBe(projectDocument);
+    const lib = { ...LIB, dependencies: { [name]: range } };
+    const rows = async (lockfile: string) => {
+      const { document, ids } = await delivered(lockfile, manifest, lib);
+      expect(lockfileRows(ids)).toEqual([`SUP-LOCKFILE-DRIFT-packages/lib/package.json#${name}`]);
+      return document.findings.filter(({ id }) => /^SUP-(?:LOCKFILE|NO-LOCKFILE)/.test(id)).map(({ id, title, evidence, impact, fix }) => ({ id, title, evidence, impact, fix }));
+    };
+    expect(await rows(`---\n${envDocument}\n---\n${inline}`)).toEqual(await rows(inline));
+  });
+
+  it("does not take pnpm's own package for the one an importer selects", async () => {
+    const entry = { dir: "", name: "is-number", specifiers: ["7.0.0"] };
+    const lockfile = written.replace("      lodash:\n", "      is-number:\n        specifier: 7.0.0\n        version: 7.0.0\n      lodash:\n");
+    expect(lockfile).not.toBe(written);
+    expect(lockfileImporters("pnpm-lock.yaml", lockfile).recordFor(entry, [])).toEqual({ state: "recorded" });
+    expect(lockfileImporters("pnpm-lock.yaml", lockfile).recordFor({ dir: "", name: "ms", specifiers: ["^2.1.3"] }, [])).toEqual({ state: "recorded", packaged: true });
   });
 
   const asOneDocument: [string, string][] = [
@@ -205,7 +227,7 @@ describe("the readers of a pnpm lockfile agree on the project's document (GitLab
 
   it("answers an importer's declaration and covers its manifest from the project document", () => {
     const records = lockfileImporters("pnpm-lock.yaml", written);
-    expect(records.recordFor({ dir: "", name: "ms", specifiers: ["^2.1.3"] }, ["2.1.3"])).toEqual({ state: "recorded", copy: "2.1.3" });
+    expect(records.recordFor({ dir: "", name: "ms", specifiers: ["^2.1.3"] }, ["2.1.3"])).toEqual({ state: "recorded", copy: "2.1.3", packaged: true });
     expect(records.recordFor({ dir: "", name: "is-number", specifiers: ["7.0.0"] }, ["7.0.0"])).toMatchObject({ state: "unrecorded", unlisted: true });
     const dir = target(written);
     const inventory = inventoryOsvInputs(dir);
