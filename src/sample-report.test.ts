@@ -22,6 +22,8 @@ import { companionPhrase, sampleHeadline, sampleShownSentence } from "./sample-p
 import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 import { conservationIntegrityErrors } from "../report-template/dispositions.mjs";
 import { readEntriesSafe } from "./fs-walk.js";
+import { engagementEffectiveness } from "./effectiveness-engagement.js";
+import { buildEffectivenessSection, effectivenessHeadline } from "./effectiveness-report.js";
 import {
   ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, CREDENTIAL_SHAPES, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine, sampleConservation, SAMPLE_LEDGER_ROW, SAMPLE_NOTICES_ROW, machinePaths, MACHINE_ROOTS, MACHINE_ROOT_DIRECTORIES, neutralCaptureProblems, neutralRootProblems, NEUTRAL_ROOT, OUTSIDE_NEUTRAL_ROOT, pathRulesOf, pathRuleProblems, unlistedCandidates, generation, writeCapture,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
@@ -65,6 +67,8 @@ function lazily<T extends object>(make: () => T): T {
   });
 }
 const evidence = lazily(() => sampleEvidence(fileURLToPath(ROOT)));
+// The section a run of this checkout attaches (GitLab #3336): a run a capture is taken from holds one, and the committed capture predates it.
+const effectiveness = lazily(() => engagementEffectiveness());
 const problems = (m: SampleManifest = manifest, c: SampleCapture = capture, e = evidence) => sampleProblems(m, c, e);
 const firstRow = (predicate: (row: SampleCapture["rows"][number]) => boolean) => capture.rows.findIndex(predicate);
 
@@ -401,6 +405,59 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     const local = journeyCoverageNotAssessed("journey-grader-failed", "The journey grader exited non-zero", "MEASURED", "pnpm grade-journeys --target /Users/someone/targets/sample-app");
     expect(problems(manifest, { ...capture, journeyCoverage: local }).join("\n")).toMatch(/sample\.findings\.journeyCoverage\.falsifier: public text carries a local filesystem path/);
   });
+
+  // GitLab #3336: the capture carries the source run's effectiveness section, as it does the Journey Coverage record.
+  const otherRun = (c: SampleCapture): SampleCapture => ({ ...c, engagement: { ...c.engagement, sha256: "0".repeat(64) } });
+  const missing = "capture: the source run's delivered effectiveness section is missing; re-run the audit and capture again";
+
+  it("refuses a capture without the delivered effectiveness section, except the one source run made before it", () => {
+    expect(capture.effectiveness).toBeUndefined();
+    expect(problems()).not.toContain(missing);
+    expect(problems(manifest, otherRun(capture))).toContain(missing);
+    expect(problems(manifest, otherRun({ ...capture, effectiveness: effectiveness }))).not.toContain(missing);
+    expect(problems(manifest, { ...capture, effectiveness: buildEffectivenessSection(undefined) })).toContain(missing);
+  });
+
+  it("carries the section into the document and the report, every module and row, and holds the PDF to it", () => {
+    const attempt = generation(manifest, otherRun({ ...capture, effectiveness: effectiveness }), evidence);
+    if ("problems" in attempt) throw new Error(attempt.problems.slice(0, 5).join("\n"));
+    const made = JSON.parse(attempt.outputs.findings) as FindingsDocument;
+    expect(made.effectiveness?.state).toBe("delivered");
+    if (made.effectiveness?.state !== "delivered" || effectiveness.state !== "delivered") throw new Error("unreachable");
+    expect(made.effectiveness.rows.map((row) => [row.id, row.state])).toEqual(effectiveness.rows.map((row) => [row.id, row.state]));
+    expect(made.effectiveness.cells).toEqual(effectiveness.cells);
+    // The reasons are the run's; only tracker references are dropped, which the client view never prints.
+    for (const [i, row] of made.effectiveness.rows.entries()) expect(effectivenessHeadline(row)).toBe(effectivenessHeadline(effectiveness.rows[i]!));
+    expect(attempt.outputs.findings).not.toMatch(/(?:GitLab|GitHub) ?#\d/);
+    const html = buildHtml(made, {}, { publicSample: true });
+    for (const module of AUDIT_MODULES) expect(html).toContain(`data-effectiveness-module="${module}"`);
+    const rendered = [...html.matchAll(/<section class="effectiveness[^"]*"[^>]*>([\s\S]*?)<\/section>/g)].map((match) => match[1]).join(" ");
+    expect(rendered).not.toMatch(/harvey-tsx|pnpm |GitLab ?#/);
+    // A PDF of a document without the section lacks every row of this one.
+    const without = pdfProblems("", made).filter((problem) => problem.includes("effectiveness"));
+    expect(without).toHaveLength(AUDIT_MODULES.length + made.effectiveness.rows.length);
+    expect(pdfProblems("", document).filter((problem) => problem.includes("effectiveness"))).toEqual([]);
+  });
+
+  it("states the gap for all ten modules in the committed sample, whose capture predates the section", () => {
+    expect(document.effectiveness).toBeUndefined();
+    const html = buildHtml(document, {}, { publicSample: true });
+    expect(html).toContain("This document carries no effectiveness record.");
+    for (const module of AUDIT_MODULES) expect(html).toMatch(new RegExp(`<li data-effectiveness-module="${module}">[^<]*: not assessed at any tier in this section\\.`));
+  });
+
+  it("capture refuses a run whose document holds no delivered effectiveness section, and keeps the one it holds", () => {
+    const run = {
+      meta: document.meta, findings: capture.rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
+      auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
+      conservation: { produced: capture.rows.length, unaccounted: 0 },
+    } as unknown as FindingsDocument;
+    const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: () => [], filesUnder: () => [], kinds: evidence.kinds };
+    const held = { ...manifest, selection: { ...manifest.selection, withheld: [], setAside: [] } };
+    expect(() => captureSample(held, run, source)).toThrow("carries no delivered effectiveness section (the field is absent)");
+    expect(() => captureSample(held, { ...run, effectiveness: buildEffectivenessSection(undefined) }, source)).toThrow("(effectiveness-field-absent)");
+    expect(captureSample(held, { ...run, effectiveness: effectiveness }, source).effectiveness).toEqual(effectiveness);
+  });
 });
 
 function sortedKeys(value: unknown): unknown {
@@ -535,7 +592,7 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     // The committed sample withholds nothing, so a kind is held back here and the sample is built again.
     const rows = capture.rows;
     const run = {
-      meta: document.meta, findings: rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
+      meta: document.meta, findings: rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage, effectiveness,
       auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
       conservation: { produced: rows.length, unaccounted: 0 },
     } as unknown as FindingsDocument;
@@ -660,7 +717,7 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     const shown = rows.find((row) => row.kind === baseRow.kind)!.finding;
     const run = {
       meta: document.meta, findings: [...rows.map((row) => row.finding), { ...clone(shown), id: "Z-OFF", location: "(bundle)", severity: "Critical" as const }, ...(shown.severity === "Critical" ? [] : [])],
-      coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
+      coverage: capture.coverage, journeyCoverage: capture.journeyCoverage, effectiveness,
       auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
       conservation: { produced: rows.length + 1, unaccounted: 0 },
     } as unknown as FindingsDocument;
@@ -674,7 +731,7 @@ describe("capture picks one finding per kind by a rule that does not depend on t
   it("turns a run into the committed rows, and refuses a withheld kind the run did not produce", () => {
     const rows = capture.rows;
     const run = {
-      meta: document.meta, findings: rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
+      meta: document.meta, findings: rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage, effectiveness,
       auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
       conservation: { produced: rows.length, unaccounted: 0 },
     } as unknown as FindingsDocument;
@@ -730,7 +787,7 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     { ...clone(row.finding), id: `${tag}-3`, location: `${row.files[0]!.path}:902`, severity: "Watch" },
   ];
   const run = (findings: Finding[]) => ({
-    meta: document.meta, findings, coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
+    meta: document.meta, findings, coverage: capture.coverage, journeyCoverage: capture.journeyCoverage, effectiveness,
     auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
     conservation: { produced: findings.length, unaccounted: 0 },
   }) as unknown as FindingsDocument;
@@ -1009,7 +1066,7 @@ describe("the sample states what the run measured for mutation, readiness, built
     rows: [{ id: "M5-DUPLICATE", disposition: "deduped", count: 98, reason: "A byte-identical repeat of a finding the run delivered once.", modules: ["M5"] }, { id: "M8-BUDGET", disposition: "within-budget", count: 10, reason: "A measurement the run found inside the budget the engagement states.", modules: ["M8"] }],
   };
   const run = (blocks: object) => ({
-    meta: document.meta, findings: capture.rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage, ...blocks,
+    meta: document.meta, findings: capture.rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage, effectiveness, ...blocks,
     auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
     conservation,
   }) as unknown as FindingsDocument;

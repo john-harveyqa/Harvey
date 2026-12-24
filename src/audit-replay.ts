@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule, type EngagementEnv } from "./audit-coverage.js";
 import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS } from "./audit-pass-artifact.js";
 import { runAudit, toOutcome, type AuditRunResult, type ModuleRunner, type ProbeReport, type ProbeResult } from "./audit-runner.js";
+import { validateEffectivenessSectionV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import type { ReportMeta, TestQuality } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -31,6 +32,8 @@ export interface AuditReplayBinding {
   engine: { revision: string; sha256: string };
   effectiveConfig: Record<string, unknown>;
   configSha256: string;
+  /** SHA-256 of the retained effectiveness section (GitLab #3336). Every receipt seals the binding, so a bundle that declares it cannot lose or swap the member and read as one that never had it. */
+  effectivenessSha256?: string;
 }
 
 export interface AuditEvidenceInput {
@@ -99,6 +102,7 @@ interface AuditReplayManifest {
   sbom?: FileReceipt;
   readiness?: { artifact: RetainedByteReference; bindings?: ReadinessDeliveryBindingsV1 };
   builtBundle?: RetainedBuiltBundleV1;
+  effectiveness?: RetainedByteReference;
   meta?: ReportMeta;
   sha256: string;
 }
@@ -519,6 +523,25 @@ function readBuiltBundle(dir: string, input: RetainedBuiltBundleV1 | undefined, 
   return { original, retained, ownership: { module: "M1" as const, surface: "built-client-assets" as const, wholeModule: false as const, ownerReceiptIds } };
 }
 
+/** The run's effectiveness section as the text a bundle retains. */
+export const effectivenessCarrier = (section: EffectivenessSectionV1): string => `${JSON.stringify(section, null, 2)}\n`;
+export const effectivenessCarrierSha256 = (carrierJson: string): string => digest(carrierJson);
+
+function parseRetainedEffectiveness(carrierJson: string): EffectivenessSectionV1 {
+  const section = JSON.parse(carrierJson) as unknown;
+  const problems = validateEffectivenessSectionV1(section);
+  if (problems.length) throw new Error(`Retained effectiveness section is invalid: ${problems.join("; ")}`);
+  return section as EffectivenessSectionV1;
+}
+
+/** The member and the binding's declaration stand or fall together; only a bundle with neither predates the section. */
+function assertEffectivenessDeclared(declared: string | undefined, member: string | undefined): void {
+  if (declared === member) return;
+  if (member === undefined) throw new Error("The retained effectiveness section was dropped: the bundle's binding declares one and no member holds it");
+  if (declared === undefined) throw new Error("The retained effectiveness section is not the run's: the bundle's binding declares none");
+  throw new Error("The retained effectiveness section was edited: it differs from the digest the bundle's binding declares");
+}
+
 export function writeAuditReplayBundle(dir: string, input: {
   binding: AuditReplayBinding;
   scopes: AuditEvidenceScope[];
@@ -526,6 +549,8 @@ export function writeAuditReplayBundle(dir: string, input: {
   meta?: ReportMeta;
   sbomPath?: string;
   readiness?: AuditReplayReadinessInput;
+  /** The text `effectivenessCarrier` wrote; `binding.effectivenessSha256` declares its digest. */
+  effectiveness?: string;
   /** Absent keeps the known v1 transport. Fresh callers supply an explicit available/NA member. */
   builtBundle?: AuditReplayBuiltBundleInputV1;
   now?: number;
@@ -583,12 +608,16 @@ export function writeAuditReplayBundle(dir: string, input: {
   const builtBundle = preparedBuiltBundle?.retained;
   if (builtBundle === undefined) assertBuiltBundleOwnership(undefined, readiness, retainedPasses);
   const sbom = input.sbomPath ? stageRaw(input.sbomPath, rawWrites).ref : undefined;
+  if (input.effectiveness !== undefined) parseRetainedEffectiveness(input.effectiveness);
+  const effectiveness = input.effectiveness === undefined ? undefined : typedTextReference(input.effectiveness);
+  assertEffectivenessDeclared(input.binding.effectivenessSha256, effectiveness?.sha256);
   const manifest = sealManifest({
     schemaVersion: builtBundle === undefined ? 1 : 2, binding: input.binding, generatedAt, scopes: input.scopes, receipts,
     ...(input.meta ? { meta: input.meta } : {}),
     ...(sbom ? { sbom } : {}),
     ...(readinessRef === undefined ? {} : { readiness: readinessRef }),
     ...(builtBundle === undefined ? {} : { builtBundle }),
+    ...(effectiveness === undefined ? {} : { effectiveness }),
   });
   const manifestBytes = `${JSON.stringify(manifest, null, 2)}\n`;
   if (builtBundle?.imports?.some((lineage) => lineage.manifestSha256 === digest(manifestBytes))) throw new Error("Built-bundle import lineage cannot reference its new manifest");
@@ -598,6 +627,7 @@ export function writeAuditReplayBundle(dir: string, input: {
   for (const { path, bytes } of receiptWrites) writeFileSync(join(output, path), bytes);
   if (readinessRef !== undefined) writeTypedText(output, input.readiness!.carrierJson);
   for (const text of preparedBuiltBundle?.texts ?? []) writeTypedText(output, text);
+  if (input.effectiveness !== undefined) writeTypedText(output, input.effectiveness);
   const path = join(output, "audit-replay.json");
   writeFileSync(path, manifestBytes);
   return path;
@@ -620,7 +650,7 @@ export function readAuditReplayBundle(dir: string, target: string, options: Audi
   const manifestBytes = readFileSync(join(dir, "audit-replay.json"));
   if (options.expectedManifestSha256 !== undefined && (!/^[a-f0-9]{64}$/.test(options.expectedManifestSha256) || digest(manifestBytes) !== options.expectedManifestSha256)) throw new Error("Replay manifest differs from independently retained byte pin");
   const manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes)) as AuditReplayManifest;
-  closed(manifest, ["schemaVersion", "binding", "generatedAt", "scopes", "receipts", "sha256", ...(manifest?.schemaVersion === 2 ? ["builtBundle"] : [])], ["sbom", "readiness", "meta"]);
+  closed(manifest, ["schemaVersion", "binding", "generatedAt", "scopes", "receipts", "sha256", ...(manifest?.schemaVersion === 2 ? ["builtBundle"] : [])], ["sbom", "readiness", "meta", "effectiveness"]);
   const { sha256, ...body } = manifest;
   if (![1, 2].includes(manifest.schemaVersion) || objectDigest(body) !== sha256 || !Array.isArray(manifest.scopes) || !Array.isArray(manifest.receipts)) throw new Error("Tampered or unsupported replay manifest");
   if (Object.hasOwn(manifest, "meta") && (!manifest.meta || typeof manifest.meta !== "object" || Array.isArray(manifest.meta))) throw new Error("Malformed retained engagement metadata");
@@ -631,6 +661,9 @@ export function readAuditReplayBundle(dir: string, target: string, options: Audi
   if (actual.engine.sha256 !== manifest.binding.engine.sha256) throw new Error("Replay engine/producer version mismatch; use the producing engine or explicitly rebind verified raw evidence");
   if (actual.configSha256 !== manifest.binding.configSha256 || objectDigest(manifest.binding.effectiveConfig) !== manifest.binding.configSha256) throw new Error("Replay effective configuration mismatch");
   const { delivery: readiness, retained: retainedReadiness } = readReadiness(dir, manifest.readiness);
+  assertEffectivenessDeclared(manifest.binding.effectivenessSha256, manifest.effectiveness?.sha256);
+  const effectivenessJsonText = manifest.effectiveness === undefined ? undefined : readTypedText(dir, manifest.effectiveness);
+  const effectiveness = effectivenessJsonText === undefined ? undefined : parseRetainedEffectiveness(effectivenessJsonText);
   manifest.scopes.forEach(assertScope);
   if (new Set(manifest.scopes.map(scopeKey)).size !== manifest.scopes.length) throw new Error("Replay plan repeats a scope identity");
   const retainedPasses: RetainedPass[] = [];
@@ -654,7 +687,7 @@ export function readAuditReplayBundle(dir: string, target: string, options: Audi
   const manifestSha256 = digest(manifestBytes);
   if (retainedBuiltBundle?.imports?.some((lineage) => lineage.manifestSha256 === manifestSha256)) throw new Error("Built-bundle import lineage cannot reference its own manifest");
   const sbom = Object.hasOwn(manifest, "sbom") ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readRaw(dir, manifest.sbom!))) as unknown : undefined;
-  return { dir, manifest, receipts, selection: selectReceipts(manifest, receipts), readiness, retainedReadiness, builtBundle, retainedBuiltBundle, builtBundleOwnership,
+  return { dir, manifest, receipts, effectiveness, effectivenessCarrierJson: effectivenessJsonText, selection: selectReceipts(manifest, receipts), readiness, retainedReadiness, builtBundle, retainedBuiltBundle, builtBundleOwnership,
     retentionIntegrity: { manifestSha256, callerPinned: options.expectedManifestSha256 !== undefined, executionAuthenticity: "not-established" as const }, sbom };
 }
 
@@ -776,5 +809,5 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
   const evidence: AuditEvidenceReconciliation = { binding: manifest.binding, current, history, missing, findingOwners: [...findingOwners.values()], testQualityByScope };
   return { result, evidence, readiness, builtBundle,
     builtBundleRetention: original.builtBundleOwnership ? { ownership: original.builtBundleOwnership, imports: original.retainedBuiltBundle?.imports ?? [] } : undefined,
-    retentionIntegrity: original.retentionIntegrity, meta: manifest.meta, sbom: original.sbom };
+    retentionIntegrity: original.retentionIntegrity, meta: manifest.meta, sbom: original.sbom, effectiveness: original.effectiveness };
 }

@@ -44,6 +44,7 @@ import { auditTargetId } from "./audit-diff.js";
 import { affectsRow, foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
 import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
+import { EFFECTIVENESS_MODULES, effectivenessHeadline, effectivenessModuleTitle, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import type { ProducerFindingFamily } from "./effectiveness-schema.js";
 import { findingFamilyKind, validateFindings, type CoverageClass, type CoverageRow, type CoverageStatus, type Finding, type FindingAssessment, type FindingsDocument, type Severity, type TestQuality } from "./findings.js";
 import { isDirectorySafe, readEntriesSafe, readNamesSafe, readRegularFileText } from "./fs-walk.js";
@@ -70,6 +71,12 @@ const TARGET = "targets/sample-app";
 const PROSE_FIELDS = ["title", "evidence", "impact", "fix"] as const;
 type ProseField = (typeof PROSE_FIELDS)[number];
 type Kinds = ReturnType<typeof registryKinds>;
+
+/**
+ * The one source run, by the digest of its engagement document, whose capture predates the effectiveness section. Its sample states the
+ * gap; any other capture without a delivered section is refused. The entry goes when the sample is captured again (GitLab #3336).
+ */
+export const PRE_EFFECTIVENESS_SOURCE_RUN = "e557b2dc08d63b43def4016928160a38c2dccbb9d5a3d0337746332df98772b3";
 
 /** The rule that picks the one finding shown for a kind. It is applied to every finding of the run and is written into the capture. */
 export const SELECTION_RULE = "one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)";
@@ -185,6 +192,11 @@ export interface SampleCapture {
   coverage: CoverageRow[];
   /** The run's M8 Journey Coverage record as run-audit assembled it (GitLab #1160). The manifest has no field for it. */
   journeyCoverage: JourneyCoverageV1;
+  /**
+   * The run's per-module effectiveness section as its document held it (GitLab #3336). Absent only from the one capture made before
+   * the capture carried it (`PRE_EFFECTIVENESS_SOURCE_RUN`), whose sample states the gap.
+   */
+  effectiveness?: EffectivenessSectionV1;
   /**
    * The run's own M8 mutation measurement, Audit Readiness carrier, built-bundle companion and raw occurrence ledger, as the run's
    * document held them (GitLab #3077). Each is absent when the run's document held none, and in a capture made before the field existed;
@@ -369,6 +381,7 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
   const context = engagement.auditContext;
   const ledger = engagement.conservation;
   if (!context || !engagement.coverage || !ledger || !engagement.journeyCoverage) throw new Error("not a run-audit --findings-out document: it carries no auditContext, coverage ledger, conservation ledger or Journey Coverage record");
+  if (engagement.effectiveness?.state !== "delivered") throw new Error(`the run's document carries no delivered effectiveness section (${engagement.effectiveness ? engagement.effectiveness.reasonCode : "the field is absent"}); a sample made from it could not state what was measured, so re-run the audit and capture again`);
   if (context.target.id !== auditTargetId(source.targetDir) && context.target.id !== source.targetDir) problems.push(`the run audited ${context.target.id}, not ${source.targetDir}`);
 
   const findings = engagement.findings.map(normalisedFinding);
@@ -436,6 +449,7 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     // The ledger names the audited directory by its absolute path on the machine that ran it.
     coverage: text(engagement.coverage.map((row) => JSON.parse(normalised(JSON.stringify(row))) as CoverageRow)) as CoverageRow[],
     journeyCoverage: text(engagement.journeyCoverage) as JourneyCoverageV1,
+    effectiveness: engagement.effectiveness,
     ...(engagement.testQuality ? { testQuality: text(engagement.testQuality) as TestQuality } : {}),
     // Carried as the run wrote them (GitLab#3118): their digests seal every byte, so a rewritten path is a block the renderer refuses. A run made under
     // the manifest's neutral root holds paths the public-text check allows; one made elsewhere is refused by that check, loudly.
@@ -938,6 +952,9 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   // Every run-audit document carries the record, so a capture without one predates it: a sample
   // rendered from it would say journey evidence was not assessed, which is not what the run found.
   if (!capture.journeyCoverage) problems.push("capture: the source run's Journey Coverage record is missing; re-run the audit and capture again");
+  if (capture.effectiveness?.state !== "delivered" && !(capture.effectiveness === undefined && capture.engagement.sha256 === PRE_EFFECTIVENESS_SOURCE_RUN)) {
+    problems.push("capture: the source run's delivered effectiveness section is missing; re-run the audit and capture again");
+  }
   for (const module of AUDIT_MODULES) {
     const reason = manifest.coverageReasons[module]?.trim();
     const ran = statusOf.get(module) === "ran";
@@ -1122,7 +1139,9 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   for (const { at, text } of publicStrings(outputs, "sample")) {
     // Every string of a ledger row is the run's own text about its own occurrences (an id, or "Declared on <finding id> at <place>"), which the sample may not list: that is what the row counts.
     const ledgerRow = /\.conservation\.rows\[\d+\]\./.test(at);
-    for (const [reference] of ledgerRow ? [] : text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
+    // The effectiveness section names Harvey's detectors by id, which are not rows of this report (GitLab #3336).
+    const detectorText = at.startsWith("sample.findings.effectiveness.");
+    for (const [reference] of ledgerRow || detectorText ? [] : text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
     for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${excerpt(text)}`);
     if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${excerpt(text)}`);
     problems.push(...pathProblems(at, text, rules, "public text carries"));
@@ -1383,6 +1402,7 @@ function buildSampleDocument(manifest: SampleManifest, capture: SampleCapture, k
     findings,
     coverage: sampleCoverage(manifest, capture),
     ...(capture.journeyCoverage ? { journeyCoverage: capture.journeyCoverage } : {}),
+    ...(capture.effectiveness ? { effectiveness: withoutTrackerReferencesIn(capture.effectiveness) } : {}),
     ...(capture.testQuality ? { testQuality: withoutTrackerReferencesIn(capture.testQuality) } : {}),
     ...(capture.readiness ? { readiness: capture.readiness } : {}),
     ...(capture.builtBundle ? { builtBundle: capture.builtBundle } : {}),
@@ -1595,6 +1615,19 @@ function boundValuesOf(document: FindingsDocument) {
   return boundValues;
 }
 
+/**
+ * What a render of the document's effectiveness section must say: every module, and every row's state with its counts or the gap. A
+ * document with no section is not held to the gap's wording, which the renderer adds itself.
+ */
+function effectivenessText(document: FindingsDocument): [string, string][] {
+  const section = document.effectiveness;
+  if (!section) return [];
+  return [
+    ...EFFECTIVENESS_MODULES.map((module): [string, string] => [`the ${module} effectiveness heading`, effectivenessModuleTitle(module)]),
+    ...(section.state === "delivered" ? section.rows.map((row): [string, string] => [`effectiveness row ${row.id}`, effectivenessHeadline(row)]) : []),
+  ];
+}
+
 /** Why a PDF is not the render of this document. Text is compared with whitespace removed: a PDF wraps lines. */
 export function pdfProblems(text: string, document: FindingsDocument): string[] {
   const compact = compactText;
@@ -1615,6 +1648,7 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ...document.findings.filter((f) => f.evidence.includes(UNREACHED_NOTE) && !f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the sample note of finding ${f.id}`, evidenceEnd(f.evidence)]),
     ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note]), ...(row.notices ?? []).map((notice): [string, string] => [`a ${row.module} coverage notice`, notice.text])]),
     ...journeyCoverageText(document.journeyCoverage),
+    ...effectivenessText(document),
     ...measuredBlockText(document),
   ];
   const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? [whole] : haystacks).some((text) => text.includes(compact(value)))).map(([what]) => `the PDF does not carry ${what}`);
