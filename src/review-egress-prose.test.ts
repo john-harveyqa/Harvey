@@ -699,6 +699,11 @@ const STILL_SENT: [string, string][] = [
   ["a setting on the second line below a sentence", `${DOTENV}: ${SAID}\n${SAID}\n${PAIR}`],
   ["a random-looking word on the second line below a citation", `${DOTENV}:12\n${SAID}\n${TOKEN}`],
   ["a setting after a name with no colon or line number", `${DOTENV} holds ${PAIR}`],
+  ["a setting whose name is in asterisk bold", `${DOTENV}: ${SAID} **SETTING**=sunshine`],
+  ["a setting whose name is closed by a brace", `${DOTENV}: ${SAID} {SETTING}=sunshine`],
+  ["a setting whose quoted value opens with a blank", `${DOTENV}: ${SAID} SETTING=" sunshine"`],
+  ["a setting whose value starts on the next line", `${DOTENV}: ${SAID} SETTING=\nsunshine is set there`],
+  ["a long lower-case run as the first word after a line citation", `${DOTENV}:12 ${"qzkvmw" + "tbxhrplncd"}`],
 ];
 
 describe("what follows a released dotenv mention is still searched (GitLab #3466)", () => {

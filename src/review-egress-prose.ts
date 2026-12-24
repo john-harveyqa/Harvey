@@ -255,16 +255,21 @@ function unbrokenRun(text: string, from: number): { from: number; to: number; lo
  * anywhere after it on its line, or on the next line holding a letter or digit, passing over at most two
  * opening code fences (GitLab #3466). Where the colon ends its line, the sentence's line stands for "its line".
  *
- * A setting is SETTING's shape: an equals sign after a name or closing mark, at most 16 spaces or tabs on
- * either side, and a letter or digit within the first nine characters of what follows.
+ * A setting is SETTING's shape, on one line: an equals sign whose character before it, past at most 16 spaces
+ * or tabs, is an ASCII letter, digit or underscore, `]`, `)`, a quote, a backtick, `+` or `:`; then at most 16
+ * spaces or tabs, at most eight marks with no blank among them, and a letter or digit.
  *
  * What this rule still sends (the other rules of `publishable` may refuse it):
  * - on a released sentence's line and the line below it, any word readsAsProse accepts and looksRandom does
  *   not match: a word of letters, a run of digits, a short hex run, five or fewer mixed characters;
+ * - as the first word after a line number, any plain word as isPlainToken reads one: a dictionary word, a
+ *   long lower-case run (24 letters at most), up to 12 digits, a short hex run;
  * - on a line number's line past its first word, and on the line below it, any word looksRandom does not
  *   match (under 12 characters, or lacking lower case, upper case or a digit), of any other make-up;
  * - in both, a `name: value` pair, and an equals sign that is not a setting (a comparison, an arrow,
- *   `token= parameter`, or a value outside the bounds above);
+ *   `token= parameter`, or anything outside the bounds above). That includes a setting whose name is in
+ *   asterisk bold or closed by a brace, whose quoted or bracketed value opens with a blank, or whose value
+ *   starts on the next line (GitLab #3465);
  * - everything from the second following line with text on, or past two opening fences; with `below` off,
  *   every following line; and everything after a dotenv name with no colon, touching `=` or line number.
  */
