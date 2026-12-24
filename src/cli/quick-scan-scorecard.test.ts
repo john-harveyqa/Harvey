@@ -285,6 +285,42 @@ describe("quick-scan free report: what it counts and says it sent out", () => {
     }
   });
 
+  // Review 286-R4-1: the unused-CSS check reports on a tree the M5 source rules examine no file of.
+  it("lists or counts every M5 review-tier row when the source rules examined no file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m5-css-only-"));
+    try {
+      writeFileSync(join(dir, "index.html"), "<div class=\"used\"></div>\n");
+      writeFileSync(join(dir, "site.css"), ".used { color: red; }\n.orphan { color: blue; }\n");
+      const context = new MechanicalScanContext(dir);
+      const { findings } = runRegisteredMechanicalDetectors(context, { handrolledIndicators: true });
+      context.dispose();
+      const m5 = selectScorecardM5Rows(findings).filter((row) => row.precisionTier === "review" && row.confidence !== "N/A");
+      expect(m5.map((row) => row.location)).toEqual([expect.stringContaining("site.css")]);
+      const report = buildQuickScanReport(findings);
+      expect(report.reviewTierExcluded).toBe(0);
+      const card = buildHealthScorecard({
+        m1: { grade: "A", score: 100, gradedCount: 0, indicatorCount: 0 },
+        sources: [],
+        kloc: 0,
+        handrolledClasses: 0,
+        handrolledTotal: 0,
+        m5SourceAssessment: { reviewFindings: selectScorecardM5Rows(findings), kloc: 0, examinedFiles: 0, gradedFiles: 0, scope: "No authored product source files were admitted to the M5 source rules." },
+      });
+      const json = JSON.parse(JSON.stringify({ ...report, scorecard: card })) as { scorecard: { dimensions: HealthDimension[] } };
+      const row = json.scorecard.dimensions.find((d) => d.module === "M5")!;
+      expect(row).toMatchObject({ status: "not-assessed", count: m5.length, evidence: { totalFindings: m5.length, examples: [{ location: m5[0]!.location }] } });
+      expect(row.grade).toBeUndefined();
+      const text = render(report, card);
+      const section = text.slice(text.indexOf("    M5 "), text.indexOf("    M6 ")).replace(/\s+/g, " ");
+      expect(section).toContain("NOT ASSESSED by this scan");
+      expect(section).toContain(`${m5.length} review-tier signal(s), listed below and not graded`);
+      expect(section).toContain(m5[0]!.location);
+      expect(section).not.toContain("Not attempted by the free scan");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // GitLab #2898: the banner no longer says nothing left the machine, and the run's account is printed.
   it("prints what the run sent out, not that nothing left the machine", () => {
     const dataSent = egressSentences(egressSnapshot(), false);

@@ -646,7 +646,16 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       ?? "Unused/unreachable code and machine-authored slop, from your source. A count, not a judgment call — no verification needed.";
     const reviewScope = " Bounded source-rule signals marked review-tier are shown as evidence but excluded from the density grade until triaged.";
     if (assessment?.examinedFiles === 0) {
-      dimensions.push(notAssessedRow(spec("M5"), scope, "provide supported authored product source files for the M5 source rules"));
+      const row = notAssessedRow(spec("M5"), scope, "provide supported authored product source files for the M5 source rules");
+      // GitLab #2637: a check that reads other files (unused CSS) still reports here. M5 stays not assessed, and the row
+      // carries what was found, which the free report no longer counts anywhere else (selectScorecardM5Rows).
+      dimensions.push(reviewDefects.length === 0 ? row : {
+        ...row,
+        count: reviewDefects.length,
+        measure: `${reviewDefects.length} review-tier signal(s), listed below and not graded`,
+        scope: "The M5 source rules examined no file on this tree, so M5 is not assessed and gets no grade. A check that reads other files, such as the unused-CSS check on stylesheets, did run and reported the review-tier signals listed below for the deep scan to triage.",
+        evidence: rollupExamples(reviewDefects),
+      });
     } else if (assessment?.gradedFiles === 0) {
       dimensions.push({
         ...spec("M5"),
