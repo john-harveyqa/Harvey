@@ -219,7 +219,7 @@ export function entryAnswer(records: LockfileImporters, declaration: { dir: stri
   };
 }
 
-export type EntryAnswer = ReturnType<typeof entryAnswer>;
+type EntryAnswer = ReturnType<typeof entryAnswer>;
 
 /**
  * GitLab #3374: the row the lockfile-sync check draws for one pnpm declaration, if any. The inventory asks the same

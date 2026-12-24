@@ -690,7 +690,6 @@ const WORDING = {
     pinnedCaveat: "The pin admits exactly this version, so any install of this manifest resolves it; no lockfile records the transitive dependencies beneath it.",
     commit: "commit a lockfile",
     pinUnchecked: EXACT_PIN_UNCHECKED,
-    remediation: "no-lockfile",
   },
   leftOut: {
     titleNote: "not recorded in the lockfile",
@@ -698,8 +697,6 @@ const WORDING = {
     pinnedCaveat: "The pin admits exactly this version; the lockfile records no version for this declaration, nor the transitive dependencies beneath it.",
     commit: "commit the updated lockfile",
     pinUnchecked: EXACT_PIN_UNCHECKED_LEFT_OUT,
-    // The approved sentence for a lockfile is true here: it asks for the release to be verified in it.
-    remediation: "lockfile",
   },
 } as const;
 const wordingFor = (leftOut: boolean | undefined) => WORDING[leftOut ? "leftOut" : "none"];
@@ -714,7 +711,11 @@ function fixBoundaries(name: string, allowed: Version, vuln: OsvVulnerability): 
 function declaredRow(dep: { manifest: string; declaredAs: string; name: string; spec: string; range: DeclaredRange; devOnly: boolean; leftOut: boolean }, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
   const { severity, sentence } = rating(vuln);
   const words = wordingFor(dep.leftOut);
-  const remediation = osvRemediation(dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm", words.remediation);
+  // Each call writes its resolution out: `src/installed-lockfiles.test.ts` reads `"npm", <value>` as an install call.
+  // The approved sentence for a lockfile is true of a left-out declaration: it asks for the release to be verified in it.
+  const remediation = dep.leftOut
+    ? osvRemediation(dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm", "lockfile")
+    : osvRemediation(dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm", "no-lockfile");
   const fixed = remediation.fixedVersions;
   const pinned = dep.range.exact !== undefined;
   const tier = osvMatchTier(pinned ? { kind: "exact-pin", manifest: dep.manifest, leftOut: dep.leftOut } : { kind: "declared-range", manifest: dep.manifest, spec: dep.range.spec }, dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm");
