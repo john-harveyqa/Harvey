@@ -82,17 +82,20 @@ describe("an oversized settings file is not read and is disclosed (GitLab #3428)
     });
     const rows = findings.filter((finding) => finding.id === "M1-UNREAD-SIZE-00");
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.title).toBe("2 package-manager settings files larger than the 1 MiB bound not assessed");
-    expect(rows[0]!.evidence).toContain("did not read them: .npmrc; apps/web/pnpm-workspace.yaml.");
+    expect(rows[0]!.title).toBe("2 files the audit could not read not assessed");
+    expect(rows[0]!.evidence).toContain("stop at 1 MiB a file.");
+    expect(rows[0]!.evidence).toContain("did not read them: .npmrc (");
+    expect(rows[0]!.evidence).toContain("; apps/web/pnpm-workspace.yaml (");
+    expect(rows[0]!.fix).toContain("Reduce each file");
     // Its own row only: nothing calls the files unreadable by permission, or changed after admission.
     expect(findings.filter((finding) => ["M1-UNREAD-00", "M1-ALIAS-00"].includes(finding.id))).toEqual([]);
     const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
     expect(document.findings.map((finding) => finding.id)).toContain("M1-UNREAD-SIZE-00");
     expect(buildHtml(document)).toContain("apps/web/pnpm-workspace.yaml");
-  }, 120_000);
+  });
 
   it("settings files at the bound draw no row", async () => {
     const findings = await runMechanicalScan({ dir: target({ ".npmrc": padded("a=1", SETTINGS_FILE_BYTE_LIMIT) }), skipNetworkChecks: true });
     expect(findings.some((finding) => finding.id === "M1-UNREAD-SIZE-00")).toBe(false);
-  }, 120_000);
+  });
 });

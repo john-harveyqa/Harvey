@@ -156,7 +156,6 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/path-identity-coverage.ts | M1-PATH-00 | Coverage — file path outside the target-relative identity contract not assessed": { listed: ["M1-PATH-00"] },
   "src/scan/path-identity-coverage.ts | id | Coverage — directory wider than the per-directory enumeration bound not assessed": { listed: ["M1-WIDE-00", "M1-WIDE-STATIC-00"] },
   "src/scan/path-identity-coverage.ts | id | Coverage — file or directory the audit could not read not assessed": { listed: ["M1-UNREAD-00", "M1-UNREAD-STATIC-00"] },
-  "src/scan/path-identity-coverage.ts | M1-UNREAD-SIZE-00 | Coverage — file or directory the audit could not read not assessed": { sample: "M1-UNREAD-SIZE-00", not: "package-manager settings, not source that reads a tenant's data" },
   "src/scan/path-identity-coverage.ts | id | Coverage — symbolic link outside the scanned tree not assessed": { listed: ["M1-ALIAS-00"] },
   "src/scan/prisma-tenant-scope.ts | M1-WRAPPER-00 | Coverage — Prisma tenant-scope not assessed (wrapper-gated)": { listed: ["M1-WRAPPER-00"] },
   "src/scan/secrets.ts | SEC-BUNDLE-00 | Client-inlined secret — coverage not assessed": { sample: "SEC-BUNDLE-00", not: SECRET },
