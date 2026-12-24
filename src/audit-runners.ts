@@ -2377,14 +2377,14 @@ const stubTier = async (ctx: RunContext, mutationArtifact: Record<string, unknow
   }
   const dir = ctx.captureDir ?? mkdtempSync(join(tmpdir(), "harvey-m8-stub-"));
   const outPath = join(dir, "M8-stub.json");
-  const argv = ["mutation-scan", ctx.targetDir, "--stub-check", ...(ctx.stubCheck.testCmd ? ["--test-cmd", ctx.stubCheck.testCmd] : []), ...checkoutRootArgs(ctx)];
+  const options = [...(ctx.stubCheck.testCmd ? ["--test-cmd", ctx.stubCheck.testCmd] : []), ...checkoutRootArgs(ctx)];
   const hide = heldValueHider(heldCredentials(), ctx.targetDir);
   // Printed in the report, so the operator's command is quoted as one word and redacted like a child's.
-  const command = hide(`pnpm ${argv.map((word) => (/\s/.test(word) ? `"${word}"` : word)).join(" ")}`) as string;
+  const command = hide(`pnpm ${["mutation-scan", ctx.targetDir, "--stub-check", ...options].map((word) => (/\s/.test(word) ? `"${word}"` : word)).join(" ")}`) as string;
   const failed = (why: string): StubTierResult => ({ findings: [], reason: `M8 stub check did not run to a readable result: ${command} ${why} [TRIED; falsifier: ${command}]` });
   let artifact: Record<string, unknown>;
   try {
-    const { ok, output, receipt } = await ctx.exec("pnpm", [...argv, "--out", outPath]);
+    const { ok, output, receipt } = await ctx.exec("pnpm", ["mutation-scan", ctx.targetDir, "--stub-check", ...options, "--out", outPath]);
     if (!ok) return failed(childFailure(ctx, output, receipt));
     const read = readArtifact(ctx, outPath) ?? parsedObject(output);
     if (!read) return failed(`produced no recognizable verdict: ${trimOut(ctx, output)}`);
