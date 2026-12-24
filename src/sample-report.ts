@@ -42,7 +42,7 @@ import { conservationSection } from "../report-template/render.mjs";
 import { builtBundleSection, readinessSection, testQualityBlock } from "../report-template/sections.mjs";
 import { auditTargetId } from "./audit-diff.js";
 import { affectsRow, foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
-import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
+import { AUDIT_MODULES, MODULES, moduleOfFinding, modulesOfLedger, type AuditModule } from "./audit-coverage.js";
 import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
 import { EFFECTIVENESS_MODULES, effectivenessHeadline, effectivenessModuleTitle, effectivenessUnscoredText, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import type { ProducerFindingFamily } from "./effectiveness-schema.js";
@@ -77,6 +77,11 @@ type Kinds = ReturnType<typeof registryKinds>;
  * gap; any other capture without a delivered section is refused. The entry goes when the sample is captured again (GitLab #3336).
  */
 const PRE_EFFECTIVENESS_SOURCE_RUN = "e557b2dc08d63b43def4016928160a38c2dccbb9d5a3d0337746332df98772b3";
+// A run from before the delivery pipeline became a module of its own (M11, GitLab #3499) has a ledger of ten rows, and
+// M1 delivered its workflow rows. The committed capture is of such a run. A sample is read as its run recorded it, by
+// the one rule for a ledger with no M11 row (modulesOfLedger); a run of today always carries the row, so its capture is
+// held to all eleven. Capturing the sample again (GitLab #3504) leaves this path unused.
+const predatesPipelineModule = (ledger: readonly { module: string }[]): boolean => !modulesOfLedger(ledger).includes("M11");
 
 /** The rule that picks the one finding shown for a kind. It is applied to every finding of the run and is written into the capture. */
 export const SELECTION_RULE = "one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)";
@@ -225,11 +230,11 @@ function builtBundleCandidates(member: ReadinessBuiltBundleDocumentV1 | undefine
 }
 
 /** The module a producer row belongs to. Never taken from the manifest. */
-function moduleOf(finding: Finding): AuditModule {
+function moduleOf(finding: Finding, beforePipelineModule = false): AuditModule {
   const named = findingModule(finding);
-  if (named) return named as AuditModule;
+  if (named) return beforePipelineModule && named === "M11" ? "M1" : named as AuditModule;
   // M3's rows carry a bare taxonomy ("Knowledge risk (truck-factor-1)") and the pen-test's a bare one ("Tenant isolation / RLS"); their id is the module mark.
-  return /^M(?:10|[1-9])-/.exec(finding.id)?.[0].slice(0, -1) as AuditModule | undefined ?? moduleOfFinding(finding.taxonomy);
+  return /^M(?:1[01]|[1-9])-/.exec(finding.id)?.[0].slice(0, -1) as AuditModule | undefined ?? moduleOfFinding(finding.taxonomy);
 }
 
 const FILE_EXTENSION = /\.(?:tsx?|jsx?|mjs|cjs|sql|json|toml|ya?ml|md|css|txt|html|sh)$/;
@@ -284,12 +289,12 @@ const placeIn = (ctx: KindContext, location: string): boolean => {
   return locationInApp(place, (p) => ctx.isAppPlace(p) || ctx.isAppPlace(p.replace(/^public\./, "")));
 };
 
-export function classifyRun(findings: readonly Finding[], ctx: KindContext): { notices: Finding[]; kinds: Map<string, { module: AuditModule; findings: Finding[] }> } {
+export function classifyRun(findings: readonly Finding[], ctx: KindContext, beforePipelineModule = false): { notices: Finding[]; kinds: Map<string, { module: AuditModule; findings: Finding[] }> } {
   const notices: Finding[] = [];
   const kinds = new Map<string, { module: AuditModule; findings: Finding[] }>();
   for (const finding of findings) {
     if (isNotice(finding, ctx)) { notices.push(finding); continue; }
-    const module = moduleOf(finding);
+    const module = moduleOf(finding, beforePipelineModule);
     const kind = kindOfFinding(ctx.registry, finding, module, ctx.labels) ?? `${module}|label:${finding.taxonomy}`;
     const entry = kinds.get(kind) ?? { module, findings: [] };
     entry.findings.push(finding);
@@ -326,9 +331,9 @@ export function reachClaimProblems(findings: readonly Finding[], unusedFiles: re
 }
 
 /** The notices of a run in the order the report lists them: by module, then id. */
-function noticeRows(notices: readonly Finding[], ctx: KindContext): CapturedNotice[] {
+function noticeRows(notices: readonly Finding[], ctx: KindContext, beforePipelineModule = false): CapturedNotice[] {
   return notices.map((finding): CapturedNotice => {
-    const module = moduleOf(finding);
+    const module = moduleOf(finding, beforePipelineModule);
     const first = /^(.*?[.!?])(?:\s|$)/s.exec(finding.evidence.trim())?.[1] ?? finding.evidence.trim();
     return {
       module, id: finding.id, kind: kindOfFinding(ctx.registry, finding, module, ctx.labels) ?? `${module}|label:${finding.taxonomy}`,
@@ -391,7 +396,8 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     const matches = engagement.findings.filter((f) => (f.origin === undefined ? f.id : f.origin.producerId) === candidate.candidateId).length;
     if (matches !== 1) problems.push(`built-bundle candidate ${candidate.candidateId} matches ${matches} finding(s) of the run, where the companion requires exactly one`);
   }
-  const { notices, kinds } = classifyRun(findings, source.kinds);
+  const legacy = predatesPipelineModule(engagement.coverage);
+  const { notices, kinds } = classifyRun(findings, source.kinds, legacy);
   const withheld = new Map(manifest.selection.withheld.map((w) => [w.kind, w.reason]));
   for (const kind of withheld.keys()) if (!kinds.has(kind)) problems.push(`the manifest withholds ${kind}, which the run did not produce`);
 
@@ -442,7 +448,7 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     },
     target: { path: TARGET, revision: context.target.revision },
     engagement: { sha256: source.engagementSha256, findings: engagement.findings.length, produced: ledger.produced, unaccounted: ledger.unaccounted },
-    notices: noticeRows(notices, source.kinds),
+    notices: noticeRows(notices, source.kinds, legacy),
     unusedFiles: unusedFilesOf(engagement.findings),
     rule: SELECTION_RULE,
     kinds: kindRows,
@@ -801,7 +807,7 @@ const excerpt = (text: string): string => (credentialKinds(text).length ? "[text
 /** The refusals of one string for a credential: the field and the kind, never the value or the text around it. */
 const credentialProblems = (at: string, text: string, subject: string): string[] => credentialKinds(text).map((kind) => `${at}: ${subject} carries a credential-shaped value (${kind}, a string of ${text.length} characters)`);
 /** A finding or notice id as Harvey's producers write it, up to its first lower-case part (a row's own id may continue with a file or table name). A sentence that points at one must point at a row the sample holds. */
-const ID_REFERENCE = /\b(?:M(?:10|[1-9])|SEC|SEM|INFRA|SB|SUP|DEP|RUNTIME)-[A-Z0-9]+(?:-[A-Z0-9]+)*(?![\w-])/g;
+const ID_REFERENCE = /\b(?:M(?:1[01]|[1-9])|SEC|SEM|INFRA|SB|SUP|DEP|RUNTIME)-[A-Z0-9]+(?:-[A-Z0-9]+)*(?![\w-])/g;
 /** A bare `#123` is Harvey's own reference only outside a code span: inside one it is the audited code (`TODO(#123)`). */
 const BARE_REFERENCE = /(?<![\w&])#\d{2,5}\b/;
 const CODE_SPAN = /(`+)[^`]*?\1/g;
@@ -953,8 +959,10 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   const problems: string[] = [];
   const statusOf = new Map(capture.coverage.map((row) => [row.module, row.status]));
 
-  if (capture.coverage.map((row) => row.module).join() !== AUDIT_MODULES.join()) {
-    problems.push(`coverage: the capture must carry exactly one row per module ${AUDIT_MODULES.join(", ")}, in order; it carries ${capture.coverage.map((row) => row.module).join(", ")}`);
+  const modules = modulesOfLedger(capture.coverage);
+  const legacy = predatesPipelineModule(capture.coverage);
+  if (capture.coverage.map((row) => row.module).join() !== modules.join()) {
+    problems.push(`coverage: the capture must carry exactly one row per module ${modules.join(", ")}, in order; it carries ${capture.coverage.map((row) => row.module).join(", ")}`);
   }
   if (capture.engagement.unaccounted !== 0) problems.push(`capture: the source run left ${capture.engagement.unaccounted} finding(s) unaccounted for`);
   // Every run-audit document carries the record, so a capture without one predates it: a sample
@@ -963,7 +971,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   if (capture.effectiveness?.state !== "delivered" && !(capture.effectiveness === undefined && capture.engagement.sha256 === PRE_EFFECTIVENESS_SOURCE_RUN)) {
     problems.push("capture: the source run's delivered effectiveness section is missing; re-run the audit and capture again");
   }
-  for (const module of AUDIT_MODULES) {
+  for (const module of modules) {
     const reason = manifest.coverageReasons[module]?.trim();
     const ran = statusOf.get(module) === "ran";
     if (ran && reason) problems.push(`coverage ${module}: the run recorded "ran", so the manifest may not give it a shortfall reason`);
@@ -1080,7 +1088,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
       return;
     }
     if (rowDigest(row.finding) !== row.sha256) problems.push(`${at}: the captured row ${row.finding.id} was edited after capture`);
-    if (moduleOf(row.finding) !== row.module || row.module !== kind.module) problems.push(`${at}: the producer row ${row.finding.id} belongs to ${moduleOf(row.finding)}`);
+    if (moduleOf(row.finding, legacy) !== row.module || row.module !== kind.module) problems.push(`${at}: the producer row ${row.finding.id} belongs to ${moduleOf(row.finding, legacy)}`);
     if (statusOf.get(row.module) === "requires-live-run") problems.push(`${at}: ${row.module} did not run, so it has no finding to show`);
     // The rule's own inputs, which the ledger holds for the whole kind: the row shown is the most severe, and a place of the app when any instance is one.
     if (row.finding.severity !== kind.worstSeverity) problems.push(`${at}: the row is ${row.finding.severity} but the selection rule gives this kind ${kind.worstSeverity}`);
@@ -1099,7 +1107,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   });
 
   // Equal weight, mechanically: every module that ran shows at least one finding.
-  for (const module of AUDIT_MODULES) {
+  for (const module of modules) {
     if (statusOf.get(module) !== "requires-live-run" && !capture.rows.some((row) => row.module === module)) problems.push(`module ${module}: it ran and the sample shows no finding of it`);
   }
 
@@ -1136,7 +1144,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   }
   // The companion requires each candidate once among the findings, so a kind the sample withholds or sets aside may not hold one it lists.
   for (const candidate of unlistedCandidates(capture)) {
-    const module = moduleOf(candidate.finding);
+    const module = moduleOf(candidate.finding, legacy);
     const kind = kindOfFinding(evidence.kinds.registry, candidate.finding, module, evidence.kinds.labels) ?? `${module}|label:${candidate.finding.taxonomy}`;
     const row = capture.kinds.find((k) => k.kind === kind);
     if (row?.withheld !== undefined) problems.push(`built-bundle candidate ${candidate.candidateId} is an instance of ${kind}, which the manifest withholds; the companion requires every candidate once among the findings, so the kind cannot be withheld`);
@@ -1218,7 +1226,7 @@ function sampleFindings(manifest: SampleManifest, capture: SampleCapture, key: S
     delete own.origin;
     delete own.intake;
     for (const field of PROSE_FIELDS) own[field] = field === "title" ? publicTitle(own[field]) : withoutTrackerReferences(own[field]);
-    return { ...own, module: moduleOf(own) };
+    return { ...own, module: moduleOf(own, predatesPipelineModule(capture.coverage)) };
   });
   return [...capture.rows.map((row) => {
     // `origin` and `intake` bind a row to the run that produced it; the capture keeps them.
@@ -1683,7 +1691,8 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
   if (haystacks.every((value) => markCount(value) < marks + quoted)) problems.push(`the PDF carries fewer than the ${marks} adjusted-wording marks of the document, beside the ${quoted} the methodology quotes`);
   // A public sample's capped-table notes carry no issue number (GitLab #3003): it is rendered with the renderer's public-sample mode.
   if (/(?:GitLab|GitHub) ?#\d{2,5}\b/.test(text)) problems.push("the PDF cites an internal tracker number; render it with `--public-sample`");
-  for (const module of AUDIT_MODULES) if (!new RegExp(`${module}(?!\\d)`).test(haystack)) problems.push(`the PDF does not name ${module}`);
+  // Every module of the document's own ledger: a sample captured before M11 was a module has ten (GitLab #3499).
+  for (const module of modulesOfLedger(document.coverage ?? [])) if (!new RegExp(`${module}(?!\\d)`).test(haystack)) problems.push(`the PDF does not name ${module}`);
   // A capture that holds the run's ledger puts the restated one in the document, and one that predates it gets the renderer's public-sample line; the client-report line saying the counts were not supplied is true of neither.
   if (haystacks.some((value) => value.includes(compact("Raw producer capture counts were not supplied")))) problems.push("the PDF says the run's raw producer capture counts were not supplied; render it again");
   if (document.testQuality && haystacks.some((value) => value.includes(compact("No mutation measurement on this engagement")))) problems.push("the PDF says there is no mutation measurement, and the document carries the run's");

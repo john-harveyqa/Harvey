@@ -95,7 +95,7 @@ function unstagedMechanicalScan(links: readonly string[], overBudget: { logical:
     status: "Open",
     evidence: `Harvey's mechanical scan reads a scratch copy of the target that keeps each directory link as a link. Each of these ${count} leads back, directly or through the others, into a folder it sits in, so a copy holding them would hold a loop that a tool walking it could follow without end: ${links.join(", ")}. `
       + "The copy was not built and no link was left out to make one, so the mechanical scan did not run and none of its passes read any file of this target: "
-      + "M1's secret (Git history included), dependency advisory, supply-chain, Semgrep, configuration and source-rule checks, the M5 review-tier source rules, the M6 hand-rolled indicators and other-language coverage check, and the M8 vacuous-assertion check. "
+      + "M1's secret (Git history included), dependency advisory, supply-chain, Semgrep, configuration and source-rule checks, the M5 review-tier source rules, the M6 hand-rolled indicators and other-language coverage check, the M8 vacuous-assertion check, and the M11 read of the GitHub Actions workflow files. "
       + (inPlace || "The passes that read the target in place are not stopped by this loop, and each reports its own result in its own row: duplication (M4), the M5 density grade, performance (M7), the test-file census (M8), framework boundaries (M9) and the schema inventory (M10)."),
     impact: inPlace
       ? "No module produced a result for this target in this run, so an absence of findings anywhere in it is not assessed, not clean."

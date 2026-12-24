@@ -162,7 +162,7 @@ export function validateParityExemptions(
     .map((e, i) => {
       const errors = validateRecordedReason(reasons[i] as ParsedReason, exists);
       if (!AUDIT_MODULES.includes(e.module as (typeof AUDIT_MODULES)[number])) {
-        errors.push(`module: "${e.module}" is not one of the ten audited modules (${AUDIT_MODULES.join(", ")}) — an exemption for a module the census never renders exempts nothing and is invisible`);
+        errors.push(`module: "${e.module}" is not one of the audited modules (${AUDIT_MODULES.join(", ")}) — an exemption for a module the census never renders exempts nothing and is invisible`);
       }
       if (e.substituteGates.length === 0) {
         errors.push("substituteGates: empty — an exemption's whole content is the gate standing in for the missing fixtures");

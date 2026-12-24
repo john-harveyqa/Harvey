@@ -846,7 +846,7 @@ if (findingsOut || sarifOut) {
     process.exit(1);
   }
   if (producedEffectiveness.state === "delivered") console.log(`EFFECTIVENESS LEDGER PASS — rows ${effectivenessCheck.rows.delivered}/${effectivenessCheck.rows.produced}, module/tier cells ${effectivenessCheck.cells.delivered}/${effectivenessCheck.cells.produced}; result sha256 ${producedEffectiveness.source.sha256.slice(0, 12)}`);
-  else console.error(`\n⚠ EFFECTIVENESS WITHHELD — ${producedEffectiveness.reasonCode}: the report states "not assessed" for all ten modules in its effectiveness section. ${producedEffectiveness.reason}`);
+  else console.error(`\n⚠ EFFECTIVENESS WITHHELD — ${producedEffectiveness.reasonCode}: the report states "not assessed" for every module in its effectiveness section. ${producedEffectiveness.reason}`);
   console.log(`Effectiveness of the detectors that produced this report, per module and tier (answer-key rates, never a detector count):\n${formatEffectivenessSummary(producedEffectiveness).map((line) => `  ${line}`).join("\n")}`);
 
   // An assembled document that fails the report schema is not a deliverable in ANY format, so this
@@ -987,4 +987,4 @@ try {
   console.error(`\n${(err as Error).message}`);
   process.exit(1);
 }
-console.log("\nCOVERAGE PASS — all ten modules accounted for, derived from actual execution.");
+console.log(`\nCOVERAGE PASS — all ${AUDIT_MODULES.length} modules accounted for, derived from actual execution.`);

@@ -104,6 +104,8 @@ const quickScanOutput = (files = 400): string => {
       admitted: population, productJsTs: population,
       provenance: "Measured mechanical context input fixture", falsifier: "Admit authored product source and rerun quick-scan.",
     },
+    // GitLab #3499: the clean baseline read three workflow files, so M11 is examined here as M1 is.
+    m11WorkflowPopulation: { schema: 1, workflowFiles: { files: 3, pathsSha256: "c".repeat(64) } },
   });
 };
 
@@ -246,7 +248,7 @@ describe("runAudit derives the ledger from execution (#229/#284)", () => {
     ];
     const report = buildAuditCoverage((await runAudit(runners, ctx())).recorded);
     expect(report.rows.find((r) => r.module === "M7")?.reason).toMatch(/no DB creds/);
-    expect(report.ranCount).toBe(9);
+    expect(report.ranCount).toBe(AUDIT_MODULES.length - 1);
   });
 
   // A crashed scanner is a bug, not a tier. If a throw were laundered into a reasoned
@@ -356,8 +358,8 @@ describe("runAudit derives the ledger from execution (#229/#284)", () => {
       { module: "M1" as const, producers: [], run: () => { throw new Error("boom"); } },
     ];
     const { recorded } = await runAudit(runners, ctx());
-    expect(recorded).toHaveLength(10);
-    expect(recorded.filter((r) => r.status === "ran")).toHaveLength(9);
+    expect(recorded).toHaveLength(AUDIT_MODULES.length);
+    expect(recorded.filter((r) => r.status === "ran")).toHaveLength(AUDIT_MODULES.length - 1);
   });
 
   it("produces a ledger the coverage gate accepts when every probe truly ran", async () => {
@@ -404,7 +406,7 @@ describe("awaited audit execution (#2223)", () => {
     expect(result.findings.map((finding) => finding.id)).toEqual(AUDIT_MODULES.map((module) => `${module}-ASYNC`));
     expect(Object.keys(result.findingsByModule)).toEqual(AUDIT_MODULES);
     const document = assembleEngagementDocument(result.recorded, ctx().env, result.findings, m5137Meta);
-    expect(conservationLedger(result.findings, document.findings, result.findingsByModule)).toMatchObject({ produced: 10, unaccounted: 0, ok: true });
+    expect(conservationLedger(result.findings, document.findings, result.findingsByModule)).toMatchObject({ produced: AUDIT_MODULES.length, unaccounted: 0, ok: true });
   });
 
   it("records an asynchronous rejection and an empty fan-out without dropping later modules", async () => {
@@ -545,8 +547,8 @@ describe("awaited audit execution (#2223)", () => {
   });
 });
 
-describe("the real ten probes (AUDIT_RUNNERS)", () => {
-  it("registers every module of M1–M10", () => {
+describe("the real probes (AUDIT_RUNNERS)", () => {
+  it("registers every module", () => {
     expect(() => assertRegistryComplete(AUDIT_RUNNERS)).not.toThrow();
   });
 
@@ -3926,7 +3928,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       expect((await status(AUDIT_RUNNERS, withPass("M7", { pass: "lighthouse" }), "M7"))?.status).toBe("partial");
     });
 
-    it.each(["M4", "M5", "M8", "M9", "M10"] as const)("%s merges a recorded pass's findings and names it on the row", async (module) => {
+    it.each(["M4", "M5", "M8", "M9", "M10", "M11"] as const)("%s merges a recorded pass's findings and names it on the row", async (module) => {
       const recordedPass = withPass(module, { pass: "captured", findings: [{ id: `${module}-PASS-1` }] });
       const { recorded, findings } = await runAudit(AUDIT_RUNNERS, recordedPass);
       const row = recorded.find((r) => r.module === module);

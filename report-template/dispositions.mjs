@@ -9,10 +9,14 @@ export const DISPOSITION_LABELS = {
   "false-positive": "False positives", inventory: "Data inventory", superseded: "Superseded evidence", "not-applicable": "Coverage and scope statements",
 };
 
+// GitLab #3499: a delivery-pipeline row carries this category and no module prefix on its taxonomy, so the category is
+// what attributes it to M11 (src/pipeline-security.ts holds the same rule for the scanner; its test fails if they differ).
+export const PIPELINE_CATEGORY = "CI/CD pipeline hygiene";
+
 export function findingModule(f) {
-  const explicit = /^M(?:10|[1-9])$/.test(f.module ?? "") ? f.module : undefined;
-  return explicit ?? /^(M(?:10|[1-9]))(?:\b|[-—])/.exec(f.taxonomy ?? "")?.[1]
-    ?? (f.category === "Security" ? "M1" : f.category === "Data classification" ? "M10" : undefined);
+  const explicit = /^M(?:1[01]|[1-9])$/.test(f.module ?? "") ? f.module : undefined;
+  return explicit ?? /^(M(?:1[01]|[1-9]))(?:\b|[-—])/.exec(f.taxonomy ?? "")?.[1]
+    ?? (f.category === "Security" ? "M1" : f.category === "Data classification" ? "M10" : f.category === PIPELINE_CATEGORY ? "M11" : undefined);
 }
 
 const text = (value) => typeof value === "string" && value.trim().length > 0;
@@ -43,7 +47,7 @@ export function assessmentFor(f) {
   const module = findingModule(f);
   if (f.confidence === "N/A") return { disposition: "not-applicable", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "unknown", reason: f.note || f.evidence };
   if ((module === "M10" && f.category === "Data classification") || f.reviewFlagOnly) return { disposition: "inventory", evidenceKind: "inventory", reviewStatus: "unreviewed", sourceScope: "current", reason: "Data classification records sensitivity and review needs; it does not establish a vulnerability." };
-  if ((module && !["M1", "M10"].includes(module)) || (!module && ["Quality", "Performance", "Reliability", "Maintainability", "Testing"].includes(f.category))) return { disposition: "actionable", evidenceKind: "scanner", reviewStatus: "unreviewed", sourceScope: "current", reason: "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded." };
+  if ((module && !["M1", "M10", "M11"].includes(module)) || (!module && ["Quality", "Performance", "Reliability", "Maintainability", "Testing"].includes(f.category))) return { disposition: "actionable", evidenceKind: "scanner", reviewStatus: "unreviewed", sourceScope: "current", reason: "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded." };
   return { disposition: "pending-review", evidenceKind: "scanner", reviewStatus: "unreviewed", sourceScope: "unknown", reason: "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation." };
 }
 

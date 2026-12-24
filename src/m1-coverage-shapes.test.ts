@@ -200,7 +200,7 @@ function sourceRows(): Declared[] {
           if (classes.size === 0) { classes.add("method-limit"); classes.add("core-not-run"); }
           const id = text(prop("id")?.initializer, `DERIVED-${path.replace(/\W/g, "-")}-${node.getStart()}`);
           const taxonomy = text(prop("taxonomy")?.initializer, "Coverage — derived");
-          const runner = ((/^M(10|[1-9])-/.exec(id)?.[0].slice(0, -1) ?? /^(M(?:10|[1-9])) — /.exec(taxonomy)?.[1]) ?? "M1") as Runner;
+          const runner = ((/^M(1[01]|[1-9])-/.exec(id)?.[0].slice(0, -1) ?? /^(M(?:1[01]|[1-9])) — /.exec(taxonomy)?.[1]) ?? "M1") as Runner;
           for (const coverageClass of classes) {
             rows.push({ runner, finding: { id: `${id}${classes.size > 1 ? `-${coverageClass}` : ""}`, title: text(prop("title")?.initializer, id), severity: "Info", confidence: "N/A", category: "Coverage", taxonomy, location: "(repo-wide)", status: "Open", evidence: "e", impact: "i", fix: "f", value: 1, ease: 1, safety: 5, mechanical: true, coverageClass: coverageClass as Finding["coverageClass"] } });
           }

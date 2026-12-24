@@ -165,7 +165,7 @@ export interface CoverageNotice {
 }
 
 export interface CoverageRow {
-  module: string; // "M1".."M10"
+  module: string; // "M1".."M11"
   name: string;
   status: CoverageStatus;
   // Why the module fell short. Required for anything but a clean "ran": an unexplained gap is
@@ -1330,14 +1330,17 @@ function validateAuditContext(value: unknown, at: string, errors: string[]): voi
     if (isRecord(p.target) && p.target.gitRevision !== undefined && (typeof p.target.gitRevision !== "string" || !/^[a-f0-9]{40,64}$/.test(p.target.gitRevision))) errors.push(`${at}.provenance.target.gitRevision: expected a measured Git revision`);
     if (!sha(p.configurationSha256)) errors.push(`${at}.provenance.configurationSha256: expected SHA-256`);
     if (!Array.isArray(p.inputBindings) || p.inputBindings.some((input) => !isRecord(input) || !nonempty(input.role) || !nonempty(input.identity) || !sha(input.sha256) || typeof input.complete !== "boolean")) errors.push(`${at}.provenance.inputBindings: invalid input binding`);
-    if (!Array.isArray(p.moduleObservations) || p.moduleObservations.some((row) => !isRecord(row) || !/^M(?:[1-9]|10)$/.test(String(row.module)) || !nonempty(row.instance) || !["examined", "not-assessed", "legacy"].includes(String(row.status)) || !Number.isInteger(row.unitsExamined) || Number(row.unitsExamined) < 0 || (row.status === "examined" && Number(row.unitsExamined) === 0) || !nonempty(row.scope) || (row.reason !== undefined && !nonempty(row.reason)))) errors.push(`${at}.provenance.moduleObservations: invalid measured scope`);
+    if (!Array.isArray(p.moduleObservations) || p.moduleObservations.some((row) => !isRecord(row) || !/^M(?:[1-9]|1[01])$/.test(String(row.module)) || !nonempty(row.instance) || !["examined", "not-assessed", "legacy"].includes(String(row.status)) || !Number.isInteger(row.unitsExamined) || Number(row.unitsExamined) < 0 || (row.status === "examined" && Number(row.unitsExamined) === 0) || !nonempty(row.scope) || (row.reason !== undefined && !nonempty(row.reason)))) errors.push(`${at}.provenance.moduleObservations: invalid measured scope`);
     if (!Array.isArray(p.commandReceiptSha256) || p.commandReceiptSha256.some((digest) => !sha(digest))) errors.push(`${at}.provenance.commandReceiptSha256: expected receipt digests`);
     if (p.observedScopesSha256 !== undefined && !sha(p.observedScopesSha256)) errors.push(`${at}.provenance.observedScopesSha256: expected SHA-256`);
     if (typeof p.producerIdentityComplete !== "boolean") errors.push(`${at}.provenance.producerIdentityComplete: expected boolean`);
     if (p.retainedBindingSha256 !== undefined && !sha(p.retainedBindingSha256)) errors.push(`${at}.provenance.retainedBindingSha256: expected SHA-256`);
+    // Every module observed: ten in a context recorded before M11 was a module (GitLab #3499), eleven in one that
+    // observed M11. The producer (src/audit-context.ts) lists a module with no observation as a limitation itself.
+    const observedModules = new Set(Array.isArray(p.moduleObservations) ? p.moduleObservations.filter(isRecord).map((row) => row.module) : []);
     const complete = isRecord(p.target) && p.target.complete && p.target.stable && isRecord(p.engine) && p.engine.complete && p.engine.stable && p.producerIdentityComplete
       && Array.isArray(p.inputBindings) && p.inputBindings.every((input) => isRecord(input) && input.complete)
-      && Array.isArray(p.moduleObservations) && new Set(p.moduleObservations.filter(isRecord).map((row) => row.module)).size === 10 && p.moduleObservations.every((row) => isRecord(row) && row.status === "examined" && !row.reason);
+      && Array.isArray(p.moduleObservations) && observedModules.size === (observedModules.has("M11") ? 11 : 10) && p.moduleObservations.every((row) => isRecord(row) && row.status === "examined" && !row.reason);
     if (value.scopeComplete && !complete) errors.push(`${at}.scopeComplete: incompatible with incomplete fresh execution evidence`);
     if (!complete && (!Array.isArray(value.limitations) || !value.limitations.length)) errors.push(`${at}.limitations: incomplete fresh execution needs explicit limitations`);
   }
@@ -1553,7 +1556,7 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
       if (typeof f[k] !== "string") errors.push(`${at}.${k}: expected string`);
     }
     if (f.assessment !== undefined) for (const error of assessmentErrors(f.assessment)) errors.push(`${at}.assessment: ${error}`);
-    if (f.module !== undefined && !/^M(?:10|[1-9])$/.test(String(f.module))) errors.push(`${at}.module: expected M1–M10`);
+    if (f.module !== undefined && !/^M(?:1[01]|[1-9])$/.test(String(f.module))) errors.push(`${at}.module: expected M1–M11`);
     if (f.origin !== undefined) {
       if (!isRecord(f.origin) || typeof f.origin.producerId !== "string" || !/^[a-f0-9]{64}:[1-9]\d*$/.test(String(f.origin.occurrenceKey)) || f.origin.contentKey !== contentIdentity(f as unknown as Finding) || !String(f.origin.occurrenceKey).startsWith(`${String(f.origin.contentKey)}:`)) errors.push(`${at}.origin: requires content-bound occurrence identity and producer id`);
     }

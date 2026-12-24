@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AUDIT_MODULES, buildCoverageMatrix, relevantFindings, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, isLiveTier, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, selfMatchingKeys, corpusMatchKeyedRows, unkeyedPositives, type CorpusEntry, type MatrixRow } from "./calibration.js";
+import { AUDIT_MODULES, buildCoverageMatrix, relevantFindings, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, isLiveTier, m1TaggedMechanicalCorpus, m11TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, selfMatchingKeys, corpusMatchKeyedRows, unkeyedPositives, type CorpusEntry, type MatrixRow } from "./calibration.js";
 import { b2DepsEntries } from "./calibration/b2-deps.entries.js";
 import { b9SecretsEntries } from "./calibration/b9-secrets.entries.js";
 import { b10DepsEntries } from "./calibration/b10-deps.entries.js";
@@ -1473,6 +1473,16 @@ describe("mechanicalCorpus (#398 — a module-tagged entry must never go silentl
     expect(tagged).toHaveLength(CORPUS.filter((e) => e.module === "M1").length);
     const untagged = new Set(mechanicalCorpus(CORPUS).map((e) => e.id));
     expect(tagged.filter((e) => untagged.has(e.id))).toEqual([]);
+  });
+
+  // GitLab #3499: the workflow token-permission rows moved to M11 with the module that delivers them. They must stay
+  // scored: in the tagged set the live gate reads, and in no other set, so a miss is fatal once and counted once.
+  it("m11TaggedMechanicalCorpus holds the workflow token-permission rows, disjoint from the untagged and M1-tagged sets", () => {
+    const tagged = m11TaggedMechanicalCorpus(CORPUS);
+    expect(tagged.map((e) => e.id).sort()).toEqual(["N-GHA-LEAST-PRIVILEGE", "N-GHA-WRITE-ALL-NARROWED-TWIN", "P-GHA-JOB-WRITE-ALL", "P-GHA-NO-PERMISSIONS", "P-GHA-WRITE-ALL"]);
+    expect(tagged.every((e) => e.location.startsWith(".github/workflows/"))).toBe(true);
+    const elsewhere = new Set([...mechanicalCorpus(CORPUS), ...m1TaggedMechanicalCorpus(CORPUS)].map((e) => e.id));
+    expect(tagged.filter((e) => elsewhere.has(e.id))).toEqual([]);
   });
 
   it("every entry mechanicalCorpus excludes is still accounted for in the per-module census — excluded is not the same as gone", () => {

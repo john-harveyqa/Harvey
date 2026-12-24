@@ -486,7 +486,7 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     const html = readFileSync(htmlOut, "utf8");
     expect(doc.builtBundle).toEqual(state.member);
     expect(doc.readiness).toEqual(state.readiness);
-    expect(doc.findings).toHaveLength(10);
+    expect(doc.findings).toHaveLength(AUDIT_MODULES.length);
     expect(doc.findings.filter((row) => row.origin?.producerId === state.findings[0]!.id)).toHaveLength(1);
     for (const module of AUDIT_MODULES.slice(1)) expect(doc.findings.some((row) => row.origin?.producerId === `${module}-OTHER`)).toBe(true);
     expect(sarif.runs[0].properties.harveyBuiltBundle).toEqual(state.member.delivery);

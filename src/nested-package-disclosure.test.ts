@@ -145,7 +145,7 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
     symlinkSync(join(outside, "knip.json"), join(linked, "knip.json"));
     symlinkSync(join(outside, "stryker.config.json"), join(linked, "server", "stryker.config.json"));
     const [plain, withLinks] = [await rows(makeTarget(SINGLE)), await rows(linked)];
-    expect(withLinks.modules).toBe(10);
+    expect(withLinks.modules).toBe(11);
     expect([textOf(withLinks.m5), textOf(withLinks.m8)]).toEqual([textOf(plain.m5), textOf(plain.m8)]);
     expect(textOf(plain.m5)).toContain(SEEN);
   });
@@ -167,9 +167,9 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
 
   const BAD_GLOB = ["a/[z-a]*"];
 
-  it("records all ten modules when an app declares a glob no expander accepts", async () => {
+  it("records every module when an app declares a glob no expander accepts", async () => {
     const { recorded, row } = await audit({ "package.json": pkg("mono", { workspaces: ["apps/*"] }), "apps/web/package.json": pkg("web", { workspaces: BAD_GLOB }), "apps/web/a/x": "", "apps/api/package.json": pkg("api"), ...owned("tool") });
-    expect(new Set(recorded.map((r) => r.module)).size).toBe(10);
+    expect(new Set(recorded.map((r) => r.module)).size).toBe(11);
     expect(textOf(row("M5", "apps/web"))).toContain("`tool/`");
   });
 

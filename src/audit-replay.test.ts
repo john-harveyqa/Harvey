@@ -210,7 +210,7 @@ describe("bound audit replay", () => {
     const findingsOut = join(f.root, "unavailable-m8.json"), htmlOut = join(f.root, "unavailable-m8.html"), conservationOut = join(f.root, "unavailable-m8-conservation.json");
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut, htmlOut, conservationOut });
     expect(readFileSync(htmlOut, "utf8")).toContain("Plan-only invocation");
-    expect(JSON.parse(readFileSync(conservationOut, "utf8"))).toMatchObject({ ok: true, produced: 10, delivered: 10, deliveredFromProduced: 10, unaccounted: 0 });
+    expect(JSON.parse(readFileSync(conservationOut, "utf8"))).toMatchObject({ ok: true, produced: AUDIT_MODULES.length, delivered: AUDIT_MODULES.length, deliveredFromProduced: AUDIT_MODULES.length, unaccounted: 0 });
   });
 
   // GitLab #1626: a file appearing under the engine tree between the write and the read changes the
@@ -251,7 +251,7 @@ describe("bound audit replay", () => {
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut, htmlOut, conservationOut });
     expect(readFileSync(htmlOut, "utf8")).toContain("catalog permission denied; examined no columns");
     const ledger = JSON.parse(readFileSync(conservationOut, "utf8"));
-    expect(ledger).toMatchObject({ ok: true, produced: 10, delivered: 11, deliveredFromProduced: 10, synthesized: 1, unaccounted: 0 });
+    expect(ledger).toMatchObject({ ok: true, produced: AUDIT_MODULES.length, delivered: AUDIT_MODULES.length + 1, deliveredFromProduced: AUDIT_MODULES.length, synthesized: 1, unaccounted: 0 });
   });
 
   it.each([null, {}, "not an array"])("rejects malformed unavailable findings: %j", (findings) => {
@@ -338,7 +338,7 @@ describe("bound audit replay", () => {
     expect(rendered).toContain("HTTP 403 project abc permission denied"); expect(rendered).toContain("rerun advisors with project.read permission");
     expect(doc.auditEvidence.history).toHaveLength(2);
     const conservation = JSON.parse(readFileSync(ledger, "utf8"));
-    expect(conservation.ok).toBe(true); expect(conservation.produced).toBe(11); expect(conservation.delivered).toBe(11);
+    expect(conservation.ok).toBe(true); expect(conservation.produced).toBe(AUDIT_MODULES.length + 1); expect(conservation.delivered).toBe(AUDIT_MODULES.length + 1);
     expect(conservation.findingOwners.find((row: { id: string }) => row.id === "M3-TREND-00").rawArtifacts.length).toBeGreaterThan(0);
   });
 

@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import type { AuditModule } from "./audit-coverage.js";
 import { PRODUCER_TIERS, UNNAMED_STAND_IN, UNRECORDED_SCHEDULE, type PlainWords, type ProducerTier } from "./effectiveness-schema.js";
 
-// The ten modules in report order, with the names of the coverage ledger (MODULES in
+// The modules in report order, with the names of the coverage ledger (MODULES in
 // src/audit-coverage.ts). They are repeated here because src/findings.ts admits this section, and
 // audit-coverage.ts reads the repository's execution log when it loads: a copy of src/ alone must
 // still be able to load the findings schema. src/effectiveness-report.test.ts fails when the two differ.
@@ -34,6 +34,7 @@ const MODULE_NAMES: Record<AuditModule, string> = {
   M8: "Test quality",
   M9: "App Router boundary/rendering",
   M10: "Data classification (PII/PHI/PCI)",
+  M11: "Delivery pipeline security",
 };
 const AUDIT_MODULES = Object.keys(MODULE_NAMES) as AuditModule[];
 
@@ -311,7 +312,7 @@ function observationProblems(o: unknown, index: number): string[] {
   const at = isText(o.id) ? o.id : `observations[${index}]`;
   const out: string[] = [];
   if (!isText(o.id)) out.push(`${at}: no id`);
-  if (!isModule(o.module)) out.push(`${at}: module ${String(o.module)} is not one of the ten audited modules`);
+  if (!isModule(o.module)) out.push(`${at}: module ${String(o.module)} is not one of the audited modules`);
   if (!isTier(o.tier)) out.push(`${at}: tier ${String(o.tier)} is not a producer tier`);
   if (!isText(o.observation)) out.push(`${at}: does not say what was observed`);
   if (!Array.isArray(o.doesNotEstablish)) out.push(`${at}: carries no limitations list`);
@@ -435,7 +436,7 @@ function withheld(reasonCode: string, reason: string, falsifier: string, source:
   };
 }
 
-const NO_SCORES = "No effectiveness score is shown for any module, and none of the ten modules should be read as measured or as clean on the strength of this section.";
+const NO_SCORES = "No effectiveness score is shown for any module, and no module should be read as measured or as clean on the strength of this section.";
 
 /**
  * The engagement's effectiveness section, from the upstream artifact as its producer serialized it,
@@ -514,7 +515,7 @@ function rowProblems(row: unknown, index: number): string[] {
   const at = `effectiveness.rows[${index}]${shapedId ? ` (${String(row.id)})` : ""}`;
   const out = unknownKeys(row, KEYS.row, at);
   if (!shapedId) out.push(`${at}.id: expected the row's module and tier followed by a lower-case hyphenated name, as in M1/free/heuristic-corpus`);
-  if (!isModule(row.module)) out.push(`${at}.module: expected M1-M10`);
+  if (!isModule(row.module)) out.push(`${at}.module: expected ${AUDIT_MODULES[0]}-${AUDIT_MODULES.at(-1)}`);
   if (!isTier(row.tier)) out.push(`${at}.tier: expected one of ${PRODUCER_TIERS.join(", ")}`);
   if (!(ROW_STATES as readonly unknown[]).includes(row.state)) out.push(`${at}.state: expected one of ${ROW_STATES.join(", ")}`);
   if (row.plain !== undefined) out.push(...plainProblems(row.plain, `${at}.plain`));
@@ -763,7 +764,7 @@ export function formatEffectivenessSummary(section: EffectivenessSectionV1): str
 // added to the reviewed words.
 const SENTENCE_MAX = 500;
 const PLAIN_CHARACTERS = /^[A-Za-z0-9 ,.;:'()?-]+$/;
-const PLAIN_WORD = /^(?:M(?:10|[1-9])|[A-Za-z][a-z]*(?:'[a-z]+)?|\d{1,4}|\d{4}-\d{2}-\d{2})$/;
+const PLAIN_WORD = /^(?:M(?:1[01]|[1-9])|[A-Za-z][a-z]*(?:'[a-z]+)?|\d{1,4}|\d{4}-\d{2}-\d{2})$/;
 const REVIEWED_WORDS: ReadonlySet<string> = new Set(["AI", "AI-assisted", "GraphQL", "JavaScript", "TypeScript", "blocking-call", "dead-code", "false-alarm", "hand-written", "machine-readable", "mutation-testing", "near-copies", "over-budget", "page-boundary", "pen-test", "recall-only", "sign-in", "specificity-only", "stand-in", "tenant-scope", "test-quality", "unused-code", "yes-or-no"]);
 // Commands, tools and CI words that are shaped like English. "Python" is also a language name, so only
 // its command spelling is here.

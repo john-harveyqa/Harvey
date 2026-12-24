@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
 import { LABELLED_NOTE_PREFIXES, sampleNoteText } from "./sample-note-labels.mjs";
-import { AUDIT_MODULES } from "./audit-coverage.js";
+import { AUDIT_MODULES, modulesOfLedger } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { resolveBundleScan } from "./scan/secrets.js";
 import { divergedScopeFinding } from "./diverged-clones.js";
@@ -123,15 +123,17 @@ describe("the sample report is generated, not written", () => {
     expect(sampleCounts.at(-1)).toEqual({ label: "Modules not fully run", n: document.coverage!.filter((row) => row.status !== "ran").length });
   });
 
-  it("accounts for all ten modules with equal weight and no fictional clean result", () => {
-    expect(document.coverage!.map((row) => row.module)).toEqual([...AUDIT_MODULES]);
+  it("accounts for every module of its run with equal weight and no fictional clean result", () => {
+    // The committed capture is of a run from before M11 was a module (GitLab #3499), so its ledger holds the other ten.
+    expect(document.coverage!.map((row) => row.module)).toEqual(modulesOfLedger(capture.coverage));
+    expect(modulesOfLedger(capture.coverage)).toEqual(AUDIT_MODULES.filter((module) => module !== "M11"));
     for (const row of document.coverage!) {
       const captured = capture.coverage.find((c) => c.module === row.module)!;
       expect(row.status, `${row.module} status is the run's own`).toBe(captured.status);
       expect(Boolean(row.reason), `${row.module} carries a reason exactly when it did not fully run`).toBe(row.status !== "ran");
     }
     // Every module that ran shows a finding of its own, so no module is a heading with nothing under it.
-    for (const module of AUDIT_MODULES) {
+    for (const module of modulesOfLedger(capture.coverage)) {
       if (capture.coverage.find((row) => row.module === module)!.status !== "requires-live-run") expect(document.findings.filter((f) => f.module === module).length, module).toBeGreaterThanOrEqual(1);
     }
   });

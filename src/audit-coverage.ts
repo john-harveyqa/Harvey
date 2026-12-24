@@ -1,4 +1,4 @@
-// The audit-level coverage gate (issue #229). Harvey's deliverable is all TEN modules (M1–M10),
+// The audit-level coverage gate (issue #229). Harvey's deliverable is EVERY module (M1–M11 since GitLab #3499),
 // not a security subset — an engagement that quietly runs M1/M4/M7/M9 and drops the rest is a
 // coverage FAILURE, not a scan. That has happened; this module is the guard.
 //
@@ -11,7 +11,7 @@
 // THE REASON. Never silently omitted, never assumed to have run. An unaccounted-for module is an
 // error, and a reason-less excuse is itself unaccounted for.
 //
-// This is the pure ledger + gate. Executing the ten runners is the caller's job (they span
+// This is the pure ledger + gate. Executing the runners is the caller's job (they span
 // separate CLIs, tiers, and prereqs — see CLAUDE.md's module table); the caller records what it
 // actually did here, and assertAuditComplete decides whether that constitutes an audit.
 //
@@ -24,11 +24,22 @@
 import { neverExecutedModules, readExecutionLog } from "./audit-execution-log.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
 
-// The ten modules of the audit. Authoritative scope: briefs/audit-modules.md — audit-coverage.test.ts
+// The modules of the audit, eleven since GitLab #3499 added M11. Authoritative scope: briefs/audit-modules.md — audit-coverage.test.ts
 // reads that file and asserts this list matches it, so the doc cannot drift from the code (#275).
-export const AUDIT_MODULES = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"] as const;
+export const AUDIT_MODULES = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"] as const;
 
 export type AuditModule = (typeof AUDIT_MODULES)[number];
+
+/**
+ * The modules a delivered coverage ledger was assembled against. M11 became a module with GitLab #3499. A ledger that
+ * holds rows and none for M11 was assembled before that, and a reader of it (the investor summary, the sample's PDF
+ * check) holds it to the ten modules it was audited for, so an earlier engagement keeps the completeness statement it
+ * was delivered with. Any other missing row is still a module that was not examined. A ledger assembled today always
+ * holds an M11 row, because buildAuditCoverage emits a row for every module.
+ */
+export function modulesOfLedger(rows: readonly { module: string }[]): AuditModule[] {
+  return rows.length === 0 || rows.some((row) => row.module === "M11") ? [...AUDIT_MODULES] : AUDIT_MODULES.filter((module) => module !== "M11");
+}
 
 // The minimum environment a module requires — a TECHNICAL requirement only, and since #1415 nothing
 // more. It lets the gate tell a legitimate environment-gated skip (e.g. M2 with no running app in
@@ -73,6 +84,11 @@ export const MODULES: Record<AuditModule, { name: string; needs: ModuleNeed; fre
   M8: { name: "Test quality", needs: "source", freeTier: true },
   M9: { name: "App Router boundary/rendering", needs: "source", freeTier: true },
   M10: { name: "Data classification (PII/PHI/PCI)", needs: "source", freeTier: true },
+  // GitLab #3499. `freeTier` is false because docs/free-tier-scope.md, the source of truth for this column, has no M11
+  // row yet and its wording needs the operator's approval (the test below reads that document). It changes nothing a
+  // free-scan client receives today: selectFreeFindings (src/quick-scan.ts) splits by taxonomy prefix, a
+  // delivery-pipeline row has none, and so it is still delivered in the free report's own ungraded section as before.
+  M11: { name: "Delivery pipeline security", needs: "source", freeTier: false },
 };
 
 // #1296 shipped a load-time invariant here that threw whenever `freeTier !== (needs === "source")`.
@@ -178,7 +194,7 @@ interface AuditCoverageReport {
   ranCount: number;
 }
 
-// Builds the coverage matrix over ALL ten modules from what the caller recorded. A module absent
+// Builds the coverage matrix over EVERY module from what the caller recorded. A module absent
 // from `recorded` is a gap — the point of the gate: we never infer that an unmentioned module ran.
 // #506: a per-app/per-DB tier records ONE entry per enumerated instance, so a module may legitimately
 // appear more than once — keyed by (module, instance). Two entries with the SAME (module, instance),

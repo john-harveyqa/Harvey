@@ -47,6 +47,8 @@ import { coverageNoticeLine, coveragePresentation } from "./coverage-presentatio
 import { gradeOf, type Grade } from "./quick-scan.js";
 import { jscpdSettingsNotAppliedSentence } from "./quality-scan.js";
 import { comparedProgrammingLanguage } from "./diverged-clones.js";
+import { AUDIT_MODULES } from "./audit-coverage.js";
+import { PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON } from "./pipeline-security.js";
 
 type DimensionStatus =
   | "graded" // a number this tier stands behind, composed into the health grade
@@ -61,7 +63,7 @@ type DimensionStatus =
 export type RiskBand = "Low" | "Medium" | "High" | "Critical";
 
 export interface HealthDimension {
-  module: string; // "M1".."M10"
+  module: string; // one of AUDIT_MODULES
   label: string; // the plain-English dimension name a prospect reads
   status: DimensionStatus;
   grade?: Grade; // graded rows only
@@ -137,7 +139,7 @@ export function rollupExamples(findings: Finding[], limit = EXAMPLES_SHOWN): Exa
 }
 
 export interface HealthScorecard {
-  dimensions: HealthDimension[]; // EXHAUSTIVE over M1–M10, in module order
+  dimensions: HealthDimension[]; // EXHAUSTIVE over AUDIT_MODULES, in module order
   grade?: Grade; // absent when no dimension produced a grade
   score?: number; // absent when no dimension produced a grade
   gradedModules: string[];
@@ -147,8 +149,8 @@ export interface HealthScorecard {
   scopeSentence: string; // the #1305 disclosure: how many modules this run did not attempt
 }
 
-// Every module M1–M10, with the label a prospect reads. The list is the exhaustiveness contract:
-// buildHealthScorecard emits exactly these ten rows, in this order, always.
+// Every module of AUDIT_MODULES, with the label a prospect reads. The list is the exhaustiveness contract:
+// buildHealthScorecard emits exactly these rows, in this order, always.
 const DIMENSIONS: { module: string; label: string }[] = [
   { module: "M1", label: "Security & multi-tenant isolation" },
   { module: "M2", label: "Live authorization pen test" },
@@ -160,18 +162,20 @@ const DIMENSIONS: { module: string; label: string }[] = [
   { module: "M8", label: "Test quality" },
   { module: "M9", label: "Framework-boundary correctness" },
   { module: "M10", label: "Data classification (PII/PHI/PCI)" },
+  { module: "M11", label: "Delivery pipeline security" },
 ];
 
 // Fail loud at module load, not at render time: a scorecard that silently lost a module is exactly
 // the defect #1305 records, so the list is re-checked at module load rather than trusted.
-const EXPECTED_MODULES = Array.from({ length: 10 }, (_, i) => `M${i + 1}`);
+// GitLab #3499: the expected list is the audit's own module list, so a module added there without a row here fails at load.
+const EXPECTED_MODULES: readonly string[] = AUDIT_MODULES;
 {
   const listed = DIMENSIONS.map((d) => d.module);
   const missing = EXPECTED_MODULES.filter((m) => !listed.includes(m));
   const unexpected = listed.filter((m) => !EXPECTED_MODULES.includes(m));
   if (missing.length || unexpected.length || listed.length !== EXPECTED_MODULES.length) {
     throw new Error(
-      `health-scorecard DIMENSIONS must be exhaustive over M1–M10 exactly.` +
+      `health-scorecard DIMENSIONS must be exhaustive over ${EXPECTED_MODULES[0]}–${EXPECTED_MODULES.at(-1)} exactly.` +
         `${missing.length ? ` Missing: ${missing.join(", ")}.` : ""}${unexpected.length ? ` Unexpected: ${unexpected.join(", ")}.` : ""}`,
     );
   }
@@ -499,6 +503,11 @@ export interface ScorecardInput {
   // readable at all — the difference between "no sensitive data" and "no schema to read".
   pii?: { tables: number; columns: number; tableBands?: PiiTableBand[] };
   piiGap?: string;
+  /**
+   * M11 (GitLab #3499): the workflow files the mechanical scan read and the delivery-pipeline rows it produced. Absent
+   * when the scan carried no workflow receipt (it did not run), and the row then says so instead of reading as clean.
+   */
+  pipeline?: { workflowFiles: number; findings: readonly Finding[] };
   /** Measured absence of admitted JS/TS product source, including configuration exclusions. */
   sourcePopulationGap?: string;
   /** M1's own mechanically admitted population may differ from independent module inputs. */
@@ -819,6 +828,34 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     );
   }
 
+  // M11 — indicator-only in this version: its rows are reported in full and stay outside the grade, with the reason on
+  // the row (GitLab #3499; the grading rule is separate work). No workflow file, or no receipt, is a stated row.
+  if (!input.pipeline) {
+    dimensions.push(notAssessedRow(
+      spec("M11"),
+      input.mechanicalNotRun
+        ? "The workflow files are read inside the mechanical scan, which did not run on this target."
+        : "The scan carried no receipt of the workflow files it read, so no delivery-pipeline result is stated.",
+      input.mechanicalNotRun?.needs ?? "rerun the scan; its report then counts the workflow files read",
+    ));
+  } else if (input.pipeline.workflowFiles === 0) {
+    dimensions.push({
+      ...notAssessedRow(spec("M11"), PIPELINE_NO_WORKFLOWS, "a GitHub Actions workflow file under .github/workflows; pipeline definitions of other systems are not read"),
+      scope: "No workflow file was found to read. Absence of a result here is not evidence that the delivery pipeline is safe.",
+    });
+  } else {
+    dimensions.push({
+      ...spec("M11"),
+      status: "indicator-only",
+      count: input.pipeline.findings.length,
+      measure: `${input.pipeline.findings.length} finding(s) across ${input.pipeline.workflowFiles} GitHub Actions workflow file(s) read`,
+      scope: `${PIPELINE_SCOPE} ${PIPELINE_UNGRADED_REASON}`,
+      reason: PIPELINE_SETTINGS_NOT_READ,
+      needs: "a read-only check of the repository's GitHub settings",
+      evidence: rollupExamples([...input.pipeline.findings]),
+    });
+  }
+
   const notRun = input.mechanicalNotRun;
   if (notRun?.inPlace) {
     for (const [index, dimension] of dimensions.entries()) {
@@ -868,8 +905,8 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   const notGraded = dimensions.filter((d) => d.status === "indicator-only").map((d) => d.module);
   const scopeSentence =
     unassessed.length === 0
-      ? `All ten modules were assessed by this scan${notGraded.length ? ` (${notGraded.join(", ")} as indicators only)` : ""}.${bandClause}`
-      : `${unassessed.length} of the 10 audit modules were NOT run by this free scan (${unassessed.join(", ")})` +
+      ? `All ${dimensions.length} modules were assessed by this scan${notGraded.length ? ` (${notGraded.join(", ")} as indicators only)` : ""}.${bandClause}`
+      : `${unassessed.length} of the ${dimensions.length} audit modules were NOT run by this free scan (${unassessed.join(", ")})` +
         (notGraded.length ? `, and ${notGraded.length} more (${notGraded.join(", ")}) produced indicators that are deliberately not graded` : "") +
         `. Absence of a result for those is NOT evidence that they are clean — each row below says what it would take to answer it.${bandClause}`;
 
