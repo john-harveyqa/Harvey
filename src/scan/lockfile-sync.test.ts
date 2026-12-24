@@ -182,6 +182,8 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
   const stale: Member = { declared: { ...ms, axios: "^1.0.0" }, locked: ms };
   const holder: Member = { declared: { ...ms, axios: "^1.22.0" }, locked: { ...ms, axios: "^1.22.0" } };
   const ID = "SUP-LOCKFILE-DRIFT-apps/a/package.json#axios";
+  // GitLab #3374: the disclosure row that stands where an override, a hook or an ignored optional dependency may apply.
+  const LEFT = "SUP-LOCKFILE-SYNC-00";
   // Through the registry, which is where a scan asks the declaring importer's entry.
   const judged = async (files: Record<string, string | object>) => {
     const dir = target(files);
@@ -215,10 +217,10 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     expect(await ids(files({ a: { declared: stale.declared, locked: stale.declared, section: "devDependencies" }, b: holder }))).toEqual([]);
   });
 
-  it("draws no row where an override, a pnpmfile or an ignored optional dependency may account for it", async () => {
+  it("discloses in place of a drift row where an override, a pnpmfile or an ignored optional dependency may account for it", async () => {
     const moved = { a: stale, b: holder };
     for (const extra of ["overrides:\n  axios: '-'\n", "overrides:\n  'axios@>=1.0.0': 1.22.0\n", "overrides:\n  'a>axios': '-'\n", "pnpmfileChecksum: sha256-abc\n", "ignoredOptionalDependencies:\n  - axios\n", "ignoredOptionalDependencies:\n  - 'ax*'\n"]) {
-      expect(await ids(pnpmFiles(moved, extra)), extra).toEqual([]);
+      expect(await ids(pnpmFiles(moved, extra)), extra).toEqual([LEFT]);
     }
     expect(await ids(pnpmFiles(moved, "overrides:\n  'other>axios': '-'\n"))).toEqual([ID]);
   });
@@ -262,12 +264,12 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     expect(row!.impact.includes("refuses to install")).toBe(refuses);
   });
 
-  it.each(["5.4", "'6.0'", "'9.0'"] as const)("draws no row for a %s lockfile where a pnpmfile hook may apply with no checksum", async (format) => {
+  it.each(["5.4", "'6.0'", "'9.0'"] as const)("states no drift for a %s lockfile where a pnpmfile hook may apply with no checksum", async (format) => {
     const hooks: Record<string, string>[] = [
       { ".pnpmfile.cjs": "module.exports = {}" }, { ".pnpmfile.mjs": "export default {}" }, { ".npmrc": "pnpmfile=hooks.cjs\n" },
       { ".npmrc": "global-pnpmfile = /etc/hooks.cjs\n" }, { "pnpm-workspace.yaml": "packages:\n  - apps/*\npnpmfile: hooks.cjs\n" },
     ];
-    for (const hook of hooks) expect(await ids(added(format, hook)), JSON.stringify(hook)).toEqual([]);
+    for (const hook of hooks) expect(await ids(added(format, hook)), JSON.stringify(hook)).toEqual([LEFT]);
     expect(await ids(added(format, { ".npmrc": "# pnpmfile=hooks.cjs\n; pnpmfile=x\n" }))).toEqual([ADDED]);
   });
 
@@ -275,11 +277,11 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     const below = Object.fromEntries(Object.entries(added("'6.0'")).map(([path, body]) => [`web/${path}`, body]));
     const files = { "package.json": { name: "top", private: true }, ...below };
     expect(await ids(files)).toEqual(["SUP-LOCKFILE-DRIFT-web/apps/a/package.json#is-odd"]);
-    expect(await ids({ ...files, ".pnpmfile.cjs": "module.exports = {}" })).toEqual([]);
+    expect(await ids({ ...files, ".pnpmfile.cjs": "module.exports = {}" })).toEqual([LEFT]);
   });
 
-  it.each(["!ms", "!is-*", "is-*"])("draws no row where the ignored optional dependency pattern %s may match", async (pattern) => {
-    expect(await ids(added("'9.0'", {}, ["ignoredOptionalDependencies:", `  - '${pattern}'`, ""]))).toEqual([]);
+  it.each(["!ms", "!is-*", "is-*"])("states no drift where the ignored optional dependency pattern %s may match", async (pattern) => {
+    expect(await ids(added("'9.0'", {}, ["ignoredOptionalDependencies:", `  - '${pattern}'`, ""]))).toEqual([LEFT]);
     expect(await ids(added("'9.0'", {}, ["ignoredOptionalDependencies:", "  - other", ""]))).toEqual([ADDED]);
   });
 
@@ -370,15 +372,17 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
   });
 
   // 256-R1-1: the entry lists the name and no package records it, so "has no entry" would be false.
-  it("draws no row for a dependency the pnpm entry lists and no package records", async () => {
+  it("draws no drift row for a dependency the pnpm entry lists and no package records", async () => {
     const entry = (specifier: string): string => ["    dependencies:", "      foo:", `        specifier: ${specifier}`, "        version: link:../../foo", ""].join("\n");
     const linked = (specifier: string, header: string): Record<string, string | object> => ({
       "package.json": { name: "root", private: true }, "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
       "apps/a/package.json": { name: "a", dependencies: { foo: "^1.0.0" } },
       "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\n${header}importers:\n\n  .: {}\n\n  apps/a:\n${entry(specifier)}`,
     });
-    // An override to a link, the same link with no override, and an entry at another specifier.
-    for (const files of [linked("link:../../foo", "overrides:\n  foo: link:foo\n\n"), linked("^1.0.0", ""), linked("^0.9.0", "")]) {
+    // The override rewrote the specifier to a path its value does not spell, so whether it accounts is not established.
+    expect(await deliveredIds(linked("link:../../foo", "overrides:\n  foo: link:foo\n\n"))).toEqual([LEFT]);
+    // The same link recorded at the manifest's own specifier, and an entry at another with nothing to account for it.
+    for (const files of [linked("^1.0.0", ""), linked("^0.9.0", "")]) {
       expect(await deliveredIds(files)).toEqual([]);
     }
   });
@@ -400,26 +404,25 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
   const recordsMs = "\n  apps/b:\n    dependencies:\n      ms:\n        specifier: ^2.1.3\n        version: 2.1.3\n\npackages:\n\n  ms@2.1.3:\n    resolution: {integrity: sha512-aaaa}\n\nsnapshots:\n\n  ms@2.1.3: {}\n";
   const MISSING = "SUP-NO-LOCKFILE-apps/a/package.json";
 
-  it.each(causes)("keeps the missing-lockfile row and states no drift for a {} member under %s", async (_cause, header, extra) => {
-    for (const packages of ["", recordsMs]) expect(await deliveredIds(leftOut(header, extra, "  apps/a: {}", packages))).toEqual([MISSING]);
+  it.each(causes)("discloses, with no drift or missing-lockfile row, a {} member under %s", async (_cause, header, extra) => {
+    for (const packages of ["", recordsMs]) expect(await deliveredIds(leftOut(header, extra, "  apps/a: {}", packages))).toEqual([LEFT]);
   });
 
-  it.each(causes)("draws no row for a root or a block member of a lockfile that records no package, under %s", async (_cause, header, extra) => {
+  it.each(causes)("discloses a root or a block member of a lockfile that records no package, under %s", async (_cause, header, extra) => {
     const root = { ...leftOut(header, extra, "  apps/a:\n    optionalDependencies: {}"), "package.json": { name: "root", private: true, optionalDependencies: { fsevents: "^2.3.3" } } };
-    expect(await deliveredIds(root)).toEqual([]);
+    expect(await deliveredIds(root)).toEqual([LEFT]);
   });
 
   it("draws the drift row for a {} member for the declarations none of the three accounts for", async () => {
     const two = { fsevents: "^2.3.3", axios: "^1.0.0" };
     for (const header of ["overrides:\n  fsevents: '-'\n\n", "ignoredOptionalDependencies:\n  - fsevents\n\n"]) {
-      for (const packages of ["", recordsMs]) expect(await deliveredIds(leftOut(header, {}, "  apps/a: {}", packages, two))).toEqual(["SUP-LOCKFILE-DRIFT-apps/a/package.json#axios"]);
+      for (const packages of ["", recordsMs]) expect(await deliveredIds(leftOut(header, {}, "  apps/a: {}", packages, two))).toEqual(["SUP-LOCKFILE-DRIFT-apps/a/package.json#axios", LEFT]);
     }
   });
 
-  // Unchanged from before #3322: a block importer that drew the drift row keeps it, with nothing else to stand in.
-  it("keeps the drift row for a block member of a lockfile that records packages", async () => {
+  it("replaces the drift row of a block member of a lockfile that records packages", async () => {
     const files = leftOut("overrides:\n  fsevents: '-'\n\n", {}, "  apps/a:\n    optionalDependencies: {}", recordsMs);
-    expect(await deliveredIds(files)).toEqual(["SUP-LOCKFILE-DRIFT-apps/a/package.json#fsevents"]);
+    expect(await deliveredIds(files)).toEqual([LEFT]);
   });
 
   // 256-R1-2: a lockfile entry for a folder no workspace lists. Its manifest is still read, against that lockfile.
@@ -452,22 +455,22 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
   const hookable = (): Record<string, string | object> => leftOut("", {}, "  apps/a: {}", recordsMs, { ms: "^2.1.3" });
   const DRIFT_MS = "SUP-LOCKFILE-DRIFT-apps/a/package.json#ms";
 
-  it.each([".npmrc", "pnpm-workspace.yaml", ".pnpmfile.cjs"])("keeps the missing-lockfile row where %s is a link out of the target", async (name) => {
+  it.each([".npmrc", "pnpm-workspace.yaml", ".pnpmfile.cjs"])("discloses, as the inventory counted the member, where %s is a link out of the target", async (name) => {
     expect(await scoped(target(hookable()))).toEqual([DRIFT_MS]);
     const dir = target(hookable());
     rmSync(join(dir, name), { force: true });
     symlinkSync(join(target({ settings: "" }), "settings"), join(dir, name));
-    expect(await scoped(dir)).toEqual([MISSING]);
+    expect(await scoped(dir)).toEqual([LEFT]);
   });
 
-  it("keeps the missing-lockfile row where a settings file is unreadable or not admitted", async () => {
+  it("discloses where a settings file is unreadable or not admitted", async () => {
     const run = async (files: Record<string, string | object>, unreadablePaths: string[]): Promise<string[]> => {
       const context = new MechanicalScanContext(target(files), { unreadablePaths });
       const all = await runRegisteredDependencyDetectors({ context, pkg: {}, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
       return [...(all.findingsByDetector["lockfile-sync"] ?? []), ...(all.findingsByDetector["lockfile-presence"] ?? [])].map((row) => row.id).sort();
     };
-    expect(await run({ ...hookable(), ".npmrc": "" }, [".npmrc"])).toEqual([MISSING]);
-    expect(await run({ ...hookable(), ".pnpmfile\t.cjs": "" }, [])).toEqual([MISSING]);
+    expect(await run({ ...hookable(), ".npmrc": "" }, [".npmrc"])).toEqual([LEFT]);
+    expect(await run({ ...hookable(), ".pnpmfile\t.cjs": "" }, [])).toEqual([LEFT]);
   });
 
   // 256-S2-1: the member is found by its own directory from the lockfile, so another spelling is not its entry.
@@ -507,17 +510,17 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
   // so no name is recorded for the lockfile, and `install --frozen-lockfile` accepts it.
   const sourced = (importers: string, selection = "file:../foo", key = `foo@${selection}`): string =>
     `lockfileVersion: '9.0'\n\noverrides:\n  foo: ${selection}\n\nimporters:\n\n${importers}\n\npackages:\n\n  ${key}:\n    resolution: {directory: ../foo, type: directory}\n\nsnapshots:\n\n  ${key}: {}\n`;
-  const block = (at: string, specifier: string, version: string): string => `  ${at}:\n    dependencies:\n      foo:\n        specifier: ${specifier}\n        version: ${version}`;
+  const entryBlock = (at: string, specifier: string, version: string): string => `  ${at}:\n    dependencies:\n      foo:\n        specifier: ${specifier}\n        version: ${version}`;
   const rootOf = (lock: string) => ({ "package.json": { name: "root", private: true, dependencies: { foo: "^1.0.0" } }, "pnpm-lock.yaml": lock });
   const memberOf = (lock: string) => ({ "package.json": { name: "root", private: true }, "pnpm-workspace.yaml": "packages:\n  - apps/*\n", "apps/a/package.json": { name: "a", dependencies: { foo: "^1.0.0" } }, "pnpm-lock.yaml": lock });
 
   it.each([["file:../foo"], ["https://example.com/foo.tgz"], ["https://codeload.github.com/o/foo/tar.gz/0123456"]])("draws no row for a root or a block member whose entry selects %s, which has a package", async (selection) => {
-    expect(await deliveredIds(rootOf(sourced(block(".", selection, selection), selection)))).toEqual([]);
-    expect(await deliveredIds(memberOf(sourced(`  .: {}\n\n${block("apps/a", selection, selection)}`, selection)))).toEqual([]);
+    expect(await deliveredIds(rootOf(sourced(entryBlock(".", selection, selection), selection)))).toEqual([]);
+    expect(await deliveredIds(memberOf(sourced(`  .: {}\n\n${entryBlock("apps/a", selection, selection)}`, selection)))).toEqual([]);
   });
 
-  it("draws no row for the member lockfile pnpm writes with a rewritten specifier", async () => {
-    expect(await deliveredIds(memberOf(sourced(`  .: {}\n\n${block("apps/a", "file:../../../foo", "file:../foo")}`)))).toEqual([]);
+  it("discloses the member lockfile pnpm writes with a rewritten specifier", async () => {
+    expect(await deliveredIds(memberOf(sourced(`  .: {}\n\n${entryBlock("apps/a", "file:../../../foo", "file:../foo")}`)))).toEqual([LEFT]);
   });
 
   it("draws no row for an inline importer whose entry selects a source with a package", async () => {
@@ -525,7 +528,85 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
   });
 
   it("draws the drift row for an entry selecting a source the lockfile holds no package for", async () => {
-    expect(await deliveredIds(rootOf(sourced(block(".", "file:../foo", "file:../foo"), "file:../foo", "bar@file:../bar")))).toEqual(["SUP-LOCKFILE-DRIFT-package.json#foo"]);
+    expect(await deliveredIds(rootOf(sourced(entryBlock(".", "file:../foo", "file:../foo"), "file:../foo", "bar@file:../bar")))).toEqual(["SUP-LOCKFILE-DRIFT-package.json#foo"]);
+  });
+
+  // GitLab #3374. The four sentences are the operator's approved wording.
+  describe("a declaration the lockfile leaves out", () => {
+    const APPROVED = {
+      title: (count: number) => `Lockfile sync was not checked for ${count} declaration(s) the lockfile leaves out`,
+      evidence: (...declared: string[]) => `Not assessed: ${declared.map((each) => `${each}, and pnpm-lock.yaml does not record this declaration for this manifest`).join("; ")}. An override, a pnpmfile hook or ignoredOptionalDependencies can leave a declaration out on purpose, and whether one accounts for this was not established.`,
+      impact: "The absence of a lockfile-drift row for a declaration listed here is not a finding that it is locked.",
+      fix: "Check each named declaration against the override, hook or ignored dependency. If none accounts for it, run pnpm install and commit the lockfile.",
+    };
+    const FSEVENTS = 'apps/a/package.json declares fsevents "^2.3.3"';
+    const block = "  apps/a:\n    optionalDependencies: {}";
+    const override = "overrides:\n  fsevents: '-'\n\n";
+
+    it.each(causes)("delivers the approved row and no drift row under %s", async (_cause, header, extra) => {
+      for (const importer of [block, "  apps/a: {}"]) {
+        const [row, ...rest] = await delivered(leftOut(header, extra, importer, recordsMs));
+        expect(rest).toEqual([]);
+        expect(row).toMatchObject({ id: LEFT, title: APPROVED.title(1), severity: "Info", coverageClass: "core-not-run", location: "apps/a/package.json", taxonomy: "Lockfile out of sync with manifest — coverage not assessed", evidence: APPROVED.evidence(FSEVENTS), impact: APPROVED.impact, fix: APPROVED.fix });
+      }
+    });
+
+    it("keeps the drift row where the tree has none of the three", async () => {
+      expect(await deliveredIds(leftOut("", {}, block, recordsMs))).toEqual(["SUP-LOCKFILE-DRIFT-apps/a/package.json#fsevents"]);
+      expect(await deliveredIds(leftOut("overrides:\n  other: '-'\n\n", {}, block, recordsMs))).toEqual(["SUP-LOCKFILE-DRIFT-apps/a/package.json#fsevents"]);
+    });
+
+    it("draws neither row for a declaration the entry records, whichever of the three is present", async () => {
+      for (const [, header, extra] of causes) expect(await deliveredIds(leftOut(header, extra, "  apps/a:\n    optionalDependencies:\n      ms:\n        specifier: ^2.1.3\n        version: 2.1.3", recordsMs, { ms: "^2.1.3" }))).toEqual([]);
+    });
+
+    it("draws neither row for a file: override the entry records in a lockfile with registry packages", async () => {
+      const lock = sourced(`  .: {}\n\n${entryBlock("apps/a", "file:../foo", "file:../foo")}\n${recordsMs.split("\npackages:")[0]}`).replace("packages:\n\n", "packages:\n\n  ms@2.1.3:\n    resolution: {integrity: sha512-aaaa}\n\n");
+      expect(await deliveredIds(memberOf(lock))).toEqual([]);
+    });
+
+    it("names a declaration no drift check compares, which drew no row before", async () => {
+      const declared = { sibling: "workspace:*", local: "file:../local" };
+      const [row, ...rest] = await delivered(leftOut("ignoredOptionalDependencies:\n  - '*'\n\n", {}, block, recordsMs, declared));
+      expect(rest).toEqual([]);
+      expect(row).toMatchObject({ id: LEFT, title: APPROVED.title(2), evidence: APPROVED.evidence('apps/a/package.json declares sibling "workspace:*"', 'apps/a/package.json declares local "file:../local"') });
+      // With nothing to account for it, absence of a source range is judged as before.
+      expect(await deliveredIds(leftOut("", {}, block, recordsMs, declared))).toEqual([]);
+    });
+
+    it("counts two manifests of a workspace in one row, whichever comes first", async () => {
+      for (const members of [["a", "b"], ["b", "a"]]) {
+        const files = {
+          "package.json": { name: "root", private: true }, "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+          ...Object.fromEntries(members.map((each) => [`apps/${each}/package.json`, { name: each, optionalDependencies: { fsevents: "^2.3.3" } }])),
+          "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\n${override}importers:\n\n  .: {}\n\n  apps/a: {}\n\n  apps/b: {}\n`,
+        };
+        const [row, ...rest] = await delivered(files);
+        expect(rest).toEqual([]);
+        expect(row).toMatchObject({ title: APPROVED.title(2), location: "(repo-wide)", evidence: APPROVED.evidence(FSEVENTS, 'apps/b/package.json declares fsevents "^2.3.3"') });
+      }
+    });
+
+    it("reads the project document of a two-document lockfile", async () => {
+      const files = leftOut(override, {}, block, recordsMs);
+      const env = "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n\npackages: {}\n\nsnapshots: {}\n\n---\n";
+      const [row, ...rest] = await delivered({ ...files, "pnpm-lock.yaml": env + (files["pnpm-lock.yaml"] as string) });
+      expect(rest).toEqual([]);
+      expect(row).toMatchObject({ id: LEFT, evidence: APPROVED.evidence(FSEVENTS) });
+    });
+
+    it("delivers the row to the document and the rendered page", async () => {
+      const found = await delivered(leftOut(override, {}, "  apps/a: {}", recordsMs));
+      const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, found, {
+        client: "Fixture", subtitle: "Audit", date: "2026-12-23", commit: "fixture", auditor: "Harvey", confidential: true,
+        overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Drift", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+      });
+      expect(conservationLedger(found, document.findings).ok).toBe(true);
+      const html = buildHtml(document) as string;
+      expect(renderFidelityBreaches(document, html)).toEqual([]);
+      expect(html).toContain(APPROVED.title(1));
+      expect(html).toContain(APPROVED.impact);
+    });
   });
 
   // 256-R2-2: the scanned root's tree is read from package-lock.json first, the inventory selects pnpm-lock.yaml.
@@ -555,11 +636,12 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
       expect(html).toContain("libs/x/package.json");
     });
 
-  it("keeps both the advisory rows and the missing-lockfile row of an unlisted {} member whose declaration an override may account for", async () => {
+  it("keeps the advisory rows of an unlisted {} member whose declaration an override may account for, and discloses it", async () => {
     const files = unlistedMember("dependencies", "  libs/x: {}");
     const found = await everyStage({ ...files, "pnpm-lock.yaml": (files["pnpm-lock.yaml"] as string).replace("importers:", "overrides:\n  axios: '-'\n\nimporters:") });
     expect(advisoryRows(found)).toBeGreaterThan(0);
-    expect(found.map((row) => row.id)).toContain("SUP-NO-LOCKFILE-libs/x/package.json");
+    expect(found.map((row) => row.id)).toContain(LEFT);
+    expect(found.map((row) => row.id)).not.toContain("SUP-NO-LOCKFILE-libs/x/package.json");
     expect(found.filter((row) => row.id.startsWith("SUP-LOCKFILE-DRIFT"))).toEqual([]);
   });
 

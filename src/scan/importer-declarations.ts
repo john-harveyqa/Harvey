@@ -141,16 +141,18 @@ export function pnpmImporterKeys(text: string): string[] {
 }
 
 /**
- * GitLab #3322: what a pnpm importer's entry says of one declaration: `listed` when the entry names it, `linked` when
- * it selects a `link:`, `packaged` when the lockfile has a package for what it selects, `explained` when an override, the lockfile's pnpmfile checksum or
- * `ignoredOptionalDependencies` may account for what the lockfile does not record.
+ * GitLab #3322: what a pnpm importer's entry says of one declaration, whose `specifiers` are those of every section
+ * declaring it: `recorded` when the entry records it, `listed` when the entry names it, `linked` when it selects a
+ * `link:`, `packaged` when the lockfile has a package for what it selects, `explained` when an override, the
+ * lockfile's pnpmfile checksum or `ignoredOptionalDependencies` may account for what the lockfile does not record.
  */
-export function entryAnswer(records: LockfileImporters, declaration: { dir: string; name: string; range: string; importerName?: string }): { linked: boolean; packaged: boolean; listed: boolean; explained: boolean } {
-  const { dir, name, range, importerName } = declaration;
+export function entryAnswer(records: LockfileImporters, declaration: { dir: string; name: string; specifiers: readonly string[]; importerName?: string }): { recorded: boolean; linked: boolean; packaged: boolean; listed: boolean; explained: boolean } {
+  const { dir, name, specifiers, importerName } = declaration;
   // An importer's entry may list a `jsr:` alias under either name.
-  const jsr = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(range.trim())?.[1];
-  const answers = [name, ...(jsr ? [jsr] : [])].map((each) => records.recordFor({ dir, name: each, specifiers: [range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) }, []));
+  const jsr = specifiers.map((range) => /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(range.trim())?.[1]).find((found) => found !== undefined);
+  const answers = [name, ...(jsr ? [jsr] : [])].map((each) => records.recordFor({ dir, name: each, specifiers, ...(importerName === undefined ? { anyParent: true as const } : { importerName }) }, []));
   return {
+    recorded: answers.some((answer) => answer.state === "recorded"),
     linked: answers.some((answer) => answer.linked === true),
     packaged: answers.some((answer) => answer.packaged === true),
     listed: answers.some((answer) => answer.state === "recorded" || (answer.state === "unrecorded" && answer.listed === true) || (answer.state === "uncertain" && answer.unlisted !== true)),

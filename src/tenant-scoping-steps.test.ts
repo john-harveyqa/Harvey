@@ -180,6 +180,7 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/supabase.ts | SB-SESSION-TLS-00 | Coverage — local Supabase database not assessed": { listed: ["SB-SESSION-TLS-00"] },
   "src/scan/supabase.ts | SB-SPLINTER-00 | Coverage — Supabase Advisor lints that could not be parsed": { listed: ["SB-SPLINTER-00"] },
   "src/scan/supabase.ts | SB-SPLINTER-FAIL-00 | Coverage — Supabase Advisor lints not assessed": { listed: ["SB-SPLINTER-FAIL-00"] },
+  "src/scan/supply-chain.ts | SUP-LOCKFILE-SYNC-00 | Lockfile out of sync with manifest — coverage not assessed": { sample: "SUP-LOCKFILE-SYNC-00", not: DEPENDENCY },
   "src/scan/supply-chain.ts | SUP-LICENSE-00 | Coverage — dependency license not assessed": { sample: "SUP-LICENSE-00", not: DEPENDENCY },
   "src/scan/supply-chain.ts | SUP-SCOPE-00 | Coverage — supply-chain check scope": { sample: "SUP-SCOPE-00", not: DEPENDENCY },
   "src/scan/supply-chain.ts | SUP-SLOPSQUAT-00 | Coverage — npm-registry existence check not assessed": { sample: "SUP-SLOPSQUAT-00", not: DEPENDENCY },
