@@ -1628,7 +1628,6 @@ if (stubCheck) {
       // GitLab #3316: what the reach of a left-out link is proven from, read only when there is one.
       const project = leftOut.length === 0 ? undefined : {
         testCommand: [testBin, ...testBaseArgs],
-        manifest: parseJsonObject(readRel(targetDir, "package.json")?.text ?? ""),
         paths: walkRelPaths(targetDir, true),
         thirdParty: function installed(folder: string, name: string): boolean {
           const real = realPathOf(join(targetDir, folder, "node_modules", name));

@@ -359,14 +359,14 @@ module.exports.again = run;
 describe("reach of a left-out member link (#3316)", () => {
   const link = "packages/web/node_modules/@repo/ui";
   const add: SourceInput = { path: "src/add.ts", text: `export const add = () => 1;` };
-  const project = { testCommand: ["node", "--test"], manifest: { scripts: { test: "vitest run" } }, paths: ["package.json", "src/add.ts", "src/add.test.ts"], thirdParty: (_: string, name: string) => name === "vitest" || name === "proxyquire" };
+  const project = { testCommand: ["node", "--test"], paths: ["package.json", "src/add.ts", "src/add.test.ts"], thirdParty: (_: string, name: string) => name === "chai" || name === "proxyquire" };
   const reach = (test: string, over: Partial<typeof project> = {}, extra: SourceInput[] = []) =>
     linksReachedByTests(["src/add.test.ts"], [add, { path: "src/add.test.ts", text: test }, ...extra], [link], { ...project, ...over });
 
-  it("is not reached when the command and every import are of a form read in full", () => {
-    const test = `import { it, vi } from "vitest"; import assert from "node:assert"; import data from "./x.json"; const { add } = require("./add.js"); vi.fn(); module.exports = process.env.X;`;
+  it("is not reached when node is run directly and every import is of a form read in full", () => {
+    const test = `import { expect } from "chai"; import assert from "node:assert"; import data from "./x.json"; const { add } = require("./add.js"); module.exports = process.env.X;`;
     expect(reach(test)).toEqual([]);
-    expect(reach(test, { testCommand: ["npm", "test", "--"] })).toEqual([]);
+    expect(reach(test, { testCommand: ["node"] })).toEqual([]);
   });
 
   it.each([
@@ -379,7 +379,6 @@ describe("reach of a left-out member link (#3316)", () => {
     ["node:test's run", `const { run } = require("node:test"); run({ files: ["x"] });`],
     ["an import-equals of a package", `import web = require("@repo/web");`],
     ["import.meta.glob", `const all = import.meta.glob("./*.ts");`],
-    ["an unknown mock call", `vi.hoisted(() => 1);`],
     ["an alias path", `import "@/add";`],
     ["a relative import that is not read", `require("../packages/web/page");`],
     ["a path through node_modules", `require("../packages/web/node_modules/@repo/ui");`],
@@ -393,17 +392,16 @@ describe("reach of a left-out member link (#3316)", () => {
   });
 
   it.each([
-    ["a preload flag", { testCommand: ["node", "--require=./boot", "--test"] }],
-    ["an unknown program", { testCommand: ["tsx", "--test"] }],
-    ["a script with a second command", { testCommand: ["npm", "test"], manifest: { scripts: { test: "node --test && node x.js" } } }],
-    ["a pretest script", { testCommand: ["npm", "test"], manifest: { scripts: { pretest: "node x.js", test: "node --test" } } }],
-    ["a vitest workspace file", { testCommand: ["vitest", "run"], paths: ["vitest.workspace.ts"] }],
-    ["a mocha settings file", { testCommand: ["mocha"], paths: [".mocharc.js"] }],
-    ["a jest preset", { testCommand: ["jest"], paths: ["tools/jest-preset.js"] }],
-    ["a jest block in the manifest", { testCommand: ["jest"], manifest: { jest: {} } as never }],
-    ["an .npmrc under an npm command", { testCommand: ["npm", "test"], paths: [".npmrc"] }],
-  ])("is reached under %s", (_, over) => {
-    expect(reach(`const { add } = require("./add");`, over)).toEqual([link]);
+    ["pnpm with a workspace settings file", ["pnpm", "test"], "pnpm-workspace.yaml"],
+    ["yarn with an environment file", ["yarn", "test"], ".env.yarn"],
+    ["mocha with its old options file", ["mocha"], "test/mocha.opts"],
+    ["npm with no settings file", ["npm", "test", "--"], "package.json"],
+    ["corepack", ["corepack", "pnpm", "test"], "package.json"],
+    ["bun", ["bun", "test"], "bunfig.toml"],
+    ["a runner that is not node", ["vitest", "run"], "package.json"],
+    ["a preload flag", ["node", "--require=./boot", "--test"], "package.json"],
+  ])("is reached under %s", (_, testCommand, settings) => {
+    expect(reach(`const { add } = require("./add");`, { testCommand, paths: ["package.json", settings] })).toEqual([link]);
   });
 
   const files: SourceInput[] = [calc, { path: "src/calc.test.ts", text: `import { add } from "./calc.js";` }];

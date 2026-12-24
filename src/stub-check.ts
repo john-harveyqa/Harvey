@@ -356,52 +356,27 @@ export function stubCheckUnresolvedModuleRecord(runs: StubCheckRun[], testCmd: s
   };
 }
 
-// GitLab #3316: "not reached" has to be proven. Everything below is what Harvey reads in full; any other command, runner
-// file, import or way of loading counts every left-out link as reached.
-const RUNNERS: Record<string, { args: Set<string>; settings?: RegExp; manifestKeys: string[] }> = {
-  node: { args: new Set(["--test"]), manifestKeys: [] },
-  vitest: { args: new Set(["run", "--run", "--silent", "--passWithNoTests"]), settings: /(^|\/)(vite|vitest)\.(config|workspace)\b|(^|\/)__mocks__\//, manifestKeys: [] },
-  jest: { args: new Set(["--ci", "--silent", "--runInBand", "--passWithNoTests"]), settings: /(^|\/)(jest\.(config|preset|setup)|jest-preset\.|babel\.config\.|\.babelrc)|(^|\/)__mocks__\//, manifestKeys: ["jest", "babel"] },
-  mocha: { args: new Set(["--exit"]), settings: /(^|\/)\.mocharc/, manifestKeys: ["mocha"] },
-};
+// GitLab #3316: "not reached" has to be proven. Everything below is what Harvey reads in full; any other command, import
+// or way of loading counts every left-out link as reached.
 const SAFE_BUILTIN = /^(?:node:)?(?:assert|assert\/strict|test|path|util|events|url|os|buffer|crypto|querystring|string_decoder|timers|stream|fs|fs\/promises)$/;
-const SAFE_PACKAGES = new Set(["vitest", "@jest/globals", "chai"]);
+const SAFE_PACKAGES = new Set(["chai"]);
 // An import of one of these is data.
 const ASSET = /\.(?:json|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|txt|md)$/i;
 const SOURCE_SUFFIXES = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"];
-const MOCK_LOADS = new Set(["mock", "doMock", "unmock", "importActual", "importMock", "requireActual", "requireMock"]);
-const MOCK_ONLY = new Set(["fn", "spyOn", "mocked", "clearAllMocks", "resetAllMocks", "restoreAllMocks", "useFakeTimers", "useRealTimers", "advanceTimersByTime"]);
 const PROCESS_DATA = new Set(["env", "argv", "cwd", "platform", "nextTick"]);
 
 interface ReachProject {
-  // The test command's words, the program first, and the root manifest, whose script an npm command runs.
+  // The test command's words, the program first.
   testCommand: string[];
-  manifest: Record<string, unknown> | undefined;
   // Every file of the target outside node_modules, by its path from the root.
   paths: string[];
   // Whether the package of this name, as resolved from this folder, is an installed third-party package.
   thirdParty: (fromFolder: string, packageName: string) => boolean;
 }
 
-/** The runner the test command is proven to start and nothing else, with the settings files of that runner absent. */
-function provenRunner(project: ReachProject): boolean {
-  let words = project.testCommand;
-  const managed = /^(?:npm|pnpm|yarn)$/.test(words[0] ?? "");
-  if (managed) {
-    const [, verb, ...rest] = words;
-    const script = verb === "run" ? rest.shift() : verb === "test" || verb === "t" ? "test" : undefined;
-    const scripts = (project.manifest?.scripts ?? {}) as Record<string, unknown>;
-    const body = script === undefined ? undefined : scripts[script];
-    if (typeof body !== "string" || scripts[`pre${script}`] !== undefined || scripts[`post${script}`] !== undefined || rest.join(" ").replace(/^--$/, "")) return false;
-    words = body.trim().split(/\s+/);
-  }
-  const [program = "", ...args] = words;
-  const runner = Object.hasOwn(RUNNERS, program) ? RUNNERS[program] : undefined;
-  if (!runner || !args.every((arg) => runner.args.has(arg))) return false;
-  if (runner.manifestKeys.some((key) => project.manifest?.[key] !== undefined)) return false;
-  // npm reads node options from .npmrc.
-  return !project.paths.some((path) => runner.settings?.test(path) || (managed && /(^|\/)\.npmrc$/.test(path)));
-}
+// Only `node` run directly is proven to read no settings file that adds a load. A package manager, a script and another
+// runner each read settings (GitLab #3316: pnpm's workspace file can preload a module into every script).
+const startsNodeAlone = ([program, ...args]: string[]): boolean => program === "node" && args.every((arg) => arg === "--test");
 
 /** Whether every file the tests load is read, and no load in them is of a form that is not followed. */
 function loadsOnlyReadCode(tests: string[], files: SourceInput[], project: ReachProject): boolean {
@@ -435,7 +410,6 @@ function loadsOnlyReadCode(tests: string[], files: SourceInput[], project: Reach
   const visit = (from: string, node: ts.Node): void => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) literal(from, node.moduleSpecifier);
     if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) literal(from, node.moduleReference.expression);
-    if (ts.isImportSpecifier(node) && node.propertyName && /^(?:vi|jest)$/.test(node.propertyName.text)) proven = false;
     if (ts.isMetaProperty(node)) proven = false;
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) literal(from, node.arguments[0]);
     if (ts.isIdentifier(node)) {
@@ -447,9 +421,6 @@ function loadsOnlyReadCode(tests: string[], files: SourceInput[], project: Reach
       if (node.text === "require") {
         const load = call(node) ?? (member?.name.text === "resolve" ? call(member) : undefined);
         literal(from, load?.arguments[0]);
-      } else if (node.text === "vi" || node.text === "jest") {
-        if (member && MOCK_LOADS.has(member.name.text)) literal(from, call(member)?.arguments[0]);
-        else if (!(member && MOCK_ONLY.has(member.name.text)) && !ts.isImportSpecifier(parent)) proven = false;
       } else if (node.text === "module") proven &&= member?.name.text === "exports";
       else if (node.text === "process") proven &&= member !== undefined && PROCESS_DATA.has(member.name.text);
       else if (/^(?:eval|Function|global|globalThis)$/.test(node.text)) proven = false;
@@ -468,11 +439,11 @@ function loadsOnlyReadCode(tests: string[], files: SourceInput[], project: Reach
 
 /**
  * GitLab #3316: which of `links` (workspace members' node_modules links to source the copy leaves out) a run of `tests`
- * may reach. None only when that is proven from the test command, the runner's settings and every import followed from
- * the tests; otherwise all of them.
+ * may reach. None only when that is proven from the test command and every import followed from the tests; otherwise all
+ * of them.
  */
 export function linksReachedByTests(tests: string[], files: SourceInput[], links: string[], project: ReachProject): string[] {
-  return provenRunner(project) && loadsOnlyReadCode(tests, files, project) ? [] : links;
+  return startsNodeAlone(project.testCommand) && loadsOnlyReadCode(tests, files, project) ? [] : links;
 }
 
 // GitLab #3316: M8-01 is published beside a left-out link on a reading of the source, and the record says so.
