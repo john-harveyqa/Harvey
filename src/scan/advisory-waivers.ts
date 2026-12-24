@@ -106,7 +106,7 @@ export const ADVISORY_WAIVERS: readonly AdvisoryWaiver[] = [
   waive("axios", "GHSA-43fc-jf86-j433", "Axios is Vulnerable to Denial of Service via __proto__ Key in mergeConfig"),
   waive("axios", "GHSA-4hjh-wcwx-xvwj", "Axios is vulnerable to DoS attack through lack of data size check"),
   waive("axios", "GHSA-542g-h47m-68v8", "Axios: Denial of Service via Unhandled 'error' Event in HTTP/2 ClientHttp2Session Initialization"),
-  axiosIngested("GHSA-6746-99mh-37fc", "Axios: Fetch Adapter Cleanup Prototype Pollution Crashes Node Processes", "GHSA-6746-99mh-37fc"),
+  axiosIngested("GHSA-6746-99mh-37fc", "Prototype-polluted unsubscribe causes an uncaught exception in fetch signal cleanup", "GHSA-6746-99mh-37fc"),
   waive("axios", "GHSA-6chq-wfr3-2hj9", "Axios: Header Injection via Prototype Pollution"),
   waive("axios", "GHSA-777c-7fjr-54vf", "Allocation of Resources Without Limits or Throttling in Axios"),
   waive("axios", "GHSA-8hc4-vh64-cxmj", "Server-Side Request Forgery in axios"),

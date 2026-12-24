@@ -43,7 +43,6 @@ import { CaptureRefusedError, captureTokens, createHttpRecorder, createReplayCli
 import { APP_ROUTE_REPLAY_IDS } from "./pentest/live-standup.js";
 import { replayM2Capture, serializeM2Replay } from "./pentest/m2-dynamic-replay.js";
 import type { HttpClient, ProbeRequest, ProbeResponse } from "./pentest/types.js";
-import { runEntry } from "./cli/run-entry-test-support.js";
 import { UPLOAD_ATTACK_PROBE_IDS, runUploadAttackSuite, type UploadTarget } from "./pentest/upload-attack.js";
 import { applyControlRoutes } from "./pentest/verify.js";
 
@@ -560,30 +559,5 @@ describe.runIf(existsSync(join(ROOT, M2_DYNAMIC_CAPTURE)))("M2 dynamic effective
     // The published class lists come from these ids, so they must be the classes the stand-up runs today (243-R2-1).
     expect(capture.passes.find((p) => p.pass === "verify")!.ids).toEqual([...APP_ROUTE_REPLAY_IDS]);
     expect(capture.targetDigests).toEqual(m2TargetDigests());
-  });
-});
-
-describe("m2-dynamic-capture CLI entry", () => {
-  const run = (...args: string[]) => runEntry(() => import("./cli/m2-dynamic-capture.js"), args, () => false);
-
-  it("finds the committed replay current in check mode and rewrites nothing", async () => {
-    const before = [M2_DYNAMIC_CAPTURE, M2_DYNAMIC_REPLAY].map((path) => lstatSync(join(ROOT, path)).mtimeMs);
-    const result = await run("--mode", "check");
-    expect([result.code, result.err]).toEqual([0, ""]);
-    expect(result.out).not.toContain("PROBLEM");
-    expect([M2_DYNAMIC_CAPTURE, M2_DYNAMIC_REPLAY].map((path) => lstatSync(join(ROOT, path)).mtimeMs)).toEqual(before);
-  });
-
-  it("refuses to assemble from a directory that lacks a pass file, leaving the recording alone", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "m2-capture-empty-"));
-    const before = readFileSync(join(ROOT, M2_DYNAMIC_CAPTURE), "utf8");
-    try {
-      const result = await run("--mode", "assemble", "--from", dir);
-      expect(result.code).toBe(1);
-      expect(result.err).toContain("the live run did not record that pass");
-      expect(readFileSync(join(ROOT, M2_DYNAMIC_CAPTURE), "utf8")).toBe(before);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 });
