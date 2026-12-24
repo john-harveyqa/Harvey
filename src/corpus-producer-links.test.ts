@@ -15,7 +15,7 @@ const idPrefix = (pattern: string): string => pattern.replace(/\*$/, "");
 
 /** Whether the row's keywords name a finding of this producer and of no other in the row's module. */
 function keywordsNameOnly(row: CorpusEntry, producerId: string): boolean {
-  const named = effectivenessProducerBindings().filter((binding) => binding.findingFamilies.some((family) => family.kind === "finding" && family.module === "M1"
+  const named = effectivenessProducerBindings().filter((binding) => binding.findingFamilies.some((family) => family.kind === "finding" && family.module === (row.module ?? "M1")
     && (row.match ?? []).some((key) => family.taxonomyPattern.toLowerCase().includes(key.toLowerCase()))));
   return named.length === 1 && named[0]!.id === producerId;
 }
