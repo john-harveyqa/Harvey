@@ -472,7 +472,8 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     source: "https://github.com/axios/axios/security/advisories/GHSA-wwgw-vggh-5g74",
     repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-wwgw-vggh-5g74",
   },
-  // GitLab #2387: five more axios advisories published by axios/axios on 2026-11-28, no CVE id yet. Ranges are
+  // GitLab #2387: five more axios advisories published by axios/axios on 2026-11-28, no CVE id yet (GHSA-6746-99mh-37fc
+// was retired under GitLab #3418, once OSV carried it). Ranges are
   // each repository advisory's own `vulnerable_version_range`, verbatim (MEASURED 2026-11-29,
   // api.github.com/repos/axios/axios/security-advisories); all five rate high, CVSS 4.0 8.2. Kept `osv-missing`:
   // api.osv.dev/v1/vulns/<GHSA> answered 404 for all five on 2026-11-29. Each is exploitable only under the
@@ -489,18 +490,6 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     fix: "Upgrade axios to >= 1.21.0 (or >= 0.35.0 on the 0.x line). Until then do not send a hand-set `Authorization` or `Cookie` header on a request that follows redirects.",
     source: "https://github.com/axios/axios/security/advisories/GHSA-96x6-9jq2-jqcp",
     repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-96x6-9jq2-jqcp",
-  },
-  {
-    name: "axios",
-    ranges: [{ introduced: "1.7.6", fixed: "1.21.0" }],
-    id: "GHSA-6746-99mh-37fc",
-    severity: "High",
-    tier: "high",
-    kept: "osv-missing",
-    summary: "Prototype-polluted `unsubscribe` crashes fetch signal cleanup (GHSA-6746-99mh-37fc, CVSS 4.0 8.2): with the fetch adapter and a real `AbortSignal` in `config.signal`, axios looks `unsubscribe` up through the prototype chain, so a separate prototype-pollution bug that sets `Object.prototype.unsubscribe` to a truthy non-function makes signal cleanup throw an uncaught `TypeError` that terminates a Node.js process. Affects axios 1.7.6 through 1.20.0.",
-    fix: "Upgrade axios to >= 1.21.0. Until then fix the prototype pollution itself, or avoid the fetch adapter with `config.signal`.",
-    source: "https://github.com/axios/axios/security/advisories/GHSA-6746-99mh-37fc",
-    repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-6746-99mh-37fc",
   },
   {
     name: "axios",

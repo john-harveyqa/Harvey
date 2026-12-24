@@ -662,7 +662,6 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
       "DEP-CVE-2026-154808#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-25qv-j4h4-x525#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-2m9r-3c99-8x45#fixtures/b10-patched-deps/package.json",
-      "DEP-GHSA-6746-99mh-37fc#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-8862-65x6-997w#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-96x6-9jq2-jqcp#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-g987-ghpm-49w8#fixtures/b10-patched-deps/package.json",

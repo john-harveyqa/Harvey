@@ -115,7 +115,7 @@ describe("idConventionDrift (#1527)", () => {
   // osv-staleness failed it (keptReasonDrift) and the rows were retired, so no claim of it remains.
   it("reads the production claims' id, which is CVE-keyed today except osv-missing advisories with no CVE yet", () => {
     const ghsaKeyed = CURATED_CLAIMS.filter((c) => c.id?.startsWith("GHSA-"));
-    expect([...new Set(ghsaKeyed.map((c) => c.id))].sort()).toEqual(["GHSA-25qv-j4h4-x525", "GHSA-2m9r-3c99-8x45", "GHSA-37m8-qm4g-gxcg", "GHSA-6746-99mh-37fc", "GHSA-8862-65x6-997w", "GHSA-96x6-9jq2-jqcp", "GHSA-g987-ghpm-49w8", "GHSA-hxh7-q3v4-r388", "GHSA-r7r7-378m-mqq3", "GHSA-rx28-c24h-x234", "GHSA-w7p6-25gg-jppr", "GHSA-wwgw-vggh-5g74"]);
+    expect([...new Set(ghsaKeyed.map((c) => c.id))].sort()).toEqual(["GHSA-25qv-j4h4-x525", "GHSA-2m9r-3c99-8x45", "GHSA-37m8-qm4g-gxcg", "GHSA-8862-65x6-997w", "GHSA-96x6-9jq2-jqcp", "GHSA-g987-ghpm-49w8", "GHSA-hxh7-q3v4-r388", "GHSA-r7r7-378m-mqq3", "GHSA-rx28-c24h-x234", "GHSA-w7p6-25gg-jppr", "GHSA-wwgw-vggh-5g74"]);
     expect(ghsaKeyed.every((c) => c.kept === "osv-missing")).toBe(true);
     expect(CURATED_CLAIMS.every((c) => c.id !== undefined)).toBe(true);
   });
@@ -272,11 +272,11 @@ describe("ADVISORY_WAIVERS", () => {
 
   // GitLab #1509: the ten high/critical advisories retired from the curated table, and the three
   // Critical RCEs the scope note named, are each held to the free-tier promise osv-staleness re-checks.
-  // GitLab #1553 adds the five High undici advisories retired once OSV ingested them, and GitLab #2485 the ws GHSA-37g9 one.
+  // GitLab #1553 adds the five High undici advisories retired once OSV ingested them, GitLab #2485 the ws GHSA-37g9 one, and GitLab #3418 the axios GHSA-6746 one.
   it("waives every retired high/critical curated advisory and every named scope-note RCE as free-tier", () => {
     const freeTier = ADVISORY_WAIVERS.filter((w) => w.kind === "osv-delivered-free-tier").map((w) => `${w.pkg} ${w.advisory}`).sort();
     expect(freeTier).toEqual([
-      "axios GHSA-jr5f-v2jv-69x6", "minimist GHSA-xvch-5gv4-984h",
+      "axios GHSA-6746-99mh-37fc", "axios GHSA-jr5f-v2jv-69x6", "minimist GHSA-xvch-5gv4-984h",
       "next GHSA-2464-fhr4-w9xw", "next GHSA-2xp9-vwfh-vxw4", "next GHSA-673q-mjm6-r5xr", "next GHSA-9qr9-h5gf-34mp", "next GHSA-c4j6-fc7j-m34r",
       "next GHSA-f82v-jwr5-mffw", "next GHSA-p293-qw3h-jr36", "next GHSA-p3m5-59mp-jv5r", "next GHSA-vcvr-r3jv-pc5j",
       "next-auth GHSA-7r7x-4c4q-c4qf", "sharp GHSA-54xq-cgqr-rpm3",
