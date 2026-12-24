@@ -25,7 +25,8 @@ nothing about how well the module detects. Two commands give the two different t
   module and tier with no measurement is listed as not assessed with its reason. The same result
   is carried into the `findings.json` of every fresh `run-audit` export (`effectiveness`) and
   rendered in that client report under "Detection effectiveness by module and tier". A report
-  assembled from a recorded bundle states that it carries no effectiveness record.
+  assembled from a recorded bundle carries the section the retained run produced; from a bundle
+  retained without one, it states that it carries no effectiveness record.
 
 Run the command and read its output; a number copied into this file goes stale with the next
 detector that lands.

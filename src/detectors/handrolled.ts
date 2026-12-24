@@ -1731,15 +1731,17 @@ function detectManualPaginationOffset(sf: ts.SourceFile, path: string, nextId: N
  * descriptive shape-presence indicators, not verdicts: the paid M6 triage (the simplify-scan
  * packet + reviewer) owns the judgment and the replacement.
  */
-export function detectHandrolledFindings(files: SourceInput[]): Finding[] {
+// `librariesAssumed` opens every dependency gate: fix-verify asks what each check sees in the code alone (GitLab #3334).
+export function detectHandrolledFindings(files: SourceInput[], { librariesAssumed = false } = {}): Finding[] {
   let n = 0;
   const nextId: NextId = () => `M6IND-${String(++n).padStart(2, "0")}`;
-  const classMergeGateOpen = depGatePresent(files, CLASS_MERGE_DEPS);
-  const dateMathGateOpen = depGatePresent(files, DATE_MATH_DEPS);
-  const emailRegexGateOpen = depGatePresent(files, EMAIL_SCHEMA_DEPS);
-  const pathGetGateOpen = depGatePresent(files, PATH_GET_DEPS);
-  const envSchemaGateOpen = depGatePresent(files, ENV_SCHEMA_DEPS);
-  const retryGateOpen = depGatePresent(files, RETRY_DEPS);
+  const gateOpen = (deps: string[]): boolean => librariesAssumed || depGatePresent(files, deps);
+  const classMergeGateOpen = gateOpen(CLASS_MERGE_DEPS);
+  const dateMathGateOpen = gateOpen(DATE_MATH_DEPS);
+  const emailRegexGateOpen = gateOpen(EMAIL_SCHEMA_DEPS);
+  const pathGetGateOpen = gateOpen(PATH_GET_DEPS);
+  const envSchemaGateOpen = gateOpen(ENV_SCHEMA_DEPS);
+  const retryGateOpen = gateOpen(RETRY_DEPS);
   const findings: Finding[] = [];
   for (const f of inWalkOrder(files)) {
     if (!SOURCE_FILE.test(f.path)) continue; // #1065: the loader's own filter, imported so the two can never drift apart

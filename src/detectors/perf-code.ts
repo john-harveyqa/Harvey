@@ -1847,8 +1847,10 @@ const belowBarrelFloor = ([major, minor]: [number, number]): boolean => major < 
 // manifests whose installed `next` value yields no version or may be overridden, listed by why. Every declaring section counts towards
 // the lowest; the installed one is `optionalDependencies` where it declares `next` (it replaces `dependencies`), else
 // `dependencies`, else `devDependencies`.
-function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; unread: Record<UnreadCause, string[]>; otherRead: boolean } {
+function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; unread: Record<UnreadCause, string[]>; otherRead: boolean; declares: boolean; unparsed: boolean } {
   let lowest: [number, number] | undefined;
+  let declares = false;
+  let unparsed = false;
   const unread: Record<UnreadCause, string[]> = { value: [], override: [], "root-manifest": [], optional: [] };
   let otherRead = false;
   const overridden = overriddenFolders(files, "next");
@@ -1864,9 +1866,11 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
       fromOptional = optional.length > 0;
       declared = [...(optional.length > 0 ? optional : nextIn(pkg.dependencies)), ...nextIn(pkg.devDependencies)];
     } catch {
+      unparsed = true;
       continue;
     }
     if (declared.length === 0) continue;
+    declares = true;
     const cause = overridden(f);
     if (cause) {
       unread[cause].push(redactedPath(f.path));
@@ -1887,7 +1891,48 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
     unread[fromOptional ? "optional" : "value"].push(redactedPath(f.path));
   }
   for (const paths of Object.values(unread)) paths.sort();
-  return { lowest, unread, otherRead };
+  return { lowest, unread, otherRead, declares, unparsed };
+}
+
+/**
+ * False when the barrel check's silence on `file` says nothing (GitLab #3334): a package.json does not parse, a
+ * written `next` value was withheld as possibly not the installed one, or no declaration of `next` covers the file. Its own or the root package.json covers it, and so does a package that depends
+ * on its package by name (a shared package declares none). Another manifest in the tree does not: an app that dropped
+ * `next` would borrow a sibling's or an example's.
+ */
+export function nextVersionSettled(files: SourceInput[], file: string): boolean {
+  const { unparsed, unread } = lowestNextVersion(files);
+  if (unparsed || unread.override.length > 0 || unread["root-manifest"].length > 0 || unread.optional.length > 0) return false;
+  const manifests = files.filter((f) => /(^|\/)package\.json$/.test(f.path));
+  const owners = manifests.filter((m) => file.startsWith(m.path.slice(0, -"package.json".length))).sort((a, b) => b.path.length - a.path.length);
+  const names = new Map<SourceInput, string>();
+  const dependents = new Map<string | undefined, SourceInput[]>();
+  for (const m of manifests) {
+    let pkg: Record<string, unknown> | null = null;
+    try {
+      pkg = JSON.parse(m.text) as Record<string, unknown> | null;
+    } catch {
+      // A manifest that does not parse has already unsettled the version above.
+    }
+    if (typeof pkg?.name === "string") names.set(m, pkg.name);
+    for (const section of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+      for (const need of Object.keys((pkg?.[section] as object | undefined) ?? {})) {
+        const users = dependents.get(need);
+        if (users) users.push(m);
+        else dependents.set(need, [m]);
+      }
+    }
+  }
+  // A worklist, not recursion: the chain's length is the client's. A Set is visited in insertion order as it grows.
+  const reached = new Set<SourceInput>(owners.slice(0, 1));
+  let covered = false;
+  for (const m of reached) {
+    covered = lowestNextVersion([m]).declares;
+    if (covered) break;
+    for (const user of dependents.get(names.get(m)) ?? []) reached.add(user);
+  }
+  const rootManifest = manifests.find((m) => m.path === "package.json");
+  return covered || (rootManifest !== undefined && lowestNextVersion([rootManifest]).declares);
 }
 
 // Why a manifest's `next` version was not used: each cause has its own row, with text that is true for it.
@@ -1966,9 +2011,14 @@ function configOptimizesPackage(files: SourceInput[], pkg: string): boolean {
   );
 }
 
+// The barrel check reads the source files only for a readable `next` below the 13.5 floor.
+const barrelFloorReached = (lowest: [number, number] | undefined): lowest is [number, number] => lowest !== undefined && belowBarrelFloor(lowest);
+
+export const barrelCheckRan = (files: SourceInput[]): boolean => barrelFloorReached(lowestNextVersion(files).lowest);
+
 function detectUnoptimizedBarrelImports(files: SourceInput[], sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
   const { lowest: nextVersion, unread, otherRead } = lowestNextVersion(files);
-  const belowFloor = nextVersion !== undefined && belowBarrelFloor(nextVersion);
+  const belowFloor = barrelFloorReached(nextVersion);
   const checkedOn = belowFloor ? nextVersion.join(".") : undefined;
   const findings: Finding[] = Object.entries(unread).flatMap(([cause, paths]) =>
     paths.length ? [unreadNextVersionRow(cause as UnreadCause, paths, checkedOn, otherRead)] : [],

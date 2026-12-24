@@ -1,4 +1,5 @@
-import { writeFileSync, writeSync } from "node:fs";
+import { readFileSync, writeFileSync, writeSync } from "node:fs";
+import { freemem, totalmem } from "node:os";
 import { relative } from "node:path";
 import type { Reporter, TestModule } from "vitest/node";
 
@@ -91,13 +92,46 @@ export function workerDeathVerdict(inFlight: readonly string[], error: unknown):
   ];
 }
 
+// GitLab #3296: a hosted runner killed for memory, or lost altogether, leaves no test failure and no file
+// name. In CI the vitest main process prints what the machine has left and which files are running, so the
+// last lines before a kill say both. A thread count that climbs on its own is a process that keeps spawning.
+const RESOURCE_INTERVAL_MS = 15_000;
+
+interface ResourceSample { availableBytes: number; totalBytes: number; threads: number | null }
+
+function sampleResources(): ResourceSample {
+  let threads: number | null = null;
+  // The fourth field of /proc/loadavg is runnable/total scheduling entities. macOS has no such file.
+  try { threads = Number(readFileSync("/proc/loadavg", "utf8").split(" ")[3]?.split("/")[1]) || null; } catch { /* not Linux */ }
+  return { availableBytes: freemem(), totalBytes: totalmem(), threads };
+}
+
+export function startResourceLog(running: () => readonly string[], write: (line: string) => void, sample: () => ResourceSample = sampleResources, intervalMs: number = RESOURCE_INTERVAL_MS): () => void {
+  const gib = (bytes: number): string => (bytes / 1024 ** 3).toFixed(1);
+  let lowest = Infinity;
+  const timer = setInterval(() => {
+    const now = sample();
+    lowest = Math.min(lowest, now.availableBytes);
+    const files = [...running()].sort().join(", ") || "(none)";
+    // The main process's stderr is a non-blocking pipe: a full one throws EAGAIN here, and an error thrown in a
+    // timer ends the run with no test named. The line is dropped instead.
+    try {
+      write(`harvey-resources: ${gib(now.availableBytes)} of ${gib(now.totalBytes)} GiB available (lowest ${gib(lowest)}), ${now.threads ?? "unknown"} threads; running: ${files}\n`);
+    } catch { /* the next tick writes again */ }
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
 export default class InfrastructureErrorReporter implements Reporter {
   private verdict: string[] | null = null;
   private readonly inFlight = new Set<string>();
   private runEnded = false;
   private lastError: unknown = undefined;
+  private stopResourceLog: (() => void) | undefined;
 
   onInit(): void {
+    if (process.env.CI) this.stopResourceLog = startResourceLog(() => [...this.inFlight], (line) => writeSync(2, line));
     // GitLab #2145: read once and removed before any worker starts, so the marker belongs to the vitest process
     // test-deps started and a vitest a test runs on purpose (its own worker killed) cannot write the outer run's.
     const marker = process.env.HARVEY_WORKER_DEATH_MARKER;
@@ -126,6 +160,7 @@ export default class InfrastructureErrorReporter implements Reporter {
 
   onTestRunEnd(modules: ReadonlyArray<TestModule>, unhandledErrors: ReadonlyArray<{ message?: string }>): void {
     this.runEnded = true;
+    this.stopResourceLog?.();
     const first = this.verdict === null;
     this.verdict = infrastructureVerdict(tallyRun(modules), unhandledErrors);
     // The default reporter prints its summary concurrently with this hook, after its own awaits, so the

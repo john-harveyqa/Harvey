@@ -9,6 +9,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
+import type { PacketOmissions } from "./simplify-scan.js";
 
 // GitLab #3018: a paid report whose M6 verdict is recorded also runs M6's indicator layer and lists its rows beside the verdict.
 // The M6 runner is the shipping one; the other nine modules are stand-ins and `pnpm detect-static` is a double.
@@ -40,9 +41,12 @@ const scratchDir = (): string => {
   return dir;
 };
 
-async function deliver(withVerdict: boolean, detectStaticOk = true, detectOutput = "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited") {
+const NOTHING_LEFT_OUT: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] };
+
+// Each entry of `passes` is one recorded verdict pass: its packet's omission lists, or undefined for one recorded without them.
+async function deliver(withVerdict: boolean, detectStaticOk = true, detectOutput = "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited", passes: (PacketOmissions | undefined)[] = [NOTHING_LEFT_OUT]) {
   const artifactsDir = scratchDir();
-  if (withVerdict) writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: "/audited", pass: "verdict", generatedAt: new Date().toISOString(), findings: [VERDICT] }));
+  if (withVerdict) passes.forEach((packetOmissions, i) => writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: "/audited", pass: i === 0 ? "verdict" : `verdict-${i}`, generatedAt: new Date().toISOString(), findings: i === 0 ? [VERDICT] : [], packetOmissions })));
   const context: RunContext = {
     targetDir: "/audited",
     env: { connected: false, dynamic: false, llm: false },
@@ -120,5 +124,50 @@ describe("M6 indicator rows sit beside a recorded verdict in the delivered repor
     expect(row?.status).toBe(expected);
     if (expected === "partial") expect(row?.reason).toContain("python not-assessed (0/3 examined");
     else expect(row?.reason).toBeUndefined();
+  });
+});
+
+describe("a recorded M6 verdict carries what its review packet left out (GitLab#2942)", () => {
+  const LEFT: PacketOmissions = { unreadable: ["locked/"], notRegular: ["src/pipe.ts"], outsideTarget: ["src/out.ts"], unresolved: ["src/gone.ts"] };
+  const IDS = ["M6-UNREAD-00", "M6-UNREAD-01", "M6-ALIAS-00", "M6-ALIAS-01"];
+  const UNKNOWN = "a recorded M6 verdict carries no list of what its review packet left out";
+
+  it("names each left-out path in the row reason and as a finding, and the row is partial", async () => {
+    const { document, html, m6 } = await deliver(true, true, undefined, [LEFT]);
+    for (const name of ["locked/", "src/pipe.ts", "src/out.ts", "src/gone.ts"]) expect(m6).toContain(name);
+    for (const id of IDS) {
+      expect(m6).toContain(`(${id})`);
+      expect(html).toContain(`data-finding-id="${id}"`);
+    }
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
+    expect(m6).not.toContain(UNKNOWN);
+    expect(document.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+    expect(validateFindings(document).errors).toEqual([]);
+  });
+
+  it("keeps the lists when the indicator layer cannot scan", async () => {
+    const { document, m6 } = await deliver(true, false, undefined, [LEFT]);
+    expect(m6).toContain("no indicator rows sit beside the recorded verdict this run");
+    expect(m6).toContain("src/pipe.ts");
+    expect(document.findings.map((f) => f.id)).toEqual(expect.arrayContaining(IDS));
+  });
+
+  it("says the lists are unknown for a verdict recorded without them", async () => {
+    const { document, m6 } = await deliver(true, true, undefined, [undefined]);
+    expect(m6).toContain(UNKNOWN);
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
+    expect(document.findings.filter((f) => IDS.includes(f.id))).toEqual([]);
+  });
+
+  const OTHER: PacketOmissions = { ...NOTHING_LEFT_OUT, notRegular: ["src/other.ts"] };
+  it.each([
+    ["the listed pass first", [LEFT, OTHER, undefined]],
+    ["the unlisted pass first", [undefined, OTHER, LEFT]],
+  ])("joins the lists of several recorded passes and keeps the unknown one: %s", async (_label, passes) => {
+    const { m6 } = await deliver(true, true, undefined, passes);
+    expect(m6).toContain("src/other.ts");
+    expect(m6).toContain("src/pipe.ts");
+    expect(m6).toContain("src/out.ts");
+    expect(m6).toContain(UNKNOWN);
   });
 });

@@ -451,3 +451,249 @@ describe("token prefixes before JWT or PEM", () => {
     expect(comments).toHaveLength(0);
   });
 });
+
+// GitLab #3402: a repository file name before a colon names a file. Each row below is released only by
+// the file-name rule, and its neighbour in the second table differs where a value would show.
+const POLICY = "src/secret-spawn-policy.json";
+const SECRETS = "config/secrets.yml";
+const WORDS = "the value of it is";
+const SENTENCE = "the rows of this file were not changed";
+const ALONE = "Zq8x" + "Y2wVuT6s";
+const LONG = "the rows and reasons ".repeat(200).trim();
+
+const FILE_HARMLESS: [string, string][] = [
+  ["a path, a colon and a sentence", `${POLICY}: read the re-stamped rows and visible reasons only; the fingerprints were not recomputed.`],
+  ["a bare file name", `secrets.yml: read in the diff only`],
+  ["a file in a dot directory", `.github/secrets-check.yml: read the diff and nothing else`],
+  ["a sentence citing a command and a short sha", `${POLICY}: only the two rows of \`git diff\` at 6c491d77 changed`],
+  ["a name in backticks before the colon's sentence", `(\`${POLICY}: not read line by line.\`)`],
+  ["a name that opens a list item", `- ${POLICY}: not read line by line.`],
+  ["a colon that ends its line before a sentence", `both rows are in ${POLICY}:\nthe reasons and the dispositions did not change`],
+  ["two files in one string", `${POLICY}: read in the diff only. ${SECRETS}: not read at all.`],
+  ["two files in one string, reversed", `${SECRETS}: not read at all. ${POLICY}: read in the diff only.`],
+  ["a line number", `the row is at ${POLICY}:2865 and was read`],
+  ["a line range", `the rows at ${POLICY}:2865-2870 were read`],
+];
+
+const YAML_BLOCK = "```yaml\nconfig:\n";
+const FILE_REFUSED: [string, string][] = [
+  ["a long unbroken token", `${SECRETS}: ${TOKEN}`],
+  ["a base64 value of secret length", `${SECRETS}: ${"QUJDREVGR0hJSktMTU5PUFFS" + "U1RVVldYWVo0"}`],
+  ["a hex value of secret length", `${SECRETS}: ${"0f9a3c5e7b1d".repeat(3)}`],
+  ["a quoted string", `${SECRETS}: "correct horse battery staple of mine"`],
+  ["an assignment after the colon", `${SECRETS}: ${PASS}word=${TOKEN}`],
+  ["one lower-case word", `${SECRETS}: sunshine`],
+  ["a sentence of three words", `${SECRETS}: the old one`],
+  ["a passphrase with no function word", `${SECRETS}: correct horse battery staple`],
+  ["a short sha where the value would stand", `${SECRETS}: ${"de4db33" + "f0"} is the value of it`],
+  ["a number where the value would stand", `${SECRETS}: 48151623 is the value of it`],
+  ["a short number where the value would stand", `${SECRETS}: 4815 is the value of it`],
+  ["a camel-case word among the first four words", `${SECRETS}: the ${"correct" + "Horse"} of it`],
+  ["words and numbers joined at random-token length", `${SECRETS}: ${WORDS} ${"Correct" + "Horse-Battery-42"}`],
+  ["a mixed token among the first four words", `${SECRETS}: the ${TOKEN} of it`],
+  ["a short mixed token later in the sentence", `${SECRETS}: ${WORDS} ${"hun" + "ter2xy"} today`],
+  ["a word holding symbols later in the sentence", `${SECRETS}: ${WORDS} ${"p@ss" + "w!rd"} today`],
+  ["a random-looking token at the end of the sentence", `${SECRETS}: ${WORDS} ${"Zq8x" + "Y2wVuT6s"}`],
+  ["a URL with credentials in the sentence", `${SECRETS}: ${WORDS} postgres://admin:${"hun" + "ter2xy"}@db:5432/app`],
+  ["a sentence with a one-word line after it", `${SECRETS}: ${WORDS}\nsunshine`],
+  ["a sentence with a wrapped value on the next line", `${SECRETS}: ${WORDS}\nnow ${"hun" + "ter2xy"}`],
+  ["a sentence with an indented line after it", `${SECRETS}: ${WORDS}\n  folded onto this line`],
+  ["a colon ending its line before one word", `${SECRETS}:\nsunshine`],
+  ["a colon ending its line before an indented sentence", `${SECRETS}:\n  ${WORDS} sunshine`],
+  ["a sentence below the colon, then a value alone", `${SECRETS}:\n${SENTENCE}\n${ALONE}`],
+  ["a sentence below the colon, then an indented line", `${SECRETS}:\n${SENTENCE}\n  ${WORDS} sunshine`],
+  ["a sentence below the colon, then a value after a blank line", `${SECRETS}:\n${SENTENCE}\n\n${ALONE}`],
+  ["a sentence below the colon, then a value, with CRLF", `${SECRETS}:\r\n${SENTENCE}\r\n${ALONE}`],
+  ["a sentence below the colon, then one word", `${SECRETS}:\n${SENTENCE}\nsunshine`],
+  ["a sentence below the colon, then a short mixed value", `${SECRETS}:\n${SENTENCE}\nnow ${"hun" + "ter2xy"}`],
+  ["an over-long next line with a value at its end", `${SECRETS}: ${WORDS}\n${LONG} ${"hun" + "ter2xy"}`],
+  ["an over-long line below the colon with a value at its end", `${SECRETS}:\n${LONG} ${"hun" + "ter2xy"}`],
+  ["an over-long third line with a value at its end", `${SECRETS}:\n${SENTENCE}\n${LONG} ${"hun" + "ter2xy"}`],
+  ["a following line that lies beyond the look-ahead", `${SECRETS}: ${WORDS}${"\n".repeat(4100)}sunshine`],
+  ["words and numbers joined at random-token length on the next line", `${SECRETS}: ${WORDS}\nthen ${"Correct" + "Horse-Battery-42"}`],
+  ["a YAML key in a quoted block", `${YAML_BLOCK}  secrets.yml: the quick brown fox of\n\`\`\``],
+  ["a YAML block scalar in a code block", "```yaml\nsecrets.yml: |\n  sunshine and roses\n```"],
+  ["a dotenv file", `config/secrets.env: ${WORDS} sunshine`],
+  ["a dotenv name with a data extension", `config/secrets.env.json: ${WORDS} sunshine`],
+  ["a dot-env directory", `.env/secrets.json: ${WORDS} sunshine`],
+  ["an extension that is not on the list", `config/secrets.prod: ${WORDS} sunshine`],
+  ["a Windows drive path", `C:\\cfg\\secrets.json: ${WORDS} sunshine`],
+  ["a Windows drive path with forward slashes", `C:/cfg/secrets.json: ${WORDS} sunshine`],
+  ["a URL ending in a file name", `https://host.example/secrets.json: ${WORDS} sunshine`],
+  ["a space before the colon", `${SECRETS} : ${WORDS} sunshine`],
+  ["an equals sign in place of the colon", `${SECRETS}= ${WORDS} sunshine`],
+  ["a credential name after a released file name", `${POLICY}: read in the diff only. api_key: ${TOKEN}`],
+  ["a credential name in front of the file name", `api_key: ${POLICY}: read in the diff only`],
+  ["a sentence too long to read whole", `${SECRETS}: ${"the rows and reasons ".repeat(200)}`],
+];
+
+describe("a repository file name before a colon (GitLab #3402)", () => {
+  it.each(FILE_HARMLESS)("posts %s unchanged", (_name, summary) => {
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it.each(FILE_REFUSED)("refuses %s", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(summary), [])).toThrow(/refusing to publish/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it("releases the file name in a thread body as well", () => {
+    const body = `not examined:\n\n${POLICY}: read in the diff only\n${SECRETS}: not read at all`;
+    expect(publishable([{ id: "x", body }], []).sent).toEqual([body]);
+  });
+
+  it("still refuses a held value in the sentence", () => {
+    const held = "sun" + "shine-and-roses";
+    expect(() => publishable([{ id: "x", body: `${POLICY}: ${WORDS} ${held}` }], [held])).toThrow(/this environment's credential value/);
+  });
+
+  it("still refuses a file name used as a verdict key", () => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, { ...verdict("clean"), [SECRETS]: "read in the diff only" }, [])).toThrow(/credential-named key/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it("leaves a shape the rule does not release to the recorded override", () => {
+    const phrase = "369 tests passed";
+    const body = `${POLICY}: ${phrase}`;
+    expect(() => publishable([{ id: "x", body }], [])).toThrow(/credential-named value/);
+    expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] })).toMatchObject({ sent: [body], lifted: [[phrase]] });
+  });
+});
+
+// GitLab #3414. A dotenv file holds the values, so what follows its name and a colon is read as one.
+const SHORT = "ab1" + "2x";
+const DOTENV = ".env";
+const SAID = "the rows and reasons are not committed here";
+
+const DOTENV_REFUSED: [string, string][] = [
+  ...["config/prod.env", DOTENV, "config/local.env", ".env.local", ".env.production", "x.env", "a folder/.env", ".env*", ".ENV", ".envrc"]
+    .map((name): [string, string] => [`a value after ${name}`, `${name}: ${TOKEN}`]),
+  ["a value after a backticked name", `\`${DOTENV}\`: ${SHORT}`],
+  ["a value after a quoted name", `"${DOTENV}": "${SHORT}"`],
+  ["a value after a single-quoted path", `'config/prod.env': ${SHORT}`],
+  ["a value after a bold name", `**${DOTENV}**: ${SHORT}`],
+  ["a value after a linked name", `[${DOTENV}](config/${DOTENV}): ${SHORT}`],
+  ["a value after a code span holding the colon", `\`${DOTENV}:\` ${SHORT}`],
+  ["a value after a spaced colon", `${DOTENV} : ${SHORT}`],
+  ["a value touching the colon", `${DOTENV}:${SHORT}`],
+  ["a value after an equals sign touching the name", `${DOTENV}=${SHORT}`],
+  ["a KEY=value pair", `${DOTENV}: KEY=${SHORT}`],
+  ["a KEY=word pair", `${DOTENV}: KEY=sunshine`],
+  ["a KEY=value pair a sentence follows", `${DOTENV}: KEY=${SHORT} is set in the file`],
+  ["one word", `${DOTENV}: sunshine`],
+  ["two words", `${DOTENV}: not committed`],
+  ["a value on the next line", `${DOTENV}:\n${SHORT}`],
+  ["a folded value on the next line", `${DOTENV}:\n  sunshine`],
+  ["a sentence, then a value on the next line", `${DOTENV}: ${SAID}\n${SHORT}`],
+  ["a number after a space", `${DOTENV}: 12`],
+  ["more digits than a line number has", `${DOTENV}:1234567`],
+  ["digits run into letters", `${DOTENV}:12ab`],
+  ["a value after a line number", `${DOTENV}:12 ${SHORT}`],
+  ["a value after a line number and an arrow", `${DOTENV}:12 -> ${SHORT}`],
+  ["a value after a line number and a colon", `${DOTENV}:12: ${SHORT}`],
+  ["a value after a line, a column and a colon", `${DOTENV}:12:5: ${SHORT}`],
+  ["a value after a line and a column, no space", `${DOTENV}:12:5:${SHORT}`],
+  // Several names in one body, in both orders: a release must not carry to the next name.
+  ["a released name, then a refused one on its line", `see ${DOTENV}:12 and x.env: ${SHORT}`],
+  ["a released sentence, then a refused name below", `${DOTENV}: ${SAID}\n\nx.env: ${SHORT}`],
+  ["a refused name, then a released one below", `x.env: ${SHORT}\n\n${DOTENV}: ${SAID}`],
+  ["a dotenv name ending in env under a folder called process", `config/process.env: ${SHORT}`],
+  ["a property access that reads like a file name", `options.env: undefined`],
+];
+
+const DOTENV_HARMLESS: [string, string][] = [
+  ["a sentence", `${DOTENV}: ${SAID}`],
+  ["a sentence after a path", `config/prod.env: ${SAID}`],
+  ["a sentence on the next line", `${DOTENV}:\n${SAID}`],
+  ["a line number", `${DOTENV}:12`],
+  ["a line and a column", `${DOTENV}:12:5`],
+  ["a line range ending a sentence", `see ${DOTENV}:12-20.`],
+  ["a line number in brackets", `(${DOTENV}.example:3)`],
+  ["two line references in one sentence", `\`${DOTENV}:12\` and \`${DOTENV}:14\` both set it`],
+  ["a line number, a colon and a sentence", `${DOTENV}:12: ${SAID}`],
+  ["a colon closing the string", `the names are listed in ${DOTENV}:`],
+  ["the process environment read in code", `process.env: ${SHORT}`],
+  ["a member of the process environment", `process.env.PORT: ${SHORT}`],
+  ["the module environment", `import.meta.env: ${SHORT}`],
+];
+
+describe("a dotenv file name before a colon (GitLab #3414)", () => {
+  it.each(DOTENV_REFUSED)("refuses %s", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(summary), [])).toThrow(/value after a dotenv file name/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it.each(DOTENV_HARMLESS)("posts %s unchanged", (_name, summary) => {
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it("hides the value in the refusal", () => {
+    let message = "";
+    try { publishable([{ id: "x", body: `${DOTENV}:\n${SHORT}` }], []); } catch (e) { message = String(e); }
+    expect(message).toMatch(/value after a dotenv file name/);
+    expect(message).not.toContain(SHORT);
+  });
+
+  it("lets the recorded override release a plain word", () => {
+    const phrase = "undefined";
+    const body = `options.env: ${phrase}`;
+    expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] })).toMatchObject({ sent: [body], lifted: [[phrase]] });
+  });
+});
+
+// 283-R1-1. A local path is replaced whole, file name included. Every path is joined at run time.
+const folder = (...parts: string[]): string => ["", ...parts].join("/");
+const HOME_ENV = folder("Users", "someone", "app", DOTENV);
+const TEMP_ENV = folder("tmp", "zzdir", DOTENV);
+const TILDE_ENV = ["~", "app", DOTENV].join("/");
+const HIDDEN = "\u200b";
+
+const PATH_REFUSED: [string, string][] = [
+  ["a home path", `${HOME_ENV}: ${SHORT}`],
+  ["a temp path", `${TEMP_ENV}: ${SHORT}`],
+  ["a tilde path", `${TILDE_ENV}: ${SHORT}`],
+  ["a backticked path", `\`${HOME_ENV}\`: ${SHORT}`],
+  ["a path with a line number, then a value", `${TEMP_ENV}:12 ${SHORT}`],
+  ["a path with a line number, a colon and a value", `${HOME_ENV}:12: ${SHORT}`],
+  ["a value on the next line", `${HOME_ENV}:\n${SHORT}`],
+  ["a key and value pair", `${TILDE_ENV}: KEY=${SHORT}`],
+  ["a spaced colon", `${TEMP_ENV} : ${SHORT}`],
+  ["a file called process under a folder", `${folder("tmp", "zzdir", `process${DOTENV}`)}: ${SHORT}`],
+  ["a name holding an invisible character", `${folder("tmp", "zzdir", `.e${HIDDEN}nv`)}: ${SHORT}`],
+  ["a path after a released one", `${HOME_ENV}: ${SAID}\n\n${TEMP_ENV}: ${SHORT}`],
+  ["a credential name under a temp path", `${folder("tmp", "zzdir", "api_key")}: ${SHORT}`],
+];
+
+const PATH_SENT: [string, string][] = [
+  ["a sentence after a home path", `${HOME_ENV}: ${SAID}`],
+  ["a sentence after a temp path", `${TEMP_ENV}: ${SAID}`],
+  ["a line number on a tilde path", `see ${TILDE_ENV}:12`],
+  ["a sentence after a credential-named file under a path", `${folder("tmp", "zzdir", "secrets.json")}: ${SAID}`],
+];
+
+describe("a dotenv file named by a local path (283-R1-1)", () => {
+  it.each(PATH_REFUSED)("refuses %s, showing neither the value nor the path", (_name, body) => {
+    let message = "";
+    try { publishable([{ id: "x", body }], []); } catch (e) { message = String(e); }
+    expect(message).toMatch(/after a name in a local path; no excerpt is shown/);
+    expect(message).not.toContain(SHORT);
+    expect(message).not.toContain("zzdir");
+    expect(message).not.toContain("someone");
+  });
+
+  it.each(PATH_SENT)("sends %s with the path replaced", (_name, body) => {
+    const { sent } = publishable([{ id: "x", body }], []);
+    expect(sent[0]).toContain("[local path]");
+    expect(sent[0]).not.toContain("someone");
+    expect(sent[0]).not.toContain(folder("tmp"));
+  });
+
+  it("refuses it in a posted verdict", () => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(`${HOME_ENV}: ${SHORT}`), [])).toThrow(/after a name in a local path/);
+    expect(comments).toHaveLength(0);
+  });
+});

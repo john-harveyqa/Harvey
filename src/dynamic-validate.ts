@@ -501,14 +501,14 @@ export function interpretClientSuiteRun(output: string): { exercised: boolean; r
 
 // #514 — the client's migrations not applying to a fresh local stack is a real M2 finding (the app
 // is not reproducibly provisionable), captured with the failure, not swallowed as an environment gap.
-function migrationApplyFinding(targetDir: string, output: string): Finding {
+function migrationApplyFinding(location: string, output: string): Finding {
   return mechanicalFinding({
     id: "M2-PROVISION-MIGRATE",
     title: "Client migrations do not apply cleanly to a fresh local stack",
     severity: "Medium",
     category: "Dynamic pen-test (M2)",
     taxonomy: "M2 — Provisioning / reproducibility",
-    location: targetDir,
+    location,
     evidence: `Applying the discovered migrations to a fresh \`supabase start\` stack failed:\n${output.slice(0, 500)}`,
     impact: "The schema is not reproducibly provisionable from its own migrations, so a from-scratch environment (CI, a new engineer, disaster recovery, or this pen-test) cannot be stood up. It also blocks dynamic isolation probing.",
     fix: "Make the migration set apply cleanly to an empty database (ordering, missing extensions, or environment-specific objects). Verify with `supabase db reset` on a clean stack.",
@@ -518,14 +518,14 @@ function migrationApplyFinding(targetDir: string, output: string): Finding {
 
 // A client's OWN cross-tenant/security test failing against the seeded stack is direct dynamic
 // evidence — surfaced as an M2 finding, distinct from Harvey's independent pentest.ts findings.
-function clientSuiteFailureFinding(targetDir: string, output: string): Finding {
+function clientSuiteFailureFinding(location: string, output: string): Finding {
   return mechanicalFinding({
     id: "M2-CLIENT-SUITE",
     title: "Client's own cross-tenant/security suite failed against the seeded two-tenant stack",
     severity: "High",
     category: "Dynamic pen-test (M2)",
     taxonomy: "M2 — Tenant isolation",
-    location: targetDir,
+    location,
     evidence: `The client's own security suite executed (did not skip) and reported failures:\n${output.slice(0, 500)}`,
     impact: "The client's own isolation assertions fail on a clean seeded stack — a cross-tenant leak the client's tests already encode but that is not holding.",
     fix: "Investigate the failing assertions; they encode the client's own tenancy invariants.",
@@ -550,7 +550,7 @@ export interface PrunedDep {
 // GitLab #1908 — `refused`: the app did serve, and Harvey refused it before any probe (app-bind.ts).
 // 266-S1-4 — the reason, not this row, says whether the stop was confirmed: a process the app started
 // outside its own process group can outlive it.
-function appRouteNotRunFinding(appDir: string, coverage: string, reason: string, refused = false): Finding {
+function appRouteNotRunFinding(location: string, coverage: string, reason: string, refused = false): Finding {
   return mechanicalFinding({
     // None of the replays sent a request: the step did not run (GitLab#3045).
     coverageClass: "core-not-run",
@@ -559,7 +559,7 @@ function appRouteNotRunFinding(appDir: string, coverage: string, reason: string,
     severity: "Info",
     category: "Dynamic pen-test (M2)",
     taxonomy: "M2 — Scope disclosure",
-    location: appDir,
+    location,
     evidence: `NOT ASSESSED: the app-route and inter-service seam replays (rate limiting, missing auth, object-level authorization, CSRF, mass assignment, admin-function access, shadow API versions, cross-user caching, and service-to-service trust) need the target application running, and ${refused ? "Harvey refused to probe it" : "it was not"}, so none of them sent a request. Coverage was ${coverage}. Reason: ${reason}`,
     impact: "On an application whose API routes are the tenancy and authorization gate, these classes are the M2 surface. A run that never reached them has not assessed them, which is different from assessing them and finding nothing.",
     fix: "Resolve the reason above (fix the build, free the port, or supply the start command) and re-run the M2 stand-up.",
@@ -571,7 +571,7 @@ function appRouteNotRunFinding(appDir: string, coverage: string, reason: string,
 // The disclosure the ruling's condition requires: `confidence: "N/A"` so it lands in the rendered
 // report's "Checked & ruled out (not applicable)" section, naming EVERY pruned dependency and why,
 // rather than living only in the stand-up log.
-function prunedDepsFinding(appDir: string, pruned: PrunedDep[]): Finding {
+function prunedDepsFinding(manifest: string, pruned: PrunedDep[]): Finding {
   return mechanicalFinding({
     // The stand-up ran, on the app minus the dependencies it had to drop to boot: a limit of the method (GitLab#3045).
     coverageClass: "method-limit",
@@ -580,7 +580,7 @@ function prunedDepsFinding(appDir: string, pruned: PrunedDep[]): Finding {
     severity: "Info",
     category: "Dynamic pen-test (M2)",
     taxonomy: "M2 — Scope disclosure",
-    location: join(appDir, "package.json"),
+    location: manifest,
     evidence: `The app under test was NOT installed from its manifest as committed. ${pruned.length} declared dependenc${pruned.length === 1 ? "y was" : "ies were"} removed before \`npm install\` so the app could boot: ${pruned
       .map((d) => `"${d.name}": "${d.spec}" (${d.reason})`)
       .join("; ")}. Every M2 result in this report therefore describes the app MINUS ${pruned.length === 1 ? "that dependency" : "those dependencies"}; any behaviour they would have contributed at runtime was not exercised. The static supply-chain tier still reads the unmodified manifest, so their presence is assessed there.`,
@@ -704,8 +704,11 @@ function probeOneProject(opts: {
   runner: StandUpRunner;
   clientSuite?: ClientSecuritySuite;
   driftPass?: DriftPassEvidence;
+  // GitLab #2977: the audited tree every finding location and scope path is named against; absent, the folder the stand-up was given.
+  tree?: string;
 }): ProbeResult {
-  const { targetDir, appDir, layout, plan, runner, clientSuite, driftPass } = opts;
+  const { targetDir, appDir, layout, plan, runner, clientSuite, driftPass, tree } = opts;
+  const appName = targetRelativeName(tree ?? targetDir, appDir);
   const scrub = (output: string): string => redactChildOutput(output, standUpCredentials(runner));
 
   const verdict = assessStandUpAbility(layout);
@@ -722,7 +725,7 @@ function probeOneProject(opts: {
       return { standUp: false, coverage: "none", reason: `Harvey's two-tenant seed failed to apply (a harness/seed issue, not a client migration defect): ${scrub(db.output)}`, limitations: verdict.limitations, notes: [], findings: [], producedEvidence: false };
     }
     if (db.migrationApplyFailed) {
-      const finding = migrationApplyFinding(appDir, scrub(db.output));
+      const finding = migrationApplyFinding(appName, scrub(db.output));
       return { standUp: false, coverage: "none", reason: `client migrations failed to apply (recorded as an M2 finding, not skipped): ${scrub(db.output)}`, limitations: verdict.limitations, notes: [], findings: [finding], producedEvidence: true, artifactSummary: "client migrations did not apply cleanly to a fresh local stack — recorded as an M2 finding" };
     }
     return { standUp: false, coverage: "none", reason: `stand-up failed for ${targetDir}: ${scrub(db.output)}`, limitations: verdict.limitations, notes: [], findings: [], producedEvidence: false };
@@ -773,10 +776,10 @@ function probeOneProject(opts: {
   if (pt.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(pt.producerExecutionReceipts);
 
   const findings = [...pt.findings];
-  if (appNotRun !== undefined) findings.push(appRouteNotRunFinding(appDir, coverage, appNotRun, appRefused));
+  if (appNotRun !== undefined) findings.push(appRouteNotRunFinding(appName, coverage, appNotRun, appRefused));
 
   if (prunedDeps.length) {
-    findings.push(prunedDepsFinding(appDir, prunedDeps));
+    findings.push(prunedDepsFinding(targetRelativeName(tree ?? targetDir, join(appDir, "package.json")), prunedDeps));
     limitations.push(
       `app install: ${prunedDeps.length} declared dependenc${prunedDeps.length === 1 ? "y was" : "ies were"} PRUNED from the manifest before \`npm install\` (${prunedDeps.map((d) => `${d.name}@${d.spec}`).join(", ")}) — the app probed is the target MINUS ${prunedDeps.length === 1 ? "it" : "them"} (M2-DEPPRUNE-00)`,
     );
@@ -793,6 +796,7 @@ function probeOneProject(opts: {
   const surfaceOutcomes = settleOutcomes([...(db.surfaceOutcomes ?? []), ...(pt.surfaceOutcomes ?? []), ...(structured ? [] : identityDoorOutcomes(identityRows))]);
   const scope = buildScopeLedger({
     targetDir,
+    ...(tree === undefined ? {} : { auditedTree: tree }),
     stack: "a Harvey-owned local Supabase stack (`supabase start`)",
     sources: [...plan.migrationDirs, ...plan.schemaFiles],
     revision: db.revision ?? null,
@@ -816,7 +820,7 @@ function probeOneProject(opts: {
     if (!outcome.exercised) {
       limitations.push(`client's own security suite (${clientSuite.detail}) was present but did not exercise the DB — ${outcome.reason}; not counted as M2 evidence (Harvey's own pentest.ts is the mechanism)`);
     } else if (!res.ok) {
-      findings.push(clientSuiteFailureFinding(appDir, scrub(res.output)));
+      findings.push(clientSuiteFailureFinding(appName, scrub(res.output)));
       notes.push(`client's own security suite ran and FAILED — captured as an M2 finding (${outcome.reason})`);
     } else {
       notes.push(`client's own security suite ran and passed against the seeded stack (bonus signal: ${outcome.reason})`);
@@ -841,15 +845,16 @@ export function runDynamicValidation(opts: {
   clientSuite?: ClientSecuritySuite; // detected client suite to try as a bonus signal
   stop?: () => void; // production single-project lifecycle: cleanup completes before evidence emits
   writeArtifact?: typeof writePassArtifact;
+  tree?: string; // GitLab #2977: the audited tree, when the stand-up was given a folder inside it
 }): DynamicValidationResult {
-  const { targetDir, layout, plan, artifactsDir, now, runner, clientSuite, stop, writeArtifact = writePassArtifact } = opts;
+  const { targetDir, layout, plan, artifactsDir, now, runner, clientSuite, stop, writeArtifact = writePassArtifact, tree } = opts;
   let probed: ProbeResult | undefined;
   let credentialValues: string[] = [];
   let primaryFailure: unknown;
   let cleanupFailure: unknown;
   try {
     const driftPass = readDriftPassEvidence(artifactsDir, targetDir, Date.parse(now()));
-    probed = probeOneProject({ targetDir, appDir: targetDir, layout, plan, runner, clientSuite, driftPass });
+    probed = probeOneProject({ targetDir, appDir: targetDir, layout, plan, runner, clientSuite, driftPass, tree });
     credentialValues = standUpCredentials(runner);
   } catch (error) {
     primaryFailure = error;
@@ -968,9 +973,9 @@ export function splitLayoutByProject(targetDir: string, layout: RepoLayout): Pro
 
 // Prefix a rolled-up finding with its DB label so two projects that emit the same finding id (e.g. each
 // failing to provision → M2-PROVISION-MIGRATE) stay distinct and the location names which DB.
-function tagFindingWithProject(f: Finding, label: string): Finding {
+function tagFindingWithProject(f: Finding, label: string, folder: string): Finding {
   const slug = label.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "db";
-  return { ...f, id: `${f.id}-${slug}`, location: `${label}: ${f.location}` };
+  return { ...f, id: `${f.id}-${slug}`, location: `${folder}: ${f.location}` };
 }
 
 // Overall coverage across the per-DB rows: full only when EVERY project stood up at full coverage,
@@ -1013,6 +1018,7 @@ export function runMultiProjectDynamicValidation(opts: {
       clientSuite: made.clientSuite,
       stop: () => made.stop(),
       writeArtifact,
+      tree,
     });
     return {
       ...result,
@@ -1039,7 +1045,7 @@ export function runMultiProjectDynamicValidation(opts: {
     let cleanupFailure: unknown;
     try {
       made = makeProject(project, plan);
-      r = probeOneProject({ targetDir: project.appDir, appDir: project.appDir, layout: project.layout, plan, runner: made.runner, clientSuite: made.clientSuite, driftPass });
+      r = probeOneProject({ targetDir: project.appDir, appDir: project.appDir, layout: project.layout, plan, runner: made.runner, clientSuite: made.clientSuite, driftPass, tree });
       credentialValues.push(...standUpCredentials(made.runner));
     } catch (error) {
       primaryFailure = error;
@@ -1058,7 +1064,7 @@ export function runMultiProjectDynamicValidation(opts: {
     if (!r) throw new Error(`dynamic validation lifecycle for ${project.label} produced no result`);
     results.push(r);
     // Only tag/prefix in the multi-project case; a single-project repo keeps its findings verbatim.
-    const taggedFindings = r.findings.map((finding) => projects.length > 1 ? tagFindingWithProject(finding, project.label) : finding);
+    const taggedFindings = r.findings.map((finding) => projects.length > 1 ? tagFindingWithProject(finding, project.label, targetRelativeName(tree, project.appDir)) : finding);
     for (const finding of taggedFindings) findings.push(finding);
     const findingIdMapping = Object.fromEntries(r.findings.map((finding, index) => [finding.id, taggedFindings[index]!.id]));
     producerExecutionReceipts.push(...(r.producerExecutionReceipts ?? []).map((receipt) => remapProducerExecutionReceiptFindingIds(receipt, findingIdMapping)));
