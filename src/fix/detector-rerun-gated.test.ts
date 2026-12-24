@@ -534,14 +534,16 @@ describe("the lost-import filter withholds on doubt (#3389)", () => {
     }
   });
 
-  it("repeats only Node's error code when a re-run throws, for a producer and for an engine", async () => {
-    const thrown = Object.assign(new Error(`<img> ${secretKey}`), { code: "ENAMETOOLONG" });
+  it("redacts, strips and caps an error's message when a re-run throws, for a producer and for an engine", async () => {
+    const thrown = new Error(`parser exploded <img> password=${secretKey} ${"z".repeat(400)}`);
     const replay = { run: () => { throw thrown; }, dispose: () => {} } as unknown as ProducerReplay;
     const producer = await rerunDetector(raisedOn(under(tilde, keyed), KEYED), tree({}), undefined, { replay });
     const engine = await rerunDetector(baseline(), tree({}), [{ path: "src/a.ts", get text(): string { throw thrown; } }]);
     for (const run of [producer, engine]) {
-      expect(run.notRun).toContain("could not be re-run over the checkout (ENAMETOOLONG)");
+      expect(run.notRun).toContain("could not be re-run over the checkout: parser exploded");
       expect(run.notRun).not.toContain("<img");
+      expect(run.notRun).not.toContain(secretKey);
+      expect(run.notRun).not.toContain("z".repeat(200));
     }
   });
 

@@ -33,6 +33,7 @@ import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { isStackOverflow } from "../json-nesting.js";
 import type { MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
 import { fileOfLocation } from "./produce-plan.js";
+import { redactSecrets } from "../secret-redact.js";
 import { PRODUCER_GATES, globMatch, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, rerunOwner, type AstEngine } from "./rerun-engines.js";
 import type { DetectorRun, RegistryReplayReceipt, RegistryReplaySide, RegistryReplaySideStatus } from "./verify.js";
 
@@ -429,7 +430,7 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
       if (moved.length > 0) return unverifiable(movedReason(finding, file, `producer ${owner.producer.id}`, moved, m1));
       return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file} (producer ${owner.producer.id} re-run over the checkout)` };
     } catch (error) {
-      return unverifiable(failedReason(finding, `producer ${owner.producer.id}`, error));
+      return unverifiable(failedReason(finding, `producer ${owner.producer.id}`, error, targetDir));
     } finally {
       if (options.replay === undefined) replay.dispose();
     }
@@ -444,15 +445,15 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
   try {
     return rerunEngine(finding, owner.engine, file, targetDir, sources, options);
   } catch (error) {
-    return unverifiable(failedReason(finding, `engine ${owner.engine.id}`, error));
+    return unverifiable(failedReason(finding, `engine ${owner.engine.id}`, error, targetDir));
   }
 }
 
-// An error's message can quote the audited project's own text or a local path, so only Node's error code is repeated.
-function failedReason(finding: Finding, by: string, error: unknown): string {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  const shown = typeof code === "string" && /^E[A-Z0-9_]{1,40}$/.test(code) ? ` (${code})` : "";
-  return `${finding.taxonomy} cannot be scored fixed: ${by} could not be re-run over the checkout${shown}`;
+// An error's message can quote the audited project's own text or a local path, so it is redacted, stripped and capped.
+function failedReason(finding: Finding, by: string, error: unknown, targetDir: string): string {
+  const message = (error instanceof Error ? error.message : String(error)).split(resolve(targetDir)).join("the checkout");
+  const shown = redactSecrets(message).replace(/[<>\p{Cc}]/gu, " ").slice(0, 200);
+  return `${finding.taxonomy} cannot be scored fixed: ${by} could not be re-run over the checkout: ${shown}`;
 }
 
 function rerunEngine(finding: Finding, engine: AstEngine, file: string, targetDir: string, sources: SourceInput[] | undefined, options: RerunOptions): DetectorRun {
