@@ -188,6 +188,20 @@ describe("recording what a CI run had left when it was killed (GitLab #3296)", (
     ]);
   });
 
+  it("drops a line whose write throws, and writes the next one (266-R1-2)", () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    let writes = 0;
+    const stop = startResourceLog(() => [], (line) => {
+      if (++writes === 1) throw Object.assign(new Error("resource temporarily unavailable, write"), { code: "EAGAIN" });
+      lines.push(line);
+    }, () => ({ availableBytes: GiB, totalBytes: 16 * GiB, threads: 1 }), 1000);
+    expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
+    vi.advanceTimersByTime(1000);
+    stop();
+    expect(lines).toEqual(["harvey-resources: 1.0 of 16.0 GiB available (lowest 1.0), 1 threads; running: (none)\n"]);
+  });
+
   it.each([["1", 1], ["", 0]])("is started by the reporter when CI=%j (%i timer) and stopped when the run ends", (ci, timers) => {
     vi.useFakeTimers();
     vi.stubEnv("CI", ci);

@@ -113,7 +113,11 @@ export function startResourceLog(running: () => readonly string[], write: (line:
     const now = sample();
     lowest = Math.min(lowest, now.availableBytes);
     const files = [...running()].sort().join(", ") || "(none)";
-    write(`harvey-resources: ${gib(now.availableBytes)} of ${gib(now.totalBytes)} GiB available (lowest ${gib(lowest)}), ${now.threads ?? "unknown"} threads; running: ${files}\n`);
+    // The main process's stderr is a non-blocking pipe: a full one throws EAGAIN here, and an error thrown in a
+    // timer ends the run with no test named. The line is dropped instead.
+    try {
+      write(`harvey-resources: ${gib(now.availableBytes)} of ${gib(now.totalBytes)} GiB available (lowest ${gib(lowest)}), ${now.threads ?? "unknown"} threads; running: ${files}\n`);
+    } catch { /* the next tick writes again */ }
   }, intervalMs);
   timer.unref();
   return () => clearInterval(timer);
