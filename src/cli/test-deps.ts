@@ -678,7 +678,7 @@ function readers(root: string, manifestPath: string, arg: string): number {
   }
   // The working directory is reported through its realpath (/var -> /private/var on macOS), so the root is tried both ways.
   const target = resolve(process.cwd(), arg);
-  const path = [root, realpathSync(root)].map((base) => relative(base, target).split(sep).join("/")).find((rel) => rel !== "" && rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel));
+  const path = [root, realpathSync.native(root)].map((base) => relative(base, target).split(sep).join("/")).find((rel) => rel !== "" && rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel));
   if (path === undefined) {
     console.error(`test-deps readers: ${arg} is not a path inside the repository ${root}`);
     return 1;

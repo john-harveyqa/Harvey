@@ -27,7 +27,7 @@ import {
   STYLESHEET_FILE,
   type SourceInventoryScope,
 } from "../detectors/load-sources.js";
-import { isPermissionError, readFileInside, readRecursiveSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { isUnreadablePathError, readFileInside, readRecursiveSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
@@ -217,8 +217,8 @@ function refusedUnreadable(root: string, present: readonly string[]): ContextAli
       let real: string;
       let target;
       try {
-        rootReal ??= realpathSync(root);
-        real = realpathSync(join(root, path));
+        rootReal ??= realpathSync.native(root);
+        real = realpathSync.native(join(root, path));
         target = lstatSync(real);
       } catch {
         continue;
@@ -294,7 +294,7 @@ export class MechanicalScanContext {
       try {
         return statSafe(join(root, path));
       } catch (error) {
-        if (!isPermissionError(error)) throw error;
+        if (!isUnreadablePathError(error)) throw error;
         unreadable.push(path);
         return undefined;
       }
@@ -313,7 +313,7 @@ export class MechanicalScanContext {
         return readFileInside(root, join(root, path));
       } catch (error) {
         if (error instanceof RefusedTargetFileError) refused.push({ path, reason: "changed after admission into an entry that is not a regular file inside the scanned tree", kind: "special-file" });
-        else if (isPermissionError(error)) unreadable.push(path);
+        else if (isUnreadablePathError(error)) unreadable.push(path);
         else throw error;
         return undefined;
       }
@@ -335,7 +335,7 @@ export class MechanicalScanContext {
         try {
           accessSync(join(root, path), fsConstants.R_OK);
         } catch (error) {
-          if (!isPermissionError(error)) throw error;
+          if (!isUnreadablePathError(error)) throw error;
           unreadable.push(path);
         }
         continue;

@@ -49,7 +49,7 @@ import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-clas
 import { folderLinkLeavesTarget, pathLeavesTarget } from "../scan/folder-link-outside-target.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
-import { isPermissionError, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
+import { isUnreadablePathError, pathIsTooLong, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
 import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
@@ -219,9 +219,9 @@ function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refuse
     try {
       listing = readEntriesSafe(current);
     } catch (error) {
-      if (!isPermissionError(error)) throw error;
+      if (!isUnreadablePathError(error)) throw error;
       const folder = rel ? `${prefix}${rel}/` : prefix;
-      if (!disclosed.has(folder)) throw new Error(`EACCES: the audit was not permitted to list ${folder}`);
+      if (!disclosed.has(folder)) throw new Error(`the audit could not list ${folder}, and the scan had not named it`);
       const named = [...disclosed].filter((path) => path.startsWith(folder) && !path.endsWith("/"));
       unreadable.push(...(named.length > 0 ? named : [folder]));
       return;
@@ -262,7 +262,7 @@ function unreadableOutsideScanScope(root: string, disclosed: Disclosed): string[
     try {
       check();
     } catch (error) {
-      if (!isPermissionError(error)) throw error;
+      if (!isUnreadablePathError(error)) throw error;
       if (!disclosed.has(path)) found.push(path);
     }
   };
@@ -280,11 +280,26 @@ function unreadableOutsideScanScope(root: string, disclosed: Disclosed): string[
   return found;
 }
 
+// GitLab #3379: a folder can list while the paths of its entries are longer than the system allows. The scope copy names
+// such a folder, so each entry it holds is disclosed with it, for the passes that list the folder and read them.
+function entriesOfTooLongFolders(root: string, named: readonly string[]): string[] {
+  return named.filter((path) => path.endsWith("/")).flatMap((folder) => {
+    try {
+      return readEntriesSafe(join(root, folder)).entries
+        .filter((entry) => pathIsTooLong(entry.path))
+        .flatMap((entry) => [`${folder}${entry.name}`, `${folder}${entry.name}/`]);
+    } catch (error) {
+      if (!isUnreadablePathError(error)) throw error;
+      return [];
+    }
+  });
+}
+
 function readTargetText(dir: string, path: string, disclosed: Disclosed): string | undefined {
   try {
     return readFileInside(dir, join(dir, path));
   } catch (error) {
-    if (error instanceof RefusedTargetFileError || (isPermissionError(error) && disclosed.has(path))) return undefined;
+    if (error instanceof RefusedTargetFileError || (isUnreadablePathError(error) && disclosed.has(path))) return undefined;
     throw error;
   }
 }
@@ -324,7 +339,7 @@ export function classifySchema(dir: string, disclosed: Disclosed): { tables: num
     };
     const causes = [
       ...(refused.length > 0 ? [clause(refused, "is a link that leaves the scanned tree, so the audit did not follow it", "are links that leave the scanned tree, so the audit did not follow them", "M1-ALIAS-00")] : []),
-      ...(unreadable.length > 0 ? [clause(unreadable, "is present but the audit was not permitted to read it", "are present but the audit was not permitted to read them", "M1-UNREAD-00")] : []),
+      ...(unreadable.length > 0 ? [clause(unreadable, "is present but the audit could not read it", "are present but the audit could not read them", "M1-UNREAD-00")] : []),
     ];
     return { gap: `${causes.join("; ")}, and no other readable SQL migration under supabase/migrations or prisma/schema.prisma was found, so there was no schema to classify.` };
   }
@@ -796,7 +811,8 @@ async function main(): Promise<void> {
     .filter((gap) => gap.kind === "unreadable" && !gap.path.startsWith("../") && !scopeDisclosed.has(gap.path))
     .map((gap) => gap.path);
   const outsideScope = [...new Set([...unreadableOutsideScanScope(absDir, scopeDisclosed), ...linkedUnreadable])];
-  const disclosedUnreadable: Disclosed = new Set(withDirectories([...mechanical.unreadablePaths, ...outsideScope]));
+  const named = [...mechanical.unreadablePaths, ...outsideScope];
+  const disclosedUnreadable: Disclosed = new Set([...withDirectories(named), ...entriesOfTooLongFolders(absDir, named)]);
   // The report passes' extra paths join the mechanical scan's in its one M1-UNREAD-00 row.
   const unreadablePaths = [...new Set([...mechanical.unreadablePaths, ...outsideScope])].sort();
   const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths) : [];

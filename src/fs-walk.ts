@@ -112,8 +112,26 @@ export function statSafe(path: string): Stats | undefined {
 }
 
 /** EACCES or EPERM: the operating system refused the process access (GitLab #1800, #2152). */
-export function isPermissionError(error: unknown): boolean {
+function isPermissionError(error: unknown): boolean {
   return ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+}
+
+/**
+ * A path the audit does not get to read: refused (isPermissionError), or longer than the system allows (ENAMETOOLONG, past 1024
+ * bytes on macOS). A tree walk records either one and goes on (GitLab #3379).
+ */
+export function isUnreadablePathError(error: unknown): boolean {
+  return isPermissionError(error) || (error as NodeJS.ErrnoException).code === "ENAMETOOLONG";
+}
+
+/** Whether the system refuses `path` itself for its length. */
+export function pathIsTooLong(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENAMETOOLONG";
+  }
 }
 
 /**
@@ -184,7 +202,7 @@ function unreadTextReason(root: string, relPath: string, limit: number): string 
   } catch {
     // A stat or realpath the operating system refused: the same answer as the read.
   }
-  return "the audit was not permitted to read it";
+  return "the audit could not read it";
 }
 
 /**
@@ -266,7 +284,7 @@ export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; danglin
     try {
       st = statSafe(path);
     } catch (error) {
-      if (!isPermissionError(error)) throw error;
+      if (!isUnreadablePathError(error)) throw error;
     }
     if (st) entries.push({ name: e.name, path, isDirectory: st.isDirectory(), ...(st.isDirectory() ? { isLink: true as const } : {}) });
     else dangling.push(e.name);
@@ -346,7 +364,7 @@ export function readRecursiveSafe(dir: string, onUnreadable?: (relativePath: str
     try {
       listing = readEntriesSafe(current);
     } catch (error) {
-      if (!onUnreadable || !isPermissionError(error)) throw error;
+      if (!onUnreadable || !isUnreadablePathError(error)) throw error;
       onUnreadable(`${prefix}/`);
       return;
     }

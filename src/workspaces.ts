@@ -377,7 +377,7 @@ export function findUndeclaredPackages(repoRoot: string): { packages: Undeclared
 
 function physicalPathWithin(root: string, candidate: string): string | undefined {
   try {
-    const physical = realpathSync(candidate);
+    const physical = realpathSync.native(candidate);
     const rel = relative(root, physical);
     return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) ? physical : undefined;
   } catch {
@@ -469,7 +469,7 @@ function expandGlob(repoRoot: string, glob: string): string[] {
   if (!segments) return [];
   let physicalRoot: string;
   try {
-    physicalRoot = realpathSync(logicalRoot);
+    physicalRoot = realpathSync.native(logicalRoot);
   } catch {
     return [];
   }
@@ -528,7 +528,7 @@ function workspaceSourceDetails(
 function canonicalWorkspaceDir(logicalRoot: string, candidate: string): string | undefined {
   let physicalRoot: string;
   try {
-    physicalRoot = realpathSync(logicalRoot);
+    physicalRoot = realpathSync.native(logicalRoot);
   } catch {
     return undefined;
   }

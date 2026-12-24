@@ -18,7 +18,7 @@ function trackedFiles(root: string): string[] | undefined {
     if (failure.status === 128 && String(failure.stderr ?? "").startsWith("fatal: not a git repository")) return undefined;
     throw new SourceCopyError("Git membership unavailable", { cause: error });
   }
-  const scope = relative(realpathSync(git(["rev-parse", "--show-toplevel"]).trim()), root);
+  const scope = relative(realpathSync.native(git(["rev-parse", "--show-toplevel"]).trim()), root);
   if (scope === ".." || scope.startsWith(`..${sep}`) || isAbsolute(scope)) throw new SourceCopyError("Git membership redirected outside the source tree");
   return git(["ls-files", "-z"]).split("\0").filter(Boolean).sort();
 }
@@ -44,7 +44,7 @@ function request(): { sourceRoot: string; limits: Partial<VerifiedSourceCopyLimi
     for (const [name, value] of Object.entries(limits)) {
       if (!["maxEntries", "maxDepth", "maxFileBytes", "maxTotalBytes", "maxDirectoryEntries"].includes(name) || !Number.isSafeInteger(value) || Number(value) <= 0) throw new Error("invalid worker limits");
     }
-    return { sourceRoot: realpathSync(row.sourceRoot), limits: limits as Partial<VerifiedSourceCopyLimits> };
+    return { sourceRoot: realpathSync.native(row.sourceRoot), limits: limits as Partial<VerifiedSourceCopyLimits> };
   } finally { buffer.fill(0); }
 }
 

@@ -224,7 +224,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(evidence).toContain("tsconfig.json (its compiler options");
     expect(evidence).toContain("src/secret.ts");
     // A Git target's copy names the tracked file beneath the directory; a non-Git one names the directory.
-    expect(evidence).toContain(git ? "locked/hidden.ts" : "locked/ (a directory the audit was not permitted to list or search");
+    expect(evidence).toContain(git ? "locked/hidden.ts" : "locked/ (a directory the audit could not list or search");
     if (git) expect(evidence).toContain("pgdata/ (a directory");
     expect(evidence).toContain("src/lib/ (a directory");
     const report = JSON.parse(readFileSync(jsonOut, "utf8")) as { scorecard: { dimensions: Array<{ module: string; status: string; scope: string }> } };

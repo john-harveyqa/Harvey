@@ -744,7 +744,7 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
   const extraWrites = (request.writeTrees ?? []).map((tree) => recordedRunCopy(tree, WRITE_TREE_MOVED));
   if (extraWrites.some((tree) => contains(tree, home))) throw new ClientSandboxRefusal("a folder Harvey opens for writing is the home folder or holds it, so no sandbox profile can be built for it");
   const parent = request.parent ?? process.env;
-  const runDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-client-run-")));
+  const runDir = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-client-run-")));
   // 410-R1-5: a process the child left behind can still be writing here. The folder is the operator's temporary space
   // and holds nothing Harvey reads back, so a removal that keeps failing is logged, never thrown into the caller.
   const cleanup = (): void => {

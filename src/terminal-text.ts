@@ -57,7 +57,7 @@ const rootPattern = (roots: PathRoots): RegExp | undefined => {
  */
 export function pathSpellings(path: string): string[] {
   const forms = [path, resolve(path)];
-  try { forms.push(realpathSync(path)); } catch { /* a folder that is gone has the spellings it was given */ }
+  try { forms.push(realpathSync.native(path)); } catch { /* a folder that is gone has the spellings it was given */ }
   return [...new Set(forms.filter((form) => isAbsolute(form)).map(withoutTrailingSlash))];
 }
 const HARVEY_PATH = rootPattern(HARVEY_ROOT);

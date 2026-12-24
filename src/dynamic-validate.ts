@@ -83,7 +83,7 @@ type Containment = "inside" | "outside" | "unresolved";
 function containment(tree: string, path: string): Containment {
   let rel: string;
   try {
-    rel = relative(realpathSync(tree), realpathSync(path));
+    rel = relative(realpathSync.native(tree), realpathSync.native(path));
   } catch {
     return "unresolved";
   }
@@ -149,7 +149,7 @@ const isMigrationsDir = (dir: string): boolean => basename(dir) === "migrations"
 
 function realOrSelf(path: string): string {
   try {
-    return realpathSync(path);
+    return realpathSync.native(path);
   } catch {
     return path;
   }

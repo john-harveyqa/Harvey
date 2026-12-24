@@ -203,7 +203,7 @@ export function recogniseDataLayer(pkgText: string | undefined): TargetOrm {
 // #869 widened the recognised set beyond Prisma: Drizzle/Kysely/TypeORM/Sequelize/Knex/Mongoose and
 // a bare raw-SQL driver each resolve to their own value so M1 can disclose them by name.
 export function detectOrm(dir: string, scope?: SourceInventoryScope): TargetOrm {
-  const pkgText = loadSources(dir, scope).find((s) => s.path === "package.json")?.text;
+  const pkgText = loadSources(dir, scope, "package.json").find((s) => s.path === "package.json")?.text;
 
   // On-disk signatures first where they outrank the dependency list: a supabase/ project directory
   // is a real RLS surface even when the client library isn't declared.
@@ -396,7 +396,7 @@ export interface WorkspaceFramework {
 }
 
 export function detectWorkspaceFrameworks(root: string, scope?: SourceInventoryScope): WorkspaceFramework[] {
-  if (scope && resolve(scope.root) !== resolve(root) && realpathSync(scope.root) !== realpathSync(root)) {
+  if (scope && resolve(scope.root) !== resolve(root) && realpathSync.native(scope.root) !== realpathSync.native(root)) {
     throw new Error(`Source inventory belongs to a different scope: ${scope.root}; requested ${root}`);
   }
   return discoverTargets(root).apps.map((app) => {

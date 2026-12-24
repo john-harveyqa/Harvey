@@ -25,6 +25,7 @@ import {
   discoverSourceFiles,
   findBannedStatSites,
   findGuardedSites,
+  findNonNativeRealpathSites,
   populationDrift,
   readSourceFiles,
   unbannedPopulations,
@@ -52,12 +53,15 @@ function main(): void {
   const guarded = findGuardedSites(files);
   const populations = unbannedPopulations(files);
   const drift = populationDrift(files);
+  // GitLab #3378: tests spell their own fixtures, so the real-path rule reads production files only.
+  const textual = findNonNativeRealpathSites(files.filter((f) => !/\.test\.[cm]?[jt]sx?$|(^|\/)__tests__\//.test(f.path)));
   const banned = BANNED.map((b) => `\`${b}\``).join(" / ");
 
   console.log(`Directory-walk symlink and enumeration guard (#1451, #1418)`);
   console.log(`  files swept:              ${files.length} under ${DISCOVERY_ROOTS.join(", ")}`);
   console.log(`  call sites via ${GUARD_MODULE}: ${guarded.length} across ${new Set(guarded.map((s) => s.file)).size} file(s)`);
   console.log(`  raw ${banned} calls:  ${violations.length}`);
+  console.log(`  real-path calls that are not realpathSync.native: ${textual.length}`);
   console.log(`  unbanned tokens, population measured now (claimed):`);
   for (const row of populations) console.log(`    ${row.token.padEnd(14)} ${String(row.measured).padStart(4)}  (${row.claimed})`);
   if (seed) console.log(`  (--seed-unguarded: the regression shapes injected into ${SEED.file}; the gate must report them below)`);
@@ -87,7 +91,11 @@ function main(): void {
         `\n  the same thing, which is how #944's fix was undone one day later by #1044's.`,
     );
   }
-  if (violations.length > 0 || drift.length > 0) process.exit(1);
+  if (textual.length > 0) {
+    console.error(`\n✗ ${textual.length} real-path call(s) that are not realpathSync.native.`);
+    for (const v of textual) console.error(`\n  ${v.file}:${v.line}\n    ${v.snippet}`);
+  }
+  if (violations.length > 0 || drift.length > 0 || textual.length > 0) process.exit(1);
 
   console.log(
     `\n✓ no directory walk in ${DISCOVERY_ROOTS.join("/")} calls ${banned} directly, and every UNBANNED row's` +

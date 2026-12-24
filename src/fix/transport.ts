@@ -71,7 +71,7 @@ export function createClient(opts: {
 // self-protection as executeFixDiff. Worktrees share --git-common-dir with their primary checkout.
 function gitCommonDir(client: GitGhClient, dir: string): string {
   const out = client.run("git", ["rev-parse", "--git-common-dir"], dir);
-  return realpathSync(isAbsolute(out) ? out : join(dir, out));
+  return realpathSync.native(isAbsolute(out) ? out : join(dir, out));
 }
 
 function assertNotHarveyItself(client: GitGhClient): void {

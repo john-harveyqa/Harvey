@@ -217,6 +217,9 @@ function readRows(ctx: AdapterContext): void {
       if (ts.isIdentifier(owner)) return fsNamespaces.has(owner.text);
       return ts.isPropertyAccessExpression(owner) && owner.name.text === "promises" && ts.isIdentifier(owner.expression) && fsNamespaces.has(owner.expression.text);
     };
+    // `realpathSync.native(path)` is a read by realpathSync.
+    const withoutNative = (callee: ts.LeftHandSideExpression): ts.LeftHandSideExpression =>
+      ts.isPropertyAccessExpression(callee) && callee.name.text === "native" ? callee.expression : callee;
     const pathLiterals = (node: ts.Node, out: string[]): void => {
       if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push(node.text);
       else if (ts.isTemplateExpression(node)) { out.push(node.head.text); for (const span of node.templateSpans) out.push(span.literal.text); }
@@ -230,8 +233,8 @@ function readRows(ctx: AdapterContext): void {
           const name = element.propertyName ?? element.name;
           emit("env-read", element.dotDotDotToken ? "dynamic" : ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : "dynamic", element);
         }
-      } else if (ts.isCallExpression(node) && node.arguments.length > 0 && isFsCallee(node.expression)) {
-        const callee = node.expression;
+      } else if (ts.isCallExpression(node) && node.arguments.length > 0 && isFsCallee(withoutNative(node.expression))) {
+        const callee = withoutNative(node.expression);
         if (FS_READERS.has(ts.isIdentifier(callee) ? callee.text : (callee as ts.PropertyAccessExpression).name.text)) {
           const parts: string[] = [];
           pathLiterals(node.arguments[0]!, parts);

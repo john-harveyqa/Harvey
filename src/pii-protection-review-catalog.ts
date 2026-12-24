@@ -160,7 +160,7 @@ export function reviewSourceEncryptionBoundaries(options: Pick<ProtectionCatalog
   if (!options.boundaryManifest) return `${prefix} unassessed: no reviewed source-reference manifest supplied. Falsifier: supply --source-root and --encryption-boundaries with schema/table/column/path/sha256/line references. Next step: review all relevant write, read and decrypt paths using synthetic inputs.`;
   try {
     if (!options.sourceRoot) throw new Error("source root required");
-    const root = realpathSync(options.sourceRoot);
+    const root = realpathSync.native(options.sourceRoot);
     const raw: unknown = JSON.parse(readFileSync(options.boundaryManifest, "utf8"));
     if (!Array.isArray(raw) || raw.length === 0 || raw.length > 1000) throw new Error("unsupported manifest");
     const refs = raw.map((item: unknown) => {
@@ -170,7 +170,7 @@ export function reviewSourceEncryptionBoundaries(options: Pick<ProtectionCatalog
       const path = r.path as string;
       const digest = r.sha256 as string;
       if (isAbsolute(path) || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("invalid source identity");
-      const file = realpathSync(resolve(root, path));
+      const file = realpathSync.native(resolve(root, path));
       const rel = relative(root, file);
       if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error("source escapes root");
       const bytes = readFileSync(file);

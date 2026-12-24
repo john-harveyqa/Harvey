@@ -69,7 +69,7 @@ async function main(argv: string[]): Promise<number> {
     console.error(`reader-report: ${refusal}`);
     return 2;
   }
-  if (realpathSync(repo) !== realpathSync(ROOT) && !SHA.test(head)) {
+  if (realpathSync.native(repo) !== realpathSync.native(ROOT) && !SHA.test(head)) {
     console.error(`reader-report: --repo ${repo} names a checkout other than the one this tool runs from, so --head must be a 40-hex sha, not ${head}`);
     return 2;
   }

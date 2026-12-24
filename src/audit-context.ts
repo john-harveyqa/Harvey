@@ -43,11 +43,11 @@ function snapshot(root: string, paths = ["."], product = false, skipStores = tru
       const stat = lstatSync(path);
       if (stat.isSymbolicLink()) {
         entries.push([label, "link", sha(readlinkSync(path))]);
-        const destination = realpathSync(path);
+        const destination = realpathSync.native(path);
         if (outside(relative(root, destination))) { gaps.push(`Source alias ${label} leaves the observed tree.`); return; }
         walk(destination, label, ancestors);
       } else if (stat.isDirectory()) {
-        const real = realpathSync(path);
+        const real = realpathSync.native(path);
         if (ancestors.has(real)) { gaps.push(`Source alias ${label} forms a directory cycle.`); return; }
         const next = new Set([...ancestors, real]);
         for (const entry of readEntriesLstatSafe(path).sort((a, b) => a.name.localeCompare(b.name))) walk(entry.path, label === "." ? entry.name : `${label}/${entry.name}`, next);
@@ -87,7 +87,7 @@ export function beginFreshAuditContext(options: {
   /** The client checkout that holds the target (run-audit `--checkout-root`), written `<checkout>` wherever the context quotes it. */
   checkoutRoot?: string;
 }) {
-  const target = realpathSync(options.target);
+  const target = realpathSync.native(options.target);
   const engine = options.engineRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const enginePaths = ["src", "tools", "report-template", "briefs", "package.json", "pnpm-lock.yaml"].filter((path) => existsSync(join(engine, path)));
   const before = snapshot(target, ["."], true);
@@ -151,7 +151,7 @@ export function beginFreshAuditContext(options: {
         const path = command.includes("/") ? resolve(receipt?.command.cwd ?? process.cwd(), command) : (environment.PATH ?? "").split(delimiter).map((dir) => join(dir, command)).find((candidate) => existsSync(candidate));
         if (!path) throw new Error("unresolved executable");
         const versions = tools.get(identity) ?? new Set<string>();
-        versions.add(sha(readFileSync(realpathSync(path))));
+        versions.add(sha(readFileSync(realpathSync.native(path))));
         tools.set(identity, versions);
       } catch { commandGaps.add(`Executable identity for ${identity} could not be observed.`); }
       commandGaps.add("Child-command receipts bind the launcher and its result, but do not attest every nested scanner, runtime dependency, rule pack, ambient setting or mutable provider response. Their actual identities remain unproved.");

@@ -1166,8 +1166,8 @@ function probeBuild(path: string, label = "the supplied path", below?: string): 
         const step = lstatSync(current);
         if (step.isSymbolicLink()) return { kind: "problem", why: behindLink };
       }
-      const root = realpathSync(below);
-      if (!(realpathSync(path) + sep).startsWith(root + sep)) return { kind: "problem", why: behindLink };
+      const root = realpathSync.native(below);
+      if (!(realpathSync.native(path) + sep).startsWith(root + sep)) return { kind: "problem", why: behindLink };
     }
     const stat = lstatSync(path);
     if (stat.isSymbolicLink()) return { kind: "problem", why: behindLink };

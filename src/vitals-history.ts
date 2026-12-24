@@ -21,7 +21,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { cloneClientRepository, lazyFetchRefusal, runClientGit } from "./client-git.js";
 import type { CoverageClass, Finding } from "./findings.js";
-import { isPermissionError, statSafe } from "./fs-walk.js";
+import { isUnreadablePathError, pathIsTooLong, statSafe } from "./fs-walk.js";
 import { runIsolatedPython } from "./python-child.js";
 import { gitProbeRefusal } from "./scan/git-probe.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
@@ -345,6 +345,11 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
       if (!rel) return true;
       const first = rel.split(sep)[0];
       if (first !== undefined && LEFT_OUT_FOLDERS.has(first)) return false;
+      // GitLab #3379: the scratch path is longer than the source path, so it can pass the system's limit first.
+      if (pathIsTooLong(destination)) {
+        unreadable.push(`${rel.split(sep).join("/")}${!pathIsTooLong(source) && lstatSync(source).isDirectory() ? "/" : ""}`);
+        return false;
+      }
       // GitLab !348 348-S1-1: the clone holds HEAD's entries, and HEAD can commit this path as a symbolic link out of the
       // scratch. Copying onto it wrote the working tree's file through the link, to the operator's file at its target.
       // The link itself is removed first (unlink does not follow it); the copy is top-down, so no parent is a link.
@@ -359,7 +364,7 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
         try {
           real = realpathSync.native(source);
         } catch (error) {
-          if (isPermissionError(error)) unreadable.push(rel.split(sep).join("/"));
+          if (isUnreadablePathError(error)) unreadable.push(rel.split(sep).join("/"));
           return false;
         }
         const path = rel.split(sep).join("/");
@@ -380,7 +385,7 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
           try {
             copyFileSync(real, destination);
           } catch (error) {
-            if (!isPermissionError(error)) throw error;
+            if (!isUnreadablePathError(error)) throw error;
             unreadable.push(path);
           }
           return false;
@@ -392,7 +397,7 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
         accessSync(source, entry.isDirectory() ? fsConstants.R_OK | fsConstants.X_OK : fsConstants.R_OK);
         return true;
       } catch (error) {
-        if (!isPermissionError(error)) throw error;
+        if (!isUnreadablePathError(error)) throw error;
         unreadable.push(`${rel.split(sep).join("/")}${entry.isDirectory() ? "/" : ""}`);
         return false;
       }

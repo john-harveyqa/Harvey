@@ -91,7 +91,7 @@ export async function deliverAuditReplay(options: {
   const freshContext = verifiedFreshContext(retainedContext, evidence, options.bundle);
   const unverifiedFresh = retainedContext?.provenance?.kind === "fresh-execution" && !freshContext;
   const heldContext: AuditContext = freshContext ?? {
-    engagementId: !unverifiedFresh && retainedContext?.engagementId || `retained:${auditTargetId(realpathSync(options.bundle)).slice("target:".length)}`,
+    engagementId: !unverifiedFresh && retainedContext?.engagementId || `retained:${auditTargetId(realpathSync.native(options.bundle)).slice("target:".length)}`,
     kind: !unverifiedFresh && retainedContext?.kind || "same-run-checkpoint",
     target: { id: auditTargetId(evidence.binding.target.path), revision: `${evidence.binding.target.revision}:${evidence.binding.target.sha256}` },
     schemaVersion: "finding-dispositions/1",
@@ -139,11 +139,11 @@ export async function deliverAuditReplay(options: {
   ];
   const requested = [...outputs.flatMap(([path]) => path ? [path] : []), ...[options.htmlOut, options.pdfOut].filter((path): path is string => Boolean(path))];
   if (!requested.length) throw new Error("Assembly requires at least one requested export");
-  const destinations = requested.map((path) => join(realpathSync(dirname(resolve(path))), basename(path)));
+  const destinations = requested.map((path) => join(realpathSync.native(dirname(resolve(path))), basename(path)));
   if (new Set(destinations).size !== requested.length) throw new Error("Requested exports must have distinct paths");
-  const protectedRoots = [realpathSync(options.bundle), realpathSync(options.target)];
+  const protectedRoots = [realpathSync.native(options.bundle), realpathSync.native(options.target)];
   for (const absolute of destinations) {
-    if (protectedRoots.some((root) => absolute === root || absolute.startsWith(`${root}/`)) || [options.metaPath, options.configPath, options.baselinePath].some((input) => input && realpathSync(input) === absolute)) throw new Error("Replay exports must not overwrite retained evidence, source or configuration inputs");
+    if (protectedRoots.some((root) => absolute === root || absolute.startsWith(`${root}/`)) || [options.metaPath, options.configPath, options.baselinePath].some((input) => input && realpathSync.native(input) === absolute)) throw new Error("Replay exports must not overwrite retained evidence, source or configuration inputs");
   }
   // Stale files from a prior attempt cannot satisfy the delivery gate for this invocation.
   for (const path of requested) rmSync(path, { force: true });

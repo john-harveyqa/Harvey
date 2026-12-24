@@ -431,9 +431,9 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
   // scope's copy never holds such a link, so a scan does not reach this filter with one: M1-ALIAS-00
   // (path-identity-coverage) names it from the scope's own report (GitLab #1829). The filter keeps a context built
   // directly over an unscoped directory, as the snapshot CLIs and tests do, from reading outside its tree.
-  const scanReal = realpathSync(input.context.legacyAdapterRoot());
+  const scanReal = realpathSync.native(input.context.legacyAdapterRoot());
   const contained = (manifest: string): boolean => {
-    const real = realpathSync(join(input.context.legacyAdapterRoot(), dirname(manifest)));
+    const real = realpathSync.native(join(input.context.legacyAdapterRoot(), dirname(manifest)));
     return real === scanReal || real.startsWith(`${scanReal}${sep}`);
   };
   const reachable = roots.filter((root) => contained(root.manifest));

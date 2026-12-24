@@ -1217,7 +1217,7 @@ export async function prepareCorpusDependencies(options: DependencyPreparationOp
   let result: DependencyPreparationResult;
   try {
     if (options.installationPolicy) {
-      const parent = realpathSync(dirname(resolve(options.targetDir)));
+      const parent = realpathSync.native(dirname(resolve(options.targetDir)));
       snapshot = { root: join(parent, basename(resolve(options.targetDir))), ancestors: new Map(), directories: new Map(), files: new Map(), captured: false, pnpmfiles: new Set() };
       for (let dir = parent; ; dir = dirname(dir)) {
         snapshot.ancestors.set(dir, lstatSync(dir));
@@ -1256,7 +1256,7 @@ export async function prepareCorpusDependencies(options: DependencyPreparationOp
     // private one, at its real path (the sandbox opens a folder only at its real path).
     const sandboxed = clientSandbox().kind !== "none";
     scratch = options.cacheDir && !options.installationPolicy && !sandboxed ? undefined : mkdtempSync(join(tmpdir(), "harvey-dependency-store-"));
-    if (scratch && sandboxed) scratch = realpathSync(scratch);
+    if (scratch && sandboxed) scratch = realpathSync.native(scratch);
     result = await prepareDependencies(options, resolve(scratch ?? options.cacheDir!), environment, snapshot);
   } catch (error) {
     if (!options.installationPolicy) {

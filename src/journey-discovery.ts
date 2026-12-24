@@ -122,12 +122,12 @@ function sorted(values: readonly string[]): string[] {
 
 function walkRepository(repoRoot: string): TreeFile[] {
   const logicalRoot = resolve(repoRoot);
-  const physicalRoot = realpathSync(logicalRoot);
+  const physicalRoot = realpathSync.native(logicalRoot);
   const seen = new Set<string>();
   const out: TreeFile[] = [];
   const walk = (directory: string): void => {
     let physical: string;
-    try { physical = realpathSync(directory); }
+    try { physical = realpathSync.native(directory); }
     catch { return; }
     const relPhysical = relative(physicalRoot, physical);
     if (relPhysical === ".." || relPhysical.startsWith(`..${sep}`)) return;

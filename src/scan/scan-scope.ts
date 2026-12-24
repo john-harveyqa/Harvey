@@ -200,7 +200,7 @@ function observeDirectoryIdentity(root: string, label: string) {
         throw new SourceCopyError(reason, { cause });
       }
     }
-    if (realpathSync(root) !== root) throw new SourceCopyError(`${label} root identity changed`);
+    if (realpathSync.native(root) !== root) throw new SourceCopyError(`${label} root identity changed`);
   };
   assertIdentity();
   return { root, info: chain[0]!.info, assertIdentity };
@@ -210,12 +210,12 @@ function removeOwnedDirectory(owned: ReturnType<typeof observeDirectoryIdentity>
   owned.assertIdentity();
   // A replacement at the original pathname is moved into quarantine and checked before
   // deletion; a foreign replacement is retained there instead of recursively removed.
-  const quarantine = realpathSync(mkdtempSync(join(dirname(owned.root), prefix)));
+  const quarantine = realpathSync.native(mkdtempSync(join(dirname(owned.root), prefix)));
   const parent = observeDirectoryIdentity(quarantine, `${label} cleanup parent`);
   const moved = join(quarantine, "source");
   renameSync(owned.root, moved);
   parent.assertIdentity();
-  if (!sameDirectory(owned.info, lstatSync(moved, { bigint: true })) || realpathSync(moved) !== moved) {
+  if (!sameDirectory(owned.info, lstatSync(moved, { bigint: true })) || realpathSync.native(moved) !== moved) {
     throw new SourceCopyError(`${label} cleanup encountered a replacement; preserved at ${quarantine}`);
   }
   rmSync(moved, { recursive: true });
@@ -348,7 +348,7 @@ function parsePolicyObservation(text: string, root: string): PolicyObservation {
 }
 
 async function policyObservation(root: string, limits: Partial<VerifiedSourceCopyLimits>, cpuBound: { budgetMs: number; stallMs: number }, maxOutputBytes: number): Promise<PolicyObservation> {
-  const transport = realpathSync(mkdtempSync(join(tmpdir(), "harvey-source-policy-")));
+  const transport = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-source-policy-")));
   const owned = observeDirectoryIdentity(transport, "Verified source policy transport");
   const outputs: ReturnType<typeof readPolicyOutput>[] = [];
   let acknowledged = true;
@@ -413,9 +413,9 @@ export async function resolveVerifiedScanScope(dir: string, options: VerifiedSca
   if (!withinBound(policyCpuBudgetMs) || !withinBound(policyStallMs)
     || !Number.isSafeInteger(policyMaxOutputBytes) || policyMaxOutputBytes <= 0 || policyMaxOutputBytes > 64 * 1024 * 1024) throw new SourceCopyError("Invalid verified source policy process bounds");
   for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) if (process.env[name]) throw new SourceCopyError(`Cannot verify source membership with ambient ${name}`);
-  const originalRoot = realpathSync(dir);
+  const originalRoot = realpathSync.native(dir);
   const original = observeDirectoryIdentity(originalRoot, "Original source");
-  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "harvey-scan-scope-")));
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-scan-scope-")));
   const owned = observeDirectoryIdentity(scratch, "Verified scope scratch");
   let closed = false;
   const cleanup = (): void => {

@@ -12,7 +12,7 @@ if (!runtime)
 const modules = path.resolve(runtime, 'node_modules');
 for (const [name, version] of Object.entries({ 'typescript': '7.0.2', '@stryker-mutator/core': '9.6.1', 'vitest': '3.2.6' }))
     assert.equal(JSON.parse(fs.readFileSync(path.join(modules, name, 'package.json'))).version, version);
-const base = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'harvey-recovery-ts7-case-')));
+const base = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpdir(), 'harvey-recovery-ts7-case-')));
 const target = path.join(base, 'target');
 fs.mkdirSync(target);
 fs.cpSync(path.join(root, 'src/__fixtures__/mutation-runner-validity'), target, { recursive: true });

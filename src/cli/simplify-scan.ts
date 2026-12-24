@@ -13,7 +13,7 @@
 import "./sync-stdio.js";
 import { closeSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isPermissionError, readEntriesSafe, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
+import { isUnreadablePathError, readEntriesSafe, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { buildPacket, renderPacket, scopePacketFiles } from "../simplify-scan.js";
@@ -48,10 +48,10 @@ const targetRelative = (path: string): string => relative(targetRoot, path).spli
 // unreadable and not read.
 function inside(path: string, named: string): boolean {
   try {
-    const rel = relative(realpathSync(targetRoot), realpathSync(path));
+    const rel = relative(realpathSync.native(targetRoot), realpathSync.native(path));
     if (!(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))) return true;
   } catch (error) {
-    if (!isPermissionError(error)) throw error;
+    if (!isUnreadablePathError(error)) throw error;
     unreadable.add(named);
     return false;
   }
@@ -73,7 +73,7 @@ function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] 
     return entries;
   } catch (error) {
     const named = targetRelative(dir);
-    if (named === "" || named === ".." || named.startsWith("../") || !isPermissionError(error)) throw error;
+    if (named === "" || named === ".." || named.startsWith("../") || !isUnreadablePathError(error)) throw error;
     unreadable.add(`${named}/`);
     return [];
   }
@@ -91,7 +91,7 @@ function readable(file: string): boolean {
   try {
     stat = statSafe(file);
   } catch (error) {
-    if (!isPermissionError(error)) throw error;
+    if (!isUnreadablePathError(error)) throw error;
     unreadable.add(named);
     return false;
   }
@@ -155,7 +155,7 @@ const manifestPaths = manifestFiles(targetDir);
 const writeUnreadableList = (): void => {
   if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify({ unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort(), unresolved: [...unresolved].sort() })}\n`);
 };
-const notAssessed = (refusal: string): string => `${unreadable.size ? ` Not assessed: the audit was not permitted to ${refusal} ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}${outsideTarget.size ? ` Not assessed: links that resolve outside the target, not followed: ${[...outsideTarget].sort().join(", ")}.` : ""}${unresolved.size ? ` Not assessed: links that could not be resolved, not read: ${[...unresolved].sort().map(encodedTargetPath).join(", ")}.` : ""}`;
+const notAssessed = (refusal: string): string => `${unreadable.size ? ` Not assessed: the audit could not ${refusal} ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}${outsideTarget.size ? ` Not assessed: links that resolve outside the target, not followed: ${[...outsideTarget].sort().join(", ")}.` : ""}${unresolved.size ? ` Not assessed: links that could not be resolved, not read: ${[...unresolved].sort().map(encodedTargetPath).join(", ")}.` : ""}`;
 if (!allFiles.length) {
   writeUnreadableList();
   console.error(`M6: no source files under ${targetDir} — nothing to review.${notAssessed("list or read")}`);
@@ -191,7 +191,7 @@ if (!manifests.length) {
   console.error(`M6: no package.json found under ${targetDir} — the packet will say the dependency-tree class is unverifiable.`);
 }
 
-if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit was not permitted to list or read ${unreadable.size} path(s) (a name ending in / is a folder): ${[...unreadable].sort().join(", ")} (GitLab #2571, #2597); the packet says so.`);
+if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit could not list or read ${unreadable.size} path(s) (a name ending in / is a folder): ${[...unreadable].sort().join(", ")} (GitLab #2571, #2597); the packet says so.`);
 if (notRegular.size) console.error(`M6: NOT REVIEWED — ${notRegular.size} file(s) are not regular files (a named pipe or a device), not opened: ${[...notRegular].sort().join(", ")} (GitLab #2597); the packet says so.`);
 if (outsideTarget.size) console.error(`M6: NOT REVIEWED — ${outsideTarget.size} link(s) resolve outside the target (a name ending in / is a folder), not followed or read: ${[...outsideTarget].sort().join(", ")} (GitLab #2596); the packet says so.`);
 if (unresolved.size) console.error(`M6: NOT REVIEWED — ${unresolved.size} link(s) could not be resolved (they point at nothing, or somewhere the audit may not search), not read: ${[...unresolved].sort().map(encodedTargetPath).join(", ")} (GitLab #2923); the packet says so.`);

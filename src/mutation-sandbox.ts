@@ -11,7 +11,7 @@ import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
 import { ClientSandboxRefusal, linkFreePath, realOrSelf, realPathOf } from "./client-sandbox.js";
-import { isPermissionError, readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
+import { isUnreadablePathError, readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
@@ -428,7 +428,7 @@ export function mirrorEveryNodeModules(source: string, copy: string, mirrored: s
     try {
       return readEntriesSafe(dir).entries;
     } catch (error) {
-      if (!isPermissionError(error)) throw error;
+      if (!isUnreadablePathError(error)) throw error;
       return [];
     }
   };
@@ -464,7 +464,7 @@ export function mirrorEveryNodeModules(source: string, copy: string, mirrored: s
         } catch (error) {
           // 239-R2-3: a node_modules, or a scope folder in it, the auditor may not list. The source copy leaves
           // node_modules out and so never records it; the caller that passes `also.unreadable` records it here.
-          if (also.unreadable === undefined || !isPermissionError(error)) throw error;
+          if (also.unreadable === undefined || !isUnreadablePathError(error)) throw error;
           also.unreadable(entry.path);
           continue;
         }

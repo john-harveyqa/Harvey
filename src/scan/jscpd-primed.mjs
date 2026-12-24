@@ -71,7 +71,7 @@ function runJscpdPrimed() {
 
 function startedAsProgram() {
   try {
-    return process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+    return process.argv[1] !== undefined && realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url));
   } catch {
     // The first argument is not a file (`node -e` with an argument): this file was imported, not started.
     return false;
