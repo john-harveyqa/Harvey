@@ -17,7 +17,7 @@ import { driveAppBehaviorSuite, storageSeedOutcome, storageSeedRow } from "./pen
 import { seedDerivationScope } from "./pentest/exploit-seed-derivation.js";
 import type { HttpClient } from "./pentest/types.js";
 import { runUploadAttackSuite, uploadSuiteCoverage, type UploadTarget } from "./pentest/upload-attack.js";
-import { buildProvisioningPlan, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
+import { buildProvisioningPlan, readRepoLayout, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { buildM2ScopeProject, m2FamilyOfSurface, m2ScopeVerdict, readM2ScopeReceipt, type M2Family, type M2Outcome, type M2ScopeReceiptV1, type SurfaceOutcome } from "./m2-scope-receipt.js";
 import { type AppBehaviorProbed, appBehaviorSurfaceRows, appRouteDiscoveryRow, authAttackRow, reconcileRowsWithOutcomes, type ScopeRow, supabaseSurfaceRows } from "./pentest/scope-ledger.js";
@@ -488,6 +488,30 @@ describe("M2 finding locations are named against the audited tree (GitLab #2977)
     expect(await delivered(tree)).toMatchObject({ "M2-PROVISION-MIGRATE": "." });
     const evidence = readPass(tree.artifacts).findings as Finding[];
     expect(evidence.find((f) => f.id === "M2-PROVISION-MIGRATE")!.evidence).toContain("applying schema <target>/supabase/schema.sql: psql:<target>/supabase/schema.sql:1: ERROR: syntax error; see <target>/supabase/schema.sql and ~/.psqlrc");
+  });
+
+  // GitLab #3481 — a target with a standalone schema file and no script to run the app with: the sentence that says which
+  // file was applied is Harvey's own, and it is the reason on the row for the app routes it did not probe.
+  it("a standalone schema file and no script to run the app: the app-route row names the file in the tree", async () => {
+    const tree = linkedTree(["."]);
+    writeFileSync(join(tree.real, "supabase", "schema.sql"), "create table orders (id uuid primary key, tenant_id uuid);");
+    const read = readRepoLayout(tree.target);
+    expect(read.schemaFiles).toEqual([join(tree.target, "supabase", "schema.sql")]);
+    runDynamicValidation({ targetDir: tree.target, layout: read, plan: plan(), artifactsDir: tree.artifacts, now, runner: { ...failing(true) } });
+    expect(await delivered(tree)).toMatchObject({ "M2-APP-ROUTE-COVERAGE": "." });
+    const row = (readPass(tree.artifacts).findings as Finding[]).find((f) => f.id === "M2-APP-ROUTE-COVERAGE")!;
+    expect(row.evidence).toContain("applying the standalone schema file(s) directly to the local stack: supabase/schema.sql (#574)");
+  });
+
+  // GitLab #3480 — the same sentence and the scope statement, for a file named after a value only the stand-up knows.
+  it("a schema file named after a value the stand-up holds is named in neither the app-route row nor the scope statement", async () => {
+    const tree = linkedTree(["."]);
+    const held = "zq7 held|value {3480} Xm9Pq2Rt";
+    const schema = join(tree.target, "supabase", `${held}.sql`);
+    runDynamicValidation({ targetDir: tree.target, layout: { ...layout(), migrationDirs: [], schemaFiles: [schema], scripts: {} }, plan: buildProvisioningPlan({ ...layout(), migrationDirs: [], schemaFiles: [schema] }, "", tree.target), artifactsDir: tree.artifacts, now, runner: { ...failing(true), credentialEnvironment: () => ({ HARVEY_CUSTOM_AUTH_SECRET: held }) } });
+    const findings = readPass(tree.artifacts).findings as Finding[];
+    for (const id of ["M2-APP-ROUTE-COVERAGE", "M2-SCOPE-RECONSTRUCTION"]) expect(findings.find((f) => f.id === id)!.evidence).toContain("(a file whose name looks like a credential, not named)");
+    expect(JSON.stringify(findings)).not.toContain("%20held");
   });
 
   it.each([["outside the tree", false, "upstream-findings.json"], ["inside the tree", true, "reports/upstream-findings.json"]])("a run seeded from upstream findings %s: the seeding row names the artifact and every quoted path without this machine's folders", async (_where, inside, name) => {
