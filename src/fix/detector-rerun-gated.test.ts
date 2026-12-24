@@ -1,7 +1,7 @@
 // GitLab #3334: a check that reports only under a framework, a project setting or a manifest fact goes silent when
 // that changes. The silence is not a fix, so the gate says `unverifiable`.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -163,7 +163,7 @@ import { getServerSession } from "next-auth";
 ${shell(`  ${guard}
   const { data } = await admin.from("admin_metrics").select("metric");`)}`;
     const manifest = (extra: object = {}) => pkg({ next: "^16.2.10", "next-auth": "^4.24.11", "@supabase/supabase-js": "^2.0.0" }, extra);
-    const at = (guard: string, json = manifest()) => ({ "package.json": json, "middleware.ts": middleware, "lib/admin.ts": client, [file]: page(guard) });
+    const at = (guard: string, json = manifest()) => ({ "package.json": json, "package-lock.json": locked(manifest()), "middleware.ts": middleware, "lib/admin.ts": client, [file]: page(guard) });
     const producer = MECHANICAL_DETECTORS.find((p) => p.id === "mw-sole-authz")!;
     const replay = new ProducerReplay(tree(at("")));
     const found = replay.run(producer).findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"))!;
@@ -362,7 +362,10 @@ const noPaths = JSON.stringify({ compilerOptions: {} });
 const tilde = paths({ "~/*": ["src/*"] });
 const atSrc = paths({ "@/*": ["src/*"] });
 const app16 = pkg({ next: "^16.2.10", "next-auth": "^4.24.11", "@supabase/supabase-js": "2.0.0", "@prisma/client": "5.0.0", "@trpc/server": "11.0.0", zod: "3.0.0" });
-const under = (config: string, code: Files, manifest = app16): Files => ({ "package.json": manifest, "tsconfig.json": config, ...code });
+/** A lockfile recording a registry release for each dependency the manifest declares. */
+const locked = (manifest: string): string =>
+  JSON.stringify({ lockfileVersion: 3, packages: Object.fromEntries(Object.entries((JSON.parse(manifest) as { dependencies: Record<string, string> }).dependencies).map(([n, range]) => [`node_modules/${n}`, { version: range.replace("^", ""), resolved: `https://registry.npmjs.org/${n}/-/p.tgz` }])) });
+const under = (config: string, code: Files, manifest = app16): Files => ({ "package.json": manifest, "package-lock.json": locked(manifest), "tsconfig.json": config, ...code });
 
 interface LostCase {
   name: string;
@@ -499,6 +502,114 @@ describe("a check that follows an import is withheld when the import stops resol
   ])("%s still reports with its import lost", async (_name, taxonomy, code) => {
     const found = raisedOn(under(tilde, code), taxonomy);
     expect(await statuses(found, [under(noPaths, code)])).toEqual(["persistent"]);
+  });
+});
+
+const IMPORT_UNREAD = "an import this check follows points to a file this check does not read";
+const KEYED = "Supabase service_role key hardcoded as a JWT literal (service-role-literal)";
+const cleanKey = "export const KEY = process.env.SERVICE_ROLE!;\n";
+
+describe("the lost-import filter withholds on doubt (#3389)", () => {
+  /** src/a.ts importing `specifier` beside a helper the check reports while it can follow the import. */
+  const usingHelper = (specifier: string, extra: Files = {}): Files => ({ "src/a.ts": helper.replace('"~/fmt"', JSON.stringify(specifier)), "src/fmt.ts": fmt, ...extra });
+  const baseline = (): Finding => raisedOn(under(tilde, usingHelper("~/fmt")), HELPER);
+
+  const secretKey = ["sk", "live", "x".repeat(24)].join("_");
+  const hostile: [string, string][] = [
+    ["a name too long for the file system", `./${"a".repeat(300)}`],
+    ["a NUL", "./a\u0000b"],
+    ["markup and a credential-shaped string", `./<img src=x onerror=alert(1) data-k=${secretKey} data-n=${"a".repeat(300)}>`],
+  ];
+  it.each(hostile)("an import holding %s withholds with a fixed reason, in an engine check and a producer check", async (_name, specifier) => {
+    const line = `import { z } from ${JSON.stringify(specifier)};\n`;
+    const engine = under(tilde, { "app/page.tsx": `${line}${leakPage}`, "src/view.tsx": view });
+    const leak = await judged(raisedOn(under(tilde, { "app/page.tsx": leakPage, "src/view.tsx": view }), LEAK), { ...engine, "app/page.tsx": `${line}${projected.replace("user={{ name: user.name }}", "user={user}").replace('"~/view"', '"~/gone/view"')}` });
+    const literal = await judged(raisedOn(under(tilde, keyed), KEYED), under(tilde, { ...keyed, "src/key.ts": cleanKey, "src/c.ts": `${line}${keyed["src/c.ts"]}` }));
+    for (const row of [leak, literal]) {
+      expect(row.status).toBe("unverifiable");
+      expect(row.detail).toContain(IMPORT_LOST);
+      expect(row.detail).not.toContain("<img");
+      expect(row.detail).not.toContain(secretKey);
+      expect(row.detail).not.toContain("aaaaaaaa");
+    }
+  });
+
+  it("repeats only Node's error code when a re-run throws, for a producer and for an engine", async () => {
+    const thrown = Object.assign(new Error(`<img> ${secretKey}`), { code: "ENAMETOOLONG" });
+    const replay = { run: () => { throw thrown; }, dispose: () => {} } as unknown as ProducerReplay;
+    const producer = await rerunDetector(raisedOn(under(tilde, keyed), KEYED), tree({}), undefined, { replay });
+    const engine = await rerunDetector(baseline(), tree({}), [{ path: "src/a.ts", get text(): string { throw thrown; } }]);
+    for (const run of [producer, engine]) {
+      expect(run.notRun).toContain("could not be re-run over the checkout (ENAMETOOLONG)");
+      expect(run.notRun).not.toContain("<img");
+    }
+  });
+
+  it("does not let a folder link out of the checkout answer an import", async () => {
+    const found = raisedOn(under(tilde, keyed), KEYED);
+    for (const outside of [{ "there.ts": "export const x = 1;\n" }, {}]) {
+      const root = tree({ ...Object.fromEntries(Object.entries(under(tilde, { ...keyed, "src/key.ts": cleanKey, "src/c.ts": `import { x } from "./linked/there.ts";\n${keyed["src/c.ts"]}` })).map(([k, v]) => [`repo/${k}`, v])), "outside/keep.ts": "", ...Object.fromEntries(Object.entries(outside).map(([k, v]) => [`outside/${k}`, v])) });
+      symlinkSync(join(root, "outside"), join(root, "repo/src/linked"));
+      const row = (await runGate([found], join(root, "repo"))).results[0]!;
+      expect(row.status).toBe("unverifiable");
+      expect(row.detail).toContain(IMPORT_LOST);
+    }
+  });
+
+  const stale = (dependency: string, extra: Files = {}): Files => under(tilde, usingHelper(dependency, extra), pkg({ [dependency]: "1.0.0" }));
+  const unlocked = (files: Files): Files => Object.fromEntries(Object.entries(files).filter(([path]) => path !== "package-lock.json"));
+
+  it.each<[string, Files]>([
+    ["an unscoped workspace package renamed", unlocked(stale("utils", { "packages/u/package.json": pkg({}, { name: "helpers" }) }))],
+    ["a whole workspace scope renamed", unlocked(stale("@old/utils", { "packages/u/package.json": pkg({}, { name: "@new/utils" }) }))],
+    ["a lockfile that records the name only as a workspace link", { ...stale("utils"), "package-lock.json": JSON.stringify({ packages: { "node_modules/utils": { link: true, resolved: "packages/u" }, "packages/u": { name: "utils", version: "1.0.0" } } }) }],
+    ["a pnpm lockfile that links the name", { ...unlocked(stale("utils")), "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utils:\n        specifier: 1.0.0\n        version: link:packages/u\n" }],
+  ])("%s is lost", async (_name, files) => {
+    expect(await statuses(baseline(), [files])).toEqual(["unverifiable"]);
+  });
+
+  it.each<[string, Files]>([
+    ["package-lock.json", {}],
+    ["pnpm-lock.yaml", { "pnpm-lock.yaml": "lockfileVersion: '9.0'\npackages:\n  utils@1.0.0:\n    resolution: {integrity: sha512-a}\n" }],
+    ["yarn.lock", { "yarn.lock": '# yarn lockfile v1\n\nutils@1.0.0:\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/utils/-/utils-1.0.0.tgz"\n' }],
+    ["a Berry yarn.lock", { "yarn.lock": '__metadata:\n  version: 8\n\n"utils@npm:1.0.0":\n  version: 1.0.0\n  resolution: "utils@npm:1.0.0"\n' }],
+    ["node_modules", { "node_modules/utils/package.json": pkg({}, { name: "utils" }) }],
+  ])("a registry package shown by %s is not lost, so a real fix closes", async (name, evidence) => {
+    const files = stale("utils", evidence);
+    const fixed = { ...(name === "package-lock.json" ? files : unlocked(files)), "src/a.ts": 'import { fmt } from "utils";\nfunction label(x: string) {\n  return fetch(x);\n}\nexport async function run(x: string) {\n  return label(x);\n}\n' };
+    expect(await statuses(baseline(), [fixed])).toEqual(["resolved"]);
+  });
+
+  const admin = (specifier: string): Files => ({ "src/c.ts": keyed["src/c.ts"]!.replace('"~/key"', JSON.stringify(specifier)) });
+  const apps = (config: string, specifier: string): Files => ({
+    "package.json": app16,
+    "package-lock.json": locked(app16),
+    "apps/a/tsconfig.json": config,
+    "apps/b/tsconfig.json": paths({ "~/*": ["src/*"] }),
+    "apps/b/src/key.ts": cleanKey,
+    "apps/a/src/c.ts": admin(specifier)["src/c.ts"]!,
+    "apps/a/src/key.ts": keyed["src/key.ts"]!,
+  });
+  it.each<[string, Files, Files]>([
+    ["another workspace declares the same alias", apps(tilde, "~/key"), apps(noPaths, "~/key")],
+    ["the path names a generated folder the tree holds", under(tilde, { ...admin("~/generated/key"), "src/generated/key.ts": keyed["src/key.ts"]! }), under(noPaths, { ...admin("~/generated/key"), "src/generated/key.ts": keyed["src/key.ts"]! })],
+    ["a baseUrl import shares a built-in's name", under(paths({}), { ...admin("constants"), "constants.ts": keyed["src/key.ts"]! }), under(noPaths, { ...admin("constants"), "constants.ts": keyed["src/key.ts"]! })],
+  ])("is lost when %s", async (_name, raised, lost) => {
+    expect(await statuses(raisedOn(raised, KEYED), [raised, lost])).toEqual(["persistent", "unverifiable"]);
+  });
+
+  it.each([["a generated folder the tree does not hold", "~/generated/client"], ["a node: built-in", "node:constants"], ["a built-in no file is named for", "constants"]])("closes a real fix beside an import of %s", async (_name, specifier) => {
+    const fixed = under(noPaths, { "src/c.ts": `import x from ${JSON.stringify(specifier)};\n${keyed["src/c.ts"]!.replace('"~/key"', '"./key"')}`, "src/key.ts": cleanKey });
+    expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
+  });
+
+  it.each(["./icons", "~/icons", "./icons.tsx"])("names a file present but not read, for %s, and still withholds", async (specifier) => {
+    const icons = `export const icon = "${"M0 0 ".repeat(400)}";\n`;
+    const fixed = under(tilde, { ...keyed, "src/key.ts": cleanKey, "src/icons.tsx": icons, "src/c.ts": `import { icon } from ${JSON.stringify(specifier)};\n${keyed["src/c.ts"]}` });
+    const row = await judged(raisedOn(under(tilde, keyed), KEYED), fixed);
+    expect(row.status).toBe("unverifiable");
+    expect(row.detail).toContain(IMPORT_UNREAD);
+    expect(row.detail).not.toContain(IMPORT_LOST);
   });
 });
 

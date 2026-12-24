@@ -25,7 +25,7 @@ import { SOURCE_FILE } from "../detectors/load-sources.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { notAssessedCheckNote, type BoundaryAdapter, type M9Check } from "../detectors/boundary-model.js";
 import { fileOfLocation } from "./produce-plan.js";
-import { importReader, relativeSpecifier, repoint } from "./rerun-imports.js";
+import { type ImportGap, importReader, relativeSpecifier, repoint } from "./rerun-imports.js";
 import { classifySingleUseHelperCandidates, detectSlopFindings } from "../detectors/slop.js";
 import { M5_UNUSED_CSS_NOT_ASSESSED_ID, m5UnusedCssUnparseable } from "../detectors/m5-unused-css.js";
 import { envSchemaModuleCandidates, detectEnvSchemaFindings } from "../scan/env-schema.js";
@@ -33,7 +33,7 @@ import { detectOrm, detectTargetFramework, isViteTooling, nonNextWorkspaces, typ
 import type { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { MECHANICAL_DETECTORS, type MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
 
-interface AstEngine {
+export interface AstEngine {
   id: string;
   implementation: { file: string; exportName: string };
   /** Every taxonomy this engine can emit; `*` matches any run of characters. */
@@ -73,6 +73,9 @@ const NEXT_UNSETTLED = "the Next version this check depends on could not be sett
 const LIBRARY_UNDECLARED = "no package.json declares a library this check depends on, and it reports only when one does";
 
 const IMPORT_LOST = "an import this check follows no longer resolves on this run";
+// PROPOSED wording, not yet approved by an operator (GitLab #3389).
+const IMPORT_UNREAD = "an import this check follows points to a file this check does not read";
+const importReasons = (gaps: ReadonlySet<ImportGap>): string[] => [...gaps].sort().map((gap) => (gap === "unread" ? IMPORT_UNREAD : IMPORT_LOST));
 const ENV_UNCOUNTED = "this check does not count import.meta.env reads under the detected framework";
 
 const viteNow = (targetDir: string): boolean => isViteTooling(detectTargetFramework(targetDir));
@@ -126,16 +129,17 @@ const first = (a: Gate, b: Gate): Gate => (input) => {
 const helperGate: Gate = ({ evidence, file, sources, targetDir }) => {
   const name = /^`([^`]+)`/.exec(evidence)?.[1];
   if (name !== undefined && !classifySingleUseHelperCandidates(sources.filter((s) => s.path === file)).some((c) => c.name === name)) return [];
-  return importReader(sources, targetDir).lost([file], true).size > 0 ? [IMPORT_LOST] : [];
+  return importReasons(importReader(sources, targetDir).lost([file], true).gaps);
 };
 
 // The leak check follows the finding file's own imports to a Client Component. Read each lost one as such a component.
 const leakGate: Gate = ({ taxonomy, file, sources, targetDir }) => {
-  const lost = importReader(sources, targetDir).lost([file], false).get(file);
+  const { at, gaps } = importReader(sources, targetDir).lost([file], false);
+  const lost = at.get(file);
   const own = sources.find((s) => s.path === file);
   if (lost === undefined || own === undefined) return [];
   const stub = { path: beside(file, "harvey-import-stub.tsx"), text: '"use client";\n' };
-  return firesAt(runAppRouter([repoint(own, lost, () => "./harvey-import-stub"), stub], targetDir), taxonomy, file) ? [IMPORT_LOST] : [];
+  return firesAt(runAppRouter([repoint(own, lost, () => "./harvey-import-stub"), stub], targetDir), taxonomy, file) ? importReasons(gaps) : [];
 };
 
 // The server-only check reports a module a Client Component reaches. Where an import on a client's path is
@@ -143,16 +147,19 @@ const leakGate: Gate = ({ taxonomy, file, sources, targetDir }) => {
 const clientReachGate: Gate = ({ taxonomy, file, sources, targetDir }) => {
   const clients = sources.filter((s) => SOURCE_FILE.test(s.path) && leadingDirective(parse(s.path, s.text)) === "use client").map((s) => s.path);
   const own = sources.find((s) => s.path === file);
-  if (own === undefined || importReader(sources, targetDir).lost(clients, true).size === 0) return [];
+  if (own === undefined) return [];
+  const { gaps } = importReader(sources, targetDir).lost(clients, true);
+  if (gaps.size === 0) return [];
   const stub = { path: beside(file, "harvey-client-stub.tsx"), text: `"use client";\nimport ${JSON.stringify(relativeSpecifier(file, file))};\n` };
-  return firesAt(runAppRouter([own, stub], targetDir), taxonomy, file) ? [IMPORT_LOST] : [];
+  return firesAt(runAppRouter([own, stub], targetDir), taxonomy, file) ? importReasons(gaps) : [];
 };
 
 // The SSR check spares a helper whose callers in other files are all off the render path. Read alone, a
 // file the check would still report depends on those callers, and a lost import drops one.
 const callerGate: Gate = ({ taxonomy, file, sources, targetDir }) => {
-  if (importReader(sources, targetDir).lost(sources.map((s) => s.path), false).size === 0) return [];
-  return firesAt(runAppRouter(sources.filter((s) => s.path === file), targetDir), taxonomy, file) ? [IMPORT_LOST] : [];
+  const { gaps } = importReader(sources, targetDir).lost(sources.map((s) => s.path), false);
+  if (gaps.size === 0) return [];
+  return firesAt(runAppRouter(sources.filter((s) => s.path === file), targetDir), taxonomy, file) ? importReasons(gaps) : [];
 };
 
 const SLOP_CHECKS: AstEngine["checks"] = {
@@ -433,7 +440,7 @@ type ProducerGate = (input: ProducerGateInput) => readonly string[];
 
 // GitLab #3389: `deep` for a producer that follows imports of imports, else the finding file's own.
 const producerLost = (deep: boolean): ProducerGate => ({ file, sources, targetDir }) =>
-  importReader(sources(), targetDir).lost([file], deep).size > 0 ? [IMPORT_LOST] : [];
+  importReasons(importReader(sources(), targetDir).lost([file], deep).gaps);
 
 // These two resolve from their own input, which holds no tsconfig or manifest: beside a lost import, read the
 // finding's file with its imports placed as the checkout's configuration places them.
