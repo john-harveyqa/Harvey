@@ -41,7 +41,7 @@ export const LEGACY_ROOT_GRANTS: readonly LegacyRootGrant[] = Object.freeze([
   { registryFile: "src/scan/mechanical-semgrep-registry.ts", owner: "fn:runSemgrepEngine", consumer: "binding:scanDir", producer: "semgrep-and-companion-config" },
   { registryFile: "src/scan/mechanical-semgrep-registry.ts", owner: "fn:runRegisteredSemgrepEngines", consumer: "examinedSemgrepPaths" },
   // These three stay on the directory form (GitLab #3578): each puts text it reads into its findings, and the reviewed
-  // list src/evidence-source-text-rows.json names those reads by the function that makes them.
+  // list src/evidence-source-text.test.ts holds names those reads by the function that makes them.
   configuration("edge-function-jwt", "checkEdgeFunctionVerifyJwt"),
   configuration("web-extension-manifest", "checkWebExtensionManifest"),
   configuration("runtime-interpreter-version", "checkRuntimeVersions"),

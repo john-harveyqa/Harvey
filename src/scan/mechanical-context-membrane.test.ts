@@ -83,7 +83,7 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
   });
 
   // The three that stay on the directory form put text they read into their findings, and the reviewed list of such
-  // reads (src/evidence-source-text-rows.json) names each read by the function that makes it (GitLab #3578).
+  // reads (the one src/evidence-source-text.test.ts holds) names each read by the function that makes it (GitLab #3578).
   it("declares exactly three configuration grants, one per producer still on the directory form, and none for a structural detector", () => {
     const grants = (registryFile: string): string[] => LEGACY_ROOT_GRANTS.filter((grant) => grant.registryFile === registryFile).map((grant) => `${grant.owner}->${grant.consumer}`).sort();
     expect(grants(CONFIGURATION_REGISTRY_FILE)).toEqual(["edge-function-jwt->checkEdgeFunctionVerifyJwt", "runtime-interpreter-version->checkRuntimeVersions", "web-extension-manifest->checkWebExtensionManifest"]);
