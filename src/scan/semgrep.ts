@@ -1683,8 +1683,8 @@ function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, famil
     if (Array.isArray(value)) return value.some(containsOwnedRule);
     return !!value && typeof value === "object" && Object.values(value as Record<string, unknown>).some(containsOwnedRule);
   };
-  // GitLab#3697: a timeout belongs only to families that loaded a taint rule. One with an unresolved language selection
-  // cannot be shown not to cover the file, so it takes every timeout.
+  // GitLab#3697: a timeout belongs only to families that loaded a taint rule. One whose language selection is
+  // unresolved may cover any file, so it takes every timeout.
   const loadedTaintRule = family.ownedTaintRuleIds.some((ruleId) => loadedRuleIds.includes(ruleId));
   const ownsTimeout = (path: string): boolean => loadedTaintRule && (family.applicabilityPopulation.resolution === "unresolved" || attributable(path));
   const time = canonicalizeSemgrepTime(output.time);
