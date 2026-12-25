@@ -354,7 +354,8 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
     const occurrence = (occurrences.get(semantic) ?? 0) + 1;
     occurrences.set(semantic, occurrence);
     // GitLab #1471: what version 2 printed for this result, so a consumer holding version-2 fingerprints can carry them over.
-    const superseded = f.location.includes("\\") ? semanticFindingIdentity(f, { root: opts.baseUri, caseSensitive: opts.caseSensitive, identityVersion: 2 }) : semantic;
+    // Computed for every result: a location with no backslash can resolve through a link to a name that holds one.
+    const superseded = semanticFindingIdentity(f, { root: opts.baseUri, caseSensitive: opts.caseSensitive, identityVersion: 2 });
     const supersededOccurrence = (supersededOccurrences.get(superseded) ?? 0) + 1;
     supersededOccurrences.set(superseded, supersededOccurrence);
     if (superseded !== semantic || supersededOccurrence !== occurrence) {

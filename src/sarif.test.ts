@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Ajv } from "ajv";
 import { afterEach, describe, expect, it } from "vitest";
@@ -189,6 +189,29 @@ describe("result mapping", () => {
     // Version 2 numbered the two as occurrences 1 and 2 of one identity, in export order.
     const supersededOccurrence = (at: number): string => (map.changed.find((row: { location: string }) => row.location === locations[at])?.["harveyOccurrence/v2"] ?? prints[at]["harveyOccurrence/v3"]);
     expect([0, 1].map(supersededOccurrence)).toEqual([1, 2].map((n) => `${prints[nestedAt]["harveySemanticIdentity/v3"]}:${n}`));
+  });
+
+  // The location text holds no backslash; the file the link resolves to does, and version 2 folded the resolved name.
+  it.skipIf(sep !== "/").each([true, undefined])("maps the version-2 values of a result whose link resolves to a backslash-named file (caseSensitive=%s)", (caseSensitive) => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-sarif-identity-"));
+    try {
+      mkdirSync(join(root, "src"), { recursive: true });
+      writeFileSync(join(root, "src", "a\\b.ts"), "export {}\n");
+      symlinkSync("src/a\\b.ts", join(root, "alias.ts"));
+      const locations = ["alias.ts:1", "src/a\\b.ts:1", "src/a/b.ts:1"];
+      const r = run(toSarif(locations.map((location) => finding({ location })), { coverage: RAN }, { baseUri: root, caseSensitive }));
+      const prints = r.results.map((x: { partialFingerprints: Record<string, string> }) => x.partialFingerprints);
+      // The link and the literal name are one file under version 3; the nested path is another.
+      expect(prints[0]["harveySemanticIdentity/v3"]).toBe(prints[1]["harveySemanticIdentity/v3"]);
+      expect(prints[0]["harveySemanticIdentity/v3"]).not.toBe(prints[2]["harveySemanticIdentity/v3"]);
+      const changed = r.properties.harveyIdentityMigrationMap.changed;
+      expect(changed.map((row: { location: string }) => row.location)).toEqual(locations);
+      // Version 2 gave all three the nested path's value, numbered in export order.
+      expect(changed.map((row: Record<string, string>) => row["harveyOccurrence/v2"])).toEqual([1, 2, 3].map((n) => `${prints[2]["harveySemanticIdentity/v3"]}:${n}`));
+      expect(changed.map((row: Record<string, string>) => row["harveyOccurrence/v3"])).toEqual(prints.map((print: Record<string, string>) => print["harveyOccurrence/v3"]));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("lists no changed fingerprint when no location holds a backslash", () => {

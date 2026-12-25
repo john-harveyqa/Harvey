@@ -514,7 +514,8 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
   const priorContent = indexKeys(baseline.map(contentIdentity));
   const currentContentKeys = current.map(contentIdentity);
   const currentContent = indexKeys(currentContentKeys);
-  const priorSemantic = indexKeys(baseline.map((f) => semanticFindingIdentity(f, options)));
+  const priorKeys = baseline.map((f) => semanticFindingIdentity(f, options));
+  const priorSemantic = indexKeys(priorKeys);
   const withheld = options.withheldPrior ?? new Set<number>();
   const withheldKey = (f: Finding): string => `${findingIdentity(f, options)}\u0000${f.id}`;
   const priorWithheld = indexKeys(baseline.map((f, i) => withheld.has(i) && !isWithheldBaselineId(f.id) ? withheldKey(f) : ""));
@@ -531,8 +532,10 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
   const canClaim = compatibility.kind === "source-change";
   let matchCount = 0;
   const unmatchedCurrent: number[] = [];
+  const currentKeys: string[] = [];
   const mapped = current.map((f, at): Finding => {
     const key = semanticFindingIdentity(f, options);
+    currentKeys[at] = key;
     const migration = migrationsByCurrent.get(currentContentKeys[at]!);
     const specificLocation = looksLikeFileLocation(withoutLinePosition(f.location));
     const bucket = migration ? priorContent.get(migration.priorContentKey) : specificLocation ? priorSemantic.get(key) : undefined;
@@ -558,12 +561,13 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
   // GitLab #1471: the migration map from identity version 2. A pair that version 2 joined and version 3 does not
   // (one side spells a backslash that version 2 read as a separator) is named, never applied: whether `src\a.ts`
   // was another spelling of `src/a.ts` or a different file is a reviewer's call, recorded in identityMigrations.
+  // The pair is decided by comparing the two computed identities, never by the location's text: a link can resolve
+  // to a backslash name, and a pair equal under version 3 is unmatched for another reason (provenance, target).
   const supersededMatches: SupersededIdentityMatch[] = [];
   const supersededPrior = new Set<number>();
   const findings = [...mapped];
-  const backslash = (f: Finding): boolean => f.location.includes("\\");
   const openPrior = baseline.flatMap((_, i) => (matched.has(i) || (withheld.has(i) && isWithheldBaselineId(baseline[i]!.id)) ? [] : [i]));
-  if ([...unmatchedCurrent.map((at) => current[at]!), ...openPrior.map((i) => baseline[i]!)].some(backslash)) {
+  if (unmatchedCurrent.length > 0 && openPrior.length > 0) {
     const superseded = { ...options, identityVersion: 2 as const };
     const priorSuperseded = new Map<string, number[]>();
     for (const i of openPrior) {
@@ -573,7 +577,7 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
     for (const at of unmatchedCurrent) {
       const f = current[at]!;
       if (!looksLikeFileLocation(withoutLinePosition(f.location))) continue;
-      const partners = (priorSuperseded.get(semanticFindingIdentity(f, superseded)) ?? []).filter((i) => backslash(f) || backslash(baseline[i]!));
+      const partners = (priorSuperseded.get(semanticFindingIdentity(f, superseded)) ?? []).filter((i) => priorKeys[i] !== currentKeys[at]);
       if (partners.length === 0) continue;
       for (const i of partners) {
         supersededPrior.add(i);

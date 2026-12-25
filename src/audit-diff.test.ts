@@ -549,6 +549,68 @@ describe("literal backslash filenames under identity version 3 (GitLab #1471)", 
     expect(diff.findings[0]!.baselineReason).not.toContain("finding-identity version 2");
   });
 
+  // A pair equal under version 3 that stays unmatched for want of provenance, or because the audits name different
+  // targets, is not a version-2 match: the wrapper above always supplies matching contexts, so these rows call the
+  // production function with the contexts a legacy baseline really has.
+  const otherTarget: AuditContext = { ...context("prior"), target: { id: "another-target", revision: "prior" } };
+  it.each([
+    ["no audit context on either side", {}],
+    ["the two audits name different targets", { priorContext: otherTarget, currentContext: context("current") }],
+    ["no audit context, under a Windows root", { root: "C:\\repo" }],
+  ])("names no version-2 candidate for the same backslash location left unmatched for another reason (%s)", (_name, options) => {
+    const windows = "root" in options;
+    const location = windows ? "src\\a.ts" : LITERAL;
+    const diff = rawDiff([finding({ id: "prior", location: `${location}:3` })], [finding({ id: "current", location: `${location}:9` })], options);
+    expect(diff.counts.persistent).toBe(0);
+    expect(diff.comparison.kind).toBe("incompatible");
+    expect(diff.comparison.supersededIdentityMatches).toBeUndefined();
+    expect(diff.comparison.limitations.filter((line) => line.includes("finding-identity version 2"))).toEqual([]);
+    expect(diff.findings[0]!.baselineReason).toBe("Possible prior identity has changed evidence or location; explicit reviewed migration is required.");
+    expect(diff.unresolved[0]!.baselineReason).not.toContain("finding-identity version 2");
+  });
+
+  // Several prior rows in one comparison, in both orders: only the row whose version-3 identity differs is a candidate.
+  it.each([
+    ["literal first", [LITERAL, NESTED]],
+    ["nested first", [NESTED, LITERAL]],
+  ])("with no audit context, names only the prior row that version 3 tells apart (%s)", (_name, order) => {
+    const diff = rawDiff(order.map((location) => finding({ id: `prior ${location}`, location: `${location}:3` })), [finding({ id: "current", location: `${LITERAL}:9` })]);
+    expect(diff.comparison.supersededIdentityMatches?.map((row) => [row.priorId, row.currentId])).toEqual([[`prior ${NESTED}`, "current"]]);
+    expect(Object.fromEntries(diff.unresolved.map((f) => [f.id, f.baselineReason?.includes("finding-identity version 2")]))).toEqual({ [`prior ${NESTED}`]: true, [`prior ${LITERAL}`]: false });
+  });
+
+  it("carries no version-2 candidate through applyBaseline for a baseline that is a bare findings array", () => {
+    const meta = { client: "C" } as ReportMeta;
+    const out = applyBaseline({ meta, findings: [finding({ id: "current", location: `${LITERAL}:9` })], auditContext: context("current") }, [finding({ id: "prior", location: `${LITERAL}:3` })]);
+    expect(out.baseline!.comparison!.supersededIdentityMatches).toBeUndefined();
+    expect(out.findings[0]!.baselineReason).not.toContain("finding-identity version 2");
+  });
+
+  // The location text holds no backslash here; the file it resolves to does. Version 2 folded the resolved name too.
+  it.skipIf(sep !== "/").each([true, undefined])("names a pair version 2 joined through a link to a backslash-named file (caseSensitive=%s)", (caseSensitive) => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-identity-v3-"));
+    try {
+      mkdirSync(join(root, "src"), { recursive: true });
+      writeFileSync(join(root, LITERAL), "export {}\n");
+      symlinkSync(LITERAL, join(root, "alias.ts"));
+      const options = { root, caseSensitive };
+      expect(normalizeLocation("alias.ts:1", options)).toBe(LITERAL);
+      expect(normalizeLocation("alias.ts:1", { ...options, ...superseded })).toBe(NESTED);
+      for (const [priorLocation, currentLocation] of [["alias.ts", NESTED], [NESTED, "alias.ts"]]) {
+        const diff = diffAgainstBaseline([finding({ id: "prior", location: `${priorLocation}:1` })], [finding({ id: "current", location: `${currentLocation}:2` })], options);
+        expect(diff.counts.persistent).toBe(0);
+        expect(diff.comparison.supersededIdentityMatches?.map((row) => [row.priorId, row.currentId])).toEqual([["prior", "current"]]);
+        expect(diff.findings[0]!.baselineReason).toContain("only under finding-identity version 2");
+      }
+      // The link and the literal spelling are one file under version 3, so they match and no candidate is named.
+      const same = diffAgainstBaseline([finding({ id: "prior", location: "alias.ts:1" })], [finding({ id: "current", location: `${LITERAL}:2` })], options);
+      expect(same.counts.persistent).toBe(1);
+      expect(same.comparison.supersededIdentityMatches).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("carries the candidates through applyBaseline into a document that passes findings validation", () => {
     const meta: ReportMeta = {
       client: "C", subtitle: "s", date: "2026-12-25", commit: "x", auditor: "a", confidential: true,
