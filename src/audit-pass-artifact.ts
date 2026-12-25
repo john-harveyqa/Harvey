@@ -284,7 +284,9 @@ export const shownTimestamp = (generatedAt: string): string => {
 
 // The name and summary are stored free text and a label reaches client documents, so both are redacted here for every caller.
 const shownText = (stored: string): string => redactSecrets(stripTerminalControls(String(stored)), heldCredentials());
-export const passLabel = (pass: RecordedPass): string => `${shownText(pass.pass)} pass (${shownTimestamp(pass.generatedAt)}${pass.summary ? `: ${shownText(pass.summary)}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
+// A damaged record can hold anything as a pass name, or nothing, and a row that names it must still print its own reason.
+export const shownPassName = (name: unknown): string => (typeof name === "string" ? shownText(name) : "unnamed");
+export const passLabel = (pass: RecordedPass): string => `${shownPassName(pass.pass)} pass (${shownTimestamp(pass.generatedAt)}${pass.summary ? `: ${shownText(pass.summary)}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
 export const rejectedPassLabel = (pass: RecordedPass, now: number): string => {
   const timestamp = Date.parse(pass.generatedAt);
   if (Number.isNaN(timestamp)) return `${passLabel(pass)} [invalid timestamp]`;

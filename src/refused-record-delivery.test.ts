@@ -439,3 +439,34 @@ describe("a pass's stored name and summary do not carry a credential or a folder
     expect(row).not.toContain(KEY);
   });
 });
+
+describe("a pass name that is missing or not text leaves the row its measured reason", () => {
+  const measured = {
+    M1: ["pnpm quick-scan", { exec: async () => ({ ok: false, output: "" }) }],
+    M3: ["ranked 0 files", { exec: async () => ({ ok: true, output: "M3 hotspot table — churn (0 files)" }) }],
+  } as const;
+  const names: [string, object][] = [["missing", {}], ["null", { pass: null }], ["a number", { pass: 5 }], ["an object", { pass: { toString: 1 } }], ["a list", { pass: ["a"] }]];
+
+  it.each(["M1", "M3"] as const)("%s, on the newest pass and on an earlier one", async (module) => {
+    const [reason, over] = measured[module];
+    for (const [, name] of names) {
+      for (const slot of [name, { pass: "semantic", priorPasses: [{ generatedAt: AT, ...name }] }]) {
+        const { target, artifacts } = folders();
+        writeFileSync(join(artifacts, `${module}.pass.json`), JSON.stringify({ module, target, generatedAt: AT, rankedCount: 1, ...slot }));
+        const row = (await deliver(target, artifacts, [module], over, "was found and NOT used"))(module);
+        expect(row).toContain(reason);
+        expect(row).toContain(`unnamed pass (${AT})`);
+        expect(row).not.toContain("runner failed");
+      }
+    }
+  });
+
+  it("M1 after a scan that succeeds lists the recorded names with a key hidden", async () => {
+    const KEY = ["ghp", "_", "Ab3dE6gH9j".repeat(4).slice(0, 36)].join("");
+    const { target, artifacts } = folders();
+    writeFileSync(join(artifacts, "M1.pass.json"), JSON.stringify({ module: "M1", target, pass: `extra ${KEY}`, generatedAt: AT, findings: [], priorPasses: [{ generatedAt: AT, findings: [] }] }));
+    const row = (await deliver(target, artifacts, ["M1"], {}, false, [KEY]))("M1");
+    expect(row).toContain("Recorded here: extra ");
+    expect(row).toContain(", unnamed. ");
+  });
+});

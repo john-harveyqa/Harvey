@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
-import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
+import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownPassName, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
@@ -404,15 +404,14 @@ const withRejectedRecord = (base: string, reason: string | undefined): string =>
 
 // GitLab #3544: a return that leaves a fresh pass out names it and says why, as it names a refused one. The stored summary
 // is left out: it can name another client's folder, which no redaction of this run's own paths removes.
-const withUnusedPass = (ctx: RunContext, base: string, lookup: PassLookup, why: string): string => {
+const withUnusedPass = (base: string, lookup: PassLookup, why: string, now: number): string => {
   if (!lookup.fresh) return withRejectedPass(base, lookup.reason);
-  const now = ctx.now ?? Date.now();
   const census = passSlotCensus(lookup.artifact, now);
-  const named = (pass: RecordedPass): RecordedPass => ({ ...pass, pass: recordedReason(ctx, pass.pass), summary: undefined });
-  const fresh = census.fresh.map(named);
-  const stale = census.stale.map(named);
+  const unsummarised = (pass: RecordedPass): RecordedPass => ({ ...pass, summary: undefined });
+  const fresh = census.fresh.map(unsummarised);
+  const stale = census.stale.map(unsummarised);
   const count = fresh.reduce((total, pass) => total + (pass.findings?.length ?? 0), 0);
-  const unlisted = fresh.filter((pass) => !pass.findings).map((pass) => ` The recorded ${pass.pass} pass has no findings list, so no results are attached to it.`).join("");
+  const unlisted = fresh.filter((pass) => !pass.findings).map((pass) => ` The recorded ${shownPassName(pass.pass)} pass has no findings list, so no results are attached to it.`).join("");
   const staleNote = stale.length ? ` Also recorded, but stale and therefore NOT collected: ${stale.map((pass) => rejectedPassLabel(pass, now)).join(", ")}.` : "";
   return `${base.endsWith(".") ? base : `${base}.`} A fresh recorded pass was found and NOT used: ${fresh.map(passLabel).join(", ")}. The ${count} finding(s) recorded there are not in this report, because ${why}.${unlisted}${staleNote}`;
 };
@@ -1263,7 +1262,7 @@ const m1: ModuleRunner = {
     // #416: a fresh semantic/live pass artifact is the evidence #311 said `ran` needs. Looked up before the returns below so
     // each of them names a refused one (GitLab #3514).
     const pass = findFreshPass(ctx, "M1");
-    const withPass = (base: string): string => withUnusedPass(ctx, base, pass, "this run did not establish which application source M1's mechanical scan covered; run the audit again once it does");
+    const withPass = (base: string): string => withUnusedPass(base, pass, "this run did not establish which application source M1's mechanical scan covered; run the audit again once it does", ctx.now ?? Date.now());
     if (!run.ok) return { kind: "not-assessed", reason: withPass(`pnpm quick-scan ${childFailure(ctx, run.output, run.receipt)}`), provenance: "MEASURED", falsifier: command };
     const mechanical = [
       ...briefProvenanceFinding(ctx.targetDir),
@@ -1321,7 +1320,7 @@ const m1: ModuleRunner = {
       // bought by diligence (#345's shape). A tier with no fresh artifact keeps M1 partial.
       const missing = tierScope.applicable.filter((t) => !recorded.some((p) => p.pass === t.pass));
       const reason = missing.length
-        ? `${missing.length} of M1's ${tierScope.applicable.length} applicable out-of-orchestrator tiers has no artifact proving it ran on this engagement: ${missing.map((t) => t.label).join("; ")}. ${recorded.length ? `Recorded here: ${recorded.map((p) => p.pass).join(", ")}. ` : ""}Absence of an un-run tier's findings is not-collected, not clean (GitLab #251) — record one with \`pnpm record-pass --module M1 --pass <tier> --target <dir> --findings <file> --out <artifacts-dir>\` (GitLab #173, GitLab #250, GitLab #908).${gitHistoryGapNote(ctx)}`
+        ? `${missing.length} of M1's ${tierScope.applicable.length} applicable out-of-orchestrator tiers has no artifact proving it ran on this engagement: ${missing.map((t) => t.label).join("; ")}. ${recorded.length ? `Recorded here: ${recorded.map((p) => shownPassName(p.pass)).join(", ")}. ` : ""}Absence of an un-run tier's findings is not-collected, not clean (GitLab #251) — record one with \`pnpm record-pass --module M1 --pass <tier> --target <dir> --findings <file> --out <artifacts-dir>\` (GitLab #173, GitLab #250, GitLab #908).${gitHistoryGapNote(ctx)}`
         : undefined;
       const unprovenNote = unproven.map((name) => ` The recorded ${name} pass has no findings list, so it is not counted as run.`).join("");
       return { kind: "examined", detail: `${ran.detail}${focusNote}${tierScope.naNote}${unfoundNote(fresh)}${unprovenNote}`, unitsExamined: filesMeasured, scope: "application source files", findings, ...(reason ? { reason } : {}) };
@@ -1625,7 +1624,7 @@ const m3: ModuleRunner = {
       const disclosed = parseM3DisclosureLines(output);
       return {
         kind: "not-assessed",
-        reason: withUnusedPass(ctx, `the current live Vitals capture ranked 0 files under ${ctx.targetDir}; retained prior artifacts cannot supersede this measured empty attempt${currentAvailability ? `; ${currentAvailability}` : ""}${disclosed.length ? `; ${disclosed.join("; ")}` : ""}`, pass, "this run's own vitals capture ranked 0 files"),
+        reason: withUnusedPass(`the current live Vitals capture ranked 0 files under ${ctx.targetDir}; retained prior artifacts cannot supersede this measured empty attempt${currentAvailability ? `; ${currentAvailability}` : ""}${disclosed.length ? `; ${disclosed.join("; ")}` : ""}`, pass, "this run's own vitals capture ranked 0 files", ctx.now ?? Date.now()),
         provenance: "MEASURED",
         falsifier: command,
       };
