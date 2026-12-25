@@ -1164,12 +1164,35 @@ describe("the remaining quoted path forms (GitLab #3314)", () => {
   });
 
   // 240-S2-1: taken whole, the home directory took the credential name behind it, and the value
-  // after the quote was sent where main had refused the body.
+  // after the quote was sent where main had refused the body. The name stands before the last slash of
+  // its path, so the check of names inside a path (283-R1-1) does not read it: only the check of the
+  // text to be sent does.
   it.each([["a bare user-directory root and a backslash", "/home\\"], ["a temp root and a backslash", "/tmp\\"], ["an escaped-slash path list", "\\/home\\/bob\\/bin:"]])("still refuses a credential assignment behind this machine's home directory when its name holds a space, after %s", (_name, before) => {
     const home = process.env.HOME;
     process.env.HOME = "/Users/" + "Some One";
     try {
-      const body = `grep: ${before}${process.env.HOME}/app/.env:API_` + `KEY="` + "kq7Lm2Zx9TfR4bVn" + `" found`;
+      const body = `grep: ${before}${process.env.HOME}/process.env.API_` + `KEY/??"` + "kq7Lm2Zx9TfR4bVn" + `" found`;
+      expect(() => publishable([{ id: "9-R1-1", body }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
+    } finally {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
+  });
+
+  // 240-S3-1: a new opening starts a run main does not start. That run ends inside the first spelling
+  // of this machine's own root, so the second one opens a run of its own and takes the credential name,
+  // which main leaves standing and refuses on.
+  it.each(["/Users/" + "Some One", "/Users/" + "Some(One)"].flatMap((root) => [
+    ["a raw erase-line sequence", "\u001b[2K/home/bob"],
+    ["a written-out erase-line sequence", "\\x1b[K/home/bob"],
+    ["a raw colour with colon separators", "\u001b[38:5:196m/home/bob"],
+    ["a written-out colour with colon separators", "\\u001b[38:5:196m/home/bob"],
+    ["a directory name that is a written-out line break", "\\/Users\\/\\n"],
+  ].map(([name, opening]) => [name!, root, opening!])))("still refuses a credential assignment when its own root stands twice in one run, after %s (home %s)", (_name, root, opening) => {
+    const home = process.env.HOME;
+    process.env.HOME = root;
+    try {
+      const body = `grep: ${opening}:${root.replaceAll("/", "\\/")}\\/bin:${root}/process.env.API_` + `KEY/??"` + "kq7Lm2Zx9TfR4bVn" + `" found`;
       expect(() => publishable([{ id: "9-R1-1", body }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
     } finally {
       if (home === undefined) delete process.env.HOME;
