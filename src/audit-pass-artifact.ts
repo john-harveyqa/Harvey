@@ -10,7 +10,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
-import type { Finding, TestQuality } from "./findings.js";
+import { type Finding, recordedFindingDefects, recordedTestQualityFits, type TestQuality } from "./findings.js";
 import type { M2ScopeReceiptV1 } from "./m2-scope-receipt.js";
 import type { PacketOmissions } from "./simplify-scan.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
@@ -129,7 +129,7 @@ function refused(kind: string, path: string, reason: string, operatorDetail = ""
 }
 
 // GitLab #3552: a parser's message quotes the file's own text, so the console gets a code or a fixed phrase, never the message.
-const failureCode = (error: unknown): string => {
+export const failureCode = (error: unknown): string => {
   if (error instanceof SyntaxError) return "The file is not valid JSON.";
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   return typeof code === "string" ? `Error code: ${code}.` : "The read failed.";
@@ -163,6 +163,46 @@ const absentOrObjects = (value: unknown): boolean => value === undefined || (Arr
 const hasMalformedLists = (record: Record<string, unknown>): boolean =>
   !absentOrObjects(record.priorPasses) || [record, ...((record.priorPasses ?? []) as Record<string, unknown>[])].some((pass) => !absentOrObjects(pass.findings));
 
+// Only a string is a stored time: Date.parse throws on an object whose own string conversion fails (GitLab#3555).
+const storedTime = (value: unknown): number => (typeof value === "string" ? Date.parse(value) : Number.NaN);
+const isFreshAt = (generatedAt: unknown, now: number): boolean => {
+  const timestamp = storedTime(generatedAt);
+  return !Number.isNaN(timestamp) && now - timestamp <= MAX_PASS_AGE_MS && timestamp - now <= MAX_PASS_FUTURE_SKEW_MS;
+};
+
+// The rows that fold a recorded pass in (foldRecordedPass, src/audit-runners.ts) are the ones that take its test-quality
+// table and its execution receipts.
+const FOLDED_MODULES: ReadonlySet<AuditModule> = new Set(["M4", "M5", "M8", "M9", "M10"]);
+
+const receiptsFit = (pass: PassArtifact): boolean => {
+  try {
+    if (pass.producerExecutionReceipts?.length) ingestPassArtifactReceipts(pass, `audit-runner:${pass.module}`);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// GitLab#3555: what in a record would stop the run or have the whole document refused. The reader and the writer both ask
+// here. An earlier pass is judged only while it is fresh, because only then is anything in it delivered.
+// `fields` names schema fields alone, for the operator's console.
+function recordDefect(record: PassArtifact, module: AuditModule, now: number): { what: string; fields?: string } | undefined {
+  if (hasMalformedLists(record as unknown as Record<string, unknown>)) return { what: "its findings or earlier passes are not a list of objects" };
+  const delivered: RecordedPass[] = [record, ...(record.priorPasses ?? []).filter((pass) => isFreshAt(pass.generatedAt, now))];
+  const defects = delivered.flatMap((pass) => (pass.findings ?? []).flatMap((finding) => recordedFindingDefects(finding as unknown as Record<string, unknown>)));
+  if (defects.length) return { what: "one of its findings does not fit the report's finding format", fields: [...new Set(defects)].join(", ") };
+  if (module === "M3") {
+    const { hotspots, rankedCount } = record as { hotspots?: unknown; rankedCount?: unknown };
+    if (hotspots !== undefined && !(Array.isArray(hotspots) && hotspots.every((path) => typeof path === "string"))) return { what: "its hotspot list is not a list of file paths" };
+    if (rankedCount !== undefined && typeof rankedCount !== "number") return { what: "its ranked-file count is not a number" };
+  }
+  if (FOLDED_MODULES.has(module)) {
+    if (delivered.some((pass) => pass.testQuality !== undefined && !recordedTestQualityFits(pass.testQuality))) return { what: "its test-quality table does not fit the report's format" };
+    if (!receiptsFit(record)) return { what: "its producer execution receipts are not valid" };
+  }
+  return undefined;
+}
+
 const otherFolder = (kind: string, path: string, module: AuditModule, stored: unknown, named: string): { reason: string; operatorDetail: string } => ({
   reason: typeof stored === "string" ? `${kind} for ${module} covers a different folder from the audited one` : `${kind} for ${module} names no folder it was made for`,
   operatorDetail: ` It was made for ${typeof stored === "string" ? stored : "<none>"}; the audited folder is ${named}; ${RE_RECORD}.`,
@@ -188,8 +228,9 @@ export function findFreshPass(ctx: PassArtifactSource, module: AuditModule): Pas
     const other = otherFolder("pass artifact", path, module, raw.target, ctx.targetDir);
     return refused("pass artifact", path, `${other.reason} — not evidence THIS target's ${module} ran`, other.operatorDetail);
   }
-  if (hasMalformedLists(raw as Record<string, unknown>)) {
-    return refused("pass artifact", path, `pass artifact for ${module} is malformed: its findings or earlier passes are not a list of objects — cannot derive ${module} ran`);
+  const defect = recordDefect(raw as PassArtifact, module, ctx.now ?? Date.now());
+  if (defect) {
+    return refused("pass artifact", path, `pass artifact for ${module} is malformed: ${defect.what} — cannot derive ${module} ran`, defect.fields ? ` Fields that do not fit: ${defect.fields}.` : "");
   }
   if (module === "M3" && raw.rankedCount === 0) {
     return refused("pass artifact", path, `pass artifact for ${module} ranked 0 files — an empty capture cannot prove M3 ran`);
@@ -198,8 +239,8 @@ export function findFreshPass(ctx: PassArtifactSource, module: AuditModule): Pas
   return rejected ? refused("pass artifact", path, rejected) : { fresh: true, artifact: raw as PassArtifact };
 }
 
-function timestampRejection(kind: string, module: AuditModule, generatedAt: string | undefined, now: number): string | undefined {
-  const ts = generatedAt ? Date.parse(generatedAt) : NaN;
+function timestampRejection(kind: string, module: AuditModule, generatedAt: unknown, now: number): string | undefined {
+  const ts = storedTime(generatedAt);
   if (Number.isNaN(ts)) return `${kind} for ${module} has no valid generatedAt timestamp — cannot judge freshness`;
   // Date.parse accepts text beside a date, so the stored string is never quoted: it can hold a path (GitLab #3479).
   const generated = new Date(ts).toISOString();
@@ -230,11 +271,23 @@ interface NotAssessedRecord {
 
 const notAssessedName = (module: AuditModule): string => `${module}.not-assessed.json`;
 
+// GitLab#3565: writeFileSync follows a link and creates its destination, wherever it points.
+function assertNoBrokenLink(path: string): void {
+  let link = false;
+  try {
+    link = lstatSync(path).isSymbolicLink();
+    realpathSync.native(path);
+  } catch (error) {
+    if (link) throw new Error(`${path} is a link that could not be followed to a file. ${failureCode(error)} Nothing was written through it. Remove the link first.`);
+  }
+}
+
 export function writeNotAssessedRecord(dir: string, record: NotAssessedRecord): string {
   if (!record.target.trim() || !record.reason.trim()) throw new Error("a not-assessed record needs a target and a reason");
   if (Number.isNaN(Date.parse(record.generatedAt))) throw new Error(`not-assessed record generatedAt is not a valid ISO-8601 timestamp: ${record.generatedAt}`);
-  mkdirSync(dir, { recursive: true });
   const path = join(dir, notAssessedName(record.module));
+  assertNoBrokenLink(path);
+  mkdirSync(dir, { recursive: true });
   writeFileSync(path, `${JSON.stringify({ ...record, target: realFolder(record.target) }, null, 2)}\n`);
   return path;
 }
@@ -249,7 +302,9 @@ export function findFreshNotAssessed(ctx: PassArtifactSource, module: AuditModul
   } catch (error) {
     return unread("not-assessed record", path, `not-assessed record for ${module} could not be read or is not valid JSON`, error);
   }
-  if (!raw || raw.module !== module || typeof raw.reason !== "string" || !raw.reason.trim()) {
+  // The row prints the provenance and falsifier too, and writeNotAssessedRecord writes both as text.
+  const notText = (value: unknown): boolean => value !== undefined && typeof value !== "string";
+  if (!raw || raw.module !== module || typeof raw.reason !== "string" || !raw.reason.trim() || notText(raw.provenance) || notText(raw.falsifier)) {
     return refused("not-assessed record", path, `not-assessed record for ${module} is malformed or names a different module`);
   }
   if (typeof raw.target !== "string" || !recordedFor(raw.target, ctx.targetDir)) {
@@ -266,10 +321,7 @@ export function findFreshNotAssessed(ctx: PassArtifactSource, module: AuditModul
 export function passSlotCensus(artifact: PassArtifact, now: number): { fresh: RecordedPass[]; stale: RecordedPass[] } {
   const { priorPasses, ...newest } = artifact;
   const all = [newest, ...(priorPasses ?? [])];
-  const fresh = (pass: RecordedPass): boolean => {
-    const timestamp = Date.parse(pass.generatedAt);
-    return !Number.isNaN(timestamp) && now - timestamp <= MAX_PASS_AGE_MS && timestamp - now <= MAX_PASS_FUTURE_SKEW_MS;
-  };
+  const fresh = (pass: RecordedPass): boolean => isFreshAt(pass.generatedAt, now);
   return {
     fresh: all.filter(fresh),
     stale: all.filter((pass) => !fresh(pass)),
@@ -278,7 +330,7 @@ export function passSlotCensus(artifact: PassArtifact, now: number): { fresh: Re
 
 // GitLab #2139: Date.parse accepts text and control characters beside a date, so a stored timestamp is never printed as written.
 export const shownTimestamp = (generatedAt: string): string => {
-  const timestamp = Date.parse(generatedAt);
+  const timestamp = storedTime(generatedAt);
   return Number.isNaN(timestamp) ? "no valid timestamp" : new Date(timestamp).toISOString();
 };
 
@@ -286,9 +338,9 @@ export const shownTimestamp = (generatedAt: string): string => {
 const shownText = (stored: string): string => redactSecrets(stripTerminalControls(String(stored)), heldCredentials());
 // A damaged record can hold anything as a pass name, or nothing, and a row that names it must still print its own reason.
 export const shownPassName = (name: unknown): string => (typeof name === "string" ? shownText(name) : "unnamed");
-export const passLabel = (pass: RecordedPass): string => `${shownPassName(pass.pass)} pass (${shownTimestamp(pass.generatedAt)}${pass.summary ? `: ${shownText(pass.summary)}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
+export const passLabel = (pass: RecordedPass): string => `${shownPassName(pass.pass)} pass (${shownTimestamp(pass.generatedAt)}${typeof pass.summary === "string" && pass.summary ? `: ${shownText(pass.summary)}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
 export const rejectedPassLabel = (pass: RecordedPass, now: number): string => {
-  const timestamp = Date.parse(pass.generatedAt);
+  const timestamp = storedTime(pass.generatedAt);
   if (Number.isNaN(timestamp)) return `${passLabel(pass)} [invalid timestamp]`;
   if (timestamp - now > MAX_PASS_FUTURE_SKEW_MS) return `${passLabel(pass)} [future-dated beyond ${MAX_PASS_FUTURE_SKEW_MS / 60_000}-minute tolerance]`;
   return `${passLabel(pass)} [stale beyond ${MAX_PASS_AGE_MS / (24 * 60 * 60 * 1000)}-day window]`;
@@ -397,8 +449,14 @@ export function writePassArtifact(dir: string, artifact: PassArtifact): string {
   if (artifact.module === "M3" && artifact.rankedCount === 0) {
     throw new Error("refusing to record an M3 pass that ranked 0 files");
   }
-  mkdirSync(dir, { recursive: true });
+  // GitLab#3562: run-audit would refuse this pass, and with it every pass already in its slot.
+  const incoming = recordDefect(artifact, artifact.module, storedTime(artifact.generatedAt));
+  if (incoming) {
+    throw new Error(`refusing to record the ${artifact.module} ${artifact.pass} pass: ${incoming.what}, so run-audit would refuse the record.${incoming.fields ? ` Fields that do not fit: ${incoming.fields}.` : ""} Nothing was written.`);
+  }
   const path = join(dir, passArtifactName(artifact.module));
+  assertNoBrokenLink(path);
+  mkdirSync(dir, { recursive: true });
   let existing: PassArtifact | undefined;
   if (existsSync(path)) {
     try {
@@ -412,11 +470,16 @@ export function writePassArtifact(dir: string, artifact: PassArtifact): string {
       throw new Error(`${path} holds findings or earlier passes that are not a list of objects, so run-audit refuses it. Recording ${artifact.pass} into it is refused. Repair, move or delete it first.`);
     }
   }
+  const merged = mergePassArtifact(existing, artifact);
+  const held = recordDefect(merged, artifact.module, storedTime(artifact.generatedAt));
+  if (held) {
+    throw new Error(`${path} holds an earlier pass run-audit refuses: ${held.what}.${held.fields ? ` Fields that do not fit: ${held.fields}.` : ""} Recording ${artifact.pass} into it is refused. Repair, move or delete it first.`);
+  }
   // GitLab #3423: a slot recorded under another spelling of a folder is not carried, so the recorder says which tiers went.
   if (existing?.module === artifact.module && existing.target !== artifact.target) {
     const dropped = [existing, ...(existing.priorPasses ?? [])].map((p) => `${p.pass} (${p.generatedAt})`).join(", ");
     console.error(`  Dropped from the ${artifact.module} slot: ${dropped}. It was recorded under a different folder path (a link's spelling or another folder). Record each again if it was for this folder.`);
   }
-  writeFileSync(path, `${JSON.stringify(mergePassArtifact(existing, artifact), null, 2)}\n`);
+  writeFileSync(path, `${JSON.stringify(merged, null, 2)}\n`);
   return path;
 }

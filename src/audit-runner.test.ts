@@ -2752,13 +2752,21 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
   const DAY = 24 * 60 * 60 * 1000;
   const iso = (msAgo: number) => new Date(NOW - msAgo).toISOString();
 
+  // A recorded finding has to fit the report's format (GitLab#3555); these rows state only the fields a test reads.
+  const whole = (rows: unknown) => (rows as object[]).map((row) => ({ ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }, ...row }));
+  const completed = (pass: Record<string, unknown>): Record<string, unknown> => ({
+    ...pass,
+    ...(pass.findings ? { findings: whole(pass.findings) } : {}),
+    ...(pass.priorPasses ? { priorPasses: (pass.priorPasses as Record<string, unknown>[]).map(completed) } : {}),
+  });
+
   // A context whose artifacts dir holds a <module>.pass.json for `module` with the given fields.
   const withPass = (module: AuditModule, fields: Record<string, unknown>, over: Partial<RunContext> = {}) =>
     ctx({
       artifactsDir: "/artifacts",
       now: NOW,
       readArtifact: (p: string) =>
-        p.endsWith(`${module}.pass.json`) ? { module, target: "/target", pass: "results", generatedAt: iso(DAY), findings: [], ...fields } : undefined,
+        p.endsWith(`${module}.pass.json`) ? { module, target: "/target", pass: "results", generatedAt: iso(DAY), findings: [], ...completed(fields) } : undefined,
       ...over,
     });
 
@@ -5161,7 +5169,7 @@ describe("ran with notes: the status word and the limits of the method are separ
     ["no connected execution intent", () => connectedM7([measuredLighthouse], true, { env: { connected: false, dynamic: false, llm: false } }), /DB advisors were not invoked/],
     ["a stale capacity pass beside a fresh measured Lighthouse pass", () => connectedM7([measuredLighthouse, { ...m7Pass("capacity", [{ id: "M7CAP-SCOPE-00" }]), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() }]), /Capacity tier not run|capacity/i],
     ["a stale pass of another name beside a fresh measured Lighthouse pass", () => connectedM7([measuredLighthouse, { ...m7Pass("results", []), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() }]), /rejected: .*stale/],
-    ["a capacity pass that was requested and measured nothing", () => connectedM7([measuredLighthouse, m7Pass("capacity", [{ id: "M7CAP-00" }])]), /capacity tier was requested and NOT measured/],
+    ["a capacity pass that was requested and measured nothing", () => connectedM7([measuredLighthouse, m7Pass("capacity", [{ id: "M7CAP-00", title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M7 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }])]), /capacity tier was requested and NOT measured/],
   ])("M7 stays partial with %s, because a tier did not execute", async (_name, build, reason) => {
     const row = await m7Row(build());
     expect(row?.status).toBe("partial");

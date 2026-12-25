@@ -1453,6 +1453,186 @@ function validateTestQuality(tq: unknown, errors: string[]): void {
   });
 }
 
+// The rules one finding is held to by itself. Shared with the recorded-pass reader and writer (GitLab#3555), so a record
+// is refused for what would have the whole document refused here.
+function findingFieldErrors(f: Record<string, unknown>, at: string, errors: string[]): void {
+  for (const k of FINDING_STRING_FIELDS) {
+    if (typeof f[k] !== "string") errors.push(`${at}.${k}: expected string`);
+  }
+  if (f.assessment !== undefined) for (const error of assessmentErrors(f.assessment)) errors.push(`${at}.assessment: ${error}`);
+  if (f.module !== undefined && !/^M(?:10|[1-9])$/.test(String(f.module))) errors.push(`${at}.module: expected M1–M10`);
+  if (f.origin !== undefined) {
+    if (!isRecord(f.origin) || typeof f.origin.producerId !== "string" || !/^[a-f0-9]{64}:[1-9]\d*$/.test(String(f.origin.occurrenceKey)) || f.origin.contentKey !== contentIdentity(f as unknown as Finding) || !String(f.origin.occurrenceKey).startsWith(`${String(f.origin.contentKey)}:`)) errors.push(`${at}.origin: requires content-bound occurrence identity and producer id`);
+  }
+  if (!SEVERITIES.includes(f.severity as Severity)) {
+    errors.push(`${at}.severity: "${String(f.severity)}" not one of ${SEVERITIES.join("/")}`);
+  }
+  if (f.coverageClass !== undefined && !COVERAGE_CLASSES.includes(f.coverageClass as CoverageClass)) {
+    errors.push(`${at}.coverageClass: "${String(f.coverageClass)}" not one of ${COVERAGE_CLASSES.join("/")}`);
+  }
+  if (!CONFIDENCES.includes(f.confidence as Confidence)) {
+    errors.push(`${at}.confidence: "${String(f.confidence)}" not one of ${CONFIDENCES.join("/")}`);
+  }
+  for (const k of ["value", "ease", "safety"] as const) {
+    if (!scoreInRange(f[k])) errors.push(`${at}.${k}: expected integer 1–5`);
+  }
+  if (f.mechanical !== undefined && typeof f.mechanical !== "boolean") {
+    errors.push(`${at}.mechanical: expected boolean`);
+  }
+  if (f.dependencyRangeEvidence !== undefined) validateDependencyRangeEvidence(f.dependencyRangeEvidence, `${at}.dependencyRangeEvidence`, errors);
+  if (f.dependencyMetadataEvidence !== undefined) validateDependencyMetadataEvidence(f.dependencyMetadataEvidence, `${at}.dependencyMetadataEvidence`, errors);
+  if (f.dependencyReviewQueue !== undefined) validateDependencyReviewQueue(f.dependencyReviewQueue, `${at}.dependencyReviewQueue`, errors);
+  if (f.vulnerableFunctions !== undefined && (!Array.isArray(f.vulnerableFunctions) || f.vulnerableFunctions.some((v) => !isRecord(v) || typeof v.advisory !== "string" || !v.advisory || typeof v.module !== "string" || !v.module || !Array.isArray(v.symbols) || v.symbols.length === 0 || v.symbols.some((s) => typeof s !== "string" || !s) || Object.keys(v).length !== 3))) {
+    errors.push(`${at}.vulnerableFunctions: expected an array of { advisory, module, symbols[] } with non-empty strings`);
+  }
+  if (f.fixedBoundaries !== undefined && (!Array.isArray(f.fixedBoundaries) || f.fixedBoundaries.some((b) => !isRecord(b) || typeof b.package !== "string" || !b.package || typeof b.version !== "string" || !b.version || Object.keys(b).length !== 2))) {
+    errors.push(`${at}.fixedBoundaries: expected an array of { package, version } with non-empty strings`);
+  }
+  if (f.affectedRange !== undefined) {
+    const r = f.affectedRange as unknown;
+    const text = (v: unknown): boolean => typeof v === "string" && v !== "";
+    if (!isRecord(r) || !text(r.package) || !Array.isArray(r.intervals) || !Array.isArray(r.versions) || Object.keys(r).length !== 3
+      || r.intervals.some((i) => !isRecord(i) || (i.from !== undefined && !text(i.from)) || (i.to !== undefined && !text(i.to)) || (i.inclusive !== undefined && typeof i.inclusive !== "boolean") || (i.inclusive === true && i.to === undefined) || Object.keys(i).some((k) => !["from", "to", "inclusive"].includes(k)))
+      || r.versions.some((v) => !text(v)) || r.intervals.length + r.versions.length === 0) {
+      errors.push(`${at}.affectedRange: expected { package, intervals: { from?, to?, inclusive? }[], versions: string[] } with at least one interval or version`);
+    }
+  }
+  if (f.exploitabilityVerified !== undefined && typeof f.exploitabilityVerified !== "boolean") {
+    errors.push(`${at}.exploitabilityVerified: expected boolean`);
+  }
+  if (f.precisionTier !== undefined && !PRECISION_TIERS.includes(f.precisionTier as PrecisionTier)) {
+    errors.push(`${at}.precisionTier: "${String(f.precisionTier)}" not one of ${PRECISION_TIERS.join("/")}`);
+  }
+  if (f.reviewFlagOnly !== undefined && typeof f.reviewFlagOnly !== "boolean") {
+    errors.push(`${at}.reviewFlagOnly: expected boolean`);
+  }
+  if (f.suggestedFix !== undefined) {
+    const sf = f.suggestedFix;
+    if (!isRecord(sf)) {
+      errors.push(`${at}.suggestedFix: expected an object`);
+    } else {
+      if (typeof sf.diff !== "string" || sf.diff.trim() === "") errors.push(`${at}.suggestedFix.diff: expected a non-empty unified diff string`);
+      if (typeof sf.verified !== "boolean") errors.push(`${at}.suggestedFix.verified: expected boolean`);
+      if (sf.verification !== undefined && typeof sf.verification !== "string") errors.push(`${at}.suggestedFix.verification: expected string`);
+    }
+  }
+  if (f.reviewFlagColumns !== undefined) {
+    if (!Array.isArray(f.reviewFlagColumns) || f.reviewFlagColumns.some((c) => typeof c !== "string")) {
+      errors.push(`${at}.reviewFlagColumns: expected an array of strings`);
+    }
+  }
+  // #1083: the renderer places a finding in the report ONLY if it's in the asserted-findings list
+  // (confidence !== "N/A" && !reviewFlagOnly), the N/A list (confidence === "N/A"), or the
+  // review-flagged section (reviewFlagColumns.length > 0) — report-template/render.mjs. A
+  // reviewFlagOnly finding with no reviewFlagColumns and confidence !== "N/A" matches none of the
+  // three and renders in no section, while still being present in findings.json.
+  if (f.reviewFlagOnly === true && f.confidence !== "N/A" && !(Array.isArray(f.reviewFlagColumns) && f.reviewFlagColumns.length > 0)) {
+    errors.push(`${at}.reviewFlagColumns: required (non-empty) when reviewFlagOnly is true and confidence is not "N/A" — otherwise the finding renders in no report section`);
+  }
+  if (f.baselineStatus !== undefined && !BASELINE_STATUSES.includes(f.baselineStatus as BaselineStatus)) {
+    errors.push(`${at}.baselineStatus: "${String(f.baselineStatus)}" not one of ${BASELINE_STATUSES.join("/")}`);
+  }
+  // #1156: open fields admission used to pass at any type, so a wrong type reached the renderer.
+  for (const k of ["lowConfidenceMatch", "baselineReason", "dependency", "okWhen", "notOkWhen", "note"] as const) {
+    if (f[k] !== undefined && typeof f[k] !== "string") errors.push(`${at}.${k}: expected string`);
+  }
+  if (f.reachability !== undefined) {
+    const r = f.reachability;
+    if (!isRecord(r) || !REACHABILITY_STATUSES.includes(r.status as ReachabilityStatus) || typeof r.rank !== "number" || typeof r.justification !== "string"
+      || (r.files !== undefined && (!Array.isArray(r.files) || r.files.some((file) => typeof file !== "string")))) {
+      errors.push(`${at}.reachability: expected { status: ${REACHABILITY_STATUSES.join("/")}, rank, justification, files? }`);
+    }
+  }
+  for (const k of ["cwe", "owasp", "references"] as const) {
+    const v = f[k];
+    if (v !== undefined && (!Array.isArray(v) || v.some((id) => typeof id !== "string"))) {
+      errors.push(`${at}.${k}: expected an array of strings`);
+    }
+  }
+  // GitLab #1551: a probe-internal drop is only accounted for if it says what was dropped and why.
+  if (f.absorbed !== undefined && (!Array.isArray(f.absorbed) || f.absorbed.some((a: unknown) => !isRecord(a)
+    || typeof a.ruleId !== "string" || typeof a.location !== "string" || (a.disposition !== "deduped" && a.disposition !== "suppressed" && a.disposition !== "within-budget")
+    || typeof a.reason !== "string" || !a.reason.trim() || typeof a.by !== "string" || !a.by.trim()))) {
+    errors.push(`${at}.absorbed: expected an array of { ruleId, location, disposition: deduped/suppressed/within-budget, reason, by } with a non-empty reason and by`);
+  } else if (Array.isArray(f.absorbed) && (f.absorbed as AbsorbedResult[]).some((a) => a.disposition === "within-budget") && !mayDeclareWithinBudget({ intake: isRecord(f.intake) ? f.intake : undefined })) {
+    errors.push(`${at}.absorbed: a within-budget result may be declared only on a finding whose intake receipt names a budget-measuring producer (${WITHIN_BUDGET_PRODUCERS.join(", ")})`);
+  }
+  if (f.intake !== undefined && (!isRecord(f.intake) || typeof f.intake.producer !== "string" || !f.intake.producer.trim()
+    || typeof f.intake.batch !== "string" || !f.intake.batch.trim() || !Number.isSafeInteger(f.intake.received) || (f.intake.received as number) < 1
+    || typeof f.intake.fromResult !== "boolean")) {
+    errors.push(`${at}.intake: expected { producer, batch, received: a positive integer, fromResult: boolean }`);
+  }
+  const traceStep = (step: unknown): boolean => isRecord(step) && Number.isSafeInteger(step.line) && (step.line as number) >= 1
+    && typeof step.text === "string" && step.text.length <= TRACE_TEXT_LIMIT;
+  if (f.taintTrace !== undefined && (!isRecord(f.taintTrace) || !traceStep(f.taintTrace.source) || !traceStep(f.taintTrace.sink)
+    || !Array.isArray(f.taintTrace.intermediates) || f.taintTrace.intermediates.length > TRACE_STEP_LIMIT || !f.taintTrace.intermediates.every(traceStep))) {
+    errors.push(`${at}.taintTrace: expected { source, intermediates (at most ${TRACE_STEP_LIMIT}), sink } where each step is { line: a positive integer, text: a string of at most ${TRACE_TEXT_LIMIT} characters }`);
+  }
+  if (f.sourceSnippet !== undefined && (!isRecord(f.sourceSnippet) || !Number.isSafeInteger(f.sourceSnippet.startLine) || (f.sourceSnippet.startLine as number) < 1
+    || !Number.isSafeInteger(f.sourceSnippet.highlight) || !Array.isArray(f.sourceSnippet.lines) || f.sourceSnippet.lines.length < 1
+    || f.sourceSnippet.lines.length > SNIPPET_LINE_LIMIT || !f.sourceSnippet.lines.every((line: unknown) => typeof line === "string" && line.length <= TRACE_TEXT_LIMIT)
+    || (f.sourceSnippet.highlight as number) < (f.sourceSnippet.startLine as number)
+    || (f.sourceSnippet.highlight as number) >= (f.sourceSnippet.startLine as number) + f.sourceSnippet.lines.length)) {
+    errors.push(`${at}.sourceSnippet: expected { startLine, highlight: a line inside the excerpt, lines: 1-${SNIPPET_LINE_LIMIT} strings of at most ${TRACE_TEXT_LIMIT} characters }`);
+  }
+  if (f.onHotspot !== undefined && typeof f.onHotspot !== "boolean") {
+    errors.push(`${at}.onHotspot: expected boolean`);
+  }
+  if (f.hotspotRank !== undefined && (typeof f.hotspotRank !== "number" || !Number.isInteger(f.hotspotRank) || f.hotspotRank < 1)) {
+    errors.push(`${at}.hotspotRank: expected a positive integer (1-based hotspot rank)`);
+  }
+  if (f.dataClass !== undefined) {
+    const dc = f.dataClass;
+    if (!isRecord(dc)) {
+      errors.push(`${at}.dataClass: expected an object`);
+    } else {
+      if (typeof dc.table !== "string" || dc.table === "") errors.push(`${at}.dataClass.table: expected non-empty string`);
+      for (const k of ["categories", "infotypes"] as const) {
+        if (!Array.isArray(dc[k]) || (dc[k] as unknown[]).some((v) => typeof v !== "string")) errors.push(`${at}.dataClass.${k}: expected an array of strings`);
+      }
+      // The escalation's justification is the whole point of the field — an escalated severity
+      // with no stated reason is the silent re-scoring #1049 exists to prevent.
+      if (typeof dc.reason !== "string" || dc.reason.trim() === "") errors.push(`${at}.dataClass.reason: required — an escalation without a stated reason is a silent re-scoring`);
+      if (dc.escalatedFrom !== undefined && !SEVERITIES.includes(dc.escalatedFrom as Severity)) {
+        errors.push(`${at}.dataClass.escalatedFrom: "${String(dc.escalatedFrom)}" not one of ${SEVERITIES.join("/")}`);
+      }
+    }
+  }
+}
+
+// The fields of a recorded finding that do not fit, by name only: a value or an undeclared key is the record's own text.
+// Assembly writes `origin` again and keeps only its producer id (report-template/dispositions.mjs, prepareFindings).
+export function recordedFindingDefects(finding: Record<string, unknown>): string[] {
+  const { origin, ...rest } = finding;
+  try {
+    const errors: string[] = [];
+    findingFieldErrors(rest, "finding", errors);
+    const fields = errors.map((error) => /^finding\.(\w+)/.exec(error)?.[1] ?? "a field");
+    if (findingsAdmissionDecisions({ findings: [rest] }).some((decision) => decision.verdict === "refuse")) fields.push("an undeclared field");
+    const producerId = (origin as { producerId?: unknown } | undefined)?.producerId;
+    if (producerId !== undefined && typeof producerId !== "string") fields.push("origin");
+    return [...new Set(fields)];
+  } catch {
+    return ["a field whose value cannot be read"];
+  }
+}
+
+// Whether a recorded pass's test-quality table can be delivered. Past the schema rules, the renderer also reads each covered
+// path and survivor as these types.
+export function recordedTestQualityFits(table: unknown): boolean {
+  try {
+    const errors: string[] = [];
+    validateTestQuality(table, errors);
+    if (errors.length) return false;
+    const { coveredScope, survivors, lineCoverage } = table as TestQuality;
+    return coveredScope.every((path: unknown) => typeof path === "string")
+      && survivors.every((survivor: unknown) => isRecord(survivor) && typeof survivor.file === "string" && typeof survivor.mutator === "string" && typeof survivor.line === "number")
+      && (lineCoverage.reason === undefined || typeof lineCoverage.reason === "string");
+  } catch {
+    return false;
+  }
+}
+
 export interface FindingsValidationContext {
   /** Held independently by a fresh/replay caller; never defaulted from the document being read. */
   expectedBuiltBundle?: ReadinessBuiltBundleDocumentV1;
@@ -1549,151 +1729,10 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
       errors.push(`${at}: not an object`);
       return;
     }
-    for (const k of FINDING_STRING_FIELDS) {
-      if (typeof f[k] !== "string") errors.push(`${at}.${k}: expected string`);
-    }
-    if (f.assessment !== undefined) for (const error of assessmentErrors(f.assessment)) errors.push(`${at}.assessment: ${error}`);
-    if (f.module !== undefined && !/^M(?:10|[1-9])$/.test(String(f.module))) errors.push(`${at}.module: expected M1–M10`);
-    if (f.origin !== undefined) {
-      if (!isRecord(f.origin) || typeof f.origin.producerId !== "string" || !/^[a-f0-9]{64}:[1-9]\d*$/.test(String(f.origin.occurrenceKey)) || f.origin.contentKey !== contentIdentity(f as unknown as Finding) || !String(f.origin.occurrenceKey).startsWith(`${String(f.origin.contentKey)}:`)) errors.push(`${at}.origin: requires content-bound occurrence identity and producer id`);
-    }
-    if (!SEVERITIES.includes(f.severity as Severity)) {
-      errors.push(`${at}.severity: "${String(f.severity)}" not one of ${SEVERITIES.join("/")}`);
-    }
-    if (f.coverageClass !== undefined && !COVERAGE_CLASSES.includes(f.coverageClass as CoverageClass)) {
-      errors.push(`${at}.coverageClass: "${String(f.coverageClass)}" not one of ${COVERAGE_CLASSES.join("/")}`);
-    }
-    if (!CONFIDENCES.includes(f.confidence as Confidence)) {
-      errors.push(`${at}.confidence: "${String(f.confidence)}" not one of ${CONFIDENCES.join("/")}`);
-    }
-    for (const k of ["value", "ease", "safety"] as const) {
-      if (!scoreInRange(f[k])) errors.push(`${at}.${k}: expected integer 1–5`);
-    }
+    findingFieldErrors(f, at, errors);
     if (typeof f.id === "string") {
       if (seenIds.has(f.id)) errors.push(`${at}.id: duplicate id "${f.id}"`);
       seenIds.add(f.id);
-    }
-    if (f.mechanical !== undefined && typeof f.mechanical !== "boolean") {
-      errors.push(`${at}.mechanical: expected boolean`);
-    }
-    if (f.dependencyRangeEvidence !== undefined) validateDependencyRangeEvidence(f.dependencyRangeEvidence, `${at}.dependencyRangeEvidence`, errors);
-    if (f.dependencyMetadataEvidence !== undefined) validateDependencyMetadataEvidence(f.dependencyMetadataEvidence, `${at}.dependencyMetadataEvidence`, errors);
-    if (f.dependencyReviewQueue !== undefined) validateDependencyReviewQueue(f.dependencyReviewQueue, `${at}.dependencyReviewQueue`, errors);
-    if (f.vulnerableFunctions !== undefined && (!Array.isArray(f.vulnerableFunctions) || f.vulnerableFunctions.some((v) => !isRecord(v) || typeof v.advisory !== "string" || !v.advisory || typeof v.module !== "string" || !v.module || !Array.isArray(v.symbols) || v.symbols.length === 0 || v.symbols.some((s) => typeof s !== "string" || !s) || Object.keys(v).length !== 3))) {
-      errors.push(`${at}.vulnerableFunctions: expected an array of { advisory, module, symbols[] } with non-empty strings`);
-    }
-    if (f.fixedBoundaries !== undefined && (!Array.isArray(f.fixedBoundaries) || f.fixedBoundaries.some((b) => !isRecord(b) || typeof b.package !== "string" || !b.package || typeof b.version !== "string" || !b.version || Object.keys(b).length !== 2))) {
-      errors.push(`${at}.fixedBoundaries: expected an array of { package, version } with non-empty strings`);
-    }
-    if (f.affectedRange !== undefined) {
-      const r = f.affectedRange as unknown;
-      const text = (v: unknown): boolean => typeof v === "string" && v !== "";
-      if (!isRecord(r) || !text(r.package) || !Array.isArray(r.intervals) || !Array.isArray(r.versions) || Object.keys(r).length !== 3
-        || r.intervals.some((i) => !isRecord(i) || (i.from !== undefined && !text(i.from)) || (i.to !== undefined && !text(i.to)) || (i.inclusive !== undefined && typeof i.inclusive !== "boolean") || (i.inclusive === true && i.to === undefined) || Object.keys(i).some((k) => !["from", "to", "inclusive"].includes(k)))
-        || r.versions.some((v) => !text(v)) || r.intervals.length + r.versions.length === 0) {
-        errors.push(`${at}.affectedRange: expected { package, intervals: { from?, to?, inclusive? }[], versions: string[] } with at least one interval or version`);
-      }
-    }
-    if (f.exploitabilityVerified !== undefined && typeof f.exploitabilityVerified !== "boolean") {
-      errors.push(`${at}.exploitabilityVerified: expected boolean`);
-    }
-    if (f.precisionTier !== undefined && !PRECISION_TIERS.includes(f.precisionTier as PrecisionTier)) {
-      errors.push(`${at}.precisionTier: "${String(f.precisionTier)}" not one of ${PRECISION_TIERS.join("/")}`);
-    }
-    if (f.reviewFlagOnly !== undefined && typeof f.reviewFlagOnly !== "boolean") {
-      errors.push(`${at}.reviewFlagOnly: expected boolean`);
-    }
-    if (f.suggestedFix !== undefined) {
-      const sf = f.suggestedFix;
-      if (!isRecord(sf)) {
-        errors.push(`${at}.suggestedFix: expected an object`);
-      } else {
-        if (typeof sf.diff !== "string" || sf.diff.trim() === "") errors.push(`${at}.suggestedFix.diff: expected a non-empty unified diff string`);
-        if (typeof sf.verified !== "boolean") errors.push(`${at}.suggestedFix.verified: expected boolean`);
-        if (sf.verification !== undefined && typeof sf.verification !== "string") errors.push(`${at}.suggestedFix.verification: expected string`);
-      }
-    }
-    if (f.reviewFlagColumns !== undefined) {
-      if (!Array.isArray(f.reviewFlagColumns) || f.reviewFlagColumns.some((c) => typeof c !== "string")) {
-        errors.push(`${at}.reviewFlagColumns: expected an array of strings`);
-      }
-    }
-    // #1083: the renderer places a finding in the report ONLY if it's in the asserted-findings list
-    // (confidence !== "N/A" && !reviewFlagOnly), the N/A list (confidence === "N/A"), or the
-    // review-flagged section (reviewFlagColumns.length > 0) — report-template/render.mjs. A
-    // reviewFlagOnly finding with no reviewFlagColumns and confidence !== "N/A" matches none of the
-    // three and renders in no section, while still being present in findings.json.
-    if (f.reviewFlagOnly === true && f.confidence !== "N/A" && !(Array.isArray(f.reviewFlagColumns) && f.reviewFlagColumns.length > 0)) {
-      errors.push(`${at}.reviewFlagColumns: required (non-empty) when reviewFlagOnly is true and confidence is not "N/A" — otherwise the finding renders in no report section`);
-    }
-    if (f.baselineStatus !== undefined && !BASELINE_STATUSES.includes(f.baselineStatus as BaselineStatus)) {
-      errors.push(`${at}.baselineStatus: "${String(f.baselineStatus)}" not one of ${BASELINE_STATUSES.join("/")}`);
-    }
-    // #1156: open fields admission used to pass at any type, so a wrong type reached the renderer.
-    for (const k of ["lowConfidenceMatch", "baselineReason", "dependency", "okWhen", "notOkWhen", "note"] as const) {
-      if (f[k] !== undefined && typeof f[k] !== "string") errors.push(`${at}.${k}: expected string`);
-    }
-    if (f.reachability !== undefined) {
-      const r = f.reachability;
-      if (!isRecord(r) || !REACHABILITY_STATUSES.includes(r.status as ReachabilityStatus) || typeof r.rank !== "number" || typeof r.justification !== "string"
-        || (r.files !== undefined && (!Array.isArray(r.files) || r.files.some((file) => typeof file !== "string")))) {
-        errors.push(`${at}.reachability: expected { status: ${REACHABILITY_STATUSES.join("/")}, rank, justification, files? }`);
-      }
-    }
-    for (const k of ["cwe", "owasp", "references"] as const) {
-      const v = f[k];
-      if (v !== undefined && (!Array.isArray(v) || v.some((id) => typeof id !== "string"))) {
-        errors.push(`${at}.${k}: expected an array of strings`);
-      }
-    }
-    // GitLab #1551: a probe-internal drop is only accounted for if it says what was dropped and why.
-    if (f.absorbed !== undefined && (!Array.isArray(f.absorbed) || f.absorbed.some((a: unknown) => !isRecord(a)
-      || typeof a.ruleId !== "string" || typeof a.location !== "string" || (a.disposition !== "deduped" && a.disposition !== "suppressed" && a.disposition !== "within-budget")
-      || typeof a.reason !== "string" || !a.reason.trim() || typeof a.by !== "string" || !a.by.trim()))) {
-      errors.push(`${at}.absorbed: expected an array of { ruleId, location, disposition: deduped/suppressed/within-budget, reason, by } with a non-empty reason and by`);
-    } else if (Array.isArray(f.absorbed) && (f.absorbed as AbsorbedResult[]).some((a) => a.disposition === "within-budget") && !mayDeclareWithinBudget({ intake: isRecord(f.intake) ? f.intake : undefined })) {
-      errors.push(`${at}.absorbed: a within-budget result may be declared only on a finding whose intake receipt names a budget-measuring producer (${WITHIN_BUDGET_PRODUCERS.join(", ")})`);
-    }
-    if (f.intake !== undefined && (!isRecord(f.intake) || typeof f.intake.producer !== "string" || !f.intake.producer.trim()
-      || typeof f.intake.batch !== "string" || !f.intake.batch.trim() || !Number.isSafeInteger(f.intake.received) || (f.intake.received as number) < 1
-      || typeof f.intake.fromResult !== "boolean")) {
-      errors.push(`${at}.intake: expected { producer, batch, received: a positive integer, fromResult: boolean }`);
-    }
-    const traceStep = (step: unknown): boolean => isRecord(step) && Number.isSafeInteger(step.line) && (step.line as number) >= 1
-      && typeof step.text === "string" && step.text.length <= TRACE_TEXT_LIMIT;
-    if (f.taintTrace !== undefined && (!isRecord(f.taintTrace) || !traceStep(f.taintTrace.source) || !traceStep(f.taintTrace.sink)
-      || !Array.isArray(f.taintTrace.intermediates) || f.taintTrace.intermediates.length > TRACE_STEP_LIMIT || !f.taintTrace.intermediates.every(traceStep))) {
-      errors.push(`${at}.taintTrace: expected { source, intermediates (at most ${TRACE_STEP_LIMIT}), sink } where each step is { line: a positive integer, text: a string of at most ${TRACE_TEXT_LIMIT} characters }`);
-    }
-    if (f.sourceSnippet !== undefined && (!isRecord(f.sourceSnippet) || !Number.isSafeInteger(f.sourceSnippet.startLine) || (f.sourceSnippet.startLine as number) < 1
-      || !Number.isSafeInteger(f.sourceSnippet.highlight) || !Array.isArray(f.sourceSnippet.lines) || f.sourceSnippet.lines.length < 1
-      || f.sourceSnippet.lines.length > SNIPPET_LINE_LIMIT || !f.sourceSnippet.lines.every((line: unknown) => typeof line === "string" && line.length <= TRACE_TEXT_LIMIT)
-      || (f.sourceSnippet.highlight as number) < (f.sourceSnippet.startLine as number)
-      || (f.sourceSnippet.highlight as number) >= (f.sourceSnippet.startLine as number) + f.sourceSnippet.lines.length)) {
-      errors.push(`${at}.sourceSnippet: expected { startLine, highlight: a line inside the excerpt, lines: 1-${SNIPPET_LINE_LIMIT} strings of at most ${TRACE_TEXT_LIMIT} characters }`);
-    }
-    if (f.onHotspot !== undefined && typeof f.onHotspot !== "boolean") {
-      errors.push(`${at}.onHotspot: expected boolean`);
-    }
-    if (f.hotspotRank !== undefined && (typeof f.hotspotRank !== "number" || !Number.isInteger(f.hotspotRank) || f.hotspotRank < 1)) {
-      errors.push(`${at}.hotspotRank: expected a positive integer (1-based hotspot rank)`);
-    }
-    if (f.dataClass !== undefined) {
-      const dc = f.dataClass;
-      if (!isRecord(dc)) {
-        errors.push(`${at}.dataClass: expected an object`);
-      } else {
-        if (typeof dc.table !== "string" || dc.table === "") errors.push(`${at}.dataClass.table: expected non-empty string`);
-        for (const k of ["categories", "infotypes"] as const) {
-          if (!Array.isArray(dc[k]) || (dc[k] as unknown[]).some((v) => typeof v !== "string")) errors.push(`${at}.dataClass.${k}: expected an array of strings`);
-        }
-        // The escalation's justification is the whole point of the field — an escalated severity
-        // with no stated reason is the silent re-scoring #1049 exists to prevent.
-        if (typeof dc.reason !== "string" || dc.reason.trim() === "") errors.push(`${at}.dataClass.reason: required — an escalation without a stated reason is a silent re-scoring`);
-        if (dc.escalatedFrom !== undefined && !SEVERITIES.includes(dc.escalatedFrom as Severity)) {
-          errors.push(`${at}.dataClass.escalatedFrom: "${String(dc.escalatedFrom)}" not one of ${SEVERITIES.join("/")}`);
-        }
-      }
     }
   });
 

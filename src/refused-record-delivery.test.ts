@@ -11,7 +11,7 @@ import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
-import type { Finding, ReportMeta } from "./findings.js";
+import { type Finding, type ReportMeta, validateFindings } from "./findings.js";
 import { toSarif } from "./sarif.js";
 import { renderReport } from "../report-template/render.mjs";
 
@@ -76,7 +76,9 @@ async function deliver(target: string, artifacts: string, modules: readonly Audi
   };
   const runners = AUDIT_RUNNERS.map((runner) => (modules.includes(runner.module) ? runner : { module: runner.module, producers: [], run: () => ({ status: "ran" as const, detail: "stood in" }) }));
   const result = await runAudit(runners, ctx);
-  const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, meta);
+  const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, meta, result.hotspots, result.dataMap, result.testQuality);
+  // run-audit exports nothing from a document this rejects.
+  expect(validateFindings(document).errors).toEqual([]);
   const htmlPath = join(scratch("report-"), "report.html");
   await renderReport(document, { htmlPath });
   const delivered = {
@@ -468,5 +470,153 @@ describe("a pass name that is missing or not text leaves the row its measured re
     const row = (await deliver(target, artifacts, ["M1"], {}, false, [KEY]))("M1");
     expect(row).toContain("Recorded here: extra ");
     expect(row).toContain(", unnamed. ");
+  });
+});
+
+// GitLab#3555: a record whose fields are the wrong type or missing used to stop the run, or to have the whole document
+// refused, so no findings file was written for any module.
+describe("a record holding what the report cannot carry is refused on its row (GitLab#3555)", () => {
+  const VALUE = "zqrecordvalue";
+  const whole: Finding = { id: "REC-1", title: "recorded", severity: "High", confidence: "Likely", category: "Auth", taxonomy: "M1 — Test", location: "app/page.tsx:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 };
+  const without = (field: keyof Finding): object => Object.fromEntries(Object.entries(whole).filter(([key]) => key !== field));
+  const unprintable = { toString: VALUE };
+  const badFinding = "one of its findings does not fit the report's finding format";
+  const write = (artifacts: string, module: AuditModule, target: string, fields: object): void =>
+    writeFileSync(join(artifacts, `${module}.pass.json`), JSON.stringify({ module, target, pass: "dynamic", generatedAt: AT, rankedCount: 1, ...fields }));
+
+  const findings: [string, object][] = [
+    ["only an id", { id: VALUE }],
+    ...Object.keys(whole).map((field): [string, object] => [`no ${field}`, without(field as keyof Finding)]),
+    ["a severity outside the list", { ...whole, severity: VALUE }],
+    ["a taxonomy that is not text", { ...whole, taxonomy: 5 }],
+    ["a title that cannot be printed", { ...whole, title: unprintable }],
+    ["a module that cannot be printed", { ...whole, module: unprintable }],
+    ["an assessment that is not one", { ...whole, assessment: 5 }],
+    ["a taint trace that is not one", { ...whole, taintTrace: 5 }],
+    ["an origin whose producer is not text", { ...whole, origin: { producerId: 5 } }],
+    ["a field the report does not declare", { ...whole, [VALUE]: 1 }],
+  ];
+
+  it.each(findings)("a finding with %s", async (_name, finding) => {
+    const { target, artifacts } = folders();
+    write(artifacts, "M9", target, { findings: [finding] });
+    const row = (await deliver(target, artifacts, ["M9"], {}, "was found but rejected", [VALUE]))("M9");
+    expect(row).toContain(`pass artifact for M9 is malformed: ${badFinding}`);
+    expect(row).not.toContain("runner failed");
+    expect(console_.join("\n")).toContain("Fields that do not fit: ");
+    expect(console_.join("\n")).not.toContain(VALUE);
+  });
+
+  it("on every module at once, and in a fresh earlier pass", async () => {
+    const { target, artifacts } = folders();
+    AUDIT_MODULES.forEach((module, i) => write(artifacts, module, target, i % 2 ? { priorPasses: [{ pass: "live", generatedAt: AT, findings: [{ id: "x" }] }] } : { findings: [{ id: "x" }] }));
+    const row = await deliver(target, artifacts);
+    for (const module of AUDIT_MODULES) expect(row(module)).toContain(`pass artifact for ${module} is malformed: ${badFinding}`);
+  });
+
+  it("keeps a fresh pass whose stale earlier pass holds a partial finding, and an origin assembly writes again", async () => {
+    const { target, artifacts } = folders();
+    write(artifacts, "M9", target, { findings: [{ ...whole, origin: 5 }], priorPasses: [{ pass: "live", generatedAt: "2020-01-01T00:00:00.000Z", findings: [{ id: "x" }] }] });
+    const row = (await deliver(target, artifacts, ["M9"], {}, false))("M9");
+    expect(row).not.toContain("was found but rejected");
+    expect(row).toContain("contributed 1 finding(s)");
+  });
+
+  const table = { mutationScore: 50, coveredScope: ["app"], wholeRepo: false, scopeNote: "scoped", rows: [], lineCoverage: { status: "ran" }, survivors: [], survivorTotal: 0 };
+  const receipts = "its producer execution receipts are not valid";
+  const badTable = "its test-quality table does not fit the report's format";
+
+  it.each([
+    ["a test-quality table that is a number", { testQuality: 5 }, badTable],
+    ["a test-quality table with one field", { testQuality: { mutationScore: 1 } }, badTable],
+    ["a test-quality table with a null survivor", { testQuality: { ...table, survivors: [null], survivorTotal: 1 } }, badTable],
+    ["a test-quality scope that cannot be printed", { testQuality: { ...table, coveredScope: [unprintable] } }, badTable],
+    ["a test-quality table in an earlier pass", { priorPasses: [{ pass: "mutation", generatedAt: AT, testQuality: 5 }] }, badTable],
+    ["an empty receipt", { producerExecutionReceipts: [{}] }, receipts],
+    ["receipts that are text", { producerExecutionReceipts: VALUE }, receipts],
+  ])("%s, on every module that folds it in", async (_name, fields, said) => {
+    const { target, artifacts } = folders();
+    const folded: AuditModule[] = ["M4", "M5", "M8", "M9", "M10"];
+    for (const module of folded) write(artifacts, module, target, fields);
+    const row = await deliver(target, artifacts, folded);
+    for (const module of folded) {
+      expect(row(module)).toContain(`pass artifact for ${module} is malformed: ${said}`);
+      expect(row(module)).not.toContain("runner failed");
+    }
+  });
+
+  it("delivers a test-quality table that does fit", async () => {
+    const { target, artifacts } = folders();
+    write(artifacts, "M9", target, { testQuality: table });
+    expect((await deliver(target, artifacts, ["M9"], {}, false))("M9")).not.toContain("was found but rejected");
+  });
+
+  it.each([
+    ["a hotspot list that is text", { hotspots: "app/page.tsx" }, "its hotspot list is not a list of file paths"],
+    ["a hotspot that is not text", { hotspots: [unprintable] }, "its hotspot list is not a list of file paths"],
+    ["a ranked-file count that is not a number", { rankedCount: unprintable }, "its ranked-file count is not a number"],
+  ])("M3 with %s", async (_name, fields, said) => {
+    const { target, artifacts } = folders();
+    write(artifacts, "M3", target, fields);
+    expect((await deliver(target, artifacts, ["M3"], {}, "was found but rejected", [VALUE]))("M3")).toContain(`pass artifact for M3 is malformed: ${said}`);
+  });
+
+  it("a stored time that cannot be printed, on the newest pass, on every module at once", async () => {
+    const { target, artifacts } = folders();
+    for (const module of AUDIT_MODULES) write(artifacts, module, target, { generatedAt: unprintable });
+    const row = await deliver(target, artifacts);
+    for (const module of AUDIT_MODULES) {
+      expect(row(module)).toContain(`pass artifact for ${module} has no valid generatedAt timestamp`);
+      expect(row(module)).not.toContain("runner failed");
+    }
+  });
+
+  it("a stored time or summary that cannot be printed, on an earlier or a newest pass that is used", async () => {
+    const { target, artifacts } = folders();
+    for (const module of AUDIT_MODULES) write(artifacts, module, target, { summary: unprintable, priorPasses: [{ pass: "live", generatedAt: unprintable, findings: [] }] });
+    const row = await deliver(target, artifacts, AUDIT_MODULES, {}, false, [VALUE]);
+    for (const module of AUDIT_MODULES) expect(row(module)).not.toContain("runner failed");
+    expect(row("M5")).toContain(`dynamic pass (${AT})`);
+    expect(row("M5")).toContain("live pass (no valid timestamp) [invalid timestamp]");
+  });
+
+  it.each(["generatedAt", "provenance", "falsifier"])("a not-assessed record whose %s cannot be printed", async (field) => {
+    const { target, artifacts } = folders();
+    writeFileSync(join(artifacts, "M2.not-assessed.json"), JSON.stringify({ module: "M2", target, generatedAt: AT, reason: "r", provenance: "MEASURED", falsifier: "npm run build", [field]: unprintable }));
+    const row = (await deliver(target, artifacts, ["M2"], {}, "was found but rejected", [VALUE]))("M2");
+    expect(row).toContain("A not-assessed record was found but rejected: not-assessed record for M2 ");
+    expect(row).not.toContain("runner failed");
+  });
+});
+
+describe("the recorder writes nothing run-audit would refuse (GitLab#3562, GitLab#3565)", () => {
+  it("an incoming pass with a partial finding, leaving the recorded pass as it was", () => {
+    const { target, artifacts } = folders();
+    record(artifacts, "M9", target);
+    const before = readFileSync(join(artifacts, "M9.pass.json"), "utf8");
+    expect(() => writePassArtifact(artifacts, buildPassArtifact({ module: "M9", target, pass: "semantic", generatedAt: AT, findings: [{ id: "x" } as Finding] }))).toThrow("Fields that do not fit: title, ");
+    expect(readFileSync(join(artifacts, "M9.pass.json"), "utf8")).toBe(before);
+  });
+
+  it("a pass beside an earlier one run-audit refuses", () => {
+    const { target, artifacts } = folders();
+    const path = join(artifacts, "M9.pass.json");
+    writeFileSync(path, JSON.stringify({ module: "M9", target, pass: "semantic", generatedAt: AT, findings: [{ id: "x" }] }));
+    const before = readFileSync(path, "utf8");
+    expect(() => record(artifacts, "M9", target)).toThrow("holds an earlier pass run-audit refuses");
+    expect(readFileSync(path, "utf8")).toBe(before);
+    // Recording the same tier again replaces the bad pass, so it is allowed.
+    writePassArtifact(artifacts, buildPassArtifact({ module: "M9", target, pass: "semantic", generatedAt: AT }));
+  });
+
+  it.each([
+    ["a pass", "M2.pass.json", (dir: string, target: string) => record(dir, "M2", target)],
+    ["a not-assessed record", "M2.not-assessed.json", notAssessed],
+  ])("%s through a link that leads nowhere", (_name, file, write) => {
+    const { target, artifacts, other } = folders();
+    const destination = join(other, "outside.json");
+    symlinkSync(destination, join(artifacts, file));
+    expect(() => write(artifacts, target)).toThrow("is a link that could not be followed to a file");
+    expect(existsSync(destination)).toBe(false);
   });
 });
