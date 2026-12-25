@@ -4,6 +4,7 @@ import { esc } from "../../report-template/sections.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { validateFindings, type ReportMeta } from "../findings.js";
 import { toSarif } from "../sarif.js";
+import { dependencyRangeEdge } from "../sbom.js";
 import { checkNonRegistryDependencies, checkUnpinnedDependencies } from "./supply-chain.js";
 
 // The operator accepted that some real camel-case branch names print as `redacted`. The finding's own evidence says why, so the
@@ -39,6 +40,37 @@ describe("the report says why a source part prints as redacted", () => {
     const cut = checkNonRegistryDependencies(deps(["0123456789ab", "cdef0123456789abcdef0123456789abcdef0123"].join("")));
     expect(cut[0]!.evidence).not.toContain(NOTICE);
     expect(checkUnpinnedDependencies([{ manifest: "package.json", name: "left-pad", range: "^1.0.0" }])[0]!.evidence).not.toContain(NOTICE);
+  });
+
+  it("adds nothing when the word is the client's own and nothing was withheld", () => {
+    const commit = "0123456789abcdef".repeat(3).slice(0, 40);
+    for (const range of ["github:redacted/left-pad#main", "github:acme/redacted-utils#v1.0.0", "file:../redacted-logger", `github:redacted/left-pad#${commit}`]) {
+      const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "left-pad", range }]);
+      expect(finding!.evidence, range).toContain("redacted");
+      expect(finding!.dependencyRangeEvidence!.edges[0], range).toMatchObject({ range: expect.stringContaining("redacted") });
+      expect(finding!.evidence, range).not.toContain(NOTICE);
+    }
+    const [nested] = checkNonRegistryDependencies([{ manifest: "packages/redacted-logger/package.json", name: "left-pad", range: source("main") }]);
+    expect(nested!.evidence).toContain("packages/redacted-logger/package.json");
+    expect(nested!.evidence).not.toContain(NOTICE);
+  });
+
+  it("adds nothing when only an owner's name holds the word", () => {
+    for (const [ownerName, direct] of [["fast-redacted", false], ["redacted-logger", true]] as const) {
+      const edge = dependencyRangeEdge({ source: "package-lock.json", format: "package-lock", sourceVersion: "3", ownerPath: "node_modules/owner",
+        ownerName, ownerVersion: "1.0.0", name: "left-pad", range: "^2.0.0", section: "dependencies", direct });
+      const [finding] = checkUnpinnedDependencies([{ manifest: "package.json", name: "left-pad", range: "^2.0.0", edge }]);
+      expect(finding!.dependencyRangeEvidence!.edges[0], ownerName).toMatchObject({ ownerName, redacted: false });
+      expect(finding!.evidence, ownerName).not.toContain(NOTICE);
+    }
+  });
+
+  it("still adds the sentence when something is withheld beside the client's own word", () => {
+    for (const range of [`github:redacted/left-pad#${hiddenBranch}`, "git+https://github.com/example-org/left-pad.git?redacted=1"]) {
+      const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "left-pad", range }]);
+      expect(finding!.dependencyRangeEvidence!.edges[0], range).toMatchObject({ redacted: true });
+      expect(finding!.evidence.endsWith(` ${NOTICE}`), range).toBe(true);
+    }
   });
 
   it("reaches the findings document, the HTML and SARIF, and only when a range is redacted", () => {
