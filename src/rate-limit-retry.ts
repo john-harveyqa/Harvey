@@ -129,7 +129,8 @@ export function glabReader(options: GlabReaderOptions = {}): (path: string) => G
   let lastStart = Number.NEGATIVE_INFINITY;
   return (path) => {
     const early = lastStart + paceSeconds - now();
-    if (early > 0) sleep(early);
+    // Capped: a wall clock set back mid-run would otherwise read as that long a wait.
+    if (early > 0) sleep(Math.min(early, paceSeconds));
     lastStart = now();
     try {
       const out = execFileSync(bin, ["api", path, "--include"], { encoding: "utf8", cwd, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GLAB_SEND_TELEMETRY: "false" } });

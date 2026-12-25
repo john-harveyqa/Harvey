@@ -51,3 +51,31 @@ describe("GitLab reads go through the shared reader (GitLab #3507)", () => {
     expect(sites(planted)).toEqual({ "cli/new-census.ts": 1, "new-fetch.ts": 1 });
   });
 });
+
+// Review finding 314-S1-1: the callers build the argv, so each is bound to the reader's spawn-policy row and an edit
+// there stales the row. The spawn guard alone sees only the reader's own child process.
+const READER = "rate-limit-retry.ts";
+const users = (files: ReadonlyMap<string, string>): string[] => [...files]
+  .filter(([path, text]) => path !== READER && text.split("\n").some((line) => !/^\s*(\/\/|\/?\*)/.test(line) && /\bglab(Json)?Reader\b/.test(line)))
+  .map(([path]) => `src/${path}`);
+
+describe("every caller of the shared reader is an input of its spawn-policy row (GitLab #3507)", () => {
+  it("lists each production file that uses glabReader or glabJsonReader", () => {
+    const policy = JSON.parse(readFileSync(join(SRC, "secret-spawn-policy.json"), "utf8")) as { entries: { path: string; provenance: { inputs: { path: string }[] } }[] };
+    const rows = policy.entries.filter((e) => e.path === `src/${READER}`);
+    expect(rows).toHaveLength(1);
+    const inputs = rows[0]!.provenance.inputs.map((i) => i.path);
+    const callers = users(production());
+    expect(callers).toContain("src/cli/priority-census.ts");
+    expect(callers.filter((path) => !inputs.includes(path)), "add each caller to the inputs of the shared reader's row in src/secret-spawn-policy.json").toEqual([]);
+  });
+
+  it("finds a planted caller under either name, and skips a comment", () => {
+    const planted = new Map([
+      ["cli/a.ts", 'import { glabReader as read } from "../rate-limit-retry.js";\n'],
+      ["cli/b.ts", "const api = glabJsonReader(\"b\");\n"],
+      ["cli/c.ts", "// glabReader in a comment\n"],
+    ]);
+    expect(users(planted)).toEqual(["src/cli/a.ts", "src/cli/b.ts"]);
+  });
+});

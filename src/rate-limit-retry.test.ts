@@ -131,6 +131,16 @@ describe("glabReader (GitLab #3507)", () => {
     expect(slept).toHaveLength(1);
   });
 
+  it("never paces longer than one interval when the clock is set back mid-run", () => {
+    let clock = 5000;
+    const slept: number[] = [];
+    const paced = glabReader({ bin: stubGlab(OK).bin, paceSeconds: PACE_SECONDS, sleep: (s) => { slept.push(s); }, now: () => clock });
+    paced("a");
+    clock -= 3600;
+    paced("b");
+    expect(slept).toEqual([PACE_SECONDS]);
+  });
+
   it("throws the spawn error when glab cannot be started", () => {
     expect(() => glabReader({ bin: join(scratch, "absent") })("projects/1")).toThrow(/ENOENT/);
   });
