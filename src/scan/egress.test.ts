@@ -70,6 +70,7 @@ describe("what the account counts for a lockfile with workspace members", () => 
     "": { name: "probe-root", version: "9.9.9", workspaces: ["packages/*"] },
     "node_modules/@probe-private/alpha": { resolved: "packages/a", link: true },
     "node_modules/beta": { resolved: "packages/beta", link: true },
+    "node_modules/my-beta": { resolved: "packages/beta", link: true },
     "packages/a": { name: "@probe-private/alpha", version: "1.2.3" },
     "packages/beta": { version: "2.5.3" },
   };

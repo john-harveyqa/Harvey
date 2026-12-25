@@ -1493,12 +1493,11 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
             // The slot can hold a credentialed source, and this list is printed in DEP-OSV-00 and SUP-SCOPE-00 (GitLab #2688);
             // reportVersions keeps two sources that print alike apart (509-R1-1).
             const sourceSlots: { name: string; raw: string; where: string }[] = [];
-            const memberName = npmMemberNames(Object.entries(raw.packages));
             for (const [installPath, meta] of Object.entries(raw.packages)) {
               if (!record(meta) || !installPath) continue;
               if (!installPath.includes("node_modules/")) {
                 const version = typeof meta.version === "string" && meta.version ? meta.version : undefined;
-                if (typeof meta.name === "string" || version) workspacePackages.push(packageIdentity(memberName(installPath, meta), version ?? "unresolved"));
+                if (typeof meta.name === "string" || version) workspacePackages.push(packageIdentity(npmMemberName(installPath, meta), version ?? "unresolved"));
                 continue;
               }
               const name = typeof meta.name === "string" ? meta.name : installPath.replace(/^(?:.*\/)?node_modules\//, "");
@@ -1753,16 +1752,18 @@ function berryWorkspaceIdentities(text: string): string[] {
   });
 }
 
-// The name of an npm lockfile entry outside node_modules. npm writes no `name` where it equals the folder's (GitLab
-// #3477), so the link that points at the entry names it, else the folder does.
-function npmMemberNames(entries: readonly [string, unknown][]): (path: string, meta: Record<string, unknown>) => string {
-  const linked = new Map(entries.flatMap(([path, meta]): [string, string][] => record(meta) && meta.link && typeof meta.resolved === "string" ? [[meta.resolved, path.replace(/^(?:.*\/)?node_modules\//, "")]] : []));
-  return (path, meta) => typeof meta.name === "string" ? meta.name : linked.get(path) ?? posix.basename(path);
+// The name of an npm lockfile entry outside node_modules. npm writes no `name` where it equals the folder's, a scope
+// folder included (GitLab #3477), and osv-scanner 2.3.8 names such an entry by that folder. The links pointing at it do
+// not name it: each may be an alias (`"my-beta": "file:packages/beta"`).
+function npmMemberName(path: string, meta: Record<string, unknown>): string {
+  if (typeof meta.name === "string") return meta.name;
+  const scope = posix.basename(posix.dirname(path));
+  return scope.startsWith("@") ? `${scope}/${posix.basename(path)}` : posix.basename(path);
 }
 
 // GitLab #2898: the first-party entries osv-scanner asks osv.dev about beside the registry packages, for the account of
 // what left the machine. MEASURED 2026-12-24 with osv-scanner 2.3.8 against a loopback listener: from a
-// package-lock.json, each entry outside node_modules that states a version, the root excluded (named by npmMemberNames);
+// package-lock.json, each entry outside node_modules that states a version, the root excluded (named by npmMemberName);
 // from a Yarn Berry lockfile, each
 // workspace but the root one (`@workspace:.`).
 function postedWorkspaceIdentities(lockfile: string, text: string): string[] {
@@ -1771,10 +1772,9 @@ function postedWorkspaceIdentities(lockfile: string, text: string): string[] {
   const raw = parseJsonObject(text);
   if (!raw || !record(raw.packages)) return [];
   const entries = Object.entries(raw.packages);
-  const memberName = npmMemberNames(entries);
   return entries.flatMap(([path, meta]) => !path || path.includes("node_modules/") || !record(meta) || typeof meta.version !== "string" || !meta.version
     ? []
-    : [packageIdentity(memberName(path, meta), meta.version)]);
+    : [packageIdentity(npmMemberName(path, meta), meta.version)]);
 }
 
 /** Validate the provider envelope before a permissive parser can turn malformed data into zero. */
