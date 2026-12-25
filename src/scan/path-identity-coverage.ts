@@ -15,10 +15,14 @@
 import type { Finding } from "../findings.js";
 import { SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import type { ContextAlias, LeftOutEntries } from "./mechanical-context.js";
-import { targetPathIdentityProblem } from "./target-path-identity.js";
-import { listedName } from "../withheld-names.js";
+import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
+import { redactorChanges } from "../withheld-names.js";
+import { withheldPath } from "./evidence-label.js";
 
 const SHOWN = 10;
+
+// GitLab #3532: a name that reads as a credential is withheld; `root` is the scanned folder.
+const shownIn = (root: string, path: string): string => (redactorChanges(path) ? withheldPath(root, path) : encodedTargetPath(path));
 
 /** The rows that name the entries `countLeftOut` counts, for a producer's text. */
 export const LEFT_OUT_ROWS = "M1-PATH-00, M1-UNREAD-00, M1-ALIAS-00 or M1-WIDE-00";
@@ -49,7 +53,7 @@ export function leftOutCountNote(unread: number): string {
 export function checkUnadmittedTargetPaths(paths: readonly string[], root = ""): Finding[] {
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN)
-    .map((path) => `${listedName(root, path)} (${targetPathIdentityProblem(path) ?? "refused"})`)
+    .map((path) => `${shownIn(root, path)} (${targetPathIdentityProblem(path) ?? "refused"})`)
     .join("; ");
   const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
   return [{
@@ -82,7 +86,7 @@ export function checkUnassessedAliases(aliases: readonly ContextAlias[], id = "M
   if (aliases.length === 0) return [];
   const listed = [...aliases].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
     // The inventory's reason quotes the name raw; a control character in it would reach the client text, so it is spelled encoded too.
-    .map((alias) => `${listedName(root, alias.path)} (${alias.reason.replaceAll(alias.path, listedName(root, alias.path))})`)
+    .map((alias) => `${shownIn(root, alias.path)} (${alias.reason.replaceAll(alias.path, shownIn(root, alias.path))})`)
     .join("; ");
   const more = aliases.length > SHOWN ? `; and ${aliases.length - SHOWN} more` : "";
   // GitLab #2129: a FIFO or device is not a link, so a row that holds one names it instead of calling it a symbolic link.
@@ -145,7 +149,7 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN).map((path) => {
     const consequence = unreadableConsequence(path);
-    return consequence ? `${listedName(root, path)} (${consequence})` : listedName(root, path);
+    return consequence ? `${shownIn(root, path)} (${consequence})` : shownIn(root, path);
   }).join("; ");
   const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
   const directories = paths.some((path) => path.endsWith("/"));
@@ -187,7 +191,7 @@ export const OVERSIZE_SETTINGS_WORDS = {
 export function checkWideDirectories(directories: readonly { path: string; reason: string }[], id = "M1-WIDE-00", words?: { impact: string }, root = ""): Finding[] {
   if (directories.length === 0) return [];
   const listed = [...directories].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
-    .map((directory) => `${listedName(root, directory.path)} (${directory.reason})`)
+    .map((directory) => `${shownIn(root, directory.path)} (${directory.reason})`)
     .join("; ");
   const more = directories.length > SHOWN ? `; and ${directories.length - SHOWN} more` : "";
   return [{
