@@ -251,7 +251,20 @@ function isTimeout(err: unknown): boolean {
 // report are left as written (verifiedKnipReport, 396-R1-2).
 const held = heldCredentials();
 const redactHeld = (text: string): string => redactSecrets(text, held);
-const excerpt = (text: string, keep: number): string => redactedExcerpt(stripTerminalControls(text), keep, redactHeld, held);
+// Terminal controls in the project's text can split a value, or set one apart from the word beside it, so an excerpt
+// holding them is redacted with the controls removed first and again with them removed after a first pass, and the result
+// that shows less is printed. A held value is searched for as held and with its own controls removed.
+const heldSpellings = [...new Set([...held, ...held.map(stripTerminalControls)])].filter(Boolean);
+const shownLength = (redacted: string): number => redacted.replace(/\[REDACTED[^\]]*\]/g, "").length;
+function redactWindow(window: string): string {
+  const redact = (text: string): string => redactSecrets(text, heldSpellings);
+  const stripped = stripTerminalControls(window);
+  if (stripped === window) return redact(window);
+  const stripFirst = redact(stripped);
+  const redactFirst = redact(stripTerminalControls(redact(window)));
+  return shownLength(stripFirst) < shownLength(redactFirst) ? stripFirst : redactFirst;
+}
+const excerpt = (text: string, keep: number): string => redactedExcerpt(text, keep, redactWindow, heldSpellings);
 // A line of the operator's log that quotes the project's text stays one line.
 const oneLogLine = (line: string): string => line.replaceAll("\n", "\\n");
 

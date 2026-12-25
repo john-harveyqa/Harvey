@@ -209,8 +209,8 @@ describe("the M4 and M5 runners' examined counts (GitLab#3534)", () => {
 
 describe("terminal control characters in project-supplied text are removed from operator log lines", () => {
   const TEXT = "zqstart\x1b[31m\x07\nzqsecond";
-  const stderrOf = (made: Project): string => {
-    const scanned = spawnSync("tools/harvey-tsx", [CLI, made.repo, "--timeout", "60", "--trusted-checkout", "--out", join(made.fixture, "findings.json")], { cwd: REPO_ROOT, env: UNSANDBOXED, encoding: "utf8", timeout: 25_000 });
+  const stderrOf = (made: Project, env: NodeJS.ProcessEnv = UNSANDBOXED): string => {
+    const scanned = spawnSync("tools/harvey-tsx", [CLI, made.repo, "--timeout", "60", "--trusted-checkout", "--out", join(made.fixture, "findings.json")], { cwd: REPO_ROOT, env, encoding: "utf8", timeout: 25_000 });
     expect(scanned.status).toBe(0);
     return scanned.stderr;
   };
@@ -228,5 +228,26 @@ describe("terminal control characters in project-supplied text are removed from 
     const made = project(["zqclientmissing"]);
     write(made.repo, "knip.json", JSON.stringify({ [TEXT]: 1 }));
     expectClean(stderrOf(made), "knip output for");
+  });
+
+  // Made-up values. The key-shaped one is assembled so the file holds no credential-shaped literal.
+  const KEY = ["sk", "live", "ZQMADEUPKEY00000ZQMADEUP"].join("_");
+  const HELD = "zqheld-first-line\r\nzqheld-second-line";
+
+  it.each([
+    ["a held value with its own line ends", HELD, ["zqheld-first-line", "zqheld-second-line"]],
+    ["a held value printed with other line ends", HELD.replace("\r", ""), ["zqheld-first-line", "zqheld-second-line"]],
+    ["a value beside a word and a bell", `zqword\x07${KEY}`, ["ZQMADEUPKEY"]],
+    ["a value beside a word and a carriage return", `zqword\r${KEY}`, ["ZQMADEUPKEY"]],
+    ["a value split by an escape sequence", `${KEY.slice(0, 10)}\x1b[31m${KEY.slice(10)}`, ["sk_live_ZQ", "MADEUPKEY"]],
+  ])("redaction on operator log lines holds when the text contains terminal control characters: %s", (_name, text, parts) => {
+    const made = project(["zqclientmissing"]);
+    write(made.repo, "knip.json", JSON.stringify({ [`zqbefore ${text} zqafter`]: 1 }));
+    const stderr = stderrOf(made, { ...UNSANDBOXED, ZQ_MADE_UP_API_TOKEN: HELD });
+    const line = stderr.split("\n").find((printed) => printed.startsWith("knip output for"));
+    expect(line).toContain("zqbefore");
+    expect(line).toContain("[REDACTED]");
+    for (const part of parts) expect(stderr).not.toContain(part);
+    for (const control of ["\x1b", "\x07", "\r"]) expect(stderr).not.toContain(control);
   });
 });
