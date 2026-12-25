@@ -7,11 +7,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ProbeResult } from "../audit-runner.js";
+import { AUDIT_MODULES } from "../audit-coverage.js";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { runAudit, type ModuleRunner, type ProbeResult, type RunContext } from "../audit-runner.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { plantOverlongFolders } from "../__tests__/client-links.js";
 import { buildHtml } from "../../report-template/render.mjs";
 import type { Finding } from "../findings.js";
+import { probeExec } from "../probe-exec.js";
 import { detectKnipSandbox } from "../scan/knip-sandbox.js";
 import { createQualityScanTestHarness } from "./quality-scan-test-support.js";
 
@@ -204,6 +207,106 @@ describe("the M4 and M5 runners' examined counts (GitLab#3534)", () => {
     expect(stderr.indexOf(TEXT)).toBeGreaterThan(-1);
     expect(stderr.indexOf(TEXT)).toBeLessThan(stderr.lastIndexOf("M4 duplication: "));
     expect(result).toMatchObject({ kind: "examined", unitsExamined: units });
+  });
+});
+
+describe("the M5 examined count is the scopes knip completed over product source (GitLab#3595)", () => {
+  type Tree = Record<string, string>;
+  const manifest = (name: string, extra: object = {}): string => JSON.stringify({ name, private: true, ...extra });
+  const app = (name: string): Tree => ({
+    [`apps/${name}/package.json`]: manifest(name),
+    [`apps/${name}/src/index.ts`]: "export const a = 1;\n",
+    [`apps/${name}/src/orphan.ts`]: "export const orphan = 1;\n",
+  });
+  const MONOREPO: Tree = { "package.json": manifest("m5-3595", { workspaces: ["apps/*"] }), ...app("a"), ...app("b") };
+  const SINGLE: Tree = { "package.json": manifest("m5-3595"), "src/index.ts": "export const a = 1;\n", "src/orphan.ts": "export const orphan = 1;\n" };
+
+  /** The shipping M4 and M5 runners over the real CLIs, through runAudit and the assembled document. */
+  async function assessed(tree: Tree, { sealed, linkedOut, trust = ["--trusted-checkout"] }: { sealed?: string; linkedOut?: string; trust?: string[] } = {}) {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-3595-")));
+    harness.dirs.push(fixture);
+    const repo = join(fixture, "target");
+    for (const [path, text] of Object.entries(tree)) write(repo, path, text);
+    if (sealed) chmodSync(join(repo, sealed), 0o000);
+    // A folder that links out of the project: knip is refused for the workspace that holds it.
+    if (linkedOut) {
+      mkdirSync(join(fixture, "beside"));
+      symlinkSync(join(fixture, "beside"), join(repo, linkedOut), "dir");
+    }
+    const scope = join(fixture, "scope.json");
+    const exec: RunContext["exec"] = async (command, args, options) => {
+      if (args[0] !== "quality-scan") return probeExec(command, args, { ...options, cwd: REPO_ROOT });
+      const scanned = spawnSync("tools/harvey-tsx", [CLI, ...args.slice(1), ...trust, "--scope-out", scope], { cwd: REPO_ROOT, env: UNSANDBOXED, encoding: "utf8", timeout: 25_000 });
+      expect(scanned.status, scanned.stderr).toBe(0);
+      return { ok: true, output: scanned.stdout, stderr: scanned.stderr };
+    };
+    const ctx: RunContext = {
+      targetDir: repo, env: { connected: false, dynamic: false, llm: false }, exists: existsSync, exec, captureDir: fixture,
+      readFindings: (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as Finding[] : []),
+    };
+    const stub = (module: (typeof AUDIT_MODULES)[number]): ModuleRunner => ({ module, producers: [], run: () => ({ status: "ran", detail: `stub ${module}` }) });
+    const result = await runAudit(AUDIT_MODULES.map((module) => (module === "M5" ? AUDIT_RUNNERS.find((runner) => runner.module === module)! : stub(module))), ctx);
+    const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, META);
+    const receipt = (JSON.parse(readFileSync(scope, "utf8")) as { observation: { knip: { completed: string[]; incomplete: string[] } } }).observation.knip;
+    return {
+      row: result.recorded.find((row) => row.module === "M5")!,
+      documentRow: document.coverage!.find((row) => row.module === "M5")!,
+      titles: document.findings.map((finding) => finding.title),
+      receipt,
+    };
+  }
+
+  it("counts one of two workspaces when knip completed one", async () => {
+    const got = await assessed(MONOREPO, { linkedOut: "apps/b/outward" });
+    expect(got.receipt).toMatchObject({ completed: ["apps/a"], incomplete: ["apps/b"] });
+    expect(got.documentRow.status).toBe("partial");
+    expect(got.row.detail).toContain("examined 1 workspace scopes analysed by knip");
+    expect(got.titles).toContain("Unused file: apps/a/src/orphan.ts");
+  });
+
+  it("reads M5 not assessed on a manifest and no source, in the assembled document too", async () => {
+    const got = await assessed({ "package.json": manifest("m5-3595") });
+    expect([got.row.status, got.documentRow.status]).toEqual(["requires-live-run", "requires-live-run"]);
+    expect(got.documentRow.reason).toContain("no JavaScript or TypeScript source for knip");
+    expect(got.documentRow.reason).toContain("[MEASURED; falsifier: pnpm detect-static");
+  });
+
+  // No sandbox and no vouching: knip runs reduced, over the manifest of an app written in another language.
+  it("keeps M5 partial on a Python app with a manifest when knip ran in its reduced tier", async () => {
+    const got = await assessed({ "package.json": manifest("m5-3595", { dependencies: { zqunused: "1.0.0" } }), "app/main.py": "def main():\n    return 1\n" }, { trust: [] });
+    expect([got.row.status, got.documentRow.status]).toEqual(["partial", "partial"]);
+    expect(got.documentRow.reason).toContain("reduced (no-dependencies) tier");
+    expect(got.row.detail).toContain("no JavaScript or TypeScript source for knip");
+    expect(got.titles).toContain("Unused dependencies declared in package.json");
+  });
+
+  // quality-scan reads no file here and the source tier reads the generated one, so M5 is that tier alone.
+  it("reads M5 as its source tier on a manifest and only a generated source file", async () => {
+    const got = await assessed({ "package.json": manifest("m5-3595"), "src/schema.gen.ts": "export const a = 1;\n" });
+    expect([got.row.status, got.documentRow.status]).toEqual(["partial", "partial"]);
+    expect(got.row.detail).toContain("knip tier not assessed");
+    expect(got.row.detail).not.toContain("workspace scopes analysed");
+    expect(got.documentRow.reason).toContain("no eligible JavaScript/TypeScript product sources");
+    expect(got.documentRow.reason).toMatch(/\[MEASURED; falsifier: .*--counts-out.*knipScopes/);
+  });
+
+  // A scope knip reported on without completing is not counted, and its dead-code rows are still delivered.
+  it.skipIf(process.getuid?.() === 0)("keeps the dead-code rows of a single package whose one scope did not complete", async () => {
+    const got = await assessed({ ...SINGLE, "src/sealed.ts": "export const b = 1;\n" }, { sealed: "src/sealed.ts" });
+    expect(got.receipt).toMatchObject({ completed: [], incomplete: ["(repo root)"] });
+    expect(got.row.detail ?? "").not.toContain("workspace scopes analysed");
+    expect(got.row.reason).toContain("no knip scope is counted as examined");
+    expect(got.row.reason).toContain("the audit could not read this file");
+    expect(got.titles).toContain("Unused file: src/orphan.ts");
+  });
+
+  it.each([
+    ["a complete monorepo", MONOREPO, 2],
+    ["a single package", SINGLE, 1],
+  ])("counts every scope of %s", async (_name, tree, scopes) => {
+    const got = await assessed(tree);
+    expect(got.row.detail).toContain(`examined ${scopes} workspace scopes analysed by knip`);
+    expect(got.titles.filter((title) => title.startsWith("Unused file"))).toHaveLength(scopes);
   });
 });
 
