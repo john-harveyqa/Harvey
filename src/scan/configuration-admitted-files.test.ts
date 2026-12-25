@@ -1,11 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
 import { checkUnanalysedLanguages } from "./language-coverage.js";
+import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
+import { countLeftOut } from "./path-identity-coverage.js";
+import { resolveScanScope } from "./scan-scope.js";
 import { checkUnassessedSfcFiles } from "./sfc-coverage.js";
 import { checkOpenSignupConfig, inferAuthMethodsFromSource } from "./supabase-static.js";
 
@@ -133,6 +136,97 @@ describe("GitLab #2117: a configuration producer answers alike from a directory 
     expect(checkUnanalysedLanguages(context)[0]!.evidence).toContain("Python (1 file, e.g. worker/app.py)");
     expect(checkUnassessedSfcFiles(root)[0]!.evidence).toContain("Vue (2 files");
     expect(checkUnassessedSfcFiles(context)[0]!.evidence).toContain("Vue (1 file, e.g. web/Card.vue)");
+  });
+
+  // A reader that found no email sign-in may say the project does not use it only when it read every source it selects.
+  describe("a sign-in method with no evidence, while a source was not read", () => {
+    const oauth = "export const s = (c: any) => c.auth.signInWithOAuth({});\n";
+    const email = "export const s = (c: any) => c.auth.signInWithPassword({});\n";
+    const project = { "package.json": JSON.stringify({ name: "fixture" }), "supabase/config.toml": "[auth.email]\nenable_confirmations = false\n" };
+    const NOT_ENABLED = "is not enabled on this project";
+    const NOT_CONFIRMED = "Harvey could not confirm whether email authentication is enabled";
+
+    // The seam a scan uses: the scope's copy, the context over it, and the configuration registry.
+    const emailRow = (root: string): Finding => {
+      const scope = resolveScanScope(root, { skipUnreadable: true, leaveOutWideDirectories: true });
+      const context = new MechanicalScanContext(scope.scanDir, scope);
+      try {
+        return runRegisteredConfigurationDetectors({ context }).findings.find((finding) => finding.id === "SB-EMAIL-CONFIRM-OFF")!;
+      } finally {
+        context.dispose();
+        scope.cleanup();
+      }
+    };
+
+    it("is unconfirmed when the only email call is in a declined file beside an admitted OAuth call", () => {
+      const root = planted({ ...project, "src/b.ts": oauth, [`src/login${DECLINED}.ts`]: email });
+      expect(inferAuthMethodsFromSource(contextOf(root))).toEqual({ email: undefined, phone: undefined });
+      const row = emailRow(root);
+      expect(row.impact).not.toContain(NOT_ENABLED);
+      expect(row.impact).toContain(NOT_CONFIRMED);
+      expect(row.evidence).toContain("did not read 1 path that holds or could lead to JavaScript/TypeScript source");
+      expect(row.severity).toBe("Info");
+    });
+
+    it("is in use when the same call is in a file with an ordinary name", () => {
+      const root = planted({ ...project, "src/b.ts": oauth, "src/login.ts": email });
+      const row = emailRow(root);
+      expect(row.severity).toBe("Medium");
+      expect(row.evidence).not.toContain("did not read");
+    });
+
+    it("is still not in use when what was declined is no source the reader selects", () => {
+      const root = planted({ ...project, "src/b.ts": oauth, [`docs/notes${DECLINED}.md`]: "x\n", [`node_modules/dep/a${DECLINED}.js`]: email });
+      const context = contextOf(root);
+      expect(context.unadmittedPaths).toHaveLength(2);
+      expect(inferAuthMethodsFromSource(context)).toEqual({ email: false, phone: false });
+      const row = emailRow(root);
+      expect(row.impact).toContain(NOT_ENABLED);
+      expect(row.evidence).not.toContain("did not read");
+    });
+
+    it("is unconfirmed when a source is reached only by a link out of the target", () => {
+      const outside = planted({ "login.ts": email });
+      const root = planted({ ...project, "src/b.ts": oauth });
+      symlinkSync(join(outside, "login.ts"), join(root, "src/login.ts"));
+      const row = emailRow(root);
+      expect(row.impact).toContain(NOT_CONFIRMED);
+      expect(row.evidence).toContain("did not read 1 path");
+    });
+
+    it.each([
+      ["an unreadable source", { unreadablePaths: ["src/login.ts"] }, 1],
+      ["an unreadable folder", { unreadablePaths: ["src/auth/"] }, 1],
+      ["an unreadable file of another kind", { unreadablePaths: ["notes.md"] }, 0],
+      ["an unreadable skipped folder", { unreadablePaths: ["node_modules/"] }, 0],
+      ["a folder too wide to list", { wideDirectories: [{ path: "src/pages/", reason: "wide" }] }, 1],
+      ["the target root too wide to list", { wideDirectories: [{ path: "./", reason: "wide" }] }, 1],
+      ["a link that may lead to a folder", { unassessedAliases: [{ path: "shared", reason: "outside" }] }, 1],
+      ["a link standing for a skipped folder", { unassessedAliases: [{ path: "node_modules", reason: "outside" }] }, 0],
+      ["a FIFO with a source name", { unassessedAliases: [{ path: "src/a.ts", reason: "FIFO", kind: "special-file" as const }] }, 1],
+      ["a FIFO with another name", { unassessedAliases: [{ path: "src/pipe", reason: "FIFO", kind: "special-file" as const }] }, 0],
+      ["one source listed as unreadable and as declined", { unreadablePaths: ["src/a.ts"], unadmittedPaths: ["src/a.ts"] }, 1],
+    ])("counts %s", (_name, left, expected) => {
+      const record = { unadmittedPaths: [], unreadablePaths: [], unassessedAliases: [], wideDirectories: [], ...left };
+      expect(countLeftOut(record, { selects: (name) => name.endsWith(".ts"), skips: (segment) => segment === "node_modules" })).toBe(expected);
+    });
+  });
+
+  // The two coverage rows state a share; a declined file is in neither side of it, so the row says so and does not say M1 stays assessed.
+  it.each([
+    ["checkUnanalysedLanguages", checkUnanalysedLanguages, "py", "print('x')\n"],
+    ["checkUnassessedSfcFiles", checkUnassessedSfcFiles, "vue", "<template><div/></template>\n"],
+  ] as const)("%s says its share leaves out what was not read", (_name, run, extension, text) => {
+    const sources = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`src/f${index}.ts`, "export const x = 1;\n"]));
+    const files = { "package.json": "{}", ...sources, [`worker/a.${extension}`]: text };
+    const whole = run(contextOf(planted(files)))[0]!;
+    expect(whole.coverageClass).toBe("method-limit");
+    expect(whole.impact).toContain("so M1 stays assessed");
+    expect(whole.evidence).not.toContain("not read and");
+    const declined = Object.fromEntries(Array.from({ length: 2 }, (_, index) => [`worker/b${index}${DECLINED}.${extension}`, text]));
+    const partial = run(contextOf(planted({ ...files, ...declined })))[0]!;
+    expect(partial.evidence).toContain("2 paths that hold or could lead to such source were not read and are in none of them");
+    expect(partial.impact).not.toContain("M1 stays assessed");
   });
 
   it("answers nothing from a context whose target has no Supabase configuration", () => {

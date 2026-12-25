@@ -31,13 +31,17 @@ import { isUsingTrueGated, policyReviewFindings, type LivePolicy, type TenancyMo
 import { reviewFinding } from "../review-tier.js";
 import { mechanicalFinding } from "./common.js";
 import { gateOnAuthMethod, type AuthMethods } from "./supabase-config.js";
-import type { AdmittedFiles } from "./mechanical-context.js";
+import type { AdmittedFiles, LeftOutEntries } from "./mechanical-context.js";
+import { countLeftOut, LEFT_OUT_ROWS } from "./path-identity-coverage.js";
 import { blankBlockComments, squeezeBlanks } from "./sql-linear.js";
 import { bypassRlsRoles, executeGrantLookup, quoteIdentifier, storageBucketInserts } from "./supabase-sql-statements.js";
 
 // What the SQL checks read: a directory they list themselves (a direct caller with no scan context),
 // or a mechanical scan context's admitted files (GitLab #2116).
 type SqlTarget = string | AdmittedFiles;
+
+// What the sign-in reader takes: it also answers from what it did not find, so it needs the context's record of what was left out.
+type AuthTarget = string | (AdmittedFiles & LeftOutEntries);
 
 // #611 — the schema qualifier is OPTIONAL. A no-code Table-Editor export (Lovable/Bolt/v0) emits
 // bare `create table workspaces` — public is the implicit default schema — so requiring the literal
@@ -1206,7 +1210,7 @@ function readSupabaseConfig(target: SqlTarget): string | undefined {
 // only under [auth.email], so the [auth.sms]/[auth.mfa] siblings (where these keys are normal and
 // carry different meaning) are not flagged. Review tier: whether open signup / no-confirm is a defect
 // depends on product intent (a deliberately frictionless-signup product is legitimate) — confirm.
-export function checkOpenSignupConfig(target: SqlTarget, authMethods?: AuthMethods): Finding[] {
+export function checkOpenSignupConfig(target: AuthTarget, authMethods?: AuthMethods): Finding[] {
   const config = readSupabaseConfig(target);
   if (config === undefined) return [];
 
@@ -1240,6 +1244,8 @@ export function checkOpenSignupConfig(target: SqlTarget, authMethods?: AuthMetho
       // #671 — email confirmation only matters if the email provider is actually used. When the
       // caller supplies inferred auth methods and the app is OAuth/OTP-only (email off), reframe this
       // to a conditional note rather than an asserted Medium.
+      const unread = authMethods && authMethods.email === undefined ? unreadAuthSources(target) : 0;
+      const unreadNote = unread === 0 ? "" : ` This run did not read ${unread} path${unread === 1 ? "" : "s"} that hold${unread === 1 ? "s" : ""} or could lead to JavaScript/TypeScript source, so an email sign-in call there was not seen (listed in ${LEFT_OUT_ROWS}).`;
       const input = {
         id: "SB-EMAIL-CONFIRM-OFF",
         title: "Email confirmation disabled ([auth.email] enable_confirmations = false)",
@@ -1247,7 +1253,7 @@ export function checkOpenSignupConfig(target: SqlTarget, authMethods?: AuthMetho
         category: "Supabase config",
         taxonomy: "Email confirmation disabled",
         location: `supabase/config.toml:${i + 1}`,
-        evidence: `[auth.email] sets enable_confirmations = false — accounts authenticate without proving ownership of the email address.`,
+        evidence: `[auth.email] sets enable_confirmations = false — accounts authenticate without proving ownership of the email address.${unreadNote}`,
         impact: "Signups are effectively auto-confirmed: an attacker can register accounts against emails they do not control (mass fake-account signup, account-takeover setups). The static twin of the live mailer_autoconfirm=true check.",
         fix: "Set enable_confirmations = true so a signup must confirm the email before the account is usable.",
         precisionTier: "review" as const,
@@ -1266,7 +1272,9 @@ export function checkOpenSignupConfig(target: SqlTarget, authMethods?: AuthMetho
 //   - supabase/config.toml provider toggles: [auth.email] enable_signup = true → email configured;
 //     [auth.sms] enable_signup = true → phone; [auth.external.<x>] enabled = true → OAuth.
 // A method is `false` (→ conditional framing) only when there IS auth evidence but none for that
-// method (an OAuth/OTP-only app, the ATC shape); with no auth evidence at all it stays `undefined`.
+// method (an OAuth/OTP-only app, the ATC shape); with no auth evidence at all it stays `undefined`, and
+// so it does while the scan context left out a source this reader would have read (GitLab #2117): the
+// call may be there.
 const AUTH_SKIP_DIRS = new Set(["node_modules", ".git", ".next", "dist", "build", "coverage"]);
 const AUTH_SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 const EMAIL_CALL = /\bsignInWithPassword\b|\bresetPasswordForEmail\b|\bsignUp\s*\([^)]*password|\bsignInWithOtp\s*\(\s*\{[^}]*\bemail\b/i;
@@ -1302,7 +1310,11 @@ function scanSourceAuthSignals(target: SqlTarget): { email: boolean; phone: bool
   return signals;
 }
 
-export function inferAuthMethodsFromSource(target: SqlTarget): AuthMethods {
+function unreadAuthSources(target: AuthTarget): number {
+  return typeof target === "string" ? 0 : countLeftOut(target, { selects: (name) => AUTH_SOURCE_EXT.test(name), skips: (segment) => AUTH_SKIP_DIRS.has(segment) });
+}
+
+export function inferAuthMethodsFromSource(target: AuthTarget): AuthMethods {
   const src = scanSourceAuthSignals(target);
 
   const toml = readSupabaseConfig(target) ?? "";
@@ -1314,9 +1326,11 @@ export function inferAuthMethodsFromSource(target: SqlTarget): AuthMethods {
   const phoneInUse = src.phone || phoneConfig;
   const anyEvidence = emailInUse || phoneInUse || src.oauth || oauthConfig;
 
+  const notFound = anyEvidence && unreadAuthSources(target) === 0 ? false : undefined;
+
   return {
-    email: emailInUse ? true : anyEvidence ? false : undefined,
-    phone: phoneInUse ? true : anyEvidence ? false : undefined,
+    email: emailInUse ? true : notFound,
+    phone: phoneInUse ? true : notFound,
   };
 }
 

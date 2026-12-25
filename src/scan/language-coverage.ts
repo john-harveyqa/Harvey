@@ -17,7 +17,8 @@ import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import { SOURCE_FILE as ANALYSED_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { proportionateGap } from "./common.js";
-import type { AdmittedFiles } from "./mechanical-context.js";
+import type { AdmittedFiles, LeftOutEntries } from "./mechanical-context.js";
+import { countLeftOut, leftOutCountNote } from "./path-identity-coverage.js";
 
 // Server-side languages a second service in a multi-tenant repo is plausibly written in. Extension
 // → display name; anything else (including .js/.ts, which M1 does analyse) is ignored.
@@ -89,7 +90,7 @@ function countUnanalysedLanguages(target: string | AdmittedFiles): { byLanguage:
   return { byLanguage, analysedCount };
 }
 
-export function checkUnanalysedLanguages(target: string | AdmittedFiles): Finding[] {
+export function checkUnanalysedLanguages(target: string | (AdmittedFiles & LeftOutEntries)): Finding[] {
   const { byLanguage, analysedCount } = countUnanalysedLanguages(target);
   if (byLanguage.size === 0) return [];
 
@@ -100,6 +101,7 @@ export function checkUnanalysedLanguages(target: string | AdmittedFiles): Findin
   const unanalysed = ranked.reduce((sum, [, hit]) => sum + hit.files, 0);
   const gap = proportionateGap(unanalysed, analysedCount + unanalysed, "source files M1 recognises (the JavaScript/TypeScript files it reads and the files in the languages above)", (shown) => `${unanalysed} of the ${analysedCount + unanalysed} source files M1 recognises (the JavaScript/TypeScript files it reads and the files in the languages above) are in a language it has no tenant-isolation rules for (${shown}%)`);
   const method = gap.coverageClass === "method-limit";
+  const unread = typeof target === "string" ? 0 : countLeftOut(target, { selects: (name) => UNANALYSED_LANGUAGES[extname(name)] !== undefined || ANALYSED_FILE.test(name), skips: (segment) => EXCLUDED_DIR.test(segment) });
   const named = method ? ` The files: ${ranked.map(([lang, hit]) => `${lang} (${hit.paths.join(", ")})`).join("; ")}.` : "";
   return [
     {
@@ -115,9 +117,9 @@ export function checkUnanalysedLanguages(target: string | AdmittedFiles): Findin
       location: "(repo-wide)",
       status: "Open",
       coverageClass: gap.coverageClass,
-      evidence: `Source files in languages M1 cannot analyse were found in the target: ${summary}. ${gap.sentence}${named} Harvey's tenant-isolation rules are JavaScript/TypeScript-only (every custom semgrep rule declares \`languages: [javascript, typescript]\`, and the tenant-scope AST detectors parse TypeScript). The third-party packs Harvey also runs (p/owasp-top-ten, p/secrets, p/security-audit) cover some of these languages for generic issues, but none of them is tenant-isolation aware.`,
+      evidence: `Source files in languages M1 cannot analyse were found in the target: ${summary}. ${gap.sentence}${leftOutCountNote(unread)}${named} Harvey's tenant-isolation rules are JavaScript/TypeScript-only (every custom semgrep rule declares \`languages: [javascript, typescript]\`, and the tenant-scope AST detectors parse TypeScript). The third-party packs Harvey also runs (p/owasp-top-ten, p/secrets, p/security-audit) cover some of these languages for generic issues, but none of them is tenant-isolation aware.`,
       impact: method
-        ? "M1 ran its tenant-isolation checks over the JavaScript/TypeScript source; its rules do not read these languages, so they do not establish whether code in these files filters its queries by tenant. A service in one of these languages that queries the same tables bypasses RLS with exactly the same effect as a broken policy, so the absence of M1 findings for these files is not a statement that they are scoped. The share is within the bounds, so M1 stays assessed and this row names where to look."
+        ? `M1 ran its tenant-isolation checks over the JavaScript/TypeScript source; its rules do not read these languages, so they do not establish whether code in these files filters its queries by tenant. A service in one of these languages that queries the same tables bypasses RLS with exactly the same effect as a broken policy, so the absence of M1 findings for these files is not a statement that they are scoped. ${unread === 0 ? "The share is within the bounds, so M1 stays assessed" : "The share of what was read is within the bounds, so this row does not lower M1"} and this row names where to look.`
         : "A service in one of these languages that queries the same tables bypasses RLS with exactly the same effect as a broken policy — and it was NOT assessed for tenant scoping. Recorded so the absence of M1 findings for this code reads as 'not assessed', not 'assessed and clean'. The share is above a bound, so M1 reads partial.",
       fix: "Review data access in these files by hand: every query must filter on the tenant/owner column, and any service-role/superuser database credential used from them must not be reachable by user input.",
       value: 1,

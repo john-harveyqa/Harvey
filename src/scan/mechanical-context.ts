@@ -194,6 +194,9 @@ function migrationOrder(path: string): number {
  */
 export type AdmittedFiles = Pick<MechanicalScanContext, "paths" | "readAdmittedText" | "admittedFileSize">;
 
+/** The context's record of what it left out of `paths`, for a producer that concludes something from what it did not find (GitLab #2117). */
+export type LeftOutEntries = Pick<MechanicalScanContext, "unadmittedPaths" | "unreadablePaths" | "unassessedAliases" | "wideDirectories">;
+
 /** An entry the scan did not follow or open; `special-file` marks a FIFO or device, which M1-ALIAS-00 must not call a link (GitLab #2129). */
 export type ContextAlias = UnassessedAlias;
 
