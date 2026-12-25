@@ -138,7 +138,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function supabaseStandUp({ target, artifacts }: { target: string; artifacts: string }, reversed: boolean, safeScope: { allowDestructive?: boolean } = {}): void {
+function supabaseStandUp({ target, artifacts }: { target: string; artifacts: string }, reversed: boolean, safeScope: { allowDestructive?: boolean } = {}, requestTimeoutMs?: number): void {
   const read = readRepoLayout(target);
   const layout = reversed ? { ...read, migrationDirs: [...read.migrationDirs].reverse() } : read;
   runMultiProjectDynamicValidation({
@@ -146,7 +146,7 @@ function supabaseStandUp({ target, artifacts }: { target: string; artifacts: str
     layout,
     artifactsDir: artifacts,
     now: () => new Date(NOW).toISOString(),
-    makeProject: (_project, plan) => createLiveStandUp({ plan, installBound: { target, checkoutRoot: undefined }, safeScope }),
+    makeProject: (_project, plan) => createLiveStandUp({ plan, installBound: { target, checkoutRoot: undefined }, safeScope, ...(requestTimeoutMs ? { requestTimeoutMs } : {}) }),
   });
 }
 
@@ -265,10 +265,11 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
   });
 
   // An app on loopback that accepts everything, so the real probes prove findings. `asked` is the paths it was sent.
-  async function acceptingApp(): Promise<{ stop: () => void; asked: () => string }> {
+  // A request whose `METHOD path` holds one of `silent` gets no response at all.
+  async function acceptingApp(silent: readonly string[] = []): Promise<{ stop: () => void; asked: () => string }> {
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    const script = 'const state={};require("http").createServer((q,r)=>{const b=[];q.on("data",(d)=>b.push(d));q.on("end",()=>{console.log(q.url);let sent={};try{sent=JSON.parse(Buffer.concat(b))}catch{}Object.assign(state,sent);r.writeHead(200,{"content-type":"application/json"});const row={...state,id:"1"};r.end(JSON.stringify(q.url.startsWith("/rest/v1/")?[row]:{...sent,id:"1",key:"k"}))})}).listen(3000,"127.0.0.1",()=>console.log("listening"))';
-    const server = actual.spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+    const script = 'const state={};require("http").createServer((q,r)=>{const b=[];q.on("data",(d)=>b.push(d));q.on("end",()=>{console.log(q.url);if(process.argv.slice(1).some((s)=>(q.method+" "+q.url).includes(s)))return;let sent={};try{sent=JSON.parse(Buffer.concat(b))}catch{}Object.assign(state,sent);r.writeHead(200,{"content-type":"application/json"});const row={...state,id:"1"};r.end(JSON.stringify(q.url.startsWith("/rest/v1/")?[row]:{...sent,id:"1",key:"k"}))})}).listen(3000,"127.0.0.1",()=>console.log("listening"))';
+    const server = actual.spawn(process.execPath, ["-e", script, ...silent], { stdio: ["ignore", "pipe", "inherit"] });
     let asked = "";
     server.stdout!.on("data", (data) => { asked += String(data); });
     await new Promise((resolve, reject) => { server.on("error", reject); server.stdout!.once("data", resolve); });
@@ -323,6 +324,37 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
       for (const path of ["/api/upload/:(withheld folder 1: its name reads as a credential)", "/api/admin/:(withheld folder 1: its name reads as a credential)*"]) {
         expect(JSON.stringify(findings)).toContain(path);
       }
+    } finally {
+      served.stop();
+    }
+  });
+
+  // GitLab #3638 — the confirmation of a hung route used to carry its path in argv, where the argv rail refused a held value
+  // and the refusal ended the whole dynamic run.
+  it("a hung route whose folder is named after a held value is confirmed with the value kept out of every argv", async () => {
+    const held = ["dummy", "anon", "key"].join("-");
+    const served = await acceptingApp([`GET /api/coupon/${held}`, `POST /api/upload/${held}`]);
+    try {
+      realModes = ["verify", "upload-attack", "confirm-route"];
+      const route = "export async function GET() { return Response.json([]); }\nexport async function POST() { return Response.json({}); }\n";
+      const tree = linkedTree({
+        "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }),
+        ...Object.fromEntries([`coupon/${held}`, `upload/${held}`, "upload/open", "admin/open"].map((name) => [`app/api/${name}/route.ts`, route])),
+        "supabase/schema.sql": SCHEMA,
+      });
+      vi.mocked(execFileSync).mockClear();
+      const findings = await deliver(tree, false, [held], (audited, reversed) => supabaseStandUp(audited, reversed, { allowDestructive: true }, 1000));
+      const hung = findings.filter((f) => f.id.startsWith("M2-APP-ROUTE-HANG"));
+      expect(hung.map((f) => f.title)).toContainEqual(expect.stringContaining("/api/coupon/(withheld folder 1: its name reads as a credential) did not send a response"));
+      // The other routes' results are still delivered.
+      for (const id of ["M2-APP-BFLA-ADMIN", "M2-UPLOAD-DISGUISED-TYPE"]) expect(findings.some((f) => f.id.startsWith(id)), id).toBe(true);
+      expect(evidenceOf(findings, "M2-UPLOAD-COVERAGE")).toContain("no answer in time from upload route(s) /api/upload/(withheld folder 1: its name reads as a credential)");
+      const argvs = vi.mocked(execFileSync).mock.calls.map(([cmd, args]) => [cmd, ...(args as string[])].join(" "));
+      expect(argvs.filter((argv) => argv.includes("--mode=confirm-route"))).not.toEqual([]);
+      expect(argvs.filter((argv) => argv.includes(held))).toEqual([]);
+      // The confirmation went to the folder as it is named.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(served.asked().split("\n").filter((line) => line === `/api/coupon/${held}`).length).toBeGreaterThan(1);
     } finally {
       served.stop();
     }

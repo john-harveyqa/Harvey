@@ -1972,7 +1972,7 @@ export interface LicenseScope {
   /** Measured: the target holds no lockfile at all (GitLab#3216); absent when one is there, whether or not it was read. */
   lockfileAbsent?: true;
   /** #1232 — how the DECLARED half of the scope was resolved, so a monorepo can say so. */
-  declaredFrom: { manifests: number; source: string; unresolvedGlobs: string[]; unreadable: string[] };
+  declaredFrom: { manifests: number; source: string; unresolvedGlobs: string[]; unreadable: string[]; declarationUnread?: true; treeSearch?: true };
 }
 
 // #1213: the candidate set for checkLicenseCompliance, from the same parse the SBOM uses — so the
@@ -2186,6 +2186,8 @@ export function licenseScope(dir: string, judgeEmpty = true): LicenseScope {
       source: workspace.source,
       unresolvedGlobs: workspace.unresolvedGlobs,
       unreadable: workspace.unreadable,
+      declarationUnread: workspace.declarationUnread,
+      treeSearch: workspace.treeSearch,
     },
   };
 }

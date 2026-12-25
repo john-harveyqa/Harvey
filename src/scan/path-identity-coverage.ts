@@ -13,6 +13,7 @@
 // TOUCHES: src/scan/target-path-identity.ts, src/scan/mechanical-context.ts
 
 import type { Finding } from "../findings.js";
+import { SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import type { ContextAlias, LeftOutEntries } from "./mechanical-context.js";
 import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
 
@@ -139,7 +140,7 @@ function unreadableConsequence(path: string): string | undefined {
 // `id` keeps the row unique per producer, as detectUnwalkableSourceFindings does: the mechanical scan writes
 // M1-UNREAD-00 and detect-static, which builds its own scope copy, writes M1-UNREAD-STATIC-00 (GitLab #2152).
 // `words` lets a producer that reads the target in place (quality-scan, GitLab #2499) say so instead of describing a copy.
-export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-00", words?: { evidenceLead: string; impact: string }): Finding[] {
+export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-00", words?: { evidenceLead: string; impact: string; fix?: string }): Finding[] {
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN).map((path) => {
     const consequence = unreadableConsequence(path);
@@ -162,13 +163,21 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
     status: "Open",
     evidence: `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system did not let it read these paths (access was refused, or a path is longer than the system allows), so they were left out of the copy:"} ${listed}${more}.`,
     impact: words?.impact ?? "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a directory it could not list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.",
-    fix: "Grant the audit read access to these paths (for example `chmod u+r`), or shorten a path that is longer than the system allows, then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
+    fix: words?.fix ?? "Grant the audit read access to these paths (for example `chmod u+r`), or shorten a path that is longer than the system allows, then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
     value: 1,
     ease: 4,
     safety: 5,
     mechanical: true,
   }];
 }
+
+// GitLab #3428: what M1-UNREAD-SIZE-00 says in place of the permission words, for a settings file over the bound that
+// every reader in src/fs-walk.ts refuses it at.
+export const OVERSIZE_SETTINGS_WORDS = {
+  evidenceLead: `The checks that read package-manager settings stop at ${SETTINGS_FILE_BYTE_LIMIT / (1024 * 1024)} MiB a file. These files are larger, so those checks did not read them:`,
+  impact: "What these files set was not assessed, so an absence of findings that depend on those settings is not a clean result.",
+  fix: "Reduce each file to the settings it needs, then rerun the audit; or review its settings by hand.",
+};
 
 // GitLab #1440 (operator ruling 2026-12-10) — the over-wide half. The scratch copy reads each directory no further than
 // the per-directory enumeration bound (DIRECTORY_ENTRY_LIMIT, src/fs-walk.ts) and leaves a wider one out instead of

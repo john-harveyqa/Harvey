@@ -28,7 +28,7 @@ import {
   STYLESHEET_FILE,
   type SourceInventoryScope,
 } from "../detectors/load-sources.js";
-import { isUnreadablePathError, readFileInside, readRecursiveSafe, realPathUnanswered, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { isSettingsFile, isUnreadablePathError, readFileInside, readRecursiveSafe, realPathUnanswered, RefusedTargetFileError, SETTINGS_FILE_BYTE_LIMIT, statSafe } from "../fs-walk.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
@@ -268,6 +268,8 @@ export class MechanicalScanContext {
   readonly unreadablePaths: readonly string[];
   /** Directories wider than the per-directory bound, which the scan scope left out, named by M1-WIDE-00 (GitLab #1440). */
   readonly wideDirectories: readonly WideDirectory[];
+  /** Admitted settings files over the byte bound, which the constructor does not read, named by M1-UNREAD-SIZE-00 (GitLab #3428). */
+  readonly oversizeSettingsFiles: readonly string[];
   readonly pathAliases: ReturnType<typeof collectPathAliases>;
   /** JS/TS files too deeply nested for the in-process tree walks: in no source view, named by MECH-DEEP-NESTING-00 (GitLab #2020). */
   readonly unwalkableSources: readonly UnwalkableSource[];
@@ -328,9 +330,14 @@ export class MechanicalScanContext {
     const inventory: SourceInput[] = [];
     const identityInputs: SourceInput[] = [];
     const unreadClassBearing: string[] = [];
+    const oversizeSettings: string[] = [];
     for (const path of paths) {
       const stat = statOf(path);
       if (!stat?.isFile()) continue;
+      if (isSettingsFile(path) && stat.size > SETTINGS_FILE_BYTE_LIMIT) {
+        oversizeSettings.push(path);
+        continue;
+      }
       const name = basename(path);
       const sourceFile = WALK_SOURCE.test(name) || SOURCE_FILE.test(name) || IDENTIFIED_SOURCE_FILE.test(name) || CONFIG_FILE.test(name) || SQL_FILE.test(name) || PRISMA_SCHEMA.test(path)
         || STYLESHEET_FILE.test(name) || MARKUP_FILE.test(name);
@@ -356,6 +363,7 @@ export class MechanicalScanContext {
     this.unassessedAliases = Object.freeze([...(options.unassessedAliases ?? []), ...refused].map((alias) => Object.freeze({ ...alias })));
     this.unreadablePaths = Object.freeze([...new Set([...(options.unreadablePaths ?? []), ...unreadable])].sort());
     this.wideDirectories = Object.freeze((options.wideDirectories ?? []).map((row) => Object.freeze({ ...row })));
+    this.oversizeSettingsFiles = Object.freeze(oversizeSettings);
     // A path the process could not read, one beneath a directory it could not list, or one refused when it was opened
     // is not admitted: no detector may read it, and M1-UNREAD-00 or M1-ALIAS-00 names it instead.
     const admitted = paths.filter((path) => !refused.some((entry) => entry.path === path)
