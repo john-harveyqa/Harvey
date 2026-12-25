@@ -22,7 +22,7 @@ import type { ProductionProducerBinding } from "./effectiveness-schema.js";
 import { assertUniqueProducerExecutionReceipts, type CommandExecutionReceipt, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
-import { findUndeclaredPackages, leftOutFolderNames } from "./workspaces.js";
+import { declarationNotUsed, findUndeclaredPackages, leftOutFolderNames } from "./workspaces.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
@@ -206,8 +206,17 @@ function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], left
     const into = pkg.parent === undefined ? "inside no enumerated package" : `folded into ${pkg.parent === "root" ? "the root package" : `\`${printedTreeName(pkg.parent, held)}\``}`;
     return `\`${printedTreeName(pkg.dir, held)}/\` (${pkg.lockfile}, ${into})`;
   };
+  // GitLab#3428: a declaration that was not used says nothing about what it includes.
+  if (folded.declarationUnread) {
+    const notUsed = declarationNotUsed(folded.treeSearch);
+    sentences.push(`${notUsed.charAt(0).toUpperCase()}${notUsed.slice(1)}.`);
+    downgrades = true;
+  }
   if (rows.length) {
-    sentences.push(`Not enumerated as ${rows.length === 1 ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it: ${listed(rows, entry)}.`);
+    const own = folded.declarationUnread
+      ? `${rows.length === 1 ? "a target of its own, although it has" : "targets of their own, although each has"} its own package.json and lockfile`
+      : `${rows.length === 1 ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it`;
+    sentences.push(`Not enumerated as ${own}: ${listed(rows, entry)}.`);
   }
   if (leftOut.length) {
     sentences.push(`Not enumerated as ${leftOut.length === 1 ? "a target of its own, although it has" : "targets of their own, although each has"} its own package.json and lockfile, because Harvey's search for undeclared packages leaves out, by name, the folders ${leftOutFolderNames().join(", ")} and any folder whose name starts with a dot: ${listed(leftOut, entry)}.`);

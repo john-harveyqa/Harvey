@@ -6,9 +6,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
+import { AUDIT_MODULES, type EngagementEnv } from "../audit-coverage.js";
 import { assembleEngagementDocument } from "../audit-report.js";
+import { runAudit, type ModuleRunner, type ProbeResult, type RunContext } from "../audit-runner.js";
 import type { ReportMeta } from "../findings.js";
 import { readFileInside, readRegularFileText, RefusedTargetFileError, SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
+import { discoverTargets } from "../pentest/targets.js";
+import { collectWorkspaceManifests } from "../workspaces.js";
 import { inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
 import type * as Secrets from "./secrets.js";
 
@@ -108,5 +112,87 @@ describe("an oversized settings file is not read and is disclosed (GitLab #3428)
   it("settings files at the bound draw no row", async () => {
     const findings = await runMechanicalScan({ dir: target({ ".npmrc": padded("a=1", SETTINGS_FILE_BYTE_LIMIT) }), skipNetworkChecks: true });
     expect(findings.some((finding) => finding.id === "M1-UNREAD-SIZE-00")).toBe(false);
+  });
+});
+
+const NOT_USED = "the workspace declaration at the audited root was not used, so the packages enumerated may differ from the ones the declaration names";
+const SEARCHED = " (Harvey looked for packages in the repository's folders instead, leaving out those it skips by name)";
+
+// A valid pnpm monorepo whose declaration is over the bound, with folders the tree search passes by.
+const monorepo = (workspace: string): Record<string, string> => ({
+  "pnpm-workspace.yaml": workspace,
+  "apps/web/package.json": JSON.stringify({ name: "web" }),
+  "apps/web/prisma/schema.prisma": "model Person { id Int @id\n ssn String }\n",
+  "tests/e2e/package.json": JSON.stringify({ name: "e2e" }),
+  "vendor/lib/package.json": JSON.stringify({ name: "lib" }),
+  ".tooling/package.json": JSON.stringify({ name: "tooling" }),
+});
+const oversizeWorkspace = padded("packages:\n  - apps/*", SETTINGS_FILE_BYTE_LIMIT + 1);
+
+async function moduleRows(dir: string) {
+  const env: EngagementEnv = { connected: false, dynamic: false, llm: false };
+  const runners: ModuleRunner[] = AUDIT_MODULES.map((module) => ({
+    module, producers: [], typed: true,
+    run: (_ctx: RunContext): ProbeResult => ({ kind: "examined", unitsExamined: 1, scope: "files", detail: `probe ${module}`, findings: [] }),
+  }));
+  const apps = discoverTargets(dir).apps.map((app) => ({ name: app.name, path: app.path }));
+  const { recorded } = await runAudit(runners, { targetDir: dir, env, apps, exec: async () => ({ ok: true, output: "" }), exists: () => false });
+  return recorded;
+}
+
+describe("a refused workspace declaration is unknown, not empty (GitLab #3428)", () => {
+  it("keeps the members of an oversized pnpm-workspace.yaml as targets", () => {
+    const repo = target(monorepo(oversizeWorkspace));
+    expect(discoverTargets(repo).apps.map((app) => app.name)).toEqual(["apps/web"]);
+    const scope = collectWorkspaceManifests(repo);
+    expect(scope).toMatchObject({ unresolvedGlobs: [], declarationUnread: true, treeSearch: true });
+    expect(scope.manifests).toHaveLength(2);
+  });
+
+  it("takes the root as the target when the tree holds no other package, or the root serves routes", () => {
+    expect(discoverTargets(target({ "pnpm-workspace.yaml": oversizeWorkspace })).apps.map((app) => app.name)).toEqual(["root"]);
+    const serving = target({ ...monorepo(oversizeWorkspace), "app/page.tsx": "export default () => null;\n" });
+    expect(discoverTargets(serving).apps.map((app) => app.name)).toEqual(["apps/web", "root"]);
+  });
+
+  it("marks the per-package module rows down and says the declaration was not used", async () => {
+    const recorded = await moduleRows(target(monorepo(oversizeWorkspace)));
+    for (const module of ["M2", "M4", "M5", "M8", "M9", "M10"]) {
+      const row = recorded.find((entry) => entry.module === module)!;
+      expect(row.status, module).toBe("partial");
+      expect(JSON.stringify(row), module).toContain(`T${NOT_USED.slice(1)}${SEARCHED}.`);
+    }
+    expect(JSON.stringify(recorded)).not.toContain("does not include it");
+  });
+
+  it("does not say a declaration that did not parse leaves a package out", async () => {
+    const recorded = await moduleRows(target({ "pnpm-workspace.yaml": "packages: [", "server/package.json": "{}", "server/package-lock.json": "{}" }));
+    const text = JSON.stringify(recorded);
+    expect(text).toContain(`T${NOT_USED.slice(1)}.`);
+    expect(text).toContain("Not enumerated as a target of its own, although it has its own package.json and lockfile: `server/`");
+    expect(text).not.toContain("does not include it");
+  });
+
+  it("says the declaration was not used in SUP-SCOPE-00, and states no consequence a small .npmrc would contradict", async () => {
+    const findings = await runMechanicalScan({ dir: target({ ...monorepo(oversizeWorkspace), ".npmrc": "legacy-peer-deps=true\n" }), skipNetworkChecks: true });
+    const scope = findings.find((finding) => finding.id === "SUP-SCOPE-00")!;
+    expect(scope.evidence).toContain(`2 manifests; ${NOT_USED}${SEARCHED}.`);
+    expect(scope.evidence).not.toContain("matched no package.json");
+    const row = findings.find((finding) => finding.id === "M1-UNREAD-SIZE-00")!;
+    expect(row.impact).toBe("What these files set was not assessed, so an absence of findings that depend on those settings is not a clean result.");
+  });
+
+  it("does not lower a credential in a patch when the file that may declare it was not read or does not parse", async () => {
+    const { parseGitleaksFindings } = await vi.importActual<typeof Secrets>("./secrets.js");
+    const severity = (workspace: string | undefined): string => {
+      const repo = target({ "patches/lodash.patch": "+const key = 1;\n", ...(workspace === undefined ? {} : { "pnpm-workspace.yaml": workspace }) });
+      return parseGitleaksFindings([{ RuleID: "supabase-service-role-jwt", File: join(repo, "patches/lodash.patch"), StartLine: 1, Secret: "fixture-value" }], "source", repo)[0]!.severity;
+    };
+    const declaring = "patchedDependencies:\n  lodash@4.17.21: patches/lodash.patch";
+    expect(severity(undefined)).toBe("Low");
+    expect(severity("packages: []\n")).toBe("Low");
+    expect(severity(padded(declaring, SETTINGS_FILE_BYTE_LIMIT))).toBe("Critical");
+    expect(severity(padded(declaring, SETTINGS_FILE_BYTE_LIMIT + 1))).toBe("Critical");
+    expect(severity("patchedDependencies: [")).toBe("Critical");
   });
 });

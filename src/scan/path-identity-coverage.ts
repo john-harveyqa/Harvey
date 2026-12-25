@@ -149,7 +149,7 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
 // every reader in src/fs-walk.ts refuses it at.
 export const OVERSIZE_SETTINGS_WORDS = {
   evidenceLead: `The checks that read package-manager settings stop at ${SETTINGS_FILE_BYTE_LIMIT / (1024 * 1024)} MiB a file. These files are larger, so those checks did not read them:`,
-  impact: "What these files set was not assessed: workspace members, legacy-peer-deps, pnpmfile and store-directory settings, and patched dependencies declared in them. The lockfile sync check compared peerDependencies as it does where legacy-peer-deps is not set.",
+  impact: "What these files set was not assessed, so an absence of findings that depend on those settings is not a clean result.",
   fix: "Reduce each file to the settings it needs, then rerun the audit; or review its settings by hand.",
 };
 
