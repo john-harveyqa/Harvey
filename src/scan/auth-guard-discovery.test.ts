@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { EXPORT_FORMS } from "../cli/export-forms-test-support.js";
 import { supabaseSessionReads } from "../detectors/unverified-session.js";
 import { discoverAuthGuards } from "./auth-guard-discovery.js";
 import { partitionGuardTokenSuppressed } from "./semgrep.js";
@@ -159,6 +160,18 @@ describe("a helper that only reads Supabase auth.getSession() is not a guard (Gi
     expect(names(factory, { ...jwt, text: `import { verify as check } from "jsonwebtoken";\n${jwt.text}` })).toEqual(["mustBeMember"]);
     const helper = guard(body("await readClaims(token);"));
     expect(names(factory, { path: "lib/token.ts", text: `import jwt from "jsonwebtoken";\nexport async function readClaims(t) { return jwt.verify(t, key); }` }, { ...helper, text: `import { readClaims } from "./token";\n${helper.text}` })).toEqual(["mustBeMember"]);
+  });
+
+  it("keeps a guard whose verifying helper is exported in any form, and drops the one whose helper only decodes", () => {
+    for (const [form, build] of Object.entries(EXPORT_FORMS)) {
+      const at = (body: string) => {
+        const { files, from } = build("readClaims", "t", body, `import { jwtVerify, decodeJwt } from "jose";`);
+        const g = guard(`const { data: { session } } = await supabase.auth.getSession();\n  if (!session) throw new Error("no");\n  await readClaims(session.access_token);`);
+        return names(factory, ...Object.entries(files).map(([path, text]) => ({ path, text })), { ...g, text: `${from("../")}\n${g.text}` });
+      };
+      expect.soft(at("return (await jwtVerify(t, key)).payload;"), form).toContain("mustBeMember");
+      expect.soft(at("return decodeJwt(t);"), `${form}, only decoded`).not.toContain("mustBeMember");
+    }
   });
 
   // The loader checks nobody: a getSession in a helper it calls must not lend it a row lookup's name.

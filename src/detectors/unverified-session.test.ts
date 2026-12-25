@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { detectAppRouterFindings, GateResolver } from "./app-router.js";
 import type { SourceInput } from "./common.js";
+import { EXPORT_FORMS } from "../cli/export-forms-test-support.js";
 import { supabaseSessionReads } from "./unverified-session.js";
 
 // GitLab #2355: the ruling on GitLab #2283 (Supabase `auth.getSession()` returns what the request's cookie
@@ -153,6 +154,167 @@ export async function tryRead({ token }) { try { return (await jwtVerify(token, 
     expect.soft(authz({ ...TOKENS, ...action(`${CLIENT}\n  const sb = supabase.auth;\n  const { data: { session } } = await sb.getSession();\n  ${DENY}\n  await readClaims(session.access_token);`, WRITE, TIMP) }), "a read on an alias").toEqual([]);
     expect.soft(authz(action(`${CLIENT}\n  const s = await supabase.auth.getSession().then(({ data }) => data.session);\n  if (!s) throw new Error();\n  await jwtVerify(s.access_token, key);`, WRITE, JOSE)), "a .then() handler").toEqual([]);
     expect.soft(authz(action(`${CLIENT}\n  const [{ data: { session } }] = await Promise.all([supabase.auth.getSession(), load()]);\n  ${DENY}\n  ${VERIFY}`, WRITE, JOSE)), "Promise.all").toEqual([]);
+  });
+
+  // A mention is no check: beside a helper that only reads the session, whatever the helper is called, it leaves the action reported.
+  it.each([["writes", WRITE], ["purges", PURGE]])("reports an action that %s and is credited only by a name it mentions, when its helper only reads the session", (_, effect) => {
+    const helper = (m: Method) => ({ "lib/guard.ts": `${SSR}\nexport async function signedIn() {\n  ${CLIENT}\n  ${helperRead(m)}\n}` });
+    const far = (m: Method) => ({ ...helper(m), "lib/far.ts": `import { signedIn } from "./guard";\nexport const c = () => signedIn();\nexport const b = () => c();\nexport const a = () => b();\nexport const both = async () => { await a(); await c(); };` });
+    const imports = `import { signedIn } from "../lib/guard";\nimport { both } from "../lib/far";\nimport { requireUser, run, load, requireAuthMessage } from "elsewhere";`;
+    const mentions: Record<string, string> = { "a guard passed as a value": "await run(requireUser);", "an identifier": "log(requireAuthMessage);", "an option": "await load({ requireAuth: true });", "a type": "const me: ReturnType<typeof getCurrentUser> = null;" };
+    for (const [name, mention] of Object.entries(mentions)) {
+      const orders = (call: string) => ({ "effect first": `${effect}\n  ${call}\n  ${mention}`, "mention, effect, helper": `${mention}\n  ${effect}\n  ${call}`, "effect last": `${mention}\n  ${call}\n  ${effect}` });
+      for (const [order, body] of Object.entries(orders("await signedIn();"))) expect.soft(authz({ ...far("getSession"), ...action(body, "", imports) }), `${name}, ${order}`).toHaveLength(1);
+      expect.soft(authz({ ...far("getSession"), ...action(orders("if (id) await signedIn();")["effect first"], "", imports) }), `${name}, in a branch`).toHaveLength(1);
+      expect.soft(authz({ ...far("getSession"), ...action(orders("await both();")["effect first"], "", imports) }), `${name}, through two chains to one helper`).toHaveLength(1);
+      expect.soft(authz({ ...far("getUser"), ...action(orders("await signedIn();")["effect last"], "", imports) }), `${name}, getUser twin`).toEqual([]);
+    }
+  });
+
+  // The text credited `supabase.auth.getSession()`. A read spelled another way was reported, and stays so unless a
+  // library verify proves its token.
+  const SPELLED: Record<string, string> = {
+    "an alias of .auth": `const sb = supabase.auth;\n  const { data: { session } } = await sb.getSession();`,
+    "optional chaining": "const { data: { session } } = await supabase.auth?.getSession();",
+    "a non-null assertion": "const { data: { session } } = await supabase.auth!.getSession();",
+    "a line break": "const { data: { session } } = await supabase.auth\n    .getSession();",
+  };
+  const WEAK: Record<string, string> = {
+    "a call named like a verifier": "await invalidateSession(session.access_token);",
+    "a schema": "schema.validate(session.access_token);",
+    "a helper that only decodes": "await verifyIt(session.access_token);",
+    "a helper that swallows the failure": "await soft(session.access_token);",
+    "a helper that verifies in a branch": "await maybe(session.access_token);",
+    "a helper that returns before it verifies": "await late(session.access_token);",
+    "a helper whose promise is not awaited": "readClaims(session.access_token);",
+    "a helper that verifies in a function it never calls": "await never(session.access_token);",
+    "an empty key and the none algorithm": `jwt.verify(session.access_token, "", { algorithms: ["none"] });`,
+    "the none algorithm in a variable": `const options = { algorithms: ["none"] };\n  jwt.verify(session.access_token, key, options);`,
+    "no key": "await jwtVerify(session.access_token);",
+    "a null key": "await jwtVerify(session.access_token, null);",
+    "an empty key in a variable": `const k = new TextEncoder().encode("");\n  await jwtVerify(session.access_token, k);`,
+    "a boolean answer nobody reads": "await tv(session.access_token, key);",
+    "an empty catch": "try { await jwtVerify(session.access_token, key); } catch {}",
+    "a catch that throws only sometimes": "try { await jwtVerify(session.access_token, key); } catch (e) { if (lenient) return; throw e; }",
+    "a chained catch": "await jwtVerify(session.access_token, key).catch(() => null);",
+    "a branch": "if (strict) await jwtVerify(session.access_token, key);",
+    "a short circuit": "strict && (await jwtVerify(session.access_token, key));",
+    "a loop": "for (const k of keys) await jwtVerify(session.access_token, k);",
+    "no await": "jwtVerify(session.access_token, key);",
+    "a function never called": "const later = async () => { await jwtVerify(session.access_token, key); };",
+    "work after the response": "after(async () => { await jwtVerify(session.access_token, key); });",
+    "a callback that gets the error": "jwt.verify(session.access_token, key, (e, d) => log(e, d));",
+    "a local function of the same name": "const jwtVerify = async () => {};\n  await jwtVerify(session.access_token, key);",
+    "a value that may come from the caller": "await jwtVerify(id || session.access_token, key);",
+  };
+  const VIMP = `${SSR}\nimport { jwtVerify } from "jose";\nimport jwt from "jsonwebtoken";\nimport { verify as tv } from "@tsndr/cloudflare-worker-jwt";\nimport { invalidateSession, schema, after } from "elsewhere";\nimport { verifyIt, soft, maybe, late, never, readClaims, checkClaims, passOn } from "../lib/weak";`;
+  const WEAK_HELPERS = {
+    "lib/weak.ts": `import { jwtVerify, decodeJwt } from "jose";
+import jwt from "jsonwebtoken";
+export async function verifyIt(t) { return decodeJwt(t); }
+export async function soft(t) { try { await jwtVerify(t, key); } catch { return null; } }
+export async function maybe(t) { if (strict) { await jwtVerify(t, key); } }
+export async function late(t) { if (!strict) return; await jwtVerify(t, key); }
+export async function never(t) { const later = async () => { await jwtVerify(t, key); }; }
+export async function readClaims(t) { const { payload } = await jwtVerify(t, key); return payload; }
+export function checkClaims(t) { return jwt.verify(t, key, { algorithms: ["HS256"] }); }
+export const passOn = (t) => jwtVerify(t, key);`,
+  };
+
+  it.each([["writes", WRITE], ["purges", PURGE]])("does not credit a session read its text did not name to a verifier that proves nothing (an action that %s)", (_, effect) => {
+    for (const [spelling, readAs] of Object.entries(SPELLED)) {
+      for (const [name, verify] of Object.entries(WEAK)) {
+        expect.soft(authz({ ...WEAK_HELPERS, ...action(`${CLIENT}\n  ${readAs}\n  ${DENY}\n  ${verify}`, effect, VIMP) }), `${spelling}: ${name}`).toHaveLength(1);
+      }
+      const signIn = { "lib/sign.ts": `${VIMP.replace("../lib/weak", "./weak")}\nexport async function signIn() {\n  ${CLIENT}\n  ${readAs}\n  ${DENY}\n  await invalidateSession(session.access_token);\n}` };
+      expect.soft(authz({ ...WEAK_HELPERS, ...signIn, ...action("await signIn();", effect, `import { signIn } from "../lib/sign";`) }), `${spelling}: in a helper`).toHaveLength(1);
+    }
+  });
+
+  it.each([["writes", WRITE], ["purges", PURGE]])("credits such a read when a library verify proves its token before the action %s, and only then", (_, effect) => {
+    const proofs: Record<string, string> = {
+      "jose": "await jwtVerify(session.access_token, key);",
+      "jsonwebtoken": `const claims = jwt.verify(session.access_token, process.env.SECRET!, { algorithms: ["HS256"] });`,
+      "a helper that verifies": "await readClaims(session.access_token);",
+      "a synchronous helper": "checkClaims(session.access_token);",
+      "a helper that hands back the promise": "await passOn(session.access_token);",
+      "a catch that throws": `try { await jwtVerify(session.access_token, key); } catch (e) { throw new Error("no"); }`,
+    };
+    for (const [spelling, readAs] of Object.entries(SPELLED)) {
+      for (const [name, verify] of Object.entries(proofs)) {
+        const body = `${CLIENT}\n  ${readAs}\n  ${DENY}`;
+        expect.soft(authz({ ...WEAK_HELPERS, ...action(`${body}\n  ${verify}`, effect, VIMP) }), `${spelling}: ${name}`).toEqual([]);
+        expect.soft(authz({ ...WEAK_HELPERS, ...action(`${body}\n  ${effect}`, verify, VIMP) }), `${spelling}: ${name}, after the effect`).toHaveLength(1);
+        expect.soft(authz({ ...WEAK_HELPERS, ...action(`${body}\n  await invalidateSession(session.access_token);\n  ${effect}`, verify, VIMP) }), `${spelling}: ${name}, after the effect, a weak one before`).toHaveLength(1);
+      }
+    }
+  });
+
+  it("follows a guard through every form an app exports it in, and still reads what it does", () => {
+    for (const [form, build] of Object.entries(EXPORT_FORMS)) {
+      for (const own of ["", `${CLIENT}\n  const { data: { session } } = await supabase.auth.getSession();\n  log(session);\n  `]) {
+        const at = (m: Method) => {
+          const { files: f, from } = build("ensureStaff", "", `${CLIENT}\n  ${helperRead(m)}`, SSR);
+          return authz({ ...f, ...action(`${own}await ensureStaff();`, WRITE, `${SSR}\n${from("../")}`) });
+        };
+        const row = `${form}${own === "" ? "" : ", beside a session read"}`;
+        expect.soft(at("getUser"), row).toEqual([]);
+        expect.soft(at("getSession"), `${row}, getSession`).toEqual([expect.objectContaining({ evidence: expect.stringContaining("reads the session with Supabase") })]);
+      }
+    }
+  });
+
+  it("does not take one of two functions an export * barrel gives under one name", () => {
+    const two = { "lib/a.ts": `${SSR}\nexport async function ensureStaff() {\n  ${CLIENT}\n  ${helperRead("getUser")}\n}`, "lib/b.ts": "export async function ensureStaff() {}", "lib/index.ts": `export * from "./a";\nexport * from "./b";` };
+    expect(authz({ ...two, ...action("await ensureStaff();", WRITE, `import { ensureStaff } from "../lib";`) })).toHaveLength(1);
+  });
+
+  // The Server Action checks reported these helpers before the resolver reached them, so a weak verifier earns nothing there.
+  it("credits a helper reached through a new export form only for a check that proves something", () => {
+    const at = (form: string, body: string, imports = "") => {
+      const { files: f, from } = EXPORT_FORMS[form]!("loadStaff", "", body, `${VIMP.replace("../lib/weak", "./weak")}\n${imports}`);
+      return authz({ ...WEAK_HELPERS, ...f, ...action("await loadStaff();", WRITE, from("../")) });
+    };
+    const session = `${SESSION}\n  ${DENY}`;
+    for (const form of ["a default export", "React cache()", "an export * barrel"]) {
+      expect.soft(at(form, `${session}\n  await invalidateSession(session.access_token);`), `${form}, a weak verifier`).toHaveLength(1);
+      expect.soft(at(form, `const { data } = await createClient().auth.getSession();\n  if (!data) throw new Error("no");`, `import { createClient } from "./missing";`), `${form}, a client the scan cannot trace`).toHaveLength(1);
+      expect.soft(at(form, `${session}\n  await jwtVerify(session.access_token, key);`), `${form}, a library verify`).toEqual([]);
+    }
+    const { files: f, from } = EXPORT_FORMS["a default export"]!("loadSession", "", `${SESSION}\n  ${DENY}\n  return session;`, SSR);
+    const loaded = (verify: string) => authz({ ...WEAK_HELPERS, ...f, ...action(`const s = await loadSession();\n  ${verify}`, WRITE, `${VIMP}\n${from("../")}`) });
+    expect(loaded("schema.validate(s.access_token);")).toHaveLength(1);
+    expect(loaded("await jwtVerify(s.access_token, key);")).toEqual([]);
+  });
+
+  it("follows the token to a verifier behind each export form, and through the narrower ways to store or pass it", () => {
+    for (const [form, build] of Object.entries(EXPORT_FORMS)) {
+      const at = (body: string) => {
+        const { files: f, from } = build("readClaims", "t", body, `import { jwtVerify, decodeJwt } from "jose";`);
+        return authz({ ...f, ...action(`${SESSION}\n  ${DENY}\n  await readClaims(session.access_token);`, WRITE, `${SSR}\n${from("../")}`) });
+      };
+      expect.soft(at("return (await jwtVerify(t, key)).payload;"), form).toEqual([]);
+      expect.soft(at("return decodeJwt(t);"), `${form}, only decoded`).toHaveLength(1);
+    }
+    const narrow: Record<string, [string, string?]> = {
+      "??=": ["let token;\n  token ??= session.access_token;\n  await jwtVerify(token, key);"],
+      "a property": ["const held = {};\n  held.token = session.access_token;\n  await jwtVerify(held.token, key);"],
+      "promisify": ["await promisify(jwt.verify)(session.access_token, key);"],
+      "a promisified name": ["const check = promisify(jwt.verify);\n  await check(session.access_token, key);"],
+      "a parameter default": ["await fromSession(session);", "export async function fromSession(s, t = s.access_token) { return jwtVerify(t, key); }"],
+    };
+    for (const [name, [body, helper = ""]] of Object.entries(narrow)) {
+      const lib = { "lib/token.ts": `import { jwtVerify } from "jose";\n${helper}` };
+      expect.soft(authz({ ...lib, ...action(`${SESSION}\n  ${DENY}\n  ${body}`, WRITE, `${JOSE}\nimport jwt from "jsonwebtoken";\nimport { promisify } from "node:util";\nimport { fromSession } from "../lib/token";`) }), name).toEqual([]);
+    }
+    expect(authz(action(`${SESSION}\n  ${DENY}\n  const held = {};\n  held.other = session.access_token;\n  await jwtVerify(held.token, key);`, WRITE, JOSE))).toHaveLength(1);
+  });
+
+  it("names the calls it could not read beside a session read it does not count", () => {
+    const evidence = (body: string, imports: string) => authz(action(`${SESSION}\n  ${DENY}\n  ${body}`, WRITE, `${SSR}\n${imports}`)).map((f) => f.evidence);
+    expect(evidence("await readClaims(session.access_token);", `import { readClaims } from "@acme/tokens";`)).toEqual([expect.stringContaining("could not read what these calls do, so a check made in one of them is not counted: `readClaims()` at app/actions.ts:10.")]);
+    expect(evidence("await Staff.confirm(session);", `import { Staff } from "@acme/staff";`)).toEqual([expect.stringContaining("`Staff.confirm()` at app/actions.ts:10")]);
+    expect(evidence("console.log(session);", "")).toEqual([expect.not.stringContaining("could not read")]);
   });
 
   it("answers for check-named helpers that all call each other without walking every path between them", () => {

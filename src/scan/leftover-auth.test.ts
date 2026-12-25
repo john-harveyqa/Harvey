@@ -6,6 +6,7 @@ import { collectPathAliases } from "../detectors/app-router.js";
 import { authModuleCheck, classifyLeftoverAuth } from "./leftover-auth.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
+import { EXPORT_FORMS } from "../cli/export-forms-test-support.js";
 
 describe("classifyLeftoverAuth", () => {
   it("flags a TODO: auth comment", () => {
@@ -2850,5 +2851,50 @@ describe("a sensitive route whose only session read is Supabase auth.getSession(
     expect.soft(scan({ ...wrapper, "app/api/admin/route.ts": `${INLINE}\nimport { withStaff } from "../../../lib/guard";\nexport const GET = withStaff(async () => {\n  ${BUILD}\n  return Response.json(await supabase.from("t").select());\n});\n` }), "a wrapper").toEqual([]);
     // A helper that looks nobody up is no guard, whatever it is called.
     expect.soft(scan({ "lib/guard.ts": `export async function requireAdmin(sb) {\n  if (!sb) throw new Error("no client");\n}\n`, ...guarded("requireAdmin") }), "requireAdmin that checks nobody").toHaveLength(1);
+  });
+
+  it("follows the guard of such a route through every form an app exports it in", () => {
+    const BUILD = `const supabase = createServerClient("u", "k", { cookies: {} });`;
+    for (const [form, build] of Object.entries(EXPORT_FORMS)) {
+      const at = (method: string) => {
+        const { files, from } = build("ensureStaff", "sb", `const { data } = await sb.auth.${method}();\n  if (!data.user) throw new Error("no");`, "");
+        return scan({ ...files, "app/api/admin/route.ts": route(`${INLINE}\n${from("../../../")}`, `${BUILD}\n  await ensureStaff(supabase);`) });
+      };
+      expect.soft(at("getUser"), form).toEqual([]);
+      expect.soft(at("getSession"), `${form}, only reading the session`).toHaveLength(1);
+    }
+  });
+
+  it("clears such a route by a check it makes inline, and only when the check decides something", () => {
+    const BUILD = `const supabase = createServerClient("u", "k", { cookies: {} });`;
+    const SESSION = `${BUILD}\n  await supabase.auth.getSession();`;
+    const at = (body: string, imports = "", start = BUILD) => scan({ "app/api/admin/route.ts": `${INLINE}\n${imports}\nexport async function GET(req: Request) {\n  ${start}\n  ${body}\n  return Response.json(await db.all());\n}\n` });
+    const deny = "return new Response(null, { status: 401 });";
+    const CLERK = `import { currentUser } from "@clerk/nextjs/server";`;
+    const checks: Record<string, [string, string?]> = {
+      "Clerk's currentUser()": [`const user = await currentUser();\n  if (!user) ${deny}`, CLERK],
+      "a scheduled job's header": ["if (req.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) " + deny],
+      "an is_admin function": [`const { data: ok } = await supabase.rpc("is_admin");\n  if (!ok) ${deny}`],
+    };
+    for (const [name, [body, imports]] of Object.entries(checks)) {
+      expect.soft(at(body, imports), name).toEqual([]);
+      expect.soft(at(body, imports, SESSION), `${name}, beside a session read`).toEqual([]);
+    }
+    const none: Record<string, string> = {
+      "a header nobody compares": `log(req.headers.get("authorization"), process.env.CRON_SECRET);`,
+      "an rpc whose answer is not used": `await supabase.rpc("is_admin");`,
+      "an rpc that asks something else": `const { data } = await supabase.rpc("list_rows");\n  log(data);`,
+    };
+    for (const [name, body] of Object.entries(none)) {
+      expect.soft(at(body), name).toHaveLength(1);
+      expect.soft(at(body, "", SESSION), `${name}, beside a session read`).toHaveLength(1);
+    }
+    const own = { "lib/me.ts": `export async function currentUser(sb) {\n  const { data } = await sb.auth.getSession();\n  return data.session?.user;\n}` };
+    expect.soft(scan({ ...own, "app/api/admin/route.ts": route(`${INLINE}\nimport { currentUser } from "../../../lib/me";`, `${BUILD}\n  if (!(await currentUser(supabase))) ${deny}`) }), "a currentUser() of its own that reads the cookie").toHaveLength(1);
+  });
+
+  it("names the guard it could not read on a route that builds a Supabase client", () => {
+    const [f] = scan({ "app/api/admin/route.ts": route(`${INLINE}\nimport { Staff } from "@acme/staff";`, `const supabase = createServerClient("u", "k", { cookies: {} });\n  await Staff.check(supabase);`) });
+    expect(f?.evidence).toContain("could not read what these calls do, so a check made in one of them is not counted: `Staff.check()` at app/api/admin/route.ts:5.");
   });
 });

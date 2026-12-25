@@ -5,7 +5,7 @@
 
 import ts from "typescript";
 import type { Finding } from "../findings.js";
-import { resolveImport, type PathAlias } from "../detectors/app-router.js";
+import { resolveImport, resultIsConsumed, type PathAlias } from "../detectors/app-router.js";
 import { parse, parseFresh, type SourceInput } from "../detectors/common.js";
 import type { UnverifiedSessionReads } from "../detectors/unverified-session.js";
 import type { PathScopedClass } from "./path-scope.js";
@@ -42,10 +42,25 @@ const AUTH_HINT = /(getServerSession|getSession|getUser|auth\.getClaims|getCurre
 // code calls.
 // A route that builds its client with `createServerClient` and names no check is judged by what its calls
 // resolve to: `await requireAdmin(supabase)` counts when that helper calls getUser and can deny.
+// Both used to be cleared by a name (`getSession`, `createServerClient`), so three more ways to check the
+// caller are read for them alone: Clerk's `currentUser()`, a secret from the environment compared with the
+// request, and a database function that answers for the caller (`rpc("is_admin")`).
 function hasAuthHint(file: SourceFile, reads: UnverifiedSessionReads | undefined): boolean {
   const sf = reads?.source(file.path);
-  if (!AUTH_HINT.test(file.content)) return sf !== undefined && file.content.includes("createServerClient") && reads!.credits(AUTH_HINT, file.path, sf);
-  return reads === undefined || sf === undefined || reads.read(file.path, sf) === undefined || reads.credits(AUTH_HINT, file.path, sf);
+  if (reads === undefined || sf === undefined) return AUTH_HINT.test(file.content);
+  const judged = AUTH_HINT.test(file.content) ? reads.read(file.path, sf) !== undefined : file.content.includes("createServerClient");
+  if (!judged) return AUTH_HINT.test(file.content);
+  return reads.credits(ROUTE_CHECK, file.path, sf) || asksRole(sf, sf) || reads.reaches(asksRole, file.path, sf) || reads.comparesSecret(file.path, sf);
+}
+const ROUTE_CHECK = new RegExp(`${AUTH_HINT.source}|\\bcurrentUser\\s*\\(`);
+const ROLE_RPC = /^(?:is|has|can|require|assert|check|authorize)_?\w*(?:admin|role|permission|staff|owner|member|access|superuser)/i;
+
+/** Whether `node` calls a database function named for the caller's role and uses the answer. */
+function asksRole(_sf: ts.SourceFile, node: ts.Node): boolean {
+  const visit = (n: ts.Node): boolean =>
+    (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "rpc" && n.arguments[0] !== undefined && ts.isStringLiteralLike(n.arguments[0]) && ROLE_RPC.test(n.arguments[0].text) && resultIsConsumed(n, node)) ||
+    (ts.forEachChild(n, (c) => visit(c) || undefined) ?? false);
+  return visit(node);
 }
 const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;
 
@@ -3154,7 +3169,7 @@ export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleChe
   const guardGap = leftoverSensitiveRoutePath(file.path) && !hasAuthHint(file, reads) ? serviceGuardGap(file.path, file.content, authModule) : undefined;
   if (guardGap !== undefined) {
     const sf = reads?.source(file.path);
-    const unverified = reads && sf ? reads.note(file.path, sf) : "";
+    const unverified = reads && sf ? reads.note(file.path, sf) || (file.content.includes("createServerClient") ? reads.unread(file.path, sf) : "") : "";
     findings.push(
       mechanicalFinding({
         id: `AUTH-sensitive-route-${slug(file.path)}`,

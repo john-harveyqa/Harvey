@@ -2150,7 +2150,7 @@ const unwrapValue = (e: ts.Expression): ts.Expression =>
   ts.isAwaitExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e) ? unwrapValue(e.expression) : e;
 
 // `cache(fn)` or `React.cache(fn)`, with `cache`/`React` imported from react.
-function isReactCache(sf: ts.SourceFile, callee: ts.Expression): boolean {
+export function isReactCache(sf: ts.SourceFile, callee: ts.Expression): boolean {
   if (ts.isIdentifier(callee)) {
     const from = packageImport(sf, callee.text);
     return from?.module === "react" && from.name === "cache";
@@ -2768,7 +2768,8 @@ export function declarationOf(id: ts.Identifier): Declaration | undefined {
   return undefined;
 }
 
-class SecretJudge {
+// Exported for the Supabase session reader, which clears a debug/admin route on the same judgement (GitLab #2355).
+export class SecretJudge {
   private readonly pathOf: Map<ts.SourceFile, string>;
   private readonly memo = new Map<string, boolean | Sense | null>();
   private readonly written = new Map<ts.Node, { rhs: ts.Expression[]; opaque: boolean }>();

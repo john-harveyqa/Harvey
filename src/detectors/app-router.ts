@@ -48,6 +48,7 @@ import { remixAdapter } from "./remix-adapter.js";
 import { tanstackAdapter } from "./tanstack-adapter.js";
 import { NON_PRODUCT, SOURCE_FILE } from "./load-sources.js";
 import { UnverifiedSessionReads } from "./unverified-session.js";
+import { isReactCache } from "../scan/mw-sole-authz.js";
 
 export type { SourceInput } from "./common.js";
 // `validator(`/`.validator(`/`.inputValidator(` recognises chain-level input validation: TanStack
@@ -636,7 +637,7 @@ function detectClientRenderOnlyAuthz(sources: Map<string, ts.SourceFile>, nextId
             if (!inner || !ts.isIdentifier(inner) || !rawRowNames.has(inner.text)) continue;
             const enclosing = ts.findAncestor(node, (a) => ts.isFunctionDeclaration(a) || ts.isArrowFunction(a) || ts.isFunctionExpression(a));
             if (!enclosing) continue;
-            if (gates.sessionReads.credits(AUTH_PATTERN, path, enclosing)) continue;
+            if (gates.sessionReads.credits(AUTH_PATTERN, path, enclosing, "base")) continue;
             const gate = renderOnlyPropGate(sources.get(childPath), tagName);
             if (gate === undefined) continue;
             findings.push(
@@ -647,7 +648,7 @@ function detectClientRenderOnlyAuthz(sources: Map<string, ts.SourceFile>, nextId
                 category: "Security",
                 taxonomy: "M1 — Authorization enforced only by a client-side conditional render",
                 location: loc(path, sf, attr),
-                evidence: `\`${attr.name.getText(sf)}={${inner.text}}\` — \`${inner.text}\` is the un-projected result of a query this component runs with no auth/session call in its own body and none in any helper it calls that this pass could resolve. <${tagName} /> is a 'use client' component (${childPath}) whose only gate is \`${gate}\`, which decides what to RENDER after the data has already been serialized into the payload sent to the browser.${gates.sessionReads.note(path, enclosing)}`,
+                evidence: `\`${attr.name.getText(sf)}={${inner.text}}\` — \`${inner.text}\` is the un-projected result of a query this component runs with no auth/session call in its own body and none in any helper it calls that this pass could resolve. <${tagName} /> is a 'use client' component (${childPath}) whose only gate is \`${gate}\`, which decides what to RENDER after the data has already been serialized into the payload sent to the browser.${gates.sessionReads.note(path, enclosing, AUTH_PATTERN)}`,
                 impact:
                   "The query runs and its rows are serialized for every caller, authorized or not. A user the UI hides the panel from still receives the whole dataset and can read it from the RSC payload in devtools or view-source. The client-side conditional is a display decision, not an authorization boundary.",
                 fix: `Check the caller's role on the SERVER, before the query runs — return/redirect on failure — so an unauthorized request never causes the data to be fetched or serialized. Keep the \`${gate}\` render check if you like; it is a UI nicety once the server gate exists.`,
@@ -2422,19 +2423,20 @@ function enclosingChildOf(n: ts.Node, block: ts.Node): ts.Statement | undefined 
 // its import gives; a resolved helper that can deny still counts as the denying check it is.
 function actionChecks(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[]): CheckSite[] {
   const reads = gates.sessionReads;
-  const inline = authCallSites(sf, action, (call) => reads.refuses(AUTH_PATTERN, path, call), (call) => reads.verifiedRead(path, call), readerKindResolver(sources, path, aliases));
+  const inline = authCallSites(sf, action, (call) => reads.refuses(AUTH_PATTERN, path, call), (call) => reads.verifiedRead(AUTH_PATTERN, path, call, action), readerKindResolver(sources, path, aliases));
   const duplicate = (g: CheckSite) => g.reads && inline.some((c) => c.call === g.call && c.envelope.length > 0);
   const verifying = reads.throwingVerifiersIn(path, action).map((call): CheckSite => ({ call, name: calleeName(call), reads: false, async: /^(?:jwtVerify|compactVerify)$/i.test(calleeName(call)), envelope: [], session: false }));
-  return [...[...inline, ...gates.gateSites(AUTH_PATTERN, path, action).filter((g) => !duplicate(g))].map((c) => ({ ...c, verifiers: reads.verifiersOf(c.call) })), ...verifying];
+  return [...[...inline, ...gates.gateSites(AUTH_PATTERN, path, action).filter((g) => !duplicate(g))].map((c) => ({ ...c, verifiers: reads.crediting(AUTH_PATTERN, c.call, action, "base") })), ...verifying];
 }
 
 // Whether the action makes a caller check, and where each runs. GitLab #2355: a check credited by a mention
-// that is no call (a guard passed along) has no site. That keeps the action silent only when nothing was
-// refused; beside a cookie-only session read it is no evidence that the caller is checked.
+// that is no call (a guard passed along) has no site. That keeps the action silent only when neither it nor a
+// helper it calls, whatever the helper's name, makes a cookie-only session read; beside one, the mention is no
+// evidence that the caller is checked.
 function callerChecks(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[]): { anyCheck: boolean; checks: CheckSite[] } {
-  if (!gates.sessionReads.credits(AUTH_PATTERN, path, action)) return { anyCheck: false, checks: [] };
+  if (!gates.sessionReads.credits(AUTH_PATTERN, path, action, "base")) return { anyCheck: false, checks: [] };
   const checks = actionChecks(sources, sf, path, action, gates, aliases);
-  return { anyCheck: checks.length > 0 || !gates.sessionReads.refusesIn(AUTH_PATTERN, path, action), checks };
+  return { anyCheck: checks.length > 0 || gates.sessionReads.read(path, action) === undefined, checks };
 }
 
 // Whether a call the action makes denies on its own: a helper this pass resolves that can deny, or one
@@ -2486,7 +2488,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         const order = checks.length === 0 ? undefined : orderReason(checks, site.node, action.node, "purge", purge, `every \`${purge}\` call`, deniesCall);
         const unacted = checks.length === 0 ? undefined : unactedRead(checks, site.node, action.node, deniesCall);
         const kind = purge === "revalidatePath" ? "path" : "tag";
-        const unverified = gates.sessionReads.note(path, action.node);
+        const unverified = gates.sessionReads.note(path, action.node, AUTH_PATTERN);
         // Identifiers only in the evidence: the argument's source text can hold a literal, and no
         // redaction runs on this path (redactSecrets leaves sk_live_ and whsec_ shapes, GitLab #1848).
         findings.push(
@@ -3307,6 +3309,40 @@ export function resultIsConsumed(call: ts.CallExpression, action: ts.Node): bool
   return true;
 }
 
+// GitLab #2355: which export forms a call is followed through. `declared` is #1500's rule: a named function,
+// through one named re-export. `every` adds a default export, React's `cache(fn)`, `export *`, a barrel over a
+// barrel, an import exported again and a name given on export. Only the checks that ask who the caller is use
+// it; the validation, waterfall, owner-id and sole-middleware checks keep the rule they were measured with.
+type ExportReach = "declared" | "every";
+interface Resolved { path: string; node: ts.Node; /** Reached only through a form `declared` does not follow. */ beyond?: boolean }
+
+interface ModuleExports {
+  named: Map<string, { local: string } | { value: ts.Node } | { from: ImportedBinding | undefined }>;
+  /** Module-level consts holding something other than a function written in place. */
+  consts: Map<string, ts.Expression>;
+  stars: string[];
+}
+
+const namespacePath = (b: ImportedBinding | undefined): string | undefined => (b?.name === NAMESPACE_IMPORT ? b.path : undefined);
+
+function collectExports(sf: ts.SourceFile, path: string, allPaths: Set<string>, aliases: PathAlias[]): ModuleExports {
+  const out: ModuleExports = { named: new Map(), consts: new Map(), stars: starReExportTargets(sf, path, allPaths, aliases) };
+  for (const s of sf.statements) {
+    if (ts.isExportAssignment(s) && !s.isExportEquals) out.named.set("default", { value: s.expression });
+    else if (ts.isFunctionDeclaration(s) && s.body && (ts.getCombinedModifierFlags(s) & ts.ModifierFlags.Default) !== 0) out.named.set("default", { value: s });
+    else if (ts.isVariableStatement(s) && (s.declarationList.flags & ts.NodeFlags.Const) !== 0) {
+      for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) out.consts.set(d.name.text, d.initializer);
+    } else if (ts.isExportDeclaration(s) && !s.isTypeOnly && s.exportClause && ts.isNamedExports(s.exportClause)) {
+      const module = s.moduleSpecifier && ts.isStringLiteral(s.moduleSpecifier) ? resolveImport(path, s.moduleSpecifier.text, allPaths, aliases) : undefined;
+      for (const el of s.exportClause.elements) {
+        const name = (el.propertyName ?? el.name).text;
+        if (!el.isTypeOnly) out.named.set(el.name.text, s.moduleSpecifier === undefined ? { local: name } : { from: module === undefined ? undefined : { path: module, name } });
+      }
+    }
+  }
+  return out;
+}
+
 // Resolves the action's callees and returns the name of the first one whose own body satisfies
 // `pattern` — the gate, recognised without knowing what it is called.
 export class GateResolver {
@@ -3314,6 +3350,8 @@ export class GateResolver {
   private readonly imports = new Map<string, Map<string, ImportedBinding>>();
   private readonly dynamic = new Map<string, DynamicImports>();
   private readonly reExports = new Map<string, Map<string, ImportedBinding>>();
+  private readonly moduleExports = new Map<string, ModuleExports>();
+  private readonly beyond = new Map<string, Resolved | undefined>();
 
   constructor(
     private readonly sources: Map<string, ts.SourceFile>,
@@ -3366,7 +3404,7 @@ export class GateResolver {
   // "./barrel"` (#1500: `~/auth/index.server` re-exports `getAuthGuards` rather than declaring it).
   // Bounded to one hop on purpose — a barrel re-exporting from another barrel is a shape this pass
   // does not evaluate, and stays unresolvable rather than chasing an unbounded chain.
-  private declaredOrReExported(path: string, name: string): { path: string; node: ts.Node } | undefined {
+  private declaredOrReExported(path: string, name: string): Resolved | undefined {
     const direct = this.declaredIn(path).get(name);
     if (direct) return { path, node: direct };
     const reExported = this.reExportsIn(path).get(name);
@@ -3375,7 +3413,70 @@ export class GateResolver {
     return target ? { path: reExported.path, node: target } : undefined;
   }
 
-  private resolve(path: string, site: CallSite): { path: string; node: ts.Node } | undefined {
+  // `every` tries the earlier rule first, so a call it already resolved keeps its answer.
+  private resolve(path: string, site: CallSite, exports: ExportReach): Resolved | undefined {
+    const declared = this.resolveDeclared(path, site);
+    if (declared !== undefined || exports === "declared") return declared;
+    const key = `${path}#${site.qualifier ?? ""}#${site.name}`;
+    if (!this.beyond.has(key)) this.beyond.set(key, this.resolveExported(path, site));
+    return this.beyond.get(key);
+  }
+
+  private resolveExported(path: string, site: CallSite): Resolved | undefined {
+    const seen = new Set<string>();
+    const module = site.qualifier === undefined ? undefined : (this.dynamicIn(path).namespaces.get(site.qualifier) ?? namespacePath(this.importsIn(path).get(site.qualifier)));
+    const hit = site.qualifier === undefined ? this.valueNamed(path, site.name, seen) : module === undefined ? undefined : this.exportNamed(module, site.name, seen);
+    return hit && { ...hit, beyond: true };
+  }
+
+  // What `name` holds in the module `path`: a function it declares, a module-level const (React's `cache(fn)`,
+  // another name for a function), or what it imports.
+  private valueNamed(path: string, name: string, seen: Set<string>): Resolved | undefined {
+    const direct = this.declaredIn(path).get(name);
+    if (direct) return { path, node: direct };
+    const key = `${path}#value#${name}`;
+    if (seen.has(key)) return undefined;
+    seen.add(key);
+    const value = this.exportsIn(path).consts.get(name);
+    if (value) return this.functionIn(path, value, seen);
+    const imported = this.importsIn(path).get(name);
+    return imported && imported.name !== NAMESPACE_IMPORT ? this.exportNamed(imported.path, imported.name, seen) : undefined;
+  }
+
+  private functionIn(path: string, value: ts.Node, seen: Set<string>): Resolved | undefined {
+    if (ts.isFunctionLike(value)) return { path, node: value };
+    if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) return this.functionIn(path, value.expression, seen);
+    if (ts.isIdentifier(value)) return this.valueNamed(path, value.text, seen);
+    if (ts.isCallExpression(value) && value.arguments[0] && isReactCache(value.getSourceFile(), value.expression)) return this.functionIn(path, value.arguments[0], seen);
+    return undefined;
+  }
+
+  // The function the module `path` exports as `name`: by its own export statements, then as a name it
+  // declares, then through `export *`, where two modules giving different functions leave it unresolved.
+  private exportNamed(path: string, name: string, seen: Set<string>): Resolved | undefined {
+    const key = `${path}#export#${name}`;
+    if (seen.has(key)) return undefined;
+    seen.add(key);
+    const { named, consts, stars } = this.exportsIn(path);
+    const own = named.get(name);
+    if (own !== undefined) return "local" in own ? this.valueNamed(path, own.local, seen) : "value" in own ? this.functionIn(path, own.value, seen) : own.from && this.exportNamed(own.from.path, own.from.name, seen);
+    if (name === "default") return undefined;
+    if (this.declaredIn(path).has(name) || consts.has(name)) return this.valueNamed(path, name, seen);
+    const found = new Map(stars.map((star) => this.exportNamed(star, name, seen)).flatMap((r) => (r ? [[r.node, r] as const] : [])));
+    return found.size === 1 ? [...found.values()][0] : undefined;
+  }
+
+  private exportsIn(path: string): ModuleExports {
+    let hit = this.moduleExports.get(path);
+    if (!hit) {
+      const sf = this.sources.get(path);
+      hit = sf ? collectExports(sf, path, new Set(this.sources.keys()), this.aliases) : { named: new Map(), consts: new Map(), stars: [] };
+      this.moduleExports.set(path, hit);
+    }
+    return hit;
+  }
+
+  private resolveDeclared(path: string, site: CallSite): Resolved | undefined {
     if (site.qualifier !== undefined) {
       // #1462: a namespace bound by a dynamic import — `const m = await import("./auth")` — resolves
       // against THAT module, exactly like the static namespace form below.
@@ -3398,20 +3499,23 @@ export class GateResolver {
   private firstCallee(
     path: string,
     fn: ts.Node,
-    matches: (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node) => boolean,
+    matches: (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node, beyond: boolean) => boolean,
     depth: number,
     seen: Set<string>,
+    exports: ExportReach = "declared",
+    beyond = false,
   ): string | undefined {
     if (depth <= 0) return undefined;
     for (const site of calledSites(fn)) {
-      const key = `${path}#${site.qualifier ?? ""}#${site.name}`;
+      const key = `${path}#${site.qualifier ?? ""}#${site.name}${beyond ? "#beyond" : ""}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const hit = this.resolve(path, site);
+      const hit = this.resolve(path, site, exports);
       if (!hit || hit.node === fn) continue; // a same-named self-call resolves to the frame already open one level up — re-testing it can never match (we only got here because it didn't) and would burn a depth level and pre-seed `seen` with names the OUTER loop has not reached yet, starving a real hop further out. #1500's tanstack chain hits this exactly: `requireCapability` calls `getAuthGuards().requireCapability(...)`, an unrelated method that happens to share its enclosing function's own name.
       const sf = this.sources.get(hit.path);
-      if (sf && matches(sf, hit.node, site, fn)) return site.name;
-      if (this.firstCallee(hit.path, hit.node, matches, depth - 1, seen)) return site.name;
+      const further = beyond || hit.beyond === true;
+      if (sf && matches(sf, hit.node, site, fn, further)) return site.name;
+      if (this.firstCallee(hit.path, hit.node, matches, depth - 1, seen, exports, further)) return site.name;
     }
     return undefined;
   }
@@ -3422,11 +3526,11 @@ export class GateResolver {
 
   // gateIn with the helper's own test in place of a text pattern (GitLab #1701: mw-sole-authz
   // recognizes a shared-secret COMPARISON structurally, which no pattern over the text can).
-  gateWhere(test: (sf: ts.SourceFile, node: ts.Node) => boolean, path: string, fn: ts.Node, depth = GATE_DEPTH, seen = new Set<string>()): string | undefined {
+  gateWhere(test: (sf: ts.SourceFile, node: ts.Node, beyond: boolean) => boolean, path: string, fn: ts.Node, depth = GATE_DEPTH, seen = new Set<string>(), exports: ExportReach = "declared"): string | undefined {
     // #1439: matching the test is not enough — the helper must be able to deny, or the caller
     // must consume what it returns. A logger that reads the session, and a boolean nobody looks
     // at, are not gates.
-    return this.firstCallee(path, fn, (sf, node, site, caller) => test(sf, node) && (canDeny(node) || resultIsConsumed(site.node, caller)), depth, seen);
+    return this.firstCallee(path, fn, (sf, node, site, caller, beyond) => test(sf, node, beyond) && (canDeny(node) || resultIsConsumed(site.node, caller)), depth, seen, exports);
   }
 
   private reads: UnverifiedSessionReads | undefined;
@@ -3437,18 +3541,18 @@ export class GateResolver {
 
   // 356-R1-3: the declaration a call made in `path` resolves to, for the denial reader.
   declarationOf(path: string, call: ts.CallExpression): ts.Node | undefined {
-    return this.resolveCall(path, call)?.node;
+    return this.resolveCall(path, call, "declared")?.node;
   }
 
-  /** The module and declaration a call made in `path` resolves to. */
-  resolveCall(path: string, call: ts.CallExpression): { path: string; node: ts.Node } | undefined {
+  /** The module and declaration a call made in `path` resolves to, through every export form unless `exports` narrows it. */
+  resolveCall(path: string, call: ts.CallExpression, exports: ExportReach = "every"): Resolved | undefined {
     const callee = call.expression;
     const site: CallSite | undefined = ts.isIdentifier(callee)
       ? { name: callee.text, node: call }
       : ts.isPropertyAccessExpression(callee)
         ? { name: callee.name.text, qualifier: ts.isIdentifier(callee.expression) ? callee.expression.text : undefined, node: call }
         : undefined;
-    return site && this.resolve(path, site);
+    return site && this.resolve(path, site, exports);
   }
 
   // GitLab #1964: every call site in `fn` that gateIn would accept as the gate, each judged on its
@@ -3459,21 +3563,24 @@ export class GateResolver {
   // denial is a denying AUTH_PATTERN call it makes (`const ensure = async () => { await
   // requireUser(); }`) is a gate too, so `await ensure()` places the check.
   gateSites(pattern: RegExp, path: string, fn: ts.Node): CheckSite[] {
-    const textOf = (sf: ts.SourceFile, node: ts.Node) => this.sessionReads.text(pattern, sf.fileName, node);
-    const test = (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node) => {
-      const text = textOf(sf, node);
-      return (this.sessionReads.checks(pattern, sf.fileName, node) || this.sessionReads.verifiersOf(site.node).length > 0) && (canDeny(node) || DENYING_AUTH_CALL.test(text) || resultIsConsumed(site.node, caller));
+    const reads = this.sessionReads;
+    const creditIn = (beyond: boolean) => (beyond ? "proof" : "base");
+    const textOf = (sf: ts.SourceFile, node: ts.Node, beyond: boolean) => reads.text(pattern, sf.fileName, node, creditIn(beyond));
+    const test = (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node, beyond: boolean) => {
+      const text = textOf(sf, node, beyond);
+      return (reads.checks(pattern, sf.fileName, node, creditIn(beyond)) || reads.crediting(pattern, site.node, caller, creditIn(beyond)).length > 0) && (canDeny(node) || DENYING_AUTH_CALL.test(text) || resultIsConsumed(site.node, caller));
     };
     const out: CheckSite[] = [];
     for (const site of calledSites(fn)) {
-      const hit = this.resolve(path, site);
+      const hit = this.resolve(path, site, "every");
       if (!hit || hit.node === fn) continue;
+      const beyond = hit.beyond === true;
       const sf = this.sources.get(hit.path);
-      if (!sf || !(test(sf, hit.node, site, fn) || this.firstCallee(hit.path, hit.node, test, GATE_DEPTH - 1, new Set([`${path}#${site.qualifier ?? ""}#${site.name}`])))) continue;
-      const denies = canDeny(hit.node) || DENYING_AUTH_CALL.test(textOf(sf, hit.node)) || this.throwingCallee(hit.path, hit.node) !== undefined;
+      if (!sf || !(test(sf, hit.node, site, fn, beyond) || this.firstCallee(hit.path, hit.node, test, GATE_DEPTH - 1, new Set([`${path}#${site.qualifier ?? ""}#${site.name}`]), "every", beyond))) continue;
+      const denies = canDeny(hit.node) || DENYING_AUTH_CALL.test(textOf(sf, hit.node, beyond)) || this.throwingCallee(hit.path, hit.node, "every") !== undefined;
       const async = ts.isFunctionLike(hit.node) && (ts.getCombinedModifierFlags(hit.node as ts.Declaration) & ts.ModifierFlags.Async) !== 0;
       // A helper that only reads is a session read when it, or a helper it calls, makes one.
-      const session = !denies && (this.sessionReads.verifiersOf(site.node).length > 0 || this.sessionReads.checks(SESSION_CALL_TEXT, hit.path, hit.node) || this.firstCallee(hit.path, hit.node, (sf2, node2) => this.sessionReads.checks(SESSION_CALL_TEXT, sf2.fileName, node2), GATE_DEPTH - 1, new Set()) !== undefined);
+      const session = !denies && (reads.crediting(pattern, site.node, fn, creditIn(beyond)).length > 0 || reads.checks(SESSION_CALL_TEXT, hit.path, hit.node, creditIn(beyond)) || this.firstCallee(hit.path, hit.node, (sf2, node2, _site, _caller, further) => reads.checks(SESSION_CALL_TEXT, sf2.fileName, node2, creditIn(further)), GATE_DEPTH - 1, new Set(), "every", beyond) !== undefined);
       out.push({ call: site.node, name: site.name, reads: !denies, async, envelope: [], session });
     }
     return out;
@@ -3484,8 +3591,8 @@ export class GateResolver {
   // rather than re-implemented. Deliberately not "the callee contains a return": a return leaves
   // only THAT helper and control carries straight on to the next query, so counting it would
   // suppress every pair whose intervening statement calls any value-returning helper.
-  throwingCallee(path: string, stmt: ts.Node): string | undefined {
-    return this.firstCallee(path, stmt, (_sf, node) => canDeny(node), GATE_DEPTH, new Set<string>());
+  throwingCallee(path: string, stmt: ts.Node, exports: ExportReach = "declared"): string | undefined {
+    return this.firstCallee(path, stmt, (_sf, node) => canDeny(node), GATE_DEPTH, new Set<string>(), exports);
   }
 }
 
@@ -3510,7 +3617,7 @@ function detectServerActionAuthAndValidation(
       // writes, on every path, placed as the purge check places it (checkGuards). An AUTH_PATTERN
       // mention that is no call has no position to order, so it keeps the earlier answer: no finding.
       const { anyCheck, checks } = callerChecks(sources, sf, path, action.node, gates, aliases);
-      const unverified = gates.sessionReads.note(path, action.node);
+      const unverified = gates.sessionReads.note(path, action.node, AUTH_PATTERN);
       const lateWrite = checks.length > 0 ? unguardedWrite(action.node, checks, deniesCallIn(gates, path, bareStops)) : undefined;
       if (lateWrite) {
         const text = writeFindingText(lateWrite, noun, action.name);

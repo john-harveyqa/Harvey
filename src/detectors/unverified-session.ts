@@ -4,15 +4,17 @@
 // Action checks, leftover-auth and auth-guard-discovery recognise a check by its text, so each asks this
 // class for the text that may still count: the code with every getSession it traces to a Supabase client
 // blanked out, and with every call blanked out to an application function whose only check is one. A read
-// whose token the code hands to a verifier keeps its credit, and only that read (verifiersOf): the text and
+// whose token the code hands to a verifier keeps its credit, and only that read (crediting): the text and
 // the list of check sites ask the same question, so neither can count a read the other sets aside.
 //
-// It only takes credit away, and only from a read it traces (BindingReader.supabaseMember). A getSession
-// on anything else (next-auth, better-auth, a client built in a module the scan does not hold) keeps the
-// credit it had.
+// It takes credit away only from a read it traces (BindingReader.supabaseMember). A getSession on anything
+// else (next-auth, better-auth, a client built in a module the scan does not hold) keeps the credit it had.
+// It gives credit the text alone did not earn in two cases, both narrow: a read spelled another way
+// (`const sb = supabase.auth; sb.getSession()`) whose token a JWT library's own verify proves (provesToken,
+// placement), and a helper reached through an export form the resolver did not follow before.
 
 import ts from "typescript";
-import { BindingReader, calleeLabel, declarationOf } from "../scan/mw-sole-authz.js";
+import { BindingReader, calleeLabel, declarationOf, SecretJudge } from "../scan/mw-sole-authz.js";
 import { GateResolver, stripLiteralsAndComments, type PathAlias } from "./app-router.js";
 import { parse, type SourceInput } from "./common.js";
 import { SOURCE_FILE } from "./load-sources.js";
@@ -30,11 +32,21 @@ const TOKEN_PATH = "data.session.access_token";
 // A call named like a verifier and given that token is taken for one, resolved or not.
 const VERIFYING_NAME = /verif|introspect|validate/i;
 const JWT_LIBRARY = /^(?:jose|jsonwebtoken|hono\/jwt|@node-rs\/jsonwebtoken|@tsndr\/cloudflare-worker-jwt)(?:\/|$)/;
+// A call named like a caller check, for the sentence that names what this pass could not read. It decides nothing.
+const CHECK_LIKE = /^(?:require|ensure|assert|enforce|verify|must|guard|protect|authori[sz]e|rpc$)|auth(?!or)|admin|permission|staff|role|currentuser|sign(?:ed)?in|logged/i;
 const LIBRARY_VERIFY = /^(?:verify|verifySync|jwtVerify|compactVerify)$/;
 
 type FunctionDecl = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction;
 const isFunctionDecl = (n: ts.Node): n is FunctionDecl => ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n);
 interface CallAt { path: string; call: ts.CallExpression }
+/** A call that verifies a session's token. `proves`: a JWT library checks it with a key, in the flow of the function that reads the session, and a failure stops that function. */
+interface Verifier extends CallAt { proves: boolean }
+
+// Which verifiers let a session read count. `any`: every one, where the text credited the read however it was
+// spelled (leftover-auth, guard discovery) or a check-named helper is judged. `base`: every one for a read the
+// Server Action checks credited by its text, else only one that proves. `proof`: only one that proves, for a
+// helper those checks did not reach before.
+type Credit = "any" | "base" | "proof";
 
 function calleeText(call: ts.CallExpression): string | undefined {
   const c = call.expression;
@@ -44,6 +56,8 @@ function calleeText(call: ts.CallExpression): string | undefined {
 const unwrap = (e: ts.Expression): ts.Expression =>
   ts.isAwaitExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e) ? unwrap(e.expression) : e;
 
+const SHORT_CIRCUIT: ReadonlySet<ts.SyntaxKind> = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken]);
+const ASSIGNS: ReadonlySet<ts.SyntaxKind> = new Set([ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken]);
 const CARRIES: ReadonlySet<ts.SyntaxKind> = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.PlusToken]);
 
 // The keys a binding pattern takes to `name`: `{ data: { session: s } }` gives `["data", "session"]` for `s`.
@@ -71,26 +85,111 @@ function returned(fn: ts.Node): ts.Expression[] {
   return out;
 }
 
-// A verify function of a JWT library: its first argument is the token, and it throws on a bad one.
-function libraryVerifier(sf: ts.SourceFile, call: ts.CallExpression): boolean {
-  const c = call.expression;
-  const from = (local: string) => {
-    for (const s of sf.statements) {
-      if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !JWT_LIBRARY.test(s.moduleSpecifier.text)) continue;
-      const bindings = s.importClause?.namedBindings;
-      if (s.importClause?.name?.text === local || (bindings && ts.isNamespaceImport(bindings) && bindings.name.text === local)) return "*";
-      const named = bindings && ts.isNamedImports(bindings) ? bindings.elements.find((el) => el.name.text === local) : undefined;
-      if (named) return (named.propertyName ?? named.name).text;
-    }
-    return undefined;
-  };
-  if (ts.isIdentifier(c)) return LIBRARY_VERIFY.test(from(c.text) ?? "");
-  if (!ts.isPropertyAccessExpression(c) || !ts.isIdentifier(c.expression) || !LIBRARY_VERIFY.test(c.name.text)) return false;
-  return from(c.expression.text) === "*" || /^(?:jwt|jsonwebtoken)$/i.test(c.expression.text);
+// The JWT library and its verify function that `c` names through this file's imports.
+function libraryVerify(sf: ts.SourceFile, c: ts.Expression): { module: string; name: string } | undefined {
+  const root = ts.isPropertyAccessExpression(c) ? c.expression : c;
+  if (!ts.isIdentifier(root)) return undefined;
+  for (const s of sf.statements) {
+    if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !JWT_LIBRARY.test(s.moduleSpecifier.text)) continue;
+    const bindings = s.importClause?.namedBindings;
+    const whole = s.importClause?.name?.text === root.text || (bindings && ts.isNamespaceImport(bindings) && bindings.name.text === root.text);
+    const named = bindings && ts.isNamedImports(bindings) ? bindings.elements.find((el) => el.name.text === root.text) : undefined;
+    const name = ts.isPropertyAccessExpression(c) ? (whole ? c.name.text : undefined) : named && (named.propertyName ?? named.name).text;
+    if (name !== undefined && LIBRARY_VERIFY.test(name)) return { module: s.moduleSpecifier.text, name };
+  }
+  return undefined;
+}
+
+// A call to a JWT library's verify, whose first argument is the token: by import, as `jwt.verify`, or through
+// `promisify(…)`.
+function libraryVerifier(sf: ts.SourceFile, callee: ts.Expression): boolean {
+  if (libraryVerify(sf, callee) !== undefined) return true;
+  if (ts.isPropertyAccessExpression(callee)) return ts.isIdentifier(callee.expression) && LIBRARY_VERIFY.test(callee.name.text) && /^(?:jwt|jsonwebtoken)$/i.test(callee.expression.text);
+  if (ts.isCallExpression(callee)) return /(?:^|\.)promisify$/.test(calleeLabel(callee.expression)) && callee.arguments[0] !== undefined && libraryVerifier(sf, callee.arguments[0]);
+  const d = ts.isIdentifier(callee) ? declarationOf(callee) : undefined;
+  return d?.kind === "var" && d.element === undefined && d.decl.initializer !== undefined && ts.isCallExpression(d.decl.initializer) && libraryVerifier(sf, d.decl.initializer);
+}
+
+// Whether `e` can leave a verify without a key or let an unsigned token through: an empty, null or missing
+// value, or the `none` algorithm, anywhere in it or in a variable it names. A parameter is not followed.
+function mayBeEmpty(e: ts.Node, depth = 0): boolean {
+  if (ts.isStringLiteralLike(e)) return e.text === "" || /^none$/i.test(e.text);
+  if (e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.FalseKeyword) return true;
+  if ((ts.isNewExpression(e) || ts.isCallExpression(e)) && /(?:^|\.)(?:Uint8Array|ArrayBuffer|alloc)$/.test(calleeLabel(e.expression)) && (e.arguments?.[0] === undefined || e.arguments[0].getText() === "0")) return true;
+  if (ts.isPropertyAccessExpression(e)) return mayBeEmpty(e.expression, depth);
+  if (ts.isPropertyAssignment(e)) return mayBeEmpty(e.initializer, depth);
+  if (ts.isIdentifier(e)) {
+    const d = declarationOf(e);
+    if (d === undefined) return e.text === "undefined";
+    if (d.kind === "import" || d.kind === "function") return false;
+    return d.kind !== "var" || depth >= 3 || d.decl.initializer === undefined || (ts.getCombinedNodeFlags(d.decl) & ts.NodeFlags.Const) === 0 || mayBeEmpty(d.decl.initializer, depth + 1);
+  }
+  if (ts.isFunctionLike(e)) return false;
+  return ts.forEachChild(e, (c) => mayBeEmpty(c, depth) || undefined) ?? false;
+}
+
+// The library verify `call` makes when a token that does not verify makes it throw or reject: imported, not
+// shadowed, given a key, and not in jsonwebtoken's callback form. @tsndr's resolves to a boolean instead.
+function provesToken(sf: ts.SourceFile, call: ts.CallExpression): { async: boolean } | undefined {
+  const lib = libraryVerify(sf, call.expression);
+  const root = ts.isPropertyAccessExpression(call.expression) ? call.expression.expression : call.expression;
+  if (lib === undefined || lib.module.startsWith("@tsndr/") || declarationOf(root as ts.Identifier)?.kind !== "import") return undefined;
+  const [token, key, options, ...more] = call.arguments;
+  if (token === undefined || key === undefined || more.length > 0 || [token, key, options].some((a) => a && ts.isSpreadElement(a)) || mayBeEmpty(key) || (options !== undefined && mayBeEmpty(options))) return undefined;
+  const sync = lib.module.startsWith("jsonwebtoken") || lib.name === "verifySync";
+  if (lib.module.startsWith("jsonwebtoken") && options !== undefined && !ts.isObjectLiteralExpression(options)) return undefined;
+  return { async: !sync };
+}
+
+const enclosing = (n: ts.Node): ts.Node | undefined => ts.findAncestor(n.parent, ts.isFunctionLike);
+
+// The function a judged node is: itself, the one a variable holds, or the one whose body it is.
+function functionOf(n: ts.Node): ts.Node | undefined {
+  if (ts.isFunctionLike(n)) return n;
+  if (ts.isVariableDeclaration(n)) return n.initializer && functionOf(n.initializer);
+  return n.parent !== undefined && isFunctionDecl(n.parent) && n.parent.body === n ? n.parent : undefined;
+}
+
+const returnsEarly = (n: ts.Node): boolean => ts.isReturnStatement(n) || (!ts.isFunctionLike(n) && (ts.forEachChild(n, (c) => returnsEarly(c) || undefined) ?? false));
+
+// How `call` runs in its function: `settled` when every pass that goes on past it has waited for it and its
+// failure leaves the function, `returned` when the caller gets its promise, undefined for anything else (a
+// branch, a loop, a swallowing `catch`, no `await`, an earlier `return`). Any form not listed is undefined.
+function placement(call: ts.CallExpression, async: boolean): "settled" | "returned" | undefined {
+  let settled = !async;
+  let whole = true;
+  for (let n: ts.Node = call, p = call.parent; p !== undefined; n = p, p = p.parent) {
+    if (isFunctionDecl(p)) return p.body !== n || p.asteriskToken ? undefined : settled ? "settled" : whole ? "returned" : undefined;
+    if (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isSatisfiesExpression(p)) continue;
+    if (ts.isAwaitExpression(p)) settled ||= whole;
+    else if (ts.isReturnStatement(p)) {
+      if (!settled) return whole ? returnedFrom(p) : undefined;
+    } else if (ts.isBlock(p)) {
+      if (p.statements.some((s) => s.pos < n.pos && returnsEarly(s))) return undefined;
+      continue;
+    } else if (ts.isTryStatement(p)) {
+      const last = p.catchClause?.block.statements.at(-1);
+      if (p.tryBlock !== n || p.finallyBlock || last === undefined || !ts.isThrowStatement(last) || returnsEarly(p.catchClause!.block)) return undefined;
+    } else if (ts.isIfStatement(p) || ts.isConditionalExpression(p)) {
+      if ((ts.isIfStatement(p) ? p.expression : p.condition) !== n) return undefined;
+    } else if (ts.isBinaryExpression(p)) {
+      if (p.right === n && SHORT_CIRCUIT.has(p.operatorToken.kind)) return undefined;
+    } else if (ts.isCallExpression(p) || ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) {
+      if (p.expression !== n && (p.flags & ts.NodeFlags.OptionalChain) !== 0) return undefined;
+    } else if (!ts.isExpressionStatement(p) && !ts.isVariableDeclaration(p) && !ts.isVariableDeclarationList(p) && !ts.isVariableStatement(p) && !ts.isPropertyAssignment(p) && !ts.isObjectLiteralExpression(p) && !ts.isArrayLiteralExpression(p) && !ts.isPrefixUnaryExpression(p) && !ts.isTemplateSpan(p) && !ts.isTemplateExpression(p)) return undefined;
+    whole = false;
+  }
+  return undefined;
+}
+
+// A returned promise is the caller's to wait for, when nothing between it and the function decides otherwise.
+function returnedFrom(ret: ts.ReturnStatement): "returned" | undefined {
+  const body = ret.parent;
+  return ts.isBlock(body) && isFunctionDecl(body.parent) && !body.parent.asteriskToken && !body.statements.some((s) => s.pos < ret.pos && returnsEarly(s)) ? "returned" : undefined;
 }
 
 /** What a followed value turned out to be: the calls that read it from the session, and the parameters it came in through. */
-interface Origins { reads: Set<ts.CallExpression>; params: { param: ts.ParameterDeclaration; keys: string[] }[]; steps: number }
+interface Origins { reads: Set<ts.CallExpression>; params: { param: ts.ParameterDeclaration; keys: string[] }[]; steps: number; /** The value may also come from somewhere else (a fallback, a second assignment, a call it is built by). */ mixed: boolean }
 
 // Yes/no questions about functions that call each other. One met again while it is being answered, or whose
 // answer rests on one still open, counts as yes for now, so the rest of the cycle decides. A no is final
@@ -133,11 +232,12 @@ class CycleAnswers {
 export class UnverifiedSessionReads {
   private readonly bindings: BindingReader;
   private readonly possible: boolean;
-  private readonly texts = new Map<RegExp, Map<ts.Node, string>>();
+  private readonly texts = new Map<string, Map<ts.Node, string>>();
   private readonly judged = new Map<RegExp, CycleAnswers>();
   private readonly clients = new CycleAnswers();
   private callIndex: Map<ts.Node, CallAt[]> | undefined;
-  private proofs: Map<ts.CallExpression, CallAt[]> | undefined;
+  private proofs: Map<ts.CallExpression, Verifier[]> | undefined;
+  private secrets: SecretJudge | undefined;
 
   constructor(
     private readonly sources: Map<string, ts.SourceFile>,
@@ -154,23 +254,34 @@ export class UnverifiedSessionReads {
   }
 
   /** Whether `node` makes a check `pattern` names, itself or in a helper that can deny or whose result it uses, once every cookie-only read is set aside. */
-  credits(pattern: RegExp, path: string, node: ts.Node): boolean {
-    return this.checks(pattern, path, node) || this.gates.gateWhere((sf, n) => this.checks(pattern, sf.fileName, n), path, node) !== undefined;
+  credits(pattern: RegExp, path: string, node: ts.Node, credit: Credit = "any"): boolean {
+    return this.checks(pattern, path, node, credit) || this.reaches((sf, n, beyond) => this.checks(pattern, sf.fileName, n, beyond && credit === "base" ? "proof" : credit), path, node);
+  }
+
+  /** Whether a helper `node` calls, which can deny or whose result it uses, satisfies `test`. */
+  reaches(test: (sf: ts.SourceFile, n: ts.Node, beyond: boolean) => boolean, path: string, node: ts.Node): boolean {
+    return this.gates.gateWhere(test, path, node, undefined, undefined, "every") !== undefined;
+  }
+
+  /** Whether every handler the route file exports denies a request that does not carry a secret from the environment. */
+  comparesSecret(path: string, sf: ts.SourceFile): boolean {
+    return (this.secrets ??= new SecretJudge(this.sources, this.bindings)).routeChecks(path, sf);
   }
 
   /** Whether `node`'s own code makes such a check. */
-  checks(pattern: RegExp, path: string, node: ts.Node): boolean {
-    if (pattern.test(this.text(pattern, path, node))) return true;
+  checks(pattern: RegExp, path: string, node: ts.Node, credit: Credit = "any"): boolean {
+    if (pattern.test(this.text(pattern, path, node, credit))) return true;
     const sf = this.sources.get(path);
-    return [...this.proven().keys()].some((call) => call.getSourceFile() === sf && call.pos >= node.pos && call.end <= node.end);
+    return [...this.proven().keys()].some((call) => call.getSourceFile() === sf && call.pos >= node.pos && call.end <= node.end && this.crediting(pattern, call, node, credit).length > 0);
   }
 
   /** `node`'s code with literals, comments and every cookie-only session read blanked out, positions preserved. */
-  text(pattern: RegExp, path: string, node: ts.Node): string {
+  text(pattern: RegExp, path: string, node: ts.Node, credit: Credit = "any"): string {
     const sf = this.sources.get(path);
     if (sf === undefined) return "";
-    const memo = this.texts.get(pattern) ?? new Map<ts.Node, string>();
-    this.texts.set(pattern, memo);
+    const kind = `${credit}#${pattern.source}`;
+    const memo = this.texts.get(kind) ?? new Map<ts.Node, string>();
+    this.texts.set(kind, memo);
     const known = memo.get(node);
     if (known !== undefined) return known;
     const judged = this.judgedBy(pattern);
@@ -183,7 +294,9 @@ export class UnverifiedSessionReads {
     const visit = (n: ts.Node): void => {
       // A whole file is read for the names it uses, so an import of one is not a use of it.
       if (ts.isImportDeclaration(n)) return blank(n);
-      if (this.isRead(path, n) && !(ts.isCallExpression(n.parent) && n.parent.expression === n && this.verifiersOf(n.parent).length > 0)) return blank(n);
+      if (this.isRead(path, n) && !(ts.isCallExpression(n.parent) && n.parent.expression === n && this.crediting(pattern, n.parent, node, credit).length > 0)) return blank(n);
+      // A helper the checks did not reach before earns nothing by a session read this class does not trace.
+      if (credit === "proof" && ts.isPropertyAccessExpression(n) && /\bauth\??\.getSession$/.test(calleeLabel(n)) && !this.isRead(path, n)) return blank(n);
       if (ts.isCallExpression(n) && this.refuses(pattern, path, n)) blank(n.expression);
       const declared = ts.isFunctionDeclaration(n) ? { name: n.name, fn: n } : ts.isVariableDeclaration(n) && n.initializer && isFunctionDecl(n.initializer) ? { name: n.name, fn: n.initializer } : undefined;
       if (declared?.name && pattern.test(`${declared.name.getText(sf)}()`) && this.onlyUnverified(pattern, path, declared.fn)) blank(declared.name);
@@ -205,60 +318,100 @@ export class UnverifiedSessionReads {
     return target !== undefined && this.onlyUnverified(pattern, target.path, target.node);
   }
 
-  /** Whether `node` makes a call this reader refuses. */
-  refusesIn(pattern: RegExp, path: string, node: ts.Node): boolean {
-    const visit = (n: ts.Node): boolean => (ts.isCallExpression(n) && this.refuses(pattern, path, n)) || (ts.forEachChild(n, visit) ?? false);
-    return this.possible && visit(node);
-  }
-
   /** The calls that verify the token of the session `call` reads, or gets from a helper. Empty for any other call. */
   verifiersOf(call: ts.CallExpression): ts.CallExpression[] {
     return (this.proven().get(call) ?? []).map((v) => v.call);
   }
 
-  /** Whether `call` is itself a cookie-only read whose token the code verifies, whatever its callee is spelled (`auth.getSession()` on an alias). */
-  verifiedRead(path: string, call: ts.CallExpression): boolean {
-    return this.verifiersOf(call).length > 0 && this.isRead(path, call.expression);
+  /** Those of them that let `call` count as a check in the function `within` (see Credit). */
+  crediting(pattern: RegExp, call: ts.CallExpression, within: ts.Node, credit: Credit): ts.CallExpression[] {
+    const all = this.proven().get(call) ?? [];
+    if (all.length === 0) return [];
+    if (credit === "any" || (credit === "base" && this.creditedByText(pattern, call))) return all.map((v) => v.call);
+    // The proof holds only where it runs: not in a function nested in `within`, which may never be called.
+    return functionOf(within) !== undefined && enclosing(call) === functionOf(within) ? all.filter((v) => v.proves).map((v) => v.call) : [];
   }
 
-  /** The JWT library's own verify calls among them: each throws on a token that does not verify. */
+  // Whether the Server Action checks credited `call` before this class was asked: by its own spelling, or by the
+  // code of a helper they resolved.
+  private creditedByText(pattern: RegExp, call: ts.CallExpression): boolean {
+    const sf = call.getSourceFile();
+    if (pattern.test(`${stripLiteralsAndComments(sf, call.expression)}()`)) return true;
+    const target = this.isRead(sf.fileName, call.expression) ? undefined : this.gates.resolveCall(sf.fileName, call, "declared");
+    const own = target && this.sources.get(target.path);
+    return own !== undefined && (pattern.test(stripLiteralsAndComments(own, target!.node)) || this.gates.gateIn(pattern, target!.path, target!.node, HELPER_HOPS - 1) !== undefined);
+  }
+
+  /** Whether `call` is itself a cookie-only read whose token `within` proves, whatever its callee is spelled (`auth.getSession()` on an alias). */
+  verifiedRead(pattern: RegExp, path: string, call: ts.CallExpression, within: ts.Node): boolean {
+    return this.crediting(pattern, call, within, "base").length > 0 && this.isRead(path, call.expression);
+  }
+
+  /** The JWT library's own verify calls among them that prove the token: each stops the function on one that does not verify. */
   throwingVerifiersIn(path: string, node: ts.Node): ts.CallExpression[] {
-    const sf = this.sources.get(path);
-    const all = new Set([...this.proven().values()].flat().filter((v) => v.path === path && v.call.pos >= node.pos && v.call.end <= node.end).map((v) => v.call));
-    // jsonwebtoken's callback form hands the error to the callback and throws nothing.
-    return sf === undefined ? [] : [...all].filter((c) => (libraryVerifier(sf, c) || (/^jwtVerify$/i.test(calleeText(c) ?? "") && this.gates.resolveCall(path, c) === undefined)) && !c.arguments.slice(2).some(isFunctionDecl));
+    const all = [...this.proven().values()].flat().filter((v) => v.proves && v.path === path && enclosing(v.call) === functionOf(node) && libraryVerify(v.call.getSourceFile(), v.call.expression) !== undefined);
+    return [...new Set(all.map((v) => v.call))];
   }
 
-  /** The first cookie-only read `node` makes, itself or in a function it calls, as "`callee()` at path:line". */
-  read(path: string, node: ts.Node, hops = HELPER_HOPS, seen = new Set<ts.Node>()): string | undefined {
+  /**
+   * The first cookie-only read `node` makes, itself or in a function it calls, as "`callee()` at path:line".
+   * With `pattern`, a read that text did not credit counts as one unless its token is proven (Credit `base`).
+   */
+  read(path: string, node: ts.Node, pattern?: RegExp): string | undefined {
+    if (!this.possible) return undefined;
+    // Level by level: a helper met first at the end of a long chain is still read with its own hops left.
+    const seen = new Set<ts.Node>([node]);
+    let level: { path: string; node: ts.Node }[] = [{ path, node }];
+    for (let hops = HELPER_HOPS; level.length > 0 && hops >= 0; hops--) {
+      const next: typeof level = [];
+      for (const at of level) {
+        const sf = this.sources.get(at.path);
+        if (sf === undefined) continue;
+        let found: string | undefined;
+        const visit = (n: ts.Node): void => {
+          if (found !== undefined) return;
+          if (ts.isCallExpression(n) && (pattern ? this.crediting(pattern, n, at.node, "base") : this.verifiersOf(n)).length === 0) {
+            if (this.isRead(at.path, n.expression)) found = where(sf, n);
+            const target = this.gates.resolveCall(at.path, n);
+            if (target !== undefined && !seen.has(target.node)) {
+              seen.add(target.node);
+              next.push(target);
+            }
+          }
+          ts.forEachChild(n, visit);
+        };
+        visit(at.node);
+        if (found !== undefined) return found;
+      }
+      level = next;
+    }
+    return undefined;
+  }
+
+  /** The sentence that names the calls `node` makes that this pass could not read and that look like a check: named like one, or an import given the client, the session or its token. */
+  unread(path: string, node: ts.Node): string {
     const sf = this.sources.get(path);
-    if (!this.possible || sf === undefined || seen.has(node)) return undefined;
-    seen.add(node);
-    let found: string | undefined;
-    const calls: ts.CallExpression[] = [];
+    const found = new Set<string>();
     const visit = (n: ts.Node): void => {
-      if (found !== undefined) return;
-      if (ts.isCallExpression(n) && this.verifiersOf(n).length === 0) {
-        if (this.isRead(path, n.expression)) found = `\`${calleeLabel(n.expression).slice(0, 80)}()\` at ${sf.fileName}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
-        calls.push(n);
+      if (ts.isCallExpression(n) && found.size < 3) {
+        const c = n.expression;
+        const root = ts.isPropertyAccessExpression(c) ? c.expression : c;
+        const named = (ts.isIdentifier(c) || ts.isPropertyAccessExpression(c)) && ts.isIdentifier(root) && root.text !== "console" && !this.isRead(path, c) && this.gates.resolveCall(path, n) === undefined;
+        const given = named && declarationOf(root)?.kind === "import" && n.arguments.some((a) => /\b(?:supabase|client|session|token|access_token|jwt)\b/i.test(stripLiteralsAndComments(sf!, a)));
+        if (named && (given || CHECK_LIKE.test(calleeText(n) ?? ""))) found.add(where(sf!, n));
       }
       ts.forEachChild(n, visit);
     };
-    visit(node);
-    for (const call of hops > 0 ? calls : []) {
-      if (found !== undefined) break;
-      const target = this.gates.resolveCall(path, call);
-      if (target !== undefined) found = this.read(target.path, target.node, hops - 1, seen);
-    }
-    return found;
+    if (sf !== undefined) visit(node);
+    return found.size === 0 ? "" : ` This pass could not read what these calls do, so a check made in one of them is not counted: ${[...found].join(", ")}.`;
   }
 
   /** The sentence a finding adds when `node` reads the session this way; empty when it does not. */
-  note(path: string, node: ts.Node): string {
-    const read = this.read(path, node);
+  note(path: string, node: ts.Node, pattern?: RegExp): string {
+    const read = this.read(path, node, pattern);
     return read === undefined
       ? ""
-      : ` It reads the session with Supabase ${read}, which this pass does not count as a check: on the server auth.getSession() returns the session stored in the request's cookie without verifying it with Supabase Auth, so a forged or stale cookie passes. auth.getUser() and auth.getClaims() verify it (GitLab #2283, GitLab #2355).`;
+      : ` It reads the session with Supabase ${read}, which this pass does not count as a check: on the server auth.getSession() returns the session stored in the request's cookie without verifying it with Supabase Auth, so a forged or stale cookie passes. auth.getUser() and auth.getClaims() verify it (GitLab #2283, GitLab #2355).${this.unread(path, node)}`;
   }
 
   // An application function that reads the session this way and makes no other check `pattern` names. Its
@@ -332,31 +485,35 @@ export class UnverifiedSessionReads {
   // The session reads whose token a verifier is given, each with the calls that verify it. Worked out from
   // the verifiers back: a verifier's argument is followed to the session read it comes from, or to a
   // parameter of the function it sits in; every call of that function is then a verifier of what it passes there.
-  private proven(): Map<ts.CallExpression, CallAt[]> {
+  private proven(): Map<ts.CallExpression, Verifier[]> {
     if (this.proofs !== undefined) return this.proofs;
-    const proofs = new Map<ts.CallExpression, CallAt[]>();
+    const proofs = new Map<ts.CallExpression, Verifier[]>();
     this.proofs = proofs;
     if (!this.possible || ![...this.sources.values()].some((sf) => sf.text.includes("access_token"))) return proofs;
-    const work: (CallAt & { arg: ts.Expression; keys: string[] })[] = [];
+    // `sound`: how the call that ends in a library's verify is made, while every step to it holds.
+    const work: (CallAt & { arg: ts.Expression; keys: string[]; sound?: { async: boolean } })[] = [];
     this.eachCall((path, call) => {
       const name = calleeText(call) ?? "";
-      const byLibrary = libraryVerifier(call.getSourceFile(), call);
-      if (byLibrary || VERIFYING_NAME.test(name)) work.push(...call.arguments.slice(0, byLibrary ? 1 : undefined).map((arg) => ({ path, call, arg, keys: [] })));
+      const byLibrary = libraryVerifier(call.getSourceFile(), call.expression);
+      if (byLibrary || VERIFYING_NAME.test(name)) work.push(...call.arguments.slice(0, byLibrary ? 1 : undefined).map((arg) => ({ path, call, arg, keys: [], sound: provesToken(call.getSourceFile(), call) })));
     }, VERIFYING_NAME);
     const passed = new Set<string>();
     const ids = new Map<ts.Node, number>();
     for (let at = work.pop(); at !== undefined; at = work.pop()) {
       const { path, call } = at;
-      const origins: Origins = { reads: new Set(), params: [], steps: 0 };
+      const origins: Origins = { reads: new Set(), params: [], steps: 0, mixed: false };
       this.follow(path, at.arg, at.keys, origins, HELPER_HOPS);
-      for (const read of origins.reads) proofs.set(read, [...(proofs.get(read) ?? []), { path, call }]);
+      const placed = at.sound && !origins.mixed ? placement(call, at.sound.async) : undefined;
+      for (const read of origins.reads) proofs.set(read, [...(proofs.get(read) ?? []), { path, call, proves: placed === "settled" && enclosing(read) === enclosing(call) }]);
       for (const { param, keys } of origins.params) {
         if (!ids.has(param)) ids.set(param, ids.size);
-        const key = `${ids.get(param)}#${keys.join(".")}`;
+        const fn = param.parent as FunctionDecl;
+        const sound = placed === undefined || param.initializer || enclosing(call) !== fn ? undefined : { async: placed === "returned" || (ts.getCombinedModifierFlags(fn as ts.Declaration) & ts.ModifierFlags.Async) !== 0 };
+        const key = `${ids.get(param)}#${keys.join(".")}#${sound?.async}`;
         if (passed.has(key) || keys.length > KEY_BOUND) continue;
         passed.add(key);
-        const index = (param.parent as FunctionDecl).parameters.indexOf(param);
-        for (const c of this.callsOf(param.parent)) if (c.call.arguments[index]) work.push({ ...c, arg: c.call.arguments[index], keys });
+        const index = fn.parameters.indexOf(param);
+        for (const c of this.callsOf(fn)) if (c.call.arguments[index]) work.push({ ...c, arg: c.call.arguments[index], keys, sound });
       }
     }
     return proofs;
@@ -372,6 +529,7 @@ export class UnverifiedSessionReads {
     if (ts.isPropertyAccessExpression(e)) return on(e.expression, [e.name.text, ...keys]);
     if (ts.isElementAccessExpression(e)) return ts.isStringLiteralLike(e.argumentExpression) || ts.isNumericLiteral(e.argumentExpression) ? on(e.expression, [e.argumentExpression.text, ...keys]) : undefined;
     if (ts.isIdentifier(e)) return this.followName(path, e, keys, out, hops);
+    if (!ts.isObjectLiteralExpression(e) && !ts.isCallExpression(e)) out.mixed = true;
     if (ts.isConditionalExpression(e)) return [e.whenTrue, e.whenFalse].forEach((x) => on(x, keys));
     if (ts.isBinaryExpression(e)) return CARRIES.has(e.operatorToken.kind) ? [e.left, e.right].forEach((x) => on(x, keys)) : undefined;
     const [key, ...rest] = keys;
@@ -401,13 +559,24 @@ export class UnverifiedSessionReads {
       const fn = param.parent;
       const handed = ts.isCallExpression(fn.parent) && ts.isPropertyAccessExpression(fn.parent.expression) && fn.parent.expression.name.text === "then" && fn.parent.arguments[0] === fn && fn.parameters[0] === param;
       if (handed) this.follow(path, ((fn.parent as ts.CallExpression).expression as ts.PropertyAccessExpression).expression, full, out, hops);
-      else out.params.push({ param, keys: full });
+      else {
+        out.params.push({ param, keys: full });
+        if (param.initializer) this.follow(path, param.initializer, full, out, hops);
+      }
     } else if (d?.kind === "var") {
       const own = keysTo(d.decl.name, id.text);
       if (own !== undefined && d.decl.initializer) this.follow(path, d.decl.initializer, [...own, ...keys], out, hops);
-      if ((ts.getCombinedNodeFlags(d.decl) & ts.NodeFlags.Const) !== 0) return;
+      const fixed = (ts.getCombinedNodeFlags(d.decl) & ts.NodeFlags.Const) !== 0;
+      if (fixed && keys.length === 0) return;
+      // `token = …`, `token ??= …`, or `held.token = …` when that member is what is followed.
       const visit = (n: ts.Node): void => {
-        if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) && n.left.text === id.text) this.follow(path, n.right, keys, out, hops);
+        if (ts.isBinaryExpression(n) && ASSIGNS.has(n.operatorToken.kind)) {
+          const [left, member] = ts.isPropertyAccessExpression(n.left) ? [n.left.expression, n.left.name.text] : [n.left];
+          if (ts.isIdentifier(left) && left.text === id.text && (member === undefined ? !fixed : member === keys[0])) {
+            out.mixed = true;
+            this.follow(path, n.right, member === undefined ? keys : keys.slice(1), out, hops);
+          }
+        }
         ts.forEachChild(n, visit);
       };
       visit(d.scope);
@@ -423,15 +592,18 @@ export class UnverifiedSessionReads {
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Promise") return e.arguments[0] && this.follow(path, e.arguments[0], keys, out, hops);
     if (ts.isPropertyAccessExpression(callee) && /^(?:then|catch|finally)$/.test(callee.name.text)) {
       const handler = callee.name.text === "then" ? e.arguments[0] : undefined;
+      if (callee.name.text === "catch" || e.arguments.length > 1) out.mixed = true;
       if (handler === undefined) return this.follow(path, callee.expression, keys, out, hops);
       return returned(handler).forEach((r) => this.follow(path, r, keys, out, hops));
     }
     const target = this.gates.resolveCall(path, e);
     if (target !== undefined) {
       if (hops <= 0) return;
-      const inner: Origins = { reads: new Set(), params: [], steps: out.steps };
-      for (const r of returned(target.node)) this.follow(target.path, r, keys, inner, hops - 1);
+      const inner: Origins = { reads: new Set(), params: [], steps: out.steps, mixed: out.mixed };
+      const values = returned(target.node);
+      for (const r of values) this.follow(target.path, r, keys, inner, hops - 1);
       out.steps = inner.steps;
+      out.mixed = inner.mixed || values.filter((v) => v.kind !== ts.SyntaxKind.NullKeyword).length > 1;
       if (inner.reads.size > 0) out.reads.add(e);
       for (const { param, keys: k } of inner.params) {
         const arg = param.parent === target.node ? e.arguments[(target.node as FunctionDecl).parameters.indexOf(param)] : undefined;
@@ -440,10 +612,13 @@ export class UnverifiedSessionReads {
       return;
     }
     if (keys.length > 0) return;
+    out.mixed = true;
     if (ts.isPropertyAccessExpression(callee)) this.follow(path, callee.expression, [], out, hops);
     e.arguments.forEach((x) => this.follow(path, x, [], out, hops));
   }
 }
+
+const where = (sf: ts.SourceFile, call: ts.CallExpression): string => `\`${calleeLabel(call.expression).slice(0, 80)}()\` at ${sf.fileName}:${sf.getLineAndCharacterOfPosition(call.getStart(sf)).line + 1}`;
 
 function importedFromSupabase(sf: ts.SourceFile, name: string): boolean {
   return sf.statements.some((s) => {
