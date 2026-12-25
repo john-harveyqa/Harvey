@@ -18,7 +18,7 @@ import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js"
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { readRepoLayout, runMultiProjectDynamicValidation } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
-import { routeTextRewrite } from "./pentest/app-behavior-seeds.js";
+import { routeTextRewrite, withheldPathIds } from "./pentest/app-behavior-seeds.js";
 import type { DiscoveredRoute } from "./pentest/discovery.js";
 import { createLiveStandUp } from "./pentest/live-standup.js";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
@@ -416,6 +416,23 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     expect(argvsHolding(HELD_FOLDER)).toEqual([]);
   });
 
+  // A URL writes a space as %20, so the path that hung matches no route template and reaches the id encoded.
+  it("a hung route that reaches the id percent-encoded is withheld there too (GitLab #3654)", async () => {
+    const held = "zq7 held value 3654 Xm9Pq2Rt";
+    const asked = encodeURIComponent(held);
+    const served = await acceptingApp([`GET /api/coupon/${asked}`]);
+    try {
+      realModes = ["verify", "confirm-route"];
+      const route = "export async function GET() { return Response.json([]); }\n";
+      const session = 'import jwt from "jsonwebtoken";\nexport async function GET(req: Request) { return Response.json(jwt.verify(req.headers.get("authorization")!, process.env.SESSION_SECRET!)); }\n';
+      const tree = linkedTree({ "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }), [`app/api/coupon/${held}/route.ts`]: route, "app/api/session/route.ts": session, ".env.example": `SESSION_SECRET="${held}"\n`, "supabase/schema.sql": SCHEMA });
+      const findings = await deliver(tree, false, [rawDigest("GET", `/api/coupon/${asked}`), rawDigest("GET", `/api/coupon/${held}`)], (audited, reversed) => supabaseStandUp(audited, reversed, { allowDestructive: true }, 1000));
+      expect(findings.filter((f) => f.id.startsWith("M2-APP-ROUTE-HANG")).map((f) => f.id)).toEqual(["M2-APP-ROUTE-HANG-GET-withheld-route-1"]);
+    } finally {
+      served.stop();
+    }
+  });
+
   // GitLab #3638 — the confirmation of a hung route used to carry its path in argv, where the argv rail refused a held value
   // and the refusal ended the whole dynamic run.
   it("a hung route whose folder is named after a held value is confirmed with the value kept out of every argv", async () => {
@@ -456,6 +473,12 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     const findings = await deliver(tree, false, [held, "dummy_anon_key"]);
     expect(evidenceOf(findings, "M2-RACE-TOCTOU-COVERAGE")).toContain("RACE-TOCTOU:withheld-route-1");
     expect(evidenceOf(findings, "M2-BIZLOGIC-COVERAGE")).toContain("BIZLOGIC-LIMIT:coupon:withheld-route-1");
+  });
+
+  it("a withheld path no discovered route serves gets its own number, and an ordinary one none (GitLab #3654)", () => {
+    const routes = [{ route: "/api/held/:rest", file: "app/api/held/[...rest]/route.ts" }] as DiscoveredRoute[];
+    const idOf = withheldPathIds(routes, () => false, (name) => name.includes("held"));
+    expect(["/api/held/1/2", "/api/open/1/2", "/api/held/3/4", "/api/held/1/2", "/api/100%/held"].map(idOf)).toEqual(["withheld-path-1", undefined, "withheld-path-2", "withheld-path-1", "withheld-path-3"]);
   });
 
   // A held value can hold a `/`, so no single folder is named after it.
