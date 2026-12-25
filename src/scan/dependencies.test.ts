@@ -1180,9 +1180,8 @@ describe("a selected pnpm importer without a string version is not admitted to O
 });
 
 // GitLab #1544 inline fix: every real Yarn Berry lockfile records its root (and each workspace) as
-// `<name>@workspace:<path>` at version 0.0.0-use.local. osv-scanner omits that first-party entry, so
-// counting it as a resolved package turned every Berry lockfile into "partial" OSV coverage, and the
-// dry-run's requireOsvExecution refused the B30 Berry fixture outright.
+// `<name>@workspace:<path>` at version 0.0.0-use.local. No registry advisory covers that first-party
+// code, so it is not a resolved package, whether or not osv-scanner reports it back (2.3.8 sends it, GitLab #3477).
 describe("a Yarn Berry workspace entry is first-party, not an unassessed resolved package (#1544)", () => {
   it("records the workspace as a workspace package and only the npm: entries as resolved", () => {
     const dir = mkdtempSync(join(tmpdir(), "osv-berry-"));
