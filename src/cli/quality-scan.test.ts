@@ -2490,7 +2490,7 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
   // GitLab #3378, #3379: a folder that is not read takes no refusal away. macOS only: Linux allows a longer path.
   it.skipIf(process.platform !== "darwin").each([
     ["a match of its own", "deep/*/*/*/*/*", "the knip setting workspaces matches a folder that links outside the project"],
-    ["a folder inside a wider match", "deep/**", "the knip setting workspaces reaches a folder whose path is longer than the system allows"],
+    ["a folder inside a wider match", "deep/**", "the knip setting workspaces could not be checked for every folder it matches"],
   ])("refuses the workspaces setting when a folder is not read: %s", async (_name, key, refusal) => {
     const { fixture, repo, sibling, outside } = knipFixture("knip.json", { workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, "pkgs/*": {}, [key]: {} } });
     mkdirSync(join(repo, "pkgs"), { recursive: true });
