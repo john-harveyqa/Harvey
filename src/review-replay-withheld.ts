@@ -22,10 +22,14 @@ const WITHHOLD_REQUEST: readonly RegExp[] = [
 ];
 
 /** Markup and wrapping an issue may put inside such a sentence: a link's address, emphasis, a quote mark, a curly apostrophe. */
-const plain = (text: string): string => text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/’/g, "'").replace(/[\s>*_`]+/g, " ");
+const plain = (text: string): string => text.replace(/\[([^[\]]{0,300})\]\([^)]{0,2000}\)/g, "$1").replace(/’/g, "'").replace(/[\s>*_`]+/g, " ");
 
 /** A request to withhold, read across line breaks: an issue wraps such a sentence wherever it likes. */
-export const asksToWithhold = (texts: readonly string[]): boolean => texts.some((text) => WITHHOLD_REQUEST.some((re) => re.test(plain(text))));
+export const asksToWithhold = (texts: readonly string[]): boolean =>
+  texts.some((text) => {
+    const flat = plain(text);
+    return WITHHOLD_REQUEST.some((re) => re.test(flat));
+  });
 
 /** `withheld` carries why; `unread` means GitLab did not return the issue, so nothing is known about it. */
 export type IssueStatus = { state: "clear" } | { state: "withheld"; why: string } | { state: "unread" };
@@ -66,11 +70,15 @@ interface Entries {
   escapeExclusions: readonly { issue: number; reason: string; falsifier?: string }[];
 }
 
-/** A GitLab issue as free text writes it. `PR #N`, `pull request #N` and `GitHub #N` are GitHub's numbers. */
-const ISSUE_REF = /(?<!\b(?:PRs?|pull requests?|GitHub)\s*)#(\d+)\b|\bissues?(?: view |\/)(\d+)\b|\bissue === (\d+)\b/gi;
+/**
+ * GitLab issue numbers as free text writes them: a number after `#`, `issue`, `GitLab` or `work_items`, with each
+ * further number of a list it starts. Reading one too many costs a GitLab read or a refusal. A `#` labelled
+ * `PR`, `pull request` or `GitHub` is GitHub's.
+ */
+const ISSUE_RUN = /(?:(?<!\b(?:PRs?|pull requests?|GitHub)\s{0,8})#|\b(?:issues?(?: view| ===)?|GitLab|work_items)[\s#:/=]{0,8})\d+(?:(?:\s{0,8}(?:[,/&–—-]|and\b|or\b)){1,2}\s{0,8}(?:GitLab\s{0,8})?#?\d+)*/gi;
 
 const textOf = (value: unknown): string[] => (typeof value === "string" ? [value] : value !== null && typeof value === "object" ? Object.values(value).flatMap(textOf) : []);
-const namedIn = (entry: unknown): number[] => textOf(entry).flatMap((text) => [...text.matchAll(ISSUE_REF)].map((m) => Number(m[1] ?? m[2] ?? m[3])));
+const namedIn = (entry: unknown): number[] => textOf(entry).flatMap((text) => [...text.matchAll(ISSUE_RUN)].flatMap((run) => (run[0].match(/\d+/g) ?? []).map(Number)));
 
 /** The one reason an exclusion of a withheld issue may give; it has no room for the change or the defect. */
 const WITHHELD_REASON = /^MEASURED \d{4}-\d{2}-\d{2}: GitLab #(\d+) is withheld from this file\. Its replay case is owed once the fix is on main, tracked in GitLab #(\d+)\.$/;

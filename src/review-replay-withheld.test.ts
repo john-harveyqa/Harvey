@@ -1,5 +1,6 @@
 // GitLab#3526: replay text for an open security issue, or one that asks to be withheld, is refused before it is published.
 import { describe, expect, it } from "vitest";
+import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 import { asksToWithhold, readIssueStatuses, recordingIssues, withheldEntries, type IssueStatus } from "./review-replay-withheld.js";
 
 describe("asksToWithhold", () => {
@@ -36,6 +37,17 @@ describe("asksToWithhold", () => {
     "Publish the report to the client.",
   ])("passes %j", (text) => {
     expect(asksToWithhold([text])).toBe(false);
+  });
+
+  /**
+   * One coarse CPU ceiling per shape, as docs/runbooks/flaky-test-policy.md has it for work inside a regular
+   * expression. MEASURED 2026-12-25 on the shared Mac: a link pattern with no bound took 7.7 s on the first shape.
+   */
+  it.each([
+    ["a run of opening brackets", "[".repeat(50_000)],
+    ["a run of unclosed link addresses", "[a](".repeat(12_500)],
+  ])("reads %s under a CPU ceiling", (_name, text) => {
+    expect(cpuMsPerPass(() => void asksToWithhold([text]))).toBeLessThan(1_000);
   });
 });
 
@@ -131,6 +143,27 @@ describe("withheldEntries", () => {
     const set = { cases: [{ id: "c", kind: "positive", issue: 2, ...fields }], escapeExclusions: [] };
     expect(recordingIssues(set, null)).toContain(5);
     expect(withheldEntries(set, statuses, null).refused).toEqual(["case c: its text names #5, which is open and labelled security; take the reference and what it says about that issue out"]);
+  });
+
+  it.each([
+    "issue 5",
+    "Issue #5",
+    "issues 2 and 5",
+    "issues 2, and 5",
+    "GitLab 5",
+    "work_items 5",
+    "work_items/5",
+    "work_items/#5",
+    "#2, 5",
+    "#2/5",
+    "#2-5",
+    "#2 \u2013 5",
+    "#2 or 5",
+    "GitLab#2, GitLab 5",
+    "issues 2, 3 and #5",
+  ])("reads the withheld number written as %j", (intent) => {
+    const set = { cases: [{ id: "c", kind: "positive", issue: 2, intent }], escapeExclusions: [] };
+    expect(recordingIssues(set, null)).toContain(5);
   });
 
   it("leaves GitHub numbers alone, and reads no free text of an entry main holds", () => {
