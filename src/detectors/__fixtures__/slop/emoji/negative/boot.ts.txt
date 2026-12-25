@@ -1,4 +1,6 @@
 export function boot(): void {
   // Start the server on the configured port.
   console.log("Server started successfully");
+  // ⚠ The port must be free → see the runbook ↗
+  console.log("⚠ retrying → fallback port ✓");
 }

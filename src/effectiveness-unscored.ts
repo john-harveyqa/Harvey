@@ -557,18 +557,6 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     claim: "the M4-DUPDW family needs an identical pair the exact-clone pass did not report, and the pass's one positive is drifted",
     provenance: "MEASURED 2026-12-24 — M4-P-DIVERGED-WIDE is the only positive of this pass in src/scan/calibration/m4-m5.entries.ts",
   },
-  // M5.
-  {
-    producerId: "detector:slop", kind: "empirical", issue: 3446,
-    name: "Leftover and filler code (narrating comments, placeholder stubs, redundant checks and similar)",
-    why: "Harvey's sample application plants many of these, but its scan is not scored. The answer key that is scored has none of them.",
-    claim: "15 finding families have fixtures under src/detectors/__fixtures__/slop that no scorer reads, and targets/sample-app plants most of them outside every scorer; no M5 answer-key row carries their taxonomies",
-    provenance: "MEASURED 2026-12-24 — no row in src/scan/calibration names a taxonomy of src/detectors/slop.ts; dry-run/findings.json holds none of the 15; report-template/sample-capture.json is that application's run and no scorer reads it",
-    facts: [
-      some("Harvey's sample application plants many of these", SAMPLE, { in: "scan-categories", of: "detector:slop" }),
-      some("targets/sample-app plants most of them", SAMPLE, { in: "scan-categories", of: "detector:slop" }),
-    ],
-  },
   // M7.
   {
     producerId: "detector:perf-code", families: ["M7 — Raw <img> without dimensions or lazy-loading"], kind: "empirical", issue: 3444,
