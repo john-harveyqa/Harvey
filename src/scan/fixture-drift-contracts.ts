@@ -346,7 +346,7 @@ export function renderDriftVerdict(tool: string, installedVersion: string, verdi
  * runner. Splitting it out is what makes the notRunIf registration reachable at all (#1416.4).
  */
 export const VITALS_DRIFT_CONTRACT = {
-  fixturePaths: ["src/__fixtures__/vitals-report.json"],
+  fixturePaths: ["src/__fixtures__/vitals-report.json", "src/__fixtures__/vitals-report-trend-degrading.json", "src/__fixtures__/vitals-report-trend-steady.json"],
   parse: (raw: string): VitalsReport & { _gitScopeSanity?: GitScopeSanity } => {
     const parsed = JSON.parse(raw) as VitalsReport & { _note?: string; _gitScopeSanity?: GitScopeSanity };
     delete parsed._note;

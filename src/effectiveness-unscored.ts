@@ -620,41 +620,6 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       none("no target ships either", "every", { in: "files", path: ".", text: "\"?webhookContracts\"?\\s*:" }),
     ],
   },
-  // M3 and M4.
-  {
-    producerId: "analytics:m3-facts", families: ["Codebase health trend (degrading)"], kind: "empirical", issue: 3447,
-    name: "Falling code health over time (one part of the hotspot signals)",
-    why: "A trend needs two analyses of the same code at different times, and only one is recorded.",
-    claim: "the M3-TREND family reads trends.degrading and the recorded vitals report has no trends",
-    provenance: "MEASURED 2026-12-24 — src/__fixtures__/vitals-report.json has trends null",
-    facts: [
-      some("only one is recorded", REPO, { in: "repo", dir: "src/__fixtures__", path: "vitals[^/]*\\.json$", count: 1 }),
-      some("only one is recorded", REPO, { in: "repo", dir: "src/__fixtures__", path: "^vitals-report\\.json$", text: "\"trends\":\\s*null" }),
-    ],
-  },
-  {
-    producerId: "quality:diverged-security-clones", families: ["M4 — Duplication"], kind: "empirical", issue: 3447,
-    name: "Exact copies in security code that the copy detector missed (one part of the drifted copy check)",
-    why: "Every copy planted for this check in the answer key has drifted. None is an exact copy that the copy detector had missed, which is what this part reports.",
-    claim: "the M4-DUPD family needs an identical pair the exact-clone pass did not report, and every positive keys on a drifted pair",
-    provenance: "MEASURED 2026-12-24 — src/scan/calibration/m4-m5.entries.ts matches \"diverged\" on each row of this pass",
-    facts: [
-      some("Every copy planted for this check in the answer key has drifted.", REPO, { in: "key", rows: "^M4\tM4-P-DIV" }),
-      none("Every copy planted for this check in the answer key has drifted.", REPO, { in: "key", rows: "^M4\tM4-P-DIV", not: "\tdiverged$" }),
-      none("None is an exact copy that the copy detector had missed", REPO, { in: "key", rows: "^M4\tM4-P-DIV", not: "\tdiverged$" }),
-    ],
-  },
-  {
-    producerId: "quality:diverged-whole-repo", families: ["M4 — Duplication"], kind: "empirical", issue: 3447,
-    name: "Exact copies elsewhere in the code that the copy detector missed (one part of the drifted copy check)",
-    why: "The one scored copy outside security code has drifted, so the exact copies this part reports have no planted example in the answer key.",
-    claim: "the M4-DUPDW family needs an identical pair the exact-clone pass did not report, and the pass's one positive is drifted",
-    provenance: "MEASURED 2026-12-24 — M4-P-DIVERGED-WIDE is the only positive of this pass in src/scan/calibration/m4-m5.entries.ts",
-    facts: [
-      some("The one scored copy outside security code has drifted", REPO, { in: "key", rows: "^M4\tM4-P-DIVERGED-WIDE\t.*\tdiverged$", count: 1 }),
-      none("the exact copies this part reports have no planted example in the answer key", REPO, { in: "key", rows: "^M4\tM4-P-DIVERGED-WIDE", not: "\tdiverged$" }),
-    ],
-  },
   // M7.
   {
     producerId: "detector:perf-code", families: ["M7 — Raw <img> without dimensions or lazy-loading"], kind: "empirical", issue: 3444,

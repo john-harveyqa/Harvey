@@ -28,6 +28,7 @@ import { summarizeMutationReport, survivingMutantFindings, vacuousTestFindings, 
 import { touchesSecurityPath, touchesTenantSupabasePath } from "../quality-scan.js";
 import { classifyColumn, classifyMigrationSql, dataMapToFindings } from "../../tools/pii-classify.mjs";
 import { buildCoverageMatrix, CORPUS, type CorpusEntry, type CoverageMatrix } from "./calibration.js";
+import { M3_TREND_RECORDINGS, m3TrendEntries } from "./calibration/m3.entries.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const CALIBRATION_ROOT = join(REPO_ROOT, "targets", "calibration");
@@ -47,6 +48,8 @@ export interface ModuleCorpusScore {
   /** The registered detector's own findings behind the passing positives, when the entries were scored against an adapter's. */
   readonly caughtBy?: readonly { readonly rowId: string; readonly finding: Finding }[];
   readonly inputs: InputDigest[];
+  /** Set when the rows are scored in separate runs; each pairs one run's findings with the rows scored against it. */
+  readonly pairs?: readonly { readonly findings: Finding[]; readonly entries: CorpusEntry[] }[];
   /** Repo-relative `file#symbol` of the function that produced the findings. */
   readonly producer: string;
   /** What produced the findings: Harvey's own detector at this revision, or a recorded tool capture. */
@@ -93,9 +96,11 @@ export function moduleRows(corpus: readonly CorpusEntry[], module: string): Corp
 // ---------------------------------------------------------------------------------------------
 const VITALS_CAPTURE = "src/__fixtures__/vitals-report.json";
 
+const trendRecordingOf = new Map(m3TrendEntries.map((e) => [e.id, e.recording]));
+
 export function scoreM3FactCorpus(corpus: readonly CorpusEntry[] = CORPUS): ModuleCorpusScore {
   const report = JSON.parse(readFileSync(join(REPO_ROOT, VITALS_CAPTURE), "utf8")) as VitalsReport;
-  const entries = moduleRows(corpus, "M3");
+  const entries = moduleRows(corpus, "M3").filter((e) => !trendRecordingOf.has(e.id));
   const findings = toFactFindings(report);
   return {
     id: "m3-boolean-facts",
@@ -108,6 +113,28 @@ export function scoreM3FactCorpus(corpus: readonly CorpusEntry[] = CORPUS): Modu
   };
 }
 
+// GitLab #3447: each trend row is scored against the findings of its own second analysis, so a trend
+// in one recording cannot satisfy or fail a row of the other.
+export function scoreM3TrendCorpus(corpus: readonly CorpusEntry[] = CORPUS): ModuleCorpusScore {
+  const entries = moduleRows(corpus, "M3").filter((e) => trendRecordingOf.has(e.id));
+  const pairs = Object.entries(M3_TREND_RECORDINGS).map(([recording, file]) => ({
+    findings: toFactFindings(JSON.parse(readFileSync(join(REPO_ROOT, file), "utf8")) as VitalsReport),
+    entries: entries.filter((e) => trendRecordingOf.get(e.id) === recording),
+  }));
+  const matrices = pairs.map((pair) => buildCoverageMatrix(pair.findings, pair.entries));
+  const rows = matrices.flatMap((matrix) => matrix.rows);
+  return {
+    id: "m3-health-trend",
+    matrix: { ...matrices[0]!, rows },
+    entries,
+    findings: pairs.flatMap((pair) => pair.findings),
+    pairs,
+    inputs: Object.values(M3_TREND_RECORDINGS).map((file) => digestFile(file)),
+    producer: "src/hotspot-scan.ts#toFactFindings",
+    tool: "vitals 0.2.0 report --json (two recorded second analyses) read by Harvey's M3 fact extractor at this revision",
+  };
+}
+
 // ---------------------------------------------------------------------------------------------
 // M4 — the diverged-clone passes (#360 security-path, #809 whole-repo) over targets/calibration/dup,
 // admitted exactly as src/cli/quality-scan.ts admits files. The jscpd rows are partitioned out by
@@ -115,13 +142,13 @@ export function scoreM3FactCorpus(corpus: readonly CorpusEntry[] = CORPUS): Modu
 // ---------------------------------------------------------------------------------------------
 const DUP_ROOT = "targets/calibration/dup";
 
-// The two M4 passes have disjoint answer keys: a diverged-clone positive carries the `diverged`
-// class key, and a diverged-clone negative is an `M4-N-DIV…` row planted against the near-miss
-// detector's similarity floor. Everything else in M4 is jscpd's exact-match population (clones,
+// The two M4 passes have their own answer keys: a positive carries the `diverged` class key, or
+// `differing only in data` for the copies the passes report as duplicates (GitLab #3447), and a
+// negative is an `M4-N-DIV…` row. Everything else in M4 is jscpd's exact-match population (clones,
 // the small-clone aggregate, the generated/boilerplate/floor negatives), which only a live jscpd
 // child can score. A row belongs to exactly one pass, so each is scored exactly once.
 function isDivergedRow(e: CorpusEntry): boolean {
-  return e.kind === "positive" ? (e.match ?? []).some((k) => k.toLowerCase() === "diverged") : /^M4-N-DIV/.test(e.id);
+  return e.kind === "positive" ? (e.match ?? []).some((k) => ["diverged", "differing only in data"].includes(k.toLowerCase())) : /^M4-N-DIV/.test(e.id);
 }
 
 /** The M4 rows jscpd's exact-match pass owns, scored only by the live jscpd venue. */

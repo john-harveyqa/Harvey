@@ -72,7 +72,7 @@ describe("every registered detector is scored or explained", () => {
   });
 
   it("fails when a written reason is deleted, and names each detector it spoke for", () => {
-    for (const id of ["detector:hook-deps", "mutation:no-coverage", "analytics:m3-facts", "quality:diverged-whole-repo"]) {
+    for (const id of ["detector:hook-deps", "mutation:no-coverage", "detector:deeper-grants", "semgrep:local:harvey-csrf-missing"]) {
       const problems = coverageProblems(bindings, clean.observations, UNSCORED_PRODUCERS.filter((entry) => entry.producerId !== id));
       expect(problems.length, id).toBeGreaterThan(0);
       expect(problems.every((p) => p.includes(`: ${id} is a registered detector`)), problems.join("\n")).toBe(true);
@@ -161,7 +161,7 @@ describe("scored is derived from the findings that satisfied planted examples", 
 
   it("answers the falsifier of a written reason: 0 once scored, 1 while not, 127 when it cannot tell", () => {
     const exit = (id: string, tier?: string) => scoredProducerVerdict(clean.cells, id, tier).exitCode;
-    expect([exit("detector:hook-deps", "free"), exit("analytics:m3-facts", "free"), exit("quality:jscpd", "free"), exit("detector:hook-deps", "paid"), exit("detector:hook-deps"), exit("detector:retired", "free")]).toEqual([1, 1, 0, 127, 127, 127]);
+    expect([exit("detector:hook-deps", "free"), exit("semgrep:local:harvey-csrf-missing", "free"), exit("quality:jscpd", "free"), exit("detector:hook-deps", "paid"), exit("detector:hook-deps"), exit("detector:retired", "free")]).toEqual([1, 1, 0, 127, 127, 127]);
     for (const entry of UNSCORED_PRODUCERS) {
       for (const tier of entry.tiers ?? bindings.find((b) => b.id === entry.producerId)!.tiers) {
         expect(unscoredFalsifier(entry, tier)).toContain(`--scored-producer ${entry.producerId} --tier ${tier}`);
@@ -225,7 +225,7 @@ describe("an exemption the tree contradicts fails", () => {
 
   it("holds on the committed tree, with M3, M4 and M10 exempted for what is true of them", () => {
     expect(exemptionProblems(exemptions, clean.observations)).toEqual([]);
-    expect(claimOf("analytics:m3-facts")).toEqual(["scored-outside-gates", "unscored"]);
+    expect(claimOf("analytics:m3-facts")).toEqual(["scored-outside-gates"]);
     expect(claimOf("quality:jscpd")).toEqual(["scored-outside-gates"]);
     expect(claimOf("m10:data-map")).toEqual(["scored-outside-gates"]);
     expect(claimOf("m10:value-sampling")).toEqual(["unscored"]);

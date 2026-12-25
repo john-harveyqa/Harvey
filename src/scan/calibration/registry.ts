@@ -43,7 +43,7 @@ import { owaspNextjsEntries } from "./owasp-nextjs.entries.js";
 import { owaspNodejsEntries } from "./owasp-nodejs.entries.js";
 import { owaspReactEntries } from "./owasp-react.entries.js";
 import { rlsStaticSemanticsEntries } from "./rls-static-semantics.entries.js";
-import { m3Entries } from "./m3.entries.js";
+import { m3Entries, m3TrendEntries } from "./m3.entries.js";
 import { m6HandrolledEntries } from "./m6-handrolled.entries.js";
 import { m1HardcodedTenantEntries } from "./m1-hardcoded-tenant.entries.js";
 import { m5ExceptionTypeEntries } from "./m5-exception-type.entries.js";
@@ -116,6 +116,7 @@ export const CORPUS: CorpusEntry[] = [
   ...m7Entries,
   ...m7InitplanStaticEntries,
   ...m3Entries,
+  ...m3TrendEntries,
   ...m6HandrolledEntries,
   ...m1HardcodedTenantEntries,
   ...m5ExceptionTypeEntries,

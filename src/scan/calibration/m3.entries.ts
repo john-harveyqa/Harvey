@@ -83,3 +83,36 @@ export const m3Entries: CorpusEntry[] = [
     note: "generated/schema.gen.ts carries churn_label HIGH but is NOT in provenance.ai_files in the real-schema vitals fixture — high churn alone must never read as AI attribution, so toFactFindings emits nothing for it. (Distinct from M3-N-CHURN-TRIVIAL, the top-K ordering assertion on this same file, which stays in hotspot-scan.test.ts and is deliberately not a CorpusEntry.)",
   },
 ];
+
+// GitLab #3447: the health-trend finding needs two analyses of one repository, so these rows are not
+// scored against the capture above. The negative's location is empty so that a trend finding naming any
+// file, or none, fails it; the two rows key on different words so one cannot take the other's finding. `recording` names the second analysis each row reads
+// (src/scan/module-corpora.ts#scoreM3TrendCorpus); both are captured by `seed.py --trend <recording>`.
+export const M3_TREND_RECORDINGS = {
+  degrading: "src/__fixtures__/vitals-report-trend-degrading.json",
+  steady: "src/__fixtures__/vitals-report-trend-steady.json",
+} as const;
+
+export const m3TrendEntries: (CorpusEntry & { recording: keyof typeof M3_TREND_RECORDINGS })[] = [
+  {
+    module: "M3",
+    id: "M3-P-TREND-DEGRADING",
+    kind: "positive",
+    cls: "Codebase health trending down since the previous analysis",
+    location: "core/a.ts",
+    match: ["trending down"],
+    expectedTier: "high",
+    recording: "degrading",
+    note: "Between the two analyses core/a.ts gets a much more deeply nested, longer body, and vitals lists it in trends.degrading (health 5.7 -> 4.3, MEASURED in the capture). trendFindings emits M3-TREND-00 naming it.",
+  },
+  {
+    module: "M3",
+    id: "M3-N-TREND-STEADY",
+    kind: "negative",
+    cls: "A slip below vitals' degrading threshold after ordinary further commits must NOT be reported as a trend",
+    location: "",
+    match: ["health trend"],
+    recording: "steady",
+    note: "Harmless shape: further commits move core/reporting.ts and core/billing.ts across one of vitals' churn steps, so each health score slips by less than the 0.5 vitals counts as degrading, and the codebase score falls by 0.1. vitals saves a previous analysis, reports the fall, and lists no degrading file.",
+  },
+];
