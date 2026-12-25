@@ -318,6 +318,7 @@ Each probe's unit, and where it comes from:
 | M8 | source files, tests included (else mutants) | detect-static, **stdout**; Stryker's `summary.overall.totalMutants` |
 | M9 | product source files | detect-static, **stdout** |
 | M10 | database columns | pii-classify's "Scanned N columns", **stdout** |
+| M11 | GitHub Actions workflow files | quick-scan's workflow-file receipt |
 
 **The recorded blockers were mostly wrong, and were re-tested rather than repeated (#1109).** Four
 of the seven were `ASSUMED` written in a confident register — the repo's signature defect:

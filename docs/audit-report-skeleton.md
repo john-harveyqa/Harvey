@@ -98,6 +98,9 @@ Order strictly by severity. For each finding use this block:
 The security findings above (M1/M2/M11) are the headline. These modules make it a *full* audit — lead the pitch
 with security, but this is what justifies the bigger package. See `briefs/audit-modules.md` for method per module.
 
+### Delivery pipeline security (M11)
+Can someone outside the team tamper with what is shipped? Each finding names the workflow file, what it lets an outsider do, and the fix. State which repository settings were not read and which pipeline systems were found and not assessed.
+
 ### Hotspots (M3)
 Files that are **both** high-churn and high-complexity — where bugs and maintenance cost concentrate. Cross-
 reference against findings (a hotspot that's also a security finding = top priority).
