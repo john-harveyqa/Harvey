@@ -52,6 +52,7 @@ import {
   type WorkspaceInventoryObservation,
   type WorkspaceInventoryV1,
   type WorkspaceScriptEvidence,
+  isUnusedDeclaration,
 } from "./workspaces.js";
 
 const SOURCE_PATH = /\.[cm]?[jt]sx?$/i;
@@ -217,7 +218,9 @@ function workspaceObservationRows(observations: readonly WorkspaceInventoryObser
       provenance: [sourceEvidence("workspace-manifest", path)],
       falsifier: observation.kind === "unreadable-manifest"
         ? "Restore a readable JSON manifest at this path, then rerun discovery."
-        : "Correct the declared workspace glob so it resolves to an in-repository package, then rerun discovery.",
+        : isUnusedDeclaration(scope)
+          ? "Correct the workspace declaration file so that Harvey can read its list of patterns, then rerun discovery."
+          : "Correct the declared workspace glob so it resolves to an in-repository package, then rerun discovery.",
     };
   });
 }

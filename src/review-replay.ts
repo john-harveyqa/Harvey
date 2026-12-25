@@ -194,6 +194,7 @@ export function parseCaseSet(text: string, git?: RangeGit): { set: CaseSet; erro
   errors.push(...overlapErrors(positives), ...(git ? nestedRangeErrors(positives, git) : []));
   const escapeExclusions = Array.isArray(raw.escapeExclusions) ? (raw.escapeExclusions as CaseSet["escapeExclusions"]) : [];
   for (const x of escapeExclusions) if (!Number.isInteger(x.issue) || typeof x.reason !== "string" || x.reason.length < 30 || typeof x.falsifier !== "string" || x.falsifier.length < 10) errors.push(`escapeExclusions: #${x.issue} needs a reason that says what was measured, and a falsifier that exits 0 once the exclusion no longer holds`);
+  for (const x of escapeExclusions) if (positives.some((c) => c.issue === x.issue)) errors.push(`escapeExclusions: #${x.issue} has a positive case too; drop the exclusion, or the case stops being required`);
   return { set: { escapesSince: String(raw.escapesSince), escapeExclusions, cases }, errors };
 }
 

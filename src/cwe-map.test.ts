@@ -175,7 +175,7 @@ const DYNAMIC_TAXONOMY_SITES: Record<string, { samples: string[] } | { passThrou
   "src/scan/leftover-auth.ts#c.taxonomy": { passThrough: "the B14_CHECKS rows' `taxonomy:` literals, harvested above" },
   "src/scan/semgrep.ts#meta?.harveyTaxonomy ?? r.check_id": { passThrough: "semgrep rule metadata, which carries its own `cwe` onto the finding (src/scan/semgrep.ts); enrichment never overwrites it" },
   "src/scan/supabase-advisors.ts#lint.name": { passThrough: "Supabase Advisor lint names are external input, classified by the adapter's own policy (src/scan/supabase-advisor-cwe.ts, #1364), never by this map" },
-  "src/scan/external-corpus.ts#f.taxonomy": { passThrough: "corpus row snapshot copying an already-emitted finding's taxonomy, not a producer" },
+  "src/scan/corpus-drift-explanation.ts#f.taxonomy": { passThrough: "corpus row snapshot copying an already-emitted finding's taxonomy, not a producer" },
   "src/scan/rule-corpus-pairing.ts#r.taxonomy": { passThrough: "rule/corpus pairing record, not a finding producer" },
   "src/scan/rule-corpus-pairing.ts#f.taxonomy": { passThrough: "rule/corpus pairing record copying an emitted finding's taxonomy, not a producer" },
   "src/scan/rule-corpus-pairing.ts#/harveyTaxonomy:\\s*\"([^\"]+)\"/.exec(block)?.[1] ?? `src.scan.rules.semgrep.${id}`": { passThrough: "rule/corpus pairing record read from rule YAML, not a finding producer" },

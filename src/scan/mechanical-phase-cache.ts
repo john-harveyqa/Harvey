@@ -6,6 +6,7 @@ import { validateFindings, type Finding, type ReportMeta } from "../findings.js"
 import { readEntriesSafe, readRecursiveSafe, statSafe } from "../fs-walk.js";
 import { inspectCorpusCacheSeed, type CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 import { assertSemgrepExecutionOutcomeReceipt, type SemgrepDiagnosticEvidence, type SemgrepExecutionOutcomeReceipt, type SemgrepFamilyCacheOptions } from "./semgrep-family-cache.js";
+import type { ProducedFinding } from "./source-excerpt.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
 
 export const MECHANICAL_PHASES = [
@@ -372,9 +373,20 @@ export function resolveGitTree(dir: string): string {
   }
 }
 
+/**
+ * A phase stores its findings before attachSourceExcerpts reads and removes the last line of a credential match (GitLab
+ * #3147). The delivered schema refuses that field, so it is checked apart from the row and stays in the stored payload: a
+ * hit without it would print the wrapped literal.
+ */
 function findingSchemaProblems(value: unknown): string[] {
-  const result = validateFindings({ meta: CACHE_VALIDATION_META, findings: [value] });
-  return result.errors.filter((error) => error.startsWith("findings[0]"));
+  const { credentialEndLine, ...finding } = Object(value) as Partial<ProducedFinding>;
+  const result = validateFindings({ meta: CACHE_VALIDATION_META, findings: [finding] });
+  const problems = result.errors.filter((error) => error.startsWith("findings[0]"));
+  const line = Number(/:(\d+)$/.exec(String(finding.location))?.[1]);
+  if (credentialEndLine !== undefined && !(Number.isInteger(credentialEndLine) && credentialEndLine >= line)) {
+    problems.push("findings[0].credentialEndLine: must be a whole number no smaller than the line the finding names");
+  }
+  return problems;
 }
 
 function persistedPhaseValue(value: MechanicalPhaseValue): MechanicalPhaseValue {

@@ -42,8 +42,11 @@ chmodSync(join(bin, "claude"), 0o755);
 writeFileSync(join(bin, "lsof"), "#!/bin/sh\nexit 1\n");
 chmodSync(join(bin, "lsof"), 0o755);
 // A fake glab for --escapes: the first two calls answer HTTP 429 as GitLab's free plan does past 100 requests a minute, then an empty issue list.
+// The withheld check asks by iid (GitLab#3526): every issue asked for is answered as closed, and is not counted.
+const recordingIssues = join(scratch, "closed-issues.cjs");
+writeFileSync(recordingIssues, `console.log(JSON.stringify([...process.argv[2].matchAll(/iids\\[\\]=(\\d+)/g)].map((m) => ({ iid: Number(m[1]), state: "closed", confidential: false, labels: [], description: "" }))));\n`);
 const glabCalls = join(scratch, "glab-calls.txt");
-writeFileSync(join(bin, "glab"), `#!/bin/sh\nn=$(cat "${glabCalls}" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > "${glabCalls}"\nif [ "$n" -le 2 ]; then echo "glab: HTTP 429" >&2; exit 1; fi\necho '[]'\n`);
+writeFileSync(join(bin, "glab"), `#!/bin/sh\ncase "$2" in *iids*) exec "${process.execPath}" "${recordingIssues}" "$2";; esac\nn=$(cat "${glabCalls}" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > "${glabCalls}"\nif [ "$n" -le 2 ]; then echo "glab: HTTP 429" >&2; exit 1; fi\necho '[]'\n`);
 chmodSync(join(bin, "glab"), 0o755);
 
 // Values that must not cross: a Harvey credential, both GitLab token spellings, a Node option the

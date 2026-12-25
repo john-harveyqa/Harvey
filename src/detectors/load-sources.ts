@@ -155,6 +155,11 @@ export interface SourceInventoryScope {
    * a manifest and any file higher up (GitLab #3305).
    */
   unheldPaths?: ReadonlySet<string>;
+  /**
+   * Files the caller declined under the target-path identity contract and discloses as not assessed: the loader
+   * leaves these unopened, so the report gives one answer about them (GitLab #2116, #2117).
+   */
+  declinedPaths?: ReadonlySet<string>;
 }
 
 interface Workspace {
@@ -265,7 +270,7 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
       if (isDirectory) {
         if (!inventory.excludedDirectoryFor(path) && !folderLinkLeavesTarget(root, item) && walked.enter(item)) walk(full, workspace);
       } else if (include(entry)) {
-        if (inventory.excludedDirectoryFor(path)) continue;
+        if (inventory.excludedDirectoryFor(path) || scope?.declinedPaths?.has(path)) continue;
         let text: string;
         try {
           text = readFileInside(root, full);

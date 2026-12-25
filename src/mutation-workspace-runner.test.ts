@@ -50,3 +50,22 @@ describe("the workspace runner's mirror of installed packages (#3401)", () => {
     expect(JSON.stringify(artifact.workspaces)).toContain("Installed packages' folder in the isolated copy is not inside it: packages/a/node_modules");
   });
 });
+
+describe("an untested workspace member whose package.json holds only a runner preset (#3612)", () => {
+  it("stops at no tests with its own no-suite finding, and starts no nested command", () => {
+    const target = folder();
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["packages/*"], devDependencies: { vitest: "^3.0.0" } }),
+      "packages/c/package.json": JSON.stringify({ name: "c", scripts: { test: "jest" }, jest: { preset: "ts-jest" }, devDependencies: { jest: "^30.0.0" } }),
+      "packages/c/src/pay.js": "module.exports = 1;\n",
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), text);
+    }
+    const artifact = runMutationWorkspaces(planMutationWorkspaces(target), { storage: folder(), cliPath: join(target, "unused.mjs") });
+    const findings = (artifact.findings as { id: string; location: string }[]).filter((f) => f.location.startsWith("packages/c"));
+    expect(findings.map((f) => f.id.split("-").slice(0, 2).join("-"))).toContain("M8-00");
+    expect(findings.map((f) => f.id.split("-").slice(0, 2).join("-"))).not.toContain("M8-04");
+  });
+});

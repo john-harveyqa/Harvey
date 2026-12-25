@@ -31,6 +31,7 @@ import {
 import { sha256Text, validateJourneyRunArtifactV1, type JourneyHealthState, type JourneyRunArtifactV1, type JourneyRunReason, type JourneyRunTaskV1 } from "./journey-run-schema.js";
 import { journeyCallTitle } from "./journey-title.js";
 import { FRAMEWORK_BY_ADAPTER, parseJourneyInventoryV2, type JourneyInventoryV2, type JourneyLocation, type JourneyNotAssessedReason, type JourneyObservation, type JourneyTest } from "./journey-schema.js";
+import { declarationNotUsed, isUnusedDeclaration } from "./workspaces.js";
 
 /** A target file's text as it is now, by repository-relative path; undefined when it is not readable. */
 type SourceReader = (path: string) => string | undefined;
@@ -122,7 +123,9 @@ const DISCOVERY_REASON: Record<JourneyNotAssessedReason, (row: DiscoveryGap, fra
   "missing-script": (row, framework, where) => `The ${framework} suite configured by ${row.scope} in ${where} has no package script that runs it, so there is no declared command to run.`,
   "package-manager-unresolved": (row) => `Discovery could not tell which package manager the repository uses (${/\(([^)]+)\)\s*$/.exec(row.scope)?.[1] ?? row.scope}), so no command to run a suite could be formed.`,
   // The scope is the manifest itself when it could not be read, and a glob when the glob matched nothing.
-  "workspace-inventory-incomplete": (row) => (row.provenance.some((evidence) => evidence.path === row.scope)
+  "workspace-inventory-incomplete": (row) => (isUnusedDeclaration(row.scope)
+    ? `T${declarationNotUsed(false).slice(1)}.`
+    : row.provenance.some((evidence) => evidence.path === row.scope)
     ? `The workspace manifest ${row.scope} could not be read, so discovery could not list that workspace's end-to-end suites.`
     : `The workspace pattern ${row.scope} declared in ${row.provenance[0]?.path ?? "the workspace manifest"} matched no package in the repository, so discovery could not list the workspaces it names.`),
 };

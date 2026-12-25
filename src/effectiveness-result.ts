@@ -63,7 +63,7 @@ import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
 import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./m7-capacity-corpus.js";
 import { scoreM9Corpus } from "./scan/m9-corpus.js";
 import { scoreM8SuiteAbsenceCorpus } from "./m8-suite-absence-corpus.js";
-import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
+import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM3TrendCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
 import { SEMANTIC_CORPUS } from "./scan/semantic-corpus.js";
 import { describeCadence, jobExecutedLines, jobStartProblem, loadGateInputs, SCORED_GATES, type Cadence, type ScoredGate, plainCadence } from "./scored-gates.js";
@@ -454,7 +454,7 @@ function fromModuleScore(score: ModuleCorpusScore, module: AuditModule, tier: Pr
     observation,
     rows: score.matrix.rows,
     provenance: { producer: score.producer, tool: score.tool, inputs: score.inputs, command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json", cadence },
-    pairing: { pairs: [{ findings: score.findings, entries: score.entries }], ...(unpaired ? { unpaired } : {}) },
+    pairing: { pairs: score.pairs ?? [{ findings: score.findings, entries: score.entries }], ...(unpaired ? { unpaired } : {}) },
     doesNotEstablish,
     plain,
     extraProblems,
@@ -1102,14 +1102,22 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     limits: [CORPUS_NOT_FIELD_PLAIN, "It does not measure how well the ranking orders hotspots, only the three signals.", NOT_OTHER_TIERS_PLAIN],
   }));
 
+  observations.push(fromModuleScore(scoreM3TrendCorpus(corpus), "M3", "free", "the health-trend finding scored over two recorded second analyses of one seeded repository: one with a degrading file, one whose scores slip below vitals' degrading threshold", `${VERIFY_CADENCE} (src/hotspot-scan.test.ts scores the same rows)`, [CORPUS_NOT_FIELD, "vitals' own trend calculation — the recordings hold its answer, and only Harvey's reading of it is scored", NOT_OTHER_TIERS], {
+    measured: "Whether falling code health is reported, from two recorded repeat analyses: one where a file got worse and one where scores barely moved.",
+    source: `Recalculated from recorded repeat analyses. ${plainCadence({ kind: "verify" })}`,
+    change: DETECTOR_CHANGE,
+    standIns: [],
+    limits: [CORPUS_NOT_FIELD_PLAIN, "It does not measure how the outside analysis tool decides that a file got worse, only how its answer is reported.", NOT_OTHER_TIERS_PLAIN],
+  }));
+
   // --- M4 ---
   const m4 = scoreM4DivergedCorpus(corpus);
-  observations.push(fromModuleScore(m4, "M4", "free", `the #360/#809 diverged-clone passes run over targets/calibration/dup (${m4.entries.filter((e) => e.kind === "positive").length} planted diverged families, every M4 negative)`, `${VERIFY_CADENCE} (src/quality-scan.test.ts scores the same rows beside jscpd)`, [CORPUS_NOT_FIELD, "jscpd exact-match clone recall — those rows need a live jscpd child and are reported under M4/free/jscpd-live-venue", NOT_OTHER_TIERS], {
-    measured: "Planted near-copies of code that have drifted apart, and harmless lookalikes, run through the detector.",
+  observations.push(fromModuleScore(m4, "M4", "free", `the #360/#809 diverged-clone passes run over targets/calibration/dup (${m4.entries.filter((e) => e.kind === "positive").length} planted positives, drifted copies and copies differing only in data, and the diverged passes' own negatives)`, `${VERIFY_CADENCE} (src/quality-scan.test.ts scores the same rows beside jscpd)`, [CORPUS_NOT_FIELD, "jscpd exact-match clone recall — those rows need a live jscpd child and are reported under M4/free/jscpd-live-venue", NOT_OTHER_TIERS], {
+    measured: "Planted copies of code that have drifted apart or that differ only in their texts and links, and harmless lookalikes, run through the detector.",
     source: `Calculated by running the detector over fixed code examples. ${plainCadence({ kind: "verify" })}`,
     change: DETECTOR_CHANGE,
     standIns: [],
-    limits: [CORPUS_NOT_FIELD_PLAIN, "Exact copies are not covered here; they have their own row.", NOT_OTHER_TIERS_PLAIN],
+    limits: [CORPUS_NOT_FIELD_PLAIN, "Copies found by the copy detector are not covered here; they have their own row.", NOT_OTHER_TIERS_PLAIN],
   }));
   const jscpdRows = m4JscpdRows(corpus);
   observations.push({
@@ -1237,8 +1245,14 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
       pairing: { pairs: suite.pairs },
       doesNotEstablish: [
         "field precision or recall: each planted tree is one case, not every catalogued false-alarm shape of this check has a lookalike here, and the rates are properties of the answer key's positive:negative ratio",
-        `${tier === "free" ? "a runner configuration naming its own test files is planted only as a workspace member, and tests in a test/ or tests/ folder without a .test or .spec suffix are not planted here" : "tests in a test/ or tests/ folder without a .test or .spec suffix are planted only as a workspace member, and a runner configuration naming its own test files is not planted here"}; as a single package either layout is wrongly reported as having no test suite (a known defect)`,
-        "the root-workspace and child-workspace guards of src/cli/mutation-scan.ts and its census walk, which are not run here, so neither the guards nor that a full run reaches the decision is tried",
+        `${tier === "free" ? "a tests/ folder and package.json runner settings are planted as single projects only at the connected tier" : "a test/ folder, a runner configuration file, a test folder of helpers alone and the guard for a suite at the repository root are planted only at the free tier"}`,
+        "that a tested single project is never reported as having no suite: one whose tests are not recognised by name or folder still is when no runner settings are recognised and no script named test hands a known runner settings or files in a form that is read (known defect)",
+        "that an untested project with runner settings is reported as having no suite: it is reported as not assessed",
+        "that a counted file under test/ or tests/ is a test: a helper there holding a test-case call or a non-constant assertion is counted",
+        "that a folder-only file importing a known runner and read as no test means a suite: it is reported as not assessed, a setup file in an untested project included; neither that state nor a runner's call forms are planted",
+        "that a lone test file is found when its checks are not expect or assert calls (tap, tape and ava assertions): it can read as a placeholder and the suite as absent (known defect)",
+        "a package inside a multi-package repository, whose test script and package.json runner settings are not read for this verdict, and for which every file under test/ or tests/ counts",
+        "the guard for suites in child workspaces and the census walk of src/cli/mutation-scan.ts, which are not run here, so neither that guard nor that a full run reaches the decision is tried",
         "a target with a Stryker configuration — no planted tree holds one",
         NOT_OTHER_TIERS,
       ],
@@ -1249,8 +1263,16 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
       standIns: [],
       limits: [
         "It is not a rate for real repositories: the example projects include harmless lookalikes for only some of the known false-alarm shapes, so these rates reflect how the examples were built.",
-        `${tier === "free" ? "A project whose tests are named only by the test tool's settings is tried here only as one package of a larger repository, and one whose tests sit in a folder named test or tests, in files without the usual test or spec name ending, is not tried here." : "A project whose tests sit in a folder named test or tests, in files without the usual test or spec name ending, is tried here only as one package of a larger repository, and one whose tests are named only by the test tool's settings is not tried here."} As a single project, either layout is still wrongly reported as having no test suite. This is a known defect, to be fixed separately.`,
-        "The checks for tests kept at the top of a repository of several packages, or in the packages under it, are not tried here, and no whole scan is run.",
+        tier === "free"
+          ? "Tried here are a single project with tests in a folder named test, without the usual test or spec name ending, one whose test tool's settings file names its own test files, a package scanned alone whose tests are kept at the top of its repository, and an untested project with only helper files in a test folder."
+          : "Tried here are a single project with tests in a folder named tests, without the usual test or spec name ending, and one whose package settings name its own test files. A package scanned alone whose tests are kept at the top of its repository is not tried here.",
+        "A tested project can still be reported as having no test suite when Harvey does not recognise its tests by name, folder or content and nothing it reads says the test tool may run other files. A file named test at the top of the project, or a folder named spec without the usual test or spec name ending, can end this way.",
+        "When a single project has no file counted as a test, but has settings for a test tool that Harvey recognises, or a command named test that hands a known test tool settings, or files outside the usual test places, in a form Harvey reads, its test suite is reported as not assessed instead of missing. That is also what a project with no tests at all gets if it has these.",
+        "A file in a folder named test or tests, without the usual name ending, counts only when it holds what reads as a test or a check. A helper file there that holds one is counted even when the project has no test.",
+        "A single project with no file counted as a test is also reported as not assessed when a file in such a folder loads a test tool Harvey knows, even if it is only a setup file. This is not tried here.",
+        "A project whose only test file writes its checks in a way Harvey does not read, as some test tools do, can still be reported as having no test suite.",
+        "For a package inside a larger repository, its test command and package settings are not read to find its tests, so a tested package can still be reported as having no test suite, and any code file in its test folders counts as a test.",
+        "The check for tests kept in the packages under a repository is not tried here, and no whole scan is run.",
         "No example project holds the settings file of a mutation testing tool.",
         NOT_OTHER_TIERS_PLAIN,
       ],

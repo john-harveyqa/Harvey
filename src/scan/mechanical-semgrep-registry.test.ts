@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runMechanicalScanDetailed } from "./mechanical.js";
+import type { Finding } from "../findings.js";
 import { buildQuickScanReport } from "../quick-scan.js";
 import { MECHANICAL_PHASES, type MechanicalPhaseCacheOptions } from "./mechanical-phase-cache.js";
 import { REGISTRY_PACKS } from "./semgrep.js";
@@ -393,5 +394,69 @@ describe("the class of an unresolved Semgrep pack's notice through the engine (G
     const rows = unresolvedRows(scan.findings);
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.coverageClass)).toEqual(["core-not-run", "core-not-run"]);
+  });
+});
+
+// GitLab #3147: two matches of one rule can start at one place and end on different lines. The engine annotates each result
+// once, so the memo must tell them apart, or the longer match's last line is lost and the literal on it prints.
+describe("a credential match's last line reaches the excerpt mask through the Semgrep engine", () => {
+  const RULE = "harvey-node-secret-fallback";
+
+  const wrapped = (ends: number[][]): { target: string; words: string[]; cache: MechanicalPhaseCacheOptions } => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-credential-end-"));
+    temporary.push(root);
+    const words = [1, 2].map((part) => `plain words ${createHash("sha256").update(`${root}${part}`).digest("hex").slice(0, 16)}`);
+    // The cache and the rule files lie outside the target, so a later run reads the same tree.
+    const target = join(root, "target");
+    mkdirSync(target);
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "generated", private: true }));
+    writeFileSync(join(target, "app.ts"), ["export const one = 1;", "export const two = 2;", "", "export const a = process.env.JWT_SECRET ||", `  "${words[0]}" ||`, `  "${words[1]}";`, "export const z = 1;", ""].join("\n"));
+    binary.respond = (args) => {
+      const app = join(args.at(-1)!, "app.ts");
+      if (!existsSync(app)) return undefined;
+      // Every rule of the command loads and the file is scanned: the phase cache stores no partial outcome.
+      const rules = args.flatMap((arg, i) => (args[i - 1] === "--config" && existsSync(arg) ? [...readFileSync(arg, "utf8").matchAll(/^\s*-\s+id: (.+)$/gm)].map((match) => match[1]!) : []));
+      const results = (rules.includes(RULE) ? ends : []).map(([line, col]) => ({ check_id: RULE, path: app, start: { line: 4, col: 18, offset: 0 }, end: { line, col, offset: 0 }, extra: { message: "A hard-coded fallback.", severity: "ERROR", metadata: { cwe: ["CWE-798: Use of Hard-coded Credentials"] }, lines: "" } }));
+      return JSON.stringify({ version: "1.173.0", results, errors: [], skipped_rules: [], paths: { scanned: [app], skipped: [] }, time: { rules, fixpoint_timeouts: [] } });
+    };
+    const files = REGISTRY_PACKS.map((_pack, ordinal) => {
+      const path = join(root, `registry-${ordinal}.yml`);
+      writeFileSync(path, `rules:\n  - id: fixture-${ordinal}\n    message: fixture\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n`);
+      return path;
+    });
+    const cache: MechanicalPhaseCacheOptions = {
+      dir: join(root, "cache"), mode: "off", targetRevision: "credential-end", targetTree: "credential-end",
+      implementation: Object.fromEntries(MECHANICAL_PHASES.map((phase) => [phase, "credential-end-fixture"])),
+      externalInputs: Object.fromEntries(MECHANICAL_PHASES.map((phase) => [phase, { fixture: "credential-end" }])),
+      materializedInputs: { semgrep: files },
+    };
+    return { target, words, cache };
+  };
+  const expectWithheld = (findings: Finding[], words: string[]): void => {
+    const rows = findings.filter((entry) => entry.taxonomy.endsWith(RULE));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.sourceSnippet!.lines[2]).toContain("[withheld:");
+    for (const value of words) expect(JSON.stringify(findings)).not.toContain(value);
+    expect(findings.some((entry) => "credentialEndLine" in entry)).toBe(false);
+  };
+
+  // The engine sorts results by their text, in which the end column comes before the end line.
+  it.each([["the longer match first", [[6, 2], [5, 9]]], ["the longer match last", [[5, 2], [6, 9]]]])("%s", async (_label, ends) => {
+    const { target, words, cache } = wrapped(ends);
+    const { findings } = await runMechanicalScanDetailed({ dir: target, skipNetworkChecks: true, skipBundleScan: true, phaseCache: cache });
+    expectWithheld(findings, words);
+  });
+
+  it("withholds the literal on a phase cache miss, on a hit and in a forced-cold comparison", async () => {
+    const { target, words, cache } = wrapped([[6, 2], [5, 9]]);
+    const documents: Finding[][] = [];
+    for (const [mode, status] of [["read-write", "miss"], ["read-write", "hit"], ["verify", "recomputed"]] as const) {
+      const scan = await runMechanicalScanDetailed({ dir: target, skipNetworkChecks: true, skipBundleScan: true, phaseCache: { ...cache, mode } });
+      expect(scan.phases.find((phase) => phase.phase === "semgrep")!.cache).toBe(status);
+      expectWithheld(scan.findings, words);
+      documents.push(scan.findings);
+    }
+    expect(documents[1]).toEqual(documents[0]);
+    expect(documents[2]).toEqual(documents[0]);
   });
 });

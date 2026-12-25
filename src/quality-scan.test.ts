@@ -367,11 +367,18 @@ describe("M4 calibration corpus — measured against a live jscpd + diverged-clo
   it("catches every planted M4 positive and stays silent on every M4 negative", () => {
     const securityFiles = widenedSecurityFiles(dupDir);
     const wideFiles = wideRepoFiles(join(dupDir, "wide"));
+    // As in src/cli/quality-scan.ts, the passes get jscpd's report: a data-only pair jscpd already
+    // reports is left to it, so the M4-P-DUPD/DUPDW rows also require that jscpd misses their pairs.
+    const report = runJscpdLive();
+    const wideClones = report.duplicates.map((d) => ({
+      firstFile: { ...d.firstFile, name: d.firstFile.name.replace(/^wide\//, "") },
+      secondFile: { ...d.secondFile, name: d.secondFile.name.replace(/^wide\//, "") },
+    }));
     const findings = [
-      ...jscpdToFindings(runJscpdLive()),
+      ...jscpdToFindings(report),
       ...jscpdToFindings(runJscpdLive(polyglotDir)),
-      ...divergedCloneFindings(securityFiles),
-      ...wholeRepoDivergedCloneFindings(wideFiles),
+      ...divergedCloneFindings(securityFiles, { exactClones: report.duplicates }),
+      ...wholeRepoDivergedCloneFindings(wideFiles, { exactClones: wideClones }),
     ];
     const m4Entries = m4m5Entries.filter((e) => e.module === "M4");
     expect(m4Entries.length).toBeGreaterThanOrEqual(14); // guards against the corpus silently shrinking

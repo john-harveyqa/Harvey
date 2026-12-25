@@ -1,6 +1,6 @@
 {
- "sha256": "3b0b6a4545077264aa9e7e4ef1ec21c44fe713da6b57bda41a1a4bd58d7d2ef8",
+ "sha256": "86a51ed2a073c67203952e6aa3baba59a5157bf2e90170b95d55f8abf45441c4",
  "registryProjectionSha256": "89cfce9568fcc55f4035768df29715c1134c5727de776cc4970caee9a9e8ae10",
- "seal": "70dc06dd42889b86e09acbe89251ea00be43a4be2b39c3c744be4724d8815e2e",
- "movedBy": "GitLab#2214 (branch claude/sweep-2214-membership-reader): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with 4afcc5bc's sources and with this commit's. One family added: mechanical:structural-ast:prisma-tenant-scope gains the coverage-disclosure family of M1-ADMIN-FLAG-00, covered at the validate-calibration venue by the producer's existing corpus ids; disclosure families move 72 to 73 and finding families stay 438. The producer's other 2 families, and the 2 venues and 2 familyCoverage rows that name them, change only in the id pattern, which now lists that id. No producer, exemption or corpus id moved."
+ "seal": "3bcef8b0dbb5625b3b0567e14094bd4d0dbe98a37a6fe5bbdfa79b3b9f7a92e3",
+ "movedBy": "GitLab#2214 (branch claude/sweep-2214-membership-reader): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main 901ebc1077's detector and registry sources and with this branch's. One family added: mechanical:structural-ast:prisma-tenant-scope gains the coverage-disclosure family of M1-ADMIN-FLAG-00, covered at the validate-calibration venue by the producer's existing corpus ids; disclosure families move 72 to 73 and finding families stay 438. The producer's other 2 families, and the 2 venues and 2 familyCoverage rows that name them, change only in the id pattern, which now lists that id. No producer, exemption or corpus id moved."
 }
