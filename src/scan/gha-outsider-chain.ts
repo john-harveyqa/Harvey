@@ -18,27 +18,29 @@
 //
 // A reusable workflow and a composite action inside the tree are followed. What stays undecided (a reusable workflow
 // elsewhere, an action or a computed value that picks the checkout, an artifact of the contributor's run) is returned
-// in `unresolved` for the module's disclosure row.
+// in `unresolved`, which `checkOutsiderChain` turns into the disclosure row CI-GHA-OUTSIDER-00.
 
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { Finding } from "../findings.js";
 import { readFileInside, readNamesSafe } from "../fs-walk.js";
 import { mechanicalFinding } from "./common.js";
+import { NO_PERMISSIONS_TAXONOMY, WRITE_ALL_TAXONOMY } from "./gha-permissions.js";
 import { ignoresNeeds, outsiderReach, sourceOf, type OutsiderEvent, type OutsiderTrigger, type RefSource } from "./gha-expression.js";
 import { MAX_WORKFLOW_BYTES, parseWorkflowYaml, type WorkflowValue } from "./gha-workflow-yaml.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
 import { CI_PIPELINE_CATEGORY } from "./semgrep.js";
 
-/** Where the chain findings are filed; the module registration repoints this one constant. */
+/** Where the rows of this check are filed: the pipeline category is what makes a row M11's (src/pipeline-security.ts). */
 export const OUTSIDER_CHAIN_CLASS = Object.freeze({
   category: CI_PIPELINE_CATEGORY,
   writeTaxonomy: "GitHub Actions job gives an outside pull request write access",
   secretsTaxonomy: "GitHub Actions job runs an outside pull request with secrets in reach",
+  unresolvedTaxonomy: "Coverage — GitHub Actions outsider chain not resolved",
 });
 
 /** One place where the workflow files leave a link of the chain undecided. */
-export interface UnresolvedPipelineUse {
+interface UnresolvedPipelineUse {
   kind: "workflow-not-read" | "reusable-workflow" | "action" | "checkout-ref" | "artifact";
   /** `file:line`, or the file alone when it was not read. */
   location: string;
@@ -59,7 +61,7 @@ type Decider =
   | "upstream-workflow"
   | "code-execution";
 
-export interface OpenLink {
+interface OpenLink {
   decider: Decider;
   /** `file:line` of the text that leaves the link open. */
   at: string;
@@ -68,7 +70,7 @@ export interface OpenLink {
   reason: string;
 }
 
-export interface OutsiderChain {
+interface OutsiderChain {
   findingId: string;
   job: string;
   trigger: OutsiderTrigger;
@@ -77,11 +79,9 @@ export interface OutsiderChain {
   tokenWrites?: string[];
   secretsInReach: number;
   decidedBy: OpenLink[];
-  /** The ids `checkWorkflowPermissions` gives the same file's token on its own. */
-  tokenFindingIds: string[];
 }
 
-export interface OutsiderChainAssessment {
+interface OutsiderChainAssessment {
   findings: Finding[];
   chains: OutsiderChain[];
   workflowsExamined: string[];
@@ -658,14 +658,6 @@ function chainFinding(id: string, run: JobRun, chain: Chain, secrets: readonly s
   });
 }
 
-/** The ids `checkWorkflowPermissions` derives from the same file. */
-function tokenFindingIds(file: string, root: ValueMap): string[] {
-  const jobs = [...(root.get("jobs")?.map ?? NO_VALUES).values()];
-  const blocks = [root.get("permissions"), ...jobs.map((job) => job.map?.get("permissions"))].filter((block) => block !== undefined);
-  if (blocks.length === 0) return [`CI-GHA-NO-PERMISSIONS-${posix.basename(file)}`];
-  return blocks.some((block) => block.text === "write-all") ? [`CI-GHA-WRITE-ALL-${posix.basename(file)}`] : [];
-}
-
 export function assessOutsiderChains(target: string | AdmittedFiles): OutsiderChainAssessment {
   const tree = new Tree(target);
   const result: OutsiderChainAssessment = { findings: [], chains: [], workflowsExamined: [], jobsExamined: 0, unresolved: tree.unresolved };
@@ -698,7 +690,6 @@ export function assessOutsiderChains(target: string | AdmittedFiles): OutsiderCh
         ...(run.token.writes ? { tokenWrites: run.token.writes.map(({ scope }) => scope) } : {}),
         secretsInReach: secrets.length,
         decidedBy: chain.open,
-        tokenFindingIds: tokenFindingIds(file, root),
       });
     }
     if (tree.stepBudget < 0) {
@@ -709,7 +700,74 @@ export function assessOutsiderChains(target: string | AdmittedFiles): OutsiderCh
   return result;
 }
 
-/** The chain findings alone, in the shape a mechanical producer returns. */
+const UNRESOLVED_TEXT: Record<UnresolvedPipelineUse["kind"], string> = {
+  "workflow-not-read": "workflow file(s) not read in full",
+  "reusable-workflow": "job(s) that run a reusable workflow which was not read",
+  "checkout-ref": "checkout(s) whose ref the files do not settle",
+  action: "action(s) whose own code decides what is fetched",
+  artifact: "artifact(s) taken from the run of another workflow",
+};
+const NAMED_PLACES = 20;
+
+/**
+ * The places where the check reached no answer, in one row. Each is a workflow file that was not read in full, or a job
+ * an outsider's event can start that holds write access or secrets, so its class is `core-not-run`: M11 then reads
+ * partial, and a repository whose only chain runs through such a place is never shown as clean.
+ */
+function unresolvedRow({ unresolved, workflowsExamined }: OutsiderChainAssessment): Finding[] {
+  if (unresolved.length === 0) return [];
+  const counts = Object.entries(UNRESOLVED_TEXT).flatMap(([kind, text]) => {
+    const count = unresolved.filter((entry) => entry.kind === kind).length;
+    return count > 0 ? [`${count} ${text}`] : [];
+  });
+  const places = unresolved.slice(0, NAMED_PLACES).map(({ location, job, reason }) => `${location}${job === undefined ? "" : ` (job ${quote(job)})`}: ${reason}`);
+  const more = unresolved.length - places.length;
+  return [mechanicalFinding({
+    id: "CI-GHA-OUTSIDER-00",
+    title: `${unresolved.length} place(s) in the workflow files where it is not established whether an outsider's code runs with write access or secrets`,
+    severity: "Info",
+    confidence: "N/A",
+    category: OUTSIDER_CHAIN_CLASS.category,
+    taxonomy: OUTSIDER_CHAIN_CLASS.unresolvedTaxonomy,
+    coverageClass: "core-not-run",
+    location: "(repo-wide)",
+    evidence: `${workflowsExamined.length} workflow file(s) were read for jobs that give an outside pull request write access or secrets. The check reached no answer for ${counts.join(", ")}. ${places.join("; ")}${more > 0 ? `; and ${more} more` : ""}.`,
+    impact: "These places are neither reported nor cleared: a job named here may give an outside contributor's code write access or secrets, so the absence of a finding for it is not a clean result.",
+    fix: "Read each place named here and confirm that nothing in the job fetches or runs the contributor's code. To have the check read it, keep the reusable workflow in the audited repository, and name the checkout's ref with an expression in the workflow file instead of a value computed while it runs.",
+    precisionTier: "review",
+  })];
+}
+
+/** The chain findings, and the row that counts what the check could not resolve. */
 export function checkOutsiderChain(target: string | AdmittedFiles): Finding[] {
-  return assessOutsiderChains(target).findings;
+  const assessment = assessOutsiderChains(target);
+  return [...assessment.findings, ...unresolvedRow(assessment)];
+}
+
+const CHECKOUT_RULE = /(?:^|\.)pull-request-target-code-checkout$/;
+const fileOf = (location: string): string => location.replace(/:\d+$/, "");
+const lineOf = (location: string): number => Number(/:(\d+)$/.exec(location)?.[1] ?? 0);
+
+/**
+ * Names, on each chain finding, the rows of the same scan that report one of its links on their own: the workflow
+ * token's row and Semgrep's checkout row. Every row stays in the report; the sentence is what tells the reader that they
+ * describe one exposure. It runs over the composed findings, so it never names a row the report does not hold.
+ */
+export function linkOutsiderChains(findings: readonly Finding[]): Finding[] {
+  const pipeline = findings.filter(({ category }) => category === OUTSIDER_CHAIN_CLASS.category);
+  return findings.map((chain) => {
+    if (chain.category !== OUTSIDER_CHAIN_CLASS.category || (chain.taxonomy !== OUTSIDER_CHAIN_CLASS.writeTaxonomy && chain.taxonomy !== OUTSIDER_CHAIN_CLASS.secretsTaxonomy)) return chain;
+    const cites = (text: string, file: string): boolean => chain.evidence.includes(`${text}(${file}:`);
+    const token = pipeline.filter(({ taxonomy, location }) =>
+      (taxonomy === WRITE_ALL_TAXONOMY && cites("`write-all` ", fileOf(location)))
+      || (taxonomy === NO_PERMISSIONS_TAXONOMY && chain.evidence.includes("no `permissions:` block covers the job") && cites("", fileOf(location))));
+    // Semgrep's match starts at the step, whose `ref:` line is the chain's location.
+    const checkout = pipeline
+      .filter(({ taxonomy, location }) => CHECKOUT_RULE.test(taxonomy) && fileOf(location) === fileOf(chain.location) && lineOf(location) <= lineOf(chain.location))
+      .sort((a, b) => lineOf(b.location) - lineOf(a.location))
+      .slice(0, 1);
+    const parts = [...token.map(({ id, location }) => `${id} (the token's permission, ${location})`), ...checkout.map(({ id, location }) => `${id} (the checkout, ${location})`)];
+    if (parts.length === 0) return chain;
+    return { ...chain, evidence: `${chain.evidence} Also reported as ${parts.length === 1 ? "a row of its own" : "rows of their own"}: ${parts.join(" and ")}. ${parts.length === 1 ? "It describes" : "Each describes"} one link of this chain, so count them as one exposure.` };
+  });
 }

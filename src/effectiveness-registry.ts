@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { parse } from "yaml";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
-import { CALIBRATION_PLANTS } from "./audit-conservation.js";
+import { CALIBRATION_PLANTS, plantName } from "./audit-conservation.js";
 import type { ModuleRunner } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import {
@@ -363,12 +363,12 @@ function producerPopulation(
     ? expandSemgrepAggregate(entry, local, packs, resolvedPackRules)
     : [normalizeMechanicalProducer(entry, entry.phase === "structural-ast" ? detectorById.get(entry.id) : undefined)]);
   const plantBindings: ProductionProducerBinding[] = plants.map((plant) => ({
-    id: `plant:${plant.module}`,
+    id: `plant:${plantName(plant)}`,
     modules: [plant.module],
     tiers: ["free"],
     populationClass: "conservation-plant",
     implementations: [implementation("src/audit-conservation.ts", "CALIBRATION_PLANTS", "plant")],
-    findingFamilies: [family(plant.module, `@conservation-plant:${plant.module}`, plant.taxonomy)],
+    findingFamilies: [family(plant.module, `@conservation-plant:${plantName(plant)}`, plant.taxonomy)],
     deliveryKind: "conservation",
   }));
   const calibrationControlBindings: ProductionProducerBinding[] = [{

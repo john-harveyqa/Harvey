@@ -48,7 +48,8 @@ import { gradeOf, type Grade } from "./quick-scan.js";
 import { jscpdSettingsNotAppliedSentence } from "./quality-scan.js";
 import { comparedProgrammingLanguage } from "./diverged-clones.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
-import { PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON } from "./pipeline-security.js";
+import { OUTSIDER_CHAIN_CLASS } from "./scan/gha-outsider-chain.js";
+import { PIPELINE_CHAIN_LIMITS, PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON } from "./pipeline-security.js";
 
 type DimensionStatus =
   | "graded" // a number this tier stands behind, composed into the health grade
@@ -840,7 +841,9 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   // the row (GitLab #3499; the grading rule is separate work). No workflow file, or no receipt, is a stated row.
   // The pass's coverage rows (a workflow found and not read) are not findings: counted out, and stated on the row.
   const pipelineDefects = input.pipeline?.findings.filter((f) => !isDisclosureRow(f)) ?? [];
-  const pipelineCoverage = coverageParts(input.pipeline?.findings.filter(isDisclosureRow) ?? [], locationTitleImpact);
+  // GitLab #3500: the row for jobs whose chain was not resolved is repo-wide and names its places in its evidence.
+  const isChainUnresolved = (f: Finding): boolean => f.taxonomy === OUTSIDER_CHAIN_CLASS.unresolvedTaxonomy;
+  const pipelineCoverage = coverageParts(input.pipeline?.findings.filter(isDisclosureRow) ?? [], (f) => (isChainUnresolved(f) ? `${f.evidence} ${f.impact}` : locationTitleImpact(f)));
   if (!input.pipeline) {
     dimensions.push(notAssessedRow(
       spec("M11"),
@@ -858,12 +861,14 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     });
   } else {
     const { semgrepGap } = input.pipeline;
+    // GitLab #3500: a job whose chain was not resolved sits in a file that was read, so the count of files read needs the qualifier.
+    const chainUnresolved = input.pipeline.findings.some(isChainUnresolved);
     dimensions.push({
       ...spec("M11"),
       status: "indicator-only",
       count: pipelineDefects.length,
-      measure: `${pipelineDefects.length} finding(s) across ${input.pipeline.workflowFiles} GitHub Actions workflow file(s) read${semgrepGap ? ", not every one by every check" : ""}`,
-      scope: `${PIPELINE_SCOPE} ${PIPELINE_UNGRADED_REASON}`,
+      measure: `${pipelineDefects.length} finding(s) across ${input.pipeline.workflowFiles} GitHub Actions workflow file(s) read${semgrepGap || chainUnresolved ? ", not every one by every check" : ""}`,
+      scope: `${PIPELINE_SCOPE} ${PIPELINE_CHAIN_LIMITS} ${PIPELINE_UNGRADED_REASON}`,
       ...coverageFields(pipelineCoverage),
       reason: [[semgrepGap, PIPELINE_SETTINGS_NOT_READ].filter(Boolean).join(" "), ...pipelineCoverage.reasons].join("\n"),
       needs: [`${semgrepGap ? "a rerun in which Semgrep's workflow rules complete on every workflow file, and " : ""}a read-only check of the repository's GitHub settings`, ...pipelineCoverage.needs].join("\n"),

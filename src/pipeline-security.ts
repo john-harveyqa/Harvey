@@ -17,9 +17,9 @@ import type { SemgrepDiagnosticEvidence, SemgrepExecutionOutcomeReceipt } from "
 import { heldCredentials } from "./secret-redact.js";
 
 /**
- * Whether a finding is M11's. Both producers route by this category: the token-permission pass
- * (src/scan/gha-permissions.ts) sets it on every row, and the Semgrep adapter sets it on a rule match located in a
- * file under `.github/workflows/` (src/scan/semgrep.ts).
+ * Whether a finding is M11's. Every producer routes by this category: the token-permission pass
+ * (src/scan/gha-permissions.ts) and the outsider-chain check (src/scan/gha-outsider-chain.ts) set it on every row, and
+ * the Semgrep adapter sets it on a rule match located in a file under `.github/workflows/` (src/scan/semgrep.ts).
  */
 export const isPipelineFinding = (finding: Pick<Finding, "category">): boolean => finding.category === CI_PIPELINE_CATEGORY;
 
@@ -85,7 +85,7 @@ const namedPaths = (paths: readonly string[]): string => {
  */
 export function pipelineSemgrepGap(scan: Omit<PipelineScan, "phases">): string | null {
   if (scan.findings.some((finding) => finding.id === SEMGREP_NOT_RUN_ID)) {
-    return `The Semgrep rules that read workflow files did not run in this scan (${SEMGREP_NOT_RUN_ID}, listed under M1, states why), so only the token-permission pass read them. ${SEMGREP_GAP_MEANING}`;
+    return `The Semgrep rules that read workflow files did not run in this scan (${SEMGREP_NOT_RUN_ID}, listed under M1, states why), so only the token-permission pass and the outsider-chain check read them. ${SEMGREP_GAP_MEANING}`;
   }
   const gaps: string[] = [];
   const relative = (path: string): string => path.replace(/^<SEMGREP_TARGET_ROOT>\/?/, "");
@@ -144,6 +144,11 @@ export const PIPELINE_UNGRADED_REASON =
 
 export const PIPELINE_SCOPE =
   "GitHub Actions workflow files directly inside .github/workflows were read from source; the number of workflow files read does not include local action definitions (action.yml). Pipeline definitions of other systems are not read by this module.";
+
+/** The shapes the outsider-chain check has no reading of (GitLab #3523): stated on every examined row, found or not. */
+export const PIPELINE_CHAIN_LIMITS =
+  "The check that joins an outsider's event, the contributor's code and write access or secrets in one job reads jobs started by pull_request_target, workflow_run or issue_comment, and code fetched by actions/checkout, git or gh pr checkout. " +
+  "It does not read a job started by another event an outsider can cause (such as issues or discussion_comment) or code fetched another way (curl, the archive download API, a github-script step), and it lists a personal or app access token as a secret, not as write access.";
 
 export const PIPELINE_NO_WORKFLOWS =
   "No GitHub Actions workflow file was found directly inside .github/workflows (the folder is absent, or holds no .yml or .yaml file the scan admitted), " +

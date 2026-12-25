@@ -3,6 +3,7 @@ import type { Finding } from "../findings.js";
 import { inReachabilityExcludedTree } from "./build-output.js";
 import { annotateCveReachability, unrankedCveDisclosure, type SourceFile } from "./dep-reachability.js";
 import { dependencyReviewQueueFinding } from "./dep-review-queue.js";
+import { linkOutsiderChains } from "./gha-outsider-chain.js";
 import { producerAssurance } from "./mechanical-registry-assurance.js";
 import {
   type MechanicalExaminedUnitIdentity,
@@ -26,6 +27,7 @@ export const NORMALIZATION_ENGINES = Object.freeze([Object.freeze({
     { file: "src/scan/dep-reachability.ts", exportName: "unrankedCveDisclosure" },
     { file: "src/scan/dep-review-queue.ts", exportName: "dependencyReviewQueueFinding" },
     { file: "src/scan/build-output.ts", exportName: "inReachabilityExcludedTree" },
+    { file: "src/scan/gha-outsider-chain.ts", exportName: "linkOutsiderChains" },
     { file: "src/cwe-map.ts", exportName: "enrichFindingsCwe" },
   ]),
   taxonomies: Object.freeze(["input finding taxonomy preserved", "Known-vulnerable dependency — reachability not assessed", "Known-vulnerable dependency — reachability review coverage"]),
@@ -46,7 +48,7 @@ function runNormalizationEngine({ findings, readLockfile, sources: contextSource
   if (ranked.unranked > 0) ranked.findings.push(unrankedCveDisclosure(ranked.unranked));
   const queue = dependencyReviewQueueFinding(ranked.findings, sources, readLockfile);
   if (queue) ranked.findings.push(queue);
-  return enrichFindingsCwe(ranked.findings);
+  return enrichFindingsCwe(linkOutsiderChains(ranked.findings));
 }
 
 function semanticExaminedUnits(producer: string, kind: string, identities: readonly string[]): MechanicalExaminedUnitIdentity[] {

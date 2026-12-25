@@ -200,13 +200,14 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
     it("holds the exact registry populations", () => {
       const { receipt } = built.source;
       // 81: GitLab #3102 (PR 171, 6c757d3a3, merged 2026-12-19) added configuration:compose-misconfiguration.
+      // 82: GitLab #3500 added configuration:outsider-chain.
       expect({
         mechanicalDefinitions: receipt.mechanicalDefinitions,
         mechanicalProducerIds: receipt.mechanicalProducerIds.length,
         localSemgrepFamilies: receipt.localSemgrepFamilies,
         localSemgrepRuleIds: receipt.localSemgrepRuleIds,
         registrySemgrepPacks: receipt.registrySemgrepPacks,
-      }).toEqual({ mechanicalDefinitions: 81, mechanicalProducerIds: 81, localSemgrepFamilies: 10, localSemgrepRuleIds: 128, registrySemgrepPacks: 6 });
+      }).toEqual({ mechanicalDefinitions: 82, mechanicalProducerIds: 82, localSemgrepFamilies: 10, localSemgrepRuleIds: 128, registrySemgrepPacks: 6 });
     });
 
     it("counts a row that declares a coverage class as a coverage disclosure, whatever its label says (#3223)", () => {
@@ -296,6 +297,7 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
       "src/pentest/engine.ts no-taxonomy": { sites: 1, reason: "class is set on a probe result, not on a finding literal" },
       "src/pentest/prisma-xtenant.ts no-taxonomy": { sites: 6, reason: "class is set on a probe result, not on a finding literal" },
       "src/scan/compose-config.ts taxonomy-not-literal": { sites: 4, reason: "taxonomy is a constant, not a literal in the object" },
+      "src/scan/gha-outsider-chain.ts taxonomy-not-literal": { sites: 1, reason: "taxonomy is a constant, not a literal in the object" },
       "src/scan/import-graph-scope.ts no-taxonomy": { sites: 2, reason: "class is returned in a gap record the caller wraps in a row" },
       "src/scan/polyglot-quality.ts no-taxonomy": { sites: 2, reason: "class is returned in a gap record the caller wraps in a row" },
       "src/scan/semgrep.ts no-taxonomy": { sites: 1, reason: "class is set on a run-status record" },
@@ -338,7 +340,7 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
       expect({
         findingFamilies: all.filter(({ producer, entry }) => producer.populationClass === "true-finding-producer" && entry.kind === "finding").length,
         disclosureFamilies: all.filter(({ entry }) => entry.kind === "coverage-disclosure").length,
-      }).toEqual({ findingFamilies: 438, disclosureFamilies: 76 });
+      }).toEqual({ findingFamilies: 440, disclosureFamilies: 77 });
     });
   });
 });

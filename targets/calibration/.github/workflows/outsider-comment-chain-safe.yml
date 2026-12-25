@@ -1,0 +1,25 @@
+# N-GHA-OUTSIDER-CHAIN-MEMBERS-TWIN (NEGATIVE, GitLab #3500): the benign twin of outsider-comment-chain.yml. The same
+# trigger, checkout, token and secret, behind a condition that only an owner or a member of the repository meets.
+name: outsider-comment-chain-safe
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: github.event.issue.pull_request && contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/merge
+      - run: npm ci && npm publish --tag preview
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

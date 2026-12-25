@@ -49,7 +49,7 @@ import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
-import { isPipelineFinding, PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON, readPipelineWorkflowPopulation } from "./pipeline-security.js";
+import { isPipelineFinding, PIPELINE_CHAIN_LIMITS, PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON, readPipelineWorkflowPopulation } from "./pipeline-security.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { heldRedactor, redactTerminalText, type TerminalRedactor } from "./terminal-controls.js";
 import { childOutputExcerpt, childOutputText, joinedExcerpt, relativizeRunPaths } from "./terminal-text.js";
@@ -2914,7 +2914,7 @@ const m10: ModuleRunner = {
 // names it on the row without ever asserting `ran`. Every module record-pass accepts now has a consumer.
 
 // M11 — Delivery pipeline security (GitLab #3499). Its rows come from the mechanical scan M1 also reads (mechanicalScan
-// above): the token-permission pass and the Semgrep rules that matched in a workflow file. The unit is a workflow file
+// above): the token-permission pass, the outsider-chain check and the Semgrep rules that matched in a workflow file. The unit is a workflow file
 // the scan read, counted from that scan's own receipt, so "0 findings" is a claim about a stated number of files.
 //
 // A target with no workflow file is a stated not-assessed result and never an examined row with zero units. The
@@ -2950,11 +2950,11 @@ const m11: ModuleRunner = {
     ].filter(Boolean).join(" ");
     return [{
       kind: "examined",
-      detail: `pnpm quick-scan (mechanical tier: workflow token-permission pass and Semgrep workflow rules${population.semgrepGap ? ", the latter only as far as the reason states" : ""})`,
+      detail: `pnpm quick-scan (mechanical tier: workflow token-permission pass, outsider-chain check and Semgrep workflow rules${population.semgrepGap ? ", the last only as far as the reason states" : ""})`,
       unitsExamined: population.workflowFiles.files,
       scope: "GitHub Actions workflow files",
       findings,
-      notes: [PIPELINE_SCOPE, PIPELINE_UNGRADED_REASON, ...(ctx.env.connected ? [] : [PIPELINE_SETTINGS_NOT_READ])],
+      notes: [PIPELINE_SCOPE, PIPELINE_CHAIN_LIMITS, PIPELINE_UNGRADED_REASON, ...(ctx.env.connected ? [] : [PIPELINE_SETTINGS_NOT_READ])],
       ...(reason ? { reason } : {}),
     }, ...settings];
   },

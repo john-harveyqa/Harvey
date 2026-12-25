@@ -69,6 +69,7 @@ const CWE: Record<string, string> = {
   "807": "CWE-807: Reliance on Untrusted Inputs in a Security Decision",
   "837": "CWE-837: Improper Enforcement of a Single, Unique Action",
   "841": "CWE-841: Improper Enforcement of Behavioral Workflow",
+  "829": "CWE-829: Inclusion of Functionality from Untrusted Control Sphere",
   "862": "CWE-862: Missing Authorization",
   "89": "CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
   "79": "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')",
@@ -230,6 +231,10 @@ const SECURITY: Record<string, [string, string | null]> = {
   // default; OWASP does not place CWE-732 under a Top-10-2021 category.
   "GitHub Actions workflow grants write-all token permissions": ["732", null],
   "GitHub Actions workflow declares no token permissions": ["732", null],
+  // GitLab #3500 — a build that runs an outside contributor's code with this repository's own token or secrets:
+  // functionality included from an untrusted control sphere (CWE-829, which MITRE lists under A08:2021).
+  "GitHub Actions job gives an outside pull request write access": ["829", "A08"],
+  "GitHub Actions job runs an outside pull request with secrets in reach": ["829", "A08"],
   // CWE-269 follows MITRE's A04:2021 like the BYPASSRLS rows above (cwe.mitre.org, 2026-11-04; #1465).
   "SECURITY DEFINER granted to anon (static)": ["269", "A04"],
   "pg_cron job calls a SECURITY DEFINER function": ["269", "A04"],

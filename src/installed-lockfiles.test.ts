@@ -244,6 +244,11 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "src/pentest/prisma-v7-cli.test.ts": { calls: 4, none: TEMPORARY },
   "src/review-scope.ts": { calls: 2, none: "the verify-chain rule's records of a `pnpm <name>` call it reads in a package.json script, one where the word after pnpm is an option and one where it names no script (GitLab #2819); they run and install nothing" },
   "src/sbom.ts": { calls: 1, none: AS_DATA },
+  // GitLab #3500: the workflows the outsider-chain check is tested on, one `npm ci` each.
+  ...Object.fromEntries([
+    "comment-positive", "comment-twin-members-only", "job-narrows-token", "job-widens-token", "no-permissions-block", "target-git-fetch",
+    "target-positive", "target-secrets-read-only", "target-twin-no-head-checkout", "target-twin-no-opt-in", "target-twin-pull-request", "target-twin-read-only-token",
+  ].map((name) => [`src/scan/__fixtures__/gha-outsider-chain/${name}.yml`, { calls: 1, none: "workflow text the check reads as data; GitHub runs no workflow from this folder" }])),
   "src/scan/rules/semgrep/headers.yml": { calls: 5, none: "Semgrep rule text that matches package-manager commands in a client's files; nothing runs it" },
   "src/stub-check.test.ts": { calls: 4, none: NOT_A_MANAGER },
   "src/symlinked-modules-guard.test.ts": { calls: 3, none: TEMPORARY },

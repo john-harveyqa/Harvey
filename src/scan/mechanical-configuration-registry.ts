@@ -1,5 +1,6 @@
 import type { Finding } from "../findings.js";
 import { checkComposeFiles, composeFilePaths } from "./compose-config.js";
+import { checkOutsiderChain, OUTSIDER_CHAIN_CLASS } from "./gha-outsider-chain.js";
 import { admittedWorkflowPaths, checkUnreadWorkflows, checkWorkflowPermissions } from "./gha-permissions.js";
 import type { TargetOrm } from "./framework-detect.js";
 import { checkInfrastructureScope } from "./infra-scope.js";
@@ -73,6 +74,7 @@ const fixtureFor = (file: string): string | undefined => ({
   "src/scan/infra-scope.ts": "src/scan/infra-scope.test.ts",
   "src/scan/compose-config.ts": "src/scan/compose-config.test.ts",
   "src/scan/gha-permissions.ts": "src/scan/gha-permissions.test.ts",
+  "src/scan/gha-outsider-chain.ts": "src/scan/gha-outsider-chain.test.ts",
   "src/scan/mechanical-architecture.ts": "src/scan/mechanical-architecture.test.ts",
   "src/scan/webext-manifest.ts": "src/scan/webext-manifest.test.ts",
   "src/scan/runtime-version.ts": "src/scan/runtime-version.test.ts",
@@ -137,6 +139,9 @@ export const CONFIGURATION_DETECTORS: readonly MechanicalEngineDefinition<Config
   // GitLab #3499: the delivery pipeline is its own module (M11), so this producer is registered to it and the M11 probe
   // delivers its rows. The finding ids are unchanged, so a re-audit diff against an earlier findings.json still pairs them.
   definition({ id: "workflow-permissions", order: 180, module: "M11", implementation: { file: "src/scan/gha-permissions.ts", exportName: "checkWorkflowPermissions" }, additionalImplementations: [{ file: "src/scan/gha-permissions.ts", exportName: "checkUnreadWorkflows" }, { file: "src/scan/gha-permissions.ts", exportName: "admittedWorkflowPaths" }], taxonomies: ["GitHub Actions workflow grants write-all token permissions", "GitHub Actions workflow declares no token permissions", "Coverage — workflow file not read", "Coverage — YAML in a workflow subfolder not read as a workflow"], applicableFiles: surface("YAML files directly inside .github/workflows", ({ context }) => admittedWorkflowPaths(context)), invoke: ({ context }) => [...checkWorkflowPermissions(context), ...checkUnreadWorkflows(context)] }),
+  // GitLab #3500: the joined-up finding over the same files. The composite actions and called workflows it follows are read
+  // through the context too; the unit is the workflow file, as for the producer above.
+  definition({ id: "outsider-chain", order: 185, module: "M11", implementation: { file: "src/scan/gha-outsider-chain.ts", exportName: "checkOutsiderChain" }, taxonomies: [OUTSIDER_CHAIN_CLASS.writeTaxonomy, OUTSIDER_CHAIN_CLASS.secretsTaxonomy, OUTSIDER_CHAIN_CLASS.unresolvedTaxonomy], applicableFiles: surface("GitHub Actions workflow YAML files directly inside .github/workflows", ({ context }) => admittedWorkflowPaths(context)), fallback: "A target with no workflow file selects no unit and records not-applicable at the producer level; the M11 probe then reports the module not assessed. A workflow file that was not read in full, or a job whose files do not settle whose code it runs, is counted in CI-GHA-OUTSIDER-00 (core-not-run).", invoke: ({ context }) => checkOutsiderChain(context) }),
   // #1498: a target with no pin file examines zero units, so the phase receipt says so; the
   // producer still emits RUNTIME-VERSION-00, which carries that gap to the client report.
   definition({ id: "runtime-interpreter-version", order: 190, implementation: { file: "src/scan/runtime-version.ts", exportName: "checkRuntimeVersions" }, additionalImplementations: [{ file: "src/scan/runtime-version.ts", exportName: "runtimePinCandidates" }], taxonomies: ["Known-vulnerable runtime interpreter", "EOL runtime interpreter", "Coverage — runtime interpreter version not assessed"],

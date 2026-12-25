@@ -13,7 +13,7 @@ export interface OutsiderEvent {
 }
 
 /** `free` is a value the outsider picks, so they satisfy the condition and its negation alike. */
-export type Reach = "yes" | "free" | "no" | "unknown";
+type Reach = "yes" | "free" | "no" | "unknown";
 
 /** Whose code a ref names: `branch` is the outsider's branch NAME, which says nothing about which repository it is read from. */
 export type RefSource = "contributor" | "branch" | "base" | "empty" | "unknown";

@@ -2773,6 +2773,7 @@ const REVIEWED_TEXT: Review = {
   "ci/gitlab/run-heavy-shard.sh": { count: 3, reason: CI },
   "ci/gitlab/run-scored-source-gates.sh": { count: 3, reason: CI },
   "src/__fixtures__/vitals-recapture/seed.py": { count: 4, reason: `${HARVEY_CREATED}: the corpus repository the seed builds itself` },
+  "src/scan/__fixtures__/gha-outsider-chain/target-git-fetch.yml": { count: 2, reason: "the text of a workflow the outsider-chain check reads (GitLab #3500); GitHub runs no workflow from this folder" },
   "src/scan/rules/semgrep/secrets.yml": { count: 2, reason: "prose in two rule messages (`git history`), never a command" },
   "tools/corpus-pin-fetch-falsifier.sh": { count: 2, reason: `${HARVEY_CREATED}: an empty throwaway repository that fetches a corpus pin` },
   "tools/vercel-install-falsifier.sh": { count: 6, reason: `${HARVEY_REPO}: reads and archives a revision of the checkout the script sits in (GitLab #1902)` },

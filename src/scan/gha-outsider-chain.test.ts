@@ -1,11 +1,16 @@
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { assessOutsiderChains, checkOutsiderChain, OUTSIDER_CHAIN_CLASS } from "./gha-outsider-chain.js";
+import type { Finding } from "../findings.js";
+import { readNamesSafe } from "../fs-walk.js";
+import { assessOutsiderChains, checkOutsiderChain, linkOutsiderChains, OUTSIDER_CHAIN_CLASS } from "./gha-outsider-chain.js";
 import { checkWorkflowPermissions } from "./gha-permissions.js";
+import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
+import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
+import { parseSemgrepFindings } from "./semgrep.js";
 
 const fixtures = fileURLToPath(new URL("./__fixtures__/gha-outsider-chain", import.meta.url));
 const roots: string[] = [];
@@ -41,7 +46,7 @@ const SILENT = ["target-twin-no-head-checkout", "target-twin-read-only-token", "
 
 describe("the fixtures of the outsider chain (GitLab #3500)", () => {
   it("has a row for every fixture", () => {
-    expect(readdirSync(fixtures).sort()).toEqual([...Object.keys(REPORTED), ...SILENT].map((name) => `${name}.yml`).sort());
+    expect(readNamesSafe(fixtures).sort()).toEqual([...Object.keys(REPORTED), ...SILENT].map((name) => `${name}.yml`).sort());
   });
 
   it.each(Object.entries(REPORTED))("%s is reported once, open on %j", (name, open) => {
@@ -104,13 +109,116 @@ describe("what a chain finding says", () => {
     expect(finding!.evidence).toContain("`NPM_TOKEN`");
   });
 
-  it("points at the ids the token check gives the same file", () => {
-    const root = workflow("on: pull_request_target\njobs:\n  a:\n    permissions: write-all\n    steps:\n      - run: gh pr checkout 1 && make\n");
-    const ids = checkWorkflowPermissions(root).map(({ id }) => id);
-    expect(ids).toHaveLength(1);
-    expect(assessOutsiderChains(root).chains[0]!.tokenFindingIds).toEqual(ids);
-    const unset = withFixtures(["no-permissions-block"]);
-    expect(assessOutsiderChains(unset).chains[0]!.tokenFindingIds).toEqual(checkWorkflowPermissions(unset).map(({ id }) => id));
+});
+
+// Semgrep's own row for a checkout step, through the adapter that writes it: the match starts at the step's line.
+const checkoutRow = (path: string, line: number): Finding => parseSemgrepFindings({ results: [{
+  check_id: "yaml.github-actions.security.pull-request-target-code-checkout.pull-request-target-code-checkout",
+  path, start: { line, col: 9 }, end: { line: line + 3, col: 1 }, extra: { severity: "ERROR", message: "m", metadata: {} },
+}] } as never)[0]!;
+
+describe("the rows that report one link of a chain on their own", () => {
+  const W = ".github/workflows/w.yml";
+  const job = (id: string, permission: string): string => `  ${id}:
+    permissions: ${permission}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: "${"${{ github.event.pull_request.head.sha }}"}"
+          allow-unsafe-pr-checkout: true
+      - run: make
+`;
+  const linked = (root: string, extra: Finding[] = [], reversed = false): Record<string, string> => {
+    const rows = [...checkOutsiderChain(root), ...checkWorkflowPermissions(root), ...extra];
+    return Object.fromEntries(linkOutsiderChains(reversed ? rows.reverse() : rows).map(({ id, evidence }) => [id, /Also reported as .*$/.exec(evidence)?.[0] ?? ""]));
+  };
+
+  it("names the token's row and the checkout's row, once each, and changes neither", () => {
+    const root = workflow(`on: pull_request_target\njobs:\n${job("a", "write-all")}`);
+    const components = [...checkWorkflowPermissions(root), checkoutRow(W, 6)];
+    const rows = linkOutsiderChains([...checkOutsiderChain(root), ...components]);
+    expect(rows.slice(1)).toEqual(components);
+    expect(rows[0]!.evidence).toMatch(/Also reported as rows of their own: CI-GHA-WRITE-ALL-w\.yml \(the token's permission, \.github\/workflows\/w\.yml:4\) and SEM-1 \(the checkout, \.github\/workflows\/w\.yml:6\)\. Each describes one link of this chain, so count them as one exposure\.$/);
+  });
+
+  it("names the row for a missing permissions block", () => {
+    const text = linked(withFixtures(["no-permissions-block"]))["CI-GHA-OUTSIDER-CHAIN-no-permissions-block.yml-build"];
+    expect(text).toContain("a row of its own: CI-GHA-NO-PERMISSIONS-no-permissions-block.yml");
+  });
+
+  // Several jobs and files in one scan, in both orders: each chain names its own links and no other job's.
+  it.each([false, true])("keeps two jobs and two files apart (reversed: %s)", (reversed) => {
+    const root = workflow(`on: pull_request_target\njobs:\n${job("a", "write-all")}${job("b", "{ contents: write }")}`, {
+      ".github/workflows/x.yml": `on: pull_request_target\npermissions: write-all\njobs: { a: { steps: [{ run: gh pr checkout 1 && make }] } }\n`,
+    });
+    const rows = linked(root, [{ ...checkoutRow(W, 6), id: "SEM-1" }, { ...checkoutRow(W, 14), id: "SEM-2" }], reversed);
+    expect(rows["CI-GHA-OUTSIDER-CHAIN-w.yml-a"]).toMatch(/CI-GHA-WRITE-ALL-w\.yml .* and SEM-1 /);
+    expect(rows["CI-GHA-OUTSIDER-CHAIN-w.yml-b"]).toMatch(/^Also reported as a row of its own: SEM-2 /);
+    expect(rows["CI-GHA-OUTSIDER-CHAIN-x.yml-a"]).toMatch(/^Also reported as a row of its own: CI-GHA-WRITE-ALL-x\.yml /);
+  });
+
+  it("says nothing when no other row reports a link", () => {
+    expect(linked(withFixtures(["comment-positive"]))).toEqual({ "CI-GHA-OUTSIDER-CHAIN-comment-positive.yml-preview": "" });
+  });
+});
+
+describe("the row that counts what was not resolved", () => {
+  const THIRD_PARTY = "on: pull_request_target\npermissions: { contents: write }\njobs:\n  a:\n    steps:\n      - uses: acme/checkout-pr@v1\n";
+
+  it("names each place, with its job and reason, as a step the check did not complete", () => {
+    const root = workflow(THIRD_PARTY, { ".github/workflows/broken.yml": "on: [push\njobs: }" });
+    const [row, ...rest] = checkOutsiderChain(root);
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({ id: "CI-GHA-OUTSIDER-00", confidence: "N/A", severity: "Info", coverageClass: "core-not-run", category: OUTSIDER_CHAIN_CLASS.category, taxonomy: OUTSIDER_CHAIN_CLASS.unresolvedTaxonomy });
+    expect(row!.title).toMatch(/^2 place\(s\)/);
+    for (const said of ["1 workflow file(s) not read in full, 1 action(s) whose own code", ".github/workflows/broken.yml: the workflow file was not read", ".github/workflows/w.yml:6 (job `a`): the job runs the action `acme/checkout-pr@v1`"]) expect(row!.evidence).toContain(said);
+  });
+
+  it("is delivered beside a chain, and says how many places it did not name", () => {
+    const steps = Array.from({ length: 23 }, (_, index) => `      - uses: acme/a${index}@v1\n`).join("");
+    const root = withFixtures(["comment-positive"]);
+    writeFileSync(join(root, ".github", "workflows", "w.yml"), `on: issue_comment\npermissions: { contents: write }\njobs:\n  a:\n    steps:\n${steps}`);
+    const [chain, row] = checkOutsiderChain(root);
+    expect(chain!.id).toContain("OUTSIDER-CHAIN");
+    expect(row!.title).toMatch(/^23 place\(s\)/);
+    expect(row!.evidence).toMatch(/acme\/a19@v1.*; and 3 more\.$/);
+    expect(row!.evidence).not.toContain("acme/a20@v1");
+  });
+
+  it("is absent when every job was decided", () => {
+    expect(checkOutsiderChain(withFixtures(SILENT))).toEqual([]);
+  });
+});
+
+describe("the registered producer (GitLab #3500)", () => {
+  const scan = (root: string) => {
+    const context = new MechanicalScanContext(root);
+    try {
+      return runRegisteredConfigurationDetectors({ context });
+    } finally {
+      context.dispose();
+    }
+  };
+
+  it("runs as M11's over the shared context and records the workflow files it examined", () => {
+    const { findings, records } = scan(withFixtures(["comment-positive", "target-twin-pull-request"]));
+    expect(records.find(({ detector }) => detector === "outsider-chain")).toMatchObject({
+      module: "M11", status: "ran", findings: 1, unitsExamined: 2,
+      examinedUnitIdentities: [".github/workflows/comment-positive.yml", ".github/workflows/target-twin-pull-request.yml"].map((identity) => ({ producer: "outsider-chain", kind: "target-path", identity })),
+    });
+    expect(findings.map(({ id }) => id)).toContain("CI-GHA-OUTSIDER-CHAIN-comment-positive.yml-preview");
+  });
+
+  it("records a target with no workflow file as not applicable", () => {
+    expect(scan(tree({ "package.json": "{}" })).records.find(({ detector }) => detector === "outsider-chain")).toMatchObject({ status: "not-applicable", unitsExamined: 0, findings: 0 });
+  });
+
+  it("gets its cross-reference and its CWE in the normalization phase", () => {
+    const configuration = scan(withFixtures(["no-permissions-block"])).findings;
+    const { findings } = runRegisteredNormalizationEngines({ findings: configuration, readLockfile: () => undefined, sources: [], directDeps: new Set() });
+    const chain = findings.find(({ id }) => id.startsWith("CI-GHA-OUTSIDER-CHAIN"))!;
+    expect(chain.evidence).toContain("Also reported as a row of its own: CI-GHA-NO-PERMISSIONS-no-permissions-block.yml");
+    expect(JSON.stringify(chain.cwe)).toContain("829");
   });
 });
 

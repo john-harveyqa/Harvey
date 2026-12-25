@@ -2701,7 +2701,8 @@ not fire.
 ## Batch B22 (#1212) — GITHUB_TOKEN permission scope in GitHub Actions workflows
 
 `.github/workflows/token-write-all.yml`, `token-job-write-all.yml`, `token-least-privilege.yml`,
-plus the pre-existing `saml-integration-test.yml`.
+`outsider-comment-chain.yml` and `outsider-comment-chain-safe.yml` (GitLab #3500), plus the pre-existing
+`saml-integration-test.yml`.
 
 GitHub Actions is NOT covered by the infrastructure out-of-scope decision (#903,
 `docs/design/infrastructure-out-of-scope.md`, which names Dockerfiles/Compose/Terraform/K8s):
@@ -2727,12 +2728,14 @@ pattern-match.
 | P-GHA-WRITE-ALL | `.github/workflows/token-write-all.yml:10` | `permissions: write-all` at workflow level, on a `pull_request_target` trigger that checks out the PR head. `high` — the grant is an exact fact in the file, not an inference | high (High) |
 | P-GHA-JOB-WRITE-ALL | `.github/workflows/token-job-write-all.yml:23` | the workflow-level block is `contents: read` (correct) and the `release` job overrides it with `permissions: write-all`. A rule reading only the top-level key scores the first positive and silently misses this one | high (High) |
 | P-GHA-NO-PERMISSIONS | `.github/workflows/saml-integration-test.yml` | a job and no `permissions:` anywhere, so `GITHUB_TOKEN` inherits the repository default. `review`, not high: whether that default is read-only is a repository/organisation setting the scan cannot read, so the finding asks rather than asserts | review (Medium) |
+| P-GHA-OUTSIDER-CHAIN | `.github/workflows/outsider-comment-chain.yml:24` | `issue_comment` trigger + checkout of `refs/pull/<n>/merge` + `contents: write` and `id-token: write`, with `NPM_TOKEN` in the job (GitLab #3500, `src/scan/gha-outsider-chain.ts`). `high` — each link is in the file | high (High) |
 
-### B22 negative — benign lookalike (must NOT be flagged in the free count)
+### B22 negatives — benign lookalikes (must NOT be flagged in the free count)
 
 | id | location | why it clears |
 |---|---|---|
 | N-GHA-LEAST-PRIVILEGE | `.github/workflows/token-least-privilege.yml` | `permissions: { contents: read }` at workflow level, widened to `pull-requests: write` on the one job that comments. Load-bearing in both directions — a rule flagging every workflow it read (the obvious implementation of the absence check) fires here, and so does one keying on the mere presence of the word `write` |
+| N-GHA-OUTSIDER-CHAIN-MEMBERS-TWIN | `.github/workflows/outsider-comment-chain-safe.yml` | the same trigger, checkout, token and secret; the job's `if:` admits only a comment whose `author_association` is `OWNER` or `MEMBER`, which an outsider's never is |
 
 ### B22 routing and adjacency
 

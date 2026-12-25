@@ -3,6 +3,7 @@
 // path the two must agree exactly, or moving a producer onto the context changed what it reports.
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { checkOutsiderChain } from "./gha-outsider-chain.js";
 import { checkWorkflowPermissions } from "./gha-permissions.js";
 import { checkInfrastructureScope } from "./infra-scope.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
@@ -35,6 +36,7 @@ const producers = {
   checkMigrationStorageBuckets,
   checkUnreadSqlSurfaces,
   checkWorkflowPermissions,
+  checkOutsiderChain,
   checkInfrastructureScope,
 };
 

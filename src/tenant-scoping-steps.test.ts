@@ -148,6 +148,7 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/dependencies.ts | args.id | Known-vulnerable dependency — coverage not assessed": { sample: "DEP-CVE-SOURCE-00", not: DEPENDENCY },
   "src/scan/env-schema.ts | ENV-SCHEMA-CONVENTION-00 | Env var completeness — framework convention not modelled": { sample: "ENV-SCHEMA-CONVENTION-00", not: "environment variable declarations" },
   "src/scan/ext-coverage.ts | M1-EXT-00 | Coverage — source files not read by the static/AST passes": { listed: ["M1-EXT-00"] },
+  "src/scan/gha-outsider-chain.ts | CI-GHA-OUTSIDER-00 | OUTSIDER_CHAIN_CLASS.unresolvedTaxonomy": { sample: "CI-GHA-OUTSIDER-00", not: "a delivery pipeline row: its category puts it on M11" },
   "src/scan/import-graph-scope.ts | M1-IMPORTGRAPH-00 | Coverage — cross-file import graph partially resolved": { listed: ["M1-IMPORTGRAPH-00"] },
   "src/scan/job-tenant-scope.ts | M1-JOBPATH-00 | Coverage — background-job directories outside the job-tenant-scope path convention": { listed: ["M1-JOBPATH-00"] },
   "src/scan/language-coverage.ts | M1-LANG-00 | Coverage — non-JS/TS source not analysed for tenant isolation": { listed: ["M1-LANG-00"] },

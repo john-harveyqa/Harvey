@@ -5,9 +5,10 @@
 
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CALIBRATION_PLANTS, checkConservation, conservationRunProblems, formatConservation, UNEXERCISED } from "./audit-conservation.js";
+import { CALIBRATION_PLANTS, checkConservation, conservationRunProblems, formatConservation, plantName, UNEXERCISED } from "./audit-conservation.js";
 import { AUDIT_MODULES, type AuditModule, type ModuleCoverage } from "./audit-coverage.js";
 import type { Finding } from "./findings.js";
+import { checkOutsiderChain } from "./scan/gha-outsider-chain.js";
 import { checkWorkflowPermissions } from "./scan/gha-permissions.js";
 
 const M7_PLANT = CALIBRATION_PLANTS.find((p) => p.module === "M7")!;
@@ -25,8 +26,8 @@ function healthy(): { findingsByModule: Partial<Record<AuditModule, Finding[]>>;
   const findingsByModule: Partial<Record<AuditModule, Finding[]>> = {};
   const delivered: Finding[] = [];
   for (const plant of CALIBRATION_PLANTS) {
-    const f = planted(plant, `${plant.module}-plant`);
-    findingsByModule[plant.module] = [f];
+    const f = planted(plant, `${plantName(plant)}-plant`);
+    findingsByModule[plant.module] = [...(findingsByModule[plant.module] ?? []), f];
     delivered.push(f);
   }
   return { findingsByModule, recorded: AUDIT_MODULES.map((module) => ({ module, status: "ran", detail: "probe ran" })), delivered };
@@ -34,8 +35,9 @@ function healthy(): { findingsByModule: Partial<Record<AuditModule, Finding[]>>;
 
 describe("conservation gate — the registry cannot silently omit a module", () => {
   it("accounts for every module as either planted or explicitly unexercised", () => {
-    const covered = [...CALIBRATION_PLANTS.map((p) => p.module), ...UNEXERCISED.map((u) => u.module)].sort();
+    const covered = [...new Set([...CALIBRATION_PLANTS.map((p) => p.module), ...UNEXERCISED.map((u) => u.module)])].sort();
     expect(covered).toEqual([...AUDIT_MODULES].sort());
+    expect(new Set(CALIBRATION_PLANTS.map(plantName)).size).toBe(CALIBRATION_PLANTS.length);
   });
 
   it("names an executable falsifier for every unexercised module, so the excuse can expire", () => {
@@ -46,7 +48,7 @@ describe("conservation gate — the registry cannot silently omit a module", () 
 // GitLab #3499: M11's plant is a workflow in the calibration target. The signature here is held to the row the real
 // token-permission pass writes for that file, and the gate counts it only when M11's own probe produced it.
 describe("conservation gate — the M11 plant", () => {
-  const plant = CALIBRATION_PLANTS.find((entry) => entry.module === "M11")!;
+  const plant = CALIBRATION_PLANTS.find((entry) => plantName(entry) === "M11")!;
   const produced = checkWorkflowPermissions(join(import.meta.dirname, "..", "targets", "calibration")).filter((finding) => finding.taxonomy.startsWith(plant.taxonomy) && finding.location.includes(plant.location));
 
   it("is the row the real workflow pass writes for the planted file", () => {
@@ -76,6 +78,30 @@ describe("conservation gate — the M11 plant", () => {
     input.findingsByModule.M11 = produced;
     input.delivered = input.delivered.filter((finding) => finding.id !== "M11-plant");
     expect(checkConservation(input).rows.find((row) => row.module === "M11")?.verdict).toBe("lost-in-assembly");
+  });
+});
+
+// GitLab #3500: M11 has a second plant, for its second producer. Each is judged on its own, so the token row alone does
+// not stand for the chain.
+describe("conservation gate — the M11 outsider-chain plant", () => {
+  const plant = CALIBRATION_PLANTS.find((entry) => plantName(entry) === "M11:outsider-chain")!;
+  const produced = checkOutsiderChain(join(import.meta.dirname, "..", "targets", "calibration"));
+  const m11 = (input: ReturnType<typeof healthy>) => checkConservation(input).rows.filter((row) => row.module === "M11").map(({ verdict }) => verdict);
+  const without = (rows: Finding[]): Finding[] => rows.filter((finding) => finding.id !== "M11:outsider-chain-plant");
+
+  it("is the one row the real check writes for the calibration target, whose benign twin stays silent", () => {
+    expect(produced.map(({ id }) => id)).toEqual(["CI-GHA-OUTSIDER-CHAIN-outsider-comment-chain.yml-preview"]);
+    expect(produced[0]!.taxonomy.startsWith(plant.taxonomy) && produced[0]!.location.includes(plant.location)).toBe(true);
+  });
+
+  it("FAILS when only the token row was produced, and when the deliverable lost the chain", () => {
+    const input = healthy();
+    expect(m11(input)).toEqual(["delivered", "delivered"]);
+    const lost = { ...input, delivered: without(input.delivered) };
+    expect(m11(lost)).toEqual(["delivered", "lost-in-assembly"]);
+    const gone = { ...lost, findingsByModule: { ...input.findingsByModule, M11: without(input.findingsByModule.M11!) } };
+    expect(m11(gone)).toEqual(["delivered", "not-produced"]);
+    expect(checkConservation(gone).ok).toBe(false);
   });
 });
 
@@ -223,6 +249,6 @@ describe("conservation gate — probes that never launched cannot read as a pass
     const problems = conservationRunProblems({ recorded, findingsByModule });
     expect(problems).toEqual([expect.stringContaining("M7 probe launched but produced no findings")]);
     const alone = conservationRunProblems({ recorded, findingsByModule: { M1: [planted(CALIBRATION_PLANTS[0]!)] } });
-    expect(alone).toHaveLength(CALIBRATION_PLANTS.length - 1);
+    expect(alone).toHaveLength(AUDIT_MODULES.length - 1);
   });
 });

@@ -405,6 +405,9 @@ function plantTarget(): string {
   write(`infra/declined${DECLINED}.tf`, 'resource "x" "y" {}\n');
   write("infra/main.tf", 'resource "x" "y" {}\n');
   write(".github/workflows/ci.yml", "name: ci\non: push\npermissions: write-all\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n");
+  // GitLab #3500: the outsider-chain check also reads the composite action a job names.
+  write(".github/workflows/preview.yml", "name: preview\non: issue_comment\npermissions: { contents: write }\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/get\n      - run: make\n");
+  write(".github/actions/get/action.yml", "runs:\n  using: composite\n  steps:\n    - run: gh pr checkout ${{ github.event.issue.number }}\n");
   write(`.github/workflows/declined${DECLINED}.yml`, "name: declined\non: push\njobs: {}\n");
   write("worker/app.py", "print('x')\n");
   write(`worker/declined${DECLINED}.py`, "print('x')\n");
@@ -505,7 +508,7 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
   it("plants files the context declines, and surfaces the producers do run on", async () => {
     const { context, producers } = await measured();
     expect(context.unadmittedPaths).toHaveLength(9);
-    for (const id of ["migration-rls-static", "unread-sql-surfaces", "edge-function-jwt", "open-signup-config", "web-extension-manifest", "language-coverage", "sfc-coverage", "infrastructure-scope", "workflow-permissions", "runtime-interpreter-version", "lockfile-presence", "dependency-pinning", "dependency-reachability-and-cwe"]) {
+    for (const id of ["migration-rls-static", "unread-sql-surfaces", "edge-function-jwt", "open-signup-config", "web-extension-manifest", "language-coverage", "sfc-coverage", "infrastructure-scope", "workflow-permissions", "outsider-chain", "runtime-interpreter-version", "lockfile-presence", "dependency-pinning", "dependency-reachability-and-cwe"]) {
       expect(producers[id], id).toMatchObject({ status: "ran" });
     }
   });
@@ -610,7 +613,7 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
     // GitLab #3578: the extension check is the one producer left that lists the tree itself, so it still locates a
     // finding in the declined manifest.
     expect(citing.map((finding) => `${finding.id} @ ${finding.location}`)).toEqual([`WEBEXT-OVERBROAD-extension/declined${DECLINED}/manifest.json @ extension/declined${DECLINED}/manifest.json`]);
-    expect(configurationFindings.map((finding) => finding.id)).toEqual(expect.arrayContaining(["SB-RLS-STATIC-notes", "CI-GHA-WRITE-ALL-ci.yml"]));
+    expect(configurationFindings.map((finding) => finding.id)).toEqual(expect.arrayContaining(["SB-RLS-STATIC-notes", "CI-GHA-WRITE-ALL-ci.yml", "CI-GHA-OUTSIDER-CHAIN-preview.yml-a"]));
   });
 });
 

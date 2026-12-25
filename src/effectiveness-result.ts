@@ -1341,12 +1341,12 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
   if (producersAt("M10", "paid").length > 0) observations.push(m10PaidObservation(producersAt("M10", "paid"), measuredAt));
 
   // --- M11 ---
-  // GitLab #3499: the workflow token-permission rows of the answer key (batch B22 and its benign twin) carry the M11
+  // GitLab #3499, #3500: the workflow rows of the answer key (batch B22 and its benign twins) carry the M11
   // tag, so they are outside the untagged mechanical corpus M1 is scored on and are scored here, once, against the
   // committed offline scan.
   const m11Rows = corpus.filter((e) => e.module === "M11");
-  if (m11Rows.length) observations.push(artifactRow("M11/free/workflow-permission-rows-committed-artifact", "M11", m11Rows, "src/scan/gha-permissions.ts (workflow token-permission pass) via the committed dry-run", `${m11Rows.length} answer-key rows for GitHub Actions workflow token permissions, scored against the committed offline scan`, ["the live gate's verdict — this row reads the committed artifact; the live scan of these rows is validate-calibration's tagged block, whose result this row does not carry", "the Semgrep registry rules that match in workflow files — they are third-party rules with no answer-key row under this module"], {
-    measured: `${m11Rows.length} planted build automation files for the checks of what the build's access token is allowed to do, some unsafe and some safe lookalikes, scored against a saved scan.`,
+  if (m11Rows.length) observations.push(artifactRow("M11/free/workflow-permission-rows-committed-artifact", "M11", m11Rows, "src/scan/gha-permissions.ts (workflow token-permission pass) and src/scan/gha-outsider-chain.ts (outsider-chain check) via the committed dry-run", `${m11Rows.length} answer-key rows for GitHub Actions workflow token permissions and the outsider chain, scored against the committed offline scan`, ["the live gate's verdict — this row reads the committed artifact; the live scan of these rows is validate-calibration's tagged block, whose result this row does not carry", "the Semgrep registry rules that match in workflow files — they are third-party rules with no answer-key row under this module"], {
+    measured: `${m11Rows.length} planted build automation files for the checks of what the build's access token is allowed to do and whether an outsider's code can reach it, some unsafe and some safe lookalikes, scored against a saved scan.`,
     limits: ["It is not the verdict of a live scan; this row reads a saved scan.", "Rules written by others that also read those files are not scored here."],
   }));
 

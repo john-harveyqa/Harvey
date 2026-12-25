@@ -20,7 +20,7 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
 | M8 | Test quality & intent | StrykerJS mutation testing + tests-for-intent review | **net-new** |
 | M9 | Next.js App Router boundary & rendering | `scan-extras.txt` (M9 section) + static review | **net-new** |
 | M10 | Data classification (PII / PHI / PCI) | schema → PII dictionary (`tools/pii-classify.mjs`) | **prototype built** |
-| M11 | Delivery pipeline security | workflow token-permission pass (`src/scan/gha-permissions.ts`) + the Semgrep registry rules that match in workflow files | exists — moved out of M1 (GitLab #3499) |
+| M11 | Delivery pipeline security | workflow token-permission pass (`src/scan/gha-permissions.ts`) + outsider-chain check (`src/scan/gha-outsider-chain.ts`) + the Semgrep registry rules that match in workflow files | exists — moved out of M1 (GitLab #3499) |
 
 > **Stack coverage.** Every module above is written against the primary target shape (Supabase
 > Postgres + RLS). As of 2026-07-23 (epic #756), a Prisma/Postgres target — no Supabase, no
@@ -300,9 +300,23 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   takes the repository default, a setting this module does not read), and the workflow classes the Semgrep registry rules
   match (an action pinned to a mutable tag, a `pull_request_target` workflow that checks out the pull request's
   code, a run step that interpolates untrusted input into a shell, a script piped from the network into a shell).
+- **The joined finding (GitLab #3500):** one row per job in which an outsider's event (`pull_request_target`,
+  `workflow_run`, `issue_comment`), a fetch of the contributor's code, and a token that can write or a secret in
+  reach meet. It names each link with file and line, lists the secrets and `id-token: write` the job receives, and
+  names the token row and the Semgrep checkout row that report one of its links on their own; those rows stay in
+  the report. It is firm only when every link is in the workflow files, which in practice means an `issue_comment`
+  job. A `pull_request_target` chain depends on the repository's event policy, a `workflow_run` chain on the
+  approval setting for fork pull requests or the workflow it follows, and a job with no `permissions:` block on the
+  default token permission: each is review tier and names what decides it. An `actions/checkout` release that refuses
+  a fork's code on those two triggers breaks the chain unless the step sets `allow-unsafe-pr-checkout: true`.
+- **What the joined finding does not resolve:** a workflow file not read in full, a reusable workflow that was not
+  read, a third-party action, a ref the files do not settle, and an artifact of another run are counted with file
+  and line in `CI-GHA-OUTSIDER-00`, which makes M11 partial. Shapes it has no reading of (another event, code
+  fetched without `actions/checkout`, git or `gh pr checkout`, a personal or app token as the write credential;
+  GitLab #3523) are stated on the module's row.
 - **Method:** static, from source. The rows are produced inside the mechanical scan (`pnpm quick-scan`): the
-  `workflow-permissions` producer of the configuration phase registry is registered to M11, and a Semgrep match
-  located in a workflow file is given the pipeline category by the Semgrep adapter. The M11 probe
+  `workflow-permissions` and `outsider-chain` producers of the configuration phase registry are registered to M11,
+  and a Semgrep match located in a workflow file is given the pipeline category by the Semgrep adapter. The M11 probe
   (`src/audit-runners.ts`) reads that scan and delivers every row of that category; M1 no longer does. The Semgrep
   pass itself is one engine run and stays registered to M1; only its workflow-file matches are M11's. The unit it reports is a workflow file read, taken from the
   scan's own receipt. `src/pipeline-security.ts` holds the rule for which rows are M11's.
@@ -324,7 +338,8 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   reached from outside depends on repository settings the audit did not read.
 - **Finding ids:** unchanged from when M1 delivered these rows (`CI-GHA-WRITE-ALL-<file>`,
   `CI-GHA-NO-PERMISSIONS-<file>`, `SEM-<n>`), with the same category and taxonomy, so a re-audit diff against an
-  earlier `findings.json` pairs them.
+  earlier `findings.json` pairs them. The joined finding is `CI-GHA-OUTSIDER-CHAIN-<file>-<job>`, or
+  `CI-GHA-OUTSIDER-SECRETS-<file>-<job>` when the token is read-only and secrets are in reach.
 - **Report:** its own row in Module coverage and in Confidence & limitations; its findings listed with the rest by
   severity, attributed to `M11`.
 

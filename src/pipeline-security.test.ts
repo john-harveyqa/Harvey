@@ -17,10 +17,14 @@ import { AUDIT_RUNNERS } from "./audit-runners.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { buildHealthScorecard } from "./health-scorecard.js";
 import {
-  isPipelineFinding, PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON,
+  isPipelineFinding, PIPELINE_CHAIN_LIMITS, PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON,
   pipelineSemgrepGap, pipelineWorkflowPopulation, readPipelineWorkflowPopulation, SEMGREP_NOT_RUN_ID, WORKFLOW_PRODUCER,
 } from "./pipeline-security.js";
+import { conservationLedger } from "./conservation-ledger.js";
 import { checkUnreadWorkflows, checkWorkflowPermissions } from "./scan/gha-permissions.js";
+import { runRegisteredConfigurationDetectors } from "./scan/mechanical-configuration-registry.js";
+import { MechanicalScanContext } from "./scan/mechanical-context.js";
+import { runRegisteredNormalizationEngines } from "./scan/mechanical-normalization-registry.js";
 import { redactSecrets } from "./secret-redact.js";
 import { CI_PIPELINE_CATEGORY, parseSemgrepFindings, semgrepApplicabilityFindings, semgrepErrorFinding, type SemgrepOutput, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { mergeSemgrepFamilyOutputs, semgrepDiagnosticEvidence } from "./scan/semgrep-family-cache.js";
@@ -128,7 +132,7 @@ describe("which rows are M11's", () => {
   });
   // The audit context passes every reason through the plain redactor, which reads some ordinary phrasings as a held value.
   it("words its fixed sentences so the report's redactor leaves them whole", () => {
-    for (const said of [PIPELINE_SCOPE, PIPELINE_UNGRADED_REASON, PIPELINE_SETTINGS_NOT_READ, PIPELINE_NO_WORKFLOWS]) expect(redactSecrets(said, [])).toBe(said);
+    for (const said of [PIPELINE_SCOPE, PIPELINE_CHAIN_LIMITS, PIPELINE_UNGRADED_REASON, PIPELINE_SETTINGS_NOT_READ, PIPELINE_NO_WORKFLOWS]) expect(redactSecrets(said, [])).toBe(said);
   });
   it("counts the workflow files the producer's own receipt names, and only files directly inside .github/workflows", () => {
     const receipt = [{ detector: WORKFLOW_PRODUCER, examinedUnitIdentities: [
@@ -477,5 +481,90 @@ describe("a pipeline finding in the rendered client report (GitLab #3499)", () =
     expect(document.coverage!.find((entry) => entry.module === "M11")!.status).toBe("requires-live-run");
     expect(html).toContain("No GitHub Actions workflow file was found directly inside .github/workflows");
     expect(document.findings.some((finding) => findingModule(finding) === "M11")).toBe(false);
+  });
+});
+
+// GitLab #3500: the joined-up finding goes through the scan's own registries, the M11 probe, the assembler and the
+// renderer, beside the rows that report one of its links alone.
+describe("the outsider chain in the rendered client report (GitLab #3500)", () => {
+  const CHAIN_ID = "CI-GHA-OUTSIDER-CHAIN-preview.yml-build";
+  const chainWorkflow = (last: string): string => `name: preview
+on: pull_request_target
+permissions: write-all
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: \${{ github.event.pull_request.head.sha }}
+          allow-unsafe-pr-checkout: true
+      - run: npm ci && npm publish
+        env:
+          NODE_AUTH_TOKEN: \${{ secrets.NPM_TOKEN }}
+${last}`;
+  const THIRD_PARTY_JOB = `  comment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: acme/comment-on-pr@v1
+`;
+  const semgrepRow = parseSemgrepFindings({ results: [{ check_id: "yaml.github-actions.security.pull-request-target-code-checkout.pull-request-target-code-checkout", path: ".github/workflows/preview.yml", start: { line: 8, col: 9 }, end: { line: 11, col: 1 }, extra: { severity: "ERROR", message: "m", metadata: {} } }] } as never)[0]!;
+
+  const scanRows = (workflow: string): Finding[] => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-m11-chain-"));
+    mkdirSync(join(target, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(target, ".github", "workflows", "preview.yml"), workflow);
+    const context = new MechanicalScanContext(target);
+    try {
+      const configuration = runRegisteredConfigurationDetectors({ context }).findings.filter(isPipelineFinding);
+      return runRegisteredNormalizationEngines({ findings: [semgrepRow, ...configuration], readLockfile: () => undefined, sources: [], directDeps: new Set() }).findings;
+    } finally {
+      context.dispose();
+      rmSync(target, { recursive: true, force: true });
+    }
+  };
+  const report = async (rows: Finding[]) => {
+    const { context } = scanContext({ workflowFiles: 1, rows: [tenantRow, ...rows] });
+    const run = await runAudit(registry(), context);
+    const document = assembleEngagementDocument(run.recorded, context.env, run.findings, meta);
+    const card = buildHealthScorecard({
+      m1: { grade: "B", score: 80, gradedCount: 0, indicatorCount: 0 }, sources: [{ path: "src/a.ts", text: "export const a = 1;\n" }], kloc: 1, handrolledClasses: 0, handrolledTotal: 0,
+      pipeline: { workflowFiles: 1, semgrepGap: null, findings: rows.filter(isPipelineFinding) },
+    }).dimensions.find((row) => row.module === "M11")!;
+    return { run, document, html: buildHtml(document), m11: document.coverage!.find((row) => row.module === "M11")!, card };
+  };
+
+  it("is printed as M11's, with its links, its secret, the setting that decides it and the rows it joins", async () => {
+    const { document, html, m11, run } = await report(scanRows(chainWorkflow("")));
+    const chain = document.findings.find(({ id }) => id === CHAIN_ID)!;
+    expect(findingModule(chain)).toBe("M11");
+    expect(chain).toMatchObject({ severity: "High", confidence: "Review", precisionTier: "review" });
+    expect(ids(run.findingsByModule.M11)).toEqual([CHAIN_ID, "CI-GHA-WRITE-ALL-preview.yml", "SEM-1"]);
+    for (const said of [CHAIN_ID, "An outside pull request may run with write access in job", ".github/workflows/preview.yml:10", "NPM_TOKEN", "Actions event policy", "Also reported as rows of their own: CI-GHA-WRITE-ALL-preview.yml (the token's permission, .github/workflows/preview.yml:3) and SEM-1 (the checkout, .github/workflows/preview.yml:8)"]) {
+      expect(html).toContain(said);
+    }
+    expect(html).toContain(PIPELINE_CHAIN_LIMITS);
+    expect(m11.status).toBe("ran");
+  });
+
+  it("leaves nothing of the scan unaccounted for: the chain and each row it names are all delivered", async () => {
+    const { document, run } = await report(scanRows(chainWorkflow(THIRD_PARTY_JOB)));
+    const produced = run.findingsByModule.M11!;
+    expect(produced).toHaveLength(4);
+    const ledger = conservationLedger(produced, document.findings.filter(({ id }) => produced.some((row) => row.id === id)), { M11: produced });
+    expect(ledger).toMatchObject({ ok: true, produced: 4, delivered: 4, deduped: 0, suppressed: 0, unaccounted: 0 });
+  });
+
+  it("makes M11 partial in the report and in the free scan when a job was not resolved, and never counts that row as a finding", async () => {
+    const { html, m11, card } = await report(scanRows(chainWorkflow(THIRD_PARTY_JOB)));
+    expect(m11.status).toBe("partial");
+    expect(m11.reason).toContain("CI-GHA-OUTSIDER-00");
+    expect(html).toContain("acme/comment-on-pr@v1");
+    expect(html).toContain("Core steps that did not run");
+    expect(card).toMatchObject({ count: 3, partial: true, measure: "3 finding(s) across 1 GitHub Actions workflow file(s) read, not every one by every check" });
+    expect(card.reason).toContain("acme/comment-on-pr@v1");
+    const resolved = (await report(scanRows(chainWorkflow("")))).card;
+    expect(resolved).toMatchObject({ count: 3, reason: PIPELINE_SETTINGS_NOT_READ });
+    expect(resolved.partial).toBeUndefined();
   });
 });

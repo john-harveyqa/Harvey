@@ -41,6 +41,9 @@ const ANY_PERMISSIONS = /^\s*permissions:/;
 // fragment or a stray, and has no token to scope.
 const JOBS_KEY = /^jobs:/m;
 
+export const WRITE_ALL_TAXONOMY = "GitHub Actions workflow grants write-all token permissions";
+export const NO_PERMISSIONS_TAXONOMY = "GitHub Actions workflow declares no token permissions";
+
 const WORKFLOW_PATH = /^\.github\/workflows\/([^/]+)$/;
 const NESTED_WORKFLOW_PATH = /^\.github\/workflows\/.+\/[^/]+\.ya?ml$/i;
 const SHOWN = 10;
@@ -89,7 +92,7 @@ export function checkWorkflowPermissions(target: string | AdmittedFiles): Findin
           title: `${rel} grants GITHUB_TOKEN write-all`,
           severity: "High",
           category: CI_PIPELINE_CATEGORY,
-          taxonomy: "GitHub Actions workflow grants write-all token permissions",
+          taxonomy: WRITE_ALL_TAXONOMY,
           location: `${rel}:${writeAll + 1}`,
           evidence: `\`permissions: write-all\` is declared for ${scope} in ${rel}, giving GITHUB_TOKEN every scope GitHub offers — contents, packages, deployments, id-token, and write access to issues, pull requests and actions.`,
           impact:
@@ -108,7 +111,7 @@ export function checkWorkflowPermissions(target: string | AdmittedFiles): Findin
         title: `${rel} declares no GITHUB_TOKEN permissions`,
         severity: "Medium",
         category: CI_PIPELINE_CATEGORY,
-        taxonomy: "GitHub Actions workflow declares no token permissions",
+        taxonomy: NO_PERMISSIONS_TAXONOMY,
         location: rel,
         evidence: `${rel} defines jobs but has no \`permissions:\` block at workflow or job level, so GITHUB_TOKEN inherits the repository's DEFAULT workflow permissions. That default is a repository/organisation setting this scan cannot read.`,
         impact:

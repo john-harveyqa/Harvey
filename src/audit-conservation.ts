@@ -37,6 +37,8 @@ import { createProducerExecutionReceipt, type ProducerExecutionReceipt } from ".
 // satisfied by any other finding of the same class, which is how a shrinking scan passes a gate.
 interface ModulePlant {
   module: AuditModule;
+  /** Names a module's second plant, so each one is held on its own; the module's first carries none. */
+  key?: string;
   /** The planted defect in one line — printed on FAIL so the row says what went missing. */
   plant: string;
   /** Prefix match on Finding.taxonomy. */
@@ -86,7 +88,12 @@ export const CALIBRATION_PLANTS: ModulePlant[] = [
   // GitLab #3499: M11's rows carry no "M11 — " taxonomy prefix (their ids and bodies are unchanged from when M1 delivered
   // them, so a re-audit diff still pairs them), so the plant matches the producer's own taxonomy.
   { module: "M11", plant: "a workflow that grants its job token every permission (.github/workflows/token-write-all.yml)", taxonomy: "GitHub Actions workflow grants write-all token permissions", location: ".github/workflows/token-write-all.yml" },
+  // GitLab #3500: the joined-up finding is a second producer of M11, so it has a plant of its own.
+  { module: "M11", key: "outsider-chain", plant: "a comment-started workflow that builds an outside pull request with write access and a publishing secret (.github/workflows/outsider-comment-chain.yml)", taxonomy: "GitHub Actions job gives an outside pull request write access", location: ".github/workflows/outsider-comment-chain.yml" },
 ];
+
+/** What a plant is called in the effectiveness inventory and in its receipts. */
+export const plantName = ({ module, key }: Pick<ModulePlant, "module" | "key">): string => (key ? `${module}:${key}` : module);
 
 // #1155 falsified M2's UNEXERCISED reason: the recorded blocker claimed M2 "cannot be plant-and-
 // asserted offline" because its probes drive a live stack. True of the LIVE pentest→artifact seam —
@@ -200,7 +207,7 @@ export function checkConservation(input: ConservationInput): ConservationReport 
   for (const module of AUDIT_MODULES) {
     const probeRow = input.recorded.find((r) => r.module === module);
     const probeStatus = probeRow ? { probeStatus: probeRow.status, ...(probeRow.reason ? { probeReason: probeRow.reason } : {}) } : {};
-    const plant = CALIBRATION_PLANTS.find((p) => p.module === module);
+    const plants: (ModulePlant | undefined)[] = CALIBRATION_PLANTS.filter((p) => p.module === module);
     const unexercised = UNEXERCISED.find((u) => u.module === module);
 
     if (unexercised && !required.has(module)) {
@@ -209,34 +216,37 @@ export function checkConservation(input: ConservationInput): ConservationReport 
     }
     // A required-but-unplanted module has no signature to match, so any finding counts: the
     // question `--require` asks is whether the module produces anything at all here.
-    const hit = plant ? (f: Finding) => f.taxonomy.startsWith(plant.taxonomy) && f.location.includes(plant.location) : () => true;
-    const detail = plant ? plant.plant : "no plant defined — judged on any finding this module produced (--require)";
-    const producedFindings = (input.findingsByModule[module] ?? []).filter(hit);
-    // With a plant, the delivered side is counted by the SAME signature — so a module that produced
-    // nothing while another probe's unfiltered capture delivered the identical row shows up as
-    // produced=0 delivered=1, which names the #1062 defect exactly. Without a plant there is no
-    // signature, so the question narrows to "of what this module produced, how much arrived".
-    const producedIds = new Set(producedFindings.map((f) => f.id));
-    const delivered = plant ? input.delivered.filter(hit).length : input.delivered.filter((f) => producedIds.has(f.id)).length;
-    const verdict: ConservationVerdict = producedFindings.length === 0
-      ? probeDidNotRun(probeRow) ? "not-run" : "not-produced"
-      : delivered === 0 ? "lost-in-assembly" : "delivered";
-    rows.push({ module, verdict, detail, produced: producedFindings.length, delivered, ...probeStatus });
-    if (plant && producedFindings.length > 0) {
-      producerExecutionReceipts.push(createProducerExecutionReceipt({
-        executionId: `conservation:${module}`,
-        producerId: `plant:${module}`,
-        implementationId: "src/audit-conservation.ts#CALIBRATION_PLANTS",
-        module,
-        tier: "free",
-        findingFamilyIds: [`@conservation-plant:${module}`],
-        findingIds: producedFindings.map((finding) => finding.id),
-        edges: [
-          { kind: "conservation-consume", from: `plant:${module}`, to: `conservation:${module}` },
-          ...(delivered > 0 ? [{ kind: "client-delivery" as const, from: `conservation:${module}`, to: "venue:run-audit" }] : []),
-        ],
-        evidence: { produced: producedFindings, delivered: input.delivered.filter(hit) },
-      }));
+    for (const plant of plants.length > 0 ? plants : [undefined]) {
+      const hit = plant ? (f: Finding) => f.taxonomy.startsWith(plant.taxonomy) && f.location.includes(plant.location) : () => true;
+      const detail = plant ? plant.plant : "no plant defined — judged on any finding this module produced (--require)";
+      const producedFindings = (input.findingsByModule[module] ?? []).filter(hit);
+      // With a plant, the delivered side is counted by the SAME signature — so a module that produced
+      // nothing while another probe's unfiltered capture delivered the identical row shows up as
+      // produced=0 delivered=1, which names the #1062 defect exactly. Without a plant there is no
+      // signature, so the question narrows to "of what this module produced, how much arrived".
+      const producedIds = new Set(producedFindings.map((f) => f.id));
+      const delivered = plant ? input.delivered.filter(hit).length : input.delivered.filter((f) => producedIds.has(f.id)).length;
+      const verdict: ConservationVerdict = producedFindings.length === 0
+        ? probeDidNotRun(probeRow) ? "not-run" : "not-produced"
+        : delivered === 0 ? "lost-in-assembly" : "delivered";
+      rows.push({ module, verdict, detail, produced: producedFindings.length, delivered, ...probeStatus });
+      if (plant && producedFindings.length > 0) {
+        const name = plantName(plant);
+        producerExecutionReceipts.push(createProducerExecutionReceipt({
+          executionId: `conservation:${name}`,
+          producerId: `plant:${name}`,
+          implementationId: "src/audit-conservation.ts#CALIBRATION_PLANTS",
+          module,
+          tier: "free",
+          findingFamilyIds: [`@conservation-plant:${name}`],
+          findingIds: producedFindings.map((finding) => finding.id),
+          edges: [
+            { kind: "conservation-consume", from: `plant:${name}`, to: `conservation:${name}` },
+            ...(delivered > 0 ? [{ kind: "client-delivery" as const, from: `conservation:${name}`, to: "venue:run-audit" }] : []),
+          ],
+          evidence: { produced: producedFindings, delivered: input.delivered.filter(hit) },
+        }));
+      }
     }
   }
 
@@ -284,7 +294,7 @@ export function conservationRunProblems(input: {
   findingsByModule: Partial<Record<AuditModule, readonly Finding[]>>;
 }): string[] {
   const problems: string[] = [];
-  const expected = CALIBRATION_PLANTS.map((p) => p.module);
+  const expected = new Set(CALIBRATION_PLANTS.map((p) => p.module));
   for (const module of expected) {
     const row = input.recorded.find((r) => r.module === module);
     if (probeDidNotRun(row) && (row?.status === "requires-live-run" || (input.findingsByModule[module]?.length ?? 0) === 0)) {

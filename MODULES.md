@@ -387,18 +387,30 @@ label and ambiguous names default to low/review.
 grants its token every permission (`permissions: write-all`), a workflow with no `permissions:` block (the
 token takes the repository default), an action pinned to a mutable tag, a `pull_request_target` workflow
 that checks out the pull request's code, untrusted input interpolated into a shell step, and a script piped
-from the network into a shell.
+from the network into a shell. One further finding joins these for a single job: an event an outsider causes
+(`pull_request_target`, `workflow_run` or `issue_comment`), a step that fetches the contributor's code, and a
+token that can write or a secret in reach. It names each link by file and line, and the rows that report one
+link on their own.
 
 **Run:** `pnpm quick-scan --dir <t>` (`run-audit` runs it and delivers these rows under M11).
 
 M11 findings are reported in full and counted in no grade; the report states why.
+
+**Confidence of the joined finding:** firm only when every link is written in the workflow files, which in
+practice means a job started by `issue_comment`. A `pull_request_target` or `workflow_run` chain is
+review-level and names the repository setting that decides it.
 
 **What it cannot see:** M11 reads workflow files directly inside `.github/workflows`, from source. A workflow
 path there that the scan found and did not read is named in `M11-WORKFLOW-UNREAD-00` and M11 reads partial; YAML in a
 subfolder is named in `M11-WORKFLOW-NESTED-00` and is not counted as read, nor are local `action.yml` files. The
 repository's GitHub settings (default token permissions, approval of runs from outside contributors, branch
 protection) are not read, and the report says so. GitLab CI and other pipeline systems are not read. A
-repository with no workflow file is recorded as not assessed. Dependency checks are M1.
+repository with no workflow file is recorded as not assessed. Dependency checks are M1. A job whose files do
+not settle whose code it runs (a reusable workflow outside the repository, a third-party action, a ref
+computed at run time) is listed in one not-assessed row, `CI-GHA-OUTSIDER-00`, and M11 then reads partial. The
+joined finding does not read jobs started by other events, or code fetched by `curl`, the archive download API
+or a `github-script` step, and it lists a personal or app access token as a secret, not as write access; the
+report says so.
 
 ---
 

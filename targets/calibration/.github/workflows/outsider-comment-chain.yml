@@ -1,0 +1,27 @@
+# P-GHA-OUTSIDER-CHAIN (POSITIVE, GitLab #3500): anyone who can comment on a pull request starts this job. It builds the
+# pull request's code with a token that can write to the repository and a publishing secret in reach. Every link is in
+# this file, so the chain is firm.
+name: outsider-comment-chain
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '/preview')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      # pinned by commit SHA so the registry pack's mutable-tag rule has nothing to flag
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/merge
+      - run: npm ci && npm publish --tag preview
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
