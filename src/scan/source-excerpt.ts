@@ -697,11 +697,17 @@ function locateFinding(location: string, root: string | undefined): Located | un
  * withholds nothing. A path outside the root matches the scan-relative path it ends with; a scan-relative
  * path matches only itself.
  */
-export function attachSourceExcerpts(findings: readonly Finding[], read: (path: string) => string | undefined, root?: string): Finding[] {
+export function attachSourceExcerpts(produced: readonly Finding[], read: (path: string) => string | undefined, root?: string): Finding[] {
   const credentialLines = new Map<string, Set<number>>();
   const withheldPaths = new Set<string>();
-  for (const finding of findings) {
-    if (!isCredentialFinding(finding)) continue;
+  const findings = produced.map((finding) => {
+    if (finding.credentialEndLine === undefined) return finding;
+    const delivered = { ...finding };
+    delete delivered.credentialEndLine;
+    return delivered;
+  });
+  for (const finding of produced) {
+    if (finding.credentialEndLine === undefined && !isCredentialFinding(finding)) continue;
     const at = locateFinding(finding.location, root);
     if (!at || at.kind === "elsewhere") continue;
     if (!at.lines) {
@@ -713,7 +719,8 @@ export function attachSourceExcerpts(findings: readonly Finding[], read: (path: 
       continue;
     }
     const lines = credentialLines.get(at.path) ?? new Set<number>();
-    for (let line = at.lines.first; line <= at.lines.last; line += 1) lines.add(line);
+    // Semgrep's rows are located by the first line of the match; a literal wrapped below it is on the others.
+    for (let line = at.lines.first; line <= Math.max(at.lines.last, finding.credentialEndLine ?? 0); line += 1) lines.add(line);
     credentialLines.set(at.path, lines);
   }
   // GitLab #3147: a scanner names one line of a value written over several, so the mask takes the value's other lines too.

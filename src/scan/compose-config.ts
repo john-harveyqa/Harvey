@@ -24,7 +24,7 @@
 
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
-import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, type CollectionTag, type Document, type Node as YamlNode } from "yaml";
+import { isAlias, isMap, isPair, isScalar, isSeq, LineCounter, parseDocument, Scalar, type CollectionTag, type Document, type Node as YamlNode } from "yaml";
 import type { Finding } from "../findings.js";
 import type { AdmittedFiles, MechanicalScanContext } from "./mechanical-context.js";
 
@@ -144,11 +144,14 @@ function firstRepeatedKey(doc: Document): number | undefined {
   while (stack.length > 0) {
     const node = stack.pop();
     if (isSeq(node)) for (const item of node.items) stack.push(item);
+    // The library turns each item of a `!!pairs` sequence into a pair.
+    if (isPair(node)) stack.push(node.key, node.value);
     if (!isMap(node)) continue;
     const seen = new Set<unknown>();
     for (const { key, value } of node.items) {
       stack.push(key, value);
-      if (!isScalar(key)) continue;
+      // A Set holds one NaN; the library compares with ===, by which no NaN repeats another.
+      if (!isScalar(key) || Number.isNaN(key.value)) continue;
       const at = key.range?.[0] ?? 0;
       if (seen.has(key.value) && at < (first ?? Infinity)) first = at;
       seen.add(key.value);
@@ -158,14 +161,16 @@ function firstRepeatedKey(doc: Document): number | undefined {
 }
 
 // The library's own `!!omap` compares its keys the same way (15 s for 70,000), so an ordered map is kept as the sequence
-// it is written as, and a repeated key in it is still an error.
+// it is written as, and what the library refuses in one is still an error: an item of several pairs, and a repeated key,
+// where an item that is no mapping is its own key and an empty mapping has the key null.
 const ORDERED_MAP: CollectionTag = {
   tag: "tag:yaml.org,2002:omap",
   collection: "seq",
   resolve: (value, onError) => {
     const seen = new Set<unknown>();
     for (const item of value.items) {
-      const key = isMap(item) ? item.items[0]?.key : undefined;
+      if (isMap(item) && item.items.length > 1) onError("Each pair must have its own sequence indicator");
+      const key = isMap(item) ? item.items[0]?.key ?? new Scalar(null) : item;
       if (!isScalar(key)) continue;
       if (seen.has(key.value)) onError("Ordered maps must not include duplicate keys");
       seen.add(key.value);

@@ -24,6 +24,16 @@ const PATCH = /\.(?:patch|diff)$/i;
 const TABULAR = /\.(?:csv|tsv)$/i;
 
 const COMMENT_LINE = /^\s*(?:#|\/\/|\/\*|\*\s|--(?!-)|;|<!--)/;
+// What starts a comment, by file name: only where the format has that marker, since a quote mark after it is then dropped.
+// A double hyphen is a long option in a shell line, a semicolon ends a command, and `#[` is an attribute in PHP. A format in
+// no row has no known marker.
+const COMMENT_MARKS: readonly { files: RegExp; mark: string; firstOnLine?: true }[] = [
+  { files: /\.(?:py|rb|sh|bash|zsh|ksh|ps1|pl|exs?|tf|tfvars|hcl|ya?ml(?:\.[\w-]+)?|toml|nix|mk|env)$|(?:^|\/)(?:\.env[\w.-]*|\.(?:bash|zsh)rc|(?:GNU)?makefile)$/i, mark: "#" },
+  { files: /\.(?:[cm]?[jt]sx?|go|java|kts?|cs|c|cc|cpp|h|hpp|rs|swift|scala|dart|php|gradle|groovy|jsonc|json5|scss|tf|tfvars|hcl)$/i, mark: "//" },
+  { files: /\.(?:sql|lua)$/i, mark: "--" },
+  { files: /\.(?:ini|cfg|properties|dockerfile)$|(?:^|\/)(?:Dockerfile|Containerfile)[\w.-]*$/i, mark: "#", firstOnLine: true },
+  { files: /\.(?:ini|cfg)$/i, mark: ";", firstOnLine: true },
+];
 const HEREDOC = /^<<[<~-]?[ \t]*(?:"([^"]+)"|'([^']+)'|\\?([A-Za-z_]\w*))/;
 const HEREDOC_END = /^\s*([A-Za-z_][\w .-]*?)[;,)\s]*$/;
 const ENDS_OPEN = /[\\^]$|(?:^|[\s"'`)\]])[+&.]$|\.\.$/;
@@ -102,11 +112,19 @@ function yamlValues(text: string, value: (from: number, to: number) => void): bo
   return at === text.length;
 }
 
+type CommentMarks = readonly { mark: string; firstOnLine?: true }[];
+const commentMarksOf = (path: string): CommentMarks => COMMENT_MARKS.filter((entry) => entry.files.test(path));
+
+// Where a marker is not known to start a comment, an apostrophe after a letter is let pass only in an English contraction.
+const CONTRACTION = /^'(?:[sdmt]|re|ve|ll)(?!\w)/i;
+
 /** One line read from a quote state: the state at its end, its text before a comment, and a heredoc it opens. */
 interface ReadLine { quote: number; code: string; openedInComment: boolean; heredoc?: string }
 
-function readLine(line: string, open: number, prose: boolean): ReadLine {
+function readLine(line: string, open: number, prose: boolean, marks: CommentMarks | undefined): ReadLine {
+  const first = line.length - line.trimStart().length;
   let quote = open;
+  let marked = false;
   let comment = -1;
   let openedInComment = false;
   let heredoc: string | undefined;
@@ -125,7 +143,11 @@ function readLine(line: string, open: number, prose: boolean): ReadLine {
       continue;
     }
     const before = i === 0 ? " " : line[i - 1]!;
-    if (comment < 0 && /\s/.test(before) && (char === "#" || char === ";" || line.startsWith("//", i) || (line.startsWith("--", i) && line[i + 2] !== "-"))) comment = i;
+    if (comment < 0 && /\s/.test(before)) {
+      const anyMark = char === "#" || char === ";" || line.startsWith("//", i) || (line.startsWith("--", i) && line[i + 2] !== "-");
+      marked ||= anyMark;
+      if (marks === undefined ? anyMark : marks.some((entry) => line.startsWith(entry.mark, i) && (!entry.firstOnLine || i === first))) comment = i;
+    }
     if (char === "<" && before !== "<") {
       const opened = HEREDOC.exec(line.slice(i, i + 200));
       heredoc ??= opened?.[1] ?? opened?.[2] ?? opened?.[3];
@@ -135,7 +157,7 @@ function readLine(line: string, open: number, prose: boolean): ReadLine {
       continue;
     }
     // An apostrophe after a letter in a comment or prose is a contraction or a possessive.
-    if (char === "'" && (prose || comment >= 0) && /\w/.test(before)) continue;
+    if (char === "'" && /\w/.test(before) && (prose || comment >= 0 || (marked && CONTRACTION.test(line.slice(i, i + 4))))) continue;
     const mark = QUOTES.findIndex((entry) => char === entry[0] && line.startsWith(entry, i));
     if (mark >= 0) {
       quote = mark;
@@ -146,8 +168,8 @@ function readLine(line: string, open: number, prose: boolean): ReadLine {
   return { quote, code: (comment < 0 ? line : line.slice(0, comment)).trim(), openedInComment, ...(heredoc === undefined ? {} : { heredoc }) };
 }
 
-/** Returns, for a line, the index of the last line of the value that begins on it. */
-function lexicalEnds(path: string, lines: readonly string[]): (start: number) => number {
+/** Returns, for a line, the index of the last line of the value that begins on it. `marks` absent: every marker is a comment. */
+function lexicalEnds(path: string, lines: readonly string[], marks: CommentMarks | undefined): (start: number) => number {
   const count = lines.length;
   const prose = PROSE.test(path);
   const lineEndsQuote = QUOTE_ENDS_WITH_LINE.test(path);
@@ -193,7 +215,7 @@ function lexicalEnds(path: string, lines: readonly string[]): (start: number) =>
       end = ends.get(state);
       if (end !== undefined) break;
       visited.push(state);
-      const read = readLine(lines[line]!, quote, prose);
+      const read = readLine(lines[line]!, quote, prose, marks);
       const raw = lines[line]!.trimEnd();
       quote = read.quote;
       if (quote > 1 && quote !== NO_QUOTE && QUOTES[quote] !== "`" && lineEndsQuote && !raw.endsWith("\\")) quote = NO_QUOTE;
@@ -217,6 +239,13 @@ function lexicalEnds(path: string, lines: readonly string[]): (start: number) =>
     return end;
   };
 }
+
+/**
+ * Both readings of the file: one takes only the format's own comment markers, the other takes any marker for a comment. A
+ * wrong answer to "is this a comment" puts the reading of every later quote out of step, so what either finds is withheld.
+ */
+const lexicalReadings = (path: string, lines: readonly string[]): ((start: number) => number)[] =>
+  [commentMarksOf(path), undefined].map((marks) => lexicalEnds(path, lines, marks));
 
 /** Whether a line names something itself: a `:` or `=` before any `=` padding at its end. */
 function namesSomething(line: string): boolean {
@@ -319,20 +348,20 @@ export function credentialValueLines(path: string, text: string, reported: Reado
     // Neither reader looks inside a comment.
     const commented = placed.filter((line) => COMMENT_LINE.test(lines[line - 1]!));
     if (commented.length > 0) {
-      const endOf = lexicalEnds(path, lines);
-      for (const line of commented) mask.cover(line - 1, endOf(line - 1));
+      for (const endOf of lexicalReadings(path, lines)) for (const line of commented) mask.cover(line - 1, endOf(line - 1));
     }
     mask.apply();
   } else {
-    const endOf = lexicalEnds(path, lines);
     // From the top of the file, for a value that opened before the reported line; and from each reported line, so a stray
     // quote mark above it that put the first reading out of step does not end the value early.
-    for (let i = 0; i < lines.length; ) {
-      const end = endOf(i);
-      if (end > i) mask.coverIfReported(i, end);
-      i = end + 1;
+    for (const endOf of lexicalReadings(path, lines)) {
+      for (let i = 0; i < lines.length; ) {
+        const end = endOf(i);
+        if (end > i) mask.coverIfReported(i, end);
+        i = end + 1;
+      }
+      for (const line of placed) mask.cover(line - 1, endOf(line - 1));
     }
-    for (const line of placed) mask.cover(line - 1, endOf(line - 1));
     mask.apply();
     if (MARKUP.test(path)) markupValues(path, lines, mask);
     if (!CODE.test(path) && !XML.test(path)) layoutValues(lines, mask);

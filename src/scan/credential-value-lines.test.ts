@@ -13,6 +13,8 @@ import { toSarif } from "../sarif.js";
 import { mechanicalFinding } from "./common.js";
 import { credentialValueLines } from "./credential-value-lines.js";
 import { parseGitleaksFindings } from "./secrets.js";
+import { annotateSemgrepResults } from "./semgrep-evidence.js";
+import { parseSemgrepFindings, type SemgrepResult } from "./semgrep.js";
 import { attachSourceExcerpts, WITHHELD_LINE } from "./source-excerpt.js";
 
 const WITHHELD_VALUE_LINE = "[withheld: this line may continue a credential reported as its own finding]";
@@ -47,6 +49,16 @@ const LAYOUTS: Layout[] = [
   ["wrapped/.env", 1, [1, 3], [`API_KEY=${A}`, B, C, "OTHER=1", "MORE=2"]],
   ["backslash/run.sh", 1, [1, 3], [`export API_KEY=${A}\\`, `${B}\\`, C, "echo hi", "echo ho"]],
   ["quoted/run.sh", 1, [1, 3], [`export API_KEY='${A}`, B, `${C}'`, "echo hi", "echo ho"]],
+  ["option/run.sh", 2, [2, 4], ["#!/bin/sh", `deploy --api-token '${A}`, B, `${C}'`, "echo hi", "echo ho"]],
+  ["option-equals/run.sh", 2, [2, 4], ["#!/bin/sh", `deploy --api-token="${A}`, B, `${C}"`, "echo hi", "echo ho"]],
+  ["option-glued/run.sh", 2, [2, 4], ["#!/bin/sh", `deploy --header=x'${A}`, B, `${C}'`, "echo hi", "echo ho"]],
+  ["semicolon/run.sh", 2, [2, 4], ["#!/bin/sh", `set -e ; API_KEY="${A}`, B, `${C}"`, "echo hi", "echo ho"]],
+  ["option/run", 2, [2, 4], ["#!/bin/sh", `deploy --api-token "${A}`, B, `${C}"`, "echo hi", "echo ho"]],
+  ["option/Dockerfile", 2, [2, 4], ["FROM x", `RUN deploy --api-token '${A}`, B, `${C}'`, "RUN y", "RUN z"]],
+  ["option/Makefile", 2, [2, 4], ["all:", `\tMODE=x deploy --api-token '${A}`, B, `${C}'`, "b:", "\ttrue"]],
+  ["semicolon/seed.sql", 2, [2, 4], ["select 1;", `begin ; set api_key = '${A}`, B, `${C}';`, "select 1;", "select 2;"]],
+  ["or.pl", 2, [2, 4], ["use strict;", `my $api_key = $x // "${A}`, B, `${C}";`, "my $y = 1;", "my $z = 2;"]],
+  ["attribute.php", 2, [2, 4], ["<?php", `#[Key("${A}`, B, `${C}")]`, "$y = 1;", "$z = 2;"]],
   ["image/Dockerfile", 2, [2, 4], ["FROM x", `ENV API_KEY=${A}\\`, `  ${B}\\`, `  ${C}`, "RUN y", "RUN z"]],
   ["app.properties", 1, [1, 3], [`api_key=${A}\\`, `  ${B}\\`, `  ${C}`, "other=1", "more=2"]],
   ["app.ini", 2, [2, 4], ["[a]", `api_key = ${A}`, `  ${B}`, `  ${C}`, "other = 1", "more = 2"]],
@@ -132,6 +144,46 @@ describe("a taint trace that quotes the value's later lines", () => {
   });
 });
 
+// The rule id, class and match lines are what Semgrep 1.173.0 with src/scan/rules/semgrep/secrets.yml reported for each file
+// (MEASURED 2026-12-25 with run-time words): the finding is located by the first line, which holds no part of the literal.
+describe("a literal wrapped below the line a Semgrep finding names", () => {
+  const words = (seed: number): string => `plain words ${marker(seed, 16)}`;
+  const [D, E, F] = [words(4), words(5), words(6)];
+  type Wrapped = [file: string, match: [number, number], printed: string, lines: string[]];
+  const WRAPPED: Wrapped[] = [
+    ["next.ts", [3, 4], "export const z = 1;", ["export const one = 1;", "export const a =", "  process.env.JWT_SECRET ??", `  "${D}";`, "export const z = 1;"]],
+    ["property.ts", [2, 3], "  z: 1,", ["export const c = {", "  key: process.env.JWT_SECRET ??", `    "${D}",`, "  z: 1,", "};"]],
+    ["joined.ts", [1, 3], "export const z = 1;", ["const a = process.env.JWT_SECRET ||", `  ("${D}" +`, `  "${E}");`, "export const z = 1;"]],
+    ["template.ts", [1, 3], "export const z = 1;", ["const a = process.env.JWT_SECRET ||", `  \`${D}`, `${E}\`;`, "export const z = 1;"]],
+    // The match ends on the line where the literal starts, and the literal goes on.
+    ["cut.ts", [1, 2], "export const z = 1;", ["const a = process.env.JWT_SECRET ||", `  "${D}" +`, `  "${E}" +`, `  "${F}";`, "export const z = 1;"]],
+  ];
+  const text = (file: string): string => WRAPPED.find(([name]) => file.endsWith(name))![3].join("\n");
+  const result = ([file, [first, last]]: Wrapped): SemgrepResult => ({
+    check_id: "src.scan.rules.semgrep.harvey-node-secret-fallback", path: file, start: { line: first, col: 3 }, end: { line: last, col: 9 },
+    extra: { message: "A hard-coded fallback.", severity: "ERROR", metadata: { cwe: ["CWE-798: Use of Hard-coded Credentials"] } },
+  });
+
+  it.each([["in order", WRAPPED], ["in reverse", [...WRAPPED].reverse()]])("prints in no finding's excerpt or trace, %s", (_label, wrapped) => {
+    const parsed = parseSemgrepFindings({ results: annotateSemgrepResults("/scan", wrapped.map(result)) });
+    const near = wrapped.flatMap(([file, , , lines]) => lines.map((line, i): Finding => ({ ...neighbour(file, i + 1), taintTrace: { source: { line: i + 1, text: line }, intermediates: [], sink: { line: i + 1, text: line } } })));
+    const out = attachSourceExcerpts([...parsed, ...near], text);
+    const printed = JSON.stringify(out);
+    for (const value of [D, E, F]) expect(printed).not.toContain(value);
+    wrapped.forEach(([file, [first], after], i) => {
+      // The finding still names the line it named, the line after the value prints, and the match's end is not delivered.
+      expect(out[i]!.location).toBe(`${file}:${first}`);
+      expect(out.filter((row) => row.location.startsWith(`${file}:`)).at(-1)!.sourceSnippet!.lines).toContain(after);
+      expect(out[i]).not.toHaveProperty("credentialEndLine");
+    });
+  });
+
+  it("widens nothing for a match of a rule that is not about a credential", () => {
+    const [row] = attachSourceExcerpts(parseSemgrepFindings({ results: [{ ...result(WRAPPED[0]!), check_id: "other.rule", extra: { message: "m", severity: "ERROR" } }] }), text);
+    expect(row!.sourceSnippet!.lines.some((line) => line.startsWith("[withheld:"))).toBe(false);
+  });
+});
+
 describe("a file too large to read for its values", () => {
   it("has every trace line withheld, since the end of the value is not read", () => {
     const lines = ["// first", `const api_key = \`${A}`, B, `${C}\`;`, "use(api_key);"];
@@ -155,10 +207,17 @@ describe("credentialValueLines keeps to the value", () => {
     expect(extra("a.json", "{\n  \"key\": \"x\",\n  \"b\": \"y\"\n}\n", 2)).toEqual([]);
     expect(extra("a.md", "# A\nThe key is x and it's the client's.\nDon't share it.\n", 2)).toEqual([]);
     expect(extra("a.sh", "KEY=x # don't commit\necho hi\n", 1)).toEqual([]);
+    expect(extra("a.sh", "KEY=x # 5\" wide\necho hi\n", 1)).toEqual([]);
+    expect(extra("a.sql", "set k = 1; -- 5\" wide\nselect 1;\n", 1)).toEqual([]);
+    expect(extra("a.conf", "key x; # it's the client's\nb 1;\n", 1)).toEqual([]);
   });
 
   it("is not put out of step by a stray quote mark above the reported line", () => {
     expect(extra("a.sh", "# 5\" wide\necho it\\'s\necho '\nexport KEY='x\ny\nz'\necho hi\n", 4)).toEqual(expect.arrayContaining([5, 6]));
+  });
+
+  it("keeps a quote open after a marker the format is not known to have", () => {
+    expect(extra("a.conf", "a 1;\nkey # \"x\ny\nz\";\nb 1;\n", 2)).toEqual(expect.arrayContaining([3, 4]));
   });
 
   it("withholds to the end of the file a quote that never closes", () => {
