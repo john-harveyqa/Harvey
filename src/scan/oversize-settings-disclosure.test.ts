@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { AUDIT_MODULES, type EngagementEnv } from "../audit-coverage.js";
 import { assembleEngagementDocument } from "../audit-report.js";
-import { runAudit, type ModuleRunner, type ProbeResult, type RunContext } from "../audit-runner.js";
+import { runAudit, type ModuleRunner, type ProbeResult } from "../audit-runner.js";
 import type { ReportMeta } from "../findings.js";
 import { readFileInside, readRegularFileText, RefusedTargetFileError, SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import { discoverTargets } from "../pentest/targets.js";
@@ -133,7 +133,7 @@ async function moduleRows(dir: string) {
   const env: EngagementEnv = { connected: false, dynamic: false, llm: false };
   const runners: ModuleRunner[] = AUDIT_MODULES.map((module) => ({
     module, producers: [], typed: true,
-    run: (_ctx: RunContext): ProbeResult => ({ kind: "examined", unitsExamined: 1, scope: "files", detail: `probe ${module}`, findings: [] }),
+    run: (): ProbeResult => ({ kind: "examined", unitsExamined: 1, scope: "files", detail: `probe ${module}`, findings: [] }),
   }));
   const apps = discoverTargets(dir).apps.map((app) => ({ name: app.name, path: app.path }));
   const { recorded } = await runAudit(runners, { targetDir: dir, env, apps, exec: async () => ({ ok: true, output: "" }), exists: () => false });
