@@ -286,8 +286,6 @@ const STATES_NO_FILE: readonly string[] = [
   "It needs a working credential of an automated account",
   "neither problem is planted there",
   "It needs a written description of the message and of its lasting effect",
-  "A trend needs two analyses of the same code at different times",
-  "which is what this part reports",
   "it has nothing to report there",
   "It reads the size report of a finished build",
   "It reads the output of a separate analysis tool",
