@@ -20,11 +20,12 @@ const importsEntryHelper = (file: CensusFile): boolean => file.source!.statement
   && s.importClause.namedBindings.elements.some((e) => !e.isTypeOnly && !e.propertyName && e.name.text === "isCliEntryPoint"));
 // Only this exact main-entry guard is false when this dependency is imported. It is not
 // a license to discard arbitrary conditional initialization or a shadowed process value.
-function isEntryGuard(statement: ts.Statement, file: CensusFile): boolean {
+function isEntryGuard(statement: ts.Statement, file: CensusFile, sourcePath: string, path: string): boolean {
   const condition = ts.isIfStatement(statement) && !statement.elseStatement ? statement.expression.getText().replace(/\s/g, "") : "";
   // The hand-written comparison stays admitted: the census gate also generates from the base tree, which still holds it.
-  return condition === "isCliEntryPoint(import.meta.url)" && importsEntryHelper(file)
-    || condition === 'import.meta.url===`file://${process.argv[1]}`' && !shadows("process", file);
+  const entryGuard = sourcePath !== path && (condition === "isCliEntryPoint(import.meta.url)" && importsEntryHelper(file)
+    || condition === 'import.meta.url===`file://${process.argv[1]}`' && !shadows("process", file));
+  return entryGuard;
 }
 /** A type-only import loads no module; every other one does, bindings used or not. */
 function loadsModule(statement: ts.ImportDeclaration): boolean {
@@ -46,7 +47,7 @@ export function censusImportBoundaries(files: Map<string, CensusFile>, path: str
     const file = files.get(sourcePath);
     if (file && !file.source && sourcePath.endsWith(".json")) return;
     if (!file?.source || file.gitMode === "120000" || file.gitMode === "160000") throw new Error(`environment census: unresolved import graph source ${sourcePath}${from ? ` imported by ${from}` : ""}`);
-    if (sourcePath !== path) for (const statement of file.source.statements) if (isEntryGuard(statement, file)) boundary({ file, node: statement, dependency: "standalone-entry-point" });
+    for (const statement of file.source.statements) if (isEntryGuard(statement, file, sourcePath, path)) boundary({ file, node: statement, dependency: "standalone-entry-point" });
     for (const statement of file.source.statements) {
       const loads = ts.isImportDeclaration(statement) ? loadsModule(statement)
         : ts.isExportDeclaration(statement) && !!statement.moduleSpecifier && !statement.isTypeOnly && !(statement.exportClause && ts.isNamedExports(statement.exportClause) && statement.exportClause.elements.length > 0 && statement.exportClause.elements.every((e) => e.isTypeOnly));
@@ -128,7 +129,7 @@ export function censusSourceRecords(files: Map<string, CensusFile>, path: string
         }
       }
       const throwGuard = ts.isIfStatement(statement) && !statement.elseStatement && ts.isBlock(statement.thenStatement) && statement.thenStatement.statements.length === 1 && ts.isThrowStatement(statement.thenStatement.statements[0]!);
-      const entryGuard = sourcePath !== path && isEntryGuard(statement, file);
+      const entryGuard = isEntryGuard(statement, file, sourcePath, path);
       if (entryGuard) { importGuards.add(statement); boundary?.({ file, node: statement, dependency: "standalone-entry-point" }); }
       const inertClass = ts.isClassDeclaration(statement) && !hasDecorator(statement) && !statement.members.some((m) => ts.isClassStaticBlockDeclaration(m) || ts.canHaveModifiers(m) && ts.getModifiers(m)?.some((v) => v.kind === ts.SyntaxKind.StaticKeyword) || m.name && ts.isComputedPropertyName(m.name)) && (!statement.heritageClauses?.length || statement.heritageClauses.length === 1 && statement.heritageClauses[0]!.token === ts.SyntaxKind.ExtendsKeyword && statement.heritageClauses[0]!.types.length === 1 && statement.heritageClauses[0]!.types[0]!.expression.getText() === "Error" && !shadows("Error", file));
       const inertDeclaration = ts.isImportDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isFunctionDeclaration(statement) || ts.isEmptyStatement(statement) || ts.isExportDeclaration(statement) && statement.isTypeOnly || inertClass;
