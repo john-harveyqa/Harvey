@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { readEntriesSafe } from "./fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
-import { detectTestRunner, inTestLocation, isSuiteTestFile, noTestRunnerReason, strykerRunnerOptions, testSelection, verifyMutationScope, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
+import { detectTestRunner, inTestLocation, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
 import type { Finding } from "./findings.js";
 
 const sourcePattern = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
@@ -51,8 +51,6 @@ export interface MutationWorkspace {
   /** Why no runner was found, for a workspace whose `runner` is "unknown". */
   noRunnerReason?: string;
   runnerConfigurations: string[];
-  /** The manifest or test script names test files or a configuration, so no counted test is not proof of none. */
-  namesOwnTests?: true;
   strykerConfigurations: Array<{ path: string; sha256: string; configuredSources: string[]; error?: string }>;
   selectedConfiguration?: string;
   configuration: Record<string, unknown>;
@@ -109,7 +107,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     const scope = verifyMutationScope([], globs, localSources);
     return { file, directory, value: parsed.value, sources: (scope.files ?? []).map(row => posix(join(directory, row.path))), error: parsed.error ?? (!globs ? "No statically readable mutate array" : scope.files === undefined || scope.expectedFileCount === 0 ? scope.note : undefined) };
   });
-  const allTests = allSource.filter(file => !file.inventoryExcluded && isSuiteTestFile(file.path)).map(file => file.path);
+  const allTests = allSource.filter(file => !file.inventoryExcluded && inTestLocation(file.path)).map(file => file.path);
   const rootManifest = readManifestObject(join(root, "package.json")).manifest;
   // 247-R1-3: a runner installed at the root serves its members; a node:test script there is the root's own suite alone.
   const installedAtRoot = detectTestRunner(rootManifest);
@@ -158,7 +156,6 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       return {
         id: groupIndex === 0 ? pkg.id : `${pkg.id}:configuration-${createHash("sha256").update(ordered[0]!.file.path).digest("hex").slice(0, 12)}`, directory: pkg.dir, manifest: pkg.manifestPath, runner, configurationDirectory: invocationDirectory, invocationDirectory: runner === "vitest" ? "." : invocationDirectory, runnerConfigurations,
         ...(runnerConfig ? { runnerConfig } : {}),
-        ...(testSelection(manifest, []).namedBy.length ? { namesOwnTests: true as const } : {}),
         ...(runner === "unknown" ? { noRunnerReason: noTestRunnerReason(manifest, "in this package's own package.json") } : {}),
         strykerConfigurations: relevant.map(row => ({ path: row.file.path, sha256: row.file.sha256, configuredSources: row.sources.filter(path => owner(path) === pkg.id), ...(row.error ? { error: row.error } : {}) })),
         ...(selected ? { selectedConfiguration: selected.file.path } : {}), configuration: config,

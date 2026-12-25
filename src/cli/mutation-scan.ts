@@ -157,6 +157,7 @@ import {
   stagedDryRunModuleRecord,
   invalidManifestFinding,
   invalidManifestModuleRecord,
+  isCensusTestFile,
   isSuiteTestFile,
   testSelection,
   testSelectionGapModuleRecord,
@@ -1030,7 +1031,8 @@ function couldHoldTests(path: string): boolean {
 function collectTestFiles(root: string): { path: string; text: string }[] {
   return walkRelPaths(root)
     .filter(isSuiteTestFile)
-    .flatMap((rel) => readRel(root, rel) ?? []);
+    .flatMap((rel) => readRel(root, rel) ?? [])
+    .filter((file) => isCensusTestFile(file.path, file.text));
 }
 
 // #503: the files a target can declare its test env in, ordered most-authoritative-first for
@@ -1415,12 +1417,12 @@ if (!reportPath) {
       }
     }
   }
-  const selectionGap = missing && !reportPath
+  const selectionGap = missing && !reportPath && !args.includes("--single-workspace")
     ? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: /(?:config|conf|rc|workspace|jasmine)[.\w-]*$/.test(path) && (!path.includes("/") || path === "spec/support/jasmine.json") ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles)
     : undefined;
   if (selectionGap) {
     console.error(`✗ ${targetDir}: ${selectionGap} — measurement gap, not 'no test suite' (#3612).`);
-    const { falsifier, ...moduleRecord } = testSelectionGapModuleRecord(selectionGap, detectOnlyTestFiles.length);
+    const { falsifier, ...moduleRecord } = testSelectionGapModuleRecord(selectionGap);
     const json = JSON.stringify(withUnreadable({ moduleRecord }), null, 2);
     if (outPath) {
       writeResultFile(outPath, json + "\n");

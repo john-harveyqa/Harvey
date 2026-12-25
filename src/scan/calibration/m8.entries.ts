@@ -208,4 +208,14 @@ export const m8Entries: CorpusEntry[] = [
     location: "m8-suite-absence/connected/single-runner-settings/package.json",
     note: "A single project whose package.json settings name test files the census does not count.",
   },
+  {
+    module: "M8",
+    id: "M8-P-SUITE-HELPERS-ONLY",
+    kind: "positive",
+    cls: "No automated test suite",
+    location: "m8-suite-absence/free/helpers-only/package.json",
+    match: ["no automated test suite"],
+    expectedTier: "high",
+    note: "A configured runner whose test/ folder holds a setup file and a factory, and no test (GitLab #3612).",
+  },
 ];

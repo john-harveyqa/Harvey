@@ -13,7 +13,7 @@ import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces, collectAncestorSignals, readPackageJsonAt } from "./mutation-workspace.js";
-import { detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, isSuiteTestFile, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
+import { detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, isCensusTestFile, isSuiteTestFile, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
@@ -268,7 +268,7 @@ function workspacePlanStop(workspace: MutationWorkspace): { state: State; reason
   if (workspace.selectedSources.length === 0) return { state: "not-selected", reason: "The bounded production selection omits this workspace; its complete population remains unassessed" };
   if (workspace.runner === "node:test") return { state: "unsupported-runner", reason: `A run over several workspaces does not drive a node:test suite${workspace.directory === "." ? ", so the workspace root's own suite was not run against its sources" : `. M8 can score this package when the scan target is its own folder (\`mutation-scan ${workspace.directory}\`), through Stryker's command test runner`}; ${workspace.candidateTests.length} candidate test files remain unassessed` };
   if (!["vitest", "jest", "mocha"].includes(workspace.runner)) return { state: "unsupported-runner", reason: `Runner ${workspace.runner} has no supported Stryker adapter${workspace.noRunnerReason ? `: ${workspace.noRunnerReason}` : ""}. Fallback: source test-intent review or an explicitly configured supported runner; ${workspace.candidateTests.length} candidate test files remain unassessed` };
-  if (workspace.candidateTests.length === 0 && !workspace.runnerConfig && !workspace.namesOwnTests) return { state: "no-tests", reason: "No candidate tests were discovered for the production population" };
+  if (workspace.candidateTests.length === 0 && !workspace.runnerConfig) return { state: "no-tests", reason: "No candidate tests were discovered for the production population" };
   return undefined;
 }
 
@@ -292,7 +292,8 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
   }
   const manifest = readPackageJsonAt(plan.root);
   const testFiles = plan.files.filter((file) => !file.inventoryExcluded && isSuiteTestFile(file.path))
-    .map((file) => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") }));
+    .map((file) => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") }))
+    .filter((file) => isCensusTestFile(file.path, file.text));
   const { missing, reason } = detectNoTestSuite(manifest, false, testFiles);
   if (!missing) return [];
   // The guard for a suite at the repository root, then the command's check of the runner's own settings.

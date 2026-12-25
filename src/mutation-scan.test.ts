@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -27,7 +27,9 @@ import {
   invalidManifestFinding,
   invalidManifestModuleRecord,
   isPlaceholderSpec,
+  isCensusTestFile,
   isSuiteTestFile,
+  scriptLabel,
   testSelection,
   testSelectionGapModuleRecord,
   testSelectionGapReason,
@@ -2066,6 +2068,19 @@ describe("the one definition of a test file (#3612)", () => {
     expect(isSuiteTestFile(path)).toBe(false);
   });
 
+  it.each([
+    ["test/pay.js", "it('adds', () => {});\n", true],
+    ["tests/pay.js", "assert.equal(add(1, 2), 3);\n", true],
+    ["test/setup.js", "process.env.TZ = 'UTC';\n", false],
+    ["test/factory.js", "export const ok = (s) => /@/.test(s);\n", false],
+    ["app/test/page.tsx", "export default function Page() { return <main />; }\n", false],
+    ["test/always.js", "assert(true);\n", false],
+    ["src/pay.test.js", "", true],
+    ["__tests__/pay.js", "", true],
+  ])("census verdict on %s holding %j", (path, text, counted) => {
+    expect(isCensusTestFile(path, text)).toBe(counted);
+  });
+
   it("does not call a plain assertion script in test/ a placeholder, and still calls a constant one that", () => {
     const harness = { scripts: { test: "node test/pay.js" } };
     const verdict = (text: string) => detectNoTestSuite(harness, false, [{ path: "test/pay.js", text }]).missing;
@@ -2085,6 +2100,7 @@ describe("test settings that choose files (#3612)", () => {
     ["package.json runner settings", { jest: { testMatch: ["checks/**"] } } as object, []],
     ["a script naming files", vitest("mocha 'checks/*.js'"), []],
     ["a script naming a configuration", vitest("jest --config ./e2e.json"), []],
+    ["node's runner given files", vitest("node --import tsx --test checks/*.ts"), []],
   ] as const)("cannot say a suite is absent beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toContain("not assessed, not absent");
   });
@@ -2096,6 +2112,14 @@ describe("test settings that choose files (#3612)", () => {
     ["a script preloading a module", vitest("mocha --require ts-node/register"), []],
     ["a lint step naming a folder", vitest("eslint src/ && vitest run"), []],
     ["a configuration of an example inside the tree", vitest("vitest run"), [{ path: "examples/a/vitest.config.js", text: "export default {};" }]],
+    ["the runner's own program path", vitest("node --experimental-vm-modules node_modules/jest/bin/jest.js"), []],
+    ["a coverage folder", vitest("jest --coverage --coverageDirectory ./coverage"), []],
+    ["a report output file", vitest("vitest run --outputFile reports/junit.xml"), []],
+    ["a helper script beside a bare runner", { scripts: { test: "vitest run", "test:types": "node scripts/check-types.js" } }, []],
+    ["a positional after an option Harvey does not know", vitest("mocha --reporter-option output reports/out.xml"), []],
+    ["a redirect to a file", vitest("mocha > reports/out.txt"), []],
+    ["a mocha colour flag", vitest("mocha -c"), []],
+    ["a script too long to read", vitest(`mocha ${"'".repeat(100000)} checks/*.js`), []],
   ] as const)("leaves the absent verdict beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toBeUndefined();
   });
@@ -2108,20 +2132,58 @@ describe("test settings that choose files (#3612)", () => {
     expect(gap(vitest("vitest run"), [{ path: "vitest.config.js", text: 'export default { test: { include: ["checks/**"] } };' }], counted)).toContain("test/setup.js");
   });
 
-  it("gives a falsifier that exits 1 while the census would count no more files and 0 once it would", () => {
-    const { falsifier, note } = testSelectionGapModuleRecord("why", 0);
-    expect(note).toContain(falsifier);
-    const dir = mkdtempSync(join(tmpdir(), "harvey-3612-"));
+});
+
+// The command itself, for what only it prints: its stderr, its record and the falsifier it hands the reader.
+describe("the not-assessed record of the command (#3612)", { timeout: 120_000 }, () => {
+  const ROOT = fileURLToPath(new URL("../", import.meta.url));
+  const project = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-3612-cli-"));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    return dir;
+  };
+  const manifest = (scripts: Record<string, string>): string => JSON.stringify({ name: "p", scripts, devDependencies: { vitest: "1.0.0" } });
+  const INCLUDE = 'export default { test: { include: ["checks/**"] } };\n';
+
+  it("prints no control character from a script name or a test file name", () => {
+    const hostile = "\u001b]0;owned\u0007\n\u202e";
+    const dir = project({ "package.json": manifest({ test: "vitest run", [`test:${hostile}`]: "node --test checks/a.js" }), "vitest.config.js": INCLUDE, [`test/sm${"\u001b[2J\n"}oke.js`]: "it('x', () => { expect(true).toBe(true); });\n" });
     try {
-      const exit = () => spawnSync("sh", ["-c", falsifier], { cwd: dir }).status;
-      mkdirSync(join(dir, "checks"));
-      writeFileSync(join(dir, "checks", "pay.check.js"), "");
+      const out = join(dir, "m8.json");
+      const scope = join(dir, "scope.json");
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", dir, "--detect-only", "--out", out, "--scope-out", scope], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      const record = (JSON.parse(readFileSync(out, "utf8")) as { moduleRecord: { note: string } }).moduleRecord.note;
+      expect(record).toContain("only one placeholder test file (test/sm%1B%5B2J%0Aoke.js)");
+      for (const text of [run.stderr, record, readFileSync(scope, "utf8")]) {
+        expect(text).not.toContain("\u001b");
+        expect(text).not.toContain("\u202e");
+        expect(text).not.toContain("owned");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a falsifier that exits 1 while the census leaves the gap, and 0 once it counts a test", () => {
+    const dir = project({ "package.json": manifest({ test: "vitest run" }), "vitest.config.js": INCLUDE, "tsconfig.json": '{ "compilerOptions": { "outDir": "dist" } }\n', "tests/globals.d.ts": "declare const x: 1;\n", "dist/test/pay.js": "it('x', () => {});\n" });
+    try {
+      const exit = () => spawnSync("sh", ["-c", testSelectionGapModuleRecord("why").falsifier], { cwd: ROOT, env: { ...process.env, TARGET: dir } }).status;
       expect(exit()).toBe(1);
       mkdirSync(join(dir, "test"));
-      writeFileSync(join(dir, "test", "pay.js"), "");
+      writeFileSync(join(dir, "test", "pay.js"), "it('x', () => { expect(add(1, 2)).toBe(3); });\n");
       expect(exit()).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("quotes only a plain script name", () => {
+    expect(scriptLabel("test:unit-2")).toBe('the "test:unit-2" script');
+    expect(scriptLabel("test:\u001b[2J")).toBe("a test script");
+    expect(scriptLabel(`test:${"a".repeat(80)}`)).toBe("a test script");
   });
 });
