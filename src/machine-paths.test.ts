@@ -101,8 +101,8 @@ describe("a machine path in document metadata does not reach a client document",
     expect(withholdMetaMachinePaths(unchanged).document).toBe(unchanged);
   });
 
-  it.each(["/etc/harvey/engagement.env", "kept in /var/lib/audit", "/usr/local/audit", "C:\\Users\\operator\\report", "file:///home/operator/x", "~operator/engagements", "%2FUsers%2Foperator", "(/tmp/harvey-x/target)", "PATH=/opt/a:/home/b", "../../Users/operator/x", "/System/Volumes/Data/Users/operator", "\\\\server\\share\\x",
-    "**/Users/operator/acme**", "_/Users/operator/acme_", "_/home/operator/acme_", "/c/Users/operator/x", "/cygdrive/c/Users/operator/x", "/host_mnt/Users/operator/x", "/export/home/operator/x",
+  it.each(["/etc/harvey/engagement.env", "kept in /var/lib/audit", "/usr/local/audit", "C:\\Users\\operator\\report", "file:///home/operator/x", "~operator/engagements", "%2FUsers%2Foperator", "(/tmp/harvey-x/target)", "PATH=/opt/a:/home/b", "/System/Volumes/Data/Users/operator", "\\\\server\\share\\x",
+    "**/Users/operator/acme**", "/run/user/1000/harvey", "/Library/Caches/harvey", "/Applications/Harvey.app/Contents", "file://localhost/Users/operator/x", "_/Users/operator/acme_", "_/home/operator/acme_", "/c/Users/operator/x", "/cygdrive/c/Users/operator/x", "/host_mnt/Users/operator/x", "/export/home/operator/x",
     "-I/Users/operator/include", "vscode://file/Users/operator/x", "webpack:///Users/operator/x", "/@fs/Users/operator/x",
     "\\\\files.corp.example.com\\clients\\acme", "\\\\10.0.0.5\\clients\\acme", "\\\\wsl.localhost\\Ubuntu\\home\\operator"])("reads %s as a machine path", (text) => {
     expect(namesMachinePath(text)).toBe(true);
@@ -111,7 +111,9 @@ describe("a machine path in document metadata does not reach a client document",
   it.each(["src/cli/dry-run.ts", "src/etc/config.ts and/or app/var/x", "the /api/users route", "the /api/workspace/[id] route", "Cannot read file 'web/src/routes/{-$locale}/tmp/acme/base.json'.", "apps/web/app/workspace/page.tsx", "(group)/home/page.tsx", "https://app.example.com/home/x", "http://127.0.0.1:3000", "M1/M2 — 3/10 health",
     "<target>/workspace/src/locked.ts", "<checkout>/builds/a.ts", "<harvey>/home/x", "<tmp>/etc/x", "<outside the scanned target>/home",
     'Failed to resolve import "~/env"', "~/server/db", "packages/*/home/index.ts", "**/home/**", "**/users/**", "/users/operator", "/c/home/page",
-    "https://app.example.com/Users/x", "webpack:///home/page.js", "//cdn.example.com/lib.js", "/\\\\d\\\\s+/", "gcc -I/opt-less"])("reads %s as ordinary text", (text) => {
+    "https://app.example.com/Users/x", "webpack:///home/page.js", "//cdn.example.com/lib.js", "/\\\\d\\\\s+/", "gcc -I/opt-less",
+    "http://localhost/Users/42", "**/Users/**", "*/Users/*", "**/Users/List.tsx", "**/Users/**/*.ts", 'Failed to resolve import "../home/hero"', "../../Users/List", "docker -v <target>:/app",
+    "/media/upload", "/run/user/:id", "/Library/Index", "/Applications/new", "/data/acme", "/app/src/index.ts", "/workspaces/acme"])("reads %s as ordinary text", (text) => {
     expect(namesMachinePath(text)).toBe(false);
   });
 

@@ -45,29 +45,31 @@ export const forwardSlashes = (text: string): string => decodedSlashes(text).rep
 /** The names of the machine roots that text, already read with its slashes forward, carries. */
 export const namedMachineRoots = (read: string): string[] => (ANY_ROOT.some((pattern) => pattern.test(read)) ? MACHINE_ROOTS.filter(({ pattern }) => pattern.test(read)).map(({ name }) => name) : []);
 
-// Metadata carries the client's own relative paths and text the run cleaned itself, and a field wrongly withheld costs the
-// client a disclosure. So a directory root counts only where an absolute path starts, unlike the public sample's refusal
-// above; Harvey's own placeholders are a start of nothing; and a bare `~/` is the home folder already hidden
-// (src/terminal-text.ts homeAsTilde) or a client's import alias.
+// Metadata carries the client's own relative paths, globs, URLs and text the run cleaned itself, and a field wrongly
+// withheld costs the client a disclosure. So a form that could be any of those prints: a directory root counts only where
+// an absolute path starts, unlike the public sample's refusal above; Harvey's own placeholders are a start of nothing; a
+// bare `~/` is the home folder already hidden (src/terminal-text.ts homeAsTilde) or a client's import alias; and a climb
+// (`../home/x`) is a relative import as often as not.
 const PLACEHOLDERS = /<(?:target|checkout|harvey|tmp|repo|home|outside the scanned target|capture artifact)>/g;
 const PATH_START = "(?<![\\p{L}\\p{N}._\\-*~@+)\\]}$%/])";
 /** Where an account folder also starts: after markdown emphasis, a mount or drive prefix, a flag, or a scheme. */
 const ACCOUNT_PATTERNS: readonly RegExp[] = [
-  // `*` is for `/Users/` alone: `**/home/**` is a glob.
-  /(?<![\p{L}\p{N}./\-*_])[*_]+\/Users\//u,
-  /(?<![\p{L}\p{N}./\-*_])_+\/home\//u,
+  // `**` counts only closed again, and never for `/home/`: `**/Users/**` and `**/home/x` are globs.
+  /(?<![\p{L}\p{N}./\-*_])\*\*\/Users\/[^\s*]*[^\s*/]\*\*(?![\p{L}\p{N}/])/u,
+  /(?<![\p{L}\p{N}./\-*_])_+\/(?:Users|home)\/(?!\*)/u,
   new RegExp(`${PATH_START}/(?:(?:cygdrive/)?[a-z]/Users|host_mnt/(?:[a-z]/)?Users|export/home)/`, "u"),
   /(?<=(?:^|[\s"'=(])-{1,2}[A-Za-z])\/(?:Users|home)\//,
-  /\b[a-z][a-z0-9+.-]*:\/\/(?:file|localhost)?\/Users\//,
+  // `file://localhost/` is the file URL root above; any other scheme's `localhost` is a web server.
+  /\b[a-z][a-z0-9+.-]{0,30}:\/\/(?:file)?\/Users\//,
   /(?:\bvscode(?:-insiders)?:\/\/file|\/@fs)\/(?:Users|home)\//,
-  // A climb out of the tree into a home folder still names the account.
-  /(?:\.\.\/)+(?:Users|home)\//,
 ];
 const TILDE_ACCOUNT = /(?<![\w.])~[A-Za-z_][\w.-]*\//;
 const METADATA_PATTERNS: readonly RegExp[] = [
   ...MACHINE_ROOTS.filter(({ name }) => name !== "UNC share" && name !== "tilde home").map(({ pattern }) => (pattern.source.startsWith("\\/") ? new RegExp(PATH_START + pattern.source, `${pattern.flags}u`) : pattern)),
   // System directories the roots leave out and the effectiveness section takes out of its text.
   new RegExp(`${PATH_START}/(?:System/Volumes|var|etc|usr)/`, "u"),
+  // macOS and Linux directories, in a shape no application route takes.
+  new RegExp(`${PATH_START}/(?:run/user/\\d+/|Library/(?:Application Support|Caches|Developer|Frameworks|Logs|Preferences)/|Applications/[^/\\n]*\\.app\\b)`, "u"),
   TILDE_ACCOUNT,
   ...ACCOUNT_PATTERNS,
 ];
@@ -79,7 +81,7 @@ const SHARE_PATTERNS: readonly RegExp[] = [
 ];
 
 export function namesMachinePath(text: string): boolean {
-  const written = decodedSlashes(text).replace(PLACEHOLDERS, "x");
+  const written = decodedSlashes(text).replace(PLACEHOLDERS, "xx");
   const read = forwardSlashes(written);
   return METADATA_PATTERNS.some((pattern) => pattern.test(read)) || SHARE_PATTERNS.some((pattern) => pattern.test(written));
 }
