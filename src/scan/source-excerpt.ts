@@ -632,6 +632,14 @@ export function snippetFor(lines: readonly string[], line: number): SourceSnippe
 const CREDENTIAL_CWE = /CWE-(?:798|259|321|312|522|256|532)\b/;
 const CREDENTIAL_WORDS = /secret|credential|password|passwd|private[- ]?key|api[- ]?key|signing[- ]?key|access[- ]?key|service[- ]role/i;
 
+/**
+ * A finding as a producer hands it to attachSourceExcerpts, with the last line of a credential match that runs over several
+ * (GitLab #3147). Not a field of a delivered finding: it is removed here, and the findings boundary refuses it.
+ */
+export interface ProducedFinding extends Finding {
+  credentialEndLine?: number;
+}
+
 /** A finding about a credential or key, read off its CWE, category and taxonomy. Erring wide only masks more lines. */
 function isCredentialFinding(finding: Finding): boolean {
   const cwe = finding.cwe ?? [];
@@ -697,10 +705,10 @@ function locateFinding(location: string, root: string | undefined): Located | un
  * withholds nothing. A path outside the root matches the scan-relative path it ends with; a scan-relative
  * path matches only itself.
  */
-export function attachSourceExcerpts(produced: readonly Finding[], read: (path: string) => string | undefined, root?: string): Finding[] {
+export function attachSourceExcerpts(produced: readonly ProducedFinding[], read: (path: string) => string | undefined, root?: string): Finding[] {
   const credentialLines = new Map<string, Set<number>>();
   const withheldPaths = new Set<string>();
-  const findings = produced.map((finding) => {
+  const findings = produced.map((finding): Finding => {
     if (finding.credentialEndLine === undefined) return finding;
     const delivered = { ...finding };
     delete delivered.credentialEndLine;

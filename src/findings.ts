@@ -469,9 +469,6 @@ export interface Finding {
   intake?: ProbeIntake;
   taintTrace?: TaintTrace;
   sourceSnippet?: SourceSnippet;
-  // GitLab #3147: the last line of a credential match that runs over several, from the producer to the excerpt mask
-  // (attachSourceExcerpts, which removes it). Never delivered.
-  credentialEndLine?: number;
   baselineReason?: string;
   id: string;
   title: string;

@@ -74,6 +74,7 @@ import { finalStageCommands } from "./dockerfile-stages.js";
 import { canonicalizeSemgrepTime, SEMGREP_TIMEOUT_POLICY, SemgrepTimeoutTelemetryError, type SemgrepFixpointTimeout } from "./semgrep-time.js";
 import type { CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 import type { PathAlias } from "../detectors/app-router.js";
+import type { ProducedFinding } from "./source-excerpt.js";
 
 
 // The whole custom-rule directory is loaded as one --config; each security batch adds its own
@@ -897,7 +898,7 @@ export function parseSemgrepFindings(output: SemgrepOutput, graph?: ShippingGrap
       owasp: strList(meta?.owasp),
       references,
     });
-    const withEvidence: Finding = {
+    const withEvidence: ProducedFinding = {
       ...finding,
       ...(r.harvey?.taintTrace ? { taintTrace: r.harvey.taintTrace } : {}),
       ...(r.harvey?.sourceSnippet ? { sourceSnippet: r.harvey.sourceSnippet } : {}),
