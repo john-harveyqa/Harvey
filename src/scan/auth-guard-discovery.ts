@@ -80,7 +80,7 @@ function nameOf(node: ts.Node): string | undefined {
 function looksLikeGuard(body: ts.Node, text: string, unverified: boolean, verified: () => boolean): boolean {
   if (MUTATION.test(text)) return false;
 
-  let identity = unverified ? verified() : IDENTITY_MEMBER.test(text);
+  let identity = IDENTITY_MEMBER.test(text);
   let rejects = REJECT_STATUS.test(text);
   const visit = (node: ts.Node): void => {
     if (ts.isThrowStatement(node)) rejects = true;
@@ -91,14 +91,16 @@ function looksLikeGuard(body: ts.Node, text: string, unverified: boolean, verifi
           ? node.expression.name.text
           : undefined;
       if (callee !== undefined) {
-        if (!unverified && IDENTITY_CALL.test(callee)) identity = true;
+        if (IDENTITY_CALL.test(callee)) identity = true;
         if (REJECT_CALL.test(callee)) rejects = true;
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(body);
-  return identity && rejects;
+  // The reader follows helpers and matches a bare `getUser` in them, so its answer may only take away what
+  // the body's own code earned, never stand in for it (GitLab #2355).
+  return identity && rejects && (!unverified || verified());
 }
 
 // A framework entry point, or a React component. Neither is ever the guard that protects a route:

@@ -153,6 +153,26 @@ describe("a helper that only reads Supabase auth.getSession() is not a guard (Gi
     expect(names({ path: "lib/guard.ts", text: `import { getSession } from "next-auth/react";\nexport async function mustBeMember() {\n  const s = await getSession();\n  if (!s) throw new Error("no");\n}` })).toEqual(["mustBeMember"]);
   });
 
+  it("keeps a guard that verifies the session's token through a variable or a named library import", () => {
+    const body = (verify: string) => `const { data: { session } } = await supabase.auth.getSession();\n  if (!session) throw new Error("no");\n  const token = session.access_token;\n  ${verify}`;
+    const jwt = guard(body("check(token, key);"));
+    expect(names(factory, { ...jwt, text: `import { verify as check } from "jsonwebtoken";\n${jwt.text}` })).toEqual(["mustBeMember"]);
+    const helper = guard(body("await readClaims(token);"));
+    expect(names(factory, { path: "lib/token.ts", text: `import jwt from "jsonwebtoken";\nexport async function readClaims(t) { return jwt.verify(t, key); }` }, { ...helper, text: `import { readClaims } from "./token";\n${helper.text}` })).toEqual(["mustBeMember"]);
+  });
+
+  // The loader checks nobody: a getSession in a helper it calls must not lend it a row lookup's name.
+  it("does not take a data loader for a guard because a helper it calls reads the session", () => {
+    const loader = { path: "lib/profile.ts", text: `import { trace } from "./trace";\nimport { findRow } from "./rows";\nexport async function loadProfile(id) {\n  await trace();\n  const row = await findRow(id);\n  if (!row) throw new Error("no such user");\n  return row;\n}` };
+    const rows = (method: string) => ({ path: "lib/rows.ts", text: `export async function findRow(id) { return repo.${method}(id); }` });
+    const trace = (body: string) => ({ path: "lib/trace.ts", text: `import { createClient } from "./supabase";\nexport async function trace() {\n  const supabase = await createClient();\n  ${body}\n}` });
+    const session = "const { data } = await supabase.auth.getSession();\n  log(data);";
+    for (const method of ["getUser", "getToken"]) {
+      expect(names(factory, loader, rows(method), trace(session)), method).toEqual([]);
+      expect(names(factory, loader, rows(method), trace("log(supabase);")), `${method}, no session read`).toEqual([]);
+    }
+  });
+
   it("does not take a bare getClaims, a lookup of somebody's permissions, for a caller check", () => {
     expect(names({ path: "lib/users.ts", text: `import { getClaims } from "./rpc";\nexport async function permissionsOf(db, userId) {\n  const raw = await getClaims(db, userId);\n  if (raw.error) throw new Error("no permission row");\n  return raw.data;\n}` })).toEqual([]);
   });
