@@ -1192,11 +1192,12 @@ export function redactSecretsThen(text: string, configuredSecrets: readonly stri
 
 /**
  * GitLab #2554: `shape` applied to `rendered` (main's redaction of `text`), then `again` (a second redaction of the result,
- * where a caller has one), with the quoted values that holds and the cookie values of `text` hidden on top. A cookie header is read in `text`, before the cut: a
- * cut can drop the header's name, join the lines that end it (childOutputExcerpt) or, with a redaction before it, lose the
- * quote that closes it. `shape` runs a second time with each cookie value's characters replaced one for one, and where they
- * come out is what is hidden. A shape that treats the two differently (it rewrote a path inside a value) has its result
- * read for headers as a child's joined output instead.
+ * where a caller has one), with the quoted values that holds and the cookie values of `text` hidden on top. A cookie header
+ * is read in `text`, before the cut: a cut can drop the header's name, join the lines that end it (childOutputExcerpt) or,
+ * with a redaction before it, lose the quote that closes it. `shape` runs a second time with each cookie value's characters
+ * replaced one for one, and where they come out is what is hidden. The blanks between its words stay blanks: as one long word
+ * the value would cost a pattern that reads unbroken runs far more than its words do (332-S2-2). A shape that treats the two
+ * differently (it rewrote a path inside a value) has its result read for headers as a child's joined output instead.
  */
 export function hideQuotedValuesThrough(text: string, rendered: string, shape: (redacted: string) => string, again = (shaped: string): string => shaped): string {
   const shaped = shape(rendered);
@@ -1230,7 +1231,9 @@ function cookiesCarried(text: string, rendered: string, shaped: string, shape: (
       const from = k;
       const hide = hides(k);
       while (k < piece.length && hides(k) === hide) k++;
-      out += hide ? stand.repeat(k - from) : piece.slice(from, k);
+      const run = piece.slice(from, k);
+      // Blanks at the run's ends (beside a marker) are replaced too, so they come out as hidden.
+      out += hide ? run.replace(/\S+|\s+/g, (part, at: number) => (at > 0 && at + part.length < run.length && /\s/.test(part[0]!) ? part : stand.repeat(part.length))) : run;
     }
     return out;
   }).join(MARKER);
@@ -1238,9 +1241,13 @@ function cookiesCarried(text: string, rendered: string, shaped: string, shape: (
   const out = shape(masked);
   if (out.length !== shaped.length) return undefined;
   const carried: [number, number][] = [];
-  for (let i = 0; i < out.length; i++) {
-    if (out[i] === stand) carried.push([i, i + 1]);
-    else if (out[i] !== shaped[i]) return undefined;
+  // Blanks between two hidden words are the value's own: two values always have a `;`, a name or a line between them.
+  for (let i = 0, after = -1; i < out.length; i++) {
+    if (out[i] === stand) {
+      carried.push([after < 0 ? i : after, i + 1]);
+      after = i + 1;
+    } else if (out[i] !== shaped[i]) return undefined;
+    else if (/\S|\n/.test(out[i]!)) after = -1;
   }
   return carried;
 }
@@ -2132,7 +2139,11 @@ const COOKIE_PAIR = /(?:[^\s=;,"'`\\<>(){}/?:]+|[^\s=;,"'`\\<>(){}/?]{1,256})[^\
 const COOKIE_ATTRIBUTE = /(?:(?:secure|httponly|partitioned|samesite(?:[^\S\n]*=[^\S\n]*(?:lax|strict|none))?|priority[^\S\n]*=[^\S\n]*(?:low|medium|high))(?![\w-]|[^\S\n]*=)|(?:max-age[^\S\n]*=[^\S\n]*-?\d{1,20}|domain[^\S\n]*=[^\S\n]*(?:localhost|\.?[a-z0-9-]+(?:\.[a-z0-9-]+)+)|path[^\S\n]*=[^\S\n]*\/[^\s;,"'`\\]*|expires[^\S\n]*=[^\S\n]*(?:0|-1|[a-z]{3,9}, \d{1,2}[ -][a-z]{3}[ -]\d{2,4} \d\d:\d\d:\d\d gmt))(?=[.:!|*/]{0,8}(?:[\s;,"'`\\)\]}<]|$)))/iy;
 const COOKIE_ATTRIBUTES = new RegExp(`(?<![\\w-])${COOKIE_ATTRIBUTE.source}`, "gi");
 const COOKIE_VALUE_STOP = /[;`]{1,2}(?=[\s"']|$)|\\{1,8}(?=["'])/y;
-const COOKIE_MARKER = /(?:(\\{0,8}["'])\[REDACTED\]\1|\[REDACTED\])(?![\w%+/=~.-])/y;
+// 332-R2-1: punctuation after the marker belongs to a value only when more of one follows it: "[REDACTED]. Nothing was probed"
+// is a hidden value and the sentence Harvey wrote after it, "[REDACTED].rest" is not.
+const COOKIE_MARKER = /(?:(\\{0,8}["'])\[REDACTED\]\1|\[REDACTED\])(?![%+/~.-]*[\w=])/y;
+// What a line folded after a value ending in one `=` starts with, when that `=` is where the value was cut and not its last character.
+const COOKIE_FOLDED_PIECE = /[^\s;"'`]+[^\S\n]*(?:[;"'`\n]|$)/y;
 // A line break written as an escape, where another header, the header block's end or the string's end follows it.
 const ESCAPED_LINE_BREAK = /(?:\\+r)?\\+n(?=[A-Za-z0-9-]+:|\\|["'`]|\s*$)/y;
 const FOLDED_HEADER = /[^\S\n]+[\w-]+:\s/y;
@@ -2185,11 +2196,14 @@ function cookieHeaderRanges(text: string): { ranges: [number, number][]; resume?
   // Hides the cookies between `from` and `end`, one line of a header, and says what was read last. The header ends early, at
   // `stopped`, where a child's joined output goes on after cookies an earlier pass hid (childOutputExcerpt's ` | `).
   let stopped = -1;
+  // Whether the last pair read has nothing after its `=`.
+  let emptyValue = false;
   const read = (from: number, end: number, first: boolean, before: CookieRead): CookieRead => {
     let at = from;
     let last = before;
     let start = first;
     let redacted = before === "marker";
+    emptyValue = false;
     while (at < end) {
       if (redacted && text.startsWith(" | ", at)) { stopped = at; return last; }
       if (/[\s;,]/.test(text[at]!)) { at++; continue; }
@@ -2210,6 +2224,12 @@ function cookieHeaderRanges(text: string): { ranges: [number, number][]; resume?
         const value = valueAt(COOKIE_PAIR.lastIndex, end);
         last = "value";
         at = Math.max(at + 1, value.resume);
+        emptyValue = value.to <= value.from;
+        // 332-S2-1: only `=` after the first `=` is the padding of a value written with no name, so the whole run is the value.
+        if (/^=+(?!\S)/.test(text.slice(value.from, value.to))) {
+          ranges.push([name, value.to]);
+          continue;
+        }
         if (value.to <= value.from || /^\$\{[^}"'`]*\}$/.test(text.slice(value.from, value.to))) continue;
         // Main's credential-word rule takes a `;`, a closing backtick or an escaped quote's backslashes with a value; taken here too for such a
         // name, a second pass finds nothing more to take.
@@ -2233,8 +2253,9 @@ function cookieHeaderRanges(text: string): { ranges: [number, number][]; resume?
     return last;
   };
   const lastLineEnd = (at: number): boolean => at >= text.length || (text[at] === "\n" && at === text.length - 1);
-  // A header's text from `from`, and the lines folded under it: an indented line after one that ends in `;`, `,` or `=`, or
-  // one that starts with `;`, unless it is a header of its own.
+  // A header's text from `from`, and the lines folded under it: an indented line that starts with `;`, or one that starts with
+  // a cookie or an attribute after a line that ends in `;`, `,` or `=`, or one after a line cut right after its `=`, unless it
+  // is a header of its own. Any other indented line (a statement under a comment, a stack frame) is not the header's (332-R2-2).
   const readFolded = (from: number, close: CookieClose | undefined): number => {
     let at = from;
     let first = true;
@@ -2249,19 +2270,22 @@ function cookieHeaderRanges(text: string): { ranges: [number, number][]; resume?
       while (tail > at && /\s/.test(text[tail - 1]!)) tail--;
       const last = text[tail - 1]!;
       const open = /[;,=]/.test(last);
+      const cut = last === "=" && state === "value";
+      const padded = cut && !emptyValue && text[tail - 2] === "=";
       if (lastLineEnd(end)) {
-        resume = `${close ? "\\".repeat(close.depth) + close.quote : ""}Set-Cookie: x=${last === "=" ? "" : `${state === "marker" ? "[REDACTED]" : "y"}${state === "attribute" ? "; Secure" : ""}${open ? last : ""}`}`;
+        resume = `${close ? "\\".repeat(close.depth) + close.quote : ""}Set-Cookie: x=${cut && emptyValue ? "" : `${state === "marker" ? "[REDACTED]" : "y"}${state === "attribute" ? "; Secure" : ""}${padded ? "==" : cut ? "=" : open ? last.replace("=", ",") : ""}`}`;
         return end;
       }
       let line = end + 1;
       if (!blank(line) || matchAt(FOLDED_HEADER, line)) return end;
       while (blank(line)) line++;
-      if (!open && text[line] !== ";") return end;
+      const valueGoesOn = cut && !padded && (emptyValue || matchAt(COOKIE_FOLDED_PIECE, line) !== null);
+      if (!valueGoesOn && text[line] !== ";" && !(open && (matchAt(close ? COOKIE_START_QUOTED : COOKIE_START, line) || matchAt(COOKIE_ATTRIBUTE, line)))) return end;
       // A value cut right after its `=` goes on with the folded line's first piece.
-      if (last === "=" && state === "value" && matchAt(COOKIE_MARKER, line)) {
+      if (valueGoesOn && matchAt(COOKIE_MARKER, line)) {
         line = COOKIE_MARKER.lastIndex;
         state = "marker";
-      } else if (last === "=" && state === "value") {
+      } else if (valueGoesOn) {
         const value = valueAt(line, headerEnd(line, close));
         if (value.to > value.from) ranges.push([value.from, value.to]);
         line = value.resume;

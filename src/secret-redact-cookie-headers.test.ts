@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { beginFreshAuditContext } from "./audit-context.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
-import { redactedLines } from "./scan/source-excerpt.js";
-import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsKeepingNames, redactSecretsTail, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import { recordM2NotAssessed } from "./dynamic-validate.js";
+import type { Finding } from "./findings.js";
+import { gitlabReads } from "./review-replay.js";
+import { toSarif } from "./sarif.js";
+import { attachSourceExcerpts, redactedLines } from "./scan/source-excerpt.js";
+import { createBoundedLineRedactor, hideQuotedValues, redactJsonStrings, redactSecrets, redactSecretsKeepingNames, redactSecretsTail, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 
 // GitLab #2554: a cookie header's values are hidden whatever the cookies are named; the names and the attributes stay
 // readable. Every planted value is built from pieces, so this file holds no whole credential-shaped literal.
@@ -56,6 +60,17 @@ const rows: [string, string, string][] = [
   ["cookies named as attributes, with no attribute's value", `Cookie: path=${V}; Path=${W}`, `Cookie: path=${H}; Path=${H}`],
   ["a header folded after ;", `Set-Cookie: a=${V};\r\n Path=/;\r\n b=${W}\r\nHost: kept`, `Set-Cookie: a=${H};\r\n Path=/;\r\n b=${H}\r\nHost: kept`],
   ["a header folded before its value", `Set-Cookie: a=\n ${V}; Path=/\nkept`, `Set-Cookie: a=\n ${H}; Path=/\nkept`],
+  ["a header folded after a cut value", `Set-Cookie: a=${V}=\n ${W}; b=${V}\nkept`, `Set-Cookie: a=${H}\n ${H}; b=${H}\nkept`],
+  ["a header folded before a semicolon", `Set-Cookie: a=${V}\n ; b=${W}\nkept`, `Set-Cookie: a=${H}\n ; b=${H}\nkept`],
+  ["a header folded after a comma", `Set-Cookie: a=${V},\n Path=/;\n b=${W}\nkept`, `Set-Cookie: a=${H}\n Path=/;\n b=${H}\nkept`],
+  ["a folded line that ends a value and holds another", `Set-Cookie: a=${V},\n ${W}; b=${W}\nkept`, `Set-Cookie: a=${H}\n ${H}; b=${H}\nkept`],
+  // 332-R2-2: an indented line that starts with no cookie is not folded, whatever the header's line ends in.
+  ...[";", ",", "; HttpOnly;", "=="].map((end): [string, string, string] => [`a stack frame under a header that ends in "${end}"`, `bad Set-Cookie: a=${V}${end}\n    at kept (/x/y.js:3)\n    at also (/x/z.js:4)`,
+    `bad Set-Cookie: a=${H}${end === "," || end === "==" ? "" : end}\n    at kept (/x/y.js:3)\n    at also (/x/z.js:4)`]),
+  ["statements under a comment that ends in ;", `  // sends Cookie: a=${V};\n  const total = sum(rows);\n  rate = total / 3;\n  if (total == 3) report(total);`, `  // sends Cookie: a=${H};\n  const total = sum(rows);\n  rate = total / 3;\n  if (total == 3) report(total);`],
+  // 332-S2-1: a padded value written with no cookie name.
+  ["a padded value with no name", `Cookie: ${V}==`, `Cookie: ${H}`],
+  ["a padded value with no name among cookies", `Cookie: a=${W}; ${V}==; b=${W}`, `Cookie: a=${H}; ${H}; b=${H}`],
   ["a header folded before its first cookie", `Set-Cookie:\n a=${V}\nkept`, `Set-Cookie:\n a=${H}\nkept`],
   ["an indented header above another", `  Cookie: a=${V};\n  Host: kept`, `  Cookie: a=${H};\n  Host: kept`],
   ["a header above a stack frame", `bad Set-Cookie: a=${V}\n    at kept (/x/y.js:3)`, `bad Set-Cookie: a=${H}\n    at kept (/x/y.js:3)`],
@@ -115,6 +130,14 @@ describe("a cookie header's values are hidden whatever the cookies are named (Gi
     expect(redactedLines(`fetch(url, {\n  headers: { Cookie: 'sid=${V}' },\n});`)!.join("\n")).toBe(`fetch(url, {\n  headers: { Cookie: 'sid=${H}' },\n});`);
   });
 
+  it("keeps the reported line and its neighbours under a comment that quotes a header", () => {
+    const source = `function send(rows) {\n  // The client sends Cookie: sid=${V};\n    const total = sum(rows);\n    rate = total / rows.length;\n    report(rate);\n}`;
+    const finding = { id: "M4-01", module: "M4", title: "t", severity: "Low", confidence: "Review", category: "quality", evidence: "e", impact: "i", fix: "f", location: "a.ts:3" } as unknown as Finding;
+    const delivered = attachSourceExcerpts([finding], () => source);
+    expect(delivered[0]!.sourceSnippet!.lines).toEqual(source.replace(V, H).split("\n").slice(0, 5));
+    expect(JSON.stringify(toSarif(delivered, { coverage: [{ module: "M4", status: "ran" }] } as never))).toContain("const total = sum(rows);");
+  });
+
   it("hides the cookies of a header that a tail's window starts inside", () => {
     // The window is the last 1,048,576 characters: each lead puts its start inside the list or the header.
     const list = `{"set-cookie": [\n${`  "a=${V}; Path=/",\n`.repeat(60)}`;
@@ -143,9 +166,9 @@ describe("a cookie header read in text already redacted, cut or joined (GitLab #
     } as never);
     return ([report].flat()[0] as { reason: string }).reason;
   };
-  const contextReason = (reason: string): string | undefined => {
+  const contextReason = (reason: string, module: "M2" | "M4" | "M5" | "M9" = "M9"): string | undefined => {
     const context = beginFreshAuditContext({ target, configuration: {}, engineRoot: target });
-    context.observeModule("M9", [{ kind: "not-assessed", reason, provenance: "MEASURED", falsifier: "exit 0" }]);
+    context.observeModule(module, [{ kind: "not-assessed", reason, provenance: "MEASURED", falsifier: "exit 0" }]);
     return context.finish([]).provenance!.moduleObservations[0]!.reason;
   };
 
@@ -178,6 +201,74 @@ describe("a cookie header read in text already redacted, cut or joined (GitLab #
     const reason = await runnerReason(`Cookie: sid=${V}${"-".repeat(200)}\nexit code 3`);
     expect(reason).toContain("earlier characters elided");
     expect(reason).toMatch(/…\[REDACTED\] \| exit code 3$/);
+  });
+
+  // 332-R2-1: Harvey's own sentence after an excerpt that ends in a hidden value.
+  const endings: [string, string, string][] = [
+    ["a plain cookie", `Cookie: sid=${V}`, `Cookie: sid=${H}`],
+    ["two cookies", `Cookie: theme=dark; sid=${V}`, `Cookie: theme=${H}; sid=${H}`],
+    ["a padded value", `Set-Cookie: sid=${V}==`, `Set-Cookie: sid=${H}`],
+    ["a quoted value", `Set-Cookie: sid="${V}"`, `Set-Cookie: sid="${H}"`],
+    ["a flag", `Set-Cookie: sid=${V}; HttpOnly`, `Set-Cookie: sid=${H}; HttpOnly`],
+  ];
+  it.each(endings)("keeps the M2 not-assessed statement after a child's last line: %s", async (_name, header, hidden) => {
+    const path = recordM2NotAssessed({ artifactsDir: target, targetDir: target, now: () => new Date().toISOString(), path: "Supabase", reason: `the app did not start\nexit code 3\n${header}` });
+    const stored = (JSON.parse(readFileSync(path, "utf8")) as { reason: string }).reason;
+    expect(stored).toContain(`| ${hidden}. Nothing was probed`);
+    expect(stored).toMatch(/is NOT ASSESSED on this engagement, not clean$/);
+    const report = await AUDIT_RUNNERS.find((runner) => runner.module === "M2")!.run({
+      targetDir: target, artifactsDir: target, apps: [], exists: existsSync, readArtifact: (file: string) => JSON.parse(readFileSync(file, "utf8")) as unknown,
+    } as never);
+    const row = ([report].flat()[0] as { reason: string }).reason;
+    expect(row).toBe(stored);
+    expect(contextReason(row, "M2")).toBe(stored);
+  });
+  it.each((["M4", "M5"] as const).flatMap((module) => endings.map(([name, header, hidden]) => [module, name, header, hidden] as const)))("keeps the statement of a timed-out %s after a child's last line: %s", async (module, _name, header, hidden) => {
+    const report = await AUDIT_RUNNERS.find((runner) => runner.module === module)!.run({
+      targetDir: target, apps: [], fileExists: () => false, exists: () => false, readArtifact: () => undefined, readFindings: () => undefined,
+      exec: async () => ({ ok: false, output: `scanning\n${header}`, receipt: { outcome: { state: "timed-out" }, timeoutPolicy: { timeoutMs: 1_000 } }, descendantEnd: "complete" }),
+    } as never);
+    const row = ([report].flat()[0] as { reason: string }).reason;
+    expect(row).toContain(`| ${hidden}. The pass was stopped`);
+    expect(row).toMatch(/so nothing was measured; this is not a result of zero findings/);
+    expect(contextReason(row, module)).toBe(row.replaceAll(target, "<target>"));
+  });
+  it.each([". Nothing ran.", ".", "... then more", "- then more", "/ then more", ".</code> more", "~", "%"])("keeps the words after a hidden value and \"%s\"", (after) => {
+    for (const [route, run] of ROUTES) expect(run(`Cookie: sid=${H}${after}`), route).toBe(`Cookie: sid=${H}${after}`);
+  });
+  it.each([`.${W}`, `-${W}`, `/${W} x`, `==`, `%3D${W}`, `...${W}`])("hides the rest of a value after a marker: \"%s\"", (after) => {
+    for (const [route, run] of ROUTES) expect(run(`Cookie: sid=${H}${after}`), route).toBe(`Cookie: sid=${H}`);
+  });
+
+  // 332-S2-1: the score writer of review-replay hides held values in reads an earlier pass redacted without them.
+  it("leaves nothing of a held padded value written as a cookie with no name, through the read list and the score", () => {
+    const held = `${V}==`;
+    const stream = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: `glab api projects/1 -H "Cookie: ${held}"` } }] } });
+    const reads = gitlabReads(stream);
+    expect(reads).toHaveLength(1);
+    expect(redactJsonStrings({ gitlabReads: reads }, [held])).toEqual({ gitlabReads: [`glab api projects/1 -H "Cookie: ${H}"`] });
+  });
+
+  // 332-S2-2: the pattern that names capture paths starts again at each character of an unbroken run, so its steps are the
+  // sum of each run's square. Counted, not timed, on what the M9 runner hands it.
+  it("hands the capture-path pattern no unbroken run made of a hidden value's words", async () => {
+    const steps: number[] = [];
+    for (const n of [25_000, 50_000, 100_000]) {
+      let count = 0;
+      const replace = String.prototype.replace;
+      String.prototype.replace = function (this: string, ...args: unknown[]) {
+        if (args[0] instanceof RegExp && args[0].source.startsWith("\\S*\\/harvey-audit-")) for (const run of String(this).split(/\s+/)) count += run.length ** 2;
+        return (replace as (...all: unknown[]) => string).apply(this, args);
+      } as typeof replace;
+      try {
+        expect(await runnerReason(`Cookie: a=${"word ".repeat(n / 5)}`)).toMatch(/earlier characters elided\] … ?\[REDACTED\]$/);
+      } finally {
+        String.prototype.replace = replace;
+      }
+      steps.push(count / n);
+    }
+    expect(steps[0]).toBeGreaterThan(1);
+    expect(steps[2]! / steps[0]!, steps.join(", ")).toBeLessThan(1.3);
   });
 
   const TICK = "`";

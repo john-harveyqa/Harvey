@@ -708,8 +708,9 @@ function keepingNamesMarkedAsMain(text: string, targetDir: string): string | und
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => {
   const text = stripTerminalControls(output);
   const asMain = withMainRedaction(() => redactHeldKeepingNames(text, ctx.targetDir));
-  // Paths are written first: one rewritten inside a cookie's value would move what the cut keeps.
-  return hideQuotedValuesThrough(childOutputText(text, ctx.targetDir), childOutputText(asMain, ctx.targetDir), (whole) => childOutputExcerpt(whole, limit, ctx.targetDir),
+  // Paths are written first: one rewritten inside a cookie's value would move what the cut keeps. Text with no cookie is read once.
+  const paths = (whole: string): string => (/cookie/i.test(text) ? childOutputText(whole, ctx.targetDir) : whole);
+  return hideQuotedValuesThrough(paths(text), paths(asMain), (whole) => childOutputExcerpt(whole, limit, ctx.targetDir),
     (excerpt) => withMainRedaction(() => keepingNamesMarkedAsMain(excerpt, ctx.targetDir) ?? redactSecrets(excerpt, heldCredentials())));
 };
 
