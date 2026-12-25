@@ -243,10 +243,22 @@ describe("every verdict row and not-assessed record has exactly one place in the
     const { findings } = capacityEvidenceFindings({
       ...document,
       verdicts: [{ ...over, subject: "hot query user_token", metric: "plan.executionMs" }],
-      notAssessed: [{ ...document.notAssessed[1]!, subject: "hot query user_token" }],
+      notAssessed: ["hot query user_token", "hot query reset-password (EXPLAIN ANALYZE)"].map((subject, index) => ({ ...document.notAssessed[1]!, subject, reason: `no plan ${index}` })),
     }, evidenceSha256);
     expect(findings[0]!.title).toBe("hot query user_token: executed plan time over the contract's budget");
     expect(findings[1]!.evidence).toContain("hot query user_token: MEASURED: contract.evidence.plans is null");
+    // GitLab#3625: the ending the collector writes for a query whose plan was not executed.
+    expect(findings[2]!.title).toBe("Capacity collector observed nothing: hot query reset-password (EXPLAIN ANALYZE)");
+    expect(findings[2]!.evidence).toContain("hot query reset-password (EXPLAIN ANALYZE): MEASURED: contract.evidence.plans is null");
+  });
+
+  it.each(["constructor", "__proto__", "toString", "hasOwnProperty"])("gives a metric named like the built-in property %s the general wording", (metric) => {
+    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    const over = document.verdicts.find((row) => row.verdict === "over-budget")!;
+    const finding = capacityEvidenceFindings({ ...document, verdicts: [{ ...over, metric }], notAssessed: [] }, evidenceSha256).findings[0]!;
+    expect(finding.title).toBe(`GET /orders (measure): ${metric} over the contract's budget`);
+    expect(finding.impact).toBe("This measurement is outside the budget the engagement contract states for it.");
+    expect(finding.evidence).toContain(`observed ${over.observed} against the contract's ${over.budget} (`);
   });
 
   // Exempting Harvey's wording must not exempt a value the document carries, wherever it sits.

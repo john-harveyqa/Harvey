@@ -343,13 +343,15 @@ const compose = (wording: TemplateStringsArray, ...values: readonly (string | nu
 const joinTexts = (texts: readonly Text[], separator: string): Text => texts.flatMap((text, index) => (index === 0 ? text : [...harvey(separator), ...text]));
 
 // Fixed wordings Harvey's own code writes into strings this file is handed: the phase that ends a verdict's subject
-// (capacity-artifact.ts) or the refusal of a duplicated budget (capacity-contract.ts), and the tag that opens a provenance.
+// (capacity-artifact.ts) or the refusal of a duplicated budget (capacity-contract.ts), the bracket that ends the subject of
+// a hot query whose plan was not executed (capacity-artifact.ts), and the tag that opens a provenance.
 const PHASES: Readonly<Record<CapacityPhase, true>> = { warmup: true, measure: true };
-const endingInPhase = (text: string, written: (phase: string) => string): Text => {
-  const phase = Object.keys(PHASES).map(written).find((ending) => text.endsWith(ending)) ?? "";
-  return [...fromDocument(text.slice(0, text.length - phase.length)), ...harvey(phase)];
+const endingInOneOf = (text: string, endings: readonly string[]): Text => {
+  const ending = endings.find((candidate) => text.endsWith(candidate)) ?? "";
+  return [...fromDocument(text.slice(0, text.length - ending.length)), ...harvey(ending)];
 };
-const subjectText = (subject: string): Text => endingInPhase(clean(subject), (phase) => ` (${phase})`);
+const SUBJECT_ENDINGS = [...Object.keys(PHASES), "EXPLAIN ANALYZE"].map((ending) => ` (${ending})`);
+const subjectText = (subject: string): Text => endingInOneOf(clean(subject), SUBJECT_ENDINGS);
 const provenanceText = (provenance: string): Text => {
   const text = sentence(clean(provenance));
   const tag = /^(?:MEASURED|TRIED|ASSUMED): /.exec(text)?.[0] ?? "";
@@ -371,7 +373,7 @@ function shownCharacters(text: string, redacted: string): Uint8Array | undefined
   const earliest = [0];
   let from = runs[0]!.length;
   for (const run of runs.slice(1, last)) {
-    const at = whole.indexOf(run, from);
+    const at = findRun(whole, run, from, 1);
     if (at < 0) return undefined;
     earliest.push(at);
     from = at + run.length;
@@ -382,11 +384,35 @@ function shownCharacters(text: string, redacted: string): Uint8Array | undefined
   shown.fill(1, 0, runs[0]!.length);
   for (let index = last - 1; index > 0; index--) {
     const run = runs[index]!;
-    const at = whole.lastIndexOf(run, to - run.length);
+    const at = findRun(whole, run, to, -1);
     shown.fill(1, at, earliest[index]! + run.length);
     to = at;
   }
   return shown;
+}
+
+/**
+ * Where `run` starts, reading `text` from the boundary `from` forward (1) or back (-1) to its first occurrence, or -1.
+ * Knuth-Morris-Pratt, so each placement above reads the text once: indexOf and lastIndexOf compare a long repetitive run
+ * again from each start, which is quadratic when a hidden stretch repeats it (review 335-S1-1).
+ */
+function findRun(text: string, run: string, from: number, step: 1 | -1): number {
+  if (run.length === 0) return from;
+  const first = step === 1 ? 0 : run.length - 1;
+  const border = new Int32Array(run.length);
+  for (let index = 1, matched = 0; index < run.length; index++) {
+    const unit = run.charCodeAt(first + step * index);
+    while (matched > 0 && unit !== run.charCodeAt(first + step * matched)) matched = border[matched - 1]!;
+    if (unit === run.charCodeAt(first + step * matched)) matched++;
+    border[index] = matched;
+  }
+  for (let at = step === 1 ? from : from - 1, matched = 0; at >= 0 && at < text.length; at += step) {
+    const unit = text.charCodeAt(at);
+    while (matched > 0 && unit !== run.charCodeAt(first + step * matched)) matched = border[matched - 1]!;
+    if (unit === run.charCodeAt(first + step * matched)) matched++;
+    if (matched === run.length) return step === 1 ? at + 1 - run.length : at;
+  }
+  return -1;
 }
 
 /** The shortest value redactSecrets hides wherever it recurs in a text. */
@@ -653,7 +679,7 @@ export function capacityUnavailableFinding(reason: string, provenance: string, f
     confidence: "N/A",
     taxonomy: "M7 — Capacity not measured",
     location: print(harvey("capacity tier")),
-    evidence: print(compose`The capacity tier was requested and produced no accepted evidence: ${endingInPhase(sentence(clean(reason)), (phase) => ` ${phase}.`)} ${provenanceText(provenance)} What would change this: ${sentence(clean(falsifier))}`),
+    evidence: print(compose`The capacity tier was requested and produced no accepted evidence: ${endingInOneOf(sentence(clean(reason)), Object.keys(PHASES).map((phase) => ` ${phase}.`))} ${provenanceText(provenance)} What would change this: ${sentence(clean(falsifier))}`),
     impact: print(harvey("No response time, throughput, connection-pool, query-count or query-plan figure was compared with a budget on this engagement. That is a gap in what was measured, not a result within budget. The other M7 tiers are reported on their own.")),
     fix: print(fromDocument(sentence(clean(falsifier)))),
     value: 2,
