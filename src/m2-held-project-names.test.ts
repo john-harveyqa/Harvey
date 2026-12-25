@@ -11,6 +11,7 @@ import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js"
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { readRepoLayout, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
+import { installRoot } from "./client-install.js";
 import { toSarif } from "./sarif.js";
 import { renderReport } from "../report-template/render.mjs";
 
@@ -43,8 +44,9 @@ const finding = (project: string): Finding => ({
 interface Delivered { documents: Record<string, string>; findings: Finding[]; record: string }
 
 // `holds` names, per project, the values that project's stand-up holds; `fails` are projects whose migrations do not apply.
-async function deliver(projects: readonly string[], holds: Readonly<Record<string, readonly string[]>>, options: { reversed?: boolean; fails?: readonly string[]; down?: boolean; says?: Readonly<Record<string, string>> } = {}): Promise<Delivered> {
+async function deliver(projects: readonly string[], holds: Readonly<Record<string, readonly string[]>>, options: { reversed?: boolean; fails?: readonly string[]; down?: boolean; says?: Readonly<Record<string, string>>; lockedAbove?: boolean } = {}): Promise<Delivered> {
   const target = monorepo(projects);
+  if (options.lockedAbove) writeFileSync(join(target, "package-lock.json"), "{}");
   const artifacts = scratch();
   const read = readRepoLayout(target);
   const layout = options.reversed ? { ...read, migrationDirs: [...read.migrationDirs].reverse() } : read;
@@ -58,7 +60,15 @@ async function deliver(projects: readonly string[], holds: Readonly<Record<strin
       const runner: StandUpRunner = {
         credentialEnvironment: () => Object.fromEntries((holds[name] ?? []).map((value, i) => [`HARVEY_SERVICE_CREDENTIAL_HELD_${i + 1}`, value])),
         standUpDb: () => options.down ? { ok: false, output: `no stack for ${join(project.appDir, "supabase")}` } : options.fails?.includes(name) ? { ok: false, migrationApplyFailed: true, output: `error in ${name}/supabase/migrations/0001.sql` } : { ok: true, output: "" },
-        runApp: () => ({ ok: true, output: "" }),
+        // The real install rule's refusal, which names the app's folder in Harvey's own words.
+        runApp: () => {
+          try {
+            if (options.lockedAbove) installRoot(project.appDir, { target, checkoutRoot: undefined });
+          } catch (error) {
+            return { ok: false, output: (error as Error).message };
+          }
+          return { ok: true, output: "" };
+        },
         pentest: () => ({ ok: true, findings: [{ ...finding(name), ...(options.says?.[name] ? { evidence: options.says[name] } : {}) }], output: "" }),
       };
       return { runner, stop: () => {} };
@@ -149,6 +159,18 @@ describe("a project folder named after a value a stand-up holds is withheld (Git
     expect(delivered.documents.coverage).toContain("Project (name-withheld):");
     expectAbsent(delivered, ["postgres/", "Project postgres", 'DB \\"postgres']);
     expect(delivered.findings.find((f) => f.id === "M2-PROVISION-MIGRATE-[REDACTED]")!.location).toBe("(name-withheld): (name-withheld)");
+  });
+
+  // The stand-up of the folder succeeds, so Harvey's own lines name it with no `/` beside it: the scope statement's
+  // `target:` line, and the install rule's "the target's folder <name>".
+  it.each([["its stand-up succeeds", false], ["its install is refused", true]])("a plain-word top-level folder another project holds, when %s", async (_case, lockedAbove) => {
+    const delivered = await deliver(["zebraword", "web"], { web: ["zebraword"] }, { lockedAbove });
+    const scope = delivered.findings.find((f) => f.id === "M2-SCOPE-RECONSTRUCTION-[REDACTED]")!;
+    expect(scope.evidence).toContain("  target:     (name-withheld)\n");
+    expect(scope.location).toBe("(name-withheld): (name-withheld)");
+    const stripped = Object.fromEntries(Object.entries(delivered.documents).map(([where, text]) => [where, text.replaceAll("a probe of zebraword", "")]));
+    expectAbsent({ ...delivered, documents: stripped }, ["zebraword"]);
+    if (lockedAbove) expect(JSON.stringify(delivered.findings)).toContain("do not list the target's folder (name-withheld)");
   });
 
   it("a top-level folder's path is withheld from the not-assessed record", async () => {

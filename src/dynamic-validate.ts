@@ -29,7 +29,7 @@ import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, 
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { childOutputExcerpt, relativizeChildOutput, stripTerminalControls } from "./terminal-text.js";
-import { environmentCredentialValues, redactSecretsKeepingNames, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import { environmentCredentialValues, isOrdinaryHeld, redactSecretsKeepingNames, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { redactArtifact } from "./pentest/report.js";
 import { settleOutcomes } from "./pentest/surface-outcomes.js";
@@ -1047,14 +1047,19 @@ function printedProjects(tree: string, projects: readonly ProjectLayout[], crede
   return { printed, hide: (text) => paths.get(text) ?? rules.reduce((out, [rule, shown]) => out.replace(rule, () => shown), text) };
 }
 
-// Finds a withheld folder's path inside text. A folder directly under the tree is one segment, and one that is a plain
-// word (`postgres`) is also a word of prose, the client's and Harvey's, so it is rewritten only beside a `/` (a whole
-// field Harvey composed from it is matched by `hide` itself). Any other name is rewritten wherever it stands.
+// Harvey's own words that put a folder's name alone: the scope statement's `target:` line (src/pentest/scope-ledger.ts)
+// and the install rule's folder names (src/client-install.ts).
+const HARVEY_NAMES_FOLDER = "(?<=^  target:     |the target's folder |the checkout's folder )";
+
+// Finds a withheld folder's path inside text. A folder directly under the tree is one segment, and one that is a word
+// (isOrdinaryHeld, `postgres`) is also a word of prose, the client's and Harvey's, so it is rewritten only beside a `/`
+// or where HARVEY_NAMES_FOLDER puts it (a whole field Harvey composed from it is matched by `hide` itself). Any other
+// name is rewritten wherever it stands.
 function pathRule(path: string): RegExp {
   const name = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const [start, end] = ["(?<![A-Za-z0-9_-])", "(?![A-Za-z0-9_-])"];
-  const word = /^[a-z]+(?:[_-][a-z]+)*$/.test(path);
-  return new RegExp(word ? `(?<=/)${name}${end}|${start}${name}(?=/)` : `${start}${name}${end}`, "g");
+  const word = !path.includes("/") && isOrdinaryHeld(path);
+  return new RegExp(word ? `(?<=/)${name}${end}|${start}${name}(?=/)|${HARVEY_NAMES_FOLDER}${name}${end}` : `${start}${name}${end}`, "gm");
 }
 
 // A finding's own text with each path to a withheld folder rewritten; its id is Harvey's and stays.
