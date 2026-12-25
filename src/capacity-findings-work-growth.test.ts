@@ -55,11 +55,11 @@ const workOf = (run: () => void): number => {
   return ran;
 };
 
-const { document, evidenceSha256 } = readCapacityEvidenceDirectory(fileURLToPath(new URL("./__fixtures__/capacity-evidence/accepted-v1", import.meta.url)));
+const { document, evidenceSha256, secrets: sourceSecrets } = readCapacityEvidenceDirectory(fileURLToPath(new URL("./__fixtures__/capacity-evidence/accepted-v1", import.meta.url)));
 const over = document.verdicts.find((row) => row.verdict === "over-budget")!;
 const VALUE = ["Zq9x7Kp2", "Lm4NabC"].join("");
 const evidenceFor = (reason: string): string =>
-  capacityEvidenceFindings({ ...document, verdicts: [{ ...over, subject: `GET /reset/${VALUE} (measure)`, reason }], notAssessed: [] }, evidenceSha256).findings[0]!.evidence;
+  capacityEvidenceFindings({ ...document, verdicts: [{ ...over, subject: `GET /reset/${VALUE} (measure)`, reason }], notAssessed: [] }, evidenceSha256, sourceSecrets).findings[0]!.evidence;
 
 // Half of the text is hidden (a private-key block) and half is shown, both the same repetition; the shown run has one odd
 // unit in its middle, so it fits nowhere in the hidden half and every start there compares a quarter of the text.

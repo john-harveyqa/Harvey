@@ -41,7 +41,7 @@ const env = { connected: false, dynamic: false, llm: false };
 const everyModuleRan = (): ModuleCoverage[] => AUDIT_MODULES.map((module) => ({ module, status: "ran" as const, detail: `ran ${module}` }));
 const statusOf = (rows: readonly CoverageRow[] | undefined, module: string) => rows!.find((row) => row.module === module)!.status;
 const ACCEPTED = fileURLToPath(new URL("./__fixtures__/capacity-evidence/accepted-v1", import.meta.url));
-const findingsOf = (evidence: Parameters<typeof capacityEvidenceFindings>[0], sha256: string) => capacityEvidenceFindings(evidence, sha256).findings;
+const findingsOf = (evidence: Parameters<typeof capacityEvidenceFindings>[0], sha256: string) => capacityEvidenceFindings(evidence, sha256, []).findings;
 const document = (findings: Finding[]) => assembleEngagementDocument(everyModuleRan(), env, findings, meta);
 
 describe("a notice's declared class changes the module row of the document Harvey delivers", () => {
@@ -140,7 +140,7 @@ describe("a producer that emits one id for different situations declares the cla
 
   it("M7 capacity: a contract term left out is scope, a measurement that did not happen is core, and a group is core only if it holds a core member", () => {
     const { document: evidence, evidenceSha256: sha256 } = readCapacityEvidenceDirectory(ACCEPTED);
-    const of = (doc: typeof evidence) => capacityEvidenceFindings(doc, sha256).findings.filter((f) => f.id.startsWith("M7CAP-NA-"));
+    const of = (doc: typeof evidence) => capacityEvidenceFindings(doc, sha256, []).findings.filter((f) => f.id.startsWith("M7CAP-NA-"));
     const kind = (f: Finding) => (f.title.startsWith("Capacity collector observed nothing") ? "record" : "rows");
     // As recorded: the pool observer returned HTTP 404 (not-observed, core), the contract names no hot query (left out), and five rows state no budget.
     const recorded = of(evidence);
@@ -148,7 +148,7 @@ describe("a producer that emits one id for different situations declares the cla
     // Contract-left-out only: the collector failure and the budgeted rows that carry no verdict are removed, so M7 reads Assessed and lists the items.
     const leftOutOnly = { ...evidence, verdicts: evidence.verdicts.filter((row) => !(row.verdict === "not-assessed" && row.budget !== null)), notAssessed: evidence.notAssessed.filter((record) => record.cause === "contract-left-out") };
     expect(of(leftOutOnly).map((f) => f.coverageClass)).toEqual(of(leftOutOnly).map(() => "optional-scope"));
-    const assembled = (doc: typeof evidence) => document([...capacityEvidenceFindings(doc, sha256).findings]);
+    const assembled = (doc: typeof evidence) => document([...capacityEvidenceFindings(doc, sha256, []).findings]);
     expect(statusOf(assembled(leftOutOnly).coverage, "M7")).toBe("ran");
     expect(assembled(leftOutOnly).coverage!.find((row) => row.module === "M7")!.notices!.filter((n) => n.class === "optional-scope").length).toBeGreaterThan(0);
     // A collector failure gives Partial.
@@ -570,7 +570,7 @@ describe("the undeclared coverage-notice producers, found by discovery", () => {
 
   it("finds a declared class on every scope row the capacity fixture produces", () => {
     const { document: evidence, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
-    const scope = capacityEvidenceFindings(evidence, evidenceSha256).findings.filter((f) => marksItselfScope(f));
+    const scope = capacityEvidenceFindings(evidence, evidenceSha256, []).findings.filter((f) => marksItselfScope(f));
     expect(scope.length).toBeGreaterThan(0);
     expect(scope.filter((f) => f.coverageClass === undefined).map((f) => f.id)).toEqual([]);
   });
