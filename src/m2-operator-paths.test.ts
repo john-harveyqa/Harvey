@@ -499,6 +499,26 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     expect(["/api/held/1/2", "/api/open/1/2", "/api/held/3/4", "/api/held/1/2", "/api/100%/held"].map(idOf)).toEqual(["withheld-path-1", undefined, "withheld-path-2", "withheld-path-1", "withheld-path-3"]);
   });
 
+  // GitLab #3654 (349-S2-1) — a URL parser resolves `%2e%2e`, which shortened a withheld run of folders to `api` or to nothing.
+  const climbing = (up: number): string => ["Zq9fake", "Value1234Xm9Pq2Rt", ...Array<string>(up).fill("%2e%2e")].join("/");
+  it.each([1, 2, 3])("a withheld run of folders ending in %i `%%2e%%2e` folders leaves other routes' text alone (GitLab #3654)", (up) => {
+    const held = climbing(0);
+    const routes = [`/api/${climbing(up)}`, "/api/Zq9fake/list"].map((route) => ({ route, file: `app${route}/route.ts` }) as DiscoveredRoute);
+    const changes = (name: string): boolean => name.includes(held);
+    const other = "Medium: GET http://h/api/Zq9fake/list and app/api/orders/route.ts";
+    expect(routeTextRewrite(routes, changes)(other)).toBe(other);
+    expect(["/api/Zq9fake/list", "/api/orders"].map(withheldPathIds(routes, (r) => changes(r.route), changes))).toEqual([undefined, undefined]);
+    expect(routeTextRewrite(routes, changes)(`GET http://h/api/${climbing(up)}`)).not.toContain(held);
+  });
+
+  it.each([1, 2, 3])("an audited folder run ending in %i `%%2e%%2e` folders does not take the M2 result (GitLab #3654)", async (up) => {
+    const session = 'import jwt from "jsonwebtoken";\nexport async function GET(req: Request) { return Response.json(jwt.verify(req.headers.get("authorization")!, process.env.SESSION_SECRET!)); }\n';
+    const tree = linkedTree({ ...app("", SCRIPTS), [`app/api/${climbing(up)}/route.ts`]: "export async function POST() { return Response.json({}); }\n", "app/api/session/route.ts": session, ".env.example": `SESSION_SECRET="${climbing(0)}"\n`, "supabase/schema.sql": SCHEMA });
+    const findings = await deliver(tree, false, [climbing(0)]);
+    expect(evidenceOf(findings, "M2-RACE-TOCTOU-COVERAGE")).toContain("app/api/orders/route.ts (app route discovery");
+    expect(JSON.stringify(findings.map((f) => [f.severity, f.title, f.location, f.coverageClass]))).not.toContain("(withheld folder ");
+  });
+
   // A held value can hold a `/`, so no single folder is named after it.
   it("a value that spans two folders is withheld, and no other text is", () => {
     const route = { route: "/api/Zq9fake/Value1234/:id", file: "app/api/Zq9fake/Value1234/[id]/route.ts" } as DiscoveredRoute;
