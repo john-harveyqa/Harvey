@@ -113,8 +113,11 @@ export function isComparableVersion(version: string): boolean {
 
 const COMMIT_ISH = /^(?:commit=)?(?:[0-9a-f]{7,40}|[0-9a-f]{12}…)$/i;
 const SEMVER_RANGE = /^semver:[\w.^~<>=*| -]{1,64}$/;
-// GitLab#2773, #2789: a fragment prints through the one rule of maskFragment (a long commit as a short prefix, a token-shaped value hidden); the strip keeps only a commit or a `semver:` range.
-const safeFragment = (fragment: string): string => (COMMIT_ISH.test(fragment) || SEMVER_RANGE.test(fragment) ? maskFragment(`#${fragment}`) : "");
+// GitLab#2773, #2789: a fragment prints through the one rule of maskFragment (a long commit as a short prefix, a token-shaped value hidden); the strip keeps only a commit or a `semver:` range, and hides a range the shared redactor reads a credential in (GitLab#3606).
+const safeFragment = (fragment: string): string => {
+  if (SEMVER_RANGE.test(fragment) && redactSecrets(fragment) !== fragment) return `#semver:${TOKEN_MASK}`;
+  return COMMIT_ISH.test(fragment) || SEMVER_RANGE.test(fragment) ? maskFragment(`#${fragment}`) : "";
+};
 const MAX_SOURCE_CHARS = 160;
 const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
 
@@ -316,10 +319,13 @@ function credentialInSegment(segment: string): boolean {
 }
 
 // A marker an earlier strip wrote (`?[redacted]`) is no credential, so it is read in the redactor's own spelling.
-function textHoldsCredential(text: string): boolean {
+function textHoldsCredential(text: string, holds: (form: string) => boolean = credentialStarts): boolean {
   const { forms, settled } = decodedForms(text.replace(/\[redacted\]/gi, "[REDACTED]"));
-  return !settled || forms.some(credentialStarts);
+  return !settled || forms.some(holds);
 }
+
+// The redactor rewrites whatever follows the `?` or `#` of an http address, a branch or a commit too, so such an address is read under a scheme that rule skips.
+const credentialInAddress = (text: string): boolean => credentialStarts(text.replace(/https?:\/\//gi, "ssh://"));
 
 // User info after exactly two slashes, where every caller's URL parse drops it or refuses the source. After three it can be a `file:` path, which prints.
 const DROPPED_USER_INFO = /^((?:[a-z][a-z0-9+.\t\r\n-]*:[\t\r\n]*)?[/\\][\t\r\n]*[/\\])[^/?#\\]*@/i;
@@ -327,16 +333,20 @@ const DROPPED_USER_INFO = /^((?:[a-z][a-z0-9+.\t\r\n-]*:[\t\r\n]*)?[/\\][\t\r\n]
 /**
  * GitLab#2971: whether a source written with a tab or line break inside it holds a credential. A URL parser deletes those characters, which glues a
  * credential word to its value, so no check of the parsed text reads the two as an assignment. The source is judged as written, and with the
- * characters taken out (one can also split the word itself), without the user info, query and keyed fragment, whose text is never printed. A source
- * without such a character loses nothing to the parser and is not judged here.
+ * characters taken out (one can also split the word itself), without the parts whose text is never printed: the user info, the query, a keyed
+ * fragment and the marker a print leaves for one. A keyed `semver:` fragment is judged, because the lockfile strip prints it (GitLab#3606). A plain
+ * fragment is judged together with the text before it, since the character can stand at the hash mark. A source without such a character loses nothing
+ * to the parser and is not judged here.
  */
 export function brokenSourceHoldsCredential(source: string): boolean {
   const written = source.trim();
   if (!/[\t\r\n]/.test(written)) return false;
   const body = written.replace(DROPPED_USER_INFO, "$1").replace(/\?[^#]*/g, "");
   const hash = body.indexOf("#");
-  const printable = hash !== -1 && /[=&]/.test(body.slice(hash)) ? body.slice(0, hash) : body;
-  return textHoldsCredential(printable) || textHoldsCredential(printable.replace(/[\t\r\n]/g, ""));
+  const fragment = hash === -1 ? "" : body.slice(hash + 1).replace(/[\t\r\n]/g, "");
+  const dropped = fragment === "[redacted]" || (/[=&]/.test(fragment) && !fragment.startsWith("semver:"));
+  const printable = dropped ? body.slice(0, hash) : body;
+  return textHoldsCredential(printable, credentialInAddress) || textHoldsCredential(printable.replace(/[\t\r\n]/g, ""), credentialInAddress);
 }
 
 // The redactor's shortest fixed-prefix match is 15 characters (a five-character prefix and ten more: the chat bot and app tokens), read from its patterns in src/secret-redact.ts, so a shorter part is no key.

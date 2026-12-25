@@ -5,9 +5,9 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { reprintStoredFindings, redactDependencyRange, validateFindings, type Finding } from "./findings.js";
+import { admitStoredFindings, reprintStoredFindings, redactDependencyRange, validateFindings, type Finding } from "./findings.js";
 import { redactSecrets } from "./secret-redact.js";
-import { lockfileSourceForReport, maskSourceTokens } from "./sbom.js";
+import { aliasForReport, declaredSpecForReport, dependencyRangeEdge, lockfileSourceForReport, maskSourceTokens } from "./sbom.js";
 import { checkNonRegistryDependencies } from "./scan/supply-chain.js";
 import { toSarif } from "./sarif.js";
 import { buildHtml } from "../report-template/render.mjs";
@@ -307,6 +307,85 @@ describe("GitLab#2971: a tab or line break the URL parser deletes never joins a 
     }))));
   }
 
+  // Credential-free http and https sources with a branch, tag, semver-range or commit fragment, the character in the path or at the hash mark; `version` is what the lockfile helper keeps of the fragment.
+  function plainFragmentRows(next: () => number): { range: string; clean: string; version: string }[] {
+    const commit = draw(next, 40, `${DIGITS}abcdef`);
+    const release = `${next() % 9}.${next() % 20}.${next() % 20}`;
+    const fragments = [[`topic/${draw(next, 6, LOWER)}`, ""], [`v${release}`, ""], [`semver:^${release}`, `#semver:^${release}`], [`semver:~${release}`, `#semver:~${release}`], [commit, `#${commit.slice(0, 12)}…`], [commit.slice(0, 7), `#${commit.slice(0, 7)}`]] as const;
+    return ["git+https", "https", "git+http", "http"].flatMap((scheme) => WHITESPACE.slice(1).flatMap(([, ws]) => fragments.flatMap(([fragment, version]) => [[`na${ws}me/lib.git`, "name/lib.git"], [`name/lib.git${ws}`, "name/lib.git"], [`name${ws}/lib`, "name/lib"]].map(([path, plain]) => ({
+      range: `${scheme}://example.com/org/${path}#${fragment}`, clean: `${scheme}://example.com/org/${plain}#${fragment}`, version })))));
+  }
+
+  it("reloads a document that stored such a source beside a row naming the same repository, unchanged", () => {
+    for (const { range, clean } of plainFragmentRows(randomness(29715))) {
+      const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range: clean }]);
+      const evidence = finding!.dependencyRangeEvidence!;
+      // The printer before GitLab#2971 stored the source as it was written.
+      const stored = { ...finding!, evidence: `Non-registry: lib@${range}.`, dependencyRangeEvidence: { ...evidence, edges: [{ ...evidence.edges[0]!, range, redacted: false }] } } as Finding;
+      const sibling = { ...finding!, id: "SIBLING-01", evidence: `The repository ${clean.split("#")[0]!.replace(/^git\+/, "")} has no release.`, dependencyRangeEvidence: undefined } as Finding;
+      for (const findings of [[stored, sibling], [sibling, stored]]) {
+        expect(reprintStoredFindings(findings), JSON.stringify(range)).toEqual({ findings, changed: 0, errors: [] });
+        const admitted = admitStoredFindings({ ...example, findings });
+        expect(admitted.errors, JSON.stringify(range)).toEqual([]);
+        expect(admitted.changed).toBe(0);
+      }
+    }
+  });
+
+  it("prints a source that keeps the character and drops a keyed fragment to a text the validator admits", () => {
+    const next = randomness(29716);
+    const failed: string[] = [];
+    let rows = 0;
+    for (const [whitespace, ws] of WHITESPACE.slice(1)) for (const ending of ["#path=a&b", `#x=${draw(next, 8, MIXED)}`, `?ref=${draw(next, 8, MIXED)}#path=a&b`]) {
+      const address = `https://example.com/org/na${ws}me/lib${ending}`;
+      const prose = `my package ${address}`;
+      const expected = `https://example.com/org/na${ws}me/lib${ending.startsWith("?") ? "?[redacted]" : ""}#[redacted]`;
+      const edge = (parts: { range?: string; ownerName?: string; ownerVersion?: string }): Finding => {
+        const range = parts.range ?? "github:acme/lib";
+        return checkNonRegistryDependencies([{ manifest: "package-lock.json", name: "lib", range, edge: dependencyRangeEdge({ source: "package-lock.json", format: "package-lock", sourceVersion: "3",
+          ownerPath: "node_modules/owner", ownerName: "owner", name: "lib", section: "dependencies", direct: false, ...parts, range }) }])[0]!;
+      };
+      for (const [form, text, printed, finding] of [
+        ...["github", "gitlab", "bitbucket"].map((host) => [host, `${host}:${address}`, `${host}:${expected}`, edge({ range: `${host}:${address}` })] as const),
+        ["owner name", prose, `my package ${expected}`, edge({ ownerName: prose })] as const, ["owner version", prose, `my package ${expected}`, edge({ ownerVersion: prose })] as const,
+      ]) {
+        rows++;
+        expect(redactDependencyRange(text), `${form} ${whitespace}`).toBe(printed);
+        if (redactDependencyRange(printed) !== printed) failed.push(`twice ${form} ${whitespace} ${ending.slice(0, 3)}`);
+        const { errors } = validateFindings({ ...example, findings: [finding] });
+        if (errors.length > 0) failed.push(`${form} ${whitespace} ${ending.slice(0, 3)}: ${errors[0]}`);
+      }
+    }
+    expect(rows).toBe(4 * 3 * 5);
+    // A repository name that ends in a credential word: the printer's own marker after it is no value.
+    expect(redactDependencyRange(`github:https://example.com/org/design-${TOKEN}\t#path=a&b`)).toBe(`github:https://example.com/org/design-${TOKEN}\t#[redacted]`);
+    expect(failed.slice(0, 5)).toEqual([]);
+  });
+
+  it("prints any mix of sources twice to the same text, hiding every value a deleted character joins to its word", () => {
+    const next = randomness(29717);
+    const pick = <T,>(items: readonly T[]): T => items[next() % items.length]!;
+    const breaks = WHITESPACE.slice(1).map(([, ws]) => ws);
+    const starts = ["git+https://example.com/o/", "http://example.com/o/p/", "git+ssh://git@example.com/", "github:https://example.com/o/", "bitbucket:http://example.com/", "see https://example.com/o/", "file:../", "//example.com/", "git@example.com:o/", "acme/lib#", ""];
+    const unstable: string[] = [];
+    for (let i = 0; i < 4000; i++) {
+      const range = pick(starts) + Array.from({ length: 1 + (next() % 9) }, () => pick([...breaks, " ", "?", "?ref=main", "#", "#", "#main", "=", "&", "@", ":", "/", "//", "%20", "%23", "%3F", "https://", "gitlab:", "semver:", "lib.git", "lib", "[redacted]", "…", TOKEN, draw(next, 14, MIXED)])).join("");
+      const once = redactDependencyRange(range);
+      if (redactDependencyRange(once) !== once) unstable.push(JSON.stringify(range));
+    }
+    expect(unstable.slice(0, 5)).toEqual([]);
+    const printed: string[] = [];
+    for (let i = 0; i < 1000; i++) {
+      const value = draw(next, 12 + (next() % 12), MIXED);
+      if (!/\d/.test(value)) continue;
+      const joined = `${TOKEN}${pick(breaks)}${value}`;
+      const start = pick(["git+https://example.com/o/", "https://example.com/o/", "github:https://example.com/o/", "git+ssh://git@example.com/o/"]);
+      const range = start + pick([`${joined}/lib.git#main`, `lib.git#${joined}`, `lib/${TOKEN}${pick(breaks)}#${value}`, `lib.git#semver:${joined}`, `${joined}/lib.git?ref=main#v1.2.3`]);
+      if (redactDependencyRange(range).includes(value) || lockfileSourceForReport(range).includes(value)) printed.push(JSON.stringify(range));
+    }
+    expect(printed.slice(0, 5)).toEqual([]);
+  });
+
   it("hides distinct bodies in the finding, the HTML and the SARIF for every serialized form and whitespace character", () => {
     const rows = brokenRows(2971, 3);
     expect(rows).toHaveLength(SERIALIZED.length * WHITESPACE.length * 3 * 3);
@@ -371,6 +450,51 @@ describe("GitLab#2971: a tab or line break the URL parser deletes never joins a 
       // A credential only in the parts the print drops leaves the host and path readable.
       expect(redactDependencyRange(`git+https://${TOKEN}:value@example.com/org/na${ws}me/lib.git?${TOKEN}${ws}=value`)).toBe("git+https://[redacted]@example.com/org/name/lib.git?[redacted]");
       expect(redactDependencyRange(`git+https://example.com/org/name/lib.git?ref=main${ws}`)).toBe("git+https://example.com/org/name/lib.git?[redacted]");
+    }
+    // The shared redactor rewrites whatever follows the hash mark of an http address, so a plain fragment was read as a credential.
+    const next = randomness(29714);
+    for (const { range, clean, version } of plainFragmentRows(next)) {
+      expect(redactDependencyRange(range)).toBe(range);
+      const printed = lockfileSourceForReport(range);
+      expect(printed, JSON.stringify(range)).toBe(lockfileSourceForReport(clean));
+      expect(printed, JSON.stringify(range)).toContain(version);
+      expect(printed).toContain("example.com/");
+    }
+  });
+});
+
+describe("GitLab#3606: a semver fragment that holds a credential assignment is not printed by the lockfile and manifest helpers", () => {
+  const PRINTERS: [string, (source: string) => string][] = [["lockfile", lockfileSourceForReport], ["declared", declaredSpecForReport], ["alias", (source) => aliasForReport(`npm:lib@${source}`)]];
+  const SOURCES_WITH_FRAGMENT = ["git+https://example.com/org/lib.git", "https://example.com/org/lib.git", "git+ssh://git@example.com/org/lib.git", "github:acme/lib", "acme/lib"];
+
+  it("hides the value with and without a tab or line break", () => {
+    const next = randomness(3606);
+    const printed: string[] = [];
+    let rows = 0;
+    for (const word of [["to", "ken"].join(""), ["pass", "word"].join(""), "api_key"]) for (const source of SOURCES_WITH_FRAGMENT) for (const [helper, print] of PRINTERS) {
+      for (const [join, end] of [["=", ""], ["=\t", ""], ["\t=", ""], ["\r\n", ""], ["\t", "=1"], ["\n", "=1"], [" ", ""]] as const) {
+        const value = `${draw(next, 9, MIXED)}7`;
+        rows++;
+        if (print(`${source}#semver:${word}${join}${value}${end}`).includes(value)) printed.push(`${helper} ${source} ${JSON.stringify(join)}${end}`);
+      }
+      const plain = `${source}#semver:${word}=${draw(next, 9, MIXED)}7`;
+      expect(print(plain)).toMatch(/#semver:redacted$/);
+    }
+    expect(rows).toBe(3 * 5 * 3 * 7);
+    expect(printed.slice(0, 5)).toEqual([]);
+  });
+
+  it("prints an ordinary range as before", () => {
+    const next = randomness(36060);
+    for (const operator of ["=", ">=", "<=", "^", "~", "<"]) {
+      const range = `${operator}${next() % 20}.${next() % 20}.${next() % 20}`;
+      expect(declaredSpecForReport(`github:acme/lib#semver:${range}`)).toBe(`github:acme/lib#semver:${range}`);
+      expect(aliasForReport(`npm:lib@acme/lib#semver:${range}`)).toBe(`npm:lib@acme/lib#semver:${range}`);
+      // A URL parser writes an angle bracket in percent form, and the strip has always dropped such a fragment.
+      if (/[<>]/.test(operator)) continue;
+      expect(lockfileSourceForReport(`git+https://example.com/org/lib.git#semver:${range}`)).toBe(`https://example.com/org/lib.git#semver:${range}`);
+      expect(aliasForReport(`npm:lib@git+https://example.com/org/lib.git#semver:${range}`)).toBe(`npm:lib@https://example.com/org/lib.git#semver:${range}`);
+      expect(lockfileSourceForReport(`git+https://example.com/org/na\tme/lib.git#semver:${range}`)).toBe(`https://example.com/org/name/lib.git#semver:${range}`);
     }
   });
 });
