@@ -416,7 +416,9 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
   const TRPC = `import { initTRPC } from "@trpc/server";\nconst t = initTRPC.context<any>().create();\nexport const publicProcedure = t.procedure;\n`;
   const router = (imports: string, local = "") => `${imports}\n${local}\nexport const r = protectedProjectProcedure.input(schema).mutation(({ input }) => prisma.project.delete({ where: { id: input.projectId } }));\n`;
   const run = (files: Record<string, string>) => detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text })));
-  const scan = (files: Record<string, string>) => run(files).length;
+  // The findings. The row that counts checks credited with an administrator exception is not one.
+  const ADMIN_ROW = "M1-ADMIN-FLAG-00";
+  const scan = (files: Record<string, string>) => run(files).filter((f) => f.id !== ADMIN_ROW).length;
   const BARE = "is an alias of one with no middleware";
   const UNVERIFIED = "Cleared by procedure name only; membership check not verified";
   // Fix-round-3 middleware rows: the parameter list, the deny and the tail.
@@ -599,6 +601,57 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "a negated &&": gate(deny(`!(${MEMBER} && input.confirmed)`)),
       "two memberships of the same key": gate(deny(`!${MEMBER} && !ctx.session.user.guestProjectIds.includes(input.projectId)`)),
     });
+  });
+
+  // Operator ruling 2026-12-25: the exception stays, and the client is told what it credited.
+  it("counts the membership checks and queries only the administrator exception cleared (GitLab #2214)", () => {
+    const FLAG = "ctx.session.user.admin";
+    const flagged = `!${MEMBER} && !${FLAG}`;
+    const told = (files: Record<string, string>) => run(files).filter((f) => f.id === ADMIN_ROW).map((f) => [f.title.match(/^\d+/)?.[0], f.evidence.match(/(\d+) Prisma quer/)?.[1]].join(" checks, ") + " queries");
+    const second = `import { protectedProjectProcedure } from "../trpc";\nexport const s = protectedProjectProcedure.input(schema).mutation(({ ctx, input }) => ctx.prisma.project.delete({ where: { id: input.projectId } }));\n`;
+    const PLAIN = `const plain = t.middleware(${deny(`!${MEMBER}`)});\n`;
+    const twoSteps = { ...gate(deny(flagged)) };
+    twoSteps["src/server/trpc.ts"] = twoSteps["src/server/trpc.ts"]!.replace("export const protectedProject", `${PLAIN}export const protectedProject`).replace(".use(mw)", ".use(mw).use(plain)");
+    const present: Record<string, [Record<string, string>, string]> = {
+      "inline": [gate(deny(flagged)), "1 checks, 1 queries"],
+      "through a const": [gate(deny(`!${MEMBER} && !isAdmin`, `const isAdmin = ${FLAG};`)), "1 checks, 1 queries"],
+      "allowed = member || admin": [gate(deny("!allowed", `const allowed = ${MEMBER} || ${FLAG};`)), "1 checks, 1 queries"],
+      "one check, two queries": [gate(deny(flagged), "", { "src/server/routers/second.ts": second }), "1 checks, 2 queries"],
+      "two checks on one procedure": [gate(`${P3} if (${flagged}) ${T3}; if (!${MEMBER} && ${FLAG} !== true) ${T3}; ${E3}`), "2 checks, 1 queries"],
+      "one of two queries needs no exception": [gate(deny(flagged), "", { "src/server/routers/second.ts": second.replace("Procedure.input(schema)", "Procedure.input(schema).use(plain)").replace("export const s", `${PLAIN}export const s`) }), "1 checks, 1 queries"],
+      "a part that needs no exception": [gate(deny(`(!${MEMBER} || (${flagged})) && (!${MEMBER} && ${FLAG} !== true)`)), "1 checks, 1 queries"],
+      "beside a check of another key": [gate(`${P3} if (!ctx.session.user.orgIds.includes(input.orgId)) ${T3}; if (${flagged}) ${T3}; ${E3}`), "1 checks, 1 queries"],
+    };
+    for (const [name, [files, want]] of Object.entries(present)) {
+      expect.soft(scan(files), name).toBe(0);
+      expect.soft(told(files), name).toEqual([want]);
+    }
+    const absent: Record<string, [Record<string, string>, number]> = {
+      "no flag": [gate(deny(`!${MEMBER}`)), 0],
+      "a second check needs no exception": [gate(`${P3} if (${flagged}) ${T3}; if (!${MEMBER}) ${T3}; ${E3}`), 0],
+      "a second middleware needs no exception": [twoSteps, 0],
+      "the row reports": [gate(deny(`${flagged} && input.force`)), 1],
+      "the flag alone": [gate(deny(`!${FLAG}`)), 1],
+      "no query behind the check": [{ "src/server/trpc.ts": gate(deny(flagged))["src/server/trpc.ts"]! }, 0],
+    };
+    for (const [name, [files, findings]] of Object.entries(absent)) {
+      expect.soft(scan(files), name).toBe(findings);
+      expect.soft(told(files), name).toEqual([]);
+    }
+  });
+
+  it("states the administrator exception in fixed text, with counts and no name from the target (GitLab #2214)", () => {
+    const files = gate(deny(`!${MEMBER} && !ctx.session.user.isSuperAdmin`));
+    const [row, ...rest] = run(files);
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({ id: ADMIN_ROW, severity: "Info", confidence: "N/A", coverageClass: "method-limit", location: "(repo-wide)" });
+    expect(row!.title).toBe("1 membership check credited although a platform-administrator flag lets a caller through");
+    expect(row!.evidence).toBe("1 membership check was credited although it lets a caller who is not a member through when a platform-administrator flag is set on the signed-in user's own session record. On that basis 1 Prisma query that filters by `id` alone is not reported as a finding. Confirm that the flag marks an administrator of the whole platform and not an administrator of one tenant: this check cannot tell the two apart.");
+    for (const name of ["isSuperAdmin", "projectId", "src/", "protectedProjectProcedure"]) expect(JSON.stringify(row)).not.toContain(name);
+    // A target the wrapper gate withholds still says it: the withheld count leaves the credited queries out.
+    const gated = run({ ...files, "package.json": JSON.stringify({ dependencies: { zenstack: "^2.0.0" } }) });
+    expect(gated.map((f) => f.id)).toEqual(["M1-WRAPPER-00", ADMIN_ROW]);
+    expect(gated[0]!.evidence).toContain("0 call sites");
   });
 
   // Langfuse's organization middleware (web/src/server/api/trpc.ts @ 0ca8994) lets a platform

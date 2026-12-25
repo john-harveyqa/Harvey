@@ -1,6 +1,6 @@
 {
- "sha256": "a1f8660546ad899a2a2b50a678ecfbbd94797cb23a7b5b34c62d970f2febd8f9",
- "registryProjectionSha256": "b09ae01b555d17b83543546c456651c854848d5aa21f45a2c181973b6c977a41",
- "seal": "660063d4c878c750f0a33fe66bbdc5e4cef86caf3c7c4a36113e18cbe3e675d4",
- "movedBy": "GitLab#3445 (branch feature/sweep-3445-m8-planted-examples): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main 9983377ed4's sources and with this branch's. mutation:no-test-suite is now scored by planted project trees. 321 producers before and after, none added or removed; exemptions 79 to 78 (exemption:unscored:mutation:no-test-suite removed). mutation:no-test-suite moved in its 2 finding families and exemptionId, now exemption:scored-outside-gates:M8, which gains the producer and both families. The same 2 familyCoverage rows moved from the removed exemption to that one. exemption:unscored:mutation:no-coverage moved reason, provenance and owner (GitLab#3586, and the corrected 2 of 12 of GitLab#3558); exemption:unscored:mutation:dry-run-failure moved provenance and owner. The registry projection did not move."
+ "sha256": "3b0b6a4545077264aa9e7e4ef1ec21c44fe713da6b57bda41a1a4bd58d7d2ef8",
+ "registryProjectionSha256": "89cfce9568fcc55f4035768df29715c1134c5727de776cc4970caee9a9e8ae10",
+ "seal": "70dc06dd42889b86e09acbe89251ea00be43a4be2b39c3c744be4724d8815e2e",
+ "movedBy": "GitLab#2214 (branch claude/sweep-2214-membership-reader): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with 4afcc5bc's sources and with this commit's. One family added: mechanical:structural-ast:prisma-tenant-scope gains the coverage-disclosure family of M1-ADMIN-FLAG-00, covered at the validate-calibration venue by the producer's existing corpus ids; disclosure families move 72 to 73 and finding families stay 438. The producer's other 2 families, and the 2 venues and 2 familyCoverage rows that name them, change only in the id pattern, which now lists that id. No producer, exemption or corpus id moved."
 }

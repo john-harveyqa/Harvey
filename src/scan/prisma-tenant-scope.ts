@@ -1002,11 +1002,14 @@ function insideNestedFunction(n: ts.Node, fn: ts.Node): boolean {
 // Which keys a condition proves (GitLab #2214). `keys`: these, ANY_INPUT_KEY standing for every key.
 // `any`: a key one part proves; `all`: a key every part proves. `call`: the keys a call to the
 // module-level helper `call` proves, known once ProcedureResolver has found that helper; `value` is
-// what the helper must return for the literal it was compared with to mean anything.
+// what the helper must return for the literal it was compared with to mean anything. `admin`: `but`,
+// for every caller except one the session marks as the platform's administrator; its text is where the
+// condition stands.
 type Proof =
   | { keys: readonly string[] }
   | { any: readonly Proof[] }
   | { all: readonly Proof[] }
+  | { admin: string; but: Proof }
   | { call: string; args: readonly ArgShape[]; awaited: boolean; value?: ReadValue };
 // What a call site hands a helper in one argument: the signed-in caller, an input key, or an object
 // literal of those.
@@ -1038,13 +1041,21 @@ function allOf(parts: readonly Proof[]): Proof {
   return kept.find(isNothing) ?? (kept.length === 0 ? EVERY_KEY : kept.length === 1 ? kept[0]! : { all: kept });
 }
 // Whether `proof` proves `key`. A `const` read twice is one shared part, so each part is judged once.
-function proves(proof: Proof, key: string, call: (c: Extract<Proof, { call: string }>) => boolean, seen = new Map<Proof, boolean>()): boolean {
+// `exception`: whether a check that lets a platform administrator through still counts.
+function proves(proof: Proof, key: string, call: (c: Extract<Proof, { call: string }>) => boolean, exception = true, seen = new Map<Proof, boolean>()): boolean {
   let r = seen.get(proof);
   if (r === undefined) {
-    r = "keys" in proof ? checksKey(proof.keys, key) : "any" in proof ? proof.any.some((p) => proves(p, key, call, seen)) : "all" in proof ? proof.all.every((p) => proves(p, key, call, seen)) : call(proof);
+    r = "keys" in proof ? checksKey(proof.keys, key) : "any" in proof ? proof.any.some((p) => proves(p, key, call, exception, seen)) : "all" in proof ? proof.all.every((p) => proves(p, key, call, exception, seen)) : "admin" in proof ? exception && proves(proof.but, key, call, exception, seen) : call(proof);
     seen.set(proof, r);
   }
   return r;
+}
+// Where the parts of `proof` stand that prove a key only with the exception (`counts`).
+function exceptionsIn(proof: Proof, counts: (p: Proof) => boolean, into: Set<string>, seen = new Set<Proof>()): void {
+  if (seen.has(proof) || !counts(proof)) return;
+  seen.add(proof);
+  if ("admin" in proof) into.add(proof.admin);
+  else if ("any" in proof || "all" in proof) for (const p of "any" in proof ? proof.any : proof.all) exceptionsIn(p, counts, into, seen);
 }
 
 // What one argument gives at a helper's parameter slot: `0.user.id` is member `user`, then `id`, of
@@ -1192,8 +1203,10 @@ function compares(op: ts.SyntaxKind, a: unknown, b: unknown): boolean {
 // only whom BOTH sides deny, and `!` swaps the two. So `!member && flag` proves nothing: a non-member
 // without the flag passes. One conjunct is set aside, `!ctx.session.user.admin` (platformAdmin): it
 // lets through only an account the session itself marks as the platform's administrator, as Langfuse's
-// organization middleware does. The flag is session data, never the request's. The exception is that
-// function and its one call in `denies`: without the call, such a conjunct proves nothing.
+// organization middleware does. The flag is session data, never the request's. The operator kept the
+// exception on 2026-12-25 on condition that the client is told: M1-ADMIN-FLAG-00 counts the checks and
+// the queries it credited. It is that function and its one call in `denies`; without the call, such a
+// conjunct proves nothing.
 function membershipProof(fn: ts.FunctionLikeDeclaration): Proof {
   return reader(fn, false).throwing();
 }
@@ -1861,7 +1874,8 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
       const sides = [e.left, e.right];
       if ((e.operatorToken.kind === K.BarBarToken) !== negated) return anyOf(sides.map((x) => denies(x, negated, depth + 1)));
       const judged = sides.filter((x) => !platformAdmin(x, negated));
-      return judged.length === 0 ? NOTHING : allOf(judged.map((x) => denies(x, negated, depth + 1)));
+      const but = judged.length === 0 ? NOTHING : allOf(judged.map((x) => denies(x, negated, depth + 1)));
+      return judged.length === sides.length || isNothing(but) ? but : { admin: `${e.getSourceFile().fileName}:${e.getStart()}`, but };
     }
     // A helper's own `return false`: falsy whoever calls. A middleware's constant condition is no check.
     const constant = (x: ts.Expression): Proof | undefined => {
@@ -2000,7 +2014,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
       if (visited.has(p)) return;
       visited.add(p);
       if ("keys" in p) for (const k of p.keys) candidates.add(k);
-      else if (!("call" in p)) for (const q of "any" in p ? p.any : p.all) collect(q);
+      else if ("any" in p || "all" in p) for (const q of "any" in p ? p.any : p.all) collect(q);
     };
     collect(falsy);
     candidates.delete(ANY_INPUT_KEY);
@@ -2201,7 +2215,7 @@ interface SharedImport {
 }
 
 class ProcedureResolver {
-  readonly #summaries = new Map<string, ModuleSummary | undefined>();
+  readonly #summaries: Map<string, ModuleSummary | undefined>;
   readonly #procedures = new Map<string, Resolution>();
   readonly #revisits = new Map<string, Resolution>();
   readonly #shared = new Map<string, SharedImport>();
@@ -2229,8 +2243,19 @@ class ProcedureResolver {
     readonly aliasSource: () => PathAlias[],
     readonly parseFile: (file: SourceInput) => ts.SourceFile,
     readonly counters: { steps: number },
+    // `exception`: whether a check that lets a platform administrator through counts. `exceptions`:
+    // where the ones that counted stand.
+    readonly exception = true,
+    readonly exceptions = new Set<string>(),
+    summaries = new Map<string, ModuleSummary | undefined>(),
   ) {
+    this.#summaries = summaries;
     this.#paths = new Set(files.map((f) => f.path));
+  }
+
+  // A resolver over the same modules that has answered nothing yet.
+  fresh(exception: boolean): ProcedureResolver {
+    return new ProcedureResolver(this.files, this.aliasSource, this.parseFile, this.counters, exception, new Set(), this.#summaries);
   }
 
   remember(path: string, summary: ModuleSummary | undefined): void {
@@ -2287,10 +2312,13 @@ class ProcedureResolver {
   // Whether `proof`, read in the module `path`, checks membership of `key`: a helper it calls is looked
   // up as that module names it.
   proves(path: string, proof: Proof, key: string): boolean {
-    return proves(proof, key, (c) => {
+    const call = (c: Extract<Proof, { call: string }>): boolean => {
       const h = this.#helper(path, c.call);
       return h !== undefined && helperProves(h, c, key);
-    });
+    };
+    if (!proves(proof, key, call, this.exception)) return false;
+    if (this.exception && !proves(proof, key, call, false)) exceptionsIn(proof, (p) => proves(p, key, call) && !proves(p, key, call, false), this.exceptions);
+    return true;
   }
 
   // GitLab #2214: the membership helper the name means in `path`, its own or an imported one. Not
@@ -2758,6 +2786,35 @@ function wrapperDisclosure(signals: string[], withheld: Finding[]): Finding {
   };
 }
 
+// GitLab #2214, operator ruling 2026-12-25: a membership check that lets a platform administrator
+// through is credited, and the client is told how many were and how many queries that cleared. Counts
+// only. No row when the exception cleared nothing.
+function administratorFlagDisclosure(checks: number, queries: number): Finding[] {
+  if (queries === 0) return [];
+  const s = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+  return [
+    {
+      id: "M1-ADMIN-FLAG-00",
+      title: `${s(checks, "membership check", "membership checks")} credited although a platform-administrator flag lets a caller through`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Multi-tenant isolation",
+      taxonomy: "Coverage — membership check credited with a platform-administrator exception",
+      // The detector ran and read the check; what the flag means is a limit of reading code.
+      coverageClass: "method-limit",
+      location: "(repo-wide)",
+      status: "Open",
+      evidence: `${s(checks, "membership check was", "membership checks were")} credited although ${checks === 1 ? "it lets" : "they let"} a caller who is not a member through when a platform-administrator flag is set on the signed-in user's own session record. On that basis ${s(queries, "Prisma query that filters", "Prisma queries that filter")} by \`id\` alone ${queries === 1 ? "is" : "are"} not reported as a finding. Confirm that the flag marks an administrator of the whole platform and not an administrator of one tenant: this check cannot tell the two apart.`,
+      impact: "If the flag marks an administrator of one tenant, that account can pass the membership check for every other tenant and read or change its rows through these queries.",
+      fix: "Confirm who can set the flag and what it grants. If it is given to an administrator of one tenant, remove it from the membership check, or compare the tenant it applies to with the tenant the request names.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    },
+  ];
+}
+
 // `pathAliases`: the scan's own path-alias inventory (the registry passes the shared context's);
 // without it the aliases are read from the tsconfig/jsconfig files among `files`. `counters` is
 // test instrumentation: the work done, the parses made per file, and (when `walks` is given) the
@@ -2785,14 +2842,28 @@ export function detectPrismaTenantScopeFindings(
       resolver.remember(f.path, summary);
       return detectFile(f.path, sf, counters);
     });
+  const resolution = (p: NonNullable<Candidate["procedure"]>, by: ProcedureResolver): Resolution => {
+    if (p.uses.some((u) => ("proof" in u ? by.proves(p.path, u.proof, p.key) : !p.local && by.middleware(p.path, u.name, p.key)))) return "verified";
+    return p.local ? "unknown" : by.procedure(p.path, p.name, p.key);
+  };
+  const cleared: NonNullable<Candidate["procedure"]>[] = [];
   const matches = candidates.flatMap((c): Finding[] => {
     const p = c.procedure;
     if (p === undefined) return [c.finding];
-    if (p.uses.some((u) => ("proof" in u ? resolver.proves(p.path, u.proof, p.key) : !p.local && resolver.middleware(p.path, u.name, p.key)))) return [];
-    const r = p.local ? "unknown" : resolver.procedure(p.path, p.name, p.key);
-    if (r === "verified") return [];
+    const r = resolution(p, resolver);
+    if (r === "verified") {
+      cleared.push(p);
+      return [];
+    }
     return [{ ...c.finding, evidence: `${c.finding.evidence}${procedureNote(p, r === "bare" && p.uses.length === 0 && !p.other)}` }];
   });
+  // The queries only the administrator exception cleared, and then the checks it did so by: a check of
+  // that kind beside one that needs no exception is not counted.
+  const plain = resolver.exceptions.size > 0 ? resolver.fresh(false) : undefined;
+  const excepted = plain ? cleared.filter((p) => resolution(p, plain) !== "verified") : [];
+  const counting = resolver.fresh(true);
+  for (const p of excepted) resolution(p, counting);
+  const disclosed = administratorFlagDisclosure(counting.exceptions.size, excepted.length);
   const signals = tenantScopingWrapperSignals(files);
-  return signals.length > 0 ? [wrapperDisclosure(signals, matches)] : matches;
+  return [...(signals.length > 0 ? [wrapperDisclosure(signals, matches)] : matches), ...disclosed];
 }
