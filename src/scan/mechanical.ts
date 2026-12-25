@@ -6,10 +6,9 @@
 // CLI: `tools/harvey-tsx src/cli/scan.ts --mechanical --dir <path> [--bundle <path>]`
 
 import { createHash } from "node:crypto";
-import { basename, join, sep } from "node:path";
+import { basename, sep } from "node:path";
 import { CONFIG_FILE, SOURCE_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
-import { statSafe } from "../fs-walk.js";
 import type { SecretVerificationTier } from "./secrets.js";
 import { auditedFolderSpellings, resolveAuditedFolder, WITHHELD_LOCATION } from "./common.js";
 import { assertOsvExecution, type OsvAssessment, type OsvExecutionReceipt, type OsvScanResult } from "./dependencies.js";
@@ -210,7 +209,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
       namespace: "mechanical-context/target-relative-posix-paths/v1",
       // The context's path inventory includes directories; match its regular-file predicate
       // without rewalking or restricting admission to the text/extension-specific inventories.
-      admitted: population(context.paths.filter((path) => statSafe(join(context.identity.root, path))?.isFile())),
+      admitted: population(context.paths.filter((path) => context.admittedFileSize(path) !== undefined)),
       productJsTs: population(context.productSourceFiles
         .filter((file) => SOURCE_FILE.test(file.path) && !CONFIG_FILE.test(basename(file.path)))
         .map((file) => file.path)),

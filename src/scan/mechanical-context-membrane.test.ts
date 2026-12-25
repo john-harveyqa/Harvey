@@ -23,7 +23,7 @@ import { runRegisteredDependencyDetectors } from "./mechanical-dependency-regist
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
 import { MECHANICAL_REGISTRY, validateMechanicalEngineRegistry } from "./mechanical-engine-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
-import { LEGACY_ROOT_GRANTS, LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
+import { LEGACY_ROOT_GRANTS, LEGACY_ROOT_PREPARATIONS, LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { encodedTargetPath } from "./target-path-identity.js";
 import type { Finding } from "../findings.js";
 
@@ -160,6 +160,20 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
     expect(problems[0]).toMatch(/^src\/scan\/mechanical-configuration-registry\.ts:\d+: a producer is invoked outside context\.asProducer/);
   });
 
+  // GitLab #2117: phase preparation asks for the root inside a scope named after its function.
+  const STATE_SCOPE = 'input.context.asPreparation("fn:dependencyState", LEGACY_ROOT_PREPARATIONS.has("fn:dependencyState"), () => dependencyState(input, stage))';
+  it.each([
+    ["the call of a preparation function is not wrapped", STATE_SCOPE, "dependencyState(input, stage)", `${DEPENDENCY_REGISTRY_FILE}#fn:dependencyState: phase preparation asks for the target root outside context.asPreparation("fn:dependencyState", ...)`],
+    ["a preparation's scope around its own grant is removed", 'return context.asPreparation("fn:observeOsvInputs", LEGACY_ROOT_PREPARATIONS.has("fn:observeOsvInputs"), () => {', "return [undefined].map(() => {", `${DEPENDENCY_REGISTRY_FILE}#fn:observeOsvInputs: phase preparation asks for the target root outside context.asPreparation("fn:observeOsvInputs", ...)`],
+    ["the scope is named after another function", STATE_SCOPE, STATE_SCOPE.replaceAll("fn:dependencyState", "fn:buildNestedSupply"), "asPreparation is not named `fn:<function>` after the function it sits in or the one call it wraps"],
+    ["the scope wraps more than the one call", STATE_SCOPE, STATE_SCOPE.replace("() => dependencyState(input, stage)", "() => { return dependencyState(input, stage); }"), "asPreparation is not named `fn:<function>` after the function it sits in or the one call it wraps"],
+    ["the grant is decided by anything but the declared list", STATE_SCOPE, STATE_SCOPE.replace('LEGACY_ROOT_PREPARATIONS.has("fn:dependencyState")', "true"), 'asPreparation decides the root grant with `true`; it is LEGACY_ROOT_PREPARATIONS.has("fn:dependencyState")'],
+  ])("fails when %s", (_name, from, to, problem) => {
+    const problems = validateContextMembrane(repoRoot, withSource(DEPENDENCY_REGISTRY_FILE, (text) => text.replace(from, to)));
+    expect(problems.length).toBeGreaterThan(0);
+    expect(problems.join("\n")).toContain(problem);
+  });
+
   it("fails when the orchestrator passes a phase the scan directory beside the context", () => {
     const read = withSource(MECHANICAL_ORCHESTRATOR_FILE, (text) => text.replace("runRegisteredConfigurationDetectors({ context, tenancyOverride })", "runRegisteredConfigurationDetectors({ context, scanDir, tenancyOverride } as never)"));
     const problems = validateContextMembrane(repoRoot, read);
@@ -290,7 +304,9 @@ describe("GitLab #1143: the context refuses the target root to a producer that i
     });
   });
 
-  it("keeps an asynchronous producer's refusal until it settles, and refuses a second producer meanwhile", async () => {
+  // GitLab #2117: the scope is kept per asynchronous call chain. As one field of the context it made a
+  // read outside any producer, and a second producer, fail while an asynchronous producer was pending.
+  it("keeps an asynchronous producer's refusal to its own work: a read outside it and a second producer are answered for themselves meanwhile", async () => {
     const root = mkdtempSync(join(tmpdir(), "harvey-membrane-async-"));
     const context = new MechanicalScanContext(root);
     try {
@@ -299,14 +315,46 @@ describe("GitLab #1143: the context refuses the target root to a producer that i
         await new Promise<void>((resolve) => { release = resolve; });
         return context.legacyAdapterRoot();
       });
-      expect(() => context.asProducer("lockfile-presence", true, () => context.legacyAdapterRoot())).toThrow("lockfile-presence: producer started while dependency-typosquat is still running");
+      expect(context.legacyAdapterRoot()).toBe(root);
+      expect(context.asProducer("lockfile-presence", true, () => context.legacyAdapterRoot())).toBe(root);
+      expect(() => context.asProducer("counter-race", false, () => context.identity.root)).toThrow("counter-race: producer asked for the target root (identity.root)");
+      const declared = context.asProducer("lockfile-presence", true, async () => {
+        await Promise.resolve();
+        return context.legacyAdapterRoot();
+      });
       release();
       await expect(running).rejects.toThrow("dependency-typosquat: producer asked for the target root (legacyAdapterRoot)");
-      expect(context.asProducer("lockfile-presence", true, () => context.legacyAdapterRoot())).toBe(root);
+      await expect(declared).resolves.toBe(root);
+      expect(context.rootAccesses()).toEqual(["(outside a producer)|legacyAdapterRoot", "lockfile-presence|legacyAdapterRoot"]);
     } finally {
       context.dispose();
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("refuses a scope entered from inside a producer, so no producer borrows a declared adapter's grant", () => {
+    withContext((context) => {
+      expect(() => context.asProducer("counter-race", false, () => context.asProducer("lockfile-presence", true, () => context.legacyAdapterRoot())))
+        .toThrow("lockfile-presence: producer started inside counter-race on this scan context");
+      expect(() => context.asProducer("counter-race", false, () => context.asPreparation("fn:dependencyState", true, () => context.legacyAdapterRoot())))
+        .toThrow("fn:dependencyState: preparation started inside counter-race on this scan context");
+      expect(() => context.asPreparation("fn:dependencyState", true, () => context.asProducer("counter-race", false, () => undefined)))
+        .toThrow("counter-race: producer started inside fn:dependencyState on this scan context");
+      expect(context.rootAccesses()).toEqual([]);
+    });
+  });
+
+  it("holds phase preparation to its name: an undeclared one is refused, a declared one is recorded, and the inner name answers", () => {
+    withContext((context, root) => {
+      expect(() => context.asPreparation("fn:supplyPopulation", false, () => context.legacyAdapterRoot()))
+        .toThrow("fn:supplyPopulation: preparation asked for the target root (legacyAdapterRoot) but is not a declared legacy root adapter");
+      expect(context.asPreparation("fn:dependencyState", true, () => context.legacyAdapterRoot())).toBe(root);
+      expect(context.asPreparation("fn:dependencyState", true, () => context.asPreparation("fn:buildNestedSupply", true, () => context.legacyAdapterRoot()))).toBe(root);
+      expect(() => context.asPreparation("fn:dependencyState", true, () => context.asPreparation("fn:supplyPopulation", false, () => context.identity.root)))
+        .toThrow("fn:supplyPopulation: preparation asked for the target root (identity.root)");
+      expect(context.rootAccesses()).toEqual(["fn:buildNestedSupply|legacyAdapterRoot", "fn:dependencyState|legacyAdapterRoot"]);
+      expect(context.producerScopes()).toEqual([]);
+    });
   });
 });
 
@@ -428,9 +476,13 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
     }
   });
 
-  // The declared list, held by what ran. Three declared producers are not exercised by this run, each
-  // for the reason given; if one of them is seen after all, the allowance is stale and this fails too.
+  // The declared list, held by what ran. Some declared producers and preparations are not exercised by
+  // this run, each for the reason given; if one of them is seen after all, the allowance is stale and this fails too.
   const NOT_EXERCISED_HERE: Readonly<Record<string, string>> = {
+    "fn:observeOsvInputs": "the OSV observation spawns the osv-scanner binary and is not run in this file",
+    "fn:runRegisteredDependencyDetectors": "asks for the root only to validate a completed OSV assessment, which needs the osv-scanner binary",
+    "fn:runRegisteredSemgrepEngines": "the Semgrep phase spawns the semgrep binary and is not run in this file",
+    "fn:nestedCuratedRoots": "asks for the root only for a lockfile or manifest below the scanned root; the calibration run below has both and requires the access",
     "osv-advisories": "asks for the root only with a completed OSV assessment, which needs the osv-scanner binary",
     "semgrep-and-companion-config": "the Semgrep phase spawns the semgrep binary and is not run in this file",
     "secrets-history-bundle": "the secrets phase spawns gitleaks and TruffleHog and is not run in this file",
@@ -438,11 +490,10 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
 
   it("every producer that took the root at run time is a declared adapter, and every declared adapter this run exercises took it", async () => {
     const { rootAccesses } = await measured();
-    for (const producer of Object.keys(NOT_EXERCISED_HERE)) expect(LEGACY_ROOT_PRODUCERS.has(producer), producer).toBe(true);
-    expect(rootAccesses).toEqual([
-      "(outside a producer)|legacyAdapterRoot",
-      ...[...LEGACY_ROOT_PRODUCERS].filter((producer) => !(producer in NOT_EXERCISED_HERE)).map((producer) => `${producer}|legacyAdapterRoot`),
-    ].sort());
+    const declared = [...LEGACY_ROOT_PREPARATIONS, ...LEGACY_ROOT_PRODUCERS];
+    for (const owner of Object.keys(NOT_EXERCISED_HERE)) expect(declared, owner).toContain(owner);
+    // GitLab #2117: phase preparation is recorded under its declared name, so nothing here is "(outside a producer)".
+    expect(rootAccesses).toEqual(declared.filter((owner) => !(owner in NOT_EXERCISED_HERE)).map((owner) => `${owner}|legacyAdapterRoot`).sort());
   });
 
   it("every configuration, dependency and structural producer ran inside context.asProducer", async () => {
@@ -559,8 +610,8 @@ describe("GitLab #2117: what the in-process producers open, measured on the cali
 
   it("hands the root to the declared adapters and to no other producer", async () => {
     const { rootAccesses } = await measured();
-    const declared = new Set(["(outside a producer)", ...LEGACY_ROOT_PRODUCERS]);
+    const declared = new Set([...LEGACY_ROOT_PREPARATIONS, ...LEGACY_ROOT_PRODUCERS]);
     expect(rootAccesses.map((access) => access.split("|")[0]).filter((who) => !declared.has(who!))).toEqual([]);
-    expect(rootAccesses).toContain("lockfile-presence|legacyAdapterRoot");
+    expect(rootAccesses).toEqual(expect.arrayContaining(["lockfile-presence|legacyAdapterRoot", "fn:dependencyState|legacyAdapterRoot", "fn:nestedCuratedRoots|legacyAdapterRoot", "fn:buildNestedSupply|legacyAdapterRoot"]));
   });
 });

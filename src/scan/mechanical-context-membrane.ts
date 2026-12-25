@@ -22,10 +22,15 @@
 // passes no `scanDir` or `dir` identifier to a phase; and no structural implementation file
 // imports a filesystem or process module.
 //
+// Phase preparation (code of a registry file that runs outside a producer callback, such as
+// dependencyState) runs inside context.asPreparation under the `fn:` name its rows are declared by
+// (GitLab #2117): the context refuses the root to one that is not declared and records each access
+// against that name, and this module holds every such grant to its scope. The scopes are kept per
+// asynchronous call chain, so a read outside any scope is never taken for a pending producer's.
+//
 // What neither part holds (carried on GitLab #2117):
-// - Code of a registry file that runs outside a producer callback (phase preparation such as
-//   dependencyState) is held by the static spelling rules only; at run time its access is recorded
-//   as "(outside a producer)" and allowed.
+// - A read of the root outside every scope (the session's identity check, a direct caller of the
+//   context) is recorded as "(outside a producer)" and allowed.
 // - A producer that is not run on the planted target and takes the root from its implementation
 //   file is refused when a scan runs it, not in the light suite.
 // - A directory carried inside a named type an input refers to (not an inline one), returned by a
@@ -183,10 +188,69 @@ function inputProblems(registryFile: string, source: ts.SourceFile, seenInputStr
         problems.push(`${registryFile}:${line()}: asProducer decides the root grant with \`${decision}\`; ${rootFree ? `${rootFree.producer} is always refused (\`false\`)` : "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"}`);
       }
     }
+    // Phase preparation enters a scope under the name its root grants are declared by, and that name is the function
+    // the scope runs: the call sits in that function, or it wraps one call of it.
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "asPreparation") {
+      const owner = preparationOwner(node);
+      const decision = node.arguments[1]?.getText(source).replace(/\s+/g, "") ?? "(none)";
+      if (owner === undefined || !(ownerOf(node) === owner || wrappedPreparation(node) === owner)) {
+        problems.push(`${registryFile}:${line()}: asPreparation is not named \`fn:<function>\` after the function it sits in or the one call it wraps, so its accesses cannot be held to that function's declared rows`);
+      } else if (decision !== `LEGACY_ROOT_PREPARATIONS.has(${JSON.stringify(owner)})`) {
+        problems.push(`${registryFile}:${line()}: asPreparation decides the root grant with \`${decision}\`; it is LEGACY_ROOT_PREPARATIONS.has(${JSON.stringify(owner)})`);
+      }
+    }
     ts.forEachChild(node, visit);
   };
   visit(source);
   return problems;
+}
+
+/** The `fn:<name>` literal an asPreparation call is named by. */
+function preparationOwner(call: ts.CallExpression): string | undefined {
+  const name = call.arguments[0];
+  return name && ts.isStringLiteralLike(name) && /^fn:\w+$/.test(name.text) ? name.text : undefined;
+}
+
+/** `fn:<name>` when the scope's callback is `() => name(...)` and nothing else. */
+function wrappedPreparation(call: ts.CallExpression): string | undefined {
+  const run = call.arguments[2];
+  return run && ts.isArrowFunction(run) && ts.isCallExpression(run.body) && ts.isIdentifier(run.body.expression) ? `fn:${run.body.expression.text}` : undefined;
+}
+
+/**
+ * GitLab #2117: a root grant declared for phase preparation (a `fn:` row that names no producer) is asked for
+ * inside context.asPreparation under that name, so the context records it against the declared row and refuses
+ * a preparation that is not declared. Either the grant sits inside the scope, or every call of its function does.
+ */
+function preparationProblems(registryFile: string, source: ts.SourceFile, declared: readonly LegacyRootGrant[]): string[] {
+  const preparations = new Set(declared.filter((grant) => grant.registryFile === registryFile && grant.owner.startsWith("fn:") && grant.producer === undefined).map((grant) => grant.owner));
+  const calls = new Map<string, { wrapped: number; bare: number }>();
+  const grants: ts.CallExpression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && preparations.has(`fn:${node.expression.text}`)) {
+      const owner = `fn:${node.expression.text}`;
+      const scope = ts.isArrowFunction(node.parent) && node.parent.body === node && ts.isCallExpression(node.parent.parent) ? node.parent.parent : undefined;
+      const wrapped = scope !== undefined && ts.isPropertyAccessExpression(scope.expression) && scope.expression.name.text === "asPreparation" && preparationOwner(scope) === owner;
+      const count = calls.get(owner) ?? { wrapped: 0, bare: 0 };
+      calls.set(owner, wrapped ? { ...count, wrapped: count.wrapped + 1 } : { ...count, bare: count.bare + 1 });
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "legacyAdapterRoot" && preparations.has(ownerOf(node))) grants.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  const problems = new Set<string>();
+  for (const grant of grants) {
+    const owner = ownerOf(grant);
+    let inside = false;
+    for (let current: ts.Node | undefined = grant.parent; current && !inside; current = current.parent) {
+      inside = ts.isCallExpression(current) && ts.isPropertyAccessExpression(current.expression) && current.expression.name.text === "asPreparation" && preparationOwner(current) === owner;
+    }
+    const count = calls.get(owner);
+    if (!inside && !(count !== undefined && count.wrapped > 0 && count.bare === 0)) {
+      problems.add(`${registryFile}#${owner}: phase preparation asks for the target root outside context.asPreparation(${JSON.stringify(owner)}, ...), so the context cannot hold it to its declared rows`);
+    }
+  }
+  return [...problems];
 }
 
 function orchestratorProblems(source: ts.SourceFile): string[] {
@@ -230,7 +294,10 @@ function filesystemImports(file: string, text: string): string[] {
 export function validateContextMembrane(repoRoot: string, read: (file: string) => string = (file) => readFileSync(join(repoRoot, file), "utf8"), declared: readonly LegacyRootGrant[] = LEGACY_ROOT_GRANTS): string[] {
   const problems: string[] = [];
   const seenInputStrings = new Set<string>();
-  for (const registryFile of PHASE_REGISTRY_FILES) problems.push(...inputProblems(registryFile, parse(registryFile, read(registryFile)), seenInputStrings));
+  for (const registryFile of PHASE_REGISTRY_FILES) {
+    const source = parse(registryFile, read(registryFile));
+    problems.push(...inputProblems(registryFile, source, seenInputStrings), ...preparationProblems(registryFile, source, declared));
+  }
   for (const key of Object.keys(DECLARED_INPUT_STRINGS)) if (!seenInputStrings.has(key)) problems.push(`${key}: declared text field is no longer a field of that input; remove its row`);
   problems.push(...orchestratorProblems(parse(MECHANICAL_ORCHESTRATOR_FILE, read(MECHANICAL_ORCHESTRATOR_FILE))));
   const discovered = discoverLegacyRootGrants(read);

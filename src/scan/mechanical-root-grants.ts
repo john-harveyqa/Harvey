@@ -9,7 +9,7 @@
  * registry definition, or `fn:<name>` for a function of the registry file. `consumer` is the
  * function the root is passed to, or `binding:<name>` when it is kept in a local. `producer` names
  * the producer whose invocation a `fn:` row runs inside; a `fn:` row without one is phase-level
- * preparation that runs outside any producer.
+ * preparation, which runs inside context.asPreparation under that `fn:` name.
  */
 export interface LegacyRootGrant {
   registryFile: string;
@@ -40,6 +40,9 @@ export const LEGACY_ROOT_GRANTS: readonly LegacyRootGrant[] = Object.freeze([
   { registryFile: "src/scan/mechanical-semgrep-registry.ts", owner: "fn:runSemgrepEngine", consumer: "binding:scanDir", producer: "semgrep-and-companion-config" },
   { registryFile: "src/scan/mechanical-semgrep-registry.ts", owner: "fn:runRegisteredSemgrepEngines", consumer: "examinedSemgrepPaths" },
 ]);
+
+/** The phase preparations the context hands the root to (`fn:` rows that run inside no producer); every other preparation is refused. */
+export const LEGACY_ROOT_PREPARATIONS: ReadonlySet<string> = new Set(LEGACY_ROOT_GRANTS.flatMap((grant) => grant.owner.startsWith("fn:") && grant.producer === undefined ? [grant.owner] : []));
 
 /** The producers the context hands the root to while they run; every other producer is refused. */
 export const LEGACY_ROOT_PRODUCERS: ReadonlySet<string> = new Set(LEGACY_ROOT_GRANTS.flatMap((grant) => grant.producer ?? (grant.owner.startsWith("fn:") ? [] : grant.owner)));
