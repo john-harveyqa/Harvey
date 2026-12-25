@@ -1,4 +1,7 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -24,6 +27,12 @@ import {
   invalidManifestFinding,
   invalidManifestModuleRecord,
   isPlaceholderSpec,
+  isCensusTestFile,
+  isSuiteTestFile,
+  scriptLabel,
+  testSelection,
+  testSelectionGapModuleRecord,
+  testSelectionGapReason,
   mutationNotRunModuleRecord,
   mutationCommandFailureReason,
   mutationExecutionFailureReason,
@@ -2047,5 +2056,170 @@ describe("wideDirectoryDisclosure (GitLab #1440)", () => {
   it("words one folder as one, and is undefined when none was left out", () => {
     expect(wideDirectoryDisclosure([{ path: "./", reason }])!.note).toBe("Not assessed: 1 folder wider than the per-directory enumeration bound (./) was left out of the copy, so the source files and tests beneath it were not examined by mutation testing (M8-WIDE-00).");
     expect(wideDirectoryDisclosure([])).toBeUndefined();
+  });
+});
+
+describe("the one definition of a test file (#3612)", () => {
+  it.each(["test/pay.js", "tests/unit/pay.ts", "__tests__/pay.js", "src/pay.test.ts", "pay.spec.mjs", "packages/a/test/pay.cjs"])("counts %s", (path) => {
+    expect(isSuiteTestFile(path)).toBe(true);
+  });
+
+  it.each(["src/pay.js", "test/data.json", "tests/types.d.ts", "contest/pay.js", "latest/pay.js"])("does not count %s", (path) => {
+    expect(isSuiteTestFile(path)).toBe(false);
+  });
+
+  it.each([
+    ["test/pay.js", "it('adds', () => {});\n", true],
+    ["tests/pay.js", "assert.equal(add(1, 2), 3);\n", true],
+    ["test/setup.js", "process.env.TZ = 'UTC';\n", false],
+    ["test/factory.js", "export const ok = (s) => /@/.test(s);\n", false],
+    ["app/test/page.tsx", "export default function Page() { return <main />; }\n", false],
+    ["test/always.js", "assert(true);\n", false],
+    ["src/pay.test.js", "", true],
+    ["__tests__/pay.js", "", true],
+    ["test/tap.js", "const tap = require('tap');\ntap.test('adds', (t) => { t.equal(a, 1); });\n", true],
+    ["test/tape.js", "const tape = require('tape');\ntape('adds', (t) => { t.equal(a, 1); });\n", true],
+    ["test/named.mjs", "import { test as check } from 'node:test';\ncheck('adds', () => { t.ok(a); });\n", true],
+    ["test/regex.js", "export const no = (re) => re.test('abc');\n", false],
+    ["test/setup.js", "import { vi } from 'vitest';\nvi.mock('./db', () => ({}));\n", false],
+    ["test/table.js", "it.each\x60\n a\n $\x7b1\x7d\n\x60('adds', () => {});\n", true],
+  ])("census verdict on %s holding %j", (path, text, counted) => {
+    expect(isCensusTestFile(path, text)).toBe(counted);
+  });
+
+  it("reports a gap when test folder files load a runner and none is read as a test", () => {
+    const unread = [{ path: "test/math.js", text: "const t = require('tap');\nt.equal(add(1, 2), 3);\n" }];
+    const none = { namedBy: [], choosesFiles: false };
+    expect(testSelectionGapReason(none, [], unread)).toContain("load");
+    expect(testSelectionGapReason(none, [], [{ path: "test/factory.js", text: "export const b = 2;\n" }])).toBeUndefined();
+    expect(testSelectionGapReason(none, [{ path: "src/smoke.test.js", text: "it('x', () => expect(true).toBe(true));\n" }], unread)).toBeUndefined();
+  });
+
+  it("does not call a plain assertion script in test/ a placeholder, and still calls a constant one that", () => {
+    const harness = { scripts: { test: "node test/pay.js" } };
+    const verdict = (text: string) => detectNoTestSuite(harness, false, [{ path: "test/pay.js", text }]).missing;
+    expect(verdict("assert(add(1, 2) === 3);\n")).toBe(false);
+    expect(verdict("assert(true);\n")).toBe(true);
+    expect(verdict("module.exports = {};\n")).toBe(true);
+  });
+});
+
+describe("test settings that choose files (#3612)", () => {
+  const vitest = (test: string) => ({ scripts: { test }, devDependencies: { vitest: "1.0.0" } });
+  const gap = (pkg: Parameters<typeof testSelection>[0], files: { path: string; text?: string }[] = [], counted: { path: string; text: string }[] = []) => testSelectionGapReason(testSelection(pkg, files), counted);
+
+  it.each([
+    ["a runner configuration", vitest("vitest run"), [{ path: "vitest.config.js", text: "export default {};" }]],
+    ["a vite configuration with a test block", vitest("vitest run"), [{ path: "vite.config.ts", text: "export default { test: {} };" }]],
+    ["package.json runner settings", { jest: { testMatch: ["checks/**"] } } as object, []],
+    ["a script naming files", vitest("mocha 'checks/*.js'"), []],
+    ["a script naming a configuration", vitest("jest --config ./e2e.json"), []],
+    ["node's runner given files", vitest("node --import tsx --test checks/*.ts"), []],
+  ] as const)("cannot say a suite is absent beside %s", (_name, pkg, files) => {
+    expect(gap(pkg, [...files])).toContain("not assessed, not absent");
+  });
+
+  it.each([
+    ["nothing but a runner script", vitest("vitest run"), []],
+    ["a vite configuration that says nothing about tests", vitest("vitest run"), [{ path: "vite.config.js", text: "export default { server: {} };" }]],
+    ["a script naming only the usual test folder", vitest("mocha 'test/**/*.js'"), []],
+    ["a script preloading a module", vitest("mocha --require ts-node/register"), []],
+    ["a lint step naming a folder", vitest("eslint src/ && vitest run"), []],
+    ["a configuration of an example inside the tree", vitest("vitest run"), [{ path: "examples/a/vitest.config.js", text: "export default {};" }]],
+    ["the runner's own program path", vitest("node --experimental-vm-modules node_modules/jest/bin/jest.js"), []],
+    ["a coverage folder", vitest("jest --coverage --coverageDirectory ./coverage"), []],
+    ["a report output file", vitest("vitest run --outputFile reports/junit.xml"), []],
+    ["a helper script beside a bare runner", { scripts: { test: "vitest run", "test:types": "node scripts/check-types.js" } }, []],
+    ["a positional after an option Harvey does not know", vitest("mocha --reporter-option output reports/out.xml"), []],
+    ["a redirect to a file", vitest("mocha > reports/out.txt"), []],
+    ["a mocha colour flag", vitest("mocha -c"), []],
+    ["a script too long to read", vitest(`mocha ${"'".repeat(100000)} checks/*.js`), []],
+    ["mocha ./test", vitest("mocha ./test"), []],
+    ["mocha --recursive ./test", vitest("mocha --recursive ./test"), []],
+    ["mocha src/tests", vitest("mocha src/tests"), []],
+    ["node's runner on ./test", vitest("node --test ./test"), []],
+    ["a test-or-spec brace glob", vitest("mocha 'src/**/*.{test,spec}.ts'"), []],
+    ["a --test belonging to a script", vitest("node scripts/build.js --test"), []],
+    ["an extension brace after a test ending", vitest("mocha \"src/**/*.test.{js,ts}\""), []],
+    ["a --spec naming the usual folder", vitest("mocha --spec ./test"), []],
+    ["a jest pattern over test files", vitest("jest --testMatch \"**/test/**/*.js\""), []],
+    ["the project folder itself", vitest("mocha ./"), []],
+  ] as const)("leaves the absent verdict beside %s", (_name, pkg, files) => {
+    expect(gap(pkg, [...files])).toBeUndefined();
+  });
+
+  it("keeps the placeholder verdict unless the settings choose files", () => {
+    const counted = [{ path: "test/setup.js", text: "globalThis.x = 1;\n" }];
+    const real = [{ path: "a.test.js", text: "it('a', () => { expect(add(1, 2)).toBe(3); });\n" }];
+    expect(gap(vitest("vitest run"), [{ path: "vitest.config.js", text: 'export default { test: { include: ["checks/**"] } };' }], real)).toBeUndefined();
+    expect(gap(vitest("vitest run"), [{ path: "vitest.config.js", text: "export default {};" }], counted)).toBeUndefined();
+    expect(gap(vitest("vitest run"), [{ path: "vitest.config.js", text: 'export default { test: { include: ["checks/**"] } };' }], counted)).toContain("test/setup.js");
+  });
+
+});
+
+// The command itself, for what only it prints: its stderr, its record and the falsifier it hands the reader.
+describe("the not-assessed record of the command (#3612)", () => {
+  const ROOT = fileURLToPath(new URL("../", import.meta.url));
+  const project = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-3612-cli-"));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    return dir;
+  };
+  const manifest = (scripts: Record<string, string>): string => JSON.stringify({ name: "p", scripts, devDependencies: { vitest: "1.0.0" } });
+  const INCLUDE = 'export default { test: { include: ["checks/**"] } };\n';
+
+  it("prints no control character from a script name or a test file name", () => {
+    const hostile = "\u001b]0;owned\u0007\n\u202e";
+    const dir = project({ "package.json": manifest({ test: "vitest run", [`test:${hostile}`]: "node --test checks/a.js" }), "vitest.config.js": INCLUDE, [`test/sm${"\u001b[2J\n"}oke.js`]: "it('x', () => { expect(true).toBe(true); });\n" });
+    try {
+      const out = join(dir, "m8.json");
+      const scope = join(dir, "scope.json");
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", dir, "--detect-only", "--out", out, "--scope-out", scope], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      const record = (JSON.parse(readFileSync(out, "utf8")) as { moduleRecord: { note: string } }).moduleRecord.note;
+      expect(record).toContain("only one placeholder test file (test/sm%1B%5B2J%0Aoke.js)");
+      for (const text of [run.stderr, record, readFileSync(scope, "utf8")]) {
+        expect(text).not.toContain("\u001b");
+        expect(text).not.toContain("\u202e");
+        expect(text).not.toContain("owned");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a falsifier that exits 1 while the census leaves the gap, and 0 once it counts a test", () => {
+    const dir = project({ "package.json": manifest({ test: "vitest run" }), "vitest.config.js": INCLUDE, "tsconfig.json": '{ "compilerOptions": { "outDir": "dist" } }\n', "tests/globals.d.ts": "declare const x: 1;\n", "dist/test/pay.js": "it('x', () => {});\n" });
+    try {
+      const exit = () => spawnSync("sh", ["-c", testSelectionGapModuleRecord("why").falsifier], { cwd: ROOT, env: { ...process.env, TARGET: dir } }).status;
+      expect(exit()).toBe(1);
+      mkdirSync(join(dir, "test"));
+      writeFileSync(join(dir, "test", "pay.js"), "it('x', () => { expect(add(1, 2)).toBe(3); });\n");
+      expect(exit()).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a gap for test folder files that load tap and hold no test it reads", () => {
+    const body = "const t = require('tap');\nt.equal(add(1, 2), 3);\n";
+    const dir = project({ "package.json": manifest({ test: "tap" }), "test/a.js": body, "test/b.js": body });
+    try {
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", dir, "--detect-only"], { cwd: ROOT, encoding: "utf8" });
+      expect(run.stdout).toContain("Not assessed, not absent: 2 files in a test folder (the first: test/a.js) load a test runner");
+      expect(run.stdout).not.toContain("M8-00");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes only a plain script name", () => {
+    expect(scriptLabel("test:unit-2")).toBe('the "test:unit-2" script');
+    expect(scriptLabel("test:\u001b[2J")).toBe("a test script");
+    expect(scriptLabel(`test:${"a".repeat(80)}`)).toBe("a test script");
   });
 });

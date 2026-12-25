@@ -732,6 +732,7 @@ export interface PackageJsonForTestDetection {
 const KNOWN_TEST_RUNNER_DEPS = ["vitest", "jest", "mocha", "ava", "tape", "jasmine", "karma", "cypress", "@japa/runner", "uvu", "tap"];
 // npm/pnpm init's default placeholder — present but not a real test suite.
 const PLACEHOLDER_TEST_SCRIPT = /Error: no test specified/;
+const TEST_SCRIPT_KEY = /^test(:|$)/;
 
 // #252: the boundary between "has a test suite" and "has a harness but no suite". A configured
 // runner with zero test files, or with a single spec that is itself a placeholder (no test cases,
@@ -772,11 +773,169 @@ export function isPlaceholderSpec(text: string): { placeholder: boolean; why?: s
   return { placeholder: false };
 }
 
-const TEST_FILE = /(\.(test|spec)\.[cm]?[jt]sx?$)/;
+const TEST_SUFFIX = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const TEST_LOCATION = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:__tests__|test|tests)\/)/;
 
-/** A file the test census counts: *.test.*, *.spec.*, or a script under __tests__/. */
+/** Named or placed as a test: the workspace planner keeps every such path out of its production sources. */
+export function inTestLocation(relPath: string): boolean {
+  return TEST_LOCATION.test(relPath);
+}
+
+/**
+ * The one definition of a test file (GitLab #3612), for the single-package census and the workspace planner: a script
+ * named *.test.* or *.spec.*, or one under __tests__/, test/ or tests/ (mocha's default layout needs no suffix).
+ */
 export function isSuiteTestFile(relPath: string): boolean {
-  return TEST_FILE.test(relPath.split("/").at(-1)!) || (/(^|\/)__tests__\//.test(relPath) && /\.[cm]?[jt]sx?$/.test(relPath));
+  return inTestLocation(relPath) && /\.[cm]?[jt]sx?$/.test(relPath) && !/\.d\.[cm]?ts$/.test(relPath);
+}
+
+const TEST_CASE_CALL = /(?<![.\w$])(?:it|test|fit|specify)(?:(?:\.\w+)*\s*\(|(?:\.\w+)*\.each\s*\x60)/;
+// A title and then more arguments: a regular expression's own test() takes one, so it is not read as a test case.
+const TITLE_ARGUMENT = String.raw`\s*\(\s*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\x60\\])*\x60)\s*,`;
+const DOTTED_TEST_CALL = new RegExp(String.raw`\.(?:it|test)(?:\.\w+)*${TITLE_ARGUMENT}`);
+const RUNNER_MODULE = String.raw`["'](?:${[...KNOWN_TEST_RUNNER_DEPS, "@jest/globals", "node:test"].join("|")})["']`;
+const RUNNER_IMPORT = new RegExp(String.raw`(?:\bfrom|\brequire\s*\(|\bimport\s*\(?)\s*${RUNNER_MODULE}`);
+const RUNNER_BINDINGS = [
+  String.raw`\bimport\s+(?:\*\s*as\s+)?(\w+)\s*(?:,\s*\{[^{}]*\}\s*)?from\s*${RUNNER_MODULE}`,
+  String.raw`\b(?:const|let|var|import)\s+(\w+)\s*=\s*require\s*\(\s*${RUNNER_MODULE}`,
+];
+const RUNNER_NAMED_LIST = String.raw`\{([^{}]*)\}\s*(?:from\s*|=\s*require\s*\(\s*)${RUNNER_MODULE}`;
+
+// A titled call to what the file loads from a runner under its own name: `tape("adds", …)`, `check("adds", …)`.
+function callsItsRunner(text: string): boolean {
+  const names = RUNNER_BINDINGS.flatMap((pattern) => [...text.matchAll(new RegExp(pattern, "g"))].map((m) => m[1]!));
+  for (const list of text.matchAll(new RegExp(RUNNER_NAMED_LIST, "g"))) names.push(...[...list[1]!.matchAll(/\b(?:test|it)\s*(?:\sas\s|:)\s*(\w+)/g)].map((m) => m[1]!));
+  return names.some((name) => new RegExp(String.raw`(?<![.\w$])${name}(?:\.(?:only|skip|serial|todo|concurrent|failing))?${TITLE_ARGUMENT}`).test(text));
+}
+const holdsTestCase = (text: string): boolean => TEST_CASE_CALL.test(text) || DOTTED_TEST_CALL.test(text) || callsItsRunner(text);
+const countedByFolderAlone = (path: string): boolean => !TEST_SUFFIX.test(path) && !/(^|\/)__tests__\//.test(path);
+const hasLiveAssertion = (text: string): boolean => assertionArgs(text).some((a) => !CONSTANT_ASSERTION_ARG.test(a));
+
+/**
+ * Whether the single-package census counts a file. One that only its test/ or tests/ folder makes a candidate also has to
+ * hold a test-case call or a non-constant assertion: those folders hold helpers, fixtures and route files too.
+ */
+export function isCensusTestFile(path: string, text: string): boolean {
+  return isSuiteTestFile(path) && (!countedByFolderAlone(path) || holdsTestCase(text) || hasLiveAssertion(text));
+}
+
+// A file counted for its folder alone can be a plain assertion script with no it()/test() call, which is not a placeholder.
+function isPlainAssertionScript(file: { path: string; text: string }): boolean {
+  return countedByFolderAlone(file.path) && hasLiveAssertion(file.text);
+}
+
+const RUNNER_CONFIG_NAME = /^(?:(?:vitest|jest)\.(?:config|workspace)(?:\.[\w-]+)?\.(?:[cm]?[jt]s|json)|(?:ava|playwright|cypress)\.config\.[cm]?[jt]s|karma\.conf\.[cm]?[jt]s|\.mocharc(?:\.(?:[cm]?js|jsonc?|ya?ml))?)$/;
+const VITE_CONFIG_NAME = /^vite\.config\.[cm]?[jt]s$/;
+// A vite config is a test runner's configuration only when it says something about tests.
+const VITE_TEST_BLOCK = /vitest|\btest\s*[:,}]/;
+const FILE_SELECTION_KEY = /\b(?:include|testMatch|testRegex|spec|spec_files|specPattern|testDir|roots|projects|files|workspace)\b/;
+const MANIFEST_RUNNER_KEYS = ["jest", "mocha", "ava"] as const;
+// What Harvey reads out of a test command, per program: the options that hand it settings or file names, and whether a
+// bare argument is a file or folder to run (jest's and vitest's only filter). Anything else is left unread.
+const RUNNER_ARGUMENTS: Readonly<Record<string, { selects: readonly string[]; positionals: boolean }>> = {
+  vitest: { selects: ["--config", "-c"], positionals: false },
+  jest: { selects: ["--config", "-c", "--testMatch", "--testRegex"], positionals: false },
+  mocha: { selects: ["--config"], positionals: true },
+  ava: { selects: ["--config"], positionals: true },
+  jasmine: { selects: ["--config"], positionals: true },
+  tap: { selects: [], positionals: true },
+  tape: { selects: [], positionals: true },
+  node: { selects: [], positionals: true },
+  tsx: { selects: [], positionals: true },
+};
+const BARE_RUNNER_FLAGS: ReadonlySet<string> = new Set(["--test", "--recursive", "--exit", "--bail", "-b", "--serial", "--verbose", "--forbid-only", "--spec", "run"]);
+const VALUE_RUNNER_FLAGS: ReadonlySet<string> = new Set(["--require", "-r", "--import", "--loader", "--reporter", "-R", "--timeout", "-t"]);
+const SCRIPT_READ_LIMIT = 4096;
+// An argument that names only places the census reads: a test folder, or files with a test or spec ending.
+const USUAL_FOLDER = /(?:^|\/)(?:test|tests|__tests__|\{(?:test|tests|__tests__)(?:,(?:test|tests|__tests__))*\})(?:\/|$)/;
+const USUAL_ENDING = /(?:\.(?:test|spec|\{(?:test|spec)(?:,(?:test|spec))*\})|\{\.(?:test|spec)(?:,\.(?:test|spec))*\})\.[^/]*$/;
+
+function namesOtherPlaces(word: string): boolean {
+  const place = word.replace(/^(?:\.\/)+/, "");
+  return place !== "" && place !== "." && /[*/]|\.[cm]?[jt]sx?$/.test(word) && !USUAL_FOLDER.test(place) && !USUAL_ENDING.test(place);
+}
+
+function segmentNamesTestFiles(segment: string): boolean {
+  const words = segment.trim().split(/\s+/).map((word) => word.replace(/["']/g, ""));
+  while (words[0] === "cross-env" || /^\w+=/.test(words[0] ?? "")) words.shift();
+  const [program, ...args] = words;
+  const known = program !== undefined && Object.hasOwn(RUNNER_ARGUMENTS, program) ? RUNNER_ARGUMENTS[program]! : undefined;
+  // node and tsx run whatever script they are given unless --test makes them a test runner.
+  if (!known || ((program === "node" || program === "tsx") && !nodeRunsTests(args))) return false;
+  let readable = known.positionals;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!.replace(/^--spec=/, "");
+    if (/[<>$()]/.test(word)) return false;
+    const [flag, inline] = word.split(/=(.*)/);
+    // A jest pattern that speaks of test or spec may name only what the census already reads.
+    if (known.selects.includes(flag!)) return !/^--test(?:Match|Regex)$/.test(flag!) || !/test|spec/i.test(inline ?? args[i + 1] ?? "test");
+    if (VALUE_RUNNER_FLAGS.has(word)) i++;
+    else if (word.startsWith("-") && !word.includes("=") && !BARE_RUNNER_FLAGS.has(word)) readable = false;
+    else if (readable && !word.startsWith("-") && !word.startsWith("!") && namesOtherPlaces(word)) return true;
+  }
+  return false;
+}
+
+// Whether the test command gives a runner settings, or files outside the places the census reads.
+function scriptNamesTestFiles(script: string): boolean {
+  return script.length <= SCRIPT_READ_LIMIT && script.split(/&&|\|\||[;|]/).some(segmentNamesTestFiles);
+}
+
+/** A project-chosen script name as it may be printed: quoted only when it is a plain identifier. */
+export function scriptLabel(name: string): string {
+  return /^[A-Za-z0-9:_-]{1,64}$/.test(name) ? `the "${name}" script` : "a test script";
+}
+
+/** What, beside the file names the census reads, may tell a test runner which files are tests (GitLab #3612). */
+interface TestSelection {
+  namedBy: string[];
+  choosesFiles: boolean;
+}
+
+// `rootFiles` are the files of the scanned folder; `text` is undefined for one that could not be read.
+export function testSelection(pkg: PackageJsonForTestDetection | undefined, rootFiles: readonly { path: string; text?: string }[]): TestSelection {
+  const namedBy: string[] = [];
+  let choosesFiles = false;
+  for (const { path, text } of rootFiles) {
+    const jasmine = path === "spec/support/jasmine.json";
+    if (!jasmine && (path.includes("/") || !(RUNNER_CONFIG_NAME.test(path) || (VITE_CONFIG_NAME.test(path) && (text === undefined || VITE_TEST_BLOCK.test(text)))))) continue;
+    namedBy.push(path);
+    choosesFiles ||= text === undefined || FILE_SELECTION_KEY.test(text);
+  }
+  for (const key of MANIFEST_RUNNER_KEYS) {
+    const value = (pkg as Record<string, unknown> | undefined)?.[key];
+    if (value === undefined) continue;
+    namedBy.push(`the "${key}" settings in package.json`);
+    choosesFiles ||= FILE_SELECTION_KEY.test(JSON.stringify(value));
+  }
+  const script: unknown = pkg?.scripts?.test;
+  if (typeof script === "string" && scriptNamesTestFiles(script)) {
+    namedBy.push(`${scriptLabel("test")} in package.json`);
+    choosesFiles = true;
+  }
+  return { namedBy, choosesFiles };
+}
+
+/**
+ * GitLab #3612: the reason to report a gap in place of "no automated test suite". With nothing counted, any runner
+ * configuration may collect files the census does not name as tests; with a lone placeholder, one that chooses files may.
+ */
+export function testSelectionGapReason(selection: TestSelection, testFiles: readonly { path: string; text: string }[], candidates: readonly { path: string; text: string }[] = []): string | undefined {
+  const lonePlaceholder = testFiles.length === 1 && isPlaceholderSpec(testFiles[0]!.text).placeholder;
+  // A test folder whose files load a runner, none of them read as a test: Harvey may be missing how they call it.
+  const unread = candidates.filter((file) => countedByFolderAlone(file.path) && RUNNER_IMPORT.test(file.text) && !isCensusTestFile(file.path, file.text));
+  if (unread.length && (testFiles.length === 0 || (lonePlaceholder && countedByFolderAlone(testFiles[0]!.path)))) {
+    return `${unread.length} file${unread.length === 1 ? "" : "s"} in a test folder (the first: ${encodedTargetPath(unread[0]!.path)}) load${unread.length === 1 ? "s" : ""} a test runner, and Harvey read no test in ${unread.length === 1 ? "it" : "them"}, so whether this project has an automated test suite is not assessed, not absent`;
+  }
+  if (!selection.namedBy.length || (testFiles.length > 0 && !(lonePlaceholder && selection.choosesFiles))) return undefined;
+  const counted = testFiles.length === 0 ? "no file Harvey recognises as a test" : `only one placeholder test file (${encodedTargetPath(testFiles[0]!.path)})`;
+  return `${selection.namedBy.join(", ")} may tell the test runner to run files that Harvey does not recognise as tests by their name or folder, and Harvey found ${counted}, so whether this project has an automated test suite is not assessed, not absent`;
+}
+
+export function testSelectionGapModuleRecord(reason: string): { status: "partial"; note: string; falsifier: string } {
+  // The census itself, so files it leaves out (declaration files, excluded folders) do not read as the gap being gone.
+  const falsifier = `out=$(pnpm --silent mutation-scan "$TARGET" --detect-only) || exit 127; case $out in *"Not assessed, not absent"*) exit 1;; esac`;
+  return { status: "partial", note: `Not assessed, not absent: ${reason}. No "no automated test suite" finding is raised. [MEASURED by the mutation scan's count of test files; falsifier, run in Harvey's folder with TARGET set to the scanned folder: ${falsifier}]`, falsifier };
 }
 
 // `testFiles` is the census of the target's actual test files (isSuiteTestFile). Omit it to get the pre-#252 harness-only detection (used by unit
@@ -822,7 +981,7 @@ export function detectNoTestSuite(
     if (testFiles.length === 1) {
       const only = testFiles[0]!;
       const verdict = isPlaceholderSpec(only.text);
-      if (verdict.placeholder) {
+      if (verdict.placeholder && !isPlainAssertionScript(only)) {
         if (censusGap) return { missing: false, censusIncomplete: true, reason: censusGapReason(unreadableTestPaths.length) };
         return { missing: true, reason: `the harness's ONLY test file (${only.path}) is a placeholder/smoke spec: ${verdict.why} — a single placeholder counts as suite absent (#252)` };
       }
@@ -921,8 +1080,6 @@ interface RootWorkspaceTestSuite {
   root: string;
   reason: string;
 }
-
-const TEST_SCRIPT_KEY = /^test(:|$)/;
 
 function ancestorTestSuite(a: AncestorTestSignals): string | undefined {
   if (a.hasVitestWorkspaceConfig) return "a vitest workspace/projects config";
@@ -1521,6 +1678,12 @@ export function noTestRunnerReason(pkg: PackageJsonForTestDetection | undefined,
 // The Node options that take their value as the next word, so `node --import tsx --test` is not read as running a file `tsx`.
 const NODE_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set(["--import", "--require", "-r", "--loader", "--experimental-loader", "--conditions", "-C", "--env-file", "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern", "--test-concurrency", "--test-timeout", "--test-shard"]);
 
+// Whether the words after `node` make it a test runner: `--test` before the first bare word.
+function nodeRunsTests(words: readonly string[]): boolean {
+  const mode = words.findIndex((word, i) => word === "--test" || (!word.startsWith("-") && !NODE_OPTIONS_WITH_VALUE.has(words[i - 1] ?? "")));
+  return words[mode] === "--test";
+}
+
 /**
  * GitLab #3312: whether scripts.test is a node:test suite Stryker's command runner can judge by exit code alone. Stryker
  * runs that one command per mutant on instrumented source, so only a script that is `node --test` and nothing else is
@@ -1536,8 +1699,7 @@ function nodeTestScript(pkg: PackageJsonForTestDetection | undefined): "driven" 
   if (/[&|;`\n]/.test(script)) return { notDriven: "the script holds more than one command, and Stryker would run all of them for every mutant and read only the last exit code" };
   if (all[program] !== "node" || !all.slice(0, program).every((word, i) => (i === 0 && word === "cross-env") || /^\w+=/.test(word))) return { notDriven: "the script starts it through a program other than `node`" };
   const words = all.slice(program + 1);
-  const mode = words.findIndex((word, i) => word === "--test" || (!word.startsWith("-") && !NODE_OPTIONS_WITH_VALUE.has(words[i - 1] ?? "")));
-  if (words[mode] !== "--test") return undefined;
+  if (!nodeRunsTests(words)) return undefined;
   if (words.some((word) => word.startsWith("--watch"))) return { notDriven: "the script runs it in watch mode, which does not end" };
   const hook = ["pretest", "posttest"].find((name) => pkg?.scripts?.[name]);
   if (hook) return { notDriven: `package.json declares a \`${hook}\` script, which npm would run again for every mutant` };

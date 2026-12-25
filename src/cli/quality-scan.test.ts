@@ -183,14 +183,18 @@ describe("quality-scan CLI — the M4 gap reason a client reads (#2253, #2265)",
         writeFileSync(join(repo, name), text);
       }
       const output = join(fixture, "findings.json");
-      const stderr = await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "30", "--out", output], REPO_ROOT);
+      const counts = join(fixture, "counts.json");
+      const stderr = await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "30", "--out", output, "--counts-out", counts], REPO_ROOT);
       const emitted = JSON.parse(readFileSync(output, "utf8")) as Finding[];
       const m4Runner = AUDIT_RUNNERS.find((runner) => runner.module === "M4")!;
       const others = AUDIT_MODULES.filter((module) => module !== "M4").map((module): ModuleRunner => ({ module, producers: [], run: () => ({ status: "ran", detail: `ran ${module}` }) }));
       const env = { connected: false, dynamic: false, llm: false };
       const result = await runAudit([...others, m4Runner], {
         targetDir: repo, env, exists: existsSync, isGitRepoRoot: () => true, detectOrm: () => "unknown",
-        exec: async () => ({ ok: true, output: readFileSync(output, "utf8"), stderr }),
+        exec: async (_command, argv) => {
+          writeFileSync(argv[argv.indexOf("--counts-out") + 1]!, readFileSync(counts));
+          return { ok: true, output: readFileSync(output, "utf8"), stderr };
+        },
       } as RunContext);
       const document = assembleEngagementDocument(result.recorded, env, result.findings, meta);
       const m4 = result.recorded.find((row) => row.module === "M4")!;
@@ -416,7 +420,7 @@ describe("quality-scan CLI — context-aware product inventory (#2132)", () => {
     }
     const scopePath = join(fixture, "scope.json");
     const outPath = join(fixture, "findings.json");
-    const stderr = await spawnCli("node_modules/.bin/tsx", [CLI, repo, "--degraded-knip-reason", "Explicit source-only receipt control without target dependency installation.", "--scope-out", scopePath, "--out", outPath], REPO_ROOT);
+    const stderr = await spawnCli("node_modules/.bin/tsx", [CLI, repo, "--degraded-knip-reason", "Explicit source-only receipt control without target dependency installation.", "--scope-out", scopePath, "--out", outPath, "--counts-out", join(fixture, "counts.json")], REPO_ROOT);
     const findings = JSON.parse(readFileSync(outPath, "utf8")) as Finding[];
     const receipt = readCorpusScannerScope(scopePath, "quality-scan");
     if (receipt.observation.scanner !== "quality-scan") throw new Error("expected quality receipt");
@@ -455,7 +459,10 @@ describe("quality-scan CLI — context-aware product inventory (#2132)", () => {
         expect(receipt.observation.zeroSourceDisposition!.reason).toContain("external-src");
         const assessment = await AUDIT_RUNNERS.find((runner) => runner.module === "M4")!.run({
           targetDir: repo, env: { connected: false, dynamic: false, llm: false }, exists: existsSync,
-          exec: async () => ({ ok: true, output: readFileSync(outPath, "utf8"), stderr }),
+          exec: async (_command, argv) => {
+            writeFileSync(argv[argv.indexOf("--counts-out") + 1]!, readFileSync(join(fixture, "counts.json")));
+            return { ok: true, output: readFileSync(outPath, "utf8"), stderr };
+          },
         });
         expect(assessment).toMatchObject({
           kind: "not-assessed", reason: expect.stringContaining(findings.find((finding) => finding.id === "M4-99")!.evidence),
@@ -4253,18 +4260,20 @@ describe("quality-scan CLI — M4 and M5 on a target with no JavaScript or TypeS
     dirs.push(repo, capture);
     for (const [rel, text] of Object.entries(TREES[tree]!)) write(repo, rel, text);
     // The M4 and M5 runners each start the same quality-scan; the first run's output stands for both.
-    const scans = new Map<string, { result: Awaited<ReturnType<typeof probeExec>>; out: string }>();
+    const scans = new Map<string, { result: Awaited<ReturnType<typeof probeExec>>; out: string; counts: string }>();
     const exec: RunContext["exec"] = async (command, argv, options) => {
       if (argv[0] !== "quality-scan") return probeExec(command, argv, { ...options, cwd: REPO_ROOT });
       const at = argv.indexOf("--out");
       const out = argv[at + 1]!;
+      const counts = argv[argv.indexOf("--counts-out") + 1]!;
       const seen = scans.get(argv[1]!);
       if (seen) {
         writeFileSync(out, readFileSync(seen.out));
+        writeFileSync(counts, readFileSync(seen.counts));
         return seen.result;
       }
       const result = await probeExec(command, argv, { ...options, cwd: REPO_ROOT });
-      scans.set(argv[1]!, { result, out });
+      scans.set(argv[1]!, { result, out, counts });
       return result;
     };
     const ctx: RunContext = {

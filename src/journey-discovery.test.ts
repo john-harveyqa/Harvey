@@ -17,9 +17,10 @@ vi.mock("./fs-walk.js", async (importOriginal) => {
 });
 
 import { discoverJourneyInventory } from "./journey-discovery.js";
-import { serializeJourneyInventoryV1, validateJourneyInventoryV1 } from "./journey-schema.js";
+import { serializeJourneyInventoryV2, validateJourneyInventoryV2 } from "./journey-schema.js";
 
 const VITEST_BROWSER_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "journey-run", "vitest-browser");
+const PARAMETRISED_FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "journey-parametrised");
 
 describe("candidate journey discovery", () => {
   let root: string;
@@ -130,7 +131,7 @@ describe("candidate journey discovery", () => {
       expect.objectContaining({ kind: "ci-literal", scope: "ci", bin: "pnpm", args: ["exec", "playwright", "test", "--project", "chromium", "e2e/admin.spec.ts"] }),
     ]));
     expect(inventory.commands.some((command) => command.args.includes("unit"))).toBe(false);
-    const serialized = serializeJourneyInventoryV1(inventory);
+    const serialized = serializeJourneyInventoryV2(inventory);
     expect(serialized).not.toContain("ROOT_SECRET");
     expect(serialized).not.toContain("SCRIPT_SECRET");
     expect(serialized).not.toContain("BODY_MUST_NOT_SELECT_THIS");
@@ -138,7 +139,7 @@ describe("candidate journey discovery", () => {
     expect(serialized).not.toContain("ROUTE_SECRET");
     expect(serialized).not.toContain("CI_SECRET_VALUE");
     expect(serialized).not.toContain("CI_DYNAMIC_SECRET");
-    expect(validateJourneyInventoryV1(JSON.parse(serialized))).toEqual([]);
+    expect(validateJourneyInventoryV2(JSON.parse(serialized))).toEqual([]);
 
     directoryOrder.reverse = true;
     expect(discoverJourneyInventory(root)).toEqual(inventory);
@@ -175,7 +176,7 @@ describe("candidate journey discovery", () => {
       ["webdriverio", "webdriverio:script-only"],
     ]);
     expect(inventory.tests.map((test) => test.title).sort()).toEqual(["home", "login", "settings", "smoke"]);
-    expect(serializeJourneyInventoryV1(inventory)).not.toContain("opaque body");
+    expect(serializeJourneyInventoryV2(inventory)).not.toContain("opaque body");
 
     manifest(".", {
       name: "script-names-without-dependencies",
@@ -205,7 +206,7 @@ describe("candidate journey discovery", () => {
       status: "examined", subject: "tests", adapterId: "playwright", configFamilyId: "playwright:script-only", unitsExamined: 1,
       scope: expect.stringContaining("the Vitest Browser script-only suite"),
     }));
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(validateJourneyInventoryV2(inventory)).toEqual([]);
   });
 
   it("counts a test file for no suite when two configless adapters match it by directory alone, and says so", () => {
@@ -225,7 +226,7 @@ describe("candidate journey discovery", () => {
       status: "not-assessed", subject: "tests", reason: "ambiguous-test-owner", populationCount: 1, unitsExamined: 0,
       scope: "e2e/checkout.spec.ts (matched by Playwright, Vitest Browser)",
     }));
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(validateJourneyInventoryV2(inventory)).toEqual([]);
   });
 
   // GitLab #1729: a Vitest Browser project declares its browser provider package (playwright). The
@@ -245,7 +246,7 @@ describe("candidate journey discovery", () => {
       status: "examined", subject: "tests", adapterId: "playwright", configFamilyId: "playwright:script-only", unitsExamined: 1,
       scope: expect.stringContaining("the playwright package is a Vitest Browser provider"),
     }));
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(validateJourneyInventoryV2(inventory)).toEqual([]);
   });
 
   function copyVitestBrowserFixture(into: string): void {
@@ -280,7 +281,7 @@ describe("candidate journey discovery", () => {
       status: "not-assessed", subject: "tests", reason: "unowned-test-file", populationCount: 1, unitsExamined: 0,
       scope: expect.stringContaining("tests/sum.test.ts"),
     }));
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(validateJourneyInventoryV2(inventory)).toEqual([]);
   });
 
   it("does not assign a unit file to a plain Vitest config, whatever its include says, and says the patterns are not evaluated", () => {
@@ -292,7 +293,7 @@ describe("candidate journey discovery", () => {
     write("tests/unit/sum.test.ts", "it('adds', () => {});\n");
 
     const inventory = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(validateJourneyInventoryV2(inventory)).toEqual([]);
     expect(placesOf(inventory, "tests/unit/sum.test.ts")).toEqual(["unowned-test-file"]);
     const scope = inventory.observations.flatMap((row) => (row.status === "not-assessed" && row.reason === "unowned-test-file" ? [row.scope] : []));
     expect(scope).toEqual([expect.stringContaining("Vitest config include and exclude patterns are not evaluated")]);
@@ -312,7 +313,7 @@ describe("candidate journey discovery", () => {
     const playwright = inventory.suites.find((suite) => suite.adapterId === "playwright")!;
     expect(inventory.tests.filter((test) => test.suiteId === playwright.id).map((test) => test.title)).toEqual(["adds"]);
     expect(inventory.observations.filter((row) => row.status === "not-assessed" && row.reason === "unowned-test-file")).toEqual([]);
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(validateJourneyInventoryV2(inventory)).toEqual([]);
   });
 
   it("builds a valid inventory when the provider-only Playwright package has no candidate test file", () => {
@@ -322,7 +323,7 @@ describe("candidate journey discovery", () => {
     write("src/cart.browser.test.ts", "it('adds to cart', () => {});\n");
 
     const inventory = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(validateJourneyInventoryV2(inventory)).toEqual([]);
     expect(inventory.suites.map((suite) => suite.configFamilyId)).toEqual(["vitest-browser:config"]);
     expect(inventory.observations).toContainEqual(expect.objectContaining({ status: "not-assessed", reason: "absent-suite", adapterId: "playwright" }));
   });
@@ -335,7 +336,7 @@ describe("candidate journey discovery", () => {
     write("tests/sum.test.ts", "it('adds', () => {});\n");
 
     const inventory = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(validateJourneyInventoryV2(inventory)).toEqual([]);
     expect(inventory.suites.map((suite) => suite.adapterId).sort()).toEqual(["vitest-browser", "webdriverio"]);
     for (const path of ["e2e/checkout.browser.test.ts", "tests/sum.test.ts"]) expect(placesOf(inventory, path), path).toHaveLength(1);
     expect(placesOf(inventory, "tests/sum.test.ts")).toEqual(["suite"]);
@@ -370,7 +371,7 @@ describe("candidate journey discovery", () => {
     write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
     write("tests/sum.test.ts", "it('adds', () => {});\n");
     const provider = discoverJourneyInventory(root);
-    expect(validateJourneyInventoryV1(provider)).toEqual([]);
+    expect(validateJourneyInventoryV2(provider)).toEqual([]);
     expect(provider.suites.map((suite) => suite.adapterId)).toEqual(["vitest-browser"]);
     expect(placesOf(provider, "tests/sum.test.ts")).toEqual(["unowned-test-file"]);
 
@@ -408,7 +409,7 @@ describe("candidate journey discovery", () => {
     expect(both.suites.map((suite) => suite.adapterId).sort()).toEqual(["playwright", "vitest-browser"]);
     expect(titlesBy("playwright")).toEqual(["home loads"]);
     expect(titlesBy("vitest-browser")).toEqual(["checks out"]);
-    expect(validateJourneyInventoryV1(both)).toEqual([]);
+    expect(validateJourneyInventoryV2(both)).toEqual([]);
   });
 
   it("links Playwright tests only to projects whose static testMatch includes the file", () => {
@@ -448,11 +449,11 @@ describe("candidate journey discovery", () => {
     expect(inventory.commands.filter((command) => command.scope === "focused")).toEqual([
       expect.objectContaining({ bin, args: expectedArgs }),
     ]);
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(validateJourneyInventoryV2(inventory)).toEqual([]);
     const wrong = structuredClone(inventory);
     const focused = wrong.commands.find((command) => command.scope === "focused")!;
     focused.args = bin === "npm" ? focused.args.filter((arg) => arg !== "--") : [...focused.args.slice(0, 2), "--", ...focused.args.slice(2)];
-    expect(validateJourneyInventoryV1(wrong).some((problem) => problem.includes("forwarding shape"))).toBe(true);
+    expect(validateJourneyInventoryV2(wrong).some((problem) => problem.includes("forwarding shape"))).toBe(true);
   });
 
   it("counts generated, malformed, dynamic, unreadable, unsupported, missing-script, and zero-test states", () => {
@@ -495,6 +496,108 @@ describe("candidate journey discovery", () => {
     expect(present.observations.some((row) => row.status === "not-assessed" && row.reason === "absent-suite" && row.adapterId === "playwright")).toBe(false);
   });
 
+  // GitLab #1918. Operator ruling 2026-11-18: one inventory row per parametrised source call.
+  describe("parametrised tests", () => {
+    const literal = (titlePath: string[]) => ({ titlePath });
+    const computed = (titlePath: string[], titlePieces: string[][]) => ({ titlePath, parametrised: { form: "computed-title", titlePieces } });
+    const each = (titlePath: string[], titlePieces: string[][]) => ({ titlePath, parametrised: { form: "each", titlePieces } });
+    // The loop form and the suite-in-a-loop form, which every adapter's framework can write.
+    const mochaRows = [
+      literal(["checkout", "literal title"]),
+      computed(["checkout", "adds ${n}"], [["checkout"], ["adds ", ""]]),
+      computed(["checkout", "as ${role}", "opens the dashboard"], [["checkout"], ["as ", ""], ["opens the dashboard"]]),
+    ];
+    const ADAPTERS = [
+      {
+        adapter: "playwright", fixture: "playwright.spec.ts.txt", spec: "e2e/parametrised.spec.ts", script: { "test:e2e": "playwright test" },
+        config: ["playwright.config.ts", `export default defineConfig({ testDir: "./e2e" });`],
+        rows: [
+          literal(["literal title"]),
+          computed(["adds ${n}"], [["adds ", ""]]),
+          computed(["as ${role}", "opens the dashboard"], [["as ", ""], ["opens the dashboard"]]),
+          literal(["annotations are not tests", "runs once"]),
+        ],
+      },
+      {
+        adapter: "cypress", fixture: "cypress.cy.ts.txt", spec: "cypress/e2e/parametrised.cy.ts", script: { "test:cypress": "cypress run" },
+        config: ["cypress.config.ts", `export default defineConfig({ e2e: { specPattern: "cypress/e2e/**/*.cy.ts" } });`], rows: mochaRows,
+      },
+      {
+        adapter: "webdriverio", fixture: "webdriverio.e2e.ts.txt", spec: "test/specs/parametrised.e2e.ts", script: { "wdio:e2e": "wdio run ./wdio.conf.ts" },
+        config: ["wdio.conf.ts", `export const config = { specs: ["./test/specs/**/*.e2e.ts"], capabilities: [{ browserName: "chrome" }] };`], rows: mochaRows,
+      },
+      {
+        adapter: "vitest-browser", fixture: "vitest-browser.browser.test.ts.txt", spec: "browser/parametrised.browser.test.ts", script: { "test:browser": "vitest --browser" },
+        config: ["vitest.config.ts", `export default defineConfig({ test: { browser: { enabled: true, instances: [{ browser: "chromium" }] }, include: ["browser/**/*.browser.test.ts"] } });`],
+        rows: [
+          literal(["checkout", "literal title"]),
+          computed(["checkout", "adds ${n}"], [["checkout"], ["adds ", ""]]),
+          each(["checkout", "doubles %i"], [["checkout"], ["doubles ", ""]]),
+          each(["checkout", "row $a sums to $sum"], [["checkout"], ["row ", " sums to ", ""]]),
+          each(["checkout", "tagged $a then $b"], [["checkout"], ["tagged ", " then ", ""]]),
+          literal(["checkout", "runs under a condition"]),
+          each(["as %s", "opens the dashboard"], [["as ", ""], ["opens the dashboard"]]),
+        ],
+      },
+    ] as const;
+
+    it.each(ADAPTERS)("$adapter: lists one row per source call for each parametrised form, and leaves literal and non-test calls as they were", ({ adapter, fixture, spec, script, config, rows }) => {
+      manifest(".", { name: "parametrised", packageManager: "npm@11.5.1", scripts: script });
+      write("package-lock.json", "{}\n");
+      write(config[0], config[1]);
+      write(spec, readFileSync(join(PARAMETRISED_FIXTURES, fixture), "utf8"));
+
+      const inventory = discoverJourneyInventory(root);
+      expect(inventory.suites.map((suite) => suite.adapterId)).toEqual([adapter]);
+      const byTitle = (a: { titlePath: readonly string[] }, b: { titlePath: readonly string[] }) => a.titlePath.join("\0").localeCompare(b.titlePath.join("\0"));
+      // toEqual, not toMatchObject: a literal row must carry no `parametrised` field at all.
+      expect(inventory.tests.map((test) => ({ titlePath: test.titlePath, ...(test.parametrised ? { parametrised: test.parametrised } : {}) })).sort(byTitle))
+        .toEqual([...rows].sort(byTitle));
+      for (const test of inventory.tests) {
+        expect(test.title).toBe(test.titlePath.at(-1));
+        expect(test.location.path).toBe(spec);
+        expect(test.evidence).toEqual([expect.objectContaining({ kind: "test-source", path: spec, line: test.location.line })]);
+      }
+      expect(inventory.observations.find((row) => row.subject === "tests")).toMatchObject({ status: "examined", unitsExamined: rows.length });
+      expect(inventory.schemaVersion).toBe(2);
+      expect(validateJourneyInventoryV2(JSON.parse(serializeJourneyInventoryV2(inventory)))).toEqual([]);
+    });
+
+    it("keeps two calls that write the same computed title as two rows, each at its own source position", () => {
+      manifest(".", { name: "twins", packageManager: "npm@11.5.1", scripts: { "test:e2e": "playwright test" } });
+      write("package-lock.json", "{}\n");
+      write("playwright.config.ts", `export default defineConfig({ testDir: "./e2e" });`);
+      write("e2e/twins.spec.ts", "for (const n of [1, 2]) test(`case ${n}`, () => {});\nfor (const n of [3, 4]) test(`case ${n}`, () => {});\n");
+      const inventory = discoverJourneyInventory(root);
+      expect(inventory.tests.map((test) => [test.title, test.location.line]).sort()).toEqual([["case ${n}", 1], ["case ${n}", 2]]);
+      expect(new Set(inventory.tests.map((test) => test.id)).size).toBe(2);
+      expect(validateJourneyInventoryV2(inventory)).toEqual([]);
+    });
+
+    it("the validator holds a parametrised row to its pieces, its form and an identity that includes its position", () => {
+      manifest(".", { name: "held", packageManager: "npm@11.5.1", scripts: { "test:e2e": "playwright test" } });
+      write("package-lock.json", "{}\n");
+      write("playwright.config.ts", `export default defineConfig({ testDir: "./e2e" });`);
+      write("e2e/held.spec.ts", "test.describe('group', () => { for (const n of [1, 2]) test(`case ${n}`, () => {}); });\n");
+      const inventory = discoverJourneyInventory(root);
+      expect(inventory.tests).toHaveLength(1);
+      const mutated = (change: (test: Record<string, unknown>) => void): string[] => {
+        const copy = structuredClone(inventory);
+        change(copy.tests[0] as unknown as Record<string, unknown>);
+        return validateJourneyInventoryV2(copy);
+      };
+      expect(mutated((test) => { test.parametrised = { form: "computed-title", titlePieces: [["case ", ""]] }; })).toContain("inventory.tests[0].parametrised.titlePieces: expected one entry per titlePath segment");
+      expect(mutated((test) => { test.parametrised = { form: "computed-title", titlePieces: [["group"], ["case ${n}"]] }; })).toContain("inventory.tests[0].parametrised.titlePieces: a computed title has at least one generated part");
+      expect(mutated((test) => { test.parametrised = { form: "computed-title", titlePieces: [["Group"], ["case ", ""]] }; })).toContain("inventory.tests[0].parametrised.titlePieces: a literal segment must equal its titlePath segment");
+      expect(mutated((test) => { test.parametrised = { form: "loop", titlePieces: [["group"], ["case ", ""]] }; })).toContain("inventory.tests[0].parametrised.form: expected each or computed-title");
+      expect(mutated((test) => { test.parametrised = { form: "each", titlePieces: [["group"], []] }; })).toContain("inventory.tests[0].parametrised.titlePieces: expected one non-empty string array per title segment");
+      // Without the field the row claims a literal identity, which is not the one discovery gave it.
+      expect(mutated((test) => { delete test.parametrised; })).toContain("inventory.tests[0].id: unstable or invalid test identity");
+      expect(mutated((test) => { (test.location as { line: number }).line += 1; })).toContain("inventory.tests[0].id: unstable or invalid test identity");
+      expect(validateJourneyInventoryV2({ ...inventory, schemaVersion: 1 })).toContain("inventory.schemaVersion: expected 2");
+    });
+  });
+
   it("rejects reordered populations, duplicate identities, extra schema fields, and promoted criticality", () => {
     manifest(".", { name: "schema", packageManager: "pnpm@11.1.3", scripts: { e2e: "playwright test" } });
     write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
@@ -504,18 +607,18 @@ describe("candidate journey discovery", () => {
 
     const reordered = structuredClone(inventory);
     reordered.registry.configFamilyIds.reverse();
-    expect(validateJourneyInventoryV1(reordered)).toContain("inventory.registry.configFamilyIds: values must be unique and sorted");
+    expect(validateJourneyInventoryV2(reordered)).toContain("inventory.registry.configFamilyIds: values must be unique and sorted");
 
     const duplicated = structuredClone(inventory);
     duplicated.tests.push(structuredClone(duplicated.tests[0]!));
-    expect(validateJourneyInventoryV1(duplicated)).toContain("inventory.tests: ids must be unique and sorted");
+    expect(validateJourneyInventoryV2(duplicated)).toContain("inventory.tests: ids must be unique and sorted");
 
     const promoted = structuredClone(inventory) as unknown as { suites: { criticality: string }[] };
     promoted.suites[0]!.criticality = "critical";
-    expect(validateJourneyInventoryV1(promoted)).toContain("inventory.suites[0].criticality: inferred journeys must remain unconfirmed");
+    expect(validateJourneyInventoryV2(promoted)).toContain("inventory.suites[0].criticality: inferred journeys must remain unconfirmed");
 
     const extended = { ...structuredClone(inventory), secretDump: "must not be accepted" };
-    expect(validateJourneyInventoryV1(extended)).toContain("inventory: unexpected field secretDump");
-    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(validateJourneyInventoryV2(extended)).toContain("inventory: unexpected field secretDump");
+    expect(validateJourneyInventoryV2(inventory)).toEqual([]);
   });
 });

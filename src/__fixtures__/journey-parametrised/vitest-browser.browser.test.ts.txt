@@ -1,0 +1,33 @@
+import { describe, expect, it, test } from 'vitest';
+
+describe('checkout', () => {
+  it('literal title', () => { expect(1).toBe(1); });
+
+  for (const n of [1, 2]) {
+    it(`adds ${n}`, () => {
+      expect(n + 0).toBe(n);
+    });
+  }
+
+  it.each([1, 2])('doubles %i', (n) => {
+    expect(n * 2).toBe(n + n);
+  });
+
+  test.each([{ a: 1, sum: 2 }, { a: 2, sum: 4 }])('row $a sums to $sum', ({ a, sum }) => {
+    expect(a + a).toBe(sum);
+  });
+
+  test.concurrent.each`
+    a    | b
+    ${1} | ${2}
+    ${3} | ${4}
+  `('tagged $a then $b', ({ a, b }) => {
+    expect(a).toBeLessThan(b);
+  });
+
+  it.skipIf(false)('runs under a condition', () => { expect(true).toBe(true); });
+});
+
+describe.each(['owner', 'guest'])('as %s', (role) => {
+  it('opens the dashboard', () => { expect(role).toBeTruthy(); });
+});

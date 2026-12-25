@@ -395,6 +395,7 @@ describe("population contract of this repository (#1906, GitLab #1688)", () => {
   it("rejects an inventory that describes another tree, naming every missing registry, row and venue", () => {
     const problems = populationProblems(repository().committed());
     expect(problems).toContain("#1853 external-corpus schema members differ from EXTERNAL_CORPUS");
+    expect(problems).toContain("src/scan/corpus-baseline-schema.ts#registry-import-boundary:runtime:node:fs: the corpus registry's import graph has no row for the loader's own file read");
     expect(problems).toContain("CORPUS imported/spread entries differ from CORPUS");
     expect(problems).toContain("SEMANTIC_CORPUS members differ from SEMANTIC_CORPUS");
     expect(problems).toContain("trufflehog captured-output rows: 0, expected 2");
@@ -406,5 +407,108 @@ describe("population contract of this repository (#1906, GitLab #1688)", () => {
   it("names a .github venue that is not on the reviewed list (#2721)", () => {
     const problems = populationProblems(repository({ ".github/workflows/old.yml": "jobs:\n  evidence:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo proof\n" }).committed());
     expect(problems).toContain(".github venues differ from the reviewed list: have [.github/workflows/old.yml], expected [.github/actions/prepare/action.yml, .github/dependabot.yml, .github/pull_request_template.md, .github/workflows/acceptance-selftest.yml, .github/workflows/acceptance.yml, .github/workflows/ci.yml, .github/workflows/coverage-light.yml, .github/workflows/dependabot-automerge.yml, .github/workflows/epic-builder-web.yml, .github/workflows/freshness.yml, .github/workflows/main-ci-watch.yml, .github/workflows/osv-staleness.yml, .github/workflows/semantic-freshness.yml, .github/workflows/semgrep-fixture-drift.yml, .github/workflows/site-smoke.yml]");
+  });
+});
+
+// GitLab #2078: a corpus baseline is a row of src/scan/corpus-baselines/<slug>.json, and the registry in
+// src/scan/external-corpus.ts keeps the pin. The adapter also generates the census of a base revision
+// from before that, where the registry literal carried every target's `modules`.
+describe("external-corpus baselines are read from the per-target files (GitLab #2078)", () => {
+  const commit = "a".repeat(40);
+  const consumers = {
+    "src/cli/corpus-drift.ts": "scoreExternalBaseline(target, findings);\nrevalidateNotRunReasons(target, findings);\n",
+    "src/scan/m8-drift-row.ts": "scoreMutationBaseline(target.slug, baseline, actual);\n",
+  };
+  const scorers = "export function revalidateNotRunReasons() {}\nexport function scoreMutationBaseline() {}\n";
+  const registry = `const CORPUS_SCAN_REGISTRY = [{ slug: "acme", repo: "acme/app", commit: "${commit}" }];\nexport function scoreExternalBaseline() {}\nexport const EXTERNAL_CORPUS = CORPUS_SCAN_REGISTRY;\n`;
+  const baselines = JSON.stringify({
+    slug: "acme",
+    modules: {
+      M4: { kind: "finding-count", counted: 1, total: 2, note: "MEASURED 2026-01-05 at 1/2." },
+      M8: { kind: "mutation-score", mutationScore: 50, killed: 1, valid: 2, coveredScope: ["a.ts"], note: "MEASURED 2026-01-06." },
+      M10: { kind: "not-assessed", reason: "no schema input", falsifier: "exit 1" },
+    },
+  }, null, 2);
+  const corpusRows = (inventory: ReturnType<typeof buildEnvironmentInventory>) => inventory.rows.filter((row) => row.dependency.startsWith("acme@"));
+
+  it("anchors each baseline row on its file and line, keeps the pin on the registry, and names the scorer that consumes it", () => {
+    const inventory = repository({ ...consumers, "src/scan/corpus-scoring.ts": scorers, "src/scan/external-corpus.ts": registry, "src/scan/corpus-baselines/acme.json": baselines }).committed();
+    const rows = corpusRows(inventory);
+    expect(rows.map((row) => row.id).sort()).toEqual(["M10", "M4", "M8"].map((module) => `src/scan/corpus-baselines/acme.json#modules/${module}:source-revision:acme@${module}`));
+    const of = (module: string) => rows.find((row) => row.dependency === `acme@${module}`)!;
+    const m4 = of("M4");
+    expect(m4.evidence).toEqual({ path: "src/scan/corpus-baselines/acme.json", anchor: "modules/M4", line: baselines.split("\n").findIndex((line) => line.includes('"M4": {')) + 1 });
+    expect(m4.pinSource).toMatchObject({ identity: commit, location: { path: "src/scan/external-corpus.ts", anchor: "EXTERNAL_CORPUS/acme" } });
+    expect(m4.freshness.observedAt).toBe("2026-01-05");
+    expect(["M4", "M8", "M10"].map((module) => `${of(module).consumer.location?.path}#${of(module).consumer.location?.anchor}`)).toEqual([
+      "src/scan/external-corpus.ts#scoreExternalBaseline",
+      "src/scan/corpus-scoring.ts#scoreMutationBaseline",
+      "src/scan/corpus-scoring.ts#revalidateNotRunReasons",
+    ]);
+    const reconciliation = inventory.reconciliations.find((entry) => entry.registry === "#1853 external-corpus schema")!;
+    expect(reconciliation.members.map((member) => member.key).sort()).toEqual(["acme:M10", "acme:M4", "acme:M8"]);
+    expect(reconciliation.reason).toContain("the only copy of a baseline");
+    expect(inventory.venues.find((venue) => venue.path === "src/scan/corpus-baselines/acme.json")?.disposition).toBe("authoritative-adapter");
+  });
+
+  it("refuses a registered target whose baseline file is absent or lists no module", () => {
+    expect(() => repository({ ...consumers, "src/scan/corpus-scoring.ts": scorers, "src/scan/external-corpus.ts": registry }).committed()).toThrow("environment census: corpus target acme has no readable baseline file");
+    expect(() => repository({ ...consumers, "src/scan/corpus-scoring.ts": scorers, "src/scan/external-corpus.ts": registry, "src/scan/corpus-baselines/acme.json": '{"modules":{}}' }).committed()).toThrow("environment census: corpus target acme lists no module");
+  });
+
+  it("refuses a registry that is not one array of plain object literals, so a target assembled elsewhere is never read short", () => {
+    const withRegistry = (text: string) => () => repository({ ...consumers, "src/scan/corpus-scoring.ts": scorers, "src/scan/external-corpus.ts": text, "src/scan/corpus-baselines/acme.json": baselines }).committed();
+    expect(withRegistry(registry.replace("}];", "}, ...MORE];"))).toThrow("src/scan/external-corpus.ts#CORPUS_SCAN_REGISTRY holds an element that is not a plain object literal");
+    expect(withRegistry(registry.replace(`{ slug: "acme", repo: "acme/app", commit: "${commit}" }`, `{ slug: "acme", repo: "acme/app", commit: "${commit}", ...shared }`))).toThrow("holds an element that is not a plain object literal");
+    expect(withRegistry(registry.replace(/= \[.*\];\n/, "= build();\n"))).toThrow("is not one module-level constant holding a nonempty array literal");
+  });
+
+  // Review finding 323-R1-1: the registry is read as a literal, outside the registry grammar that used
+  // to report these imports, so the rows and the gate over them come from a walk of the import graph.
+  const graph = {
+    ...consumers, "src/scan/corpus-scoring.ts": scorers, "src/scan/corpus-baselines/acme.json": baselines,
+    "src/scan/external-corpus.ts": `import { loadCorpusBaselines } from "./corpus-baseline-schema.js";\nimport type { Shape } from "./shapes.js";\nimport "./side.js";\n${registry}export const LOADED = loadCorpusBaselines();\n`,
+    // Reads a file while it loads: the registry grammar refuses this module, the walk only reads its imports.
+    "src/scan/corpus-baseline-schema.ts": 'import { readFileSync } from "node:fs";\nimport { join } from "node:path";\nconst text = readFileSync(join("a", "b"), "utf8");\nexport function loadCorpusBaselines() { return text; }\n',
+    "src/scan/side.ts": 'export * from "./deep.js";\n',
+    "src/scan/deep.ts": 'import ts from "typescript";\nimport { isCliEntryPoint } from "../cli-entry-point.js";\nexport const kind = ts.SyntaxKind.Unknown;\nif (isCliEntryPoint(import.meta.url)) { process.exit(1); }\n',
+    "src/cli-entry-point.ts": "export function isCliEntryPoint(moduleUrl: string): boolean { return false; }\n",
+    // Reached by a type-only import alone, so loading the registry never loads it.
+    "src/scan/shapes.ts": 'import yaml from "yaml";\nexport type Shape = typeof yaml;\n',
+  };
+  const boundaries = (inventory: EnvironmentInventory) => inventory.rows.filter((row) => row.id.includes("#registry-import-boundary:"));
+
+  it("keeps a row for every native or package import the registry module's value-import graph loads, without interpreting a module", () => {
+    const rows = boundaries(repository(graph).committed());
+    expect(rows.map((row) => row.id).sort()).toEqual([
+      "src/scan/corpus-baseline-schema.ts#registry-import-boundary:runtime:node:fs",
+      "src/scan/corpus-baseline-schema.ts#registry-import-boundary:runtime:node:path",
+      "src/scan/deep.ts#registry-import-boundary:runtime:standalone-entry-point",
+      "src/scan/deep.ts#registry-import-boundary:tool:typescript",
+    ]);
+    for (const row of rows) {
+      expect(row.links).toEqual(["src/scan/external-corpus.ts#EXTERNAL_CORPUS", "#1909"]);
+      expect(row.consumer.reason).toContain("walked by its import and re-export declarations only");
+    }
+    expect(() => repository({ ...graph, "src/scan/side.ts": 'export * from "./absent.js";\n' }).committed()).toThrow("environment census: unresolved import graph source src/scan/absent.ts imported by src/scan/side.ts");
+  });
+
+  it("gates a new native or package import in a file only this registry's graph covers", () => {
+    const p = repository(graph);
+    const before = p.committed();
+    writeFileSync(join(p.root, "src/scan/deep.ts"), `import { lookup } from "node:dns";\nimport pad from "left-pad";\n${graph["src/scan/deep.ts"]}export const unused = [lookup, pad];\n`);
+    // The file's generic content-hint row may be gated too; it names no dependency, so it is not the point here.
+    expect(compareEnvironmentInventory(p.current(), before).gated.filter((id) => id.includes("#registry-import-boundary:"))).toEqual([
+      "src/scan/deep.ts#registry-import-boundary:runtime:node:dns",
+      "src/scan/deep.ts#registry-import-boundary:tool:left-pad",
+    ]);
+  });
+
+  it("still reads a base revision whose registry literal carries the modules, anchored where it was", () => {
+    const before = `export function scoreExternalBaseline() {}\nexport function revalidateNotRunReasons() {}\nexport function scoreMutationBaseline() {}\nexport const EXTERNAL_CORPUS = [{ slug: "acme", repo: "acme/app", commit: "${commit}", modules: { M4: { counted: 1, total: 2, note: "MEASURED 2026-01-05 at 1/2." } } }];\n`;
+    const inventory = repository({ ...consumers, "src/scan/external-corpus.ts": before, "src/scan/corpus-baselines/acme.json": baselines }).committed();
+    expect(corpusRows(inventory).map((row) => row.id)).toEqual(["src/scan/external-corpus.ts#EXTERNAL_CORPUS/acme/M4:source-revision:acme@M4"]);
+    expect(corpusRows(inventory)[0]!.consumer.location).toMatchObject({ path: "src/scan/external-corpus.ts", anchor: "scoreExternalBaseline" });
+    expect(inventory.reconciliations.find((entry) => entry.registry === "#1853 external-corpus schema")!.reason).toContain("The scorers still read EXTERNAL_CORPUS");
   });
 });

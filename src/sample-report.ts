@@ -32,6 +32,7 @@
 // its client's name, so that a sample carrying one is refused (sampleEvidence).
 
 import { isLabelledNote } from "./sample-note-labels.mjs";
+import { decodedSlashes, forwardSlashes, MACHINE_ROOTS, namedMachineRoots } from "./machine-paths.js";
 import { coverageNoticeLine, coveragePresentation } from "./coverage-presentation.mjs";
 import { companionPhrase } from "./sample-page-counts.mjs";
 import { createHash } from "node:crypto";
@@ -484,32 +485,7 @@ const NOT_PUBLIC: [RegExp, string][] = [
  * Layer 3, only once the manifest declares a neutral root (operator ruling 2026-12-18, GitLab#3118): every absolute filesystem path outside that root
  * (`filesystemPathsIn`). With no root declared, layers 1 and 2 are the whole rule.
  */
-export const MACHINE_ROOTS: readonly { name: string; pattern: RegExp }[] = [
-  { name: "macOS user home", pattern: /\/Users\// },
-  { name: "Linux user home", pattern: /\/home\// },
-  { name: "root's home", pattern: /\/root\// },
-  { name: "macOS private root", pattern: /\/private\// },
-  { name: "macOS per-user temporary directory", pattern: /\/var\/folders\// },
-  { name: "system temporary directory", pattern: /\/tmp\// },
-  { name: "variable temporary directory", pattern: /\/var\/tmp\// },
-  { name: "opt", pattern: /\/opt\// },
-  { name: "srv", pattern: /\/srv\// },
-  { name: "mnt", pattern: /\/mnt\// },
-  { name: "external volume", pattern: /\/Volumes\// },
-  { name: "workspace", pattern: /\/workspace\// },
-  { name: "CI builds root", pattern: /\/builds\// },
-  { name: "CI runner root", pattern: /\/runner\// },
-  { name: "actions runner", pattern: /\/actions-runner\// },
-  { name: "GitHub workspace", pattern: /\/github\/workspace(?![\w.-])/ },
-  { name: "GitHub container workspace", pattern: /\/__w\// },
-  { name: "Windows drive", pattern: /(?<![A-Za-z0-9])[A-Za-z]:\// },
-  { name: "UNC share", pattern: /(?<![:/\w])\/\/[\w$-]+\/[\w$-]+/ },
-  { name: "file URL", pattern: /\bfile:\/{1,3}/i },
-  { name: "tilde home", pattern: /(?<![\w.])~(?:[A-Za-z_][\w.-]*)?\// },
-  { name: "home variable", pattern: /(?:\$\{?|%)(?:HOME|USERPROFILE|HOMEPATH|HOMEDRIVE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR)\}?%?\//i },
-];
-/** All roots in one pattern per case rule, so most strings are cleared by two tests, not one per root. */
-const ANY_ROOT: readonly RegExp[] = ["", "i"].map((flags) => new RegExp(MACHINE_ROOTS.filter((root) => root.pattern.flags === flags).map((root) => `(?:${root.pattern.source})`).join("|"), flags));
+export { MACHINE_ROOTS };
 /** The directory each POSIX machine root names (`/Users/`, `/var/folders/`, `/github/workspace/`), read from its pattern, so a neutral root above one is refused. */
 export const MACHINE_ROOT_DIRECTORIES: readonly string[] = MACHINE_ROOTS.flatMap(({ pattern }) => {
   const named = /^((?:\\\/[\w-]+)+)(?:\\\/|\(\?!\[\\w\.-\]\))$/.exec(pattern.source);
@@ -552,19 +528,6 @@ export function neutralCaptureProblems(manifest: SampleManifest, directory: stri
   const root = pathRulesOf(manifest).neutralRoot;
   return root === undefined || underNeutralRootDir(directory, root) ? [] : [`the manifest declares the neutral root ${root} and the audited copy is not under it; take the capture there (tools/sample-neutral-root.mjs)`];
 }
-
-/** Text with its percent-encoded slashes, backslashes and percent signs decoded until nothing changes, so a double encoding (`%252F`) is read too (168-S2-1). */
-function decodedSlashes(text: string): string {
-  let out = text;
-  for (let pass = 0; pass < 8; pass += 1) {
-    const next = out.replace(/%(25|2f|5c)/gi, (_match, code: string) => ({ "25": "%", "2f": "/", "5c": "\\" })[code.toLowerCase()]!);
-    if (next === out) break;
-    out = next;
-  }
-  return out;
-}
-/** Text as the root patterns read it: slashes forward, percent-encoded slashes decoded to a fixed point, JSON-escaped slashes decoded. */
-const forwardSlashes = (text: string): string => decodedSlashes(text).replace(/\\\//g, "/").replace(/\\/g, "/");
 
 /**
  * `text` with the delimited literals no layer reads taken out: an exact planted path of the sample app's source and a scanner's placeholder. The neutral
@@ -615,7 +578,7 @@ export function neutralRootProblems(root: string): string[] {
 export function machinePaths(text: string, rules: PathRules): string[] {
   if (!/[/\\%]/.test(text)) return [];
   const read = forwardSlashes(withoutPublic(text, rules));
-  const roots = ANY_ROOT.some((pattern) => pattern.test(read)) ? MACHINE_ROOTS.filter(({ pattern }) => pattern.test(read)).map(({ name }) => name) : [];
+  const roots = namedMachineRoots(read);
   return rules.neutralRoot && rules.outsideRootRefused && filesystemPathsIn(withoutNeutralPaths(withoutLiterals(read, [NULL_DEVICE]), rules.neutralRoot), rules.neutralRoot).length ? [...roots, OUTSIDE_NEUTRAL_ROOT] : roots;
 }
 

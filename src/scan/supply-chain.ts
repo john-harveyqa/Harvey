@@ -6,6 +6,7 @@
 // to https://registry.npmjs.org, matching the privacy pitch's "no code egress" (a name-only
 // registry lookup is a smaller ask than code egress, but still noted as a scope decision).
 
+import { declarationNotUsed } from "../workspaces.js";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -215,7 +216,8 @@ export function licenseCoverageFinding(names: readonly string[], reason: string,
 // stated rather than inferred from a number that looks plausible for a single-package repo.
 function describeManifestSources(from: LicenseScope["declaredFrom"]): string {
   return (
-    `${from.manifests} manifest${from.manifests === 1 ? "" : "s"} (${from.source})` +
+    `${from.manifests} manifest${from.manifests === 1 ? "" : "s"}` +
+    (from.declarationUnread ? `; ${declarationNotUsed(from.treeSearch)}` : ` (${from.source})`) +
     (from.unresolvedGlobs.length > 0 ? `; ${from.unresolvedGlobs.length} declared workspace glob(s) matched no package.json and were skipped: ${from.unresolvedGlobs.join(", ")}` : "") +
     (from.unreadable.length > 0 ? `; ${from.unreadable.length} manifest(s) could not be parsed and contributed nothing: ${from.unreadable.join(", ")}` : "")
   );

@@ -30,7 +30,7 @@ import {
   type MechanicalProducerRecord,
 } from "./mechanical-phase-cache.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
-import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
+import { LEGACY_ROOT_PREPARATIONS, LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { entryAnswer, syncVerdict, type ImporterDeclaration, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import type { CuratedSourceGap } from "./curated-source-gaps.js";
 import semver from "semver";
@@ -66,11 +66,13 @@ interface DependencyInput {
 
 /** Bind live and replayed observations to the same prepared dependency population. */
 export function observeOsvInputs(context: MechanicalScanContext, snapshot?: { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt }, paritySnapshot?: { result: OsvScanResult; assessment: OsvAssessment }): { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt; failure?: string } {
-  const scanDir = context.legacyAdapterRoot();
-  const inventory = inventoryOsvInputs(scanDir, context.paths, unreadPaths(context));
-  if (snapshot) validateOsvAssessment(snapshot.assessment, snapshot.result, inventory);
-  if (paritySnapshot) validateOsvAssessment(paritySnapshot.assessment, paritySnapshot.result, inventory);
-  return snapshot ?? runOsvScanner(scanDir, inventory);
+  return context.asPreparation("fn:observeOsvInputs", LEGACY_ROOT_PREPARATIONS.has("fn:observeOsvInputs"), () => {
+    const scanDir = context.legacyAdapterRoot();
+    const inventory = inventoryOsvInputs(scanDir, context.paths, unreadPaths(context));
+    if (snapshot) validateOsvAssessment(snapshot.assessment, snapshot.result, inventory);
+    if (paritySnapshot) validateOsvAssessment(paritySnapshot.assessment, paritySnapshot.result, inventory);
+    return snapshot ?? runOsvScanner(scanDir, inventory);
+  });
 }
 
 // The paths the scan could not read go to the inventory with the listing: a settings file among them may name a hook.
@@ -569,9 +571,9 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   }) };
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
   const nestedManifests: NestedManifests = new Map();
-  const { roots: curatedRoots, unrooted, unlistedMembers } = nestedCuratedRoots(input, inventory, nestedManifests, lockfileLess.manifests, rootLabels);
+  const { roots: curatedRoots, unrooted, unlistedMembers } = input.context.asPreparation("fn:nestedCuratedRoots", LEGACY_ROOT_PREPARATIONS.has("fn:nestedCuratedRoots"), () => nestedCuratedRoots(input, inventory, nestedManifests, lockfileLess.manifests, rootLabels));
   // The supply-chain checks read each unlisted member as they read a manifest with no lockfile.
-  const nested = stage === "supply" ? buildNestedSupply(input, [...curatedRoots, ...unlistedMembers.map((manifest) => ({ manifest, dependencies: {}, units: [] }))], rootLabels, nestedManifests) : [];
+  const nested = stage === "supply" ? input.context.asPreparation("fn:buildNestedSupply", LEGACY_ROOT_PREPARATIONS.has("fn:buildNestedSupply"), () => buildNestedSupply(input, [...curatedRoots, ...unlistedMembers.map((manifest) => ({ manifest, dependencies: {}, units: [] }))], rootLabels, nestedManifests)) : [];
   // The curated checks draw no row for a copy a lockfile records without a version, so each lockfile is read
   // for what it leaves out: the scanned root's (the first of the three kinds collectDependencies tries, whether
   // or not it yielded a component) and the lockfile OSV selected in every other directory. Each one read is an
@@ -871,8 +873,9 @@ export async function runRegisteredDependencyDetectors(input: DependencyInput, s
   findingsByDetector: Record<string, Finding[]>;
   records: MechanicalProducerRecord[];
 }> {
-  if (input.osv.assessment) validateOsvAssessment(input.osv.assessment, input.osv.result ?? {}, inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths, unreadPaths(input.context)));
-  const state = dependencyState(input, stage);
+  // GitLab #2117: phase preparation runs under the name its root grants are declared by, so the context holds it to them.
+  if (input.osv.assessment) validateOsvAssessment(input.osv.assessment, input.osv.result ?? {}, input.context.asPreparation("fn:runRegisteredDependencyDetectors", LEGACY_ROOT_PREPARATIONS.has("fn:runRegisteredDependencyDetectors"), () => inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths, unreadPaths(input.context))));
+  const state = input.context.asPreparation("fn:dependencyState", LEGACY_ROOT_PREPARATIONS.has("fn:dependencyState"), () => dependencyState(input, stage));
   const findings: Finding[] = [];
   const findingsByDetector = state.emittedFindings;
   const records: MechanicalProducerRecord[] = [];

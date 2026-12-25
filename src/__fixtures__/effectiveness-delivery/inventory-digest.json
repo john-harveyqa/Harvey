@@ -1,6 +1,6 @@
 {
- "sha256": "993aad35d787aecc38656ef258cc959b307a7454cf282ef39c2a3afaaf6bef5d",
+ "sha256": "af73d98c501ac223fc3f571da5b5a6964435914818f57968d9c5690f640b2b2e",
  "registryProjectionSha256": "36923383ccf1032ae24922d93770959eb2659291272f3b57c89a4fa73b8065ea",
- "seal": "eeec2479486c3d29a553a5ea768de30a7ba0c1b5922ae2f8dbe83e313c78f28d",
- "movedBy": "GitLab#2355 (branch claude/sweep-2355-getsession-credit): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` on main e072dbdac1 and on this branch with that main merged in. The Semgrep phase registers the implementation it now calls, unverified-session.ts supabaseSessionReads. 321 producers before and after, none added or removed. adapter:semgrep-runtime gains that implementation and 2 routes; calls, consumers and routes each gain 2 rows, its call from the Semgrep registry and from the detector registry. Venues validate-calibration, validate-free-recall and validate-source-recall gain the 2 call receipts. 98 of 553 familyCoverage rows moved, each only by gaining those 2 receipts."
+ "seal": "0993bb82672a924935a6f9ce1395a9f947b987117d948975c12a2dd72f48476b",
+ "movedBy": "GitLab#2355 (branch claude/sweep-2355-getsession-credit): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` on main 901ebc1077 and on this branch with that main merged in. The Semgrep phase registers the implementation it now calls, unverified-session.ts supabaseSessionReads. 321 producers before and after, none added or removed. adapter:semgrep-runtime gains that implementation and 2 routes; calls, consumers and routes each gain 2 rows, its call from the Semgrep registry and from the detector registry. Venues validate-calibration, validate-free-recall and validate-source-recall gain the 2 call receipts. 98 of 553 familyCoverage rows moved, each only by gaining those 2 receipts."
 }

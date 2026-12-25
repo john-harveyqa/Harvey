@@ -28,8 +28,9 @@ import { discoverJourneyInventory } from "./journey-discovery.js";
 import { JOURNEY_GRADE_STATUSES, JOURNEY_QUALITY_DIMENSIONS, JOURNEY_QUALITY_OWNERSHIP, JOURNEY_TEST_INTENT_CLASSES, WEAK_ASSERTION_TAXONOMIES, journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
 import { JourneyGradeInputError, gradeJourneys, journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
 import { executeJourneyRun } from "./journey-run.js";
+import { buildHealthRows, type FlattenedSpec } from "./journey-run-report.js";
 import { emptyEvidence, emptyHealthCounts, sha256Text, validateJourneyRunArtifactV1, type JourneyHealthEvidence, type JourneyHealthState, type JourneyRunArtifactV1, type JourneyRunReason } from "./journey-run-schema.js";
-import { serializeJourneyInventoryV1, type JourneyInventoryV1, type JourneyNotAssessedReason, type JourneyObservation } from "./journey-schema.js";
+import { serializeJourneyInventoryV2, type JourneyInventoryV2, type JourneyNotAssessedReason, type JourneyObservation } from "./journey-schema.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const temporary: string[] = [];
@@ -54,11 +55,11 @@ function materialize(fixture: string): string {
   return dir;
 }
 
-interface RunFixture { target: string; inventory: JourneyInventoryV1; inventoryText: string; run: JourneyRunArtifactV1; runText: string }
+interface RunFixture { target: string; inventory: JourneyInventoryV2; inventoryText: string; run: JourneyRunArtifactV1; runText: string }
 
 /** Real discovery plus the real runner with no authorization: every suite is planned and none is started. */
-async function planOnly(target: string, inventory: JourneyInventoryV1 = discoverJourneyInventory(target)): Promise<RunFixture> {
-  const inventoryText = serializeJourneyInventoryV1(inventory);
+async function planOnly(target: string, inventory: JourneyInventoryV2 = discoverJourneyInventory(target)): Promise<RunFixture> {
+  const inventoryText = serializeJourneyInventoryV2(inventory);
   const { artifact } = await executeJourneyRun({ inventory, inventoryText, root: target, outDir: scratch("run"), authorization: { status: "absent" }, environment: {}, repeatEach: 1, timeoutMs: 5_000 });
   return { target, inventory, inventoryText, run: artifact, runText: `${JSON.stringify(artifact, null, 2)}\n` };
 }
@@ -307,8 +308,11 @@ describe("a drifted, duplicated, lost or unsupported input is refused, never rec
 
   it("refuses an inventory of another schema version", () => {
     const inventory = JSON.parse(failing.inventoryText) as Record<string, unknown>;
-    inventory.schemaVersion = 2;
-    expect(refusal(() => gradeJourneys({ inventoryText: JSON.stringify(inventory), runText: failing.runText })).join("\n")).toMatch(/inventory\.schemaVersion: expected 1/);
+    // Version 1 is the inventory as it was before parametrised tests had rows (GitLab #1918); it is refused, not upgraded.
+    for (const version of [1, 3]) {
+      inventory.schemaVersion = version;
+      expect(refusal(() => gradeJourneys({ inventoryText: JSON.stringify(inventory), runText: failing.runText })).join("\n")).toMatch(/inventory\.schemaVersion: expected 2/);
+    }
   });
 
   it("refuses a run bound to a different inventory than the one supplied", () => {
@@ -590,6 +594,154 @@ describe("journey evidence links to the owning producer instead of redefining it
     copyFileSync(join(REPO_ROOT, "src", "journey-grade-schema.ts"), join(unchanged, "src", "journey-grade-schema.ts"));
     expect(exit(unchanged)).toBe(1);
     expect(exit(scratch("missing"))).toBe(127);
+  });
+});
+
+// GitLab #1918. Operator ruling 2026-11-18: one inventory row per parametrised source call. The run
+// rows here come from the production binder over the results a framework reports for such a file,
+// so the grade is followed from discovery through binding to the rendered row.
+describe("a parametrised test is graded as the one row of its source call (GitLab #1918)", () => {
+  const SPEC = "e2e/failing.spec.ts";
+  const passed = { status: "passed" as const, retry: 0 };
+  const failed = { status: "failed" as const, retry: 0, error: { message: "Error: expect(received).not.toBe(expected)" } };
+  const result = (titlePath: string[], outcome: typeof passed | typeof failed): FlattenedSpec => ({ path: SPEC, titlePath, projectName: "", results: [outcome] });
+  const REPORTED = [
+    result(["literal title"], passed), result(["adds 1"], passed), result(["adds 2"], passed),
+    result(["as owner", "opens the dashboard"], passed), result(["as guest", "opens the dashboard"], failed),
+    result(["annotations are not tests", "runs once"], passed),
+  ];
+  let planned: RunFixture;
+  let executed: RunFixture;
+
+  /** The run a framework report with these results leaves behind, bound by the runner's own binder and held to its validator. */
+  function bound(fixture: RunFixture, specs: FlattenedSpec[]): RunFixture {
+    const run = structuredClone(fixture.run);
+    const task = run.tasks[0]!;
+    const rows = buildHealthRows(fixture.inventory, run.tasks, new Map([[task.id, { taskId: task.id, specs, repeatEach: 1, retries: 0 }]]), (text) => text);
+    Object.assign(run, { suites: rows.suites, projects: rows.projects, tests: rows.tests, reportOnlyTests: rows.reportOnlyTests, conservation: rows.conservation, summary: { ...rows.summary, tasks: run.summary.tasks } });
+    const problems = validateJourneyRunArtifactV1(run, fixture.inventory);
+    if (problems.length > 0) throw new Error(`bound produced an artifact the runner's validator refuses:\n${problems.join("\n")}`);
+    return { ...fixture, run, runText: `${JSON.stringify(run, null, 2)}\n` };
+  }
+  const at = (fixture: RunFixture, line: number) => fixture.inventory.tests.find((test) => test.location.line === line)!;
+  const row = (graded: JourneyGradeV1, fixture: RunFixture, line: number) => graded.tests.find((test) => test.id === at(fixture, line).id)!;
+
+  beforeAll(async () => {
+    const target = materialize("failing");
+    copyFileSync(join(REPO_ROOT, "src", "__fixtures__", "journey-parametrised", "playwright.spec.ts.txt"), join(target, SPEC));
+    planned = await planOnly(target);
+    executed = bound(planned, REPORTED);
+  });
+
+  it("the fixture holds a literal test at line 3, a computed title at 6, a test under a computed suite title at 13 and a literal at 22", () => {
+    expect(planned.inventory.tests.map((test) => [test.location.line, test.titlePath.join(" › "), test.parametrised?.form ?? "literal"]).sort((a, b) => Number(a[0]) - Number(b[0]))).toEqual([
+      [3, "literal title", "literal"], [6, "adds ${n}", "computed-title"], [13, "as ${role} › opens the dashboard", "computed-title"], [22, "annotations are not tests › runs once", "literal"],
+    ]);
+  });
+
+  it("says each parametrised test's status and all ten evidence cells, with the generated tests it was read from, and lists none as report-only", () => {
+    const graded = grade(executed);
+    expect(graded.reportOnlyTests).toEqual([]);
+    expect(graded.ledger).toMatchObject({ ok: true, tests: { input: 4, graded: 4 }, reportOnlyTests: { input: 0, graded: 0 } });
+    expect(row(graded, executed, 6)).toMatchObject({
+      titlePath: ["adds ${n}"], status: "passing", runHealth: "passing", reason: null, evidence: { denominator: 2, passed: 2 },
+      parametrised: { form: "computed-title", generatedCases: [{ titlePath: ["adds 1"], projectName: "", runHealth: "passing" }, { titlePath: ["adds 2"], projectName: "", runHealth: "passing" }] },
+    });
+    // One generated test passed and one failed: the call is failing, and the row shows which.
+    expect(row(graded, executed, 13)).toMatchObject({
+      titlePath: ["as ${role}", "opens the dashboard"], status: "failing", runHealth: "failing", evidence: { denominator: 2, passed: 1, failed: 1 },
+      diagnostics: ["Error: expect(received).not.toBe(expected)"],
+      parametrised: { form: "computed-title", generatedCases: [{ titlePath: ["as guest", "opens the dashboard"], runHealth: "failing" }, { titlePath: ["as owner", "opens the dashboard"], runHealth: "passing" }] },
+    });
+    for (const line of [6, 13]) {
+      const test = row(graded, executed, line);
+      expect(Object.keys(test.quality).sort()).toEqual([...JOURNEY_QUALITY_DIMENSIONS].sort());
+      for (const cell of Object.values(test.quality)) expect(cell.status === "examined" ? cell.observation : `${cell.reason}${cell.falsifier}`).toBeTruthy();
+      expect(test.quality.retries).toMatchObject({ status: "examined", observation: expect.stringContaining("2 result(s) across 2 generated test(s) of this parametrised call by single-run") });
+    }
+    // A literal test is graded as before and carries no parametrised field.
+    expect(row(graded, executed, 3)).toMatchObject({ status: "passing", quality: { retries: { observation: expect.stringMatching(/^1 result\(s\) by single-run/) } } });
+    expect(row(graded, executed, 3)).not.toHaveProperty("parametrised");
+    expect(graded.tier.examinedUnits).toEqual(expect.arrayContaining([{ subject: "tests", count: 4 }, { subject: "tests-with-verdict", count: 4 }]));
+  });
+
+  it("a client confirmation maps a parametrised test to a journey by its id", () => {
+    const graded = grade(executed, { confirmationText: confirmation(executed, [{ id: "dashboard", title: "Open the dashboard", testIds: [at(executed, 13).id] }, { id: "cart", title: "Add to cart", testIds: [at(executed, 6).id] }]) });
+    expect(graded.confirmation.state).toBe("bound");
+    expect(Object.fromEntries(graded.journeys.map((journey) => [journey.id, journey.status]))).toEqual({ cart: "passing", dashboard: "failing" });
+    expect(row(graded, executed, 13)).toMatchObject({ criticality: "client-confirmed", journeyIds: ["dashboard"] });
+  });
+
+  it("links a test-intent finding inside a parametrised test's body to its row, and to no other", () => {
+    // Line 7 is inside the loop's test body; line 14 is inside the test under the computed suite title.
+    const findings = [weakFinding(`${SPEC}:7`, "M8 — Tautological assertion", "M8-03"), weakFinding(`${SPEC}:14`, "M8 — Production-independent assertion", "M8-09")];
+    const graded = grade(executed, { testIntentText: JSON.stringify(findings) });
+    expect(row(graded, executed, 6)).toMatchObject({
+      status: "weakly-asserted", runHealth: "passing", reason: { reasonCode: "weak-assertion-finding" },
+      quality: { assertions: { status: "examined", observation: expect.stringContaining("1 test-intent finding(s) are located inside this test"), refs: [`M8-03 (M8 — Tautological assertion) at ${SPEC}:7`] } },
+    });
+    // A failing run stays failing; the finding is still its evidence.
+    expect(row(graded, executed, 13)).toMatchObject({ status: "failing", quality: { assertions: { status: "examined", refs: [`M8-09 (M8 — Production-independent assertion) at ${SPEC}:14`] } } });
+    for (const line of [3, 22]) expect(row(graded, executed, line)).toMatchObject({ status: "passing", quality: { assertions: { status: "examined", observation: expect.stringContaining("No test-intent finding is located inside this test."), refs: [] } } });
+    expect(graded.inputs.testIntent).toMatchObject({ state: "consumed", findings: 2, linked: 2 });
+  });
+
+  it("when the call was edited after discovery, or its source is not readable, the row says its body was not attributed", () => {
+    const findings = JSON.stringify([weakFinding(`${SPEC}:7`, "M8 — Tautological assertion", "M8-03")]);
+    const source = readFileSync(join(executed.target, SPEC), "utf8");
+    // Same position, another title template: the call there is not the one discovery recorded.
+    const retitled = grade(executed, { testIntentText: findings, readSource: (path) => (path === SPEC ? source.replace("`adds ${n}`", "`sums ${n}`") : undefined) });
+    expect(row(retitled, executed, 6)).toMatchObject({ status: "passing", quality: { assertions: { status: "not-assessed", reason: expect.stringContaining(`the discovered test no longer starts at ${SPEC}:6:3`) } } });
+    const unread = grade(executed, { testIntentText: findings, readSource: () => undefined });
+    expect(row(unread, executed, 6)).toMatchObject({ status: "passing", quality: { assertions: { status: "not-assessed", reason: expect.stringContaining(`${SPEC} is not readable from the graded target`) } } });
+  });
+
+  it("a parametrised test with no generated result in the report says it was not observed and why, and the tier is not complete", () => {
+    const partial = bound(planned, REPORTED.filter((spec) => !spec.titlePath[0]!.startsWith("adds ")));
+    const graded = grade(partial);
+    expect(row(graded, partial, 6)).toMatchObject({
+      status: "present-unrun", runHealth: "present-unrun", parametrised: { form: "computed-title", generatedCases: [] },
+      reason: { reasonCode: "not-observed", reason: expect.stringContaining("No result in the framework report has a title this parametrised test can generate"), falsifier: expect.stringContaining("list mode") },
+      quality: { retries: { status: "not-assessed", reason: expect.stringContaining("no executed result (not-observed)") } },
+    });
+    expect(graded.tier.execution).not.toBe("complete");
+    expect(graded.tier.reasons).toEqual(expect.arrayContaining([expect.objectContaining({ reasonCode: "not-observed", population: 1 })]));
+  });
+
+  it("the rendered report shows the row under the title its source writes, with each generated test, and reconciles", () => {
+    const graded = grade(executed, { testIntentText: "[]", confirmationText: confirmation(executed, [{ id: "dashboard", title: "Open the dashboard", testIds: [at(executed, 13).id] }]) });
+    const html = buildHtml(assemble(graded));
+    const body = section(html);
+    expect(body).toContain("as ${role} › opens the dashboard [parametrised: 2 generated test(s) in this run]: Failing (client-confirmed)");
+    expect(body).toContain("adds ${n} [parametrised: 2 generated test(s) in this run]: Passing (unconfirmed candidate)");
+    expect(body).toContain("literal title: Passing (unconfirmed candidate)");
+    const loopRow = new RegExp(`<article data-journey-population="tests" data-journey-id="${row(graded, executed, 6).id}">[\\s\\S]*?</article>`).exec(body)![0];
+    expect(loopRow).toContain("<dt>parametrised / form</dt>");
+    expect(loopRow).toContain(">computed-title</span>");
+    for (const title of ["adds 1", "adds 2"]) expect(loopRow).toContain(`>${title}</span>`);
+    expect(loopRow).toContain("<dt>parametrised / generated Cases / [2] / run Health</dt>");
+    // Nothing the framework reported is left outside a discovered row.
+    expect(body.slice(body.indexOf("<h3>Tests the framework reported that discovery did not list</h3>"), body.indexOf("<h3>Who owns each evidence dimension</h3>"))).toContain("<p data-journey-empty>None in this run.</p>");
+    expect(reconcile(graded, html).errors).toEqual([]);
+    // Seeded loss: a generated test dropped from the rendered row fails the reconciliation by the row's identity.
+    const dropped = html.replace(loopRow, loopRow.replace(/<div class="readiness-field"><dt>parametrised \/ generated Cases \/ \[2\] \/ run Health<\/dt>[\s\S]*?<\/div>/, ""));
+    expect(dropped).not.toBe(html);
+    expect(reconcile(graded, dropped).errors.join("\n")).toContain(row(graded, executed, 6).id);
+  });
+
+  it("the grade validator holds the parametrised field to its shape and to the run state it explains", () => {
+    const graded = grade(executed);
+    const index = graded.tests.findIndex((test) => test.id === at(executed, 6).id);
+    const mutated = (change: (test: Record<string, unknown>) => void): string => {
+      const copy = structuredClone(graded);
+      change(copy.tests[index] as unknown as Record<string, unknown>);
+      return validateJourneyCoverageV1(copy).join("\n");
+    };
+    expect(validateJourneyCoverageV1(graded)).toEqual([]);
+    expect(mutated((test) => { test.parametrised = { form: "loop", generatedCases: [] }; })).toMatch(/parametrised\.form: expected each or computed-title[\s\S]*a passing parametrised test requires a generated test in that state/);
+    expect(mutated((test) => { test.parametrised = { form: "each", generatedCases: [{ titlePath: ["adds 1"], projectName: "", runHealth: "passing", line: 6 }] }; })).toMatch(/generatedCases\[0\]: unexpected field line/);
+    expect(mutated((test) => { test.parametrised = { form: "each", generatedCases: [{ titlePath: [], projectName: "", runHealth: "green" }] }; })).toMatch(/titlePath: expected non-empty string array[\s\S]*runHealth: unsupported run state/);
+    expect(mutated((test) => { test.generatedCases = []; })).toMatch(/unexpected field generatedCases/);
   });
 });
 

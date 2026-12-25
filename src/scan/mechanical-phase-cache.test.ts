@@ -597,6 +597,30 @@ describe("content-addressed mechanical phase cache (#1864)", () => {
     expect(events.some((event) => event.includes("normalized Finding schema") && event.includes("category") && event.includes("status"))).toBe(true);
   });
 
+  // GitLab #3147: the delivered schema refuses the field, so the cache checks it on its own.
+  it.each([
+    ["the finding's own line", "fixture.ts:7", 7, true],
+    ["a later line", "fixture.ts:7", 12, true],
+    ["an earlier line", "fixture.ts:7", 6, false],
+    ["a fraction", "fixture.ts:7", 7.5, false],
+    ["text", "fixture.ts:7", "12", false],
+    ["null", "fixture.ts:7", null, false],
+    ["a finding that names no line", "fixture.ts", 12, false],
+  ])("reads back a credential match's last line only as a whole number from the finding's line on: %s", async (_label, location, credentialEndLine, accepted) => {
+    const events: string[] = [];
+    const cache = options({ onEvent: (message) => events.push(message) });
+    const cold = await run("configuration", cache);
+    const artifact = join(cache.dir, "configuration", `${cold.key}.json`);
+    const parsed = JSON.parse(readFileSync(artifact, "utf8")) as MechanicalPhaseValue & { payloadDigest: string };
+    Object.assign(parsed.findings[0]!, { location, credentialEndLine });
+    parsed.payloadDigest = mechanicalPhasePayloadDigest(parsed);
+    writeFileSync(artifact, JSON.stringify(parsed));
+    const warm = await run("configuration", cache);
+    expect(warm.cache).toBe(accepted ? "hit" : "miss");
+    expect(warm.findings[0]).toEqual(accepted ? { ...finding("configuration"), location, credentialEndLine } : finding("configuration"));
+    expect(events.some((event) => event.includes("must be a whole number no smaller than the line"))).toBe(!accepted);
+  });
+
   it("invalidates only Semgrep when its rules/implementation move", async () => {
     const cache = options();
     await run("semgrep", cache);

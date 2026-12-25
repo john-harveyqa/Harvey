@@ -307,6 +307,23 @@ describe("the stack-overflow backstop at the per-detector boundary (324-R1-1, st
       second.dispose();
     }
   });
+
+  // GitLab #2117: fix-verify used to call a replayed producer outside the context's producer scope, where the context
+  // hands the target root to whoever asks. It now runs it as a scan does, so the producer is refused.
+  it("fix-verify's ProducerReplay refuses the target root to the producer it replays, on the context and on a rewritten view of it", () => {
+    const replay = new ProducerReplay(target({ "app/x.ts": "export const x = 1;\n" }));
+    try {
+      const asking = (id: string, ask: (context: MechanicalScanContext) => unknown) => Object.freeze({ ...MECHANICAL_DETECTORS.find((d) => d.id === "counter-race")!, id, invoke: (context: MechanicalScanContext) => { ask(context); return []; } });
+      const byGrant = asking("asks-by-grant", (context) => context.legacyAdapterRoot());
+      const byIdentity = asking("asks-by-identity", (context) => context.identity.root);
+      expect(() => replay.run(byGrant)).toThrow(`${byGrant.id}: producer asked for the target root (legacyAdapterRoot)`);
+      expect(() => replay.invoke(byGrant, [])).toThrow(`${byGrant.id}: producer asked for the target root (legacyAdapterRoot)`);
+      expect(() => replay.invoke(byIdentity, [], new Map())).toThrow(`${byIdentity.id}: producer asked for the target root (identity.root)`);
+      expect(replay.run(MECHANICAL_DETECTORS.find((d) => d.id === "counter-race")!).findings).toEqual([]);
+    } finally {
+      replay.dispose();
+    }
+  });
 });
 
 // GitLab #2205: a deep tsconfig.json threw out of the source inventory's TypeScript configuration parse, and a deep
