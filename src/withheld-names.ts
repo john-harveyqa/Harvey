@@ -5,20 +5,16 @@
 
 import { join } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
-import { redactArtifact } from "./pentest/report.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
 
 export const CREDENTIAL_SHAPED_NAME = "(a file whose name looks like a credential, not named)";
 
-// The pentest CLI's redactor knows shapes the shared one does not (a signed link's parameter, a Basic or Cookie value).
-const artifactMask = (text: string): string => redactArtifact(text);
-
 /** Whether a printed name has a withheld part. */
 export const isWithheld = (printed: string): boolean => printed.includes(CREDENTIAL_SHAPED_NAME.slice(0, -1));
 
-/** Whether a name, as written, is one client text withholds. */
-export function redactorChanges(raw: string, alsoMasks: (text: string) => string = artifactMask): boolean {
+/** Whether a name, as written, is one client text withholds. `alsoMasks` is a further redactor the text's route passes through. */
+export function redactorChanges(raw: string, alsoMasks: (text: string) => string = (text) => text): boolean {
   return redactSecrets(raw, environmentCredentialValues(process.env)) !== raw || alsoMasks(raw) !== raw;
 }
 
