@@ -89,6 +89,7 @@ import {
   type JscpdReport,
   type KnipReport,
 } from "../quality-scan.js";
+import { stripTerminalControls } from "../terminal-controls.js";
 
 // node_modules/.bin shim (not require.resolve — knip's package.json "exports" map doesn't expose
 // its bin script as an importable subpath). jscpd is started by runJscpd's own default (GitLab #2474).
@@ -114,10 +115,12 @@ const KNIP_PLUGIN_NAMES = knipPluginNames();
 
 const args = process.argv.slice(2);
 // A flag's value is never the target, whichever order the flags come in.
-const VALUED_FLAGS = new Set(["--out", "--scope-out", "--timeout", "--degraded-knip-reason", "--checkout-root"]);
+const VALUED_FLAGS = new Set(["--out", "--counts-out", "--scope-out", "--timeout", "--degraded-knip-reason", "--checkout-root"]);
 const targetArg = args.find((a, index) => !a.startsWith("--") && !VALUED_FLAGS.has(args[index - 1] ?? ""));
 const outIdx = args.indexOf("--out");
 const outPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
+const countsOutIdx = args.indexOf("--counts-out");
+const countsOutPath = countsOutIdx >= 0 ? args[countsOutIdx + 1] : undefined;
 const scopeOutIdx = args.indexOf("--scope-out");
 const scopeOutPath = scopeOutIdx >= 0 ? args[scopeOutIdx + 1] : undefined;
 const timeoutIdx = args.indexOf("--timeout");
@@ -248,7 +251,26 @@ function isTimeout(err: unknown): boolean {
 // report are left as written (verifiedKnipReport, 396-R1-2).
 const held = heldCredentials();
 const redactHeld = (text: string): string => redactSecrets(text, held);
-const excerpt = (text: string, keep: number): string => redactedExcerpt(text, keep, redactHeld, held);
+// Terminal controls in the project's text can split a value, or set one apart from the word beside it, so an excerpt
+// holding them is redacted with the controls removed first and again with them removed after a first pass. Where the two
+// results differ, only the start they share is printed, so a value either one hides stays hidden, cut back to whitespace
+// so redactedExcerpt's end-of-window rule is not handed an unfinished run behind the note. A held value is searched for as held and with its
+// own controls removed.
+const heldSpellings = [...new Set([...held, ...held.map(stripTerminalControls)])].filter(Boolean);
+function redactWindow(window: string): string {
+  const redact = (text: string): string => redactSecrets(text, heldSpellings);
+  const stripped = stripTerminalControls(window);
+  if (stripped === window) return redact(window);
+  const stripFirst = redact(stripped);
+  const redactFirst = redact(stripTerminalControls(redact(window)));
+  if (stripFirst === redactFirst) return redactFirst;
+  let shared = 0;
+  while (shared < redactFirst.length && stripFirst[shared] === redactFirst[shared]) shared += 1;
+  return `${redactFirst.slice(0, shared).replace(/\S*$/, "")}[the rest withheld: terminal controls beside a redacted value]`;
+}
+const excerpt = (text: string, keep: number): string => redactedExcerpt(text, keep, redactWindow, heldSpellings);
+// A line of the operator's log that quotes the project's text stays one line.
+const oneLogLine = (line: string): string => line.replaceAll("\n", "\\n");
 
 // A cited file larger than this is not read to check report names against, so its names are redacted (396-R1-2).
 const KNIP_CITED_FILE_LIMIT = 2 * 1024 * 1024;
@@ -300,7 +322,7 @@ function knipOperatorLine(label: string, err: unknown): string {
   const printed = err instanceof KnipOutputError && err.output ? `; it printed: ${err.output}` : "";
   const stderr = (err as { stderr?: unknown }).stderr;
   const raw = isTimeout(err) || stderr === undefined ? gapReason(err) : excerpt(String(stderr).trim(), 2000);
-  return `knip output for ${label} (operator log only, not in the report): ${raw}${printed}`;
+  return oneLogLine(`knip output for ${label} (operator log only, not in the report): ${raw}${printed}`);
 }
 
 // Decision (GitLab #2253): the M4 row reaches the client, so jscpd's own stderr is shown only when it names no absolute
@@ -443,10 +465,8 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
     }
     return { dirs: inside.map((dir) => resolve(root, dir)), ...(refusal ? { refusal } : {}) };
   } catch (err) {
-    // GitLab #3452: whatever stopped the expansion, its matches were not judged, so the configuration is refused. The
-    // error's message and path can hold the client's text, and the audit runners read counts from this stream.
-    const { code, syscall } = err as NodeJS.ErrnoException;
-    console.error(`knip workspaces expansion failed (operator log only, not in the report): ${code ?? "no error code"} ${syscall ?? ""}`);
+    // GitLab #3452: whatever stopped the expansion, its matches were not judged, so the configuration is refused.
+    console.error(oneLogLine(`knip workspaces expansion failed (operator log only, not in the report): ${excerpt(String((err as Error).message ?? err), 2000)}`));
     knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed`);
     return { dirs: [], refusal: refusal ?? UNJUDGED_WORKSPACES_REFUSAL };
   }
@@ -1581,8 +1601,6 @@ if (knipReducedScopes.length) findings.push(knipReducedTierFinding(knipReducedSc
 
 const dup = duplicationSummary(jscpdReport);
 console.error(
-  // #1109: `${dup.duplicatedLines}/${dup.totalLines} lines` is M4's unit of examination — the audit
-  // orchestrator reads the total off stderr to say how much source jscpd actually compared.
   `M4 duplication: ${dup.percentage}% (${dup.duplicatedLines}/${dup.totalLines} lines) — ${jscpdReport.duplicates.length} clone cluster(s), ${dup.subThresholdCloneCount} sub-threshold small clone(s) disclosed in M4-00 (#365), ${dup.selfFileCloneCount} sub-threshold self-file clone(s) disclosed in M4-SELF-00 (#1080/#1095), ${divergedFindings.filter((f) => f.taxonomy !== "M4 — Duplication").length} diverged security-path clone famil(ies) (#360, review tier), ${divergedFindings.filter((f) => f.taxonomy === "M4 — Duplication").length} data-only duplicate famil(ies) (#1804)` +
     (jscpdGaps.length ? `, whole-repo scan incomplete (#544, see M4-99)` : "") +
     (comparedNoCode ? `, ${NO_CODE_COMPARED_MARKER} (see M4-99)` : "") +
@@ -1594,8 +1612,6 @@ console.error(
 );
 if (knipReport) {
   console.error(
-    // #1109: the scope count leads the line because it is M5's unit of examination — the audit
-    // orchestrator reads it off stderr to say what knip actually looked at (src/audit-runners.ts).
     `M5 dead code across ${scopes.length} scope(s): ${knipReport.files.length} unused file(s), ${knipReport.issues.filter((i) => (i.exports?.length ?? 0) + (i.types?.length ?? 0) > 0).length} file(s) with unused exports, ` +
       `${knipReport.issues.reduce((sum, i) => sum + (i.dependencies?.length ?? 0) + (i.devDependencies?.length ?? 0), 0)} unused dependenc(ies) (#1050)` +
       (knipIncompleteScopeLabels.length ? `, ${knipIncompleteScopeLabels.length}/${scopes.length} scope(s) incomplete (#505, see M5-00)` : "") +
@@ -1608,6 +1624,9 @@ if (knipReport) {
     ? "M5 dead code: the target holds no JavaScript or TypeScript source for knip to read (GitLab#3179, see M5-00)"
     : "M5 dead code: skipped (knip failed on every scope — see warnings above)");
 }
+
+// #1109: M4's and M5's units of examination, which the audit runners read from this file (src/audit-runners.ts).
+if (countsOutPath) writeFileSync(countsOutPath, JSON.stringify({ linesCompared: dup.totalLines, noCodeCompared: comparedNoCode, knipScopes: knipReport ? scopes.length : 0 }) + "\n");
 
 const json = JSON.stringify(findings, null, 2);
 if (outPath) {
