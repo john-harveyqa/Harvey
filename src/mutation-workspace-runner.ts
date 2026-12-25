@@ -291,15 +291,15 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
     });
   }
   const manifest = readPackageJsonAt(plan.root);
-  const testFiles = plan.files.filter((file) => !file.inventoryExcluded && isSuiteTestFile(file.path))
-    .map((file) => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") }))
-    .filter((file) => isCensusTestFile(file.path, file.text));
+  const candidates = plan.files.filter((file) => !file.inventoryExcluded && isSuiteTestFile(file.path))
+    .map((file) => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") }));
+  const testFiles = candidates.filter((file) => isCensusTestFile(file.path, file.text));
   const { missing, reason } = detectNoTestSuite(manifest, false, testFiles);
   if (!missing) return [];
   // The guard for a suite at the repository root, then the command's check of the runner's own settings.
   if (detectRootWorkspaceTestSuite(collectAncestorSignals(plan.root, repositoryRoot && realpathSync.native(repositoryRoot)))) return [];
   const rootFiles = plan.files.map((file) => ({ path: file.path, text: file.path.includes("/") && file.path !== "spec/support/jasmine.json" ? undefined : readFileSync(join(plan.root, file.path), "utf8") }));
-  if (testSelectionGapReason(testSelection(manifest, rootFiles), testFiles)) return [];
+  if (testSelectionGapReason(testSelection(manifest, rootFiles), testFiles, candidates)) return [];
   return [noTestSuiteFinding(reason!)];
 }
 

@@ -1028,11 +1028,14 @@ function couldHoldTests(path: string): boolean {
 // #252: the census behind the suite-absent threshold — every test file in the tree, with text, so
 // detectNoTestSuite can tell a harness with a meaningful suite from one with zero test files or a
 // single placeholder spec.
-function collectTestFiles(root: string): { path: string; text: string }[] {
+function readSuiteCandidates(root: string): { path: string; text: string }[] {
   return walkRelPaths(root)
     .filter(isSuiteTestFile)
-    .flatMap((rel) => readRel(root, rel) ?? [])
-    .filter((file) => isCensusTestFile(file.path, file.text));
+    .flatMap((rel) => readRel(root, rel) ?? []);
+}
+
+function collectTestFiles(root: string): { path: string; text: string }[] {
+  return readSuiteCandidates(root).filter((file) => isCensusTestFile(file.path, file.text));
 }
 
 // #503: the files a target can declare its test env in, ordered most-authoritative-first for
@@ -1418,7 +1421,7 @@ if (!reportPath) {
     }
   }
   const selectionGap = missing && !reportPath && !args.includes("--single-workspace")
-    ? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: /(?:config|conf|rc|workspace|jasmine)[.\w-]*$/.test(path) && (!path.includes("/") || path === "spec/support/jasmine.json") ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles)
+    ? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: /(?:config|conf|rc|workspace|jasmine)[.\w-]*$/.test(path) && (!path.includes("/") || path === "spec/support/jasmine.json") ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
     : undefined;
   if (selectionGap) {
     console.error(`✗ ${targetDir}: ${selectionGap} — measurement gap, not 'no test suite' (#3612).`);

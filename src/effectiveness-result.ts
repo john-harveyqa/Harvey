@@ -1241,6 +1241,8 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
         "that a tested single project is never reported as having no suite: one whose tests are not recognised by name or folder still is when no runner settings are recognised and no script named test hands a known runner settings or files in a form that is read (known defect)",
         "that an untested project with runner settings is reported as having no suite: it is reported as not assessed",
         "that a counted file under test/ or tests/ is a test: a helper there holding a test-case call or a non-constant assertion is counted",
+        "that a folder-only file importing a known runner and read as no test means a suite: it is reported as not assessed, a setup file in an untested project included; neither that state nor a runner's call forms are planted",
+        "that a lone test file is found when its checks are not expect or assert calls (tap, tape and ava assertions): it can read as a placeholder and the suite as absent (known defect)",
         "a package inside a multi-package repository, whose test script and package.json runner settings are not read for this verdict, and for which every file under test/ or tests/ counts",
         "the guard for suites in child workspaces and the census walk of src/cli/mutation-scan.ts, which are not run here, so neither that guard nor that a full run reaches the decision is tried",
         "a target with a Stryker configuration — no planted tree holds one",
@@ -1256,9 +1258,11 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
         tier === "free"
           ? "Tried here are a single project with tests in a folder named test, without the usual test or spec name ending, one whose test tool's settings file names its own test files, a package scanned alone whose tests are kept at the top of its repository, and an untested project with only helper files in a test folder."
           : "Tried here are a single project with tests in a folder named tests, without the usual test or spec name ending, and one whose package settings name its own test files. A package scanned alone whose tests are kept at the top of its repository is not tried here.",
-        "A tested project can still be reported as having no test suite when Harvey does not recognise its tests by name or folder and nothing it reads says the test tool may run other files. A file named test at the top of the project, or a folder named spec without the usual test or spec name ending, can end this way.",
+        "A tested project can still be reported as having no test suite when Harvey does not recognise its tests by name, folder or content and nothing it reads says the test tool may run other files. A file named test at the top of the project, or a folder named spec without the usual test or spec name ending, can end this way.",
         "When a single project has no file counted as a test, but has settings for a test tool that Harvey recognises, or a command named test that hands a known test tool settings, or files outside the usual test places, in a form Harvey reads, its test suite is reported as not assessed instead of missing. That is also what a project with no tests at all gets if it has these.",
         "A file in a folder named test or tests, without the usual name ending, counts only when it holds what reads as a test or a check. A helper file there that holds one is counted even when the project has no test.",
+        "A single project with no file counted as a test is also reported as not assessed when a file in such a folder loads a test tool Harvey knows, even if it is only a setup file. This is not tried here.",
+        "A project whose only test file writes its checks in a way Harvey does not read, as some test tools do, can still be reported as having no test suite.",
         "For a package inside a larger repository, its test command and package settings are not read to find its tests, so a tested package can still be reported as having no test suite, and any code file in its test folders counts as a test.",
         "The check for tests kept in the packages under a repository is not tried here, and no whole scan is run.",
         "No example project holds the settings file of a mutation testing tool.",

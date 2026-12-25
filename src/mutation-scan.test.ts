@@ -2077,8 +2077,22 @@ describe("the one definition of a test file (#3612)", () => {
     ["test/always.js", "assert(true);\n", false],
     ["src/pay.test.js", "", true],
     ["__tests__/pay.js", "", true],
+    ["test/tap.js", "const tap = require('tap');\ntap.test('adds', (t) => { t.equal(a, 1); });\n", true],
+    ["test/tape.js", "const tape = require('tape');\ntape('adds', (t) => { t.equal(a, 1); });\n", true],
+    ["test/named.mjs", "import { test as check } from 'node:test';\ncheck('adds', () => { t.ok(a); });\n", true],
+    ["test/regex.js", "export const no = (re) => re.test('abc');\n", false],
+    ["test/setup.js", "import { vi } from 'vitest';\nvi.mock('./db', () => ({}));\n", false],
+    ["test/table.js", "it.each\x60\n a\n $\x7b1\x7d\n\x60('adds', () => {});\n", true],
   ])("census verdict on %s holding %j", (path, text, counted) => {
     expect(isCensusTestFile(path, text)).toBe(counted);
+  });
+
+  it("reports a gap when test folder files load a runner and none is read as a test", () => {
+    const unread = [{ path: "test/math.js", text: "const t = require('tap');\nt.equal(add(1, 2), 3);\n" }];
+    const none = { namedBy: [], choosesFiles: false };
+    expect(testSelectionGapReason(none, [], unread)).toContain("load");
+    expect(testSelectionGapReason(none, [], [{ path: "test/factory.js", text: "export const b = 2;\n" }])).toBeUndefined();
+    expect(testSelectionGapReason(none, [{ path: "src/smoke.test.js", text: "it('x', () => expect(true).toBe(true));\n" }], unread)).toBeUndefined();
   });
 
   it("does not call a plain assertion script in test/ a placeholder, and still calls a constant one that", () => {
@@ -2120,6 +2134,16 @@ describe("test settings that choose files (#3612)", () => {
     ["a redirect to a file", vitest("mocha > reports/out.txt"), []],
     ["a mocha colour flag", vitest("mocha -c"), []],
     ["a script too long to read", vitest(`mocha ${"'".repeat(100000)} checks/*.js`), []],
+    ["mocha ./test", vitest("mocha ./test"), []],
+    ["mocha --recursive ./test", vitest("mocha --recursive ./test"), []],
+    ["mocha src/tests", vitest("mocha src/tests"), []],
+    ["node's runner on ./test", vitest("node --test ./test"), []],
+    ["a test-or-spec brace glob", vitest("mocha 'src/**/*.{test,spec}.ts'"), []],
+    ["a --test belonging to a script", vitest("node scripts/build.js --test"), []],
+    ["an extension brace after a test ending", vitest("mocha \"src/**/*.test.{js,ts}\""), []],
+    ["a --spec naming the usual folder", vitest("mocha --spec ./test"), []],
+    ["a jest pattern over test files", vitest("jest --testMatch \"**/test/**/*.js\""), []],
+    ["the project folder itself", vitest("mocha ./"), []],
   ] as const)("leaves the absent verdict beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toBeUndefined();
   });
@@ -2176,6 +2200,18 @@ describe("the not-assessed record of the command (#3612)", () => {
       mkdirSync(join(dir, "test"));
       writeFileSync(join(dir, "test", "pay.js"), "it('x', () => { expect(add(1, 2)).toBe(3); });\n");
       expect(exit()).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a gap for test folder files that load tap and hold no test it reads", () => {
+    const body = "const t = require('tap');\nt.equal(add(1, 2), 3);\n";
+    const dir = project({ "package.json": manifest({ test: "tap" }), "test/a.js": body, "test/b.js": body });
+    try {
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", dir, "--detect-only"], { cwd: ROOT, encoding: "utf8" });
+      expect(run.stdout).toContain("Not assessed, not absent: 2 files in a test folder (the first: test/a.js) load a test runner");
+      expect(run.stdout).not.toContain("M8-00");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
