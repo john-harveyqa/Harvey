@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { readRecursiveSafe } from "./fs-walk.js";
-import { childOutputExcerpt, clientPathExcerpt, pathSpellings, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
+import { childOutputExcerpt, clientPathExcerpt, cutQuote, pathSpellings, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
 
 // GitLab #1723: the run-audit "emits readiness from the same app inventory" control compares the M3 reason of two
 // separate real runs. Their capture directories are different mkdtemp names and only the retaining run numbers its
@@ -262,5 +262,22 @@ describe("clientPathExcerpt (GitLab #3400)", () => {
       vi.unstubAllEnvs();
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+// GitLab #3472 — the two directions of each rule an M2 quote is written by.
+describe("a folder in a quoted answer (GitLab #3472)", () => {
+  it("is rewritten before a sentence's period, and a longer name starting with it is left alone", () => {
+    expect(relativizeRunPaths("in /srv/app. See /srv/app... and /srv/app.bak", "/srv/app")).toBe("in <target>. See <target>... and /srv/app.bak");
+  });
+
+  it("is rewritten in a file URL with its percent-encoding, and any other file URL stays", () => {
+    expect(relativizeRunPaths("file:///srv/my%20app/a.ts file:///etc/passwd", "/srv/my app")).toBe("<target>/a.ts file:///etc/passwd");
+  });
+
+  it("is not left half-written by a cut, and a short or path-free quote is unchanged", () => {
+    expect(cutQuote("cannot open /srv/operator/app/file", 20)).toBe("cannot open …");
+    expect(cutQuote("cannot open /srv/a", 20)).toBe("cannot open /srv/a");
+    expect(cutQuote("GET http://127.0.0.1/api answered", 24)).toBe("GET http://127.0.0.1/api…");
   });
 });
