@@ -737,7 +737,7 @@ export function gitleaksSuppression(r: GitleaksResult): GitleaksSuppression | un
 
 // GitLab #3541: two reports of an ungraded match are one only when reason, file, line and value all agree, so an older
 // value the history pass finds on a line is never folded into the one there now. Values are compared in memory and are
-// never printed or stored; a hit whose value cannot be compared keeps its own entry.
+// never printed or stored; a hit with no value to compare keeps its own entry.
 interface HeldHit {
   s: GitleaksSuppression;
   key: string;
