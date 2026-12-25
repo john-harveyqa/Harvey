@@ -1238,7 +1238,7 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
   // GitLab #3311: a CommonJS project, tested by node:test from a __tests__ folder.
   it("stubs a CommonJS subject's exports and runs the test that requires it", async () => {
     const repo = fixtureRepo({
-      "server/engine.js": "function run(a) { return a + 1; }\nmodule.exports = { run };\nexports.halt = () => 0;\n",
+      "server/engine.js": "function run(a) { return a + 1; }\nmodule.exports = { run };\nmodule.exports.halt = () => 0;\n",
       "server/__tests__/engine.test.js": "const { test } = require('node:test');\nconst assert = require('node:assert');\nconst engine = require('../engine');\ntest('runs', () => assert.strictEqual(engine.run(1), 2));\n",
     });
     const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node --test"]);
@@ -1249,6 +1249,65 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
       ["run", "caught", ["server/__tests__/engine.test.js"]],
       ["halt", "survived", ["server/__tests__/engine.test.js"]],
     ]);
+  });
+
+  // GitLab #3451: a covered file with no export the check reads is named, and no line claims it was checked.
+  it.each([
+    { name: "beside no other file", extra: {} as Record<string, string>, load: "", runs: 0, says: "M8 stub-check is PARTIAL: 1 source file(s)" },
+    { name: "beside a file whose deletion is caught", extra: { "src/ok.js": "exports.ok = () => 1;\n" }, load: "assert.strictEqual(require('../ok').ok(), 1);\n", runs: 1, says: "so this is not full deletion coverage" },
+  ])("names a covered file it could not read, $name (GitLab#3451)", ({ extra, load, runs, says }) => {
+    const repo = fixtureRepo({ ...extra, "src/api.js": "class Api { run() {} }\nmodule.exports = new Api();\n", "src/__tests__/api.test.js": `const { test } = require('node:test');\nconst assert = require('node:assert');\ntest('loads', () => {\nassert.ok(require('../api'));\n${load}});\n` });
+    const result = join(repo, "m8-out.json");
+    const child = spawnSync(process.execPath, ["--import", "tsx", CLI, repo, "--stub-check", "--test-cmd", "node --test", "--out", result], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(child.status, child.stderr).toBe(0);
+    const parsed = JSON.parse(readFileSync(result, "utf8")) as { runs: unknown[]; unchecked: unknown[]; moduleRecord?: { status: string; note: string } };
+    expect(parsed.runs).toHaveLength(runs);
+    expect(parsed.unchecked).toEqual([{ file: "src/api.js", stubbed: 0 }]);
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain("1 with no function stubbed (src/api.js)");
+    expect(child.stderr).toContain(says);
+    expect(child.stderr).not.toContain("no covered source files found");
+    expect(child.stderr).not.toContain("this reads as full deletion coverage");
+  });
+
+  it("ends a stubbed run that does not finish, with its whole process tree, and reports it as not assessed (GitLab#3459)", () => {
+    // Once `next` returns nothing the loop no longer ends by itself; it gives up after 45 s so a failing row leaves nothing running.
+    const repo = fixtureRepo({
+      "src/queue.js": "const items = [1, 2, 3];\nexports.next = () => (items.length ? items.shift() : null);\n",
+      "src/__tests__/drain-until-empty.test.js": "const { test } = require('node:test');\nconst assert = require('node:assert');\nconst { next } = require('../queue');\ntest('drains', () => { let sum = 0; const end = Date.now() + 45000; for (let v = next(); v !== null && Date.now() < end; v = next()) sum += v || 0; assert.strictEqual(sum, 6); });\n",
+    });
+    const result = join(repo, "m8-out.json");
+    const child = spawnSync(process.execPath, ["--import", "tsx", CLI, repo, "--stub-check", "--test-cmd", "node --test", "--suite-timeout-s", "10", "--out", result], { cwd: REPO_ROOT, encoding: "utf8", timeout: 55_000 });
+    expect(child.status, child.stderr).toBe(0);
+    const parsed = JSON.parse(readFileSync(result, "utf8")) as { runs: { verdict: string; receipt: { state: string } }[]; findings: unknown[]; moduleRecord?: { note: string } };
+    expect(parsed.runs.map((run) => [run.verdict, run.receipt.state])).toEqual([["interrupted", "timed-out"]]);
+    expect(parsed.findings).toEqual([]);
+    expect(parsed.moduleRecord?.note).toContain("1 of 1 stubbed run(s) did not complete");
+    expect(spawnSync("ps", ["-axo", "command="], { encoding: "utf8" }).stdout.split("\n").filter((line) => line.includes("drain-until-empty") && line.includes("node"))).toEqual([]);
+  }, 60_000);
+
+  it("records a suite the operating system refuses to start as not run, and runs the next one (GitLab#3459)", () => {
+    // Enough covering tests, with names long enough, that their paths exceed what one launch can carry on macOS and Linux.
+    const tests = Object.fromEntries(Array.from({ length: 12_000 }, (_, i) => [`src/__tests__/${"n".repeat(200)}-${i}.test.js`, "require('../many');\n"]));
+    const repo = fixtureRepo({ ...tests, "src/many.js": "exports.many = () => 1;\n", "src/one.js": "exports.one = () => 1;\n", "src/__tests__/one.test.js": "require('../one');\n" });
+    const result = join(repo, "m8-out.json");
+    const child = spawnSync(process.execPath, ["--import", "tsx", CLI, repo, "--stub-check", "--test-cmd", "true", "--out", result], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(child.status, child.stderr).toBe(0);
+    const parsed = JSON.parse(readFileSync(result, "utf8")) as { runs: { file: string; verdict: string; receipt: { state: string; errorCode?: string } }[]; moduleRecord?: { note: string } };
+    expect(parsed.runs.map((run) => [run.file, run.verdict, run.receipt.state, run.receipt.errorCode])).toEqual([["src/many.js", "interrupted", "spawn-failed", "E2BIG"], ["src/one.js", "survived", "exited", undefined]]);
+    expect(parsed.moduleRecord?.note).toContain("1 of 2 stubbed run(s) did not complete");
+  }, 120_000);
+
+  it("writes no credential from the test command into its record or its log (GitLab#3459)", () => {
+    const key = ["made", "up", "key", "4417"].join("");
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST });
+    const result = join(repo, "m8-out.json");
+    const child = spawnSync(process.execPath, ["--import", "tsx", CLI, repo, "--stub-check", "--test-cmd", `env API_KEY=${key} false`, "--out", result], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(child.status, child.stderr).toBe(0);
+    const written = readFileSync(result, "utf8");
+    expect(written).toContain("UNMUTATED");
+    expect(written).not.toContain(key);
+    expect(child.stderr).not.toContain(key);
   });
 
   // GitLab #3316: a member's link into a sibling's build output, which the copy leaves out.

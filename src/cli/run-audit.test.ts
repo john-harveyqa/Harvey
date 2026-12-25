@@ -15,7 +15,7 @@
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -30,7 +30,7 @@ import { validateReadinessDeliveryV1 } from "../audit-readiness-delivery.js";
 import { captureSourceSentinel } from "../disposable-target.js";
 import { GroupCpuMeter } from "../process-group-cpu.js";
 import { watchCpuBound } from "./cpu-bound-child-test-support.js";
-import { readNamesSafe } from "../fs-walk.js";
+import { readNamesSafe, readRecursiveSafe, statSafe } from "../fs-walk.js";
 import { createReadinessReceiptContext, validateReadinessExecutionV1, type ReadinessExecutionV1 } from "../audit-readiness-receipts.js";
 import { createAuditReplayBinding, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
 import type { Finding, FindingsDocument, ReportMeta } from "../findings.js";
@@ -1053,15 +1053,17 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     chmodSync(join(bin, "pnpm"), 0o755);
     const childArgs = (module: string): string[] => readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith(`${module} `));
     const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // run-audit hands each child the target's real path (GitLab#3163); on macOS the temporary folder is a link.
+    const audited = realpathSync(member);
     const rooted = await runCapturing(["--checkout-root", root, member, "--allow-target-install", "--out", join(base, "checkout-root-coverage.json")], { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
     expect(rooted.code, rooted.out).not.toBe(2);
-    expect(childArgs("mutation-scan")).toEqual([expect.stringMatching(new RegExp(`^mutation-scan ${literal(member)} --install --checkout-root ${literal(root)}( |$)`))]);
+    expect(childArgs("mutation-scan")).toEqual([expect.stringMatching(new RegExp(`^mutation-scan ${literal(audited)} --install --checkout-root ${literal(root)}( |$)`))]);
     expect(childArgs("quality-scan").length).toBeGreaterThan(0);
-    for (const line of childArgs("quality-scan")) expect(line).toMatch(new RegExp(`^quality-scan ${literal(member)} (.* )?--checkout-root ${literal(root)}( |$)`));
+    for (const line of childArgs("quality-scan")) expect(line).toMatch(new RegExp(`^quality-scan ${literal(audited)} (.* )?--checkout-root ${literal(root)}( |$)`));
     rmSync(calls);
     const alone = await runCapturing([member, "--allow-target-install", "--out", join(base, "checkout-root-alone.json")], { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
     expect(alone.code, alone.out).not.toBe(2);
-    expect(childArgs("mutation-scan")).toEqual([expect.stringMatching(new RegExp(`^mutation-scan ${literal(member)} --install( --out |$)`))]);
+    expect(childArgs("mutation-scan")).toEqual([expect.stringMatching(new RegExp(`^mutation-scan ${literal(audited)} --install( --out |$)`))]);
     expect(readFileSync(calls, "utf8")).not.toContain("--checkout-root");
     rmSync(calls);
     const elsewhere = await runCapturing([member, "--checkout-root", join(base, "checkout-root-bin")], { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
@@ -1069,6 +1071,37 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(elsewhere.out).toContain("--checkout-root must be a folder that holds the target");
     expect(existsSync(calls)).toBe(false);
   }, CASE_TIMEOUT_MS);
+
+  // GitLab #3459: the CLI's flag reaches M8's runner, which starts the stub check beside the mutation scan.
+  it("starts the stub check with --stub-check and its --test-cmd, and refuses --test-cmd alone (GitLab#3459)", async () => {
+    const dir = tinyTarget("stub-check-flag");
+    const bin = join(base, "stub-check-bin");
+    mkdirSync(bin);
+    const calls = join(base, "stub-check-calls.txt");
+    writeFileSync(join(bin, "pnpm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexit 1\n`);
+    chmodSync(join(bin, "pnpm"), 0o755);
+    const scans = (): string[] => readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith("mutation-scan "));
+    const env = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
+    // The flag's value comes before the target and is not taken for it.
+    const asked = await runCapturing(["--stub-check", "--test-cmd", "node --test", dir, "--out", join(base, "stub-check-coverage.json")], env);
+    expect(asked.code, asked.out).not.toBe(2);
+    expect(scans().filter((line) => line.includes("--stub-check"))).toEqual([expect.stringMatching(/ --stub-check --test-cmd node --test --out .*M8-stub\.json$/)]);
+    rmSync(calls);
+    const alone = await runCapturing([dir, "--test-cmd", "node --test"], env);
+    expect(alone.code, alone.out).toBe(2);
+    expect(alone.out).toContain("--test-cmd requires --stub-check");
+    expect(existsSync(calls)).toBe(false);
+    // The retained receipt of the child keeps its arguments: a credential typed into the test command is not among them,
+    // and neither is a value the run holds that no pattern recognises.
+    const key = ["made", "up", "key", "4417"].join("");
+    const held = ["marigold", "lantern"].join("");
+    const bundle = join(base, "stub-check-bundle");
+    const retained = await runCapturing([dir, "--stub-check", "--test-cmd", `env API_KEY=${key} FOO=${held} npm test`, "--findings-out", join(base, "stub-check-findings.json"), "--retain-artifacts", bundle], { ...env, ACME_DB_PASSWORD: held });
+    expect(retained.code, retained.out).not.toBe(2);
+    const kept = readRecursiveSafe(bundle).map((path) => join(bundle, path)).filter((path) => statSafe(path)?.isFile()).map((path) => readFileSync(path, "utf8"));
+    expect(kept.filter((text) => text.includes("--stub-check")).length).toBeGreaterThan(0);
+    expect(kept.filter((text) => text.includes(key) || text.includes(held))).toEqual([]);
+  }, CASE_TIMEOUT_MS * 2);
 
   // GitLab #1910 criterion 3: a graded run and a grant to start a new one contradict each other.
   it("refuses --journey-run together with --journey-authorization with exit 2 and runs no module (#1910)", async () => {

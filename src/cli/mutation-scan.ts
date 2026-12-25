@@ -107,7 +107,7 @@
 // Stryker runs against the copy instead of the target itself whenever there's something to rewrite.
 
 import "./sync-stdio.js";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -129,9 +129,10 @@ import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
-import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckReachLimitModuleRecord, stubCheckUnresolvedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
+import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckReachLimitModuleRecord, stubCheckUncheckedModuleRecord, stubCheckUnresolvedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
+import { DescendantTree } from "../process-tree.js";
 import { heldCredentials, redactConfiguredSecrets, redactSecrets, safeNativeDiagnostic } from "../secret-redact.js";
 import { commandReceiptSucceeded, createCommandExecutionReceipt, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import {
@@ -214,7 +215,7 @@ function arg(flag: string): string | undefined {
 
 // Positional target-dir: the first bare token that is not a flag's value, whichever order the flags come in (438-R6-2,
 // as src/cli/quality-scan.ts finds its own): `--checkout-root <root> <member>` names the member, never the root.
-const VALUED_FLAGS = new Set(["--config", "--concurrency", "--report", "--hotspots", "--out", "--scope-out", "--compare-run", "--test-cmd", "--mutation-selection", "--checkout-root"]);
+const VALUED_FLAGS = new Set(["--config", "--concurrency", "--report", "--hotspots", "--out", "--scope-out", "--compare-run", "--test-cmd", "--mutation-selection", "--checkout-root", "--suite-timeout-s"]);
 const targetArg = args.find((a, index) => !a.startsWith("--") && !VALUED_FLAGS.has(args[index - 1] ?? ""));
 
 if (!targetArg) {
@@ -1509,6 +1510,40 @@ if (!reportPath) {
 // not silence: the caller can tell "suite present, mutation deferred" from a crashed run.
 if (detectOnly) throw new Error("mutation detect-only reached a report-backed path without emitting its scanner-owned scope receipt");
 
+// The end of one suite child, in the shape spawnSync gives. At the limit, or past the output limit, the child and every
+// process it started are ended (src/process-tree.ts); the child stays in this process group, as under spawnSync.
+function endedWithin(child: ReturnType<typeof spawn>, limitMs: number, outputLimit: number): Promise<{ status: number | null; signal: NodeJS.Signals | null; stderr: string; error?: NodeJS.ErrnoException }> {
+  return new Promise((done) => {
+    const chunks: Buffer[] = [];
+    let held = 0;
+    let error: NodeJS.ErrnoException | undefined;
+    const stop = (code: "ETIMEDOUT" | "ENOBUFS"): void => {
+      if (error) return;
+      error = Object.assign(new Error(code), { code });
+      const unreaped = child.exitCode === null && child.signalCode === null;
+      const tree = child.pid === undefined ? undefined : new DescendantTree(child.pid, unreaped);
+      tree?.signalRecorded("SIGKILL");
+      child.kill("SIGKILL");
+      tree?.killRemaining(false);
+      // A process that left the tree can hold the pipe open; closing this end lets the run finish.
+      child.stderr?.destroy();
+    };
+    const timer = setTimeout(() => stop("ETIMEDOUT"), limitMs);
+    child.stderr?.on("data", (chunk: Buffer) => {
+      held += chunk.length;
+      if (held > outputLimit) stop("ENOBUFS");
+      else chunks.push(chunk);
+    });
+    child.on("error", (cause: NodeJS.ErrnoException) => {
+      error ??= cause;
+    });
+    child.once("close", (status, signal) => {
+      clearTimeout(timer);
+      done({ status, signal, stderr: Buffer.concat(chunks).toString("utf8"), ...(error ? { error } : {}) });
+    });
+  });
+}
+
 // #373: the fast pre-Stryker deletion-survival pass. Everything below (Stryker invocation,
 // report shaping) is bypassed — this mode's output is stub-check runs + M8-01 findings.
 if (stubCheck) {
@@ -1522,6 +1557,15 @@ if (stubCheck) {
     console.error("--test-cmd is empty");
     process.exit(2);
   }
+
+  const suiteTimeoutS = arg("--suite-timeout-s");
+  if (suiteTimeoutS !== undefined && !/^[1-9]\d{0,5}$/.test(suiteTimeoutS)) {
+    console.error("--suite-timeout-s takes a whole number of seconds above zero");
+    process.exit(2);
+  }
+  const givenLimitMs = suiteTimeoutS === undefined ? undefined : Number(suiteTimeoutS) * 1000;
+  const BASELINE_LIMIT_MS = 20 * 60 * 1000;
+  const STUBBED_LIMIT_FLOOR_MS = 2 * 60 * 1000;
 
   // #600: copy the target into a scratch dir the stubbing writes to, excluding the same heavy/
   // irrelevant dirs walkRelPaths already skips (node_modules is symlinked back in below rather
@@ -1563,7 +1607,8 @@ if (stubCheck) {
     // stays under the output limit; only its end is read back, for a failure that says nothing on stderr. 239-S1-2: a
     // new file for every run, closed after it, so no run writes at an earlier run's offset or into a later run's tail.
     const STUB_STDOUT_WINDOW = 1024 * 1024;
-    const runSuite = (args: string[]): StubRunReceipt => {
+    // A deleted body can leave a test looping, so every run has a limit, at which the child's whole process tree ends.
+    const runSuite = async (args: string[], limitMs: number): Promise<StubRunReceipt> => {
       const holder = mkdtempSync(temporaryPrefix("harvey-stub-stdout-"));
       let suiteStdout: number;
       try {
@@ -1575,7 +1620,14 @@ if (stubCheck) {
       try {
         launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(copyDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, testBin, args);
         startedSuiteChild(sandbox, suiteNetwork());
-        const child = spawnSync(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", suiteStdout, "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), maxBuffer: STUB_CHILD_OUTPUT_LIMIT, encoding: "utf8" });
+        let child: Awaited<ReturnType<typeof endedWithin>>;
+        try {
+          const started = spawn(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", suiteStdout, "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }) });
+          child = await endedWithin(started, limitMs, STUB_CHILD_OUTPUT_LIMIT);
+        } catch (error) {
+          // spawn throws what spawnSync answered with (an argument list too long, for one): this run did not start.
+          child = { status: null, signal: null, stderr: "", error: error as NodeJS.ErrnoException };
+        }
         const size = fstatSync(suiteStdout).size;
         const window = Buffer.alloc(Math.min(size, STUB_STDOUT_WINDOW));
         readSync(suiteStdout, window, 0, window.length, size - window.length);
@@ -1585,17 +1637,18 @@ if (stubCheck) {
         launch?.cleanup();
       }
     };
-    const testCmd = [testBin, ...testBaseArgs].join(" ");
+    // Printed in records a client reads.
+    const testCmd = redactSecrets([testBin, ...testBaseArgs].join(" "), heldCredentials());
 
     // 431-S1-1: the suite may leave a link where the stubbed file was, so the original text comes from the target as
     // read at the start, and both the stub and its restore replace the file rather than write through what is there.
     const originals = new Map(sources.map((source) => [source.path, source.text]));
-    const runner: StubTestRunner = (stub, tests) => {
+    const runner: StubTestRunner = async (stub, tests) => {
       const copyAbs = join(copyDir, stub.file);
       const original = originals.get(stub.file) ?? readChildFile(copyDir, copyAbs);
       replaceChildFile(copyDir, copyAbs, stub.stubbedText);
       try {
-        return runSuite([...testBaseArgs, ...tests]);
+        return await runSuite([...testBaseArgs, ...tests], stubbedLimitMs);
       } finally {
         replaceChildFile(copyDir, copyAbs, original);
       }
@@ -1608,7 +1661,10 @@ if (stubCheck) {
     // suite, and this CLI printed the strongest possible test-quality result having measured
     // nothing. Stryker's own ladder already has this rung (dryRunFailureModuleRecord, #503); the
     // stub-check tier did not. #1357 splits "completed red" from "never finished" here too.
-    const baseline = runSuite(testBaseArgs);
+    const baselineStarted = performance.now();
+    const baseline = await runSuite(testBaseArgs, givenLimitMs ?? BASELINE_LIMIT_MS);
+    // A stubbed run covers part of what the baseline ran, so several times the baseline is room enough.
+    const stubbedLimitMs = givenLimitMs ?? Math.min(BASELINE_LIMIT_MS, Math.max(STUBBED_LIMIT_FLOOR_MS, Math.ceil(3 * (performance.now() - baselineStarted))));
     const baselineVerdict = stubRunVerdict(baseline);
 
     if (baselineVerdict === "interrupted") {
@@ -1635,17 +1691,19 @@ if (stubCheck) {
         },
       };
       const reachedBy = (tests: string[]): string[] => project === undefined ? [] : linksReachedByTests(tests, sources, leftOut, project);
-      const runs = runStubCheck(sources, runner, reachedBy);
+      const { runs, unchecked } = await runStubCheck(sources, runner, reachedBy);
       const findings = stubSurvivalFindings(runs);
       const checkedFiles = new Set(runs.map((r) => r.file)).size;
       console.error(`M8 stub-check: ${runs.length} exported function(s) stubbed across ${checkedFiles} covered file(s); ${findings.length} suite(s) survive deletion`);
-      if (runs.length === 0) {
+      const uncheckedRecord = stubCheckUncheckedModuleRecord(unchecked, testCmd);
+      if (uncheckedRecord) console.error(`⚠ ${uncheckedRecord.note}`);
+      if (runs.length === 0 && unchecked.length === 0) {
         console.error("⚠ no covered source files found (no test file imports or sits beside a source file) — nothing was checked; this is NOT a clean result");
       }
       const interruptedRuns = runs.filter((r) => r.verdict === "interrupted").length;
       const interrupted = stubCheckInterruptedModuleRecord({ phase: "stubbed", runs, testCmd });
       const unresolvedRecord = stubCheckUnresolvedModuleRecord(runs, testCmd);
-      const records = [interrupted, unresolvedRecord, stubCheckReachLimitModuleRecord(runs, leftOut)].flatMap((record) => record ?? []);
+      const records = [interrupted, unresolvedRecord, stubCheckReachLimitModuleRecord(runs, leftOut), uncheckedRecord].flatMap((record) => record ?? []);
       const moduleRecord = records.length ? { status: "partial" as const, note: records.map((record) => record.note).join(" ") } : undefined;
       if (unresolvedRecord) console.error(`⚠ ${unresolvedRecord.note}`);
       if (interrupted) console.error(`⚠ M8 stub-check: ${interruptedRuns} of ${runs.length} stubbed run(s) were INTERRUPTED (signal/timeout/output limit) and are reported as not assessed, not as caught — the result is PARTIAL.`);
@@ -1653,8 +1711,8 @@ if (stubCheck) {
       // it means every deletion was caught, but the number belongs in the artifact either way.
       // #1357: only COMPLETED failures count — an interrupted child is not a caught deletion.
       const allRunsFailed = runs.length > 0 && runs.every((r) => r.verdict === "caught");
-      if (allRunsFailed) console.error(`M8 stub-check: every one of the ${runs.length} stubbed run(s) completed and failed its covering tests — the suite is green unmutated, so this reads as full deletion coverage.`);
-      stubOutput = { runs, findings, baselineFailed: false, baselineReceipt: baseline, allRunsFailed, interruptedRuns, ...(moduleRecord ? { moduleRecord } : {}) };
+      if (allRunsFailed) console.error(`M8 stub-check: every one of the ${runs.length} stubbed run(s) completed and failed its covering tests — the suite is green unmutated, so ${unchecked.length ? `every stubbed deletion was caught; ${unchecked.length} covered file(s) were not checked in full, so this is not full deletion coverage.` : "this reads as full deletion coverage."}`);
+      stubOutput = { runs, findings, unchecked, baselineFailed: false, baselineReceipt: baseline, allRunsFailed, interruptedRuns, ...(moduleRecord ? { moduleRecord } : {}) };
     }
 
     // #600 acceptance: prove the live checkout is still exactly what it was — fail loud (not a

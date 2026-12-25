@@ -1035,6 +1035,8 @@ const mutationVerdict = (
       return parsed.moduleRecord.noSuite ? { kind: "no-suite", note: parsed.moduleRecord.note } : { kind: "partial", note: parsed.moduleRecord.note };
     }
     if (parsed.summary) return { kind: "ran" };
+    // GitLab #3459: a stub-check result with no module record. It is no mutation score, and its findings are delivered.
+    if (stubCheckedCount(parsed) !== undefined) return { kind: "partial", note: [STUB_RESULT_ONLY, sandboxStateSentence(parsed)].filter(Boolean).join(" ") };
     return { kind: "unknown" };
   } catch {
     return { kind: "unknown" };
@@ -2268,6 +2270,10 @@ const m7: ModuleRunner = {
   },
 };
 
+const parsedObject = (text: string): Record<string, unknown> | undefined => {
+  try { return JSON.parse(text) as Record<string, unknown>; } catch { return undefined; }
+};
+
 // M8-taxonomy findings out of a mixed detect-static Finding[] (which also carries M6/M7/M9 findings
 // from the same source pass) — see src/detectors/test-intent.ts, taxonomy strings "M8 — ...".
 const M8_TAXONOMY_PREFIX = "M8 — ";
@@ -2360,6 +2366,87 @@ const withJourneyTier = (result: ProbeResult, journey: JourneyTierResult): Probe
   };
 };
 
+// GitLab #3459: the stub check, M8's deletion-survival tier. run-audit starts it when asked (--stub-check), because it
+// runs the client's test command once per exported function, and otherwise says on M8's row that it did not run.
+interface StubTierResult { findings: Finding[]; reason?: string; note?: string; checked?: number; command?: string }
+
+const stubTier = async (ctx: RunContext, mutationArtifact: Record<string, unknown> | undefined, noSuite: boolean): Promise<StubTierResult | undefined> => {
+  // The result M8 was handed is itself a stub check, so "did not run" would be false.
+  if (stubCheckedCount(mutationArtifact) !== undefined) return undefined;
+  if (noSuite) return { findings: [], note: "M8 stub check did not run: there is no test suite for it to run. [MEASURED by the mutation scan's test census; falsifier: add a test suite and re-run the audit with --stub-check.]" };
+  if (!ctx.stubCheck) {
+    return { findings: [], reason: "M8 stub check did not run: this audit was not asked to run it, so it re-ran no function with its body deleted. [MEASURED from the audit's own options; falsifier: re-run the audit with --stub-check, adding --test-cmd \"<command>\" when `npm test --` does not start the tests.]" };
+  }
+  const dir = ctx.captureDir ?? mkdtempSync(join(tmpdir(), "harvey-m8-stub-"));
+  const outPath = join(dir, "M8-stub.json");
+  const options = [...(ctx.stubCheck.testCmd ? ["--test-cmd", ctx.stubCheck.testCmd] : []), ...checkoutRootArgs(ctx)];
+  const held = heldCredentials();
+  const hide = heldValueHider(held, ctx.targetDir);
+  // Printed in the report: the operator's test command goes through the full redactor before anything is composed of it.
+  const shown = [...(ctx.stubCheck.testCmd ? ["--test-cmd", redactSecrets(ctx.stubCheck.testCmd, held)] : []), ...checkoutRootArgs(ctx)];
+  const command = hide(`pnpm ${["mutation-scan", ctx.targetDir, "--stub-check", ...shown].map((word) => (/\s/.test(word) ? `"${word}"` : word)).join(" ")}`) as string;
+  const failed = (why: string): StubTierResult => ({ findings: [], reason: `M8 stub check did not run to a readable result: ${command} ${why} [TRIED; falsifier: ${command}]` });
+  let artifact: Record<string, unknown>;
+  try {
+    const { ok, output, receipt } = await ctx.exec("pnpm", ["mutation-scan", ctx.targetDir, "--stub-check", ...options, "--out", outPath]);
+    if (!ok) return failed(childFailure(ctx, output, receipt));
+    const read = readArtifact(ctx, outPath) ?? parsedObject(output);
+    if (!read) return failed(`produced no recognizable verdict: ${trimOut(ctx, output)}`);
+    artifact = hide(read) as Record<string, unknown>;
+  } finally {
+    if (!ctx.captureDir) rmSync(dir, { recursive: true, force: true });
+  }
+  const findings = artifactFindings(artifact);
+  const record = artifact.moduleRecord as { note?: unknown } | undefined;
+  const note = typeof record?.note === "string" ? redactSecrets(record.note, held) : undefined;
+  const checked = stubCheckedCount(artifact);
+  const sandbox = sandboxStateSentence(artifact);
+  const said = (reason: string): string => [reason, sandbox && !reason.includes(sandbox) ? sandbox : undefined].filter(Boolean).join(" ");
+  // No run list: the child stopped before the stub check. Its suite-gap finding is the mutation tier's to report, which
+  // may have measured those suites, so only the rows naming unread paths are delivered from here.
+  if (checked === undefined) {
+    if (!record) return { ...failed("produced no recognizable verdict: the result holds no run list and no module record"), findings: [] };
+    const why = findings.some((finding) => finding.id === "M8-04")
+      ? "the test suites found for this project are in its workspaces or at the workspace root, and the stub check starts its test command in the audited folder only"
+      : "its own scan stopped before it ran any test";
+    return { findings: findings.filter((finding) => finding.id.startsWith("M8-UNREAD")), reason: said(`M8 stub check did not run: ${why}, so it re-ran no function with its body deleted. [MEASURED from the stub check's own result, which holds no run list; falsifier: ${command} reports at least one run.]`) };
+  }
+  if (note !== undefined) return { findings, reason: said(note), checked, command };
+  if (checked === 0) return { findings, reason: said(`M8 stub check re-ran no function: ${command} found no exported function in a source file that a test file imports or sits beside. [MEASURED from the stub check's own run list; falsifier: ${command} reports at least one run.]`) };
+  return { findings, checked, command, ...(sandbox ? { note: sandbox } : {}) };
+};
+
+// GitLab #2522: whether the client's tests ran sandboxed, as the artifact's top level records it.
+function sandboxStateSentence(artifact: unknown): string | undefined {
+  const note = (artifact as { clientSandbox?: { note?: unknown } } | undefined)?.clientSandbox?.note;
+  return typeof note === "string" ? `${note}.` : undefined;
+}
+
+// The number of functions a stub-check result re-ran, or undefined when the artifact is no stub-check result.
+function stubCheckedCount(artifact: unknown): number | undefined {
+  const runs = (artifact as { runs?: unknown } | undefined)?.runs;
+  return Array.isArray(runs) ? runs.length : undefined;
+}
+
+const STUB_RESULT_ONLY = "M8 mutation (Stryker) tier gave no score: the result it returned is a stub-check result, which only asks whether the tests notice a function's body being deleted. [MEASURED from the result's shape; falsifier: a result carrying a mutation summary.]";
+
+const withStubTier = (result: ProbeResult, stub: StubTierResult | undefined): ProbeResult => {
+  if (!stub) return result;
+  const findings = uniqueEvidence([...(result.findings ?? []), ...stub.findings]);
+  const reason = stub.reason;
+  const notes = [...(result.kind === "examined" ? (result.notes ?? []) : []), ...(stub.note ? [stub.note] : [])];
+  if (result.kind === "examined") {
+    const joined = [result.reason, reason].filter(Boolean).join(" ");
+    return { ...result, ...(joined ? { reason: joined } : {}), ...(notes.length ? { notes } : {}), findings };
+  }
+  if (!stub.checked) return { ...result, reason: [result.reason, reason].filter(Boolean).join(" "), findings };
+  return {
+    kind: "examined", detail: stub.command!, unitsExamined: stub.checked, scope: "exported functions re-run with their bodies deleted (stub check)",
+    reason: [`${result.reason} [${result.provenance}; falsifier: ${result.falsifier}]`, reason].filter(Boolean).join(" "),
+    findings, ...(result.instance ? { instance: result.instance } : {}), ...(notes.length ? { notes } : {}),
+  };
+};
+
 const m8: ModuleRunner = {
   module: "M8",
   typed: true,
@@ -2378,7 +2465,8 @@ const m8: ModuleRunner = {
     const withStaticGap = (reason: string | undefined): string | undefined => [reason, staticGap].filter(Boolean).join(" ") || undefined;
     // Only a capturing run has the test-intent findings in hand to link (readCaptured reads nothing otherwise).
     const journey = await journeyTier(ctx, staticScanned && ctx.captureDir && ctx.readFindings ? staticFindings : undefined);
-    const done = (result: ProbeResult): ProbeResult => withJourneyTier(result, journey);
+    const done = async (result: ProbeResult, mutationArtifact?: Record<string, unknown>, noSuite = false): Promise<ProbeResult> =>
+      withJourneyTier(withStubTier(result, await stubTier(ctx, mutationArtifact, noSuite)), journey);
 
     const outPath = captureOut(ctx, "M8");
     // #523: --install (provisioning missing Stryker packages into the target, executing its npm
@@ -2414,7 +2502,9 @@ const m8: ModuleRunner = {
     const artifact = hide(readArtifact(ctx, outPath)) as Record<string, unknown> | undefined;
     const childVerdict = mutationVerdict(artifact ?? output);
     const verdict = childVerdict.kind === "partial" || childVerdict.kind === "no-suite" ? { ...childVerdict, note: hide(childVerdict.note) as string } : childVerdict;
-    if (verdict.kind === "unknown") return done(mutationBlocked(`mutation-scan produced no recognizable verdict: ${trimOut(ctx, output)}`));
+    if (verdict.kind === "unknown") return done(mutationBlocked(`mutation-scan produced no recognizable verdict: ${trimOut(ctx, output)}`), artifact);
+    // Without a capture directory the result is on stdout.
+    const result = artifact ?? parsedObject(output);
     // #1045: the per-module §3b measurement rides out on its own channel — findings carry the
     // survivor narratives, but the Module/Line-cov/Mutation-score/Surviving table lives only in
     // this artifact, and before this it was computed and then dropped by the orchestrator. A
@@ -2422,7 +2512,7 @@ const m8: ModuleRunner = {
     // withholding it would hide a real measurement rather than qualify it.
     const testQuality = testQualityFromArtifact(artifact);
     const tq = testQuality ? { testQuality } : {};
-    const findings = [...artifactFindings(artifact), ...staticFindings];
+    const findings = [...artifactFindings(result), ...staticFindings];
     // #1109: the unit is the test-intent tier's file count — the tier that runs on EVERY rung of the
     // ladder, so all four verdicts carry a comparable number. When the mutation tier produced a real
     // Stryker report its mutant total is the better unit for that row (it is what was measured), and
@@ -2432,7 +2522,9 @@ const m8: ModuleRunner = {
       ? { unitsExamined: staticScanned, scope: mutants ? `${TEST_INTENT_SCOPE} (mutation tier measured ${mutants} mutants)` : TEST_INTENT_SCOPE }
       : mutants
         ? { unitsExamined: mutants, scope: "mutants (test-intent tier reported no file count on this run)" }
-        : undefined;
+        : stubCheckedCount(result)
+          ? { unitsExamined: stubCheckedCount(result)!, scope: "exported functions re-run with their bodies deleted (stub check)" }
+          : undefined;
     if (!measured) {
       return done({
         kind: "not-assessed",
@@ -2440,13 +2532,13 @@ const m8: ModuleRunner = {
         findings,
         provenance: "MEASURED",
         falsifier: `${staticCmd} && ${command}`,
-      });
+      }, result);
     }
-    if (verdict.kind === "partial") return done({ kind: "examined", detail: command, ...measured, reason: withStaticGap(verdict.note), findings, ...tq });
+    if (verdict.kind === "partial") return done({ kind: "examined", detail: command, ...measured, reason: withStaticGap(verdict.note), findings, ...tq }, result);
     // #754: no test suite at all is a COMPLETE assessment — the M8-00 zero-coverage finding IS the
     // verdict (CLAUDE.md / #224) — so this reads `ran`, unlike the measurement-gap `partial` above.
-    if (verdict.kind === "no-suite") return done({ kind: "examined", detail: command, ...measured, findings });
-    return done({ kind: "examined", detail: command, ...measured, findings, ...tq, ...(staticGap ? { reason: staticGap } : {}) });
+    if (verdict.kind === "no-suite") return done({ kind: "examined", detail: command, ...measured, findings }, result, true);
+    return done({ kind: "examined", detail: command, ...measured, findings, ...tq, ...(staticGap ? { reason: staticGap } : {}) }, result);
   },
 };
 
