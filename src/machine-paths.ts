@@ -45,13 +45,21 @@ export const forwardSlashes = (text: string): string => decodedSlashes(text).rep
 /** The names of the machine roots that text, already read with its slashes forward, carries. */
 export const namedMachineRoots = (read: string): string[] => (ANY_ROOT.some((pattern) => pattern.test(read)) ? MACHINE_ROOTS.filter(({ pattern }) => pattern.test(read)).map(({ name }) => name) : []);
 
-// System directories the roots above leave out and the effectiveness section takes out of its text; a relative path
-// (`src/etc/x`) is not one.
-const SYSTEM_DIRECTORY = /(?<![\w.~/-])\/(?:var|etc|usr)\//;
+// Metadata carries the client's own relative paths (a scope limitation names them), and those repeat directory names
+// (\x60src/routes/{-$locale}/tmp/a.ts\x60, \x60app/workspace/page.tsx\x60). So a directory root counts only where an absolute path
+// starts, unlike the public sample's refusal above; the other shapes (drive, share, file URL, tilde) carry their own start.
+const PATH_START = "(?<![\\p{L}\\p{N}._\\-*~@+)\\]}$%/])";
+const METADATA_PATTERNS: readonly RegExp[] = [
+  ...MACHINE_ROOTS.map(({ pattern }) => (pattern.source.startsWith("\\/") ? new RegExp(PATH_START + pattern.source, `${pattern.flags}u`) : pattern)),
+  // System directories the roots leave out and the effectiveness section takes out of its text.
+  new RegExp(`${PATH_START}\\/(?:System\\/Volumes|var|etc|usr)\\/`, "u"),
+  // A climb out of the tree into a home folder still names the account.
+  /(?:\.\.\/)+(?:Users|home)\//,
+];
 
 export function namesMachinePath(text: string): boolean {
   const read = forwardSlashes(text);
-  return namedMachineRoots(read).length > 0 || SYSTEM_DIRECTORY.test(read);
+  return METADATA_PATTERNS.some((pattern) => pattern.test(read));
 }
 
 export const WITHHELD_META_TEXT = "[withheld: this text holds what reads as a machine file path]";

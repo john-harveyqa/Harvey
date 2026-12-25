@@ -96,11 +96,11 @@ describe("a machine path in document metadata does not reach a client document",
     expect(withholdMetaMachinePaths(unchanged).document).toBe(unchanged);
   });
 
-  it.each(["/etc/harvey/engagement.env", "kept in /var/lib/audit", "/usr/local/audit", "C:\\Users\\operator\\report", "file:///home/operator/x", "~/engagements/acme", "%2FUsers%2Foperator"])("reads %s as a machine path", (text) => {
+  it.each(["/etc/harvey/engagement.env", "kept in /var/lib/audit", "/usr/local/audit", "C:\\Users\\operator\\report", "file:///home/operator/x", "~/engagements/acme", "%2FUsers%2Foperator", "(/tmp/harvey-x/target)", "PATH=/opt/a:/home/b", "../../Users/operator/x", "/System/Volumes/Data/Users/operator", "\\\\server\\share\\x"])("reads %s as a machine path", (text) => {
     expect(namesMachinePath(text)).toBe(true);
   });
 
-  it.each(["src/cli/dry-run.ts", "src/etc/config.ts and/or app/var/x", "the /api/users route", "http://127.0.0.1:3000", "M1/M2 — 3/10 health"])("reads %s as ordinary text", (text) => {
+  it.each(["src/cli/dry-run.ts", "src/etc/config.ts and/or app/var/x", "the /api/users route", "the /api/workspace/[id] route", "Cannot read file 'web/src/routes/{-$locale}/tmp/acme/base.json'.", "apps/web/app/workspace/page.tsx", "(group)/home/page.tsx", "https://app.example.com/home/x", "http://127.0.0.1:3000", "M1/M2 — 3/10 health"])("reads %s as ordinary text", (text) => {
     expect(namesMachinePath(text)).toBe(false);
   });
 });
