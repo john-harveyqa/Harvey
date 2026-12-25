@@ -14,10 +14,36 @@
 
 import type { Finding } from "../findings.js";
 import { SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
-import type { ContextAlias } from "./mechanical-context.js";
+import type { ContextAlias, LeftOutEntries } from "./mechanical-context.js";
 import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
 
 const SHOWN = 10;
+
+/** The rows that name the entries `countLeftOut` counts, for a producer's text. */
+export const LEFT_OUT_ROWS = "M1-PATH-00, M1-UNREAD-00, M1-ALIAS-00 or M1-WIDE-00";
+
+// GitLab #2117: how many entries the scan left out that a reader selecting by file name and skipped folder would have
+// read, or that could lead to such a file: a folder that was not listed, and a link, which may lead to a folder whatever
+// its name. A reader that found nothing has not shown absence while this is above zero.
+export function countLeftOut(context: LeftOutEntries, reader: { selects: (name: string) => boolean; skips: (segment: string) => boolean }): number {
+  const paths = new Set([
+    ...context.unadmittedPaths,
+    ...context.unreadablePaths,
+    ...context.wideDirectories.map((directory) => directory.path),
+    ...context.unassessedAliases.map((alias) => (alias.kind === "special-file" ? alias.path : `${alias.path}/`)),
+  ]);
+  return [...paths].filter((path) => {
+    const folders = path.split("/");
+    const name = folders.pop()!;
+    return !folders.some(reader.skips) && (name === "" || reader.selects(name));
+  }).length;
+}
+
+/** What a row that counts files adds when `countLeftOut` is above zero: its share is of what was read. */
+export function leftOutCountNote(unread: number): string {
+  if (unread === 0) return "";
+  return ` These counts are of the files this run read: ${unread === 1 ? "1 path that holds or could lead to such source was not read and is" : `${unread} paths that hold or could lead to such source were not read and are`} in none of them (listed in ${LEFT_OUT_ROWS}), and M1 reads partial for that whatever the share here is.`;
+}
 
 export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];

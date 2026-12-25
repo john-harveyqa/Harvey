@@ -42,7 +42,7 @@ import {
 } from "./semgrep.js";
 import { producerAssurance, type MechanicalEngineEvidence } from "./mechanical-registry-assurance.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
-import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
+import { LEGACY_ROOT_PREPARATIONS, LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
 import { assertSemgrepRegistryExecution, bindSemgrepRegistryInput, materializeSemgrepRegistryExecution, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 
@@ -316,7 +316,9 @@ export async function runRegisteredSemgrepEngines(input: SemgrepInput): Promise<
     diagnostics = emitted.diagnostics;
     executionPlan = emitted.executionPlan;
     const companions = companionPaths(input.context.paths);
-    const examinedPaths = [...new Set([...examinedSemgrepPaths(input.context.legacyAdapterRoot(), executionPlan), ...companions])].sort();
+    // The scope holds the root grant alone: the execution plan is passed to examinedSemgrepPaths directly, as on main, so
+    // the walk of src/evidence-source-text.test.ts follows it as before (GitLab #2117).
+    const examinedPaths = [...new Set([...examinedSemgrepPaths(input.context.asPreparation("fn:runRegisteredSemgrepEngines", LEGACY_ROOT_PREPARATIONS.has("fn:runRegisteredSemgrepEngines"), () => input.context.legacyAdapterRoot()), executionPlan), ...companions])].sort();
     const examinedUnitIdentities = targetPathExaminedUnits(engine.id, examinedPaths);
     const unresolved = !executionPlan || executionPlan.families.some((family) => family.status === "not-assessed");
     const noApplicable = !!executionPlan && executionPlan.families.every((family) => family.status === "not-applicable");

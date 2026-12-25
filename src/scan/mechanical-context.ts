@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants, lstatSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
@@ -193,6 +194,9 @@ function migrationOrder(path: string): number {
  */
 export type AdmittedFiles = Pick<MechanicalScanContext, "paths" | "readAdmittedText" | "admittedFileSize">;
 
+/** The context's record of what it left out of `paths`, for a producer that concludes something from what it did not find (GitLab #2117). */
+export type LeftOutEntries = Pick<MechanicalScanContext, "unadmittedPaths" | "unreadablePaths" | "unassessedAliases" | "wideDirectories">;
+
 /** An entry the scan did not follow or open; `special-file` marks a FIFO or device, which M1-ALIAS-00 must not call a link (GitLab #2129). */
 export type ContextAlias = UnassessedAlias;
 
@@ -281,7 +285,9 @@ export class MechanicalScanContext {
   readonly #sourceScope: SourceInventoryScope;
   #orm?: TargetOrm;
   readonly #supabaseSigns?: readonly SupabaseSign[];
-  #producer?: { readonly owner: string; readonly rootAdapter: boolean };
+  // GitLab #2117: who is asking, kept per asynchronous call chain. A field held one producer for the whole context, so
+  // a read made outside any producer while an asynchronous producer was pending was refused as that producer's.
+  readonly #scope = new AsyncLocalStorage<{ readonly owner: string; readonly rootAdapter: boolean; readonly kind: "producer" | "preparation" }>();
   readonly #rootAccesses = new Set<string>();
   readonly #producerScopes: string[] = [];
   #disposed = false;
@@ -403,7 +409,9 @@ export class MechanicalScanContext {
     // GitLab #2115: the target's own inventory, never one climbed to from its ancestors. A scan copy
     // has no .git, and productSourceInventoryForTarget would read package.json in every directory
     // above it up to the filesystem root, which is not the target.
-    this.#sourceScope = Object.freeze({ root, inventory: productSourceInventory(root), disclosedUnreadable: new Set(this.unreadablePaths) });
+    // GitLab #2117: the framework and data-layer detection load the tree's sources themselves; they leave a declined
+    // file unopened, as every producer does.
+    this.#sourceScope = Object.freeze({ root, inventory: productSourceInventory(root), disclosedUnreadable: new Set(this.unreadablePaths), declinedPaths: new Set(this.unadmittedPaths) });
     this.framework = detectTargetFramework(root, this.#sourceScope);
     this.pathAliases = immutable(collectPathAliases([...this.loadedSources]));
     const orderedMigrations = inventory
@@ -575,27 +583,32 @@ export class MechanicalScanContext {
    * Run one registered producer. While it runs, the context knows who is asking: a producer that is
    * not a declared legacy root adapter is refused the target root however it asks (the grant method
    * by any spelling, or `identity.root`, from the registry or from its implementation file), and
-   * every root access is recorded against the producer that made it.
+   * every root access is recorded against the producer that made it. The scope follows the producer's
+   * own asynchronous work and nothing else, so producers may run side by side. Entering a scope from
+   * inside a producer is an error: it would let the producer borrow a declared adapter's grant.
    */
   asProducer<T>(owner: string, rootAdapter: boolean, run: () => T): T {
     this.#assertLive();
-    if (this.#producer) throw new Error(`${owner}: producer started while ${this.#producer.owner} is still running on this scan context`);
-    this.#producer = { owner, rootAdapter };
+    const active = this.#scope.getStore();
+    if (active) throw new Error(`${owner}: producer started inside ${active.owner} on this scan context; a scope is not entered from inside a producer or a preparation`);
     this.#producerScopes.push(owner);
-    let settled = true;
-    try {
-      const result = run();
-      if (result instanceof Promise) {
-        settled = false;
-        return result.finally(() => { this.#producer = undefined; }) as T;
-      }
-      return result;
-    } finally {
-      if (settled) this.#producer = undefined;
-    }
+    return this.#scope.run({ owner, rootAdapter, kind: "producer" }, run);
   }
 
-  /** Who was handed the target root on this context, and how: `<producer or (outside a producer)>|<access>`, sorted. */
+  /**
+   * Run phase preparation that belongs to no single producer (GitLab #2117), under the name its root
+   * grants are declared by (`fn:<function>`). It is refused the root unless declared, and its accesses
+   * are recorded against that name. A preparation may run inside another preparation, where the inner
+   * name answers; it is refused inside a producer.
+   */
+  asPreparation<T>(owner: string, rootAdapter: boolean, run: () => T): T {
+    this.#assertLive();
+    const active = this.#scope.getStore();
+    if (active?.kind === "producer") throw new Error(`${owner}: preparation started inside ${active.owner} on this scan context; a scope is not entered from inside a producer`);
+    return this.#scope.run({ owner, rootAdapter, kind: "preparation" }, run);
+  }
+
+  /** Who was handed the target root on this context, and how: `<producer, fn:<preparation> or (outside a producer)>|<access>`, sorted. */
   rootAccesses(): readonly string[] {
     return [...this.#rootAccesses].sort();
   }
@@ -606,9 +619,9 @@ export class MechanicalScanContext {
   }
 
   #grantRoot(access: "legacyAdapterRoot" | "identity.root"): string {
-    const producer = this.#producer;
+    const producer = this.#scope.getStore();
     if (producer && !producer.rootAdapter) {
-      throw new Error(`${producer.owner}: producer asked for the target root (${access}) but is not a declared legacy root adapter; consume a context-owned selection, or declare it in src/scan/mechanical-root-grants.ts`);
+      throw new Error(`${producer.owner}: ${producer.kind} asked for the target root (${access}) but is not a declared legacy root adapter; consume a context-owned selection, or declare it in src/scan/mechanical-root-grants.ts`);
     }
     this.#rootAccesses.add(`${producer?.owner ?? "(outside a producer)"}|${access}`);
     return this.#root;
