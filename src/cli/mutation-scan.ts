@@ -234,9 +234,12 @@ const targetDir = resolve(targetArg);
 // Folders under the target, and (`unreadableOutside`) folders beside it that a walk rooted above it reached (#655).
 const unreadablePaths = new Set<string>();
 const unreadableOutside = new Set<string>();
+// The workspace root the outside paths are relative to.
+let outsideRoot = "";
 function recordUnreadable(root: string, absolute: string, directory: boolean): boolean {
   const named = unreadableFolderName(targetDir, root, absolute, directory);
   if (named === undefined) return false;
+  if (named.outside) outsideRoot = root;
   (named.outside ? unreadableOutside : unreadablePaths).add(named.path);
   return true;
 }
@@ -294,8 +297,8 @@ function withCopyGaps<T extends Record<string, unknown>>(output: T): T {
 
 function withUnreadable<T extends Record<string, unknown>>(unnoted: T): T {
   const output = withCopyGaps(unnoted);
-  const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
-  const wide = wideDirectoryDisclosure([...wideFolders].map(([path, reason]) => ({ path, reason })));
+  const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort(), targetDir, outsideRoot);
+  const wide = wideDirectoryDisclosure([...wideFolders].map(([path, reason]) => ({ path, reason })), targetDir);
   if (disclosure === undefined && wide === undefined) return output;
   const note = [disclosure?.note, wide?.note].filter(Boolean).join(" ");
   const record = output.moduleRecord as { note?: unknown } | undefined;
@@ -2793,7 +2796,7 @@ const scope = {
     {
       excludedReasons,
       stagedPaths,
-      inventoryGaps: scopeInventory.unresolvedConfigurations.map((gap) => `${gap.path}: ${gap.reason}`),
+      inventoryGaps: scopeInventory.unresolvedConfigurations.map((gap) => `${gap.label ?? gap.path}: ${gap.reason}`),
     },
   ),
   ...(strykerInstrumentedFileCount === undefined ? {} : { instrumentedFileCount: strykerInstrumentedFileCount }),

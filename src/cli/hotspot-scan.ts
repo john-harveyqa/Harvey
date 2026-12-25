@@ -382,9 +382,9 @@ findings.push(vitalsAvailabilityFinding(availability));
 const aiAuthorship = aiAuthorshipFinding(aiHistory, aiProvenance);
 findings.push(aiAuthorship);
 // GitLab #2218: what M3 was not permitted to read is named in its own row, which travels in --out and the pass artifact.
-findings.push(...checkUnreadablePaths(unreadable ?? [], "M3-UNREAD-00"));
+findings.push(...checkUnreadablePaths(unreadable ?? [], "M3-UNREAD-00", undefined, targetDir));
 // GitLab #2259: a working-tree link out of the target is left out of the scratch copy and named in its own row.
-findings.push(...checkUnassessedAliases(declinedLinks ?? [], "M3-ALIAS-00"));
+findings.push(...checkUnassessedAliases(declinedLinks ?? [], "M3-ALIAS-00", targetDir));
 // #1075 point 3 disclosed vitals' own caps but with no denominators ("capped at the first 50 source
 // files"), so a reader could not tell 50-of-52 from 50-of-1792. #1290 replaces the hedge with the
 // measured "N of M" per cap — and, because a console line reaches no client, ships the same three

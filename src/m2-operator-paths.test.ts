@@ -212,7 +212,9 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     const tree = linkedTree({ ...app("", SCRIPTS), ...Object.fromEntries(shapes.map((shape) => [`app/api/coupon/${shape}/route.ts`, route])), "supabase/schema.sql": SCHEMA });
     const findings = await deliver(tree, false, shapes.map((shape) => encodeURIComponent(shape)));
     for (const id of ["M2-RACE-TOCTOU-COVERAGE", "M2-BIZLOGIC-COVERAGE"]) {
-      expect(evidenceOf(findings, id).split("(a file whose name looks like a credential, not named) (app route discovery")).toHaveLength(shapes.length + 1);
+      // GitLab #3515: the folder above and the file below are kept, and the six sibling folders are told apart by number.
+      const withheld = [...evidenceOf(findings, id).matchAll(/app\/api\/coupon\/\(a file whose name looks like a credential, not named, number (\d) of 6 such names in its folder, in name order\)\/route\.ts \(app route discovery/g)];
+      expect(withheld.map((match) => match[1]).sort()).toEqual(["1", "2", "3", "4", "5", "6"]);
       expect(evidenceOf(findings, id)).toContain("app/api/coupon/redeem/route.ts (app route discovery");
     }
   });

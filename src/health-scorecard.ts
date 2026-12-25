@@ -37,7 +37,7 @@ import type { Finding } from "./findings.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import type { SourceInput } from "./detectors/common.js";
 import { FRAMEWORK_LABELS, type TargetFramework, type WorkspaceFramework } from "./scan/framework-detect.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { listedName } from "./withheld-names.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
@@ -515,6 +515,8 @@ export interface ScorecardInput {
   unfollowedPaths?: readonly string[];
   /** Files declined at admission because their path is outside the target-relative identity contract (GitLab #2254, M1-PATH-00). */
   unadmittedPaths?: readonly string[];
+  /** The scanned folder those three kinds of path are relative to, which numbers two withheld names (GitLab #3532). */
+  root?: string;
 }
 
 // GitLab !324 324-R1-1: the M5, M7 and M9 rows walk the loaded sources, which leave out a file too deeply
@@ -840,7 +842,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   // before, a free scan graded the rest of the tree and the report never named the file it skipped.
   if (input.unreadablePaths && input.unreadablePaths.length > 0) {
     const paths = input.unreadablePaths;
-    const shown = paths.slice(0, 5).map(encodedTargetPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+    const shown = paths.slice(0, 5).map((path) => listedName(input.root ?? "", path)).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
     const note = ` Not read by this row: ${paths.length} path(s) the audit could not read (${shown}); M1-UNREAD-00 names each, and an absence of findings in them is not assessed.`;
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += note;
   }
@@ -852,7 +854,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   ];
   for (const [paths, sentence] of withheld) {
     if (!paths || paths.length === 0) continue;
-    const shown = paths.slice(0, 5).map(encodedTargetPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+    const shown = paths.slice(0, 5).map((path) => listedName(input.root ?? "", path)).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += sentence(paths.length, shown);
   }
 

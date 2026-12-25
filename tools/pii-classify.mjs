@@ -57,6 +57,7 @@ import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../src/client-child-env.js";
 import { readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe, WalkedFolders } from "../src/fs-walk.js";
 import { encodedTargetPath } from "../src/scan/target-path-identity.js";
+import { listedName } from "../src/withheld-names.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
 import { loadProtectionCatalog, protectionScopeClass, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
@@ -1356,7 +1357,8 @@ function refuse(root, path, folder = false, kind = "outside") {
   const rel = relative(resolve(root), resolve(path));
   const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
   const shown = (outside ? basename(path) : rel.split(sep).join("/")) + (folder ? "/" : "");
-  (kind === "outside" ? refusedLinks : refusedSpecial).add(encodedTargetPath(shown));
+  // GitLab #3532: a name that reads as a credential is withheld; an outside path has no folder to number it in.
+  (kind === "outside" ? refusedLinks : refusedSpecial).add(listedName(outside ? "" : resolve(root), shown));
 }
 
 const refusalKind = (error) => (/regular file/.test(error.message) ? "not-regular" : "outside");

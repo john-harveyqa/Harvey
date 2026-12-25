@@ -15,13 +15,19 @@
 import type { Finding } from "../findings.js";
 import type { ContextAlias } from "./mechanical-context.js";
 import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
+import { redactorChanges } from "../withheld-names.js";
+import { withheldPath } from "./evidence-label.js";
 
 const SHOWN = 10;
 
-export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] {
+// GitLab #3532: a name that reads as a credential is withheld; `root` is the scanned folder.
+const shownIn = (root: string, path: string): string => (redactorChanges(path) ? withheldPath(root, path) : encodedTargetPath(path));
+
+
+export function checkUnadmittedTargetPaths(paths: readonly string[], root = ""): Finding[] {
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN)
-    .map((path) => `${encodedTargetPath(path)} (${targetPathIdentityProblem(path) ?? "refused"})`)
+    .map((path) => `${shownIn(root, path)} (${targetPathIdentityProblem(path) ?? "refused"})`)
     .join("; ");
   const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
   return [{
@@ -50,11 +56,11 @@ export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] 
 // detector, the dependency and supply-chain producers included, could see it: a `linked -> ../shared/package.json`
 // left no row at all. The scope reports each one it refused (src/scan/scan-scope.ts), and this names them.
 // `id` keeps the row unique per producer: M3 names its own links in M3-ALIAS-00 (GitLab #2259).
-export function checkUnassessedAliases(aliases: readonly ContextAlias[], id = "M1-ALIAS-00"): Finding[] {
+export function checkUnassessedAliases(aliases: readonly ContextAlias[], id = "M1-ALIAS-00", root = ""): Finding[] {
   if (aliases.length === 0) return [];
   const listed = [...aliases].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
     // The inventory's reason quotes the name raw; a control character in it would reach the client text, so it is spelled encoded too.
-    .map((alias) => `${encodedTargetPath(alias.path)} (${alias.reason.replaceAll(alias.path, encodedTargetPath(alias.path))})`)
+    .map((alias) => `${shownIn(root, alias.path)} (${alias.reason.replaceAll(alias.path, shownIn(root, alias.path))})`)
     .join("; ");
   const more = aliases.length > SHOWN ? `; and ${aliases.length - SHOWN} more` : "";
   // GitLab #2129: a FIFO or device is not a link, so a row that holds one names it instead of calling it a symbolic link.
@@ -113,11 +119,11 @@ function unreadableConsequence(path: string): string | undefined {
 // `id` keeps the row unique per producer, as detectUnwalkableSourceFindings does: the mechanical scan writes
 // M1-UNREAD-00 and detect-static, which builds its own scope copy, writes M1-UNREAD-STATIC-00 (GitLab #2152).
 // `words` lets a producer that reads the target in place (quality-scan, GitLab #2499) say so instead of describing a copy.
-export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-00", words?: { evidenceLead: string; impact: string }): Finding[] {
+export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-00", words?: { evidenceLead: string; impact: string }, root = ""): Finding[] {
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN).map((path) => {
     const consequence = unreadableConsequence(path);
-    return consequence ? `${encodedTargetPath(path)} (${consequence})` : encodedTargetPath(path);
+    return consequence ? `${shownIn(root, path)} (${consequence})` : shownIn(root, path);
   }).join("; ");
   const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
   const directories = paths.some((path) => path.endsWith("/"));
@@ -148,10 +154,10 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
 // the per-directory enumeration bound (DIRECTORY_ENTRY_LIMIT, src/fs-walk.ts) and leaves a wider one out instead of
 // refusing the scan, so the copy names it with its reason and this row carries it to the client. detect-static names its
 // own in M1-WIDE-STATIC-00 and M8 in M8-WIDE-00. A directory is named with a trailing `/`, the target root as `./`.
-export function checkWideDirectories(directories: readonly { path: string; reason: string }[], id = "M1-WIDE-00", words?: { impact: string }): Finding[] {
+export function checkWideDirectories(directories: readonly { path: string; reason: string }[], id = "M1-WIDE-00", words?: { impact: string }, root = ""): Finding[] {
   if (directories.length === 0) return [];
   const listed = [...directories].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
-    .map((directory) => `${encodedTargetPath(directory.path)} (${directory.reason})`)
+    .map((directory) => `${shownIn(root, directory.path)} (${directory.reason})`)
     .join("; ");
   const more = directories.length > SHOWN ? `; and ${directories.length - SHOWN} more` : "";
   return [{

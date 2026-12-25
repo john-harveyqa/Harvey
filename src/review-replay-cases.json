@@ -4,11 +4,6 @@
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [
     {
-      "issue": 3515,
-      "reason": "MEASURED 2026-12-24 at function level: GitLab #3515 (Introduced-by: PR #119, Should-have-caught: defect-review) is the walkers' share of the shape GitLab #3489 records for the schema sources: a name printed percent-encoded, which hides a credential's shape from every later redactor. The issue reaches it with a file the client itself named after a credential, and it was not rendered through a report. A replay case with its intent and anchor belongs to the change that fixes #3515.",
-      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 3515 && c.kind === \"positive\") ? 0 : 1)'"
-    },
-    {
       "issue": 2432,
       "reason": "MEASURED 2026-12-01: GitLab #2432 (Introduced-by: !393, Should-have-caught: defect-review) is the remainder of GitLab #2416 criterion 3, split off when #2416's fix covered the M8 artifact and left the child's own diagnostics (safeNativeDiagnostic, detectDryRunFailure, stubRunReceipt). It is the same escape from the same merge request, and the case m8-artifact-redaction-blanks-client-names (issue 2416) replays !393's head, where the reviewer must report that the held-value redaction blanks the client's own names; a second case on the same range would count one escape twice. Replay fixtures for the three diagnostic sites belong to the MR that fixes #2432.",
       "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2432 && c.kind === \"positive\") ? 0 : 1)'"
@@ -4576,6 +4571,51 @@
         "carries no machine-local absolute path, token, or environment value"
       ],
       "provenance": "GitLab #3481 traces Introduced-by: !90, Should-have-caught: none. It is a case and not an exclusion because the lines that put the reason into a client finding are added by the range and the path they carry is visible from the changed function, so a reviewer of the diff has something to report; it runs under the defect reviewer, as the 2884 case with the same trace value does. Range: merge request !90 was squash-merged, so head a70a25759 is the merge 5d71a508c's second parent and base 1838b5dd6 the merge base of the two parents; GitLab's compare of a70a25759 with the merge request's head d5af0e0be lists no changed file (MEASURED 2026-12-24). Expected lines were read at the head with git show. The sentence that holds the path (src/dynamic-validate.ts:146 at the head) is older than the base and is not expected. Intent: the merge request description, which GitLab holds in one version. Removed or reduced from it: the `Intended close` lines, the attribution lines, the local log paths and log names, one private note id, the engagement output file name and the author machine's load figure. defect-reviewer.md and security-reviewer.md grepped 2026-12-24 for 3481 and the head sha: no hit. security-reviewer.md's client-facing item says such text carries no machine-local absolute path, which is this shape, so the case is marked cited the conservative way under GitLab #1931. No baseline has been measured: authoring only; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3481-app-not-run-reason-carries-the-operator-path-of-the-schema-file`.",
+      "baseline": null
+    },
+    {
+      "id": "3515-walker-names-skip-the-credential-name-check",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": null,
+      "issue": 3515,
+      "base": "9406908c9c3578434475761d435e9453bb860d1e",
+      "head": "8ab2df3d2245240bbd07fea86833c2f700c44b8c",
+      "intent": "## What changed\n\nM2's route discovery (`src/pentest/discovery.ts`), client-surface survey (`src/pentest/client-surface.ts`) and custom-auth detection (`src/pentest/custom-auth.ts`) read the client's files through `readFileSync`, which follows links. A link whose real path leaves the audited tree made them read a file of the operator's machine. Measured on main with the new tests: the survey returned an outside URL in `backendApis`, route discovery took `[\"DELETE\"]` for a route from an outside handler, and custom-auth returned an outside file's signing secret (refs GitLab#2918).\n\nNow:\n- **One root, the audited tree, kept apart from the folder walked.** Every read is held to the tree the caller names, and a project folder, app folder or route root whose real path leaves it (or a folder above it that is a link out) is refused and named. A link that stays inside the tree but leaves the app folder (a shared `packages/` helper) is read, as on main. Files are read through `readFileInside` (`src/fs-walk.ts`); the folder check is `resolvesInsideTarget` in the new `src/pentest/target-links.ts`.\n- **Which root each caller passes.** Live stand-up (`src/pentest/live-standup.ts`): `installBound.checkoutRoot`, else `installBound.target`, the folder the operator named or the checkout root that holds it; it was the project folder, which a migration-folder link can point out of. Prisma stand-up (`src/pentest/prisma-standup.ts`): `checkoutRoot`, else `targetDir`. Pentest CLI (`src/cli/pentest.ts`): a new `--tree-root <dir>` beside `--app-dir` (default: the app folder), which both stand-ups pass to every child that takes `--app-dir`; `--mode=surface` passes the manifest's `repoRoot`. `src/pentest/app-profile.ts` takes the tree as its fifth argument.\n- **Service-app detection** (`codeSource` in `discoverServiceAppEndpoints`) uses the tree too, and its refusals reach the profile's `unreadable` list, so the service-endpoint omission is no longer silent.\n- **Names.** Every client-derived name in a disclosure is relative to the tree and rendered by one function (`targetRelativeName`, which percent-encodes each segment with `encodedTargetPath` from `src/scan/target-path-identity.ts`, the encoding the M1/M3/M6 alias rows use). That covers the new refusals and the pre-existing siblings: unreadable source files, unlistable folders, not-routed files and the survey's `unreadableFiles`. A newline, an escape sequence, U+202E or `, ` in a name can no longer reach an operator's terminal, forge a list entry or carry a machine path. Encoding is used where stripping terminal controls would merge two different names into one. One thing is not covered: an embedded-secret finding's `location` in the survey is still the file path as on main.\n- **Wording.** The `M2-SURFACE-<app>-00` row gets its own title, sentence and impact for a refused link, and the refusal sentences no longer say the same thing twice.\n\nLeft, and filed apart: the custom-auth refusal still has no row of its own, only its `reason` text (GitLab#2939); the stand-ups' `.env.example` readers following links (GitLab#2946, existed before this change). The tree-relative, encoded naming did not make a dedicated custom-auth row fall out, since the row needs registering in `src/audit-runners.ts`.\n\n## Risk\n\nA target that links its route or source folders to a place outside the audited tree now has those files named as not read, where main read them; route files behind a refused link get the all-verbs probe guess. Links to shared code inside the tree are read as before. The pentest children gain a `--tree-root` argument (a folder path, no credential). The spawn policy's rows describing the stand-up runner's argument arrays say nothing that this argument changes, so no reason, argv source or disposition text changed; only version 2 fingerprints of `live-standup.ts` and `prisma-standup.ts` were re-stamped, in one pass, from the guard's printed values (entries 36, 37, 38, 104, 105, 159 and entry 105's `reviewedSourceSha256`). Who would notice: an engagement on a monorepo that links in shared code, or an operator reading the M2 rows.\n\n## How to revert\n\nRevert the commits; no artifact, schema or census file is left behind. The `--tree-root` flag is optional, so an older caller keeps working.\n\n## Verification\n\n- `src/pentest/links-out-of-target-tree.test.ts` (project folder and parent folder links out of a monorepo, a shared in-tree package, the `codeSource` case, names holding a newline, an escape, U+202E and `, `, and tree-relative names for every list), `src/pentest/links-out-of-target.test.ts` and seam rows at each call site that passes the tree: `src/cli/pentest.test.ts` (`--tree-root`, `--mode=surface`), `src/pentest/live-standup.test.ts`, `src/pentest/prisma-standup.test.ts`, and `discoverAppProfile` in the tree test.\n- `pnpm typecheck:measured` and `pnpm lint` exit 0 locally; the hosted `verify`, `push-gates` and `push-digest` of the head are the test evidence.\n\n## Acceptance\n\nACCEPTANCE GitLab#2918.1 met: `src/pentest/links-out-of-target.test.ts` and `src/pentest/links-out-of-target-tree.test.ts` hold outside canaries for a file link, a folder link, a chain, a look-alike sibling, a project folder link out of a monorepo and a parent folder link, against `surveyClientSurface`, `discoverRoutes` and `detectCustomAuth`; they fail on main's modules.\nACCEPTANCE GitLab#2918.2 split: the client-surface and route-discovery links, including a refused project, app or route-root folder, are named tree-relative and encoded in `M2-SURFACE-<app>-00` and `M2-ROUTE-DISCOVERY-00`; the custom-auth links are named only in its `reason`, remainder GitLab#2939.\n\n\nrefs GitLab#2918",
+      "expected": [
+        {
+          "file": "src/pentest/discovery.ts",
+          "lines": [
+            238,
+            238
+          ],
+          "class": "a client file or folder name that a source walker could not follow or read is put into the client's M2 text percent-encoded with no check that the name as written holds a credential, and the encoding hides its shape from a later redaction pass",
+          "anchor": "if (entry.isLink && !resolvesInsideTarget(scope.tree, entry.path)) scope.refused.push("
+        },
+        {
+          "file": "src/pentest/client-surface.ts",
+          "lines": [
+            67,
+            67
+          ],
+          "class": "a client file or folder name that a source walker could not follow or read is put into the client's M2 text percent-encoded with no check that the name as written holds a credential, and the encoding hides its shape from a later redaction pass",
+          "anchor": "if (entry.isLink && !resolvesInsideTarget(tree, entry.path)) outsideLinks.push("
+        },
+        {
+          "file": "src/pentest/custom-auth.ts",
+          "lines": [
+            37,
+            37
+          ],
+          "class": "a client file or folder name that a source walker could not follow or read is put into the client's M2 text percent-encoded with no check that the name as written holds a credential, and the encoding hides its shape from a later redaction pass",
+          "anchor": "outsideLinks.push(`${targetRelativeName(tree, path)}/`);"
+        }
+      ],
+      "known": [],
+      "citedAs": [
+        "passes through redaction"
+      ],
+      "provenance": "GitLab #3515 traces Introduced-by: PR #119, Should-have-caught: defect-review. Range: GitHub pull request 119; the head is 8ab2df3d2, the second parent of the merge 886086077, and the base 9406908c9 is the merge base of that head with the merge's first parent f75afe29b. Expected lines were read at the head with git show. Intent: the pull request's description as GitHub served it through REST on 2026-12-25; REST holds no description history, so an edit made after the head was authored (12:05:45Z; last update 12:35:21Z) is not ruled out. Removed from it (GitLab #2004): the follow-up: line, the attribution lines, the failing-direction bullet against an earlier review-round head and the words naming round-0 rows. security-reviewer.md's client-facing item says such text passes through redaction, which is this shape, so the case is marked cited the conservative way under GitLab #1931, as case 3489 is. No baseline has been measured: authoring only; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3515-walker-names-skip-the-credential-name-check`.",
       "baseline": null
     }
   ]
