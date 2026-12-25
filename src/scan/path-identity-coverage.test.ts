@@ -1,7 +1,13 @@
 // GitLab #1373: files admission declines under the target-path identity contract are named, not
 // dropped. The end-to-end scan path is exercised in mechanical-semgrep-registry.test.ts.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { loadSources } from "../detectors/load-sources.js";
+import { detectM5TypeEscapeFindings } from "../detectors/m5-type-escape.js";
 import { checkUnadmittedTargetPaths } from "./path-identity-coverage.js";
+import { targetPathIdentityProblem } from "./target-path-identity.js";
 
 describe("checkUnadmittedTargetPaths (#1373)", () => {
   it("emits nothing when every present file was admitted", () => {
@@ -15,6 +21,26 @@ describe("checkUnadmittedTargetPaths (#1373)", () => {
     expect(row!.title).toBe("2 files with a path outside the target-relative identity contract not assessed");
     expect(row!.evidence).toContain("C%3Anotes.ts (starts with a drive-letter prefix); src/bad%0Aname.ts (contains a control character)");
     expect(row!.impact).toContain("not assessed, not clean");
+  });
+
+  // GitLab #1471: the row used to say "No in-process M1-M10 detector read these files" while the static code-health
+  // checks, which list the target's files themselves, reported findings in one of them in the same deliverable.
+  it("claims only the mechanical scan's admission, and a static check does report in a file it names", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-path-identity-wording-"));
+    try {
+      const declined = "src/bad\u0001name.ts";
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, declined), "export function read(value: unknown) { return (value as any).field; }\n");
+      expect(targetPathIdentityProblem(declined)).toBe("contains a control character");
+      const [row] = checkUnadmittedTargetPaths([declined]);
+      const located = detectM5TypeEscapeFindings(loadSources(root)).map((finding) => finding.location);
+      expect(located.some((location) => location.startsWith(`${declined}:`))).toBe(true);
+
+      expect(row!.impact).toBe("These files were not admitted to the mechanical scan's path inventory: no detector of that scan read them and none of its examined-unit counts includes them, so the absence of a mechanical-scan finding in them is not assessed, not clean. Checks that list the target's files themselves may still have read them and may report findings in them: the static code-health checks, and the external binaries that walk the scan directory (Gitleaks, Semgrep). Every other file in the target was scanned by the mechanical scan and its findings are delivered.");
+      for (const text of [row!.title, row!.evidence, row!.impact, row!.fix]) expect(text).not.toMatch(/No (?:in-process )?(?:M1-M10 )?(?:detector|module|check) read/i);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("bounds the listing and counts the remainder", () => {
