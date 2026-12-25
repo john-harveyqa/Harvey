@@ -19,6 +19,28 @@
     "why": "The other don't-stay-quiet case: world-readable invitation tokens (#214 Critical). Measured 2026-07-15: 1 High RLS indicator on organisation_invitations — the very table the Critical is about. RE-MEASURED 2026-07-28 (#1473): grade C (77/100), 2 graded (1 Critical/High), 8 indicators of which 7 are loud — the organisation_invitations policy row is still first, the other six are SECURITY DEFINER caller-authorization reviews added since. Still passing for the right reason. RE-VERIFIED 2026-07-31 (#1473, re-cloned and re-scanned rather than inherited): identical — C (77/100), 8 indicators of which 7 loud, organisation_invitations still first."
   },
   "modules": {
+    "M1-bola-owner": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "unitsExamined": 0,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The bola-owner detector read 0 files: this target has no Pages Router API file (`pages/api/**`). NOT ASSESSED here, not clean; the 1 Info row in `total` is its M1-PATHSCOPE-BOLA-00 disclosure."
+    },
+    "M1-job-tenant-scope": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "unitsExamined": 0,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The job-tenant-scope detector read 0 files: this target has no file in a background-job directory (`inngest/`, `jobs/`, `queues/`, `workers/`, `app/api/cron/`). NOT ASSESSED here, not clean; the 1 Info row in `total` is its M1-PATHSCOPE-JOB-00 disclosure."
+    },
     "M1-boundary": {
       "kind": "finding-count",
       "counted": 4,

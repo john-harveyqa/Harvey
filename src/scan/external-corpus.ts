@@ -699,7 +699,8 @@ const ROW_LEVEL_CHECKS: Partial<Record<string, Parameters<typeof scoring.scoreCo
 };
 
 // Scores a real scan of `target`'s pinned commit against its recorded baseline (corpus-scoring.ts),
-// with the one row-level check above for the target that has it.
-export function scoreExternalBaseline(target: ExternalTarget, findings: Finding[]): ReturnType<typeof scoring.scoreCountedBaselines> {
-  return scoring.scoreCountedBaselines(target, findings, ROW_LEVEL_CHECKS[target.slug]);
+// with the one row-level check above for the target that has it. A scheduled run calls it a second
+// time with the mechanical scan's findings and execution records, for the scheduled-only keys (GitLab #1769).
+export function scoreExternalBaseline(target: ExternalTarget, findings: Finding[], scheduled?: scoring.ScheduledScan): ReturnType<typeof scoring.scoreCountedBaselines> {
+  return scoring.scoreCountedBaselines(target, findings, ROW_LEVEL_CHECKS[target.slug], scheduled);
 }

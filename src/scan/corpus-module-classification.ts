@@ -127,6 +127,14 @@ const M8_MUTATION_TAXONOMIES = new Set([
   "M8 — Vacuous test (executes code, kills zero mutants)",
 ]);
 
+// GitLab #1769 (operator ruling: option B): these keys are scored on a scheduled run only, never on a
+// change. Each names the detector whose execution record its score also reads, by its id in
+// MECHANICAL_DETECTORS.
+export const SCHEDULED_ONLY_MODULES: Readonly<Partial<Record<string, string>>> = {
+  "M1-bola-owner": "bola-owner",
+  "M1-job-tenant-scope": "job-tenant-scope",
+};
+
 // Exported for corpus-drift.ts's per-module scan-root pass (#322), which needs to swap one
 // module's findings for its scoped run without disturbing any other module's.
 export function moduleMatches(taxonomy: string, module: string): boolean {
@@ -159,6 +167,17 @@ export function moduleMatches(taxonomy: string, module: string): boolean {
   // rule — the #940 lesson (a taxonomy landing without its bucket being updated) made executable.
   if (module === "M1-boundary") {
     return taxonomy.endsWith(" missing authorization check") || taxonomy.startsWith("M1 — Client-supplied owner id");
+  }
+  // GitLab #1769: exact strings, because the Prisma, Drizzle, pg and cross-file detectors share the
+  // "Object-level authorization gap" prefix. The Info coverage rows belong to the key too, so its `total`
+  // holds the zero-population disclosure (M1-PATHSCOPE-*) in place.
+  if (module === "M1-bola-owner") {
+    return taxonomy === "Object-level authorization gap: client-supplied owner id scopes the query" || taxonomy.startsWith("Coverage — bola-owner/");
+  }
+  if (module === "M1-job-tenant-scope") {
+    return taxonomy === "Service-role query in a background-job path with no tenant predicate"
+      || taxonomy === "Coverage — background-job directories outside the job-tenant-scope path convention"
+      || taxonomy.startsWith("Coverage — job-tenant-scope/");
   }
   return taxonomy.startsWith(`${module} `);
 }

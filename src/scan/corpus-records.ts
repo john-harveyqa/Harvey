@@ -24,6 +24,9 @@ export interface ModuleBaseline {
   // removing the target's graded rows from the baseline"). Raising the baseline to absorb a new
   // graded row is exactly what now fails.
   fpFloor?: true;
+  // GitLab #1769: files the module's detector read, on a SCHEDULED_ONLY_MODULES row and no other. A
+  // zero count is only evidence together with it: on most pins these detectors read no file at all.
+  unitsExamined?: number;
   note: string;
 }
 
@@ -167,7 +170,9 @@ export interface ExternalTarget {
   // the detectors producing them could be deleted without moving a number. It is scored on every
   // target for the same reason M5-slop and M6-indicator are: detect-static needs no install, so a
   // zero here is a real FP floor rather than an absent measurement.
-  modules: Partial<Record<"M4" | "M4-diverged" | "M5-knip" | "M5-slop" | "M6-indicator" | "M7" | "M8-intent" | "M9" | "M10", ModuleBaseline | ModuleNotRun>>
+  // "M1-bola-owner" and "M1-job-tenant-scope" (GitLab #1769) are the two path-gated mechanical-scan
+  // detectors. They are scored on a scheduled run only: SCHEDULED_ONLY_MODULES, corpus-module-classification.ts.
+  modules: Partial<Record<"M1-bola-owner" | "M1-job-tenant-scope" | "M4" | "M4-diverged" | "M5-knip" | "M5-slop" | "M6-indicator" | "M7" | "M8-intent" | "M9" | "M10", ModuleBaseline | ModuleNotRun>>
     & { M8: ModuleBaseline | ModuleNotRun | MutationBaseline; "M1-boundary": ModuleBaseline | ModuleNotRun };
   // #300: the vendored Stryker config for targets scored by the M8 workflow. Absent means M8 is
   // either not-run (with a reason) or a zero-test target whose #224 finding is the measurement.

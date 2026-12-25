@@ -177,3 +177,44 @@ describe("corpus advisory observation retention (#1883)", () => {
     expect(failed).toBeGreaterThan(json);
   });
 });
+
+describe("scheduled-only baselines never gate a change (GitLab #1769)", () => {
+  // An unknown --target stops the CLI before any clone, so each run ends at the argument checks.
+  const run = (args: string[], env: Record<string, string>) => {
+    const base = { ...process.env };
+    for (const name of ["GITHUB_EVENT_NAME", "CI_PIPELINE_SOURCE", "HARVEY_CORPUS_CACHE_JOB_ID"]) delete base[name];
+    return spawnSync(process.execPath, ["--import", "tsx", CLI, "--target", "no-such-target", ...args], { cwd: REPO_ROOT, encoding: "utf8", env: { ...base, ...env } });
+  };
+
+  it("refuses --scheduled on any CI event but a schedule, with --m8, and in a cache producer", () => {
+    for (const [args, env, reason] of [
+      [["--scheduled"], { GITHUB_EVENT_NAME: "pull_request" }, "this is a pull_request run, not a schedule"],
+      [["--scheduled"], { GITHUB_EVENT_NAME: "push" }, "this is a push run, not a schedule"],
+      [["--scheduled"], { CI_PIPELINE_SOURCE: "merge_request_event" }, "this is a merge_request_event run, not a schedule"],
+      [["--scheduled", "--m8"], {}, "needs the mechanical scan that --m8 skips"],
+      [["--scheduled"], { HARVEY_CORPUS_CACHE_JOB_ID: "1" }, "not part of the scorecard a cache producer publishes"],
+    ] as [string[], Record<string, string>, string][]) {
+      const result = run(args, env);
+      expect(result.status, reason).toBe(2);
+      expect(result.stderr).toContain(reason);
+    }
+  });
+
+  it("passes the check on a schedule and outside CI, and a run without the flag says what it did not score", () => {
+    for (const env of [{}, { GITHUB_EVENT_NAME: "schedule" }, { CI_PIPELINE_SOURCE: "schedule" }] as Record<string, string>[]) {
+      const result = run(["--scheduled"], env);
+      expect(result.stderr).not.toContain("never gate a change");
+      expect(result.stderr).not.toContain("NOT SCORED in this run");
+      expect(result.stderr).toContain("no-such-target");
+    }
+    expect(run([], { GITHUB_EVENT_NAME: "pull_request" }).stderr).toContain("NOT SCORED in this run: M1-bola-owner, M1-job-tenant-scope");
+  });
+
+  it("replays a failed row of a key with more than one hyphen", () => {
+    const failedRow = { slug: "carbon", check: "M1-job-tenant-scope baseline", module: "M1-job-tenant-scope", detail: "DRIFT -1: expected 85 counted, got 84" };
+    const result = runDiagnostic(replay({ failedRow, currentFindings: [{ ...finding("jobs/a.ts:1"), taxonomy: "Service-role query in a background-job path with no tenant predicate" }], priorSnapshot: null }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("✗ DRIFT carbon / M1-job-tenant-scope baseline");
+    expect(result.stderr).toContain("CURRENT (1)");
+  });
+});
