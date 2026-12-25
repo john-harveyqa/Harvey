@@ -5,7 +5,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { scanAssetWeight } from "./detectors/asset-weight.js";
 import { loadSources } from "./detectors/load-sources.js";
 import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
@@ -231,7 +231,10 @@ function problems(apps: Applications, entries: readonly UnscoredProducer[]): str
 }
 
 describe("what a not-scored reason says about the practice applications is true of the tree", () => {
-  const apps = applications(process.cwd());
+  let apps: ReturnType<typeof applications>;
+  beforeAll(() => {
+    apps = applications(process.cwd());
+  });
 
   it("holds for every reason against every application it names", () => {
     expect(apps.names).toEqual(expect.arrayContaining(["calibration", "prisma-xtenant-app", "sample-app", "vuln-seam-app"]));
@@ -277,7 +280,10 @@ describe("what a not-scored reason says about the practice applications is true 
 });
 
 describe("the check fails on the two sentences PR 282's review refuted", () => {
-  const apps = applications(process.cwd());
+  let apps: ReturnType<typeof applications>;
+  beforeAll(() => {
+    apps = applications(process.cwd());
+  });
   const restored = [
     {
       producerId: "detector:prisma-schema-perf",
