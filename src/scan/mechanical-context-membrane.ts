@@ -105,6 +105,10 @@ function ownerOf(node: ts.Node): string {
 }
 
 function consumerOf(grant: ts.CallExpression): string {
+  // A preparation scope that returns the grant and nothing else (`asPreparation(name, decision, () => <grant>)`) hands
+  // it to whoever takes the scope's result, so that is the consumer (GitLab #2117).
+  const scope = ts.isArrowFunction(grant.parent) && grant.parent.body === grant ? grant.parent.parent : undefined;
+  if (scope && ts.isCallExpression(scope) && ts.isPropertyAccessExpression(scope.expression) && scope.expression.name.text === "asPreparation" && scope.arguments[2] === grant.parent) return consumerOf(scope);
   const parent = grant.parent;
   if (ts.isCallExpression(parent) && parent.arguments.includes(grant)) return calleeName(parent.expression);
   if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return `binding:${parent.name.text}`;
