@@ -13,13 +13,22 @@ const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 // an entry's location is read relative to its tree and no finding is relabelled.
 // ---------------------------------------------------------------------------------------------
 const SUITE_ABSENCE_ROOT = "src/scan/__fixtures__/m8-suite-absence";
+// REASON: no planted lookalike scores the guard for suites in child workspaces. A full run of a repository with a child workspace takes the per-workspace path, which this scorer mirrors and which does not call that guard; the command reaches it only under --detect-only, --stub-check or --single-workspace.
+// KIND: empirical
+// PROVENANCE: MEASURED 2026-12-25 — a planted root with a tested child package planned two workspaces, and its lookalike passed with the guard removed from the decision
+// FALSIFIER: test -f src/mutation-workspace-runner.ts || exit 127; grep -q "detectWorkspaceTestSuites" src/mutation-workspace-runner.ts
+// TOUCHES: src/m8-suite-absence-corpus.ts, src/mutation-workspace-runner.ts
+// A tree scanned at a folder inside it: the rest of the tree is what surrounds the target in its repository.
+const SCANNED_FOLDER: Readonly<Record<string, string>> = { "root-suite-app": "apps/web/" };
 
 export function scoreM8SuiteAbsenceCorpus(tier: "free" | "connected", corpus: readonly CorpusEntry[] = CORPUS) {
   const prefix = `m8-suite-absence/${tier}/`;
   const root = `${SUITE_ABSENCE_ROOT}/${tier}`;
   const pairs = moduleRows(corpus, "M8").filter((e) => e.location.startsWith(prefix)).map((e) => {
     const [tree, ...inTree] = e.location.slice(prefix.length).split("/");
-    return { findings: tierFromConfidence(suiteAbsenceFindings(join(REPO_ROOT, root, tree!))), entries: [{ ...e, location: inTree.join("/") }] };
+    const folder = join(REPO_ROOT, root, tree!);
+    const scanned = SCANNED_FOLDER[tree!] ?? "";
+    return { findings: tierFromConfidence(suiteAbsenceFindings(join(folder, scanned), folder)), entries: [{ ...e, location: inTree.join("/").slice(scanned.length) }] };
   });
   return {
     id: "m8-suite-absence",

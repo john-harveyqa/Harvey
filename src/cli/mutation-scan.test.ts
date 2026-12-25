@@ -305,6 +305,23 @@ describe("mutation-scan --detect-only (#470/#252, child process, no stryker on P
     expect(parsed.finding.evidence).toContain("ZERO test files");
   });
 
+  it("counts a test/ folder without a .test suffix (#3612)", async () => {
+    const repo = fixtureRepo({ "test/add.js": REAL_SPEC });
+    const { status, out } = await runCli(repo, ["--detect-only"]);
+    expect(status).toBe(0);
+    expect(JSON.parse(out)).toEqual([]);
+  });
+
+  it("reports a gap, not M8-00, when a runner configuration is present and nothing was counted (#3612)", async () => {
+    const repo = fixtureRepo({ "vitest.config.js": `export default { test: { include: ["checks/**/*.check.js"] } };\n`, "checks/add.check.js": REAL_SPEC });
+    const { status, out } = await runCli(repo, ["--detect-only"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { finding?: Finding; moduleRecord: { status: string; note: string } };
+    expect(parsed.finding).toBeUndefined();
+    expect(parsed.moduleRecord.status).toBe("partial");
+    expect(parsed.moduleRecord.note).toContain("Not assessed, not absent: vitest.config.js");
+  });
+
   // Negative control, updated for #513: WITHOUT --detect-only the same repo now proceeds to the
   // mutation rung — no config, so it reaches the scaffold path and (lacking --install and any
   // Stryker packages) degrades to the machine-readable partial verdict instead of the old ENOENT

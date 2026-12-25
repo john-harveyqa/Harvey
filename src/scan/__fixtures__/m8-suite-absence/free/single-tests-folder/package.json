@@ -1,0 +1,9 @@
+{
+  "name": "orders-api",
+  "scripts": {
+    "test": "mocha"
+  },
+  "devDependencies": {
+    "mocha": "^11.0.0"
+  }
+}
