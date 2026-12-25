@@ -2195,7 +2195,8 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
   // trailers and the absolute path sit in the output exactly as in run-audit), must leave its error
   // code in the client-facing reason. The reason is a 200-character tail excerpt; before the
   // structured M10-CAUSE line the code fell off the front of it.
-  it("M10 — the real pii-classify's error code reaches the not-assessed reason through the real exec", async () => {
+  it("M10 — the real pii-classify's error code reaches the not-assessed reason through the real exec", async ({ skip }) => {
+    skip(process.getuid?.() === 0, "running as root, which reads a mode 000 file, so no EACCES can be planted (GitLab#3521)");
     const dir = mkdtempSync(join(tmpdir(), "harvey-m10-cause-"));
     try {
       const migrations = join(dir, "a-deliberately-long-directory-name-to-push-the-cause-out-of-a-short-tail", "migrations");
