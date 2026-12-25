@@ -402,6 +402,17 @@ describe("a capacity tier that was asked for and measured nothing is recorded wi
     expect(pass.artifact.findings![0]!.title).toContain("[REDACTED]");
   });
 
+  // GitLab#3616: `(https://…?access_token=value)` read the bracket as part of the value, so the bare value printed.
+  it.each([")", "]", "}", ">", ")."])("hides a value whose address has %s set against it", (closing) => {
+    const value = ["made", "up", "Zq7", "bracketed", "value"].join("");
+    const dir = copyOfAccepted((document) => {
+      for (const row of document.verdicts as { subject: string }[]) row.subject = `${row.subject} ${value} (seen at https://example.invalid/orders?access_token=${value}${closing}`;
+    });
+    const pass = capacityPassFromEvidence(dir, "/audited", NOW);
+    expect(pass.measured).toBe(true);
+    expect(JSON.stringify(pass.artifact)).not.toContain(value);
+  });
+
   it("refuses evidence already past the freshness window, or dated after it was recorded", () => {
     const stale = capacityPassFromEvidence(ACCEPTED, "/audited", new Date(Date.parse(MEASURED_AT) + 31 * DAY));
     expect(stale.measured).toBe(false);

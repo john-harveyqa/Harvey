@@ -304,13 +304,16 @@ const padded = (index: number): string => String(index + 1).padStart(2, "0");
 // which hides a token in the path (`/reset/<token>`, `/u:<password>@x/`) and keeps an ordinary query (`?page=2`)
 // readable. An absolute URL whose authority can hold a credential (an @, or a colon that is not a port) is also read
 // whole by credentialSecretsFromUrl, which follows a password past the authority.
+const CLOSING_TAIL = /[)\]}>][)\]}>.,;:!?'"]*$/;
+
 function urlSecrets(value: unknown): string[] {
   const found = new Set<string>();
   const pending: unknown[] = [value];
   while (pending.length > 0) {
     const next = pending.pop();
     if (typeof next === "string") {
-      for (const token of next.split(/\s+/)) {
+      // GitLab#3616: a closing bracket set against an address is read both ways, as part of its last value and not.
+      for (const token of next.split(/\s+/).flatMap((word) => [...new Set([word, word.replace(CLOSING_TAIL, "")])])) {
         const authority = /^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)|^[^/?#]*/i.exec(token)!;
         if (authority[0].length === token.length && !token.includes("@")) continue;
         if (/@|:(?!\d+$)/.test(authority[1] ?? "")) for (const secret of credentialSecretsFromUrl(token)) found.add(secret);

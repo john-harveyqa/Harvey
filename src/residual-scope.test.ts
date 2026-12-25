@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { validateFindings, type Finding, type FindingsDocument, type ReportMeta } from "./findings.js";
 import { checkMigrationDrift } from "./scan/supabase-drift.js";
 import { buildResidualScopeInventory, classifyPythonRole, classifySqlPlacement, residualScopeErrors } from "./residual-scope.js";
-import { buildHtml } from "../report-template/render.mjs";
+import { buildHtml, residualScopeSection } from "../report-template/render.mjs";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -52,6 +52,14 @@ describe("residual scope inventory (#2142)", () => {
     const cache = inventory.rows.find((row) => row.id === "cache-alias-and-unpaired")!; cache.status = "manual-review"; delete cache.owner;
     expect(residualScopeErrors(inventory).join("\n")).toContain("owner: required"); cache.owner = "GitLab #680"; inventory.summary.unresolved += 1;
     expect(residualScopeErrors(inventory)).toContain("residualScope.summary: row and unresolved populations must reconcile");
+  });
+  // GitLab#3615: Date.parse accepts a bracketed remark beside a date; the report prints the parsed time only.
+  it("prints a fresh Vitals rerun's capture time parsed, never the text stored beside it", () => {
+    const capturedAt = "Fri, 25 Dec 2026 10:00:00 GMT (/srv/clients/zq-private)";
+    const inventory = buildResidualScopeInventory(fixture(), { revision: meta.commit, vitalsArtifact: { captureKind: "fresh-rerun", capturedAt, sourceRevision: meta.commit, populationComplete: true, population: ["src/a.ts"] } });
+    const html = residualScopeSection(inventory);
+    expect(html).toContain("Fresh Vitals rerun captured 2026-12-25T10:00:00.000Z at source revision");
+    expect(html).not.toContain("zq-private");
   });
   it("rejects truncated Vitals populations in the canonical document validator", () => {
     const inventory = buildResidualScopeInventory(fixture(), { revision: meta.commit, vitalsArtifact: { populationComplete: true, population: ["src/a.ts", "src/b.ts"] } });
