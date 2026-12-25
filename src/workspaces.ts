@@ -300,7 +300,7 @@ function parseWorkspaceGlobs(repoRoot: string): {
     } catch (err) {
       // GitLab#3428: a file refused for its size may name any member, so none is assumed absent.
       const oversize = err instanceof RefusedTargetFileError && err.limit !== undefined;
-      return { ...unparsed(errorCause(err)), ...(oversize ? { globs: ["**"], treeSearch: true as const } : {}) };
+      return { ...unparsed(errorCause(err)), ...(oversize ? { treeSearch: true as const } : {}) };
     }
     try {
       const parsed = parseYaml(text) as { packages?: unknown } | null;
@@ -333,7 +333,7 @@ function parseWorkspaceGlobs(repoRoot: string): {
           source: "package.json#workspaces",
           sourceField: Array.isArray(pkg.workspaces) ? "workspaces" : "workspaces.packages",
           declarationError: "package.json#workspaces must be a string array",
-          declarationGlob: "package.json#workspaces",
+          declarationGlob: MANIFEST_DECLARATION,
         };
       }
       if (Array.isArray(ws) && ws.length) {
@@ -355,10 +355,16 @@ const GLOB_SKIP_DIRS = new Set([
 ]);
 const IMPLICIT_WORKSPACE_EXCLUDE_DIRS = new Set(["generated", "vendor", "fixtures", "fixture", "examples"]);
 
+/** What discovery records as the pattern of a declaration it could not use. */
+export const PNPM_DECLARATION = "pnpm-workspace.yaml#packages";
+export const MANIFEST_DECLARATION = "package.json#workspaces";
+
+export const isUnusedDeclaration = (scope: string): boolean => scope === PNPM_DECLARATION || scope === MANIFEST_DECLARATION;
+
 /** The sentence, without its period, for a root declaration that was not read or not usable. */
 export function declarationNotUsed(treeSearch: boolean | undefined): string {
   return "the workspace declaration at the audited root was not used, so the packages enumerated may differ from the ones the declaration names"
-    + (treeSearch ? " (Harvey looked for packages in the repository's folders instead, leaving out those it skips by name)" : "");
+    + (treeSearch ? " (packages were taken from the audited root and the repository's folders instead)" : "");
 }
 
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
@@ -392,21 +398,24 @@ interface UndeclaredPackages {
   treeSearch?: true;
 }
 
+function findPackageEntries(repoRoot: string, names: readonly string[]) {
+  const everywhere = findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS });
+  // A walk that stops inside a left-out folder must not cost the packages outside them.
+  const outside = everywhere.complete ? everywhere : findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS.concat(leftOutFolderNames()) });
+  return { everywhere, outside, found: new Set([...everywhere.found, ...outside.found]) };
+}
+
 /**
  * GitLab#3308: folders below the root that hold their own package.json and lockfile and that no workspace declaration
  * names, so nothing enumerates them as a target. Those under a dot folder or one of leftOutFolderNames() are listed
  * apart (GitLab#3387). Dependency folders and linked folders are not searched.
  */
 export function findUndeclaredPackages(repoRoot: string): UndeclaredPackages {
-  const names = ["package.json", ...LOCKFILES];
   const leftOutNames = new Set(leftOutFolderNames());
-  const everywhere = findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS });
-  // A walk that stops inside a left-out folder must not cost the packages outside them.
-  const outside = everywhere.complete ? everywhere : findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS.concat(Array.from(leftOutNames)) });
+  const { everywhere, outside, found } = findPackageEntries(repoRoot, ["package.json", ...LOCKFILES]);
   const { inventory, declarationUnread, treeSearch } = discoverWorkspaceRecords(repoRoot);
   const declared = new Set(inventory.packages.map((entry) => entry.dir));
   const byName = (dir: string): boolean => dir.split("/").some((segment) => segment.startsWith(".") || leftOutNames.has(segment));
-  const found = new Set([...everywhere.found, ...outside.found]);
   const undeclared = [...found]
     .filter((path) => posix.basename(path) === "package.json")
     .map((path) => posix.dirname(path))
@@ -671,7 +680,7 @@ function discoverWorkspaceRecords(repoRoot: string): {
   treeSearch?: true;
 } {
   const logicalRoot = resolve(repoRoot);
-  const { globs, source, sourceField, declarationError, declarationGlob = "pnpm-workspace.yaml#packages", treeSearch } = parseWorkspaceGlobs(logicalRoot);
+  const { globs, source, sourceField, declarationError, declarationGlob = PNPM_DECLARATION, treeSearch } = parseWorkspaceGlobs(logicalRoot);
   const sourceDetails = workspaceSourceDetails(source, sourceField);
   const observations: WorkspaceInventoryObservation[] = [];
   if (declarationError) {
@@ -800,8 +809,6 @@ function discoverWorkspaceRecords(repoRoot: string): {
       const dir = canonicalWorkspaceDir(logicalRoot, candidate);
       if (!dir) continue;
       matched += 1;
-      // The tree search passes by the folders the undeclared-package search leaves out, and takes the root up below.
-      if (treeSearch && (dir === "." || dir.split("/").some((segment) => segment.startsWith(".") || leftOutFolderNames().includes(segment)))) continue;
       if (implicitlyExcludedWorkspace(dir, glob)) {
         const path = dir === "." ? "package.json" : `${dir}/package.json`;
         if (!observations.some((row) => row.kind === "excluded" && row.path === path && row.glob === glob)) {
@@ -817,14 +824,18 @@ function discoverWorkspaceRecords(repoRoot: string): {
         : { kind: "workspace-glob", ...sourceDetails, glob };
       read(candidate, discoveredBy, true);
     }
-    if (matched === 0 && !treeSearch) {
+    if (matched === 0) {
       unresolvedGlobs.push(glob);
       observations.push({ kind: "unresolved-glob", glob, sourcePath: sourceDetails.sourcePath, reason: "glob matched no included directory containing package.json" });
     }
   }
-  // The root is a target when the tree holds no other one, or when it serves routes itself.
-  if (treeSearch && existsSync(join(logicalRoot, "package.json"))
-    && (applicationWorkspaceIds.size === 0 || ["app", "pages", "src/app", "src/pages"].some((routes) => existsSync(join(logicalRoot, routes))))) {
+  // GitLab#3428: what the unread file names is not known, so the root and every folder with a package.json are targets.
+  if (treeSearch) {
+    for (const path of [...findPackageEntries(logicalRoot, ["package.json"]).found].sort()) {
+      const dir = posix.dirname(path);
+      if (dir === "." || !existsSync(join(logicalRoot, dir, "package.json"))) continue;
+      read(join(logicalRoot, dir), { kind: "workspace-glob", ...sourceDetails, glob: "**" }, true);
+    }
     applicationWorkspaceIds.add(workspaceIdForDir("."));
   }
   const packages = inventoryPackages.map((entry) => ({
