@@ -527,7 +527,7 @@ const TOOLS_NOT_CLIENT_CODE: Record<string, { calls: number; reason: string }> =
   "tools/funes-memory.ts#requireFunesVersion": { calls: 1, reason: "the operator's funes binary, --version, with its own sanitized environment" },
   "tools/funes-memory.ts#runFunes": { calls: 1, reason: "the operator's funes binary on Harvey's own session index, with its own sanitized environment" },
   "tools/issue-reference-census.mjs#git": { calls: 1, reason: HARVEY_REPO },
-  "tools/local-yield.mjs#glabList": { calls: 1, reason: FORGE },
+  "tools/local-yield.mjs#glabOnce": { calls: 1, reason: FORGE },
   "tools/local-yield.mjs#runChild": { calls: 1, reason: "the command the operator or package.json hands the yield wrapper: Harvey's own test and verify steps" },
   "tools/memory-apply-patch-guard.mjs#memoryAt": { calls: 2, reason: HARVEY_REPO },
   "tools/memory-apply-patch-guard.mjs#isBranchLocalRenumber": { calls: 1, reason: HARVEY_REPO },
