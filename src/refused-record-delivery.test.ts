@@ -63,7 +63,7 @@ const exec: RunContext["exec"] = async (_command, argv) => {
 const readRecordFile = (path: string): unknown => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined);
 
 // Returns each module's coverage rows as the client reads them, after checking no delivered document holds the marker.
-async function deliver(target: string, artifacts: string, modules: readonly AuditModule[] = AUDIT_MODULES, over: Partial<RunContext> = {}, says: string | false = "was found but rejected"): Promise<(module: AuditModule) => string> {
+async function deliver(target: string, artifacts: string, modules: readonly AuditModule[] = AUDIT_MODULES, over: Partial<RunContext> = {}, says: string | false = "was found but rejected", alsoHidden: readonly string[] = []): Promise<(module: AuditModule) => string> {
   const ctx: RunContext = {
     targetDir: target,
     env: { connected: false, dynamic: false, llm: false },
@@ -86,8 +86,10 @@ async function deliver(target: string, artifacts: string, modules: readonly Audi
     html: readFileSync(htmlPath, "utf8"),
   };
   for (const [name, text] of Object.entries(delivered)) {
-    const at = text.indexOf(MARKER);
-    expect(at < 0 ? undefined : `${name}: …${text.slice(Math.max(0, at - 200), at + 100)}…`).toBeUndefined();
+    for (const hidden of [MARKER, ...alsoHidden]) {
+      const at = text.indexOf(hidden);
+      expect(at < 0 ? undefined : `${name}: …${text.slice(Math.max(0, at - 200), at + 100)}…`).toBeUndefined();
+    }
   }
   return (module) => {
     const rows = document.coverage!.filter((row) => row.module === module).map((row) => `${row.detail ?? ""} ${row.reason ?? ""}`).join(" ");
@@ -402,5 +404,38 @@ describe("the console never quotes a refused record (GitLab #3552)", () => {
     writeFileSync(join(artifacts, "M5.pass.json"), `{"t": ${SECRET}}`);
     expect(() => record(artifacts, "M5", target)).toThrow(/exists but could not be read or is not valid JSON\. The file is not valid JSON\./);
     expect(() => record(artifacts, "M5", target)).not.toThrow(new RegExp(SECRET.slice(0, 6)));
+  });
+});
+
+// Stored free text in a record. The key is assembled here so that no key-shaped literal is in the source.
+describe("a pass's stored name and summary do not carry a credential or a folder into a document", () => {
+  const KEY = ["ghp", "_", "Ab3dE6gH9j".repeat(4).slice(0, 36)].join("");
+  const summary = `reviewed with ${KEY} from /home/${MARKER}-other-client/app`;
+  const scanFails: Partial<RunContext> = { exec: async () => ({ ok: false, output: "" }) };
+  const ranksNothing: Partial<RunContext> = { exec: async () => ({ ok: true, output: "M3 hotspot table — churn (0 files)" }) };
+  const slot = (artifacts: string, module: AuditModule, target: string): void => {
+    const stale = { module, target, pass: `live ${KEY}`, generatedAt: "2020-01-01T00:00:00.000Z", summary };
+    writeFileSync(join(artifacts, `${module}.pass.json`), JSON.stringify({ module, target, pass: `semantic ${KEY}`, generatedAt: AT, summary, findings: [], rankedCount: 1, priorPasses: [stale] }));
+  };
+
+  // `deliver` checks the marker, so the summary's folder is in no document.
+  it.each([
+    ["M1", scanFails],
+    ["M3", ranksNothing],
+  ] as const)("on the %s row that does not use the pass", async (module, over) => {
+    const { target, artifacts } = folders();
+    slot(artifacts, module, target);
+    const row = (await deliver(target, artifacts, [module], over, "was found and NOT used", [KEY]))(module);
+    expect(row).toContain(`pass (${AT}). The 0 finding(s)`);
+    expect(row).not.toContain(KEY);
+    expect(row).not.toContain("reviewed with");
+  });
+
+  it("on a row that does use it, where the label keeps the summary with the key hidden", async () => {
+    const { target, artifacts } = folders();
+    writeFileSync(join(artifacts, "M5.pass.json"), JSON.stringify({ module: "M5", target, pass: `dynamic ${KEY}`, generatedAt: AT, summary: `reviewed with ${KEY}` }));
+    const row = (await deliver(target, artifacts, ["M5"], {}, false, [KEY]))("M5");
+    expect(row).toContain("reviewed with");
+    expect(row).not.toContain(KEY);
   });
 });

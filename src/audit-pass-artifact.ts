@@ -13,6 +13,7 @@ import type { AuditModule } from "./audit-coverage.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { M2ScopeReceiptV1 } from "./m2-scope-receipt.js";
 import type { PacketOmissions } from "./simplify-scan.js";
+import { heldCredentials, redactSecrets } from "./secret-redact.js";
 import { stripTerminalControls } from "./terminal-controls.js";
 import {
   assertProducerExecutionReceipt,
@@ -281,7 +282,9 @@ export const shownTimestamp = (generatedAt: string): string => {
   return Number.isNaN(timestamp) ? "no valid timestamp" : new Date(timestamp).toISOString();
 };
 
-export const passLabel = (pass: RecordedPass): string => `${pass.pass} pass (${shownTimestamp(pass.generatedAt)}${pass.summary ? `: ${pass.summary}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
+// The name and summary are stored free text and a label reaches client documents, so both are redacted here for every caller.
+const shownText = (stored: string): string => redactSecrets(stripTerminalControls(String(stored)), heldCredentials());
+export const passLabel = (pass: RecordedPass): string => `${shownText(pass.pass)} pass (${shownTimestamp(pass.generatedAt)}${pass.summary ? `: ${shownText(pass.summary)}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
 export const rejectedPassLabel = (pass: RecordedPass, now: number): string => {
   const timestamp = Date.parse(pass.generatedAt);
   if (Number.isNaN(timestamp)) return `${passLabel(pass)} [invalid timestamp]`;
