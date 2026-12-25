@@ -230,7 +230,7 @@
     },
     {
       "issue": 3452,
-      "reason": "MEASURED 2026-12-24: GitLab #3452 (Introduced-by: !367, Should-have-caught: defect-review) is an open security bug whose own text asks that its detail stay off the public repository until its fix is merged. On that date the issue was open and no fix was on main, so no case is published here. The positive case is owed once the fix merges, tracked in GitLab #3516.",
+      "reason": "MEASURED 2026-12-24: GitLab #3452 is an open security bug whose own text asks that its detail stay off the public repository until its fix is merged. On that date the issue was open and no fix was on main, so no case is published here. The positive case is owed once the fix merges, tracked in GitLab #3516.",
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 3452 -R harvieux-enterprises-group/Harvey 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^state:[[:space:]]*closed' && exit 0; exit 1"
     }
   ],
@@ -4469,7 +4469,7 @@
       "id": "3489-refused-schema-source-names-skip-the-credential-name-check",
       "kind": "positive",
       "reviewer": "defect",
-      "mr": 127,
+      "mr": null,
       "issue": 3489,
       "base": "886086077d40f13eb8650f6f987d8ace6f87c3c6",
       "head": "2ff206c322ca62c74ec9c9e65c72a3ec4cd76d69",

@@ -77,6 +77,11 @@ describe("the committed case set (GitLab #1923 criterion 1)", () => {
     for (const reviewer of Object.keys(REVIEWERS)) expect(positives.some((c) => c.reviewer === reviewer), reviewer).toBe(true);
   });
 
+  it("leaves mr null on a case whose provenance names that number as a GitHub pull request, since mr is a GitLab merge request iid", () => {
+    const wrong = set.cases.filter((c) => c.mr !== null && new RegExp(`(?:GitHub (?:pull request|PR)|Introduced-by: PR) #?${c.mr}\\b`).test(c.provenance));
+    expect(wrong.map((c) => c.id)).toEqual([]);
+  });
+
   it("records the 2026-11-16 live runs as each seed's baseline, the miss included", () => {
     expect(Object.fromEntries(set.cases.filter((c) => c.baseline).map((c) => [c.id, c.baseline!.outcome]))).toMatchObject({ "1856-m10-cause-frame": "caught", "1857-nested-tracer": "missed", "1711-redaction-narrowing": "caught" });
   });
