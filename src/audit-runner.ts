@@ -26,7 +26,7 @@ import { findUndeclaredPackages, leftOutFolderNames } from "./workspaces.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
-import { findFreshPass, type PassArtifact, passSlotCensus, type RecordedPass, shownPassName } from "./audit-pass-artifact.js";
+import { findFreshPass, type PassArtifact, passSlotCensus, recordedFor, type RecordedPass, shownPassName } from "./audit-pass-artifact.js";
 import { otherStepsFinding } from "./scan/egress.js";
 import { pathSpellings, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 
@@ -648,20 +648,25 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
   const otherSteps = (module: AuditModule, own: readonly ProbeReport[]): Finding | undefined => {
     if (module !== lastModule || ctx.retainedEvidence) return undefined;
     let unreadablePassFile = false;
+    let foreignPassRecord = false;
     const passes = AUDIT_MODULES.flatMap((m) => {
       const lookup = findFreshPass(ctx, m);
       if (!lookup.fresh && !lookup.reason) return [];
-      // A refused file still records work that was done, so its passes are named too (GitLab #3469).
+      // A file refused for age or damage still records work that was done, so its passes are named too (GitLab #3469).
       const { fresh, stale } = lookup.fresh ? passSlotCensus(lookup.artifact, ctx.now ?? Date.now()) : { fresh: [], stale: passesIn(ctx, m) };
+      // A record the lookup would refuse as another folder's or module's can name another client (GitLab #3479), so
+      // neither its name nor its kind is taken.
+      const own = [...fresh, ...stale].filter((p) => p.module === m && typeof p.target === "string" && recordedFor(p.target, ctx.targetDir));
+      foreignPassRecord ||= own.length < fresh.length + stale.length;
       unreadablePassFile ||= !lookup.fresh && stale.length === 0;
-      return [...fresh, ...stale].map((p) => ({
+      return own.map((p) => ({
         name: clientText(shownPassName(p.pass)),
         accepted: fresh.includes(p),
         ...(p.pass === "semantic" || p.pass === "verdict" ? { kind: p.pass } as const : {}),
       }));
     });
     const scanAccounted = [...findings, ...own.flatMap((r) => r.findings ?? [])].some((f) => f.id.split("@")[0] === "SEC-EGRESS-00");
-    return otherStepsFinding({ commands, connected: ctx.env.connected, passes, unreadablePassFile, scanUnaccounted: scanFailed && !scanAccounted });
+    return otherStepsFinding({ commands, connected: ctx.env.connected, passes, unreadablePassFile, foreignPassRecord, scanUnaccounted: scanFailed && !scanAccounted });
   };
 
   // Iterate AUDIT_MODULES, not `runners`: the ledger's shape is owned by the module enumeration,

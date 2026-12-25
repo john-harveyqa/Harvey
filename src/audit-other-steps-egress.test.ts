@@ -6,6 +6,8 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ProbeReport, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import type { ReportMeta } from "./findings.js";
+import { toSarif } from "./sarif.js";
+import { buildHtml } from "../report-template/render.mjs";
 
 // GitLab #3469: the paid document says which steps outside the automated code scan the run started. The probes are the
 // real ones; only the child processes are stood in, so the row is built from the commands they really ask for.
@@ -31,7 +33,7 @@ function artifacts(name: string, files: Record<string, string>): string {
   return dir;
 }
 
-async function deliver(over: Partial<RunContext>): Promise<{ evidence: string | undefined; started: string[]; retained: ProbeReport[] }> {
+async function deliver(over: Partial<RunContext>): Promise<{ evidence: string | undefined; started: string[]; retained: ProbeReport[]; delivered: string }> {
   const started: string[] = [];
   const retained: ProbeReport[] = [];
   const env = over.env ?? { connected: false, dynamic: false, llm: false };
@@ -49,7 +51,9 @@ async function deliver(over: Partial<RunContext>): Promise<{ evidence: string | 
     env,
   });
   const doc = assembleEngagementDocument(run.recorded, env, run.findings, { client: "c" } as ReportMeta);
-  return { evidence: doc.findings.find((f) => f.id === "SEC-EGRESS-01")?.evidence, started, retained };
+  // Everything the client is handed: the document (findings and coverage), its SARIF and its HTML.
+  const delivered = [JSON.stringify(doc), JSON.stringify(toSarif(doc.findings, { coverage: doc.coverage ?? [] })), buildHtml(doc)].join("\n");
+  return { evidence: doc.findings.find((f) => f.id === "SEC-EGRESS-01")?.evidence, started, retained, delivered };
 }
 
 describe("the paid document's account of the steps outside the automated code scan", () => {
@@ -111,6 +115,20 @@ describe("the paid document's account of the steps outside the automated code sc
     const { evidence } = await deliver({ artifactsDir: artifacts("named", { M1: passRecord("M1", `review of ${realpathSync(target)}/src`) }) });
     expect(evidence).toContain("review of <target>/src");
     expect(evidence).not.toContain(scratch);
+  });
+
+  it.each([
+    ["made for another folder", { module: "M1", target: "/elsewhere/other-client" }],
+    ["naming another module", { module: "M6", target: realpathSync(target) }],
+  ])("takes no name and no AI claim from a record %s, in the newest slot or an earlier one", async (label, stored) => {
+    const record = { ...stored, pass: "zzmarkerco-host review", generatedAt: new Date().toISOString(), findings: [] };
+    const file = JSON.stringify({ ...record, priorPasses: [{ ...record, pass: "semantic" }] });
+    const { evidence, delivered } = await deliver({ exec: async () => ({ ok: true, output: "" }), artifactsDir: artifacts(label, { M1: file }) });
+    expect(delivered).not.toContain("zzmarkerco");
+    expect(evidence).toContain("does not name this audit's folder and the module the file is for");
+    expect(evidence).not.toContain("recorded pass:");
+    expect(evidence).not.toContain("AI review");
+    expect(evidence).not.toContain("no pass was read out of it");
   });
 
   it("adds no row when there is nothing to say", async () => {
