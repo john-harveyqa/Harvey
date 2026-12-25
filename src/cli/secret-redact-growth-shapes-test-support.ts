@@ -16,5 +16,6 @@ export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   // GitLab #2554: the cookie rule's quote search, its line folding and its list are character loops.
   ["cookies with open and escaped quotes in one header", (n) => "Cookie: " + fillTo("a=\"x\\\\'; b='y; ", n)],
   ["folded cookie headers", (n) => fillTo("Set-Cookie: a=x;\n b=\n y;\n", n)],
+  ["headers already redacted, joined on one line", (n) => "Cookie: a=[REDACTED] | ".repeat(Math.floor(n / 23)) + "Cookie: a=b"],
   ["cookie header names with no cookie", (n) => fillTo("cookie:x; cookie: [", n)],
 ];

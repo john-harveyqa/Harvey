@@ -49,9 +49,9 @@ import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
+import { childOutputExcerpt, childOutputText, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
-import { environmentCredentialValues, heldCredentials, hideQuotedValues, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames, withMainRedaction } from "./secret-redact.js";
+import { cookiesThrough, environmentCredentialValues, heldCredentials, hideQuotedValuesJoined, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames, withMainRedaction } from "./secret-redact.js";
 
 // The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
 // excerpts here; run-audit and its tests set them through this module, as before, and run-audit names them to its
@@ -687,7 +687,7 @@ export function redactHeldKeepingNames(text: string, targetDir: string): string 
 // the quoted values the result holds are hidden on top of it.
 export function redactHeldKeepingNamesMarked(text: string, targetDir: string): string | undefined {
   const marked = withMainRedaction(() => keepingNamesMarkedAsMain(text, targetDir));
-  return marked === undefined ? undefined : hideQuotedValues(marked, marked);
+  return marked === undefined ? undefined : hideQuotedValuesJoined(marked);
 }
 function keepingNamesMarkedAsMain(text: string, targetDir: string): string | undefined {
   if (!text.includes("<target>")) return redactHeldKeepingNames(text, targetDir);
@@ -703,20 +703,20 @@ function keepingNamesMarkedAsMain(text: string, targetDir: string): string | und
 // because a file cited before the cut holds it is hidden once the citation is cut away, so the coverage table, the
 // Scope limitation lines and the Module observations Reason column read the same. This pass only hides.
 // GitLab #2495 (461-S2-1's rule): the cut and the choice of redactor are made on main's redaction; the quoted values the
-// excerpt holds are hidden on top of it.
+// excerpt holds are hidden on top of it, and the cookie values are read before the lines are joined (GitLab #2554).
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => {
-  const shown = withMainRedaction(() => {
-    const excerpt = childOutputExcerpt(redactHeldKeepingNames(stripTerminalControls(output), ctx.targetDir), limit, ctx.targetDir);
-    return keepingNamesMarkedAsMain(excerpt, ctx.targetDir) ?? redactSecrets(excerpt, heldCredentials());
-  });
-  return hideQuotedValues(shown, shown);
+  const text = stripTerminalControls(output);
+  const redacted = withMainRedaction(() => redactHeldKeepingNames(text, ctx.targetDir));
+  // Paths are written first: one rewritten inside a cookie's value would move what the cut keeps.
+  const { shaped, hide } = cookiesThrough(childOutputText(text, ctx.targetDir), childOutputText(redacted, ctx.targetDir), (whole) => childOutputExcerpt(whole, limit, ctx.targetDir));
+  return hide(withMainRedaction(() => keepingNamesMarkedAsMain(shaped, ctx.targetDir) ?? redactSecrets(shaped, heldCredentials())));
 };
 
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
 // it) quotes its child's output as it was, so the row it becomes is redacted again, the same way, here.
 const recordedReason = (ctx: ExcerptContext, reason: string): string => {
   const shown = withMainRedaction(() => relativizeRunPaths(redactHeldKeepingNames(stripTerminalControls(reason), ctx.targetDir), ctx.targetDir));
-  return hideQuotedValues(shown, shown);
+  return hideQuotedValuesJoined(shown);
 };
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read

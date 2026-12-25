@@ -173,6 +173,11 @@ export function relativizeRunPathsDeep<T>(value: T, targetRoot?: PathRoots, chec
   return value;
 }
 
+/** A child's output with its escapes removed and its paths as childOutputExcerpt writes them, its lines still apart. */
+export function childOutputText(output: string, targetRoot?: string): string {
+  return relativizeRunPaths(stripTerminalControls(output).replace(CAPTURE_ARTIFACT_PATH, "<capture artifact>"), targetRoot);
+}
+
 /**
  * A child's output, made fit to quote in a client-facing reason: escapes and decoration lines
  * removed, run-unique capture paths named only as `<capture artifact>`, the target root and temp
@@ -181,7 +186,7 @@ export function relativizeRunPathsDeep<T>(value: T, targetRoot?: PathRoots, chec
  * why it stopped. The cut is stated, never silent.
  */
 export function childOutputExcerpt(output: string, limit = 200, targetRoot?: string): string {
-  const text = relativizeRunPaths(stripTerminalControls(output).replace(CAPTURE_ARTIFACT_PATH, "<capture artifact>"), targetRoot)
+  const text = childOutputText(output, targetRoot)
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line && !DECORATION.test(line))

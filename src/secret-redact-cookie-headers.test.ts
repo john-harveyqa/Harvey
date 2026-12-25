@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { beginFreshAuditContext } from "./audit-context.js";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { redactedLines } from "./scan/source-excerpt.js";
 import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsKeepingNames, redactSecretsTail, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 
@@ -48,7 +50,7 @@ const rows: [string, string, string][] = [
   ["several cookies in one header", `Cookie: sid=${V}; theme=dark; __Secure-x=${W}`, `Cookie: sid=${H}; theme=${H}; __Secure-x=${H}`],
   ["several Set-Cookie headers joined by a comma", `set-cookie: a=${V}; Path=/, b=${W}; HttpOnly`, `set-cookie: a=${H}; Path=/, b=${H}; HttpOnly`],
   ["a value that holds =", `Cookie: a=${V}==; b=x=${W}=`, `Cookie: a=${H}; b=${H}`],
-  ["a quoted value that holds ;", `Set-Cookie: a="${V};${W}"; Path=/`, `Set-Cookie: a=${H}; Path=/`],
+  ["a quoted value that holds ;", `Set-Cookie: a="${V};${W}"; Path=/`, `Set-Cookie: a="${H}"; Path=/`],
   ["an unquoted value that holds ;", `Cookie: a=${V};${W}`, `Cookie: a=${H};${H}`],
   ["a value of JSON", `Cookie: prefs={"t":"${V}","u":"${W}"}; b=c`, `Cookie: prefs=${H}; b=${H}`],
   ["cookies named as attributes, with no attribute's value", `Cookie: path=${V}; Path=${W}`, `Cookie: path=${H}; Path=${H}`],
@@ -58,17 +60,28 @@ const rows: [string, string, string][] = [
   ["an indented header above another", `  Cookie: a=${V};\n  Host: kept`, `  Cookie: a=${H};\n  Host: kept`],
   ["a header above a stack frame", `bad Set-Cookie: a=${V}\n    at kept (/x/y.js:3)`, `bad Set-Cookie: a=${H}\n    at kept (/x/y.js:3)`],
   ["a curl log", `< Set-Cookie: a=${V}; Path=/\r\n< Host: kept\r\n`, `< Set-Cookie: a=${H}; Path=/\r\n< Host: kept\r\n`],
-  ["a single-quoted curl argument", `curl -H 'Cookie: a="${V}"; b=c' https://kept.example`, `curl -H 'Cookie: a=${H}; b=${H}' https://kept.example`],
+  ["a single-quoted curl argument", `curl -H 'Cookie: a="${V}"; b=c' https://kept.example`, `curl -H 'Cookie: a="${H}"; b=${H}' https://kept.example`],
   ["a double-quoted curl argument", `curl -H "Cookie: a=${V}" https://kept.example`, `curl -H "Cookie: a=${H}" https://kept.example`],
   ["a JSON key and value", `{"cookie":"a=${V}","k":"kept"}`, `{"cookie":"a=${H}","k":"kept"}`],
   ["a JSON list on one line", `{"set-cookie":["a=${V}; Path=/","b=${W}; Secure"],"k":"kept"}`, `{"set-cookie":["a=${H}; Path=/","b=${H}; Secure"],"k":"kept"}`],
   ["a JSON list, one item a line", `{\n  "set-cookie": [\n    "a=${V}; Path=/",\n    "b=${W}; Secure"\n  ],\n  "k": "kept"\n}`, `{\n  "set-cookie": [\n    "a=${H}; Path=/",\n    "b=${H}; Secure"\n  ],\n  "k": "kept"\n}`],
   ["JSON inside a JSON string", `{\\"cookie\\":\\"a=${V}\\",\\"k\\":\\"kept\\"}`, `{\\"cookie\\":\\"a=${H}\\",\\"k\\":\\"kept\\"}`],
-  ["a JSON log line", JSON.stringify({ msg: `sent Cookie: a=${V}; b="${W} x;y"`, k: "kept" }), `{"msg":"sent Cookie: a=${H}; b=${H}","k":"kept"}`],
+  ["a JSON log line", JSON.stringify({ msg: `sent Cookie: a=${V}; b="${W} x;y"`, k: "kept" }), `{"msg":"sent Cookie: a=${H}; b=\\"${H}\\"","k":"kept"}`],
   ["a request quoted in JSON", JSON.stringify({ raw: `GET / HTTP/1.1\r\nCookie: a=${V}\r\nHost: kept\r\n\r\n` }), `{"raw":"GET / HTTP/1.1\\r\\nCookie: a=${H}\\r\\nHost: kept\\r\\n\\r\\n"}`],
   ["a Ruby hash", `{"Set-Cookie"=>"a=${V}; path=/", "k"=>"kept"}`, `{"Set-Cookie"=>"a=${H}; path=/", "k"=>"kept"}`],
   ["a header name with a prefix", `x-middleware-set-cookie: a=${V}; Path=/`, `x-middleware-set-cookie: a=${H}; Path=/`],
   ["words after an attribute", `Set-Cookie: a=${V}; HttpOnly flag missing`, `Set-Cookie: a=${H}; HttpOnly flag missing`],
+  // 332-R1-3: a flag or a fixed word ends where the word does, whatever punctuation follows; the words after it stay.
+  ...["HttpOnly", "Secure", "Partitioned", "SameSite", "Path=/; SameSite=Lax", "Priority=High"].flatMap((flag) => [
+    ". The other flag is missing.", "| other flag missing |", " | other flag missing |", "** but no other flag", ": no other flag", "! No other flag", "/no other flag",
+    "<br>no other flag", "</code> no other flag", "? No other flag", ", no other flag", ") no other flag", "", ".",
+  ].map((after): [string, string, string] => [`${flag} before "${after}"`, `Set-Cookie: a=${V}; ${flag}${after}`, `Set-Cookie: a=${H}; ${flag}${after}`])),
+  ...["Max-Age=60", "Domain=app.example.com", "Expires=Wed, 21 Oct 2026 07:28:00 GMT"].flatMap((attribute) => [". No flag.", "** no flag", "| no flag |", "</code> no flag"]
+    .map((after): [string, string, string] => [`${attribute} before "${after}"`, `Set-Cookie: a=${V}; ${attribute}${after}`, `Set-Cookie: a=${H}; ${attribute}${after}`])),
+  ["words after an attribute that name other attributes", `Set-Cookie: a=${V}; HttpOnly. Add SameSite=Lax and Secure, not Path=/ alone.`, `Set-Cookie: a=${H}; HttpOnly. Add SameSite=Lax and Secure, not Path=/ alone.`],
+  ["words after an attribute that hold a cookie", `Set-Cookie: a=${V}; HttpOnly and SameSite=Lax b=${W}; Secure`, `Set-Cookie: a=${H}; HttpOnly ${H}; Secure`],
+  ["cookies whose names start with a flag's", `Cookie: secure-id=${V}; Secure=${W}; httponly_x=${V}; SameSite=${W}; Secure.id=${V}`, `Cookie: secure-id=${H}; Secure=${H}; httponly_x=${H}; SameSite=${H}; Secure.id=${H}`],
+  ["a cookie named domain whose value starts as a host", `Cookie: a=${V}; domain=a.example/${W}; Domain=a.example.${W}_x`, `Cookie: a=${H}; domain=${H}; Domain=${H}`],
 ];
 
 describe("a cookie header's values are hidden whatever the cookies are named (GitLab #2554)", () => {
@@ -90,7 +103,7 @@ describe("a cookie header's values are hidden whatever the cookies are named (Gi
 
   it("hides the value beside a credential-named cookie, whose own rule takes the `;` with it", () => {
     expect(redactSecrets(`Set-Cookie: sb-access-token=${V}; Path=/; HttpOnly; sid=${W}`)).toBe(`Set-Cookie: sb-access-token=${H} Path=/; HttpOnly; sid=${H}`);
-    // Read again on the redacted text, as a caller that cuts it reads it.
+    // The same through the entry point that cuts the text between its two readings.
     expect(redactSecretsThen(`Set-Cookie: sb-access-token=${V}; Path=/; sid=${W}`, [], (shown) => shown)).toBe(`Set-Cookie: sb-access-token=${H} Path=/; sid=${H}`);
   });
 
@@ -114,6 +127,85 @@ describe("a cookie header's values are hidden whatever the cookies are named (Gi
         expect(out).not.toContain(W);
       }
     }
+  });
+});
+
+// 332-R1-1, 332-R1-2: text the reader meets again (a second call, a cut, a child's joined output) reads as it did the first time.
+describe("a cookie header read in text already redacted, cut or joined (GitLab #2554)", () => {
+  const target = mkdtempSync(join(tmpdir(), "harvey-cookie-headers-target-"));
+  afterAll(() => {
+    rmSync(target, { recursive: true, force: true });
+  });
+  // The reason the M9 runner records for a child that failed with this output; no process starts.
+  const runnerReason = async (output: string): Promise<string> => {
+    const report = await AUDIT_RUNNERS.find((runner) => runner.module === "M9")!.run({
+      targetDir: target, apps: [], exec: async () => ({ ok: false, output }), fileExists: () => false, readArtifact: () => undefined, readFindings: () => undefined,
+    } as never);
+    return ([report].flat()[0] as { reason: string }).reason;
+  };
+  const contextReason = (reason: string): string | undefined => {
+    const context = beginFreshAuditContext({ target, configuration: {}, engineRoot: target });
+    context.observeModule("M9", [{ kind: "not-assessed", reason, provenance: "MEASURED", falsifier: "exit 0" }]);
+    return context.finish([]).provenance!.moduleObservations[0]!.reason;
+  };
+
+  const REST = "Host: shop.example\nError: column total=3 is missing\nexit code 3";
+  it.each([
+    ["one cookie", `Cookie: sid=${V}`, `Cookie: sid=${H}`],
+    ["two cookies", `Cookie: theme=dark; sid=${V}`, `Cookie: theme=${H}; sid=${H}`],
+    ["a credential-named cookie", `Cookie: access_token=${V}`, `Cookie: access_token=${H}`],
+    ["a cookie and a flag", `Set-Cookie: sid=${V}; HttpOnly`, `Set-Cookie: sid=${H}; HttpOnly`],
+    ["a value that holds the excerpt's own separator", `Cookie: sid=${V} | ${W}`, `Cookie: sid=${H}`],
+    ["a value of several words after a hidden one", `Cookie: access_token=${V} ${W}`, `Cookie: access_token=${H}`],
+    ["a folded header", `Set-Cookie: sid=${V};\r\n b=${W}`, `Set-Cookie: sid=${H}; | b=${H}`],
+    ["a list, one item a line", `"set-cookie": [\n  "sid=${V}; Path=/",\n  "b=${W}"\n]`, `"set-cookie": [ | "sid=${H}; Path=/", | "b=${H}" | ]`],
+    ["a path of the target in the value", `Cookie: from=${target}/a?u=${V}; sid=${W}`, `Cookie: from=${H}; sid=${H}`],
+  ])("keeps the later lines of a child's output: %s", async (_name, header, hidden) => {
+    const reason = await runnerReason(`request failed\n${header}\n${REST}`);
+    const lines = `request failed | ${hidden} | ${REST.replaceAll("\n", " | ")}`;
+    expect(reason.endsWith(`: ${lines}`), reason).toBe(true);
+    // The audit context reads the joined reason again.
+    expect(contextReason(reason)).toBe(reason.replaceAll(target, "<target>"));
+    expect(contextReason(lines)).toBe(lines);
+    // A second whole-text call too, which is not told that the lines were joined.
+    expect(redactSecrets(lines)).toBe(lines);
+  });
+  it("ends a header at the excerpt's separator in a joined reason no pass has read", () => {
+    const joined = `request failed | Cookie: sid=${V} | ${REST.replaceAll("\n", " | ")}`;
+    expect(contextReason(joined)).toBe(joined.replace(V, H));
+  });
+  it("hides a value whose header the excerpt's cut dropped", async () => {
+    const reason = await runnerReason(`Cookie: sid=${V}${"-".repeat(200)}\nexit code 3`);
+    expect(reason).toContain("earlier characters elided");
+    expect(reason).toMatch(/…\[REDACTED\] \| exit code 3$/);
+  });
+
+  const TICK = "`";
+  it.each([
+    ["one credential-named cookie in backticks", `The answer ${TICK}Set-Cookie: access_token=${V}${TICK} omits HttpOnly and SameSite; set them both.`, `The answer ${TICK}Set-Cookie: access_token=${H} omits HttpOnly and SameSite; set them both.`],
+    ["the same before a full stop", `See ${TICK}Set-Cookie: access_token=${V}${TICK}. It omits HttpOnly; add it.`, `See ${TICK}Set-Cookie: access_token=${H} It omits HttpOnly; add it.`],
+    ["the same before an attribute that has a value", `${TICK}Set-Cookie: access_token=${V}${TICK} needs SameSite=Lax and Secure.`, `${TICK}Set-Cookie: access_token=${H} needs SameSite=Lax and Secure.`],
+    ["a harmless name in backticks", `The answer ${TICK}Set-Cookie: sid=${V}${TICK} omits HttpOnly; set it.`, `The answer ${TICK}Set-Cookie: sid=${H}${TICK} omits HttpOnly; set it.`],
+    ["double quotes", `The answer "Set-Cookie: access_token=${V}" omits HttpOnly; set it.`, `The answer "Set-Cookie: access_token=${H}" omits HttpOnly; set it.`],
+    ["a quoted value of a credential-named cookie", `Set-Cookie: csrf_token="${V}"; Path=/; HttpOnly`, `Set-Cookie: csrf_token="${H}"; Path=/; HttpOnly`],
+    ["a compact header with such a value", `Set-Cookie: csrf_token="${V}";Path=/;HttpOnly`, `Set-Cookie: csrf_token="${H}";Path=/;HttpOnly`],
+    ["a short value of a credential-named cookie", `Cookie: sid=${V}; csrf_token=abc; theme=dark`, `Cookie: sid=${H}; csrf_token=${H} theme=${H}`],
+    ["such a value in backticks", `See ${TICK}Cookie: csrf_token=abc${TICK} in the answer; Secure is absent.`, `See ${TICK}Cookie: csrf_token=${H} in the answer; Secure is absent.`],
+    ["such a value in a JSON string", `{"m":"{\\"cookie\\":\\"csrf_token=abc\\"}"}`, `{"m":"{\\"cookie\\":\\"csrf_token=${H}"}"}`],
+  ])("redacts twice as once, and cut as plain: %s", async (_name, text, expected) => {
+    // hideQuotedValues is given the text as written here, so it keeps the quote the older rules take.
+    for (const [route, run] of ROUTES.slice(0, -1)) {
+      expect(run(text), route).toBe(expected);
+      expect(run(run(text)), `${route}, twice`).toBe(expected);
+    }
+    const reason = await runnerReason(text);
+    expect(reason.endsWith(`: ${expected}`), reason).toBe(true);
+    expect(contextReason(expected)).toBe(expected);
+  });
+  it("reads a value of several words in the original text, not in what a cut left of it", () => {
+    const text = `Cookie: access_token=${V} ${W}; sid=${V}`;
+    expect(redactSecretsThen(text, [], (shown) => shown)).toBe(redactSecrets(text));
+    expect(redactSecretsThen(text, [], (shown) => shown.slice(-40))).not.toContain(W);
   });
 });
 
@@ -221,6 +313,18 @@ describe("the cookie rule only adds to what main hides (seeded)", () => {
   it("shows no planted cookie value of any header, several to a text", () => {
     const shown = headersOnly.filter((body) => [redactSecrets(body.text), throughLines(createBoundedLineRedactor, body.text)].some((out) => body.planted.some((made) => out.includes(made))));
     expect(shown).toEqual([]);
+  });
+  it("changes on a second pass as seldom as main's redactor does, compact headers apart", () => {
+    const changed = (redact: typeof redactSecrets, texts: readonly string[]): string[] => texts.filter((text) => redact(redact(text)) !== redact(text));
+    // Compact headers (no blank after the `;`) are apart: main's credential-word rule reads on through one to the next blank.
+    const all = [...bodies, ...headersOnly].map((body) => body.text);
+    const compact = (text: string): boolean => /;(?:[^\s"]|\\r)/.test(text);
+    const spaced = all.filter((text) => !compact(text));
+    expect(spaced.length).toBeGreaterThan(1_000);
+    expect(changed(redactSecrets, spaced)).toEqual([]);
+    expect(changed(main.redactSecrets, spaced)).toEqual([]);
+    // What a second pass takes from a compact header is never more than one text in eight here.
+    expect(changed(redactSecrets, all).length).toBeLessThan(all.length / 8);
   });
   it("counts a shown piece main hid as a failure (the comparison's own failing direction)", () => {
     expect(shownInside(`a ${V}`, `a ${H}`)).toBe(false);
