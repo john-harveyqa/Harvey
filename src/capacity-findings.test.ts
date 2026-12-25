@@ -357,6 +357,28 @@ describe("a capacity tier that was asked for and measured nothing is recorded wi
     expect(pass.artifact.findings!.every((finding) => finding.evidence.includes(`measured ${MEASURED_AT}`))).toBe(true);
   });
 
+  // GitLab#3551: Date.parse accepts a bracketed remark and control characters beside a date; neither may reach a client.
+  it("prints only the parsed measurement time, never the text stored beside it", () => {
+    const stored = `${new Date(MEASURED_AT).toUTCString()} (/srv/clients/zq-private\u0007)`;
+    const iso = new Date(Date.parse(stored)).toISOString();
+    const dir = copyOfAccepted((document) => void (document.generatedAt = stored));
+
+    const pass = capacityPassFromEvidence(dir, "/audited", NOW);
+    expect(pass.measured).toBe(true);
+    expect(pass.artifact.findings).toHaveLength(6);
+    for (const finding of pass.artifact.findings!) expect(finding.evidence).toContain(`measured ${iso} against`);
+    expect(pass.artifact.summary).toContain(`measured ${iso}:`);
+    const late = capacityPassFromEvidence(dir, "/audited", new Date(Date.parse(iso) + 31 * DAY));
+    expect(late.artifact.findings![0]!.evidence).toContain(`evidence.json was measured ${iso}, 31 days before`);
+    const early = capacityPassFromEvidence(dir, "/audited", new Date(Date.parse(iso) - 6 * 60 * 1000));
+    expect(early.artifact.findings![0]!.evidence).toContain(`evidence.json is dated ${iso}, later than`);
+    for (const delivered of [pass, late, early]) {
+      const text = `${JSON.stringify(delivered.artifact)}${capacityTierNote([delivered.artifact])}`;
+      expect(text).not.toContain("zq-private");
+      expect(text).not.toContain("\\u0007");
+    }
+  });
+
   it("refuses evidence already past the freshness window, or dated after it was recorded", () => {
     const stale = capacityPassFromEvidence(ACCEPTED, "/audited", new Date(Date.parse(MEASURED_AT) + 31 * DAY));
     expect(stale.measured).toBe(false);

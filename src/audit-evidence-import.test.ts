@@ -136,13 +136,27 @@ it("retains nested historical execution receipts without claiming current execut
   expect(readFileSync(html, "utf8")).toContain("not a new run or current target state");
 });
 
+// GitLab#3545: the historical reason is printed on every replayed row, so it takes the parsed time and not the stored text.
+it("writes only the parsed acceptance time into the historical reason of each replayed row", async () => {
+  const f = inputs();
+  const stored = `${new Date(f.accepted).toUTCString()} (/srv/clients/zq-private\u0007)`;
+  const validation = JSON.parse(readFileSync(f.options.validation, "utf8"));
+  writeFileSync(f.options.validation, JSON.stringify({ ...validation, validated_at: stored }));
+  const imported = importLegacyAuditEvidence(f.options);
+  const out = join(f.root, "d.json");
+  await deliverAuditReplay({ target: imported.target, bundle: f.options.out, findingsOut: out });
+  const delivered = readFileSync(out, "utf8");
+  expect(delivered).not.toContain("zq-private");
+  expect(delivered).toContain(`Historical acceptance at ${new Date(Date.parse(stored)).toISOString()} covers`);
+});
+
 function sourceOnlyImports() {
   const root = mkdtempSync(join(tmpdir(), "harvey-associated-import-")); roots.push(root);
   const target = join(root, "target"); mkdirSync(target); writeFileSync(join(target, "source.ts"), "export const unchanged = true;\n");
   const binding = createAuditReplayBinding(target, {});
   const start = Date.now() - 5000;
   const scope: AuditEvidenceScope = { module: "M1", workspace: ".", tier: "orchestrated", surface: "module", wholeModule: false };
-  function make(name: string, reasonCode: "source-only" | "companion-withheld", corrected = false) {
+  function make(name: string, reasonCode: "source-only" | "companion-withheld", corrected = false, imports?: Record<string, unknown>[]) {
     const original = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode });
     const report: ProbeReport = { kind: "not-assessed", reason: `Original ${name} source scope`, provenance: "TRIED", falsifier: "Retain an assessed source input population.", findings: [] };
     const m1Raw = join(root, `${name}-M1.json`);
@@ -159,7 +173,7 @@ function sourceOnlyImports() {
       passes.push({ ...first, generatedAt: new Date(start + 1000).toISOString(), producer: { name: "audit-runner:M1", version: `${name}-later` }, result: latest, rawArtifacts: [raw] });
     }
     const bundle = join(root, name);
-    writeAuditReplayBundle(bundle, { binding, scopes: [scope, m2Scope], passes, builtBundle: { original, carrierJson: JSON.stringify(original.delivery) } });
+    writeAuditReplayBundle(bundle, { binding, scopes: [scope, m2Scope], passes, builtBundle: { original, carrierJson: JSON.stringify(original.delivery), ...(imports ? { imports: imports as never } : {}) } });
     return { bundle, original, loaded: readAuditReplayBundle(bundle, target) };
   }
   const writeRecipe = (name: string, passes: { bundle: string; receiptId: string; expectedManifestSha256?: string }[], scopes: AuditEvidenceScope[]) => {
@@ -204,6 +218,17 @@ it("does not adopt the newest unrelated bundle sideband and records an unpinned 
   expect(absence.manifest.schemaVersion).toBe(1);
   expect(absence.builtBundle.source).toMatchObject({ availability: "not-assessed", reasonCode: "companion-absent" });
   expect(absence.retainedBuiltBundle).toBeUndefined();
+});
+
+it("reads the times of a retained import lineage as parsed values", () => {
+  const f = sourceOnlyImports(); const first = f.make("original", "source-only");
+  const owner = first.loaded.receipts[0]!;
+  const stored = `${new Date(owner.generatedAt).toUTCString()} (/srv/clients/zq-private)`;
+  const second = f.make("second", "source-only", false, [{ schemaVersion: 1, kind: "harvey-replay-built-bundle-import", manifestSha256: first.loaded.retentionIntegrity.manifestSha256, callerPinned: false,
+    manifestGeneratedAt: stored, bindingSha256: owner.bindingSha256, carrierSha256: first.loaded.manifest.builtBundle!.carrier.sha256,
+    ownerReceipts: [{ id: owner.id, generatedAt: stored, producer: owner.producer }], executionAuthenticity: "not-established" }]);
+  const iso = new Date(Date.parse(stored)).toISOString();
+  expect(second.loaded.retainedBuiltBundle?.imports?.[0]).toMatchObject({ manifestGeneratedAt: iso, ownerReceipts: [{ generatedAt: iso }] });
 });
 
 it("refuses mixed source companions and an incorrect caller-supplied original manifest pin", async () => {

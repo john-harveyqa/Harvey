@@ -23,7 +23,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { CAPACITY_EVIDENCE_SCHEMA, capacityBudgetDirection, type CapacityNotAssessedRecord, type CapacityVerdict, type CapacityVerdictRow } from "./capacity-artifact.js";
 import { CapacityAdmissionError, CapacityContractError, admitCapacityContract, parseCapacityContract } from "./capacity-contract.js";
-import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, buildPassArtifact, passLabel, type PassArtifact, type RecordedPass } from "./audit-pass-artifact.js";
+import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, buildPassArtifact, passLabel, type PassArtifact, type RecordedPass, shownTimestamp } from "./audit-pass-artifact.js";
 import type { AbsorbedResult, Finding } from "./findings.js";
 import { credentialSecretsFromUrl, redactSecrets, routeCredentialSecrets } from "./secret-redact.js";
 import { stripTerminalControls } from "./terminal-text.js";
@@ -173,7 +173,8 @@ export function parseCapacityEvidence(value: unknown): CapacityEvidenceDocument 
 
   return {
     schema: CAPACITY_EVIDENCE_SCHEMA,
-    generatedAt,
+    // GitLab#3551: every text built from this document carries the parsed time, never the stored string.
+    generatedAt: shownTimestamp(generatedAt),
     target: { origin: text(root.contract.target.origin, "contract.target.origin"), environment: text(root.contract.target.environment, "contract.target.environment") },
     contractVersion: count(root.contract.version, "contract.version"),
     attempted: count(root.scheduler.attempted, "scheduler.attempted"),
