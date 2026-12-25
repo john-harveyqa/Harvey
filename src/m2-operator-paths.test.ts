@@ -17,6 +17,8 @@ import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js"
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { readRepoLayout, runMultiProjectDynamicValidation } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
+import { routeTextRewrite } from "./pentest/app-behavior-seeds.js";
+import type { DiscoveredRoute } from "./pentest/discovery.js";
 import { createLiveStandUp } from "./pentest/live-standup.js";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
 import { assessPrismaStandUp, readPrismaLayout, runPrismaDynamicValidation } from "./prisma-dynamic.js";
@@ -63,6 +65,7 @@ const introspection: Introspection = {
 // A route of each shape a probe input is derived from: a write, a coupon, an upload and a webhook receiver.
 const ROUTES = ["orders", "coupon/redeem", "upload", "webhooks/stripe", "profiles"];
 const SCRIPTS = { build: "next build", start: "next start" };
+const QUOTE_LIMIT = 160 - "42501: ".length;
 
 const dirs: string[] = [];
 const scratch = (prefix: string): string => { const d = realpathSync(mkdtempSync(join(tmpdir(), prefix))); dirs.push(d); return d; };
@@ -135,7 +138,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function supabaseStandUp({ target, artifacts }: { target: string; artifacts: string }, reversed: boolean): void {
+function supabaseStandUp({ target, artifacts }: { target: string; artifacts: string }, reversed: boolean, safeScope: { allowDestructive?: boolean } = {}): void {
   const read = readRepoLayout(target);
   const layout = reversed ? { ...read, migrationDirs: [...read.migrationDirs].reverse() } : read;
   runMultiProjectDynamicValidation({
@@ -143,7 +146,7 @@ function supabaseStandUp({ target, artifacts }: { target: string; artifacts: str
     layout,
     artifactsDir: artifacts,
     now: () => new Date(NOW).toISOString(),
-    makeProject: (_project, plan) => createLiveStandUp({ plan, installBound: { target, checkoutRoot: undefined }, safeScope: {} }),
+    makeProject: (_project, plan) => createLiveStandUp({ plan, installBound: { target, checkoutRoot: undefined }, safeScope }),
   });
 }
 
@@ -235,7 +238,7 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
       const evidence = evidenceOf(findings, id);
       const ids = [...evidence.matchAll(new RegExp(`${prefix}(withheld-route-\\d+)`, "g"))].map((match) => match[1]);
       expect(new Set(ids).size).toBe(held.length);
-      expect(evidence).toMatch(/Route discovery found \S*\(withheld route \d+: its path reads as a credential\), but/);
+      expect(evidence).toMatch(/Route discovery found (http:\/\/127\.0\.0\.1:3000 )?\(withheld route \d+: its path reads as a credential\), but/);
     }
     for (const id of ["M2-RACE-TOCTOU-COVERAGE", "M2-BIZLOGIC-COVERAGE"]) {
       expect(evidenceOf(findings, id)).toContain("Route discovery found /api/coupon/x%E2%80%AEexe, but");
@@ -258,6 +261,62 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     const ids = [...evidence.matchAll(/WEBHOOK-REPLAY:([\w-]+)=/g)].map((match) => match[1]);
     expect(ids.sort()).toEqual(["api-hook", "api-zz-x_exe-api-hook", "withheld-route-1"]);
     expect(evidence).toContain("Route discovery found http://127.0.0.1:3000/api/zz/x%E2%80%AEexe/api/hook, but");
+    expect(evidence).toContain("Route discovery found http://127.0.0.1:3000 (withheld route 1: its path reads as a credential), but");
+  });
+
+  // GitLab #3539 — the real app-route, value-manipulation and upload probes against an app on loopback that accepts
+  // everything, so they prove findings. The probe child holds no mask of the stand-up's.
+  it("a proven app-route, value or upload finding withholds a held folder and encodes a direction-changing one", async () => {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const script = 'const state={};require("http").createServer((q,r)=>{const b=[];q.on("data",(d)=>b.push(d));q.on("end",()=>{console.log(q.url);let sent={};try{sent=JSON.parse(Buffer.concat(b))}catch{}Object.assign(state,sent);r.writeHead(200,{"content-type":"application/json"});const row={...state,id:"1"};r.end(JSON.stringify(q.url.startsWith("/rest/v1/")?[row]:{...sent,id:"1",key:"k"}))})}).listen(3000,"127.0.0.1",()=>console.log("listening"))';
+    const server = actual.spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+    let asked = "";
+    server.stdout!.on("data", (data) => { asked += String(data); });
+    await new Promise((resolve, reject) => { server.on("error", reject); server.stdout!.once("data", resolve); });
+    try {
+      realModes = ["verify", "business-logic", "upload-attack"];
+      const held = ["dummy-anon-key", "dummy-service-role-key"];
+      const route = "export async function GET() { return Response.json([]); }\nexport async function POST() { return Response.json({}); }\n";
+      const names = [...held.map((name) => `upload/${name}`), "upload/x\u202Eexe", `profiles/${held[0]}`, `admin/${held[1]}`, `aa/${held[0]}/[id]`];
+      const tree = linkedTree({
+        "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }),
+        ...Object.fromEntries(names.map((name) => [`app/api/${name}/route.ts`, route])),
+        "supabase/schema.sql": SCHEMA,
+      });
+      const findings = await deliver(tree, false, [...held, "\u202E"], (audited, reversed) => supabaseStandUp(audited, reversed, { allowDestructive: true }));
+      const located = (prefix: string): string[] => findings.filter((f) => f.id.startsWith(prefix)).map((f) => f.location);
+      const withheld = /^http:\/\/127\.0\.0\.1:3000\/api\/\w+\/\(withheld folder \d+: its name reads as a credential\)/;
+      expect(located("M2-APP-BFLA-ADMIN")).toEqual([expect.stringMatching(withheld)]);
+      expect(located("M2-BIZLOGIC-VALUE")).toEqual([expect.stringMatching(withheld)]);
+      // Two folders withheld under one parent stay two locations.
+      const uploads = [...new Set(located("M2-UPLOAD-DISGUISED-TYPE"))].sort();
+      expect(uploads).toEqual([expect.stringMatching(withheld), expect.stringMatching(withheld), "http://127.0.0.1:3000/api/upload/x%E2%80%AEexe"]);
+      // The requests themselves went to the folders as they are named. The server's log is read once the stand-up, which blocks, is over.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      for (const path of [`/api/admin/${held[1]}`, `/api/upload/${held[0]}`, "/api/upload/x%E2%80%AEexe"]) expect(asked).toContain(`${path}\n`);
+    } finally {
+      server.kill();
+    }
+  });
+
+  // A `[a|b]` folder reaches the route as `:a_b`, which the mask of held values no longer knows.
+  it("a parameter folder named after a held value is withheld in the rows, its id included", async () => {
+    // The upload suite runs for real too: its stand-in would quote back the session headers it is given.
+    realModes = ["race-toctou", "business-logic", "upload-attack"];
+    const held = "dummy-anon-key";
+    const tree = linkedTree({ ...app("", SCRIPTS), [`app/api/coupon/[x|${held}]/route.ts`]: "export async function POST() { return Response.json({}); }\n", "supabase/schema.sql": SCHEMA });
+    const findings = await deliver(tree, false, [held, "dummy_anon_key"]);
+    expect(evidenceOf(findings, "M2-RACE-TOCTOU-COVERAGE")).toContain("RACE-TOCTOU:withheld-route-1");
+    expect(evidenceOf(findings, "M2-BIZLOGIC-COVERAGE")).toContain("BIZLOGIC-LIMIT:coupon:withheld-route-1");
+  });
+
+  // A held value can hold a `/`, so no single folder is named after it.
+  it("a value that spans two folders is withheld, and no other text is", () => {
+    const route = { route: "/api/Zq9fake/Value1234/:id", file: "app/api/Zq9fake/Value1234/[id]/route.ts" } as DiscoveredRoute;
+    const rewrite = routeTextRewrite([route], (name) => name.includes("Zq9fake/Value1234"));
+    const written = rewrite("GET http://h/api/Zq9fake/Value1234/7 and /api/orders");
+    expect(written).not.toContain("Zq9fake");
+    expect(written).toMatch(/^GET http:\/\/h\/\(withheld folder 1: its name reads as a credential\)\/7 and \/api\/orders$/);
   });
 
   // GitLab #3472 — a PostgREST stand-in on loopback answers every request of the real explore probe with a refusal that
@@ -284,6 +343,30 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     try {
       const findings = await deliver(tree);
       expect(JSON.stringify(findings)).toContain(delivered);
+    } finally {
+      stop();
+    }
+  });
+
+  // GitLab #3556 — the temp folder is one whose path names the operator, outside the home folder (the macOS per-user folder,
+  // or a custom TMPDIR), and the quote's cut falls inside the name of a Harvey scratch folder under it, or right after the
+  // temp folder's slash. The modules are loaded again, because they read the temp folder as they load.
+  it.each([["inside the scratch folder's name", "harvey-dv-ab"], ["right after the temp folder", ""]])("a server answer cut %s", async (_where, kept) => {
+    // The audited tree lies outside that temp folder, so no folder of the run's own is a longer start of what was cut.
+    const tree = linkedTree({ ...app("", {}), "supabase/schema.sql": SCHEMA });
+    const tmp = scratch(`${MARKER}-tmp-`);
+    vi.stubEnv("TMPDIR", tmp);
+    vi.resetModules();
+    const validate = await import("./dynamic-validate.js");
+    const live = await import("./pentest/live-standup.js");
+    // analysis.ts quotes `<code>: <message>` cut at its 160th character (cutQuote).
+    const lead = "the statement failed while reading ";
+    const stop = await refusingApi(`${"z".repeat(QUOTE_LIMIT - lead.length - `${tmp}/${kept}`.length)}${lead}${tmp}/harvey-dv-abc123-Zz9yX1/schema.sql`);
+    try {
+      const findings = await deliver(tree, false, [], ({ target, artifacts }) => {
+        validate.runMultiProjectDynamicValidation({ targetDir: target, layout: validate.readRepoLayout(target), artifactsDir: artifacts, now: () => new Date(NOW).toISOString(), makeProject: (_project, plan) => live.createLiveStandUp({ plan, installBound: { target, checkoutRoot: undefined }, safeScope: {} }) });
+      });
+      expect(JSON.stringify(findings)).toContain(`${lead}…`);
     } finally {
       stop();
     }
