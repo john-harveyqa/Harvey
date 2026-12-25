@@ -127,7 +127,7 @@ describe("quick-scan CLI over a directory-link loop (#2617)", () => {
     const report = JSON.parse(readFileSync(out, "utf8")) as { mechanicalScanNotRun?: Finding };
     expect(report.mechanicalScanNotRun?.id).toBe("M1-LOOP-00");
     expect(report.mechanicalScanNotRun?.evidence).toContain(`${links}.`);
-    expect(row("M5").scope).toContain("only the density rules read these files, in place");
+    expect(row("M5").scope).toContain("only the graded dead-code checks read these files, in place");
     for (const text of [readFileSync(out, "utf8"), readFileSync(findingsOut, "utf8")]) {
       expect(text).not.toContain(repo);
       expect(text).not.toContain(tmpdir());
