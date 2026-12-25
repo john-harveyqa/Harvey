@@ -552,6 +552,8 @@ const PEER_REMEDY = "declare it in devDependencies as well and update the lockfi
 function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
   const workspace = input.context.workspace;
   const license = licenseScope(input.context.legacyAdapterRoot(), input.targetEmptyLockfile === true);
+  // GitLab #3554: the copy scanned leaves out what could not be read, so its own search meets none of it.
+  if (license.declaredFrom.treeSearch && input.context.targetSearchGaps) license.declaredFrom.searchGaps = input.context.targetSearchGaps;
   // "(none)" is the empty inventory: its flag rests on the whole tree, and the scratch copy leaves parts of the target out.
   if (input.targetLockfiles !== "none" || (license.source === "(none)" && input.targetLonePackage !== true)) delete license.lockfileAbsent;
   const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames, curatedClaims } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));

@@ -6,13 +6,14 @@
 // to https://registry.npmjs.org, matching the privacy pitch's "no code egress" (a name-only
 // registry lookup is a smaller ask than code egress, but still noted as a scope decision).
 
-import { declarationNotUsed } from "../workspaces.js";
+import { declarationNotUsed, printedSearchGap, treeSearchSentences } from "../workspaces.js";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeDependencyUrlInput, quotedDeclaration, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
-import { redactSecrets } from "../secret-redact.js";
+import { printedTreeName } from "../client-path-text.js";
+import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 import { recordEgress } from "./egress.js";
@@ -215,11 +216,19 @@ export function licenseCoverageFinding(names: readonly string[], reason: string,
 // finding text tells the client. So the manifest count, and any glob that resolved to nothing, are
 // stated rather than inferred from a number that looks plausible for a single-package repo.
 function describeManifestSources(from: LicenseScope["declaredFrom"]): string {
+  const held = heldCredentials();
+  const print = (name: string): string => printedTreeName(name, held);
+  const stopped = from.searchGaps?.stopped === undefined ? undefined : printedSearchGap(from.searchGaps.stopped, print);
+  const search = !from.treeSearch ? [] : [
+    ...treeSearchSentences(from.searchGaps, print),
+    ...(stopped ? [`The search for undeclared nested packages did not finish (it stopped at \`${stopped.folder}\`: ${stopped.why}), so there may be more that were not enumerated`] : []),
+  ];
   return (
     `${from.manifests} manifest${from.manifests === 1 ? "" : "s"}` +
     (from.declarationUnread ? `; ${declarationNotUsed(from.treeSearch)}` : ` (${from.source})`) +
     (from.unresolvedGlobs.length > 0 ? `; ${from.unresolvedGlobs.length} declared workspace glob(s) matched no package.json and were skipped: ${from.unresolvedGlobs.join(", ")}` : "") +
-    (from.unreadable.length > 0 ? `; ${from.unreadable.length} manifest(s) could not be parsed and contributed nothing: ${from.unreadable.join(", ")}` : "")
+    (from.unreadable.length > 0 ? `; ${from.unreadable.length} manifest(s) could not be parsed and contributed nothing: ${from.unreadable.join(", ")}` : "") +
+    search.map((sentence) => `. ${sentence}`).join("")
   );
 }
 
