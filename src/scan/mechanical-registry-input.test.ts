@@ -11,7 +11,7 @@ import { bindSemgrepRegistryInput, loadValidatedSemgrepRegistryReceipt, loadVali
 import { digestParts, executeMechanicalPhase, MECHANICAL_PHASES, type MechanicalPhaseCacheOptions } from "./mechanical-phase-cache.js";
 
 const calls = vi.hoisted(() => [] as string[][]);
-const effects = vi.hoisted(() => ({ onExecution: undefined as (() => void) | undefined, results: [] as { path: string }[] }));
+const effects = vi.hoisted(() => ({ onExecution: undefined as (() => void) | undefined, results: [] as ({ path: string } & Record<string, unknown>)[] }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFileSync: vi.fn((file: string, args: string[]) => {
