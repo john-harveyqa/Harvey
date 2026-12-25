@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { reconcileJourneyCoverageHtml } from "../report-template/sections.mjs";
+import { withholdReportMachinePaths } from "./machine-paths.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
@@ -152,7 +153,8 @@ describe("journey grade — real runner to rendered report (GitLab #1160 criteri
 
     // 5. Render and reconcile: what a reader sees, compared row for row with what the probe produced.
     const html = buildHtml(doc);
-    const rendered = reconcileJourneyCoverageHtml(doc.journeyCoverage, doc.coverage, html);
+    // The runner's diagnostics name folders of this machine, which the report withholds (GitLab #3536).
+    const rendered = reconcileJourneyCoverageHtml(withholdReportMachinePaths(doc).document.journeyCoverage, doc.coverage, html);
     expect(rendered.errors).toEqual([]);
     expect(rendered.ledger?.populations).toEqual(assembly.populations);
     expect(html).toContain("Checkout: Failing (client-confirmed)");
@@ -231,7 +233,7 @@ describe("journey grade — real runner to rendered report (GitLab #1160 criteri
     expect(validateFindings(doc).errors).toEqual([]);
     expect(journeyCoverageAssemblyLedger(grade, doc.journeyCoverage)).toMatchObject({ ok: true, populations: { tests: { produced: 4, delivered: 4 }, reportOnlyTests: { produced: 0, delivered: 0 } } });
     const html = buildHtml(doc);
-    expect(reconcileJourneyCoverageHtml(doc.journeyCoverage, doc.coverage, html).errors).toEqual([]);
+    expect(reconcileJourneyCoverageHtml(withholdReportMachinePaths(doc).document.journeyCoverage, doc.coverage, html).errors).toEqual([]);
     expect(html).toContain("adds ${n} [parametrised: 2 generated test(s) in this run]: Weakly asserted (unconfirmed candidate)");
     expect(html).toContain("as ${role} › opens the dashboard [parametrised: 2 generated test(s) in this run]: Failing (client-confirmed)");
     expect(html).toContain("Open the dashboard: Failing (client-confirmed)");

@@ -99,7 +99,7 @@ export const FINDING_BOUNDARY: readonly BoundaryRow[] = [
 ];
 
 export const DOCUMENT_BOUNDARY: readonly BoundaryRow[] = [
-  row("artifactLinkage", "extension", "owner: src/dry-run-artifacts.ts, checked by src/cli/validate-findings.ts", ["admission", "json-export"]),
+  row("artifactLinkage", "extension", "owner: src/dry-run-artifacts.ts, checked by src/cli/validate-findings.ts", ["admission", "renderer", "json-export"]),
   row("auditContext", "structured", "validateAuditContext", ["admission", "renderer", "json-export"]),
   row("auditEvidence", "extension", "owner: src/audit-replay-delivery.ts, checked by validateAuditEvidence", ["admission", "renderer", "json-export"]),
   row("baseline", "structured", "validateBaseline + baselineIntegrityErrors", ["admission", "renderer", "json-export"]),

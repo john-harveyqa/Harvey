@@ -1104,16 +1104,16 @@ describe("assembled document -> rendered report (#1160 criterion 5)", () => {
   });
 
   it("seeded loss: the renderer refuses to return a report whose journey section is short one row of the record", () => {
-    // buildHtml reads the record once to render and once to reconcile. Handing it a record short one
-    // blocker for the render stands in for a section that dropped that row.
+    // buildHtml reads the record once for the machine-path pass (GitLab #3536), once to render and once to reconcile.
+    // Handing it a record short one blocker for the render stands in for a section that dropped that row.
     const short = structuredClone(confirmed);
     const [lost] = short.blockers.splice(0, 1);
     short.ledger.blockers = { input: short.blockers.length, graded: short.blockers.length };
     let reads = 0;
     const doc = { ...assemble(confirmed) };
-    Object.defineProperty(doc, "journeyCoverage", { enumerable: true, get: () => (reads++ === 0 ? short : confirmed) });
+    Object.defineProperty(doc, "journeyCoverage", { enumerable: true, get: () => (reads++ === 1 ? short : confirmed) });
     expect(() => buildHtml(doc)).toThrow(new RegExp(`Invalid rendered journey coverage: .*blockers: missing ${lost!.id}`));
-    expect(reads).toBe(2);
+    expect(reads).toBe(3);
   });
 
   it("seeded loss: a reworded reason, a softened heading, a duplicated row and a dropped summary each fail", () => {
