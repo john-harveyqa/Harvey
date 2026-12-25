@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { diffReadiness } from "./audit-diff.js";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { assembleHandoff } from "./fix/handoff.js";
 import { summaryFigures } from "./investor-summary.js";
@@ -79,6 +80,22 @@ describe("a machine path in report text does not reach a client export", () => {
       expect(html).toContain(`handoff-before ${WITHHELD_PATH} handoff-after`);
       expect(JSON.stringify(summaryFigures(data))).not.toContain(MARK);
     }
+  });
+
+  // Sections whose admission rules need a whole producer record are rendered directly.
+  it("residual scope, test quality, current evidence and the readiness comparison reason: the renderer", () => {
+    const document = dryRun();
+    document.residualScope = { schemaVersion: 1, summary: { filesExamined: 1, unresolved: 0 }, rows: [{ id: "R-1", domain: "d", title: sentence("residual"), status: "s", population: { examined: 1, unresolved: 0 }, coverage: "c", reason: sentence("residual-why"), provenance: "p", falsifier: "f", nextStep: "n" }] } as unknown as FindingsDocument["residualScope"];
+    document.testQuality = { mutationScore: 1, coveredScope: [sentence("scope")], wholeRepo: false, scopeNote: sentence("scope-note"), rows: [{ module: sentence("module"), mutationScore: 1, survivingCount: 0, hotspotSurvivingCount: 0, action: sentence("action") }], lineCoverage: { status: "partial", reason: sentence("line") }, survivors: [], survivorTotal: 0 };
+    document.readinessDiff = diffReadiness(undefined, undefined, { status: "not-established", reason: sentence("drift"), provenance: ["p"] });
+    (document as { auditEvidence?: unknown }).auditEvidence = { history: [], current: [{ id: "r", generatedAt: "2026-01-01", producer: { name: sentence("producer"), version: "1" }, scope: { module: "M1", workspace: sentence("workspace"), tier: "t", surface: "s" } }] };
+    const html = buildHtml(document);
+    expect(html).toContain(`workspace-before ${WITHHELD_PATH} workspace-after`);
+    expect(html).toContain(`residual-before ${WITHHELD_PATH} residual-after`);
+    expect(html).toContain(`scope-before ${WITHHELD_PATH} scope-after`);
+    expect(html).not.toContain(MARK);
+    const log = JSON.stringify(toSarif([], { coverage: [] }, { readinessDiff: document.readinessDiff }));
+    expect(log).not.toContain(MARK);
   });
 
   // Admission refuses a resolved row without two bound audit contexts, so this one goes to the renderer directly.
