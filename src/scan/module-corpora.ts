@@ -16,6 +16,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SourceInput } from "../detectors/common.js";
@@ -55,8 +56,6 @@ export interface ModuleCorpusScore {
   /** What produced the findings: Harvey's own detector at this revision, or a recorded tool capture. */
   readonly tool: string;
 }
-
-const read = <T>(rel: string): T => JSON.parse(readFileSync(join(REPO_ROOT, rel), "utf8")) as T;
 
 export function digestFile(relPath: string): InputDigest {
   return { path: relPath, sha256: createHash("sha256").update(readFileSync(join(REPO_ROOT, relPath))).digest("hex") };
@@ -99,6 +98,12 @@ export function moduleRows(corpus: readonly CorpusEntry[], module: string): Corp
 const VITALS_CAPTURE = "src/__fixtures__/vitals-report.json";
 
 const trendRecordingOf = new Map(m3TrendEntries.map((e) => [e.id, e.recording]));
+// Harvey's own recordings, loaded as modules from literal paths: no scanned project's text enters here.
+const load = createRequire(import.meta.url);
+const TREND_REPORTS: Record<keyof typeof M3_TREND_RECORDINGS, VitalsReport> = {
+  degrading: load("../__fixtures__/vitals-report-trend-degrading.json") as VitalsReport,
+  steady: load("../__fixtures__/vitals-report-trend-steady.json") as VitalsReport,
+};
 
 export function scoreM3FactCorpus(corpus: readonly CorpusEntry[] = CORPUS): ModuleCorpusScore {
   const report = JSON.parse(readFileSync(join(REPO_ROOT, VITALS_CAPTURE), "utf8")) as VitalsReport;
@@ -119,8 +124,8 @@ export function scoreM3FactCorpus(corpus: readonly CorpusEntry[] = CORPUS): Modu
 // in one recording stays out of the other recording's row.
 export function scoreM3TrendCorpus(corpus: readonly CorpusEntry[] = CORPUS): ModuleCorpusScore {
   const entries = moduleRows(corpus, "M3").filter((e) => trendRecordingOf.has(e.id));
-  const pairs = Object.entries(M3_TREND_RECORDINGS).map(([recording, file]) => ({
-    findings: toFactFindings(read<VitalsReport>(file)),
+  const pairs = Object.entries(TREND_REPORTS).map(([recording, report]) => ({
+    findings: toFactFindings(report),
     entries: entries.filter((e) => trendRecordingOf.get(e.id) === recording),
   }));
   const matrices = pairs.map((pair) => buildCoverageMatrix(pair.findings, pair.entries));
@@ -251,9 +256,10 @@ export function m8StubCheckRows(corpus: readonly CorpusEntry[] = CORPUS): Corpus
 }
 
 export function scoreM8CaptureCorpus(corpus: readonly CorpusEntry[] = CORPUS): ModuleCorpusScore {
+  const read = (rel: string) => JSON.parse(readFileSync(join(REPO_ROOT, rel), "utf8")) as StrykerReport;
   const findings = tierFromConfidence([
-    ...survivingMutantFindings(summarizeMutationReport(read<StrykerReport>(STRYKER_CAPTURES.calibration))),
-    ...vacuousTestFindings(read<StrykerReport>(STRYKER_CAPTURES.vacuous)),
+    ...survivingMutantFindings(summarizeMutationReport(read(STRYKER_CAPTURES.calibration))),
+    ...vacuousTestFindings(read(STRYKER_CAPTURES.vacuous)),
   ]);
   const entries = strykerCorpusRows(corpus).capture;
   return {
