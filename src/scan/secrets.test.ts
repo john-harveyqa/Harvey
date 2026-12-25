@@ -626,6 +626,50 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     }, (_dir, file) => [shaped(file, detector, raw)]);
   });
 
+  // GitLab #3484: a placeholder webhook on the gitleaks and the TruffleHog path, and its benign twin's inverse.
+  const webhook = (...parts: string[]): string => ["https://hooks.slack.com", ...parts].join("/");
+  const zeros = "0".repeat(8);
+  const fakeSecret = "FAKE" + "xX".repeat(10);
+  const webhookReport = (raw: string) => {
+    let result: { findings: Finding[]; report: ReturnType<typeof buildQuickScanReport> } | undefined;
+    const moduleFake = vi.mocked(execFileSync).getMockImplementation()!;
+    withTree((dir, file) => {
+      vi.mocked(execFileSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "gitleaks") return moduleFake(bin, args, opts as never);
+        const report: GitleaksResult[] = [{ RuleID: "slack-webhook-url", Description: "Slack Webhook", File: file, StartLine: URI_LINE, Match: raw, Secret: raw }];
+        writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(report));
+        return "";
+      }) as never);
+      try {
+        const findings = scanSecrets(dir, dir);
+        result = { findings, report: buildQuickScanReport(findings) };
+      } finally { vi.mocked(execFileSync).mockImplementation(moduleFake); }
+    }, (_dir, file) => [shaped(file, "SlackWebhook", raw)]);
+    return result!;
+  };
+
+  it.each([
+    ["ids of zeros and a repeated-X final part", webhook("services", `T${zeros}`, `B${zeros}`, "X".repeat(24))],
+    ["ids of zeros alone", webhook("services", `T${zeros}`, `B${zeros}`, fakeSecret)],
+    ["a repeated-X final part alone", webhook("services", "T0FAKE000", "B0FAKE000", "X".repeat(24))],
+  ])("a Slack webhook with %s is counted as a placeholder on both paths and leaves the grade at A", (_shape, raw) => {
+    const { findings, report } = webhookReport(raw);
+    expect(report).toMatchObject({ grade: "A", score: 100, total: 0 });
+    expect(findings.filter((f) => /^SEC-(GL|TH-UNTESTED)-source-/.test(f.id))).toEqual([]);
+    const allow = findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
+    expect(allow).toContain("Slack webhook URLs written as placeholders");
+    expect(allow).toContain(`db.js:${URI_LINE} (slack-webhook-url)`);
+    expect(JSON.stringify(findings)).not.toContain(raw);
+  });
+
+  it("a Slack webhook with neither placeholder shape stays graded on both paths", () => {
+    const { findings, report } = webhookReport(webhook("services", "T0FAKE000", "B0FAKE000", fakeSecret));
+    expect(findings.find((f) => f.id === "SEC-GL-source-1")).toMatchObject({ severity: "Critical", taxonomy: "Committed credential" });
+    expect(findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High", taxonomy: "Committed credential" });
+    expect(findings.some((f) => f.id === "SEC-GL-ALLOW-00")).toBe(false);
+    expect(report.grade).toBe("F");
+  });
+
   it("free: a hit in a sample/template file is counted in SEC-GL-ALLOW-00, not graded", () => {
     withTree((dir) => {
       const findings = scanSecrets(dir, dir, undefined, { verificationTier: "free" });

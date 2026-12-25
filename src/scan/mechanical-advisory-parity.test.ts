@@ -185,6 +185,69 @@ describe("mechanical live advisory parity (#1883)", () => {
     expect(renderFidelityBreaches(document, withoutReason).length).toBeGreaterThan(0);
   });
 
+  // GitLab #3477: the packages map npm 10.9.9 wrote with `npm install --package-lock-only` for workspaces `beta`,
+  // `packages/gamma` and `packages/scoped`. npm names neither `beta` nor `packages/gamma`, whose names equal their folders.
+  it("delivers the third-party results of an npm workspace lockfile whose members are named like their folders", async () => {
+    writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "root", version: "1.0.0", lockfileVersion: 3, requires: true, packages: {
+      "": { name: "root", version: "1.0.0", workspaces: ["beta", "packages/*"], dependencies: { "is-number": "7.0.0" } },
+      beta: { version: "2.5.3" },
+      "node_modules/@acme/scoped": { resolved: "packages/scoped", link: true },
+      "node_modules/beta": { resolved: "beta", link: true },
+      "node_modules/gamma": { resolved: "packages/gamma", link: true },
+      "node_modules/is-number": { version: "7.0.0", resolved: "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", integrity: "sha512-fixture" },
+      "packages/gamma": { version: "1.2.0", dependencies: { beta: "2.5.3" } },
+      "packages/scoped": { name: "@acme/scoped", version: "0.1.0" },
+    } }));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "root", workspaces: ["beta", "packages/*"], dependencies: { "is-number": "7.0.0" } }));
+    const native = await import("node:child_process");
+    const advisory = parityInput().results[0]!.packages[0]!;
+    // osv-scanner 2.3.8 reports every entry outside node_modules that states a version (GitLab #2898).
+    vi.mocked(native.execFileSync).mockImplementationOnce((_bin, args) => JSON.stringify({ results: [{ source: { path: (args as string[]).at(-1)! }, packages: [
+      { ...advisory, package: { name: "is-number", version: "7.0.0", ecosystem: "npm" }, vulnerabilities: [{ ...advisory.vulnerabilities[0]!, affected: [] }] },
+      ...[["beta", "2.5.3"], ["gamma", "1.2.0"], ["@acme/scoped", "0.1.0"]].map(([name, version]) => ({ package: { name, version, ecosystem: "npm" } })),
+    ] }] }));
+    const captured = runOsvScanner(dir);
+    expect(captured.failure).toBeUndefined();
+    expect(captured.assessment.invocations[0]).toMatchObject({ status: "assessed", examinedPackages: ["npm:is-number@7.0.0"], notApplicablePackages: ["npm:@acme/scoped@0.1.0", "npm:beta@2.5.3", "npm:gamma@1.2.0"] });
+    const scan = await runMechanicalScanDetailed({ dir, skipNetworkChecks: true, advisorySnapshot: {
+      ...captured, digest: "a".repeat(64), capturedAt: "2026-09-09T00:00:00Z", expiresAt: "2026-09-16T00:00:00Z", osvScannerVersion: "2.3.8",
+    } });
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, scan.findings, {
+      client: "Fixture", subtitle: "Audit", date: "2026-09-09", commit: "fixture", auditor: "Harvey", confidential: true,
+      overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "OSV input assessment", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+    });
+    expect(buildHtml(document)).toContain("is-number@7.0.0");
+    const row = scan.findings.find((finding) => finding.id === "DEP-OSV-00")!;
+    expect(row.title).toContain("3 workspace package/link records excluded");
+    expect(row.evidence).not.toContain("absent from selected input");
+  });
+
+  // GitLab #3477, review 302-R1-1: the packages map npm 10.9.9 wrote on its second save (is-number added), with a member and
+  // a file: package also installed under aliases and a scoped folder. osv-scanner 2.3.8 names each unnamed entry by its
+  // folder and reports each link with an empty version.
+  it("names an unnamed npm entry from its folder, not from the links that point at it", async () => {
+    writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "r", version: "1.0.0", lockfileVersion: 3, requires: true, packages: {
+      "": { name: "r", version: "1.0.0", workspaces: ["packages/beta", "packages/gamma", "packages/@acme/*"], dependencies: { "my-beta": "file:packages/beta", "my-delta": "file:vendor/delta" } },
+      "node_modules/@acme/foo": { resolved: "packages/@acme/foo", link: true },
+      "node_modules/beta": { resolved: "packages/beta", link: true },
+      "node_modules/gamma": { resolved: "packages/gamma", link: true },
+      "node_modules/is-number": { version: "7.0.0", resolved: "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", integrity: "sha512-fixture" },
+      "node_modules/my-beta": { resolved: "packages/beta", link: true },
+      "node_modules/my-delta": { resolved: "vendor/delta", link: true },
+      "packages/@acme/foo": { version: "0.1.0" },
+      "packages/beta": { version: "2.5.3" },
+      "packages/gamma": { version: "1.2.0" },
+      "vendor/delta": { version: "3.1.0" },
+    } }));
+    const native = await import("node:child_process");
+    const rows: [string, string][] = [["@acme/foo", "0.1.0"], ["beta", "2.5.3"], ["delta", "3.1.0"], ["gamma", "1.2.0"], ["is-number", "7.0.0"], ["@acme/foo", ""], ["beta", ""], ["gamma", ""], ["my-beta", ""], ["my-delta", ""]];
+    vi.mocked(native.execFileSync).mockImplementationOnce((_bin, args) => JSON.stringify({ results: [{ source: { path: (args as string[]).at(-1)! }, packages: rows.map(([name, version]) => ({ package: { name, version, ecosystem: "npm" } })) }] }));
+    const captured = runOsvScanner(dir);
+    expect(captured.failure).toBeUndefined();
+    expect(captured.assessment.invocations[0]).toMatchObject({ status: "assessed", examinedPackages: ["npm:is-number@7.0.0"] });
+    expect(captured.assessment.invocations[0]!.notApplicablePackages).toEqual(expect.arrayContaining(["npm:@acme/foo@0.1.0", "npm:beta@2.5.3", "npm:delta@3.1.0", "npm:gamma@1.2.0"]));
+  });
+
   it("keeps measured workspace exclusions visible in the non-grading free diagnosis", async () => {
     const captured = runOsvScanner(dir);
     const { runRegisteredDependencyDetectors } = await import("./mechanical-dependency-registry.js");
