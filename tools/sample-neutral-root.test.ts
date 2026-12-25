@@ -183,7 +183,7 @@ describe("tools/sample-neutral-root.mjs", () => {
     expect(mount!.slice(0, -1)).toEqual(["docker", "run", "--rm", "--privileged", "--pid=host", "--entrypoint", "nsenter", "harvey-sample-neutral", "--target", "1", "--mount", "--", "sh", "-c"]);
 
     // The script itself, run with stand-in tools: first on a host where nothing is mounted, then where the mount already exists.
-    const tools = ["install", "rm", "truncate", "mkfs.ext4", "mount", "chown"];
+    const tools = ["mkdir", "rm", "truncate", "mkfs.ext4", "mount", "chown"];
     const onHost = (mounted: boolean): string[][] => {
       const host = stubs({ mountpoint: `exit ${mounted ? 0 : 1}`, ...Object.fromEntries(tools.map((name) => [name, "exit 0"])) });
       const run = spawnSync("/bin/sh", ["-c", mount!.at(-1)!], { encoding: "utf8", env: { PATH: host.dir } });

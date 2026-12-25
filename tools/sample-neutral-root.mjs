@@ -76,7 +76,8 @@ export const LAYOUT = layout(JSON.parse(readFileSync(join(REPO, "report-template
 export const disposableDiskScript = ({ work, disposable, disposableImage }) => [
   "set -e",
   `if mountpoint -q ${disposable}; then exit 0; fi`,
-  `install -d -o 1000 -g 1000 ${work} ${work}/scratch ${disposable}`,
+  `mkdir -p ${disposable}`,
+  `chown 1000:1000 ${work} ${work}/scratch`,
   `rm -f ${disposableImage}`,
   `truncate -s ${READINESS_DISK_LIMIT_BYTES} ${disposableImage}`,
   `mkfs.ext4 -q -F -m 0 ${disposableImage}`,
