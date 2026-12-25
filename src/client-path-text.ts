@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { getSystemErrorMessage } from "node:util";
 import { RefusedTargetFileError } from "./fs-walk.js";
 import { redactSecrets } from "./secret-redact.js";
+import { CREDENTIAL_SHAPED_NAME, redactorChanges, withheldName } from "./withheld-names.js";
 
 /** Harvey's own words, with each path held as a value. It is the same for every report, so causes are compared on it. */
 export type ClientText = readonly (string | { readonly absolutePath: string })[];
@@ -95,14 +96,17 @@ function pathLabel(path: string, frame: ReportFrame): string {
   const absolute = resolve(path);
   const climbs = (label: string): number => label.split(sep).filter((part) => part === "..").length;
   let best: string | undefined;
+  let bestView: string | undefined;
   for (const view of frame.views) {
     if (!isInside(view.boundary, absolute)) continue;
     const label = relative(view.scope, absolute) || ".";
-    if (best === undefined || climbs(label) < climbs(best)) best = label;
+    if (best === undefined || climbs(label) < climbs(best)) [best, bestView] = [label, view.scope];
   }
-  if (best !== undefined) return best.split(sep).join("/");
+  // GitLab #3532: a name in the client's tree that reads as a credential is not printed.
+  if (bestView !== undefined) return withheldName(bestView, best!.split(sep).join("/"));
   const name = basename(absolute);
-  return name && !frame.ancestorNames.has(name) ? `${OUTSIDE}/${name}` : OUTSIDE;
+  if (!name || frame.ancestorNames.has(name)) return OUTSIDE;
+  return `${OUTSIDE}/${redactorChanges(name) ? CREDENTIAL_SHAPED_NAME : name}`;
 }
 
 // A `/` that starts a path component at the start of the text or after anything a relative path would not put before

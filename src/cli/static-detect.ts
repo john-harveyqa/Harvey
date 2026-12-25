@@ -174,10 +174,10 @@ try {
     ...detectVitestIntentFindings(allSources), // M8 vitest-specific (#629) — runner-gated
     ...detectM8VacuousAssertionFindings(identifiedSources),
     ...detectUnwalkableSourceFindings(unwalkableUnion(unwalkable, inventoryUnwalkable, prismaUnwalkable), "MECH-DEEP-NESTING-STATIC-00"),
-    ...checkUnreadablePaths(unreadablePaths, "M1-UNREAD-STATIC-00"),
+    ...checkUnreadablePaths(unreadablePaths, "M1-UNREAD-STATIC-00", undefined, targetDir),
     ...checkWideDirectories(wideDirectories, "M1-WIDE-STATIC-00", {
       impact: "None of the static code-health checks (code quality M5, reinvented utilities M6, performance M7, test intent M8, App Router M9, and the M1 checks that run with them) read anything beneath these directories, so an absence of findings there is not assessed, not clean. Every other directory was copied and read.",
-    }),
+    }, targetDir),
     // This entry point invokes the src/detectors owners above, but not the scan-only M1 owners.
     ...pathScopeNotAssessedRows(allSources, { framework, identifiedSourceFiles: identifiedSources, styleSheetFiles: styleSheets },
       PATH_SCOPE_CLASS_GROUPS.filter((group) => group.ownerFile.startsWith("src/detectors/")).flatMap((group) => group.classes)),
