@@ -47,6 +47,7 @@ import {
 import { remixAdapter } from "./remix-adapter.js";
 import { tanstackAdapter } from "./tanstack-adapter.js";
 import { NON_PRODUCT, SOURCE_FILE } from "./load-sources.js";
+import { UnverifiedSessionReads } from "./unverified-session.js";
 
 export type { SourceInput } from "./common.js";
 // `validator(`/`.validator(`/`.inputValidator(` recognises chain-level input validation: TanStack
@@ -635,7 +636,7 @@ function detectClientRenderOnlyAuthz(sources: Map<string, ts.SourceFile>, nextId
             if (!inner || !ts.isIdentifier(inner) || !rawRowNames.has(inner.text)) continue;
             const enclosing = ts.findAncestor(node, (a) => ts.isFunctionDeclaration(a) || ts.isArrowFunction(a) || ts.isFunctionExpression(a));
             if (!enclosing) continue;
-            if (AUTH_PATTERN.test(stripLiteralsAndComments(sf, enclosing)) || gates.gateIn(AUTH_PATTERN, path, enclosing) !== undefined) continue;
+            if (gates.sessionReads.credits(AUTH_PATTERN, path, enclosing)) continue;
             const gate = renderOnlyPropGate(sources.get(childPath), tagName);
             if (gate === undefined) continue;
             findings.push(
@@ -646,7 +647,7 @@ function detectClientRenderOnlyAuthz(sources: Map<string, ts.SourceFile>, nextId
                 category: "Security",
                 taxonomy: "M1 — Authorization enforced only by a client-side conditional render",
                 location: loc(path, sf, attr),
-                evidence: `\`${attr.name.getText(sf)}={${inner.text}}\` — \`${inner.text}\` is the un-projected result of a query this component runs with no auth/session call in its own body and none in any helper it calls that this pass could resolve. <${tagName} /> is a 'use client' component (${childPath}) whose only gate is \`${gate}\`, which decides what to RENDER after the data has already been serialized into the payload sent to the browser.`,
+                evidence: `\`${attr.name.getText(sf)}={${inner.text}}\` — \`${inner.text}\` is the un-projected result of a query this component runs with no auth/session call in its own body and none in any helper it calls that this pass could resolve. <${tagName} /> is a 'use client' component (${childPath}) whose only gate is \`${gate}\`, which decides what to RENDER after the data has already been serialized into the payload sent to the browser.${gates.sessionReads.note(path, enclosing)}`,
                 impact:
                   "The query runs and its rows are serialized for every caller, authorized or not. A user the UI hides the panel from still receives the whole dataset and can read it from the RSC payload in devtools or view-source. The client-side conditional is a display decision, not an authorization boundary.",
                 fix: `Check the caller's role on the SERVER, before the query runs — return/redirect on failure — so an unauthorized request never causes the data to be fetched or serialized. Keep the \`${gate}\` render check if you like; it is a UI nicety once the server gate exists.`,
@@ -1174,10 +1175,10 @@ interface CheckSite {
 }
 
 // The calls that read the caller's session: NextAuth's `auth()`/`getServerSession()`, Clerk's
-// `auth()`/`getAuth()`/`currentUser()`, supabase-js `auth.getUser()`/`auth.getSession()`, and the
+// `auth()`/`getAuth()`/`currentUser()`, supabase-js `auth.getUser()`/`auth.getClaims()`/`auth.getSession()`, and the
 // conventional `getCurrentUser()`; by its own name or the name it is imported under.
-const SESSION_READER = /^(auth|getAuth|currentUser|getCurrentUser|getUser|getSession|getServerSession|unstable_getServerSession)$/;
-const SESSION_CALL_TEXT = /(?:^|[^\w$])(auth|getAuth|currentUser|getCurrentUser|getServerSession|unstable_getServerSession)\s*\(|\.auth\.(getUser|getSession)\s*\(/;
+const SESSION_READER = /^(auth|getAuth|currentUser|getCurrentUser|getUser|getClaims|getSession|getServerSession|unstable_getServerSession)$/;
+const SESSION_CALL_TEXT = /(?:^|[^\w$])(auth|getAuth|currentUser|getCurrentUser|getServerSession|unstable_getServerSession)\s*\(|\.auth\.(getUser|getClaims|getSession)\s*\(/;
 
 function readsSession(sf: ts.SourceFile, call: ts.CallExpression): boolean {
   if (SESSION_READER.test(calleeName(call))) return true;
@@ -1204,6 +1205,8 @@ function envelopeOf(sf: ts.SourceFile, call: ts.CallExpression, kindOf?: ReaderK
   if (ts.isPropertyAccessExpression(callee) && ts.isPropertyAccessExpression(callee.expression) && callee.expression.name.text === "auth") {
     if (callee.name.text === "getUser") return ["data", "user"];
     if (callee.name.text === "getSession") return ["data", "session"];
+    // `getClaims()` resolves to `{ data: null }` for a signed-out caller, else `{ data: { claims, … } }`.
+    if (callee.name.text === "getClaims") return ["data"];
   }
   if (kindOf === undefined || !AUTH_READER.test(calleeName(call))) {
     const spec = ts.isIdentifier(callee) && callee.text !== "currentUser" ? importOf(sf, callee.text)?.spec : undefined;
@@ -1348,12 +1351,13 @@ function calleeName(call: ts.CallExpression): string {
 
 // The calls in `fn` whose callee AUTH_PATTERN names (`requireUser()`, `supabase.auth.getUser()`,
 // `auth()`): the callee's text with `()`, so an argument that mentions a session name does not count.
-function authCallSites(sf: ts.SourceFile, fn: ts.Node, kindOf?: ReaderKind): CheckSite[] {
+// GitLab #2355: a call `refused` names is no check of the caller, so it is no site.
+function authCallSites(sf: ts.SourceFile, fn: ts.Node, refused: (call: ts.CallExpression) => boolean, kindOf?: ReaderKind): CheckSite[] {
   const out: CheckSite[] = [];
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n)) {
       const callee = stripLiteralsAndComments(sf, n.expression);
-      if (AUTH_PATTERN.test(`${callee}()`)) {
+      if (AUTH_PATTERN.test(`${callee}()`) && !refused(n)) {
         const reads = !DENYING_AUTH_CALL.test(callee);
         out.push({ call: n, name: calleeName(n), reads, async: !SYNC_AUTH_CALL.test(callee), envelope: envelopeOf(sf, n, kindOf), session: reads && readsSession(sf, n) });
       }
@@ -2403,7 +2407,7 @@ function enclosingChildOf(n: ts.Node, block: ts.Node): ts.Statement | undefined 
 // resolves to a local helper which only reads (a wrapper named `auth`) is read once, with the envelope
 // its import gives; a resolved helper that can deny still counts as the denying check it is.
 function actionChecks(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[]): CheckSite[] {
-  const inline = authCallSites(sf, action, readerKindResolver(sources, path, aliases));
+  const inline = authCallSites(sf, action, (call) => gates.sessionReads.refuses(AUTH_PATTERN, path, call), readerKindResolver(sources, path, aliases));
   const duplicate = (g: CheckSite) => g.reads && inline.some((c) => c.call === g.call && c.envelope.length > 0);
   return [...inline, ...gates.gateSites(AUTH_PATTERN, path, action).filter((g) => !duplicate(g))];
 }
@@ -2438,7 +2442,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
     if (purgers.size === 0) continue;
     for (const action of mutationsFor(path, sf)) {
       const text = stripLiteralsAndComments(sf, action.node);
-      const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
+      const anyCheck = gates.sessionReads.credits(AUTH_PATTERN, path, action.node);
       // GitLab #1964: a check counts only where it runs before the purge.
       const checks = anyCheck ? actionChecks(sources, sf, path, action.node, gates, aliases) : [];
       if (anyCheck && checks.length === 0) continue;
@@ -2457,6 +2461,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         const order = checks.length === 0 ? undefined : orderReason(checks, site.node, action.node, "purge", purge, `every \`${purge}\` call`, deniesCall);
         const unacted = checks.length === 0 ? undefined : unactedRead(checks, site.node, action.node, deniesCall);
         const kind = purge === "revalidatePath" ? "path" : "tag";
+        const unverified = gates.sessionReads.note(path, action.node);
         // Identifiers only in the evidence: the argument's source text can hold a literal, and no
         // redaction runs on this path (redactSecrets leaves sk_live_ and whsec_ shapes, GitLab #1848).
         findings.push(
@@ -2471,11 +2476,11 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, site.node),
-            evidence: unacted
+            evidence: (unacted
               ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. It ${unactedSentence(unacted.check.name, unacted.tested)} (GitLab #2210, GitLab #2281.)`
               : order
               ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. ${order} (GitLab #1964, GitLab #2210.)`
-              : `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
+              : `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`) + unverified,
             impact: `${noun}s are public POST endpoints. Anyone can call this one with any ${purge === "revalidatePath" ? "path" : "tag"} and force the cached data behind it to be recomputed, repeatedly: a cache-wipe and load-amplification lever, and a way to defeat stale-while-revalidate protections.`,
             fix: "Authenticate and authorize the caller first (`await requireUser()`), and derive the purge target from an authorized object or validate it against a constrained, application-owned set of paths and tags.",
             value: 4,
@@ -2980,7 +2985,7 @@ function ownerIdScopeNote(nextId: NextId, noun: string, sitesExamined: number, a
 // them — a false negative — and a keyword in an unrelated string caused a false positive. Blanking
 // literal/comment content first means only real code tokens can match. (Comments are stripped after
 // literal interiors so a `//` inside a string is never mistaken for a comment start.)
-function stripLiteralsAndComments(sf: ts.SourceFile, action: ts.Node): string {
+export function stripLiteralsAndComments(sf: ts.SourceFile, action: ts.Node): string {
   const start = action.getStart(sf);
   const chars = sf.text.slice(start, action.getEnd()).split("");
   const blank = (from: number, to: number) => {
@@ -3397,15 +3402,26 @@ export class GateResolver {
     return this.firstCallee(path, fn, (sf, node, site, caller) => test(sf, node) && (canDeny(node) || resultIsConsumed(site.node, caller)), depth, seen);
   }
 
+  private reads: UnverifiedSessionReads | undefined;
+  /** GitLab #2355: which session reads in these sources verify nothing, for every check that credits one. */
+  get sessionReads(): UnverifiedSessionReads {
+    return (this.reads ??= new UnverifiedSessionReads(this.sources, this.aliases, this));
+  }
+
   // 356-R1-3: the declaration a call made in `path` resolves to, for the denial reader.
   declarationOf(path: string, call: ts.CallExpression): ts.Node | undefined {
+    return this.resolveCall(path, call)?.node;
+  }
+
+  /** The module and declaration a call made in `path` resolves to. */
+  resolveCall(path: string, call: ts.CallExpression): { path: string; node: ts.Node } | undefined {
     const callee = call.expression;
     const site: CallSite | undefined = ts.isIdentifier(callee)
       ? { name: callee.text, node: call }
       : ts.isPropertyAccessExpression(callee)
         ? { name: callee.name.text, qualifier: ts.isIdentifier(callee.expression) ? callee.expression.text : undefined, node: call }
         : undefined;
-    return site && this.resolve(path, site)?.node;
+    return site && this.resolve(path, site);
   }
 
   // GitLab #1964: every call site in `fn` that gateIn would accept as the gate, each judged on its
@@ -3416,8 +3432,9 @@ export class GateResolver {
   // denial is a denying AUTH_PATTERN call it makes (`const ensure = async () => { await
   // requireUser(); }`) is a gate too, so `await ensure()` places the check.
   gateSites(pattern: RegExp, path: string, fn: ts.Node): CheckSite[] {
+    const textOf = (sf: ts.SourceFile, node: ts.Node) => this.sessionReads.text(pattern, sf.fileName, node);
     const test = (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node) => {
-      const text = stripLiteralsAndComments(sf, node);
+      const text = textOf(sf, node);
       return pattern.test(text) && (canDeny(node) || DENYING_AUTH_CALL.test(text) || resultIsConsumed(site.node, caller));
     };
     const out: CheckSite[] = [];
@@ -3426,10 +3443,10 @@ export class GateResolver {
       if (!hit || hit.node === fn) continue;
       const sf = this.sources.get(hit.path);
       if (!sf || !(test(sf, hit.node, site, fn) || this.firstCallee(hit.path, hit.node, test, GATE_DEPTH - 1, new Set([`${path}#${site.qualifier ?? ""}#${site.name}`])))) continue;
-      const denies = canDeny(hit.node) || DENYING_AUTH_CALL.test(stripLiteralsAndComments(sf, hit.node)) || this.throwingCallee(hit.path, hit.node) !== undefined;
+      const denies = canDeny(hit.node) || DENYING_AUTH_CALL.test(textOf(sf, hit.node)) || this.throwingCallee(hit.path, hit.node) !== undefined;
       const async = ts.isFunctionLike(hit.node) && (ts.getCombinedModifierFlags(hit.node as ts.Declaration) & ts.ModifierFlags.Async) !== 0;
       // A helper that only reads is a session read when it, or a helper it calls, makes one.
-      const session = !denies && (SESSION_CALL_TEXT.test(stripLiteralsAndComments(sf, hit.node)) || this.firstCallee(hit.path, hit.node, (sf2, node2) => SESSION_CALL_TEXT.test(stripLiteralsAndComments(sf2, node2)), GATE_DEPTH - 1, new Set()) !== undefined);
+      const session = !denies && (SESSION_CALL_TEXT.test(textOf(sf, hit.node)) || this.firstCallee(hit.path, hit.node, (sf2, node2) => SESSION_CALL_TEXT.test(textOf(sf2, node2)), GATE_DEPTH - 1, new Set()) !== undefined);
       out.push({ call: site.node, name: site.name, reads: !denies, async, envelope: [], session });
     }
     return out;
@@ -3462,11 +3479,12 @@ function detectServerActionAuthAndValidation(
       // scope to mutating actions per the brief; #1681 subtracts the built-in-collection `.delete()`
       if (!((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node))) continue;
 
-      const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
+      const anyCheck = gates.sessionReads.credits(AUTH_PATTERN, path, action.node);
       // GitLab #2201, #2281: a check counts only where it has decided before each of the action's
       // writes, on every path, placed as the purge check places it (checkGuards). An AUTH_PATTERN
       // mention that is no call has no position to order, so it keeps the earlier answer: no finding.
       const checks = anyCheck ? actionChecks(sources, sf, path, action.node, gates, aliases) : [];
+      const unverified = gates.sessionReads.note(path, action.node);
       const lateWrite = checks.length > 0 ? unguardedWrite(action.node, checks, deniesCallIn(gates, path, bareStops)) : undefined;
       if (lateWrite) {
         const text = writeFindingText(lateWrite, noun, action.name);
@@ -3478,7 +3496,7 @@ function detectServerActionAuthAndValidation(
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, lateWrite.write.call),
-            evidence: text.evidence,
+            evidence: text.evidence + unverified,
             impact: text.impact,
             fix: "Run the caller check (`await requireUser()`, or the session read and the denial that acts on it) before every write, on every path that reaches it.",
             value: 5,
@@ -3503,7 +3521,7 @@ function detectServerActionAuthAndValidation(
             // finding, the same class as the other three instances #221 catalogs.
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, action.node),
-            evidence: `\`${action.name}\` is a ${noun} that calls insert/update/upsert/delete/rpc with no session/authority check found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
+            evidence: `\`${action.name}\` is a ${noun} that calls insert/update/upsert/delete/rpc with no session/authority check found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).${unverified}`,
             impact: `${noun}s are public POST endpoints — invocable directly with a crafted request regardless of which page normally calls them. Anyone can trigger this mutation.`,
             fix: "Verify the caller's session/tenant before the DB call (e.g. `auth.getUser()` + a tenant-scoped `.eq(...)`, or a shared `requireUser()`/`assertPermission()` gate).",
             value: 5,

@@ -39,13 +39,20 @@
 import ts from "typescript";
 import { parse, type SourceInput } from "../detectors/common.js";
 import { NON_PRODUCT } from "../detectors/load-sources.js";
+import type { UnverifiedSessionReads } from "../detectors/unverified-session.js";
 import type { PathScopedClass } from "./path-scope.js";
 
 // Session/identity acquisition. A guard has to LOOK UP who the caller is before it can reject them.
 const IDENTITY_CALL =
   /^(getServerSession|getSession|getToken|getUser|getAuthUser|getCurrentUser|getAuthenticatedUser|currentUser|auth|authenticate|useSession|verifyToken|verifyJwt|verifyJWT|jwtVerify|decodeToken|clerkClient|getAuth|requireSession|readSession)$/;
-// `supabase.auth.getUser()` / `ctx.session.user` — identity reached through a property chain.
-const IDENTITY_MEMBER = /\b(?:auth\.getUser|auth\.getSession|session\.user|user\.id|claims\.|token\.sub|locals\.user)\b/;
+// `supabase.auth.getUser()` / `ctx.session.user` — identity reached through a property chain. `getClaims`
+// counts only as Supabase's member: a bare `getClaims(db, userId)` looks up somebody's permissions
+// (carbon's `getUserClaims` at the corpus pin, read 2026-12-25), not who is calling.
+const IDENTITY_MEMBER = /\b(?:auth\.getUser|auth\.getClaims|auth\.getSession|session\.user|user\.id|claims\.|token\.sub|locals\.user)\b/;
+// GitLab #2355: what identifies the caller in a body that reads the session with Supabase's
+// `auth.getSession()`, which verifies nothing: a call from the vocabulary above on something else. A
+// `session.user` there is that read's own result.
+const VERIFIED_IDENTITY = new RegExp(`\\b(?:${IDENTITY_CALL.source.slice(2, -2)})\\s*\\(|\\bauth\\.getClaims\\b`);
 const REJECT_CALL = /^(forbidden|unauthorized|notFound|redirect|deny|reject403|throwForbidden)$/;
 const REJECT_STATUS = /\b(401|403)\b/;
 // A write through any of the ORMs/clients Harvey already routes on. A guard that mutates is not a
@@ -70,10 +77,10 @@ function nameOf(node: ts.Node): string | undefined {
   return undefined;
 }
 
-function looksLikeGuard(body: ts.Node, text: string): boolean {
+function looksLikeGuard(body: ts.Node, text: string, unverified: boolean, verified: () => boolean): boolean {
   if (MUTATION.test(text)) return false;
 
-  let identity = IDENTITY_MEMBER.test(text);
+  let identity = unverified ? verified() : IDENTITY_MEMBER.test(text);
   let rejects = REJECT_STATUS.test(text);
   const visit = (node: ts.Node): void => {
     if (ts.isThrowStatement(node)) rejects = true;
@@ -84,7 +91,7 @@ function looksLikeGuard(body: ts.Node, text: string): boolean {
           ? node.expression.name.text
           : undefined;
       if (callee !== undefined) {
-        if (IDENTITY_CALL.test(callee)) identity = true;
+        if (!unverified && IDENTITY_CALL.test(callee)) identity = true;
         if (REJECT_CALL.test(callee)) rejects = true;
       }
     }
@@ -124,17 +131,18 @@ export const AUTH_GUARD_DISCOVERY_PATH_SCOPE_CLASSES: readonly PathScopedClass[]
 
 // Function names in the TARGET's own source that behave like authorization guards. Returned as bare
 // identifiers; src/scan/semgrep.ts folds them into the guard-token test for that scan only.
-export function discoverAuthGuards(sources: readonly SourceInput[]): string[] {
+export function discoverAuthGuards(sources: readonly SourceInput[], reads?: UnverifiedSessionReads): string[] {
   const names = new Set<string>();
   for (const file of authGuardDiscoveryFiles(sources)) {
     if (!/\b(session|auth|token|user|permission|role|guard|owner|member|tenant|forbidden|401|403)\b/i.test(file.text)) {
       continue; // cheap pre-filter: a file with no auth vocabulary at all holds no guard
     }
-    const sf = parse(file.path, file.text);
+    // The reader compares nodes, so a file it holds is walked in the reader's own tree.
+    const sf = reads?.source(file.path) ?? parse(file.path, file.text);
     const visit = (node: ts.Node): void => {
       const body = bodyOf(node);
       const name = nameOf(node);
-      if (body !== undefined && name !== undefined && !ENTRY_POINT_NAME.test(name) && looksLikeGuard(body, body.getText(sf))) {
+      if (body !== undefined && name !== undefined && !ENTRY_POINT_NAME.test(name) && looksLikeGuard(body, body.getText(sf), reads?.read(file.path, body) !== undefined, () => reads!.credits(VERIFIED_IDENTITY, file.path, body))) {
         names.add(name);
       }
       ts.forEachChild(node, visit);

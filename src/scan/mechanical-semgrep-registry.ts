@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { Finding } from "../findings.js";
 import { NON_PRODUCT } from "../detectors/load-sources.js";
+import { supabaseSessionReads } from "../detectors/unverified-session.js";
 import { discoverAuthGuards } from "./auth-guard-discovery.js";
 import { checkHostingConfigHeaders } from "./hosting-headers.js";
 import { annotateSemgrepResults } from "./semgrep-evidence.js";
@@ -179,7 +180,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       findings.push(semgrepUnavailableFinding(semgrep.failure));
     } else {
       const projectGuards = [
-        ...discoverAuthGuards(context.loadedSources.filter((file) => !NON_PRODUCT.test(file.path))),
+        ...discoverAuthGuards(context.loadedSources.filter((file) => !NON_PRODUCT.test(file.path)), supabaseSessionReads(context.sourceFiles, context.pathAliases)),
         ...(authGuards ?? []),
       ];
       // GitLab #1628: Semgrep's directory walk skips .mts/.cts, so a Vite config in either is read here.

@@ -2246,13 +2246,13 @@ function returnedExpressions(fn: ts.FunctionDeclaration | ts.FunctionExpression 
   return out;
 }
 
-class BindingReader {
+export class BindingReader {
   private readonly memo = new Map<string, Binding>();
   constructor(
     private readonly sources: Map<string, ts.SourceFile>,
     private readonly sourcePaths: Set<string>,
     private readonly aliases: PathAlias[],
-    private readonly packages: LibraryPackages,
+    private readonly packages: Pick<LibraryPackages, "isLibrary">,
   ) {}
 
   /** Whether a member call's callee is a known session API of the library it belongs to (GitLab #1968), and whether that API verifies the session (GitLab #2283). */
@@ -2326,7 +2326,7 @@ class BindingReader {
   // (a session read from the cookie alone is no check, by name or otherwise), never to grant one, so
   // reading further than the credit path clears no route. A `new GoTrueClient()` of @supabase/auth-js is
   // the auth client itself, so its `getSession` is the same read.
-  supabaseMember(path: string, expr: ts.Expression, target: readonly string[], clientParams: ReadonlySet<ts.Node>): boolean {
+  supabaseMember(path: string, expr: ts.Expression, target: readonly string[], clientParams: Pick<ReadonlySet<ts.Node>, "has">): boolean {
     let p = path;
     let s = this.sources.get(path);
     let e: ts.Expression = expr;
@@ -2398,6 +2398,52 @@ class BindingReader {
       return target ? this.exportedConst(target, local, hops - 1) : undefined;
     }
     return this.moduleConst(path, exported, hops - 1);
+  }
+
+  // GitLab #2355: the class method a member call runs: a static one (`Auth.current()`), one on an
+  // instance (`new Auth().current()`, or a `const` holding one), or a sibling (`this.read()`). It only
+  // tells a route's finding which getSession a method makes; it credits and refuses nothing.
+  methodOf(path: string, callee: ts.PropertyAccessExpression): { path: string; node: ts.MethodDeclaration } | undefined {
+    const inClass = (at: { path: string; node: ts.ClassLikeDeclaration } | undefined, isStatic: boolean | undefined) => {
+      const node = at?.node.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && m.body !== undefined && ts.isIdentifier(m.name) && m.name.text === callee.name.text && (isStatic === undefined || isStatic === ((ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static) !== 0)));
+      return at && node && { path: at.path, node };
+    };
+    const built = (at: string, e: ts.Expression) => {
+      const v = unwrapValue(e);
+      return ts.isNewExpression(v) && ts.isIdentifier(v.expression) ? inClass(this.classNamed(at, v.expression.text, BINDING_HOPS), false) : undefined;
+    };
+    const object = unwrapValue(callee.expression);
+    if (object.kind === ts.SyntaxKind.ThisKeyword) {
+      const node = ts.findAncestor(callee, ts.isClassLike);
+      return node && inClass({ path, node }, undefined);
+    }
+    if (!ts.isIdentifier(object)) return built(path, object);
+    const local = aliasOf(object);
+    if (local !== undefined) return local.kind === "const" && local.prefix.length === 0 ? built(path, local.initializer) : undefined;
+    const held = this.moduleConst(path, object.text, BINDING_HOPS);
+    if (held !== undefined) return held.prefix.length === 0 ? built(held.path, held.initializer) : undefined;
+    return inClass(this.classNamed(path, object.text, BINDING_HOPS), true);
+  }
+
+  // The class a name is in `path`: declared there, or imported (renamed and re-exported exports followed).
+  private classNamed(path: string, name: string, hops: number): { path: string; node: ts.ClassLikeDeclaration } | undefined {
+    const sf = this.sources.get(path);
+    if (!sf || hops <= 0) return undefined;
+    for (const s of sf.statements) {
+      if (ts.isClassDeclaration(s) && (s.name?.text === name || (name === "default" && (ts.getCombinedModifierFlags(s) & ts.ModifierFlags.Default) !== 0))) return { path, node: s };
+      if (name === "default" && ts.isExportAssignment(s) && ts.isIdentifier(s.expression)) return this.classNamed(path, s.expression.text, hops - 1);
+      const el = ts.isExportDeclaration(s) && s.exportClause && ts.isNamedExports(s.exportClause) ? s.exportClause.elements.find((x) => x.name.text === name) : undefined;
+      if (!el || !ts.isExportDeclaration(s)) continue;
+      const local = (el.propertyName ?? el.name).text;
+      if (s.moduleSpecifier === undefined) {
+        if (local !== name) return this.classNamed(path, local, hops - 1);
+        continue;
+      }
+      const target = ts.isStringLiteral(s.moduleSpecifier) ? resolveImport(path, s.moduleSpecifier.text, this.sourcePaths, this.aliases) : undefined;
+      return target ? this.classNamed(target, local, hops - 1) : undefined;
+    }
+    const imported = this.importedFrom(path, name);
+    return imported && imported.name !== "*" ? this.classNamed(imported.path, imported.name, hops - 1) : undefined;
   }
 
   /** The module and export a local name is imported from, when the scan loaded that module. */
@@ -2511,7 +2557,7 @@ class BindingReader {
 // The by-name label for a callee, built from identifiers alone (256-S1-1): the label lands in
 // client-facing evidence, so a call, `new` or element-access segment is a fixed placeholder and no
 // argument, literal or other source text (a connection string, a live key) is ever copied.
-function calleeLabel(e0: ts.Expression): string {
+export function calleeLabel(e0: ts.Expression): string {
   const e = strip(e0);
   if (ts.isIdentifier(e) || ts.isPrivateIdentifier(e)) return e.text;
   if (e.kind === ts.SyntaxKind.ThisKeyword) return "this";
@@ -2540,7 +2586,7 @@ interface InlineCheck {
 // GitLab #2283: a Supabase auth.getSession() (UNVERIFIED_SESSION_APIS, or a call `cookieSessionRead`
 // traces to one through an alias, a destructuring or a helper parameter) is no check at all: it is
 // neither credited nor named, and it is kept in `cookieRead` so the route's finding can say why.
-function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberSessionApi: (member: ts.PropertyAccessExpression) => SessionApi, cookieSessionRead: (callee: ts.Expression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, inputs: ReadonlySet<string>, entry = false): InlineCheck {
+function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberSessionApi: (member: ts.PropertyAccessExpression) => SessionApi, cookieSessionRead: (callee: ts.Expression) => boolean, methodCookieRead: (callee: ts.PropertyAccessExpression, call: ts.CallExpression) => string | undefined, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, inputs: ReadonlySet<string>, entry = false): InlineCheck {
   let hit = false;
   let byName: string | undefined;
   let cookieRead: string | undefined;
@@ -2550,6 +2596,7 @@ function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string
     // Any callee shape, an element access included: it is only recorded, and clears nothing.
     const refused = ts.isCallExpression(n) && cookieSessionRead(n.expression);
     if (refused) cookieRead ??= where(n);
+    else if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) cookieRead ??= methodCookieRead(n.expression, n);
     if (ts.isCallExpression(n) && (ts.isIdentifier(n.expression) || ts.isPropertyAccessExpression(n.expression))) {
       const callee = n.expression;
       const binding = ts.isIdentifier(callee) ? bindingOf(callee.text) : undefined;
@@ -3691,9 +3738,16 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
     judged.set(key, { depth, r: { hit: false } }); // a recursive helper: the inner visit sees no check
     const bindingOf = (name: string) => params.get(name) ?? bindings.read(hpath, name);
     const own = (b: Binding & { kind: "body" }, call: ts.CallExpression) => helperCheck(b, call, node, depth - 1, hpath, hsf, bindingOf, inputs, clients);
-    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberSessionApi(hpath, member), cookieReadIn(hpath, clients), own, inputs);
+    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberSessionApi(hpath, member), cookieReadIn(hpath, clients), methodReadIn(hpath, node, depth - 1), own, inputs);
     judged.set(key, { depth, r });
     return r;
+  };
+  // GitLab #2355: the Supabase getSession a class method makes, under the same rule a function helper is
+  // read by (it can deny, or its caller uses its result). For the finding's words only.
+  const methodReadIn = (hpath: string, caller: ts.Node, depth: number) => (callee: ts.PropertyAccessExpression, call: ts.CallExpression): string | undefined => {
+    const method = bindings.methodOf(hpath, callee);
+    const msf = method && sources.get(method.path);
+    return method && msf && (canDeny(method.node) || resultIsConsumed(call, caller)) ? judge(method.path, msf, method.node, depth, NO_PARAMS, unboundInputs).cookieRead : undefined;
   };
   // GitLab #2279: a helper's parameter holds request input only when the call site passes request
   // input for it (an input of the caller, `headers()`/`cookies()`, or a value derived from them: an
@@ -3751,7 +3805,7 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   let byName: string | undefined;
   for (const root of routeRoots(sf)) {
     const rootInputs = entryParams(root);
-    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberSessionApi(path, member), cookieReadIn(path, NO_CLIENTS), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), rootInputs, true);
+    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberSessionApi(path, member), cookieReadIn(path, NO_CLIENTS), methodReadIn(path, root, HELPER_DEPTH), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), rootInputs, true);
     if (inline.hit || gates.gateWhere(structural, path, root) !== undefined) return { cleared: true };
     byName ??= inline.byName;
     cookieRead ??= inline.cookieRead;

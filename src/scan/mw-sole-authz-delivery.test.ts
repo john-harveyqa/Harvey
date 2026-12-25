@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderReport } from "../../report-template/render.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
+import { detectAppRouterFindings } from "../detectors/app-router.js";
 import type { ReportMeta } from "../findings.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
@@ -73,5 +74,34 @@ describe("a Supabase getSession-only route reaches the client report with its re
     const rendered = readFileSync(htmlPath, "utf8");
     for (const text of [EVIDENCE, FIX, NO_CHECK, SCOPE]) expect(rendered).toContain(html(text));
     expect(rendered).not.toContain(dir);
+  });
+
+  // GitLab #2355: the same ruling in leftover-auth and the Server Action checks, to the same report.
+  it("carries the call and the reason from leftover-auth and the Server Action checks to the rendered HTML", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-getsession-delivery-"));
+    dirs.push(dir);
+    const session = `const supabase = createServerClient("u", "k", { cookies: {} });\n  const { data: { session } } = await supabase.auth.getSession();\n  if (!session) throw new Error("no");`;
+    const tree: Record<string, string> = {
+      "app/api/admin/route.ts": `${SSR}\nexport async function GET() {\n  ${session}\n  return Response.json({ ok: true });\n}\n`,
+      "app/actions.ts": `"use server";\n${SSR}\nexport async function deleteRow(id: string) {\n  ${session}\n  await supabase.from("rows").delete().eq("id", id);\n}\n`,
+    };
+    for (const [rel, text] of Object.entries(tree)) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), text);
+    }
+    const detector = MECHANICAL_DETECTORS.find((d) => d.id === "leftover-auth")!;
+    const context = new MechanicalScanContext(dir);
+    let findings;
+    try {
+      findings = [...detector.invoke(context, detector.applicableFiles.select(context)), ...detectAppRouterFindings([...context.sourceFiles])];
+    } finally {
+      context.dispose();
+    }
+    const htmlPath = join(dir, "report.html");
+    await renderReport(assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, findings, META), { htmlPath });
+    const rendered = readFileSync(htmlPath, "utf8");
+    for (const at of ["app/api/admin/route.ts:4", "app/actions.ts:5"]) {
+      expect(rendered).toContain(html(`It reads the session with Supabase \`supabase.auth.getSession()\` at ${at}, which this pass does not count as a check: on the server auth.getSession() returns the session stored in the request's cookie without verifying it with Supabase Auth, so a forged or stale cookie passes. auth.getUser() and auth.getClaims() verify it (GitLab #2283, GitLab #2355).`));
+    }
   });
 });

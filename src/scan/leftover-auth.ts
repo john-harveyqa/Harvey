@@ -7,6 +7,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { resolveImport, type PathAlias } from "../detectors/app-router.js";
 import { parse, parseFresh, type SourceInput } from "../detectors/common.js";
+import type { UnverifiedSessionReads } from "../detectors/unverified-session.js";
 import type { PathScopedClass } from "./path-scope.js";
 import { mechanicalFinding } from "./common.js";
 import { SourceBindings } from "./source-bindings.js";
@@ -33,7 +34,17 @@ const SENSITIVE_ROUTE_SEGMENT = /(^|\/)(debug|seed|admin|api\/dev)(\/|$|\.)/i;
 // `jwt.verify(...)` (jsonwebtoken) or a verifyToken/verifySession/verifyJwt/jwtVerify/decodeToken
 // helper (jose/next-auth/Clerk/Lucia shapes) authenticates just as authoritatively as getUser, and
 // must not be mislabelled "Unauthenticated" simply because the mechanism isn't Supabase.
-const AUTH_HINT = /(getServerSession|getSession|getUser|getCurrentUser|getAuthUser|getAuthenticatedUser|auth\(\)|requireAuth|withAuth|assertAuth|supabase\.auth\.getUser|createServerClient|jwt\.verify|jwtVerify|verifyToken|verifySession|verifyJwt|verifyJWT|decodeToken)/;
+// Building a client (`createServerClient`) is not on the list: it asks nobody who the caller is, and it
+// used to clear every route that builds the client its `auth.getSession()` is read on (GitLab #2355).
+const AUTH_HINT = /(getServerSession|getSession|getUser|auth\.getClaims|getCurrentUser|getAuthUser|getAuthenticatedUser|auth\(\)|requireAuth|withAuth|assertAuth|jwt\.verify|jwtVerify|verifyToken|verifySession|verifyJwt|verifyJWT|decodeToken)/;
+
+// GitLab #2355: a route whose session read is Supabase's `auth.getSession()` is judged by what else its
+// code calls.
+function hasAuthHint(file: SourceFile, reads: UnverifiedSessionReads | undefined): boolean {
+  if (!AUTH_HINT.test(file.content)) return false;
+  const sf = reads?.source(file.path);
+  return reads === undefined || sf === undefined || reads.read(file.path, sf) === undefined || reads.credits(AUTH_HINT, file.path, sf);
+}
 const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;
 
 // #1716: a route-local guard written as a call on a service object. Two shapes count, and only
@@ -3118,7 +3129,7 @@ function slug(path: string): string {
   return path.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleCheck = specifierOnly): Finding[] {
+export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleCheck = specifierOnly, reads?: UnverifiedSessionReads): Finding[] {
   const findings: Finding[] = [];
   for (const p of GREP_PATTERNS) {
     if (p.regex.test(file.content)) {
@@ -3138,8 +3149,10 @@ export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleChe
       );
     }
   }
-  const guardGap = leftoverSensitiveRoutePath(file.path) && !AUTH_HINT.test(file.content) ? serviceGuardGap(file.path, file.content, authModule) : undefined;
+  const guardGap = leftoverSensitiveRoutePath(file.path) && !hasAuthHint(file, reads) ? serviceGuardGap(file.path, file.content, authModule) : undefined;
   if (guardGap !== undefined) {
+    const sf = reads?.source(file.path);
+    const unverified = reads && sf ? reads.note(file.path, sf) : "";
     findings.push(
       mechanicalFinding({
         id: `AUTH-sensitive-route-${slug(file.path)}`,
@@ -3148,7 +3161,7 @@ export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleChe
         category: "Leftover auth",
         taxonomy: "Unauthenticated debug/admin route",
         location: file.path,
-        evidence: `Route path matches /debug|seed|admin|api\\/dev/ and no auth-check call pattern was found in the file.${guardGap === "" ? "" : ` A call named like an auth guard was not counted (GitLab #1805): ${guardGap}.`}`,
+        evidence: `Route path matches /debug|seed|admin|api\\/dev/ and no auth-check call pattern was found in the file.${unverified}${guardGap === "" ? "" : ` A call named like an auth guard was not counted (GitLab #1805): ${guardGap}.`}`,
         impact: "If genuinely unauthenticated, this route is reachable by anyone who finds the path.",
         fix: "Add an auth/role check, or remove the route before shipping.",
         precisionTier: "review",
