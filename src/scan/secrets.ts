@@ -263,6 +263,8 @@ export interface TruffleHogResult {
   DetectorName?: string;
   Verified?: boolean;
   Redacted?: string;
+  // The fuller form of Raw some detectors add (a URL with its path). Compared in memory only; never printed.
+  RawV2?: string;
   // #1078: MEASURED trufflehog 3.96.0 — every result carries these and Harvey dropped them.
   // ExtraData holds the provider's own rotation_guide URL, which on a Critical finding whose
   // entire remediation IS rotation is the single most useful field the tool produces. DecoderName
@@ -708,7 +710,8 @@ function untestedSuppression(r: TruffleHogResult, tier: SecretVerificationTier):
   if (!at?.file) return undefined;
   const named = tier === "none" ? TRUFFLEHOG_DETECTOR_LIST.detectorTypes : connectToHostDetectors();
   const rule = `TruffleHog ${named.find((name) => name === r.DetectorName) ?? "connection-credential"}, not tested`;
-  // Public-key is asked first, as gitleaksSuppression asks it, so one key in a template file gets one reason from both.
+  // Public-key is asked first, as gitleaksSuppression asks it, so with testing off one key in a template file gets one
+  // reason from both scanners. The free tier does not ask it here, so there such a key reads sample-path from TruffleHog.
   if (tier === "none" && (PUBLISHABLE_KEY_RE.test(r.Raw ?? "") || isPublicAnonJwt(r.Raw ?? ""))) return { file: at.file, line: at.line, rule, reason: "public-key" };
   if (SAMPLE_PATH_RE.test(at.file)) return { file: at.file, line: at.line, rule, reason: "sample-path" };
   if (r.DetectorName === "SlackWebhook" && isPlaceholderSlackWebhook(r.Raw ?? "")) return { file: at.file, line: at.line, rule, reason: "placeholder-webhook" };
@@ -730,6 +733,53 @@ export function gitleaksSuppression(r: GitleaksResult): GitleaksSuppression | un
           ? "placeholder-webhook"
           : undefined;
   return reason ? { file: r.File, line: r.StartLine, rule: r.RuleID, reason } : undefined;
+}
+
+// GitLab #3541: two reports of an ungraded match are one only when reason, file, line and value all agree, so an older
+// value the history pass finds on a line is never folded into the one there now. Values are compared in memory and are
+// never printed or stored; a hit whose value cannot be compared keeps its own entry.
+interface HeldHit {
+  s: GitleaksSuppression;
+  key: string;
+  raw?: string;
+  value?: string;
+  history: boolean;
+}
+
+const VALUE_CHARACTER_RE = /[A-Za-z0-9_.+/-]/;
+
+function holdsWhole(text: string | undefined, raw: string): boolean {
+  if (!text) return false;
+  for (let at = text.indexOf(raw); at >= 0; at = text.indexOf(raw, at + 1)) {
+    if (!VALUE_CHARACTER_RE.test(text[at - 1] ?? "") && !VALUE_CHARACTER_RE.test(text[at + raw.length] ?? "")) return true;
+  }
+  return false;
+}
+
+// Harvey's connection-URI rules stop at the host and TruffleHog goes on to the port or path (MEASURED 3.97.0), so on the
+// working tree both read, the same user, password and host is the same credential.
+const CONNECTION_URI_RULES = new Set(["harvey-db-uri-credentials", "harvey-uri-credentials"]);
+
+function extendsRuleMatch(raw: string, g: GitleaksResult): boolean {
+  return CONNECTION_URI_RULES.has(g.RuleID) && !!g.Match && raw.startsWith(g.Match) && /^(?:[:/?#]|$)/.test(raw.slice(g.Match.length));
+}
+
+function ungradedOnce(gitleaks: { s: GitleaksSuppression; key: string; result: GitleaksResult }[], held: HeldHit[]): GitleaksSuppression[] {
+  const tree = held.filter((h) => !h.history);
+  // Sorted so that one value found in two commits is always listed under the same one.
+  const history = held.filter((h) => h.history).sort((a, b) => a.s.rule.localeCompare(b.s.rule));
+  const kept = new Map<string, GitleaksSuppression>();
+  [...tree, ...history].forEach((h, at) => {
+    const { raw } = h;
+    const counted = !!raw && (
+      gitleaks.some((g) => g.key === h.key && (holdsWhole(g.result.Match, raw) || holdsWhole(g.result.Secret, raw) || (!h.history && extendsRuleMatch(raw, g.result))))
+      || (h.history && tree.some((t) => t.key === h.key && t.value === h.value))
+    );
+    if (counted) return;
+    const identity = h.value ? `${h.key}\0${h.value}` : `${h.key}\0\0${at}`;
+    if (!kept.has(identity)) kept.set(identity, h.s);
+  });
+  return [...gitleaks.map((g) => g.s), ...kept.values()];
 }
 
 // One row for both categories across every gitleaks pass, mirroring SEC-TH-00/SEC-GL-00: the point
@@ -1461,24 +1511,26 @@ export function scanSecrets(
   let gitleaksFailure: string | undefined;
   // #1078: allowlist drops are pooled across passes so the report carries ONE counted row rather
   // than one per pass — and, critically, so the count exists at all.
-  const suppressed: GitleaksSuppression[] = [];
+  const suppressed: { s: GitleaksSuppression; result: GitleaksResult }[] = [];
   const collectSuppressions = (results: GitleaksResult[], place?: BundleFilePlace): void => {
     for (const r of results) {
       const s = gitleaksSuppression(r);
-      if (s) suppressed.push(place ? { ...s, shown: place(s.file) } : s);
+      if (s) suppressed.push({ s: place ? { ...s, shown: place(s.file) } : s, result: r });
     }
   };
-  // A found-not-tested hit of a shape main does not grade is counted with the gitleaks drops. One match is one reason at
-  // one file and line, whichever scanner and pass report it (GitLab #3541): the history pass names a file from the
-  // repository root and the other passes under the folder scanned, and gitleaks may run after the hit is held back.
-  const heldBack = new Map<string, GitleaksSuppression>();
+  // A found-not-tested hit of a shape main does not grade is counted with the gitleaks drops, once per match
+  // (ungradedOnce). The history pass names a file from the repository root and the other passes under the folder scanned,
+  // and gitleaks may run after the hit is held back, so the two are merged once every pass has run.
+  const held: HeldHit[] = [];
   const matchKey = (s: GitleaksSuppression, fromHistory: boolean): string => `${s.reason}\0${fromHistory ? s.file : relative(sourceDir, s.file)}:${s.line ?? 0}`;
   const holdBackUntested = (results: TruffleHogResult[], place?: BundleFilePlace): TruffleHogResult[] => results.filter((r) => {
     const found = untestedSuppression(r, tier);
-    const s = found && place ? { ...found, shown: place(found.file) } : found;
-    if (s === undefined) return true;
-    const key = matchKey(s, r.SourceMetadata?.Data?.Git !== undefined);
-    if (!heldBack.has(key)) heldBack.set(key, s);
+    if (found === undefined) return true;
+    const git = r.SourceMetadata?.Data?.Git;
+    const s = git
+      ? { ...found, rule: `${found.rule}, git history${git.commit ? ` commit ${git.commit.slice(0, 12)}` : ""}` }
+      : place ? { ...found, shown: place(found.file) } : found;
+    held.push({ s, key: matchKey(s, git !== undefined), raw: r.Raw, value: r.RawV2 || r.Raw, history: git !== undefined });
     return false;
   });
 
@@ -1544,8 +1596,7 @@ export function scanSecrets(
     findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedBundle, place), "bundle", bundleUriLines, undefined, place, tier));
   }
 
-  const byGitleaks = new Set(suppressed.map((s) => matchKey(s, false)));
-  const allowlistRow = gitleaksAllowlistDisclosure([...suppressed, ...[...heldBack].filter(([key]) => !byGitleaks.has(key)).map(([, s]) => s)]);
+  const allowlistRow = gitleaksAllowlistDisclosure(ungradedOnce(suppressed.map((g) => ({ ...g, key: matchKey(g.s, false) })), held));
   if (allowlistRow) findings.push(allowlistRow);
   findings.push(liveProviderVerification
     ? secretScanScopeFinding(tier)

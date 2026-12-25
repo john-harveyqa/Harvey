@@ -721,6 +721,47 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     expect(report.grade).toBe("F");
   });
 
+  // Review 313-R1-1: the history pass reads values the working tree no longer holds, so file and line do not identify one.
+  it("values that differ at one file and line are each counted, and the history ones are listed as git history", () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-3541-history-"));
+    const copy = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    const dbUrl = (host: string): string => url("postgres", "app", "x".repeat(12), host);
+    const [now, before, older] = ["db.example.test", "old.example.test", "older.example.test"].map(dbUrl) as [string, string, string];
+    const hit = (Raw: string, Git?: { commit: string }, line = 1): string => {
+      const Data = Git ? { Git: { file: "db.env.template", line, ...Git } } : { Filesystem: { file: join(copy, "db.env.template"), line } };
+      return `${JSON.stringify({ DetectorName: "Postgres", Raw: `${Raw}:5432`, SourceMetadata: { Data } })}\n`;
+    };
+    const moduleSpawn = vi.mocked(spawnSync).getMockImplementation()!;
+    const moduleExec = vi.mocked(execFileSync).getMockImplementation()!;
+    try {
+      execFileSync("git", ["init", "-q", repo]);
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog") return moduleSpawn(bin, args, opts as never);
+        // Two commits hold `before`, one holds `older` and one `now`; line 4 held a value the tree has dropped.
+        const stdout = args.includes("git")
+          ? hit(before, { commit: "bbbb" }) + hit(older, { commit: "aaaa" }) + hit(now, { commit: "cccc" }) + hit(before, { commit: "dddd" }) + hit(older, { commit: "aaaa" }, 4)
+          : hit(now);
+        return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
+      }) as never);
+      vi.mocked(execFileSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "gitleaks") return moduleExec(bin, args, opts as never);
+        const report: GitleaksResult[] = [{ RuleID: "harvey-db-uri-credentials", Description: "Database URI", File: join(copy, "db.env.template"), StartLine: 1, Match: now, Secret: now }];
+        writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(report));
+        return "";
+      }) as never);
+      const findings = scanSecrets(copy, repo);
+      const evidence = findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
+      expect(evidence).toContain("4 credential-shaped match(es) in sample/template files");
+      expect(evidence).toContain("db.env.template:1 (TruffleHog Postgres, not tested, git history commit aaaa), db.env.template:1 (TruffleHog Postgres, not tested, git history commit bbbb), db.env.template:1 (harvey-db-uri-credentials), db.env.template:4 (TruffleHog Postgres, not tested, git history commit aaaa).");
+      for (const value of [now, before, older]) expect(JSON.stringify(findings)).not.toContain(value);
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleSpawn);
+      vi.mocked(execFileSync).mockImplementation(moduleExec);
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(copy, { recursive: true, force: true });
+    }
+  });
+
   it("free: a hit in a sample/template file is counted in SEC-GL-ALLOW-00, not graded", () => {
     withTree((dir) => {
       const findings = scanSecrets(dir, dir, undefined, { verificationTier: "free" });
