@@ -431,6 +431,15 @@ function declarationPopulations(deps: readonly DeclaredDependency[]): { direct: 
   return [true, false].map((direct) => ({ direct, declarations: deps.filter((dependency) => (dependency.edge?.direct !== false) === direct) }));
 }
 
+// Shown only when the redactor wrote "redacted" into a printed part; a commit or path cut short with an ellipsis is not that. A harmless branch name can print that way,
+// so the sentence says why the part is withheld. The operator approved these words on 2026-12-25.
+const REDACTED_RANGE_NOTICE = "A part shown as \"redacted\" is withheld because the audit could not rule out that it is a credential, so a harmless name can be hidden too.";
+
+// The client's own "redacted" (a repository or package name) is swapped for another word of the same length first, so any left in the output is the redactor's.
+function writesRedactedMarker(part: string | undefined): boolean {
+  return part !== undefined && redactDependencyRange(part.replaceAll("redacted", "withheld")).includes("redacted");
+}
+
 function rangeEvidence(deps: readonly DeclaredDependency[], matched: readonly DeclaredDependency[], label: string): { evidence: string; artifact: DependencyRangeEvidence } {
   const groups = new Map<string, DeclaredDependency[]>();
   for (const dependency of matched) {
@@ -448,23 +457,26 @@ function rangeEvidence(deps: readonly DeclaredDependency[], matched: readonly De
     const owners = [...new Set(entries.map((entry) => entry.edge && !entry.edge.direct ? `${entry.edge.source}#${entry.edge.ownerPath}` : entry.manifest))].sort();
     return `${abbreviate(`${entries[0]!.name}@${redactDependencyRange(entries[0]!.range)}`)} (${entries.length} declarations across ${owners.length} owners: ${owners.slice(0, 3).map(abbreviate).join(", ")}${owners.length > 3 ? `; ${owners.length - 3} more owners in dependencyRangeEvidence` : ""})`;
   });
+  let withheld = false;
   const edges: DependencyRangeEvidence["edges"] = matched.map((dependency) => {
     const edge = dependency.edge ?? dependencyRangeEdge({ source: dependency.manifest, format: "package-json", sourceVersion: "unversioned",
       ownerPath: dependency.manifest, ownerName: dependency.manifest, name: dependency.name, range: dependency.range, section: "dependencies", direct: true });
     const range = redactDependencyRange(edge.range);
     const ownerName = redactDependencyRange(edge.ownerName);
     const ownerVersion = edge.ownerVersion === undefined ? undefined : redactDependencyRange(edge.ownerVersion);
+    withheld ||= [edge.range, edge.ownerName, edge.ownerVersion].some(writesRedactedMarker);
     return { identity: createHash("sha256").update(edge.identity).digest("hex"),
       source: edge.source, format: edge.format, sourceVersion: edge.sourceVersion,
       ownerPath: edge.ownerPath, ownerName, ...(ownerVersion === undefined ? {} : { ownerVersion }),
       name: edge.name, range, section: edge.section, direct: edge.direct,
       redacted: range !== edge.range || ownerName !== edge.ownerName || ownerVersion !== edge.ownerVersion };
   }).sort((a, b) => a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0);
+  const withheldNotice = withheld ? ` ${REDACTED_RANGE_NOTICE}` : "";
   const omitted = matched.length - displayed.reduce((n, entries) => n + entries.length, 0);
   return {
     evidence: `${label}: ${prose.join(", ")}. ` +
       `${matched.length} matching declarations in ${sorted.length} distinct name/range specifications; showing ${displayed.length} specifications${omitted > 0 ? ` (${omitted} declarations omitted from prose)` : ""}. ` +
-      "The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+      "The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted." + withheldNotice,
     artifact: { schemaVersion: 1, examined: deps.length, matched: matched.length, distinctSpecifications: sorted.length, displayedSpecifications: displayed.length, edges },
   };
 }
