@@ -101,9 +101,10 @@
 
 import "./sync-stdio.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
+import { isDirectorySafe } from "../fs-walk.js";
 import { basename, delimiter, join, resolve } from "node:path";
 import { assembleEngagementDocument, coverageLedger, deriveCoverage, modulesRanInReport, printedCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
 import { applyCoverageClasses } from "../coverage-notices.js";
@@ -386,7 +387,7 @@ if (retainDir && artifactsDir) {
 }
 
 // GitLab#3563: a folder that is not there used to read as no recorded passes, and the run dropped every one unsaid.
-if (args.includes("--artifacts-dir") && !(artifactsDir && existsSync(resolve(artifactsDir)) && statSync(resolve(artifactsDir)).isDirectory())) {
+if (args.includes("--artifacts-dir") && !(artifactsDir && isDirectorySafe(resolve(artifactsDir)))) {
   console.error(`--artifacts-dir is not an existing folder: ${artifactsDir ?? "(no value given)"}. Nothing was run. Correct the path, or leave the flag out if no pass was recorded.`);
   process.exit(2);
 }
