@@ -573,8 +573,8 @@ export class MechanicalScanContext {
    * not a declared legacy root adapter is refused the target root however it asks (the grant method
    * by any spelling, or `identity.root`, from the registry or from its implementation file), and
    * every root access is recorded against the producer that made it. The scope follows the producer's
-   * own asynchronous work and nothing else, so producers may run side by side. A producer cannot start
-   * another scope from inside its own: that would let it borrow a declared adapter's grant.
+   * own asynchronous work and nothing else, so producers may run side by side. Entering a scope from
+   * inside a producer is an error: it would let the producer borrow a declared adapter's grant.
    */
   asProducer<T>(owner: string, rootAdapter: boolean, run: () => T): T {
     this.#assertLive();

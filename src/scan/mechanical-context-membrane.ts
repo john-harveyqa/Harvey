@@ -48,7 +48,7 @@ const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
 const STRUCTURAL_REGISTRY_FILE = "src/scan/mechanical-detector-registry.ts";
 const CONFIGURATION_REGISTRY_FILE = "src/scan/mechanical-configuration-registry.ts";
 // The phases whose every producer consumes context-owned selections (GitLab #2117 for configuration): no producer
-// of theirs is handed the target root, a root grant there cannot be declared, and asProducer refuses with `false`.
+// of theirs is handed the target root, a root grant declared there is a problem, and asProducer refuses with `false`.
 const ROOT_FREE_REGISTRIES: Readonly<Record<string, { producer: string; consumes: string }>> = Object.freeze({
   [STRUCTURAL_REGISTRY_FILE]: { producer: "a structural detector", consumes: "the context's selections" },
   [CONFIGURATION_REGISTRY_FILE]: { producer: "a configuration producer", consumes: "the context's admitted files" },
