@@ -61,8 +61,8 @@ export interface ServerMutation {
 // the callback one object, so which names hold client input is read from that object's keys, not from
 // the parameter list, and the client's `.use(...)` middleware runs before the callback.
 export interface SafeAction {
-  // "denies": a middleware stops a caller with no session. "undecided": one may, and this pass cannot
-  // tell. "passes": every middleware was read and none can stop a caller.
+  // "denies": a middleware stops a caller with no session. "undecided": one may, on a
+  // condition or in code this pass does not read. "passes": every middleware was read and none stops one.
   middleware: "denies" | "undecided" | "passes";
   middlewareCount: number;
   // A middleware reads the raw client input, so it may authorize the ids in it.

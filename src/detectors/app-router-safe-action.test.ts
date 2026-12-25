@@ -112,14 +112,13 @@ describe("how the client's middleware is credited (GitLab #2361)", () => {
     ["hands `next` to a wrapper", app(".use(async ({ next }) => withAuth(next))")],
     ["reads a session a later middleware tests", app(`${reads}.use(async ({ ctx, next }) => { if (!ctx.session) throw new Error('no'); return next(); })`)],
     ["reads a session the callback tests", app(reads, act("async ({ parsedInput: { id }, ctx }) => { if (!ctx.session) throw new Error('no'); await db.post.delete({ where: { id } }); }"))],
-  ])("sets the action aside, by name, where the middleware %s", (_name, files) => {
+  ])("sets the action aside where the middleware %s", (_name, files) => {
     expect(judged(files)).toEqual([]);
     const [row, ...more] = scopeOf(files);
     expect(more).toEqual([]);
     expect(row).toMatchObject({ severity: "Info", coverageClass: "core-not-run", id: expect.stringMatching(/^M1-SAFEACTION-SCOPE-\d+$/) });
     expect(row!.title).toContain("(1 of 1 set aside");
     expect(row!.evidence).toContain("1 with no deciding caller check in the action itself");
-    expect(row!.evidence).toContain("`app/a.ts:3`");
   });
 
   it("still judges an action whose own body denies when the middleware is not in the tree", () => {
@@ -192,12 +191,5 @@ describe("the other Server Action checks read the callback's keys (GitLab #2361)
     expect(judged(shaped)).toEqual([]);
     expect(scopeOf(shaped)[0]!.evidence).toContain("1 that return a whole database row");
     expect(appRouterReturnLeakFiles(Object.entries(app("")).map(([path, text]) => ({ path, text }))).map((f) => f.path)).toEqual(["app/a.ts"]);
-  });
-
-  it("names at most ten actions of a class and counts the rest", () => {
-    const many = Array.from({ length: 12 }, (_, i) => `export const a${i} = c.action(${WRITE});`).join("\n");
-    const [row] = scopeOf(app(".use(elsewhere)", `${HEAD}${many}\n`));
-    expect(row!.title).toContain("(12 of 12 set aside");
-    expect(row!.evidence).toContain("`app/a.ts:12` and 2 more)");
   });
 });

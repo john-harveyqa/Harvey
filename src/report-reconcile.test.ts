@@ -1150,8 +1150,8 @@ describe("the M1 client-owner-id scope row reaches the RENDERED report, populati
   });
 });
 
-// GitLab #2361: the row that names the next-safe-action actions a check set aside.
-describe("the next-safe-action scope row reaches the RENDERED report, with its reason and locations (GitLab #2361)", () => {
+// GitLab #2361: the row that counts the next-safe-action actions a check set aside.
+describe("the next-safe-action scope row reaches the RENDERED report, with its count and reason (GitLab #2361)", () => {
   const scopeRow = detectAppRouterFindings([
     { path: "lib/c.ts", text: 'import { createSafeActionClient } from "next-safe-action";\nexport const c = createSafeActionClient().use(elsewhere);\n' },
     { path: "app/a.ts", text: '"use server";\nimport { c } from "@/lib/c";\nexport const go = c.action(async ({ parsedInput: { id } }) => { await db.post.delete({ where: { id } }); });\n' },
@@ -1162,8 +1162,8 @@ describe("the next-safe-action scope row reaches the RENDERED report, with its r
     expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
     const html = buildHtml(document);
     expect(reconcileRender(document, html)).toEqual([]);
+    expect(html).toContain("1 with no deciding caller check in the action itself");
     expect(html).toContain("may stop a caller in a way this pass cannot confirm");
-    expect(html).toContain("app/a.ts:3");
     expect(html).not.toContain("Not applicable in context.");
   });
 });

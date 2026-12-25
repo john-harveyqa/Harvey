@@ -3464,7 +3464,7 @@ export class GateResolver {
 // middleware calls `next`; without an input schema `parsedInput` is undefined, never the raw input;
 // `outputSchema` checks the returned value in 7 and replaces it in 8.
 //
-// The rule for anything this pass cannot read is to set the action aside and say so in the scope row
+// An action whose client or middleware does not resolve is set aside and counted in the scope row
 // (safeActionScopeNote): not a finding, since the check usually lives in the middleware, and not a pass.
 const SAFE_ACTION_PACKAGE = "next-safe-action";
 const SAFE_ACTION_CLIENT_KEYS = new Set(["parsedInput", "clientInput", "bindArgsParsedInputs", "bindArgsClientInputs"]);
@@ -3499,8 +3499,8 @@ function allBoundNames(name: ts.BindingName, into: Set<string> = new Set()): Set
 
 class SafeActionReader {
   private readonly byPath = new Map<string, ServerAction[]>();
-  // `path:line` of each exported `.action(cb)` / `.stateAction(cb)` whose client or callback did not resolve.
-  readonly unresolved = new Set<string>();
+  // Exported `.action(cb)` / `.stateAction(cb)` values whose client or callback did not resolve.
+  unresolved = 0;
   private readonly allPaths: Set<string>;
   private readonly gates: GateResolver;
 
@@ -3535,7 +3535,7 @@ class SafeActionReader {
       if (chain === "other") return;
       const callback = arg && this.functionAt(path, arg, 0);
       // A callback in another module has no position in this file to report at.
-      if (chain === undefined || callback === undefined || callback.path !== path) this.unresolved.add(loc(path, sf, call));
+      if (chain === undefined || callback === undefined || callback.path !== path) this.unresolved++;
       else out.push({ name, node: callback.node, safeAction: this.describe(path, callback.node, chain) });
     };
     const visit = (node: ts.Node) => {
@@ -3813,36 +3813,40 @@ function safeActionOwnsSite(action: ServerAction, safe: SafeAction, sessionNames
   return true;
 }
 
-// Every next-safe-action action a check set aside, and every one that did not resolve, with where it is.
+// How many next-safe-action actions each check set aside, and how many did not resolve, with the reason.
 function safeActionScopeNote(nextId: NextId, safeActions: SafeActionReader, sources: Map<string, ts.SourceFile>, scope: string): Finding[] {
-  const actions = [...sources].flatMap(([path, sf]) => nextServerActions(path, sf, safeActions).flatMap((a) => (a.safeAction ? [{ at: loc(path, sf, a.node), safe: a.safeAction }] : [])));
-  const where = (kind: SafeActionSetAside) => actions.filter((a) => a.safe.setAside.has(kind)).map((a) => a.at);
-  const classes: [string[], string][] = [
-    [where("authorization"), "with no deciding caller check in the action itself, whose client has middleware that may stop a caller in a way this pass cannot confirm: it does not resolve to a function in the scanned tree, stops callers on a condition not recognised as a session check, or hands the action a session that nothing in the middleware denies on"],
-    [where("owner-id"), "that pick the row they write by a value the client sent, where the middleware may already have authorized that value; what the middleware checks is not followed to the row"],
-    [where("input"), "that use their argument whole, so client input could not be told from what the middleware supplies"],
-    [where("output"), "that return a whole database row through an `.outputSchema(...)`, whose effect on the returned columns depends on the schema and the library version"],
-    [[...safeActions.unresolved], "exported as `.action(...)` or `.stateAction(...)` whose client or callback did not resolve in the scanned tree, so no Server Action check examined them"],
+  const actions = [...sources].flatMap(([path, sf]) => nextServerActions(path, sf, safeActions).flatMap((a) => (a.safeAction ? [a.safeAction] : [])));
+  const unresolved = safeActions.unresolved;
+  const count = (kind: SafeActionSetAside) => actions.filter((a) => a.setAside.has(kind)).length;
+  const authorization = count("authorization");
+  const ownerId = count("owner-id");
+  const input = count("input");
+  const output = count("output");
+  const classes = [
+    ...(authorization ? [`${authorization} with no deciding caller check in the action itself, whose client has middleware that may stop a caller in a way this pass cannot confirm: it does not resolve to a function in the scanned tree, stops callers on a condition not recognised as a session check, or hands the action a session that nothing in the middleware denies on`] : []),
+    ...(ownerId ? [`${ownerId} that pick the row they write by a value the client sent, where the middleware may already have authorized that value; what the middleware checks is not followed to the row`] : []),
+    ...(input ? [`${input} that use their argument whole, so client input could not be told from what the middleware supplies`] : []),
+    ...(output ? [`${output} that return a whole database row through an \`.outputSchema(...)\`, whose effect on the returned columns depends on the schema and the library version`] : []),
+    ...(unresolved ? [`${unresolved} exported as \`.action(...)\` or \`.stateAction(...)\` whose client or callback did not resolve in the scanned tree, so no Server Action check examined them`] : []),
   ];
-  const set = classes.filter(([at]) => at.length > 0);
-  if (set.length === 0) return [];
-  const listed = (at: string[]) => `${at.slice(0, 10).map((x) => `\`${x}\``).join(", ")}${at.length > 10 ? ` and ${at.length - 10} more` : ""}`;
-  const total = new Set(set.flatMap(([at]) => at)).size;
+  if (classes.length === 0) return [];
+  const total = actions.length + unresolved;
+  const setAside = actions.filter((a) => a.setAside.size > 0).length + unresolved;
   return [
     {
       id: `M1-SAFEACTION-SCOPE-${nextId().slice("M9-".length)}`,
-      // Each listed action has a check that was not decided for it, so M1 stays partial.
+      // Each counted action has a check that was not decided for it, so M1 stays partial.
       coverageClass: "core-not-run",
-      title: `M1 partially assessed — next-safe-action Server Actions (${total} of ${actions.length + safeActions.unresolved.size} set aside by at least one check)`,
+      title: `M1 partially assessed — next-safe-action Server Actions (${setAside} of ${total} set aside by at least one check)`,
       severity: "Info",
       confidence: "N/A",
       category: "Security",
       taxonomy: "M1 — next-safe-action Server Actions — scope",
       location: scope,
       status: "Open",
-      evidence: `Of ${actions.length + safeActions.unresolved.size} next-safe-action action(s) found in this scope, these were not judged by the check named: ${set.map(([at, why]) => `${at.length} ${why} (${listed(at)})`).join("; ")}. (GitLab #2361.)`,
+      evidence: `This scope holds ${total} next-safe-action action(s). These were not judged by at least one Server Action check: ${classes.join("; ")}. (GitLab #2361.)`,
       impact: "Those actions were NOT judged safe: they were not judged. Each is a public POST endpoint. Recorded so the absence of a finding on them reads as 'not assessed', not 'assessed and clean'.",
-      fix: "Review the listed actions by hand: confirm that the client's middleware stops a caller with no session before it calls `next`, and that it, or the action, checks the caller's right to the row being written.",
+      fix: "Review by hand each `.action(...)` and `.stateAction(...)` that has no finding: confirm that the client's middleware stops a caller with no session before it calls `next`, and that it, or the action, checks the caller's right to the row being written.",
       value: 1,
       ease: 4,
       safety: 5,

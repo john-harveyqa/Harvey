@@ -1,6 +1,6 @@
 {
- "sha256": "1541906579af5f98964baeca35037f0e03bb10bab1e4488740ab535f1e1ba60c",
- "registryProjectionSha256": "b09ae01b555d17b83543546c456651c854848d5aa21f45a2c181973b6c977a41",
- "seal": "2ba85b580aaa500b118ef546598d8c0897560160343b61fb6eed37e89e63baf5",
- "movedBy": "GitLab#3446 (branch feature/sweep-3446-slop-planted-defects): MEASURED 2026-12-24 by a diff of `detector-census --effectiveness-json` with main 36070ebaed's sources and with this branch's. The M5 slop detector now has 30 rows in the heuristic precision corpus, scored by validate-precision. 321 producers before and after, none added or removed; exemptions 80 to 79 (exemption:unscored:detector:slop removed). Calls, consumers and routes each gain one row, heuristic-precision.ts calling detectSlopFindings. detector:slop moved in venueIds, routeIds, exemptionId and its 15 finding families. Venue validate-precision gains 30 corpus ids, the call receipt, 15 covered families and module M5; venue validate-calibration gains the call receipt. 144 familyCoverage rows moved: 15 slop families from exempt to scored, and 129 others that only gain the new call receipt."
+ "sha256": "7818123d529cfa44a3eca5addd6812f063709102449a3c080f85dc910b8cb70a",
+ "registryProjectionSha256": "1c78f7a4d3124a040ee259c369ee76c0fa46468da579c3f375d314076cf6f258",
+ "seal": "f7b6b47a999338d05d37c6c777bc4e22f98e800f98607c5aea7d2391678513dc",
+ "movedBy": "GitLab#2361 (branch claude/sweep-2361-safe-action-population): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main 2a25383d's sources and with this branch's. detector:app-router gains one coverage-disclosure family, `M1 — next-safe-action Server Actions — scope` (24 to 25 families), with its one familyCoverage row (553 to 554), and exemption:coverage-notice:M1-M9 applies to it (6 to 7 families). Disclosure families 72 to 73; finding families, producers, calls, routes and venues did not move."
 }
