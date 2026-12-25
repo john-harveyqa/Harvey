@@ -7,6 +7,7 @@ import { assembleEngagementDocument, recordedWithDerivedStatuses } from "./audit
 import { replayAuditBundle, type AuditEvidenceReconciliation } from "./audit-replay.js";
 import { assertAuditComplete } from "./audit-coverage.js";
 import { baselineLedger, conservationLedger, formatLedger } from "./conservation-ledger.js";
+import { withholdMetaMachinePaths } from "./machine-paths.js";
 import { applyBaseline, auditTargetId } from "./audit-diff.js";
 import { pathSpellings, relativizeRunPathsDeep } from "./terminal-text.js";
 import { enrichFindingsCwe } from "./cwe-map.js";
@@ -174,7 +175,7 @@ export async function deliverAuditReplay(options: {
   if (options.htmlOut) {
     const html = readFileSync(options.htmlOut, "utf8");
     const checks = [reconcileBuiltBundleHtml(replay.builtBundle, replay.readiness, html), reconcileBuiltBundleFindingsHtml(replay.builtBundle, replay.readiness, doc.findings, html),
-      reconcileReadinessHtml(replay.readiness, html), reconcileReadinessDiffHtml(doc.readinessDiff, replay.readiness, html)];
+      reconcileReadinessHtml(replay.readiness, html), reconcileReadinessDiffHtml(withholdMetaMachinePaths(doc).document.readinessDiff, replay.readiness, html)];
     const errors = checks.flatMap((check) => check.errors);
     if (checks.some((check) => !check.ok)) throw new Error(`Written replay HTML failed reconciliation: ${errors.join("; ")}`);
   }

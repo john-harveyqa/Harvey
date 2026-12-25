@@ -1980,6 +1980,96 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         for (const findings of runs) for (const document of documentsOf(findings)) for (const value of SEVEN) expect(document).not.toContain(value);
       });
 
+      // GitLab #2615: a secret stored as a mapping KEY of a file over jscpd's 1,000-line limit. On main 993d0b9c each row but the
+      // quoted JSON5 one printed it, and M4-CRED-00 said the file was read for its values.
+      const twelve = (tag: string, line: (key: string, i: number) => string): string => Array.from({ length: 12 }, (_, i) => line(`${MARKER}${tag}${i}`, i)).join("\n");
+      const fill = (line: (i: number) => string): string => Array.from({ length: 1100 }, (_, i) => line(i)).join("\n");
+      const KEYED: Record<string, { name: string; text: (tag: string) => string }> = {
+        "a JSON file": { name: "secrets.json", text: (tag) => `{ "accounts": {\n${twelve(tag, (key, i) => `"${key}": ${i},`)}\n"last": 0 },\n${fill((i) => `"z${i}": ${i},`)}\n"end": 0 }` },
+        "a JSON file with an escape in each key": { name: "secrets.json", text: (tag) => `{\n${twelve(tag, (key) => `"\\u0046${key.slice(1)}": true,`)}\n${fill((i) => `"z${i}": ${i},`)}\n"end": 0 }` },
+        "a JSON5 file with quoted keys": { name: "secrets.json5", text: (tag) => `{\n${twelve(tag, (key, i) => `'${key}': ${i},`)}\n${fill((i) => `z${i}: ${i},`)}\n}` },
+        "a JSON5 file with keys without quote marks": { name: "secrets.json5", text: (tag) => `{\n${twelve(tag, (key, i) => `${key}: ${i},`)}\n${fill((i) => `z${i}: ${i},`)}\n}` },
+        "a YAML file": { name: "secrets.yml", text: (tag) => `accounts:\n${twelve(tag, (key, i) => `  ${key}: ${i}`)}\n${fill((i) => `z${i}: ${i}`)}` },
+        "a YAML file with quoted keys": { name: "secrets.yaml", text: (tag) => `accounts:\n${twelve(tag, (key, i) => `  "${key}": ${i}`)}\n${fill((i) => `z${i}: ${i}`)}` },
+        "a YAML file with inline maps and explicit keys": { name: "secrets.yml", text: (tag) => `accounts:\n${twelve(tag, (key, i) => i % 2 === 0 ? `  - { ${key}: ${i} }` : `  - ? ${key}\n    : ${i}`)}\n${fill((i) => `z${i}: ${i}`)}` },
+      };
+      it.each(Object.keys(KEYED))("hides the keys two compared .ts files copy from %s over jscpd's line limit (#2615)", (what) => {
+        const { name, text } = KEYED[what]!;
+        const copied: Array<[string, string]> = [["lib/a.ts", `// one\nexport const lead = 1;\nexport const owners = {\n${twelve("", (key, i) => `  "${key}": ${i},`)}\n};`], ["lib/b.ts", `// two\nexport const owners = {\n${twelve("", (key, i) => `  "${key}": ${i},`)}\n};`]];
+        for (const files of [pair(""), copied]) {
+          const { report, runs } = scanWith([[name, text("")], ...files]);
+          expect(report.credentialFilesInTarget).toEqual([name]);
+          expect(report.duplicates.some((dup) => dup.fragment.includes(MARKER))).toBe(true);
+          for (const findings of runs) {
+            expect(clonesOf(findings).length).toBe(1);
+            expect(clonesOf(findings)[0]!.evidence).toContain(FROM_FILE);
+            expect(credRow(findings)?.evidence).toContain(readSaid(name, "skipped"));
+          }
+          expectNoValue(runs);
+        }
+      });
+
+      it("hides a number two compared .ts files copy from a JSON and a YAML key (#2615)", () => {
+        const numbered = `// n\nexport const pins = {\n${Array.from({ length: 12 }, (_, i) => `  ${7391840 + i}: "row",`).join("\n")}\n};`;
+        for (const [name, text] of [
+          ["secrets.json", `{\n${Array.from({ length: 12 }, (_, i) => `"${7391840 + i}": true,`).join("\n")}\n${fill((i) => `"z${i}": true,`)}\n"end": true }`],
+          ["secrets.yml", `${Array.from({ length: 12 }, (_, i) => `${7391840 + i}: true`).join("\n")}\n${fill((i) => `z${i}: true`)}`],
+        ] as const) {
+          const { runs } = scanWith([[name, text], ["lib/a.ts", `// one\nexport const lead = 1;\n${numbered}`], ["lib/b.ts", `// two\n${numbered}`]]);
+          for (const findings of runs) {
+            expect(clonesOf(findings).length).toBe(1);
+            for (const document of documentsOf(findings)) expect(document).not.toContain("739184");
+          }
+        }
+      });
+
+      // Three files and a clone of each one's keys in one run, the folders and the report's clones in both orders, beside a clone
+      // that copies no key, which stays quoted.
+      it.each([["aa", "zz"], ["zz", "aa"]])("hides each clone's keys when a JSON, a JSON5 and a YAML file share the run, and quotes a clone that copies none (%s/, %s/, #2615)", (first, second) => {
+        const { report, runs } = scanWith([
+          [`${first}/secrets.json`, KEYED["a JSON file"]!.text("A")], [`${second}/secrets.json5`, KEYED["a JSON5 file with keys without quote marks"]!.text("B")],
+          ["mid/secrets.yml", KEYED["a YAML file"]!.text("C")], ...pair("A"), ...pair("B"), ...pair("C"),
+          ...pair("D").map(([name, text]): [string, string] => [name, text.replaceAll(MARKER, "ORDINARYTEXT")]),
+        ]);
+        expect([...report.credentialFilesInTarget!].sort()).toEqual([`${first}/secrets.json`, `${second}/secrets.json5`, "mid/secrets.yml"].sort());
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(4);
+          expect(clonesOf(findings).filter((clone) => clone.evidence.includes(FROM_FILE)).length).toBe(3);
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes('"ORDINARYTEXTD0"'))).toBe(true);
+        }
+        expectNoValue(runs);
+      });
+
+      // A gitignored file's keys follow the rule its values do: 8 characters, or shorter under a credential name around them. The
+      // key's own name is not such a name: `apiKey` says what its value is.
+      it.each<[string, string, string]>([
+        ["JSON", "local/secrets.json", `{ "apiKey": null, "passwords": { ${["pw7Q0a", "pw7Q1b", "pw7Q2c"].map((key) => `"${key}": 1`).join(", ")} } }`],
+        ["JSON5", "local/secrets.json5", `{ apiKey: null, passwords: { pw7Q0a: 1, pw7Q1b: 1, pw7Q2c: 1 } }`],
+        ["YAML", "local/secrets.yml", `apiKey: null\npasswords:\n  pw7Q0a: 1\n  pw7Q1b: 1\n  pw7Q2c: 1`],
+      ])("hides a short key under a credential name in a gitignored %s file, and not one that is a credential name (#2615)", (_what, name, text) => {
+        const block = (values: string[], tag: string): string => Array.from({ length: 12 }, (_, i) => `export const ${tag}${i} = "${values[i % values.length]}";`).join("\n");
+        const both = (values: string[], tag: string): Array<[string, string]> => [[`lib/a${tag}.ts`, `// one\nexport const lead = 1;\n${block(values, tag)}`], [`lib/b${tag}.ts`, `// two\n${block(values, tag)}`]];
+        const { runs } = scanWith([[".gitignore", "local/"], [name, text], ...both(["pw7Q0a", "pw7Q1b", "pw7Q2c"], "m"), ...both(["apiKey", "ordinary text"], "n")]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(2);
+          for (const document of documentsOf(findings)) expect(document).not.toContain("pw7Q");
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes('n1 = "ordinary text"'))).toBe(true);
+        }
+      });
+
+      // GitLab #2615: M4-CRED-00 says a skipped file is read for its comments; a YAML comment after a value was not.
+      it("hides the comments two compared .py files copy from the ends of a skipped YAML file's lines, and not text after a # in a value (#2615)", () => {
+        const yaml = `${twelve("", (key, i) => i % 2 === 0 ? `k${i}: "a # b" # ${key}` : `k${i}: | # ${key}\n  # inblock${i}`)}\n${fill((i) => `z${i}: ${i}`)}`;
+        const py = twelve("", (key, i) => `m${i} = load(${i + 5000})  # ${key}`);
+        const block = Array.from({ length: 12 }, (_, i) => `n${i} = send(${i + 7000})  # b" # other${i}`).join("\n");
+        const { runs } = scanWith([["secrets.yml", yaml], ["lib/a.py", `# one\nlead = 1\n${py}`], ["lib/b.py", `# two\n${py}`], ["lib/c.py", `# three\nlead = 1\n${block}`], ["lib/d.py", `# four\n${block}`]]);
+        for (const findings of runs) {
+          expect(clonesOf(findings).length).toBe(2);
+          expect(clonesOf(findings).some((clone) => clone.evidence.includes("other0"))).toBe(true);
+        }
+        expectNoValue(runs);
+      });
+
       // A listed file in a format that is not read prints as on main, and the report names it (it was named nowhere on main).
       it("names a gitignored secrets.toml as not read for values, in every document, and its values print as on main", () => {
         const toml = Array.from({ length: 12 }, (_, i) => `k${i} = "${MARKER}${i}"`).join("\n");

@@ -1463,8 +1463,9 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
   });
 
   // 239-S3-1: a member link that leads outside the target must not put that folder's names where the suite can list
-  // them. The suite here prints whatever it finds at the mirror's place; the artifact names the link instead.
-  it("does not mirror a member's node_modules link that leads outside the target, and names it", async () => {
+  // them. The suite here prints whatever it finds at the mirror's place; the artifact names the link instead. Only the
+  // sandbox withholds it: with no sandbox the link is mirrored by design (239-R4-1, the next test).
+  it.runIf(clientSandbox().kind === "seatbelt")("does not mirror a member's node_modules link that leads outside the target, and names it", async () => {
     const outsideDir = mkdtempSync(join(tmpdir(), "harvey-m8-outside-"));
     dirs.push(outsideDir);
     writeFileSync(join(outsideDir, "payroll-names.txt"), "x");

@@ -17,6 +17,7 @@ import { resolveInvitationSurfaces } from "./pentest/invitation-probe.js";
 import type { Introspection } from "./pentest/schema-introspect.js";
 import { resolveShareSurfaces } from "./pentest/share-probe.js";
 import { resolveTokenSurfaces } from "./pentest/token-identity-probe.js";
+import type { StrykerReport } from "./mutation-scan.js";
 import { parsePrismaSchema } from "./prisma-schema-parse.js";
 import { detectEnvSchemaFindings } from "./scan/env-schema.js";
 
@@ -172,8 +173,6 @@ const CONNECTING = [
   "outside every scorer",
   "is outside every scorer",
   "is read by no scorer",
-  "are in no M8 scorer",
-  "no scored check reads them for this",
   "that no scored row keys on",
   "no planted example expects either, so losing them would change no score",
   "no positive answer-key row keys on it",
@@ -190,11 +189,9 @@ const ABOUT_SOMETHING_ELSE = [
   "It needs a working credential of an automated account",
   "It needs a written description of the message and of its lasting effect",
   "the suite stays not assessed without an explicit webhook contract and effect oracle",
-  "15 finding families have fixtures under src/detectors/__fixtures__/slop that no scorer reads",
   "the image example that is scored uses it",
   "the detector weighs committed image and media files",
   "parseLighthouseFindings is run over recorded reports by unit suites",
-  "the most uncovered file of the two scored captures has 2 of 15",
 ] as const;
 
 /** The stretches of a clause that no statement's words cover, without the joining words around them. */
@@ -229,6 +226,24 @@ function problems(apps: Applications, entries: readonly UnscoredProducer[]): str
     return own.map((problem) => `${entry.producerId}: ${problem}`);
   });
 }
+
+describe("what a not-scored mutation reason says about the recorded runs is true of them", () => {
+  const files = ["calibration", "vacuous"].flatMap((name) =>
+    Object.entries((JSON.parse(readFileSync(`src/scan/__fixtures__/stryker/stryker-9.6.1-m8-${name}.json`, "utf8")) as StrykerReport).files)
+      .map(([path, file]) => ({ total: file.mutants.length, uncovered: file.mutants.filter((m) => m.status === "NoCoverage").length, path })));
+  const claimOf = (id: string): string => UNSCORED_PRODUCERS.find((entry) => entry.producerId === id)!.claim;
+
+  it("names the largest uncovered share any recorded file has", () => {
+    const most = files.reduce((a, b) => (b.uncovered / b.total > a.uncovered / a.total ? b : a));
+    expect(claimOf("mutation:no-coverage")).toContain(`has ${most.uncovered} of ${most.total};`);
+  });
+
+  it("says both recorded runs completed only while every file of theirs holds results", () => {
+    expect(claimOf("mutation:dry-run-failure")).toContain("both scored captures completed");
+    expect(files.filter((file) => file.total === 0)).toEqual([]);
+    expect(files.length).toBeGreaterThan(1);
+  });
+});
 
 describe("what a not-scored reason says about the practice applications is true of the tree", () => {
   let apps: ReturnType<typeof applications>;
@@ -325,7 +340,7 @@ describe("the check fails on the two sentences PR 282's review refuted", () => {
 });
 
 describe("a fact fails when what its sentence describes is taken away", () => {
-  const all = ["detector:slop", "m2:active-exploit-suite", "m2:auth-and-session-suites", "semgrep:registry:javascript.express.security.audit.xss.direct-response-write.direct-response-write"];
+  const all = ["m2:active-exploit-suite", "m2:auth-and-session-suites", "semgrep:registry:javascript.express.security.audit.xss.direct-response-write.direct-response-write"];
   const entries = UNSCORED_PRODUCERS.filter((entry) => all.includes(entry.producerId));
   const named = (removed: Removed) => [...new Set(problems(applications(process.cwd(), removed), entries).map((p) => p.split(": ")[0]))].sort();
   /** Every finding the match takes but the first in each run. */
@@ -339,9 +354,6 @@ describe("a fact fails when what its sentence describes is taken away", () => {
   };
 
   it("names the entry when one of many is left", () => {
-    const slop = registeredCategories("detector:slop");
-    expect(slop.length).toBe(15); // the count the reason's claim states
-    expect(named({ finding: butOne((f) => slop.some((category) => patternMatches(category, f.taxonomy))) })).toEqual(["detector:slop"]);
     expect(named({ finding: butOne((f) => f.id.startsWith("M2-AUTH-")) })).toEqual(["m2:auth-and-session-suites"]);
     expect(named({ finding: butOne((f) => f.taxonomy.includes("direct-response-write")) })).toEqual(["semgrep:registry:javascript.express.security.audit.xss.direct-response-write.direct-response-write"]);
   });

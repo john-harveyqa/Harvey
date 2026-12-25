@@ -32,15 +32,17 @@ function cli(args: string[]): { code: number | null; stdout: string; stderr: str
 }
 
 // A glab that answers HTTP 429 for its first two calls ("twice"), or for every call with a Retry-After beyond what the run waits ("never-clears").
-function rateLimitedCli(kind: "twice" | "never-clears"): { code: number | null; stdout: string; stderr: string; calls: number } {
+function rateLimitedCli(kind: "twice" | "never-clears"): { code: number | null; stdout: string; stderr: string; calls: number; starts: number[] } {
   const dir = mkdtempSync(join(scratch, "limited-"));
+  const times = join(dir, "times");
   const count = join(dir, "n");
   writeFileSync(join(dir, "glab"), kind === "twice"
-    ? `#!/bin/sh\nn=$(cat "${count}" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > "${count}"\nif [ "$n" -le 2 ]; then echo "glab: HTTP 429" >&2; exit 1; fi\necho '[]'\n`
+    ? `#!/bin/sh\n"${process.execPath}" -e 'console.log(Date.now())' >> "${times}"\nn=$(cat "${count}" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > "${count}"\nif [ "$n" -le 2 ]; then echo "glab: HTTP 429" >&2; exit 1; fi\necho '[]'\n`
     : `#!/bin/sh\nn=$(cat "${count}" 2>/dev/null || echo 0)\necho $((n+1)) > "${count}"\necho "glab: HTTP 429 Retry-After: 999" >&2\nexit 1\n`);
   chmodSync(join(dir, "glab"), 0o755);
   const r = spawnSync(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/escape-rate.ts"), "--days", "7", "--json"], { cwd: REPO_ROOT, encoding: "utf8", timeout: 25_000, env: { ...process.env, PATH: `${dir}:${bin}:${process.env.PATH ?? ""}` } });
-  return { code: r.status, stdout: r.stdout, stderr: r.stderr, calls: Number(readFileSync(count, "utf8").trim()) };
+  const starts = kind === "twice" ? readFileSync(times, "utf8").split("\n").filter(Boolean).map(Number) : [];
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, calls: Number(readFileSync(count, "utf8").trim()), starts };
 }
 
 describe("escape-rate CLI against GitLab's rate limit (GitLab #2249)", () => {
@@ -49,6 +51,9 @@ describe("escape-rate CLI against GitLab's rate limit (GitLab #2249)", () => {
     expect({ code: r.code, retries: r.stderr.match(/GitLab answered 429 \(rate limit\); retrying in \d+ s/g)?.length }).toEqual({ code: 0, retries: 2 });
     expect((JSON.parse(r.stdout) as { mergeCount: number }).mergeCount).toBe(7);
     expect(r.calls).toBeGreaterThan(3);
+    // GitLab #3507: paced a second apart; the slack is the stand-in's own start-up.
+    expect(r.starts).toHaveLength(r.calls);
+    expect(Math.min(...r.starts.slice(1).map((t, i) => t - r.starts[i]!))).toBeGreaterThan(700);
   });
 
   it("exits 1 with nothing reported, naming the request not fetched, when the limit does not clear", () => {

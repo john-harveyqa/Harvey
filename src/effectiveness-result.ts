@@ -62,6 +62,7 @@ import { HEURISTIC_CORPUS, measureHeuristicPrecision } from "./scan/heuristic-pr
 import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
 import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./m7-capacity-corpus.js";
 import { scoreM9Corpus } from "./scan/m9-corpus.js";
+import { scoreM8SuiteAbsenceCorpus } from "./m8-suite-absence-corpus.js";
 import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
 import { SEMANTIC_CORPUS } from "./scan/semantic-corpus.js";
@@ -616,7 +617,7 @@ function m1Observations(root: string, corpus: readonly CorpusEntry[], committed:
 }
 
 // ---------------------------------------------------------------------------------------------
-// Heuristic corpus (M1 tenant-scope, M7 code tier, M8 test intent) — pure detectors.
+// Heuristic corpus (M1 tenant-scope, M5 slop, M7 code tier, M8 test intent) — pure detectors.
 // ---------------------------------------------------------------------------------------------
 
 function heuristicObservations(root: string, gates: readonly ScoredGate[]): ScoredObservation[] {
@@ -624,6 +625,7 @@ function heuristicObservations(root: string, gates: readonly ScoredGate[]): Scor
   const gate = gates.find((g) => g.id === "validate-precision");
   const detectorsFor: Record<string, string> = {
     M1: "src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings + src/scan/client-supplied-tenant.ts#detectClientSuppliedTenantFindings",
+    M5: "src/detectors/slop.ts#detectSlopFindings",
     M7: "src/detectors/perf-code.ts#detectPerfCodeFindings",
     M8: "src/detectors/test-intent.ts#detectTestIntentFindings + src/detectors/vitest-intent.ts#detectVitestIntentFindings",
   };
@@ -657,6 +659,7 @@ function heuristicObservations(root: string, gates: readonly ScoredGate[]): Scor
       doesNotEstablish: [
         CORPUS_NOT_FIELD,
         ...(module === "M1" ? ["M1 mechanical recall — this is the tenant-scope/BOLA heuristic only; the mechanical corpus is M1/free/mechanical-corpus-committed-artifact"] : []),
+        ...(module === "M5" ? ["M5 dead-code or other static-detector recall — this is the slop detector only; see the other M5 rows"] : []),
         NOT_OTHER_TIERS,
         NOT_UNLISTED_PRODUCERS,
       ],
@@ -668,6 +671,7 @@ function heuristicObservations(root: string, gates: readonly ScoredGate[]): Scor
         limits: [
           CORPUS_NOT_FIELD_PLAIN,
           ...(module === "M1" ? ["It covers only the tenant-scope check of this module, not the rest of its rules."] : []),
+          ...(module === "M5" ? ["It covers only the checks for leftover and filler code in this module, not its other checks."] : []),
           NOT_OTHER_TIERS_PLAIN,
           NOT_UNLISTED_PRODUCERS_PLAIN,
         ],
@@ -1221,6 +1225,38 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     standIns: [],
     limits: ["It is a recording of a mutation-testing run, not a live run on your code.", "These findings carry no precision level of their own, so one was assigned from the confidence of each so it could be scored.", "It does not measure whether deleting code goes unnoticed; that has its own row.", NOT_OTHER_TIERS_PLAIN],
   }));
+  for (const tier of ["free", "connected"] as const) {
+    const suite = scoreM8SuiteAbsenceCorpus(tier, corpus);
+    observations.push(observe({
+      id: `M8/${tier}/${suite.id}`,
+      module: "M8",
+      tier,
+      observation: `planted project trees under src/scan/__fixtures__/m8-suite-absence/${tier} run through the suite-absence decision of a single package and of a workspace member`,
+      rows: suite.rows,
+      provenance: { producer: suite.producer, tool: suite.tool, inputs: suite.inputs, command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json", cadence: VERIFY_CADENCE },
+      pairing: { pairs: suite.pairs },
+      doesNotEstablish: [
+        "field precision or recall: each planted tree is one case, not every catalogued false-alarm shape of this check has a lookalike here, and the rates are properties of the answer key's positive:negative ratio",
+        `${tier === "free" ? "a runner configuration naming its own test files is planted only as a workspace member, and tests in a test/ or tests/ folder without a .test or .spec suffix are not planted here" : "tests in a test/ or tests/ folder without a .test or .spec suffix are planted only as a workspace member, and a runner configuration naming its own test files is not planted here"}; as a single package either layout is wrongly reported as having no test suite (a known defect)`,
+        "the root-workspace and child-workspace guards of src/cli/mutation-scan.ts and its census walk, which are not run here, so neither the guards nor that a full run reaches the decision is tried",
+        "a target with a Stryker configuration — no planted tree holds one",
+        NOT_OTHER_TIERS,
+      ],
+      plain: {
+      measured: "Planted projects with no automated tests, and harmless lookalikes that have them, run through Harvey's check for a missing test suite.",
+      source: `Calculated by running the check over fixed example projects. ${plainCadence({ kind: "verify" })}`,
+      change: DETECTOR_CHANGE,
+      standIns: [],
+      limits: [
+        "It is not a rate for real repositories: the example projects include harmless lookalikes for only some of the known false-alarm shapes, so these rates reflect how the examples were built.",
+        `${tier === "free" ? "A project whose tests are named only by the test tool's settings is tried here only as one package of a larger repository, and one whose tests sit in a folder named test or tests, in files without the usual test or spec name ending, is not tried here." : "A project whose tests sit in a folder named test or tests, in files without the usual test or spec name ending, is tried here only as one package of a larger repository, and one whose tests are named only by the test tool's settings is not tried here."} As a single project, either layout is still wrongly reported as having no test suite. This is a known defect, to be fixed separately.`,
+        "The checks for tests kept at the top of a repository of several packages, or in the packages under it, are not tried here, and no whole scan is run.",
+        "No example project holds the settings file of a mutation testing tool.",
+        NOT_OTHER_TIERS_PLAIN,
+      ],
+      },
+    }));
+  }
   const stubRows = m8StubCheckRows(corpus);
   observations.push({
     state: "scored-by-venue",

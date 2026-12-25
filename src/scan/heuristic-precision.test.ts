@@ -23,7 +23,7 @@ describe("heuristic precision gate (#823/#896)", () => {
   it("measures every scored module at 100% corpus precision and recall", () => {
     // Pinned, not derived: a module silently dropping out of the corpus would otherwise leave the
     // remaining ones at 100% and read as a clean gate (#896 added M1 tenant-scope).
-    expect(matrix.modules.map((m) => m.module).sort()).toEqual(["M1", "M7", "M8"]);
+    expect(matrix.modules.map((m) => m.module).sort()).toEqual(["M1", "M5", "M7", "M8"]);
     for (const m of matrix.modules) {
       expect.soft(m.precision, `${m.module} precision`).toBe(1);
       expect.soft(m.recall, `${m.module} recall`).toBe(1);

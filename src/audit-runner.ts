@@ -302,9 +302,8 @@ export interface RunContext {
   // child's inherited environment, so the M10 live tier can point pii-classify at a different
   // SUPABASE_DB_URL per enumerated project; absent ⇒ the child inherits the parent env unchanged.
   // `stderr` (#1109): the child's error stream, kept SEPARATE from `output` because several probes
-  // parse stdout as JSON. It is where quality-scan reports the jscpd/knip scope counts M4 and M5
-  // need to state what they examined — the real runner always supplies it; a test double that does
-  // not is telling those probes their tool printed no scope summary, which they report as such.
+  // parse stdout as JSON. It is a log: what a child examined is read from a file the child writes
+  // (quality-scan's --counts-out), not from here.
   exec: (command: string, args: string[], opts?: {
     env?: Record<string, string>;
     cwd?: string;

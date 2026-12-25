@@ -1,9 +1,10 @@
 import React from "react";
 import { useState } from "react";
+import type { Theme } from "./theme";
 
 // Classic-transform JSX pragma: React has no textual reference here even though it's required
 // by the compiler under the classic transform. useState IS referenced below.
-export function Widget() {
+export function Widget({ theme }: { theme?: Theme }) {
   const [count, setCount] = useState(0);
-  return <div onClick={() => setCount(count + 1)}>{count}</div>;
+  return <div className={theme} onClick={() => setCount(count + 1)}>{count}</div>;
 }

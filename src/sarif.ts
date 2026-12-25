@@ -34,7 +34,7 @@ import type { ReadinessBuiltBundleDeliveryV1 } from "./audit-built-bundle-delive
 import { parseReadinessBuiltBundleAssessmentV1 } from "./audit-readiness-bundles.js";
 import { readinessDependencyPrefetchSummary, readinessStageOutputNote } from "./audit-readiness-receipts.js";
 import { BUILT_BUNDLE_SCAN_LIMITS } from "./scan/built-bundle-secrets.js";
-import { semanticFindingIdentity, validateReadinessDiffV1, type FindingIdentityOptions } from "./audit-diff.js";
+import { FINDING_IDENTITY_VERSION, semanticFindingIdentity, validateReadinessDiffV1, type FindingIdentityOptions } from "./audit-diff.js";
 import type { AuditContext, BaselineSummary, CoverageRow, Finding, FindingsDocument, FindingsValidationContext, Severity } from "./findings.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 import { assertsFinding, COVERAGE_PRESENTATIONS, coveragePresentation, isCoverageRow } from "./coverage-presentation.mjs";
@@ -330,10 +330,18 @@ function configuredBundleBounds(member: ReadinessBuiltBundleDocumentV1, readines
   };
 }
 
+const SUPERSEDED_IDENTITY_VERSION = 2;
+const SEMANTIC_KEY = `harveySemanticIdentity/v${FINDING_IDENTITY_VERSION}`;
+const OCCURRENCE_KEY = `harveyOccurrence/v${FINDING_IDENTITY_VERSION}`;
+/** One result whose fingerprints differ between the superseded identity version and the current one. */
+type IdentityChange = { location: string } & Record<string, string>;
+
 function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" | "caseSensitive">) {
   const rules = new Map<string, SarifRule>();
   const nonFileLocations: string[] = [];
   const occurrences = new Map<string, number>();
+  const supersededOccurrences = new Map<string, number>();
+  const identityChanges: IdentityChange[] = [];
 
   const results = prepareFindings(findings).map((f) => {
     const notAssessed = notAssessedCwe(f);
@@ -345,6 +353,18 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
     const semantic = semanticFindingIdentity(f, { root: opts.baseUri, caseSensitive: opts.caseSensitive });
     const occurrence = (occurrences.get(semantic) ?? 0) + 1;
     occurrences.set(semantic, occurrence);
+    // GitLab #1471: what version 2 printed for this result, so a consumer holding version-2 fingerprints can carry them over.
+    // Computed for every result: a location with no backslash can resolve through a link to a name that holds one.
+    const superseded = semanticFindingIdentity(f, { root: opts.baseUri, caseSensitive: opts.caseSensitive, identityVersion: 2 });
+    const supersededOccurrence = (supersededOccurrences.get(superseded) ?? 0) + 1;
+    supersededOccurrences.set(superseded, supersededOccurrence);
+    if (superseded !== semantic || supersededOccurrence !== occurrence) {
+      identityChanges.push({
+        location: f.location,
+        [`harveySemanticIdentity/v${SUPERSEDED_IDENTITY_VERSION}`]: superseded, [`harveyOccurrence/v${SUPERSEDED_IDENTITY_VERSION}`]: `${superseded}:${supersededOccurrence}`,
+        [SEMANTIC_KEY]: semantic, [OCCURRENCE_KEY]: `${semantic}:${occurrence}`,
+      });
+    }
     if (!rules.has(ruleId)) {
       rules.set(ruleId, {
         id: ruleId,
@@ -429,8 +449,8 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
           }
         : {}),
       partialFingerprints: {
-        "harveySemanticIdentity/v2": semantic,
-        "harveyOccurrence/v2": `${semantic}:${occurrence}`,
+        [SEMANTIC_KEY]: semantic,
+        [OCCURRENCE_KEY]: `${semantic}:${occurrence}`,
       },
       properties: {
         harveyId: f.id,
@@ -459,7 +479,7 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
     };
   });
 
-  return { rules: [...rules.values()], nonFileLocations, results };
+  return { rules: [...rules.values()], nonFileLocations, results, identityChanges };
 }
 
 const jsonValue = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
@@ -519,7 +539,7 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
   const builtBundle = sarifBuiltBundle(opts);
   const associations = reconcileReadinessBuiltBundleFindingsV1(builtBundle, findings, opts.readiness);
   const mapped = findingResults(findings, opts);
-  const { rules, nonFileLocations } = mapped;
+  const { rules, nonFileLocations, identityChanges } = mapped;
   const results: object[] = mapped.results;
   for (const { findingIndex, ...association } of associations) {
     const result = mapped.results[findingIndex]!;
@@ -567,7 +587,14 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
         harveyBuiltBundleSource: builtBundle.source,
         harveyBuiltBundleConfiguredBounds: configuredBundleBounds(builtBundle, readiness),
         ...(opts.readinessDiff !== undefined ? { harveyReadinessDiff: validateReadinessDiffV1(opts.readinessDiff, readiness) } : {}),
-        harveyIdentitySchema: "semantic-occurrence/v2",
+        harveyIdentitySchema: `semantic-occurrence/v${FINDING_IDENTITY_VERSION}`,
+        // GitLab #1471: the map from the version-2 fingerprints to these. A result it does not list has the same values under both.
+        harveyIdentityMigrationMap: {
+          from: `semantic-occurrence/v${SUPERSEDED_IDENTITY_VERSION}`,
+          to: `semantic-occurrence/v${FINDING_IDENTITY_VERSION}`,
+          rule: "Version 2 read a backslash in a file path as a folder separator, so a file named with a backslash shared a fingerprint with the file at the path the rewrite gave. Version 3 reads a backslash as part of the file name unless the path or its root is a Windows drive or UNC path. Every result not listed under `changed` has the same semantic and occurrence values under both versions.",
+          changed: identityChanges,
+        },
         harveyIdentityMigration: "Legacy taxonomy/location fingerprints require explicit reviewed mapping; identity changes are not source regressions or resolutions.",
         ...(opts.auditContext ? { harveyAuditContext: opts.auditContext } : {}),
         ...(opts.baseline ? { harveyBaseline: opts.baseline } : {}),

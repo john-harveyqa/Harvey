@@ -21,7 +21,7 @@ import { readEntriesSafe } from "./fs-walk.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { executeJourneyRun } from "./journey-run.js";
 import { parseJourneyRunAuthorizationV1, sha256Text, validateJourneyRunArtifactV1, type JourneyRunArtifactV1 } from "./journey-run-schema.js";
-import { serializeJourneyInventoryV1 } from "./journey-schema.js";
+import { serializeJourneyInventoryV2 } from "./journey-schema.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURES = join(REPO_ROOT, "src", "__fixtures__", "journey-run");
@@ -80,7 +80,7 @@ async function runFixture(fixture: string) {
   const out = mkdtempSync(join(tmpdir(), "hjr-out-"));
   temporary.push(out);
   const inventory = discoverJourneyInventory(target);
-  const inventoryText = serializeJourneyInventoryV1(inventory);
+  const inventoryText = serializeJourneyInventoryV2(inventory);
   const authorization = parseJourneyRunAuthorizationV1({
     schemaVersion: 1, inventorySha256: sha256Text(inventoryText),
     taskAuthorizations: inventory.suites.map((suite) => ({ suiteId: suite.id, effect: "local-browser-run", source: "Harvey-owned fixture under src/__fixtures__/journey-run", reason: "loopback-only fixture; no network origin is contacted", falsifier: "the fixture declares a non-loopback origin" })),

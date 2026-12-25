@@ -22,10 +22,10 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { CAPACITY_EVIDENCE_SCHEMA, capacityBudgetDirection, type CapacityNotAssessedRecord, type CapacityVerdict, type CapacityVerdictRow } from "./capacity-artifact.js";
-import { CapacityAdmissionError, CapacityContractError, admitCapacityContract, parseCapacityContract } from "./capacity-contract.js";
-import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, buildPassArtifact, passLabel, type PassArtifact, type RecordedPass } from "./audit-pass-artifact.js";
+import { CapacityAdmissionError, CapacityContractError, admitCapacityContract, parseCapacityContract, type CapacityPhase } from "./capacity-contract.js";
+import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, buildPassArtifact, passLabel, type PassArtifact, type RecordedPass, shownTimestamp } from "./audit-pass-artifact.js";
 import type { AbsorbedResult, Finding } from "./findings.js";
-import { credentialSecretsFromUrl, redactSecrets, routeCredentialSecrets } from "./secret-redact.js";
+import { credentialSecretsFromUrl, redactConfiguredSecrets, redactSecrets, routeCredentialSecrets } from "./secret-redact.js";
 import { stripTerminalControls } from "./terminal-text.js";
 
 /** The name the M7 runner looks for in the M7 pass slot. */
@@ -173,7 +173,8 @@ export function parseCapacityEvidence(value: unknown): CapacityEvidenceDocument 
 
   return {
     schema: CAPACITY_EVIDENCE_SCHEMA,
-    generatedAt,
+    // GitLab#3551: every text built from this document carries the parsed time, never the stored string.
+    generatedAt: shownTimestamp(generatedAt),
     target: { origin: text(root.contract.target.origin, "contract.target.origin"), environment: text(root.contract.target.environment, "contract.target.environment") },
     contractVersion: count(root.contract.version, "contract.version"),
     attempted: count(root.scheduler.attempted, "scheduler.attempted"),
@@ -222,7 +223,7 @@ function readBounded(path: string, name: string): Buffer {
  * raw file it names, byte for byte the one whose digest it records. A raw file that was replaced or
  * cut short after the run is a different run's evidence beside this one's verdicts, so it is refused.
  */
-export function readCapacityEvidenceDirectory(dir: string): { readonly document: CapacityEvidenceDocument; readonly evidenceSha256: string } {
+export function readCapacityEvidenceDirectory(dir: string): { readonly document: CapacityEvidenceDocument; readonly evidenceSha256: string; readonly secrets: readonly string[] } {
   const bytes = readBounded(join(dir, "evidence.json"), "evidence.json");
   let parsed: unknown;
   try {
@@ -244,7 +245,9 @@ export function readCapacityEvidenceDirectory(dir: string): { readonly document:
       return reject(`${artifact.name} is not the file evidence.json records (its size or SHA-256 digest differs), so the verdicts are not bound to the raw evidence beside them`);
     }
   }
-  return { document, evidenceSha256: createHash("sha256").update(bytes).digest("hex") };
+  // GitLab#3551 (333-S1-1): the values to hide are read from the file as written. The document drops or rewrites text
+  // (the time, a route's own fields), and a credential written there can stand bare in a text that is delivered.
+  return { document, evidenceSha256: createHash("sha256").update(bytes).digest("hex"), secrets: urlSecrets(parsed) };
 }
 
 interface MetricText {
@@ -282,7 +285,7 @@ const METRIC_TEXT: Readonly<Record<string, MetricText>> = {
   "plan.executionMs": { label: "executed plan time", unit: " ms", impact: "This allowlisted query, executed under EXPLAIN ANALYZE, took longer than the engagement contract allows.", fix: "Read the plan shape in plans.json for a sequential scan or a sort an index would remove." },
 };
 
-const metricText = (metric: string): MetricText => METRIC_TEXT[metric] ?? {
+const metricText = (metric: string): MetricText => (Object.hasOwn(METRIC_TEXT, metric) ? METRIC_TEXT[metric] : undefined) ?? {
   label: metric,
   unit: "",
   impact: "This measurement is outside the budget the engagement contract states for it.",
@@ -322,24 +325,165 @@ function urlSecrets(value: unknown): string[] {
   return [...found];
 }
 
-function redactFinding(finding: Finding, secrets: readonly string[]): Finding {
-  const scrub = (value: string): string => redactSecrets(value, secrets);
-  return {
-    ...finding,
-    title: scrub(finding.title),
-    location: scrub(finding.location),
-    evidence: scrub(finding.evidence),
-    impact: scrub(finding.impact),
-    fix: scrub(finding.fix),
-    ...(finding.absorbed === undefined ? {} : { absorbed: finding.absorbed.map((entry) => ({ ...entry, ruleId: scrub(entry.ruleId), location: scrub(entry.location), reason: scrub(entry.reason) })) }),
-  };
+// GitLab#2192: the credential-word rule reads across the join of two texts, so on a composed text a route ending in a
+// credential word (`/resetPassword`) hid Harvey's own next word: `GET /resetPassword [REDACTED]: ...`. A text for a
+// finding is therefore composed as pieces that say who wrote them, and what a rule hides is applied to the document's
+// pieces only. Every piece is the document's unless it is marked as Harvey's, so a value nobody classified is redacted.
+interface Piece {
+  readonly text: string;
+  readonly harvey: boolean;
+}
+type Text = readonly Piece[];
+
+const harvey = (text: string): Text => [{ text, harvey: true }];
+const fromDocument = (text: string): Text => [{ text, harvey: false }];
+/** The literal parts of the template are Harvey's wording; an interpolated string or number is the document's. */
+const compose = (wording: TemplateStringsArray, ...values: readonly (string | number | Text)[]): Text =>
+  wording.flatMap((part, index) => {
+    const value = values[index];
+    return [...harvey(part), ...(value === undefined ? [] : typeof value === "object" ? value : fromDocument(String(value)))];
+  });
+const joinTexts = (texts: readonly Text[], separator: string): Text => texts.flatMap((text, index) => (index === 0 ? text : [...harvey(separator), ...text]));
+
+// Fixed wordings Harvey's own code writes into strings this file is handed: the phase that ends a verdict's subject
+// (capacity-artifact.ts) or the refusal of a duplicated budget (capacity-contract.ts), the bracket that ends the subject of
+// a hot query whose plan was not executed (capacity-artifact.ts), and the tag that opens a provenance.
+const PHASES: Readonly<Record<CapacityPhase, true>> = { warmup: true, measure: true };
+const endingInOneOf = (text: string, endings: readonly string[]): Text => {
+  const ending = endings.find((candidate) => text.endsWith(candidate)) ?? "";
+  return [...fromDocument(text.slice(0, text.length - ending.length)), ...harvey(ending)];
+};
+const SUBJECT_ENDINGS = [...Object.keys(PHASES), "EXPLAIN ANALYZE"].map((ending) => ` (${ending})`);
+const subjectText = (subject: string): Text => endingInOneOf(clean(subject), SUBJECT_ENDINGS);
+const provenanceText = (provenance: string): Text => {
+  const text = sentence(clean(provenance));
+  const tag = /^(?:MEASURED|TRIED|ASSUMED): /.exec(text)?.[0] ?? "";
+  return [...harvey(tag), ...fromDocument(text.slice(tag.length))];
+};
+
+/**
+ * Marks the characters of `text` that `redacted` shows wherever its shown runs can lie: a run that fits in more than one
+ * place counts as shown only where every placement agrees. Undefined when `redacted` is not `text` with stretches replaced.
+ * redactSecrets writes the `#` of an http URL as `?`, so the two are read alike.
+ */
+function shownCharacters(text: string, redacted: string): Uint8Array | undefined {
+  const shown = new Uint8Array(text.length);
+  if (redacted === text) return shown.fill(1);
+  const whole = text.replaceAll("#", "?");
+  const runs = redacted.replaceAll("#", "?").split("[REDACTED]");
+  const last = runs.length - 1;
+  if (last === 0 || !whole.startsWith(runs[0]!) || !whole.endsWith(runs[last]!)) return undefined;
+  const earliest = [0];
+  let from = runs[0]!.length;
+  for (const run of runs.slice(1, last)) {
+    const at = findRun(whole, run, from, 1);
+    if (at < 0) return undefined;
+    earliest.push(at);
+    from = at + run.length;
+  }
+  let to = whole.length - runs[last]!.length;
+  if (to < from) return undefined;
+  shown.fill(1, to);
+  shown.fill(1, 0, runs[0]!.length);
+  for (let index = last - 1; index > 0; index--) {
+    const run = runs[index]!;
+    const at = findRun(whole, run, to, -1);
+    shown.fill(1, at, earliest[index]! + run.length);
+    to = at;
+  }
+  return shown;
+}
+
+/**
+ * Where `run` starts, reading `text` from the boundary `from` forward (1) or back (-1) to its first occurrence, or -1.
+ * Knuth-Morris-Pratt, so each placement above reads the text once: indexOf and lastIndexOf compare a long repetitive run
+ * again from each start, which is quadratic when a hidden stretch repeats it (review 335-S1-1).
+ */
+function findRun(text: string, run: string, from: number, step: 1 | -1): number {
+  if (run.length === 0) return from;
+  const first = step === 1 ? 0 : run.length - 1;
+  const border = new Int32Array(run.length);
+  for (let index = 1, matched = 0; index < run.length; index++) {
+    const unit = run.charCodeAt(first + step * index);
+    while (matched > 0 && unit !== run.charCodeAt(first + step * matched)) matched = border[matched - 1]!;
+    if (unit === run.charCodeAt(first + step * matched)) matched++;
+    border[index] = matched;
+  }
+  for (let at = step === 1 ? from : from - 1, matched = 0; at >= 0 && at < text.length; at += step) {
+    const unit = text.charCodeAt(at);
+    while (matched > 0 && unit !== run.charCodeAt(first + step * matched)) matched = border[matched - 1]!;
+    if (unit === run.charCodeAt(first + step * matched)) matched++;
+    if (matched === run.length) return step === 1 ? at + 1 - run.length : at;
+  }
+  return -1;
+}
+
+/** The shortest value redactSecrets hides wherever it recurs in a text. */
+const MIN_REPEATED_VALUE = 8;
+
+/**
+ * `text` as a finding prints it. A character from the document prints only when redactSecrets shows it both in the
+ * composed text and in its piece read alone, so nothing it hid in the composed text is released. Harvey's wording prints,
+ * except where it spells out a credential value the document carries and redactSecrets hid it.
+ */
+function redactText(text: Text, secrets: readonly string[]): string {
+  const whole = text.map((piece) => piece.text).join("");
+  const composed = redactSecrets(whole, secrets);
+  const shown = shownCharacters(whole, composed);
+  if (shown === undefined) return composed;
+
+  let differs = false;
+  const read = new Map<string, Uint8Array>();
+  const values = new Set(secrets);
+  const print = Uint8Array.from(shown);
+  let at = 0;
+  for (const piece of text) {
+    if (piece.harvey) {
+      if (shown.subarray(at, at + piece.text.length).includes(0)) differs = true;
+    } else {
+      let alone = read.get(piece.text);
+      if (alone === undefined) read.set(piece.text, (alone = shownCharacters(piece.text, redactSecrets(piece.text, secrets)) ?? new Uint8Array(piece.text.length)));
+      for (let index = 0; index < piece.text.length; index++) {
+        if (shown[at + index] && !alone[index]) {
+          print[at + index] = 0;
+          differs = true;
+        }
+      }
+      for (const [hidden, printed] of runsOf(piece.text, print.subarray(at, at + piece.text.length))) {
+        if (printed) continue;
+        for (const value of [hidden, ...hidden.split(/[\s"'`,;:=&?#]+/)]) if (value.length >= MIN_REPEATED_VALUE) values.add(value);
+      }
+    }
+    at += piece.text.length;
+  }
+  if (!differs) return composed;
+
+  const withoutValues = shownCharacters(whole, redactConfiguredSecrets(whole, [...values]));
+  at = 0;
+  for (const piece of text) {
+    if (piece.harvey) for (let index = at; index < at + piece.text.length; index++) if (withoutValues?.[index]) print[index] = 1;
+    at += piece.text.length;
+  }
+  return runsOf(whole, print).map(([run, printed]) => (printed ? run : "[REDACTED]")).join("");
+}
+
+/** `text` cut where `marks` changes, each run with its mark. */
+function runsOf(text: string, marks: Uint8Array): [run: string, mark: number][] {
+  const runs: [string, number][] = [];
+  for (let from = 0, to = 0; from < text.length; from = to) {
+    while (to < text.length && marks[to] === marks[from]) to++;
+    runs.push([text.slice(from, to), marks[from]!]);
+  }
+  return runs;
 }
 const sentence = (value: string): string => (/[.!?]$/.test(value) ? value : `${value}.`);
 
-const rowName = (row: CapacityVerdictRow): string => `${clean(row.subject)}: ${metricText(row.metric).label}`;
-const measured = (row: CapacityVerdictRow): string => {
-  const { unit } = metricText(row.metric);
-  return `observed ${shown(row.observed!)}${unit} against the contract's ${shown(row.budget!)}${unit} (${row.budgetSource!})`;
+// A metric with no wording of its own is printed under the name the document gives it.
+const labelText = (metric: string): Text => (Object.hasOwn(METRIC_TEXT, metric) ? harvey : fromDocument)(metricText(metric).label);
+const rowName = (row: CapacityVerdictRow): Text => compose`${subjectText(row.subject)}: ${labelText(row.metric)}`;
+const measured = (row: CapacityVerdictRow): Text => {
+  const unit = harvey(metricText(row.metric).unit);
+  return compose`observed ${shown(row.observed!)}${unit} against the contract's ${shown(row.budget!)}${unit} (${row.budgetSource!})`;
 };
 
 /**
@@ -378,9 +522,9 @@ type Member =
   | { readonly kind: "record"; readonly record: CapacityNotAssessedRecord };
 
 const memberReason = (member: Member): string => (member.kind === "row" ? member.row.reason! : member.record.reason);
-const absorbedMember = (member: Member, id: string): AbsorbedResult => member.kind === "row"
-  ? { ruleId: member.row.metric, location: clean(member.row.subject), disposition: "deduped", reason: `Not assessed, for the reason ${id} states; counted and listed there.`, by: CONVERTER }
-  : { ruleId: "not-assessed-record", location: clean(member.record.subject), disposition: "deduped", reason: `The collector's record of why it observed nothing; its provenance and what would change it are in ${id}.`, by: CONVERTER };
+const absorbedMember = (member: Member, id: string, print: (text: Text) => string): AbsorbedResult => member.kind === "row"
+  ? { ruleId: print(fromDocument(member.row.metric)), location: print(subjectText(member.row.subject)), disposition: "deduped", reason: print(harvey(`Not assessed, for the reason ${id} states; counted and listed there.`)), by: CONVERTER }
+  : { ruleId: "not-assessed-record", location: print(subjectText(member.record.subject)), disposition: "deduped", reason: print(harvey(`The collector's record of why it observed nothing; its provenance and what would change it are in ${id}.`)), by: CONVERTER };
 
 /** How many of each thing the document held and where each went. Printed by the CLI and summarized on the M7 row. */
 interface CapacityConversionCounts {
@@ -401,12 +545,14 @@ interface CapacityConversionCounts {
  *   a within-budget row is listed on the scope row (M7CAP-SCOPE-00) and declared there with the
  *     `within-budget` disposition, which the report's raw occurrence accounting names as such.
  */
-export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evidenceSha256: string): { readonly findings: Finding[]; readonly counts: CapacityConversionCounts } {
+export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evidenceSha256: string, sourceSecrets: readonly string[]): { readonly findings: Finding[]; readonly counts: CapacityConversionCounts } {
   const received = document.verdicts.length + document.notAssessed.length;
   const intake = (fromResult: boolean): Finding["intake"] => ({ producer: INTAKE_PRODUCER, batch: evidenceSha256, received, fromResult });
+  const secrets = [...new Set([...sourceSecrets, ...urlSecrets(document)])];
+  const print = (text: Text): string => redactText(text, secrets);
   const origin = clean(document.target.origin);
-  const source = `Capacity evidence ${evidenceSha256.slice(0, 12)}, measured ${document.generatedAt} against ${origin}.`;
-  const base = { status: "Open", category: "Performance", location: origin } as const;
+  const source = compose`Capacity evidence ${evidenceSha256.slice(0, 12)}, measured ${document.generatedAt} against ${origin}.`;
+  const base = { status: "Open", category: "Performance", location: print(fromDocument(origin)) } as const;
 
   const over = document.verdicts.filter((row) => row.verdict === "over-budget");
   const within = document.verdicts.filter((row) => row.verdict === "within-budget");
@@ -417,14 +563,14 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
     return {
       ...base,
       id: `M7CAP-${padded(index)}`,
-      title: `${rowName(row)} over the contract's budget`,
+      title: print(compose`${rowName(row)} over the contract's budget`),
       severity: "Perf",
       confidence: "Confirmed",
       taxonomy: "M7 — Capacity budget exceeded",
-      location: `${clean(row.subject)} at ${origin}`,
-      evidence: `Over the budget the engagement contract states: ${measured(row)}.${row.reason === null ? "" : ` ${sentence(clean(row.reason))}`} ${source}`,
-      impact,
-      fix,
+      location: print(compose`${subjectText(row.subject)} at ${origin}`),
+      evidence: print(compose`Over the budget the engagement contract states: ${measured(row)}.${row.reason === null ? "" : compose` ${sentence(clean(row.reason))}`} ${source}`),
+      impact: print(harvey(impact)),
+      fix: print(harvey(fix)),
       // Value scales with the overage (overBudgetValue). The measurement shows where the budget is
       // exceeded and not the cause, so ease and safety sit at the midpoint, by rule.
       value: overBudgetValue(row.metric, row.observed!, row.budget!),
@@ -442,12 +588,12 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
     const rows = group.flatMap((member) => (member.kind === "row" ? [member.row] : []));
     const records = group.flatMap((member) => (member.kind === "record" ? [member.record] : []));
     const listed = rows.map((row) => {
-      const { unit } = metricText(row.metric);
-      const seen = row.observed === null ? "nothing observed" : `observed ${shown(row.observed)}${unit}`;
-      const stated = row.budget === null ? "no budget stated" : `budget ${shown(row.budget)}${unit}`;
-      return `${rowName(row)} (${seen}; ${stated})`;
+      const unit = harvey(metricText(row.metric).unit);
+      const seen = row.observed === null ? harvey("nothing observed") : compose`observed ${shown(row.observed)}${unit}`;
+      const stated = row.budget === null ? harvey("no budget stated") : compose`budget ${shown(row.budget)}${unit}`;
+      return compose`${rowName(row)} (${seen}; ${stated})`;
     });
-    const provenance = records.map((record) => `${clean(record.subject)}: ${sentence(clean(record.provenance))} What would change this: ${sentence(clean(record.falsifier))}`);
+    const provenance = records.map((record) => compose`${subjectText(record.subject)}: ${provenanceText(record.provenance)} What would change this: ${sentence(clean(record.falsifier))}`);
     // Each member is classed by what it measured (GitLab #3037): a row with no stated budget and a record the collector wrote
     // for a contract term left null are scope the contract left out; a row that has a budget and no verdict, and a record of
     // an observer, trace or plan that did not deliver, are measurements that did not happen. One such member makes the
@@ -458,25 +604,25 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
       ...base,
       id,
       ...(groupClass ? { coverageClass: groupClass } : {}),
-      title: rows.length > 0 ? `${rows.length} capacity measurement(s) carry no verdict` : `Capacity collector observed nothing: ${clean(records[0]!.subject)}`,
+      title: print(rows.length > 0 ? compose`${rows.length} capacity measurement(s) carry no verdict` : compose`Capacity collector observed nothing: ${subjectText(records[0]!.subject)}`),
       severity: "Info",
       confidence: "N/A",
       taxonomy: "M7 — Capacity not assessed",
-      evidence: [
-        `Not assessed, which is not a result within budget: ${sentence(clean(reason))}`,
-        ...(listed.length > 0 ? [`Measurements (${listed.length}): ${listed.join("; ")}.`] : []),
+      evidence: print(joinTexts([
+        compose`Not assessed, which is not a result within budget: ${sentence(clean(reason))}`,
+        ...(listed.length > 0 ? [compose`Measurements (${listed.length}): ${joinTexts(listed, "; ")}.`] : []),
         ...provenance,
         source,
-      ].join(" "),
-      impact: "These capacity measurements were not compared with a budget on this engagement. An observed value listed above is a measurement without a verdict.",
-      fix: records.length > 0
-        ? records.map((record) => sentence(clean(record.falsifier))).join(" ")
-        : "State a budget for these metrics in the engagement contract, or make the evidence they need available, then run capacity-scan again.",
+      ], " ")),
+      impact: print(harvey("These capacity measurements were not compared with a budget on this engagement. An observed value listed above is a measurement without a verdict.")),
+      fix: print(records.length > 0
+        ? joinTexts(records.map((record) => fromDocument(sentence(clean(record.falsifier)))), " ")
+        : harvey("State a budget for these metrics in the engagement contract, or make the evidence they need available, then run capacity-scan again.")),
       value: 2,
       ease: 3,
       safety: 5,
       intake: intake(true),
-      ...(group.length > 1 ? { absorbed: group.slice(1).map((member) => absorbedMember(member, id)) } : {}),
+      ...(group.length > 1 ? { absorbed: group.slice(1).map((member) => absorbedMember(member, id, print)) } : {}),
     };
   });
 
@@ -485,27 +631,27 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
     id: CAPACITY_SCOPE_ID,
     // States what the run covered; nothing was left out by it.
     coverageClass: "method-limit",
-    title: `Capacity run: ${document.verdicts.length} measurement(s) compared with the engagement contract`,
+    title: print(compose`Capacity run: ${document.verdicts.length} measurement(s) compared with the engagement contract`),
     severity: "Info",
     confidence: "N/A",
     taxonomy: "M7 — Capacity evidence scope",
-    evidence: [
-      `This row records what the capacity run covered; it is not a finding. ${document.attempted} request(s) were sent under a version ${document.contractVersion} engagement contract (${clean(document.target.environment)} environment; the run ended on ${clean(document.stopReason)}).`,
-      "A measurement is compared only with a number the contract states; there is no built-in threshold.",
-      `Over budget: ${over.length}${overFindings.length > 0 ? ` (${overFindings.map((finding) => finding.id).join(", ")})` : ""}.`,
-      `Within budget: ${within.length}${within.length > 0 ? ` — ${within.map((row) => `${rowName(row)}, ${measured(row)}`).join("; ")}` : ""}.`,
+    evidence: print(joinTexts([
+      compose`This row records what the capacity run covered; it is not a finding. ${document.attempted} request(s) were sent under a version ${document.contractVersion} engagement contract (${clean(document.target.environment)} environment; the run ended on ${clean(document.stopReason)}).`,
+      harvey("A measurement is compared only with a number the contract states; there is no built-in threshold."),
+      compose`Over budget: ${over.length}${overFindings.length > 0 ? compose` (${overFindings.map((finding) => finding.id).join(", ")})` : ""}.`,
+      compose`Within budget: ${within.length}${within.length > 0 ? compose` — ${joinTexts(within.map((row) => compose`${rowName(row)}, ${measured(row)}`), "; ")}` : ""}.`,
       // GitLab#3165: those measurements are reported, with their own class, by the rows named here; this row only counts them.
-      `Without a verdict, each reported in its own row: ${unassessed.length} measurement(s) and ${document.notAssessed.length} collector record(s)${disclosures.length > 0 ? ` (${disclosures.map((finding) => finding.id).join(", ")})` : ""}.`,
+      compose`Without a verdict, each reported in its own row: ${unassessed.length} measurement(s) and ${document.notAssessed.length} collector record(s)${disclosures.length > 0 ? compose` (${disclosures.map((finding) => finding.id).join(", ")})` : ""}.`,
       source,
-    ].join(" "),
-    impact: "Sets the reach of the capacity verdicts in this report: they hold for the routes, the load and the budgets of this one contract, measured once.",
-    fix: "No action for this row. To widen what is judged, state more budgets or evidence terms in the engagement contract and run capacity-scan again.",
+    ], " ")),
+    impact: print(harvey("Sets the reach of the capacity verdicts in this report: they hold for the routes, the load and the budgets of this one contract, measured once.")),
+    fix: print(harvey("No action for this row. To widen what is judged, state more budgets or evidence terms in the engagement contract and run capacity-scan again.")),
     value: 1,
     ease: 3,
     safety: 5,
     intake: intake(false),
     ...(within.length > 0
-      ? { absorbed: within.map((row): AbsorbedResult => ({ ruleId: row.metric, location: clean(row.subject), disposition: "within-budget", reason: `Within the contract's budget: ${measured(row)}. Listed on ${CAPACITY_SCOPE_ID}, not raised as a finding.`, by: CONVERTER })) }
+      ? { absorbed: within.map((row): AbsorbedResult => ({ ruleId: print(fromDocument(row.metric)), location: print(subjectText(row.subject)), disposition: "within-budget", reason: print(compose`Within the contract's budget: ${measured(row)}. Listed on ${harvey(CAPACITY_SCOPE_ID)}, not raised as a finding.`), by: CONVERTER })) }
       : {}),
   };
 
@@ -513,9 +659,8 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
   // The same recount the conservation ledger makes at assembly, made here so a converter that loses a row fails where it lost it.
   const carried = findings.reduce((sum, finding) => sum + (finding.intake?.fromResult ? 1 : 0) + (finding.absorbed?.length ?? 0), 0);
   if (carried !== received) throw new Error(`capacity conversion accounts for ${carried} of ${received} verdict rows and not-assessed records`);
-  const secrets = urlSecrets(document);
   return {
-    findings: findings.map((finding) => redactFinding(finding, secrets)),
+    findings,
     counts: { received, verdictRows: document.verdicts.length, notAssessedRecords: document.notAssessed.length, overBudget: over.length, withinBudget: within.length, notAssessedRows: unassessed.length, disclosures: disclosures.length },
   };
 }
@@ -525,24 +670,25 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
  * its reason, never a clean result. `secrets` are the credentials of the input the reason quotes.
  */
 export function capacityUnavailableFinding(reason: string, provenance: string, falsifier: string, secrets: readonly string[] = []): Finding {
-  return redactFinding({
+  const print = (text: Text): string => redactText(text, secrets);
+  return {
     id: CAPACITY_UNAVAILABLE_ID,
     // The tier was asked for and produced no accepted evidence: a step that did not run (GitLab #3037).
     coverageClass: "core-not-run",
     status: "Open",
     category: "Performance",
-    title: "Capacity budgets not measured",
+    title: print(harvey("Capacity budgets not measured")),
     severity: "Info",
     confidence: "N/A",
     taxonomy: "M7 — Capacity not measured",
-    location: "capacity tier",
-    evidence: `The capacity tier was requested and produced no accepted evidence: ${sentence(clean(reason))} ${sentence(clean(provenance))} What would change this: ${sentence(clean(falsifier))}`,
-    impact: "No response time, throughput, connection-pool, query-count or query-plan figure was compared with a budget on this engagement. That is a gap in what was measured, not a result within budget. The other M7 tiers are reported on their own.",
-    fix: sentence(clean(falsifier)),
+    location: print(harvey("capacity tier")),
+    evidence: print(compose`The capacity tier was requested and produced no accepted evidence: ${endingInOneOf(sentence(clean(reason)), Object.keys(PHASES).map((phase) => ` ${phase}.`))} ${provenanceText(provenance)} What would change this: ${sentence(clean(falsifier))}`),
+    impact: print(harvey("No response time, throughput, connection-pool, query-count or query-plan figure was compared with a budget on this engagement. That is a gap in what was measured, not a result within budget. The other M7 tiers are reported on their own.")),
+    fix: print(fromDocument(sentence(clean(falsifier)))),
     value: 2,
     ease: 3,
     safety: 5,
-  }, secrets);
+  };
 }
 
 interface CapacityPass {
@@ -576,9 +722,9 @@ function refuseOutOfWindow(measuredAt: string, now: Date): void {
  */
 export function capacityPassFromEvidence(dir: string, target: string, now: Date): CapacityPass {
   try {
-    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(dir);
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(dir);
     refuseOutOfWindow(document.generatedAt, now);
-    const { findings, counts } = capacityEvidenceFindings(document, evidenceSha256);
+    const { findings, counts } = capacityEvidenceFindings(document, evidenceSha256, secrets);
     const summary = `evidence ${evidenceSha256.slice(0, 12)} measured ${document.generatedAt}: ${counts.verdictRows} measurement(s), ${counts.overBudget} over budget, ${counts.withinBudget} within budget, ${counts.notAssessedRows} not assessed`;
     return { artifact: buildPassArtifact({ module: "M7", target, pass: CAPACITY_PASS, generatedAt: now.toISOString(), summary, findings }), measured: true, counts };
   } catch (error) {

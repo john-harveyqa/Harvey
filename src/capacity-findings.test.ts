@@ -22,6 +22,7 @@ import {
 import { capacityFixtureContract, startCapacityFixture } from "./cli/capacity-fixture-test-support.js";
 import { conservationLedger } from "./conservation-ledger.js";
 import { validateFindings } from "./findings.js";
+import { redactSecrets, routeCredentialSecrets } from "./secret-redact.js";
 
 // GitLab #1151. What these hold: a capacity verdict reaches the report as the producer wrote it or
 // not at all. A reader that took a document it only half understood, or a converter that let one row
@@ -163,8 +164,8 @@ describe("the capacity evidence reader accepts one schema version and refuses th
 
 describe("every verdict row and not-assessed record has exactly one place in the report", () => {
   const converted = () => {
-    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
-    return { document, evidenceSha256, ...capacityEvidenceFindings(document, evidenceSha256) };
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    return { document, evidenceSha256, ...capacityEvidenceFindings(document, evidenceSha256, secrets) };
   };
 
   // GitLab #2127: the route in a verdict subject reaches the title, location, evidence and scope rows. A credential in
@@ -205,14 +206,134 @@ describe("every verdict row and not-assessed record has exactly one place in the
     ["/verifyEmail/sent", "/verifyEmail/sent", undefined],
     ["/acceptInvite/12345678", "/acceptInvite/12345678", undefined],
   ])("shows route %s in every finding as %s (GitLab #2127)", (route, shown, secret) => {
-    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
     const routed = { ...document, verdicts: document.verdicts.map((row) => ({ ...row, subject: row.subject.replace("GET /orders", `GET ${route}`) })) };
-    const { findings } = capacityEvidenceFindings(routed, evidenceSha256);
+    const { findings } = capacityEvidenceFindings(routed, evidenceSha256, secrets);
     const text = JSON.stringify(findings);
     expect(findings.find((finding) => finding.id === "M7CAP-01")!.title).toBe(`GET ${shown} (measure): database queries per request over the contract's budget`);
     expect(text).toContain(`GET ${shown} (measure): p50 response time`);
     if (secret !== undefined) expect(text).not.toContain(secret);
     expect(text).not.toContain("GET /orders[REDACTED]");
+  });
+
+  // GitLab#2192: a route ending in a credential word hid Harvey's own next word (`GET /resetPassword [REDACTED]: ...`), which
+  // a client reads as "a secret was here". The three routes sit in one document, so each row is read beside the others.
+  it.each([
+    [["/resetPassword", "/api/token", "/forgotPassword"]],
+    [["/forgotPassword", "/resetPassword", "/api/token"]],
+  ])("prints Harvey's wording after routes that end in a credential word: %j (GitLab#2192)", (routes) => {
+    const { document, evidenceSha256, secrets: sourceSecrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    const onRoute = (route: string) => document.verdicts.filter((row) => row.subject.startsWith("GET /orders")).map((row) => ({ ...row, subject: row.subject.replace("GET /orders", `GET ${route}`) }));
+    const { findings } = capacityEvidenceFindings({ ...document, verdicts: routes.flatMap(onRoute) }, evidenceSha256, sourceSecrets);
+    expect(JSON.stringify(findings)).not.toContain("[REDACTED");
+    routes.forEach((route, index) => {
+      const over = findings.find((finding) => finding.id === `M7CAP-0${index + 1}`)!;
+      expect(over.title).toBe(`GET ${route} (measure): database queries per request over the contract's budget`);
+      expect(over.location).toBe(`GET ${route} (measure) at ${document.target.origin}`);
+      expect(findings.find((finding) => finding.id === "M7CAP-NA-01")!.evidence).toContain(`GET ${route} (measure): p50 response time (observed 26 ms; no budget stated)`);
+      const scope = findings.find((finding) => finding.id === "M7CAP-SCOPE-00")!;
+      expect(scope.evidence).toContain(`GET ${route} (measure): p95 response time, observed 27 ms against the contract's 2000 ms`);
+      expect(scope.absorbed!.map((entry) => entry.location)).toContain(`GET ${route} (measure)`);
+    });
+  });
+
+  it("keeps a collector record's provenance tag and a hot query's metric after a credential word (GitLab#2192)", () => {
+    const { document, evidenceSha256, secrets: sourceSecrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    const over = document.verdicts.find((row) => row.verdict === "over-budget")!;
+    const { findings } = capacityEvidenceFindings({
+      ...document,
+      verdicts: [{ ...over, subject: "hot query user_token", metric: "plan.executionMs" }],
+      notAssessed: ["hot query user_token", "hot query reset-password (EXPLAIN ANALYZE)"].map((subject, index) => ({ ...document.notAssessed[1]!, subject, reason: `no plan ${index}` })),
+    }, evidenceSha256, sourceSecrets);
+    expect(findings[0]!.title).toBe("hot query user_token: executed plan time over the contract's budget");
+    expect(findings[1]!.evidence).toContain("hot query user_token: MEASURED: contract.evidence.plans is null");
+    // GitLab#3625: the ending the collector writes for a query whose plan was not executed.
+    expect(findings[2]!.title).toBe("Capacity collector observed nothing: hot query reset-password (EXPLAIN ANALYZE)");
+    expect(findings[2]!.evidence).toContain("hot query reset-password (EXPLAIN ANALYZE): MEASURED: contract.evidence.plans is null");
+  });
+
+  it.each(["constructor", "__proto__", "toString", "hasOwnProperty"])("gives a metric named like the built-in property %s the general wording", (metric) => {
+    const { document, evidenceSha256, secrets: sourceSecrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    const over = document.verdicts.find((row) => row.verdict === "over-budget")!;
+    const finding = capacityEvidenceFindings({ ...document, verdicts: [{ ...over, metric }], notAssessed: [] }, evidenceSha256, sourceSecrets).findings[0]!;
+    expect(finding.title).toBe(`GET /orders (measure): ${metric} over the contract's budget`);
+    expect(finding.impact).toBe("This measurement is outside the budget the engagement contract states for it.");
+    expect(finding.evidence).toContain(`observed ${over.observed} against the contract's ${over.budget} (`);
+  });
+
+  // Exempting Harvey's wording must not exempt a value the document carries, wherever it sits.
+  it("still hides a value next to Harvey's wording, and one Harvey's wording happens to spell (GitLab#2192)", () => {
+    const { document, evidenceSha256, secrets: sourceSecrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    const over = document.verdicts.find((row) => row.verdict === "over-budget")!;
+    const title = (subject: string, metric = over.metric): string => capacityEvidenceFindings({ ...document, verdicts: [{ ...over, subject, metric }], notAssessed: [] }, evidenceSha256, sourceSecrets).findings[0]!.title;
+    const value = ["Zq9x7Kp2", "Lm4NabC"].join("");
+    // The credential word is in one text of the document and the value in the next.
+    expect(title("hot query user_token", value)).toBe("hot query user_token: [REDACTED] over the contract's budget");
+    expect(title(`GET /resetPassword/${value} (measure)`)).toBe("GET /resetPassword/[REDACTED] (measure): database queries per request over the contract's budget");
+    expect(title("GET /u:database@x/resetPassword (measure)")).toBe("GET /[REDACTED]@x/resetPassword (measure): [REDACTED] queries per request over the contract's budget");
+  });
+
+  // GitLab#2192: the reference is redactSecrets over the composed text, which is what printed before the wording was
+  // exempted. Each document holds several rows, since a value hidden in one can recur in another.
+  it("prints no part of a planted value that redacting the composed text hid, over generated documents (GitLab#2192)", () => {
+    const { document, evidenceSha256, secrets: sourceSecrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    let state = 2192;
+    const random = (below: number): number => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return Math.floor((state / 2 ** 32) * below);
+    };
+    const pick = <T>(from: readonly T[]): T => from[random(from.length)]!;
+    const alphabet = [..."ABCDEFGHJKLMNPQRSTUVWXYZ23456789abcdefghijkmnopqrstuvwxyz"];
+    const label = ["password", "token", "api_key", "client_secret", "resetPassword"];
+    let hiddenByMain = 0;
+    let released = 0;
+    for (let round = 0; round < 150; round++) {
+      const planted: string[] = [];
+      const plant = (): string => {
+        planted.push(Array.from({ length: pick([9, 14, 24]) }, () => pick(alphabet)).join(""));
+        return planted.at(-1)!;
+      };
+      const route = (): string => pick([
+        () => "/resetPassword", () => "/api/token", () => `/reset/${plant()}`, () => `/orders?access_token=${plant()}`,
+        () => `/u:${plant()}@x/forgotPassword`, () => `/orders?page=2&${pick(label)}=${plant()}`,
+      ])();
+      const stated = (): string => pick([
+        () => `ended with ${pick(label)}`, () => `${pick(label)}: ${plant()}`, () => `${plant()} was refused, then ${pick(label)}`,
+        () => `GET http://u:${plant()}@h.example/a?b=1 at offset 4 ms`, () => `${pick(label)}="open ${plant()}`,
+      ])();
+      const rows = Array.from({ length: 4 }, () => ({
+        subject: pick([() => `GET ${route()} (${pick(["measure", "warmup"])})`, () => `hot query ${pick(label)}`])(),
+        metric: pick([() => "queries.maxPerRequest", plant])(),
+        observed: 5, budget: 3, budgetSource: pick([() => "contract.evidence.budgets[0]", stated])(), verdict: "over-budget" as const, reason: stated(),
+      }));
+      const secrets = rows.flatMap((row) => row.subject.split(" ")).flatMap((token) => (token.startsWith("/") ? routeCredentialSecrets(token) : []));
+      const { origin } = document.target;
+      const { findings } = capacityEvidenceFindings({ ...document, verdicts: rows, notAssessed: [] }, evidenceSha256, sourceSecrets);
+      rows.forEach((row, index) => {
+        const finding = findings[index]!;
+        const name = row.metric === "queries.maxPerRequest" ? "database queries per request" : row.metric;
+        for (const [composed, printed] of [
+          [`${row.subject}: ${name} over the contract's budget`, finding.title],
+          [`${row.subject} at ${origin}`, finding.location],
+          [`Over the budget the engagement contract states: observed 5 against the contract's 3 (${row.budgetSource}). ${row.reason}. Capacity evidence ${evidenceSha256.slice(0, 12)}, measured ${document.generatedAt} against ${origin}.`, finding.evidence],
+        ] as const) {
+          const main = redactSecrets(composed, secrets);
+          const phase = / \((?:measure|warmup)\)/;
+          if (!phase.test(main) && phase.test(printed)) released++;
+          for (const value of planted) {
+            for (let at = 0; at + 6 <= value.length; at++) {
+              const part = value.slice(at, at + 6);
+              if (!composed.includes(part) || main.includes(part)) continue;
+              hiddenByMain++;
+              expect(printed, `${part} of a value hidden in: ${main}`).not.toContain(part);
+            }
+          }
+        }
+      });
+    }
+    // Both sides of the comparison were exercised.
+    expect(hiddenByMain).toBeGreaterThan(1000);
+    expect(released).toBeGreaterThan(50);
   });
 
   it("raises the over-budget row with the contract's own number and where the contract states it", () => {
@@ -270,9 +391,9 @@ describe("every verdict row and not-assessed record has exactly one place in the
   });
 
   it("gives each over-budget finding the value of its own overage", () => {
-    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
     const index = document.verdicts.findIndex((row) => row.verdict === "over-budget");
-    const at = (observed: number) => capacityEvidenceFindings({ ...document, verdicts: document.verdicts.map((row, i) => (i === index ? { ...row, observed } : row)) }, evidenceSha256).findings.find((finding) => finding.id === "M7CAP-01")!.value;
+    const at = (observed: number) => capacityEvidenceFindings({ ...document, verdicts: document.verdicts.map((row, i) => (i === index ? { ...row, observed } : row)) }, evidenceSha256, secrets).findings.find((finding) => finding.id === "M7CAP-01")!.value;
     expect([at(3.75), at(6), at(7)]).toEqual([3, 4, 5]);
   });
 
@@ -357,6 +478,51 @@ describe("a capacity tier that was asked for and measured nothing is recorded wi
     expect(pass.artifact.findings!.every((finding) => finding.evidence.includes(`measured ${MEASURED_AT}`))).toBe(true);
   });
 
+  // GitLab#3551: Date.parse accepts a bracketed remark and control characters beside a date; neither may reach a client.
+  it("prints only the parsed measurement time, never the text stored beside it", () => {
+    const stored = `${new Date(MEASURED_AT).toUTCString()} (/srv/clients/zq-private\u0007)`;
+    const iso = new Date(Date.parse(stored)).toISOString();
+    const dir = copyOfAccepted((document) => void (document.generatedAt = stored));
+
+    const pass = capacityPassFromEvidence(dir, "/audited", NOW);
+    expect(pass.measured).toBe(true);
+    expect(pass.artifact.findings).toHaveLength(6);
+    for (const finding of pass.artifact.findings!) expect(finding.evidence).toContain(`measured ${iso} against`);
+    expect(pass.artifact.summary).toContain(`measured ${iso}:`);
+    const late = capacityPassFromEvidence(dir, "/audited", new Date(Date.parse(iso) + 31 * DAY));
+    expect(late.artifact.findings![0]!.evidence).toContain(`evidence.json was measured ${iso}, 31 days before`);
+    const early = capacityPassFromEvidence(dir, "/audited", new Date(Date.parse(iso) - 6 * 60 * 1000));
+    expect(early.artifact.findings![0]!.evidence).toContain(`evidence.json is dated ${iso}, later than`);
+    for (const delivered of [pass, late, early]) {
+      const text = `${JSON.stringify(delivered.artifact)}${capacityTierNote([delivered.artifact])}`;
+      expect(text).not.toContain("zq-private");
+      expect(text).not.toContain("\\u0007");
+    }
+  });
+
+  // 333-S1-1: a credential written in a part of the file the reader rewrites or drops is still hidden where it stands bare.
+  it.each<[string, (document: Record<string, unknown>, url: string) => void]>([
+    ["beside the measurement time", (document, url) => void (document.generatedAt = `${new Date(MEASURED_AT).toUTCString()} (${url} )`)],
+    ["in a routes entry the reader does not keep", (document, url) => void ((document.routes as { path: string }[])[0]!.path = url)],
+  ])("hides a value that stands bare in a subject and in a URL %s", (_where, place) => {
+    // Built from parts, with no shape the redactor knows on its own.
+    const value = ["made", "up", "Zq7", "bare", "value"].join("");
+    const bare = (document: Record<string, unknown>) => {
+      for (const row of document.verdicts as { subject: string }[]) row.subject = `${row.subject} ${value}`;
+    };
+    const control = capacityPassFromEvidence(copyOfAccepted(bare), "/audited", NOW);
+    expect(JSON.stringify(control.artifact)).toContain(value);
+    const dir = copyOfAccepted((document) => {
+      bare(document);
+      place(document, `https://example.invalid/orders?access_token=${value}`);
+    });
+    const pass = capacityPassFromEvidence(dir, "/audited", NOW);
+    expect(pass.measured).toBe(true);
+    expect(pass.artifact.findings).toHaveLength(6);
+    expect(JSON.stringify(pass.artifact)).not.toContain(value);
+    expect(pass.artifact.findings![0]!.title).toContain("[REDACTED]");
+  });
+
   it("refuses evidence already past the freshness window, or dated after it was recorded", () => {
     const stale = capacityPassFromEvidence(ACCEPTED, "/audited", new Date(Date.parse(MEASURED_AT) + 31 * DAY));
     expect(stale.measured).toBe(false);
@@ -386,6 +552,12 @@ describe("a capacity tier that was asked for and measured nothing is recorded wi
     expect(pass.measured).toBe(false);
     expect(pass.artifact.findings![0]!.evidence).toMatch(/does not authorize capacity traffic, so no request was sent: capacity admission refused: production-classified or non-loopback targets require connectedOptIn=true/);
     expect(() => capacityPassFromRefusedContract(capacityFixtureContract("http://127.0.0.1:9"), "/audited", NOW)).toThrow(/the contract is admitted/);
+  });
+
+  it("prints the phase of a duplicated budget after a route that ends in a credential word (GitLab#2192)", () => {
+    const contract = JSON.parse(JSON.stringify(capacityFixtureContract("http://127.0.0.1:9")).replaceAll("/orders", "/api/token")) as { evidence: { budgets: unknown[] } };
+    contract.evidence.budgets.push(contract.evidence.budgets[1]);
+    expect(capacityPassFromRefusedContract(contract, "/audited", new Date()).artifact.findings![0]!.evidence).toContain("duplicates the budget for GET /api/token measure. MEASURED: parseCapacityContract");
   });
 
   it("states the gap as a not-assessed row the report schema admits, with what would change it", () => {

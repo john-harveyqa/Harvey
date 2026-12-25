@@ -5,7 +5,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule, type EngagementEnv } from "./audit-coverage.js";
-import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS } from "./audit-pass-artifact.js";
+import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, shownTimestamp } from "./audit-pass-artifact.js";
 import { runAudit, toOutcome, type AuditRunResult, type ModuleRunner, type ProbeReport, type ProbeResult } from "./audit-runner.js";
 import { validateEffectivenessSectionV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import type { ReportMeta, TestQuality } from "./findings.js";
@@ -209,7 +209,7 @@ function assertScope(scope: AuditEvidenceScope): void {
 function assertFresh(generatedAt: string, now: number): void {
   const timestamp = Date.parse(generatedAt);
   if (!Number.isFinite(timestamp) || timestamp > now + MAX_PASS_FUTURE_SKEW_MS || now - timestamp > MAX_PASS_AGE_MS) {
-    throw new Error(`Stale or invalid evidence timestamp ${generatedAt}; record a fresh pass for the bound target/configuration`);
+    throw new Error(`Stale or invalid evidence timestamp ${shownTimestamp(generatedAt)}; record a fresh pass for the bound target/configuration`);
   }
 }
 
@@ -451,7 +451,11 @@ function validateImports(value: unknown, binding: AuditReplayBinding, generatedA
     if (identities.has(identity)) throw new Error("Duplicate built-bundle import lineage");
     identities.add(identity);
   }
-  return structuredClone(value) as OriginalBundleProvenanceV1[];
+  return (structuredClone(value) as OriginalBundleProvenanceV1[]).map((row) => ({
+    ...row,
+    manifestGeneratedAt: shownTimestamp(row.manifestGeneratedAt),
+    ownerReceipts: row.ownerReceipts.map((owner) => ({ ...owner, generatedAt: shownTimestamp(owner.generatedAt) })),
+  }));
 }
 
 /** Create a portable bundle only after execution has stopped; raw owning-run outputs stay intact. */
@@ -644,6 +648,16 @@ function readRaw(dir: string, ref: FileReceipt): Buffer {
 
 interface AuditReplayReadOptions { now?: number; effectiveConfig?: Record<string, unknown>; expectedManifestSha256?: string }
 
+// GitLab#3545: Date.parse accepts text beside a date, so every time a bundle stored is replaced by the parsed one once it
+// has passed its integrity check. Freshness, the replayed rows and the delivered receipts then all read that one value.
+function shownReceiptTimes(stored: AuditEvidenceReceipt): AuditEvidenceReceipt {
+  return {
+    ...stored,
+    generatedAt: shownTimestamp(stored.generatedAt),
+    ...(stored.supersedes ? { supersedes: stored.supersedes.map((ref) => ({ ...ref, generatedAt: shownTimestamp(ref.generatedAt) })) } : {}),
+  };
+}
+
 /** Validate the original transport before selecting current or historical receipts. No re-signing or execution. */
 export function readAuditReplayBundle(dir: string, target: string, options: AuditReplayReadOptions = {}) {
   dir = realpathSync.native(dir);
@@ -668,9 +682,10 @@ export function readAuditReplayBundle(dir: string, target: string, options: Audi
   if (new Set(manifest.scopes.map(scopeKey)).size !== manifest.scopes.length) throw new Error("Replay plan repeats a scope identity");
   const retainedPasses: RetainedPass[] = [];
   const receipts = manifest.receipts.map((ref) => {
-    const receipt = JSON.parse(readRaw(dir, ref).toString("utf8")) as AuditEvidenceReceipt;
-    const { id, ...payload } = receipt;
-    if (objectDigest(payload) !== id || receipt.bindingSha256 !== objectDigest(manifest.binding)) throw new Error("Misbound or tampered pass receipt");
+    const stored = JSON.parse(readRaw(dir, ref).toString("utf8")) as AuditEvidenceReceipt;
+    const { id, ...payload } = stored;
+    if (objectDigest(payload) !== id || stored.bindingSha256 !== objectDigest(manifest.binding)) throw new Error("Misbound or tampered pass receipt");
+    const receipt = shownReceiptTimes(stored);
     assertFresh(receipt.generatedAt, now);
     assertScope(receipt.scope);
     assertResult(receipt.result);
@@ -687,7 +702,7 @@ export function readAuditReplayBundle(dir: string, target: string, options: Audi
   const manifestSha256 = digest(manifestBytes);
   if (retainedBuiltBundle?.imports?.some((lineage) => lineage.manifestSha256 === manifestSha256)) throw new Error("Built-bundle import lineage cannot reference its own manifest");
   const sbom = Object.hasOwn(manifest, "sbom") ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readRaw(dir, manifest.sbom!))) as unknown : undefined;
-  return { dir, manifest, receipts, effectiveness, effectivenessCarrierJson: effectivenessJsonText, selection: selectReceipts(manifest, receipts), readiness, retainedReadiness, builtBundle, retainedBuiltBundle, builtBundleOwnership,
+  return { dir, manifest: { ...manifest, generatedAt: shownTimestamp(manifest.generatedAt) }, receipts, effectiveness, effectivenessCarrierJson: effectivenessJsonText, selection: selectReceipts(manifest, receipts), readiness, retainedReadiness, builtBundle, retainedBuiltBundle, builtBundleOwnership,
     retentionIntegrity: { manifestSha256, callerPinned: options.expectedManifestSha256 !== undefined, executionAuthenticity: "not-established" as const }, sbom };
 }
 
@@ -696,7 +711,7 @@ type SupersessionCandidate = Pick<AuditEvidenceInput, "scope" | "producer" | "ge
 function supersessionTargets<T extends SupersessionCandidate>(correction: T, pool: readonly T[]): T[] {
   return (correction.supersedes ?? []).map((ref) => {
     const matches = pool.filter((receipt) => receipt !== correction && scopeKey(receipt.scope) === scopeKey(correction.scope)
-      && receipt.producer.name === ref.producer && receipt.generatedAt === ref.generatedAt);
+      && receipt.producer.name === ref.producer && shownTimestamp(receipt.generatedAt) === shownTimestamp(ref.generatedAt));
     if (matches.length !== 1) throw new Error("Supersession must name exactly one receipt for the same module/workspace/tier/surface");
     return matches[0]!;
   });
@@ -708,7 +723,7 @@ function selectScope<T extends SupersessionCandidate>(candidates: readonly T[]):
   const superseded = new Set(ordered.flatMap((candidate) => supersessionTargets(candidate, ordered)));
   const eligible = ordered.filter((receipt) => !superseded.has(receipt));
   if (!eligible.length) throw new Error("Cyclic evidence supersession");
-  if (eligible.length > 1 && eligible[0]!.generatedAt === eligible[1]!.generatedAt) throw new Error(`Ambiguous simultaneous receipts for ${scopeKey(ordered[0]!.scope)}`);
+  if (eligible.length > 1 && Date.parse(eligible[0]!.generatedAt) === Date.parse(eligible[1]!.generatedAt)) throw new Error(`Ambiguous simultaneous receipts for ${scopeKey(ordered[0]!.scope)}`);
   return { ordered, superseded, selected: eligible[0]! };
 }
 

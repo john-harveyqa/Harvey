@@ -1,8 +1,9 @@
 // GitLab #1373 — the path-identity half of the coverage-disclosure family (M1-LANG-00, M1-SFC-00,
 // INFRA-SCOPE-00). MechanicalScanContext admits only paths the target-relative identity contract
 // accepts (src/scan/target-path-identity.ts). A file whose name the contract refuses (a control
-// character, a drive-letter prefix) is never read by an in-process detector, so it is named here as
-// not assessed rather than vanishing. Before #1373 one such file made examined-unit validation
+// character, a drive-letter prefix) is never read by a detector of the mechanical scan, so it is named
+// here as not assessed by that scan rather than vanishing. The row speaks for the mechanical scan only
+// (GitLab #1471): static-detect lists the target's files itself and reports in a file this row names. Before #1373 one such file made examined-unit validation
 // refuse the whole mechanical scan, discarding every finding from the files that were assessable.
 //
 // REASON: the target-path identity contract refuses identities with control characters or a drive-letter prefix, so admission declines those files and this row names them
@@ -61,7 +62,7 @@ export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] 
     location: "(repo-wide)",
     status: "Open",
     evidence: `Harvey's mechanical scan admits a file only when its target-relative path is a canonical POSIX identity: "/" separates segments and every other byte, a backslash included, is a literal filename character. These files were present but declined at admission, shown percent-encoded with the reason: ${listed}${more}.`,
-    impact: "No in-process M1-M10 detector read these files and no examined-unit count includes them, so an absence of findings in them is not assessed, not clean. External binaries that walk the scan directory themselves (Gitleaks, Semgrep) may still have read them. Every other file in the target was scanned and its findings are delivered.",
+    impact: "These files were not admitted to the mechanical scan's path inventory: no detector of that scan read them and none of its examined-unit counts includes them, so the absence of a mechanical-scan finding in them is not assessed, not clean. Checks that list the target's files themselves may still have read them and may report findings in them: the static code-health checks, and the external binaries that walk the scan directory (Gitleaks, Semgrep). Every other file in the target was scanned by the mechanical scan and its findings are delivered.",
     fix: "Rename the files to printable names without a leading drive letter (for example `git mv`), then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
     value: 1,
     ease: 4,
