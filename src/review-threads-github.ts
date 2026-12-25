@@ -164,11 +164,13 @@ function legacyLocalPathRe(): RegExp {
   return new RegExp(`${open}(?:${[...plain, ...escaped].join("|")})(?=[/\\\\${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
+const placeholderFor = (path: string): string => LOCAL_PATH + (/[.,:;!?]+$/.exec(path)?.[0] ?? "");
+
 function replaceLocalPaths(text: string, afterEscape = true, re = localPathRe(afterEscape)): { text: string; count: number } {
   let count = 0;
   const out = text.replace(re, (path) => {
     count++;
-    return LOCAL_PATH + (/[.,:;!?]+$/.exec(path)?.[0] ?? "");
+    return placeholderFor(path);
   });
   return { text: out, count };
 }
@@ -213,8 +215,10 @@ const credentialName = (name: string): boolean => {
 // Main's expression, unchanged. Apart from a bare file-and-line citation (isFileLineReference), a body it refused is refused here, so no
 // change to the expression below can turn a refusal into a send (GitLab #2744: the first rewrite did, three rounds running, each time for another shape of name).
 const LEGACY_ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
-// The same shape read from the start of a run of name characters only, so it stays linear (GitLab #2744).
-const ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
+// The same shape read from the start of a run of name characters only, so it stays linear (GitLab #2744). It also
+// reads an appending or defaulting assignment (`+=`, `?=`, `||=`, `??=`, `&&=`), whatever opens its value, and
+// takes no scheme word that is itself assigned to, as in `config.yml:token = ["value"]` (GitLab #3320).
+const ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|(?:[+?]|\|\||\?\?|&&)?=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+(?!(?:[+?]|\|\||\?\?|&&)?[:=]))?([^\s"'`,;]+)/dgi;
 
 const VENDOR_PREFIX = /(?<![A-Za-z0-9_-])(?:sk-ant-|sk-proj-|sk-|npm_|sb_secret_|AGE-SECRET-KEY-|gh[opsu]_|github_pat_|glpat-|xox[abp]-)[A-Za-z0-9_-]{8,}/g;
 
@@ -353,20 +357,46 @@ function excerpts(text: string, hits: Hit[], shown: { from: number; to: number }
 // 283-R1-1: a local path is replaced whole, its file name with it, so a value written after `<path>/.env:` was
 // posted beside the placeholder. This reading cuts each path to a stand-in folder and its last name, and reports
 // the rules that fire on a name standing in one. It only ever refuses.
+//
+// The rules that keep no name position (a credential pattern, an environment read) are held against the body with
+// its paths replaced (GitLab #3320): one that hides text outside every path here, and leaves it standing there,
+// fired on a name the replacement took, as in `<path>:API_KEY "value"`. A hit that opens where a path opens is
+// that path read as a value, so it counts only when nothing but marks parts it from the path before.
 function rulesNamedInPaths(body: string, secrets: readonly string[], below: boolean): string[] {
-  const spans: [number, number][] = [];
+  const paths: { from: number; to: number; toSent: number }[] = [];
   let shift = 0;
+  let sentShift = 0;
   const cut = body.replace(localPathRe(false), (path: string, at: number) => {
     const sign = path.search(/[:=]/);
     const name = `p/${path.slice(path.lastIndexOf("/", sign < 0 ? path.length : sign) + 1)}`;
-    spans.push([at + shift, at + shift + name.length]);
+    const from = at + shift;
     shift += name.length - path.length;
+    sentShift += placeholderFor(path).length - path.length;
+    paths.push({ from, to: from + name.length, toSent: sentShift - shift });
     return name;
   });
-  if (!spans.length) return [];
+  if (!paths.length) return [];
   const inPath = new Uint8Array(cut.length);
-  for (const [from, to] of spans) inPath.fill(1, from, to);
-  return credentialHits(cut, secrets, ALWAYS_CLEAN, below).hits.filter((h) => h.name !== undefined && inPath[h.name]).map((h) => h.rule);
+  for (const { from, to } of paths) inPath.fill(1, from, to);
+  const { hits } = credentialHits(cut, secrets, ALWAYS_CLEAN, below);
+  const named = hits.filter((h) => h.name !== undefined && inPath[h.name]);
+  const namedOutside = new Set(paths.filter((p, i) => i === 0 || /\w/.test(cut.slice(paths[i - 1]!.to, p.from))).map((p) => p.from));
+  const unnamed = hits.filter((h) => h.name === undefined && !namedOutside.has(h.from));
+  if (!unnamed.length) return named.map((h) => h.rule);
+
+  const read = replaceLocalPaths(body, false).text;
+  // Hits opened less hits closed at each offset, and then a running count, so many hits on one long line stay linear.
+  const edges = new Int32Array(read.length + 1);
+  for (const h of credentialHits(read, secrets, ALWAYS_CLEAN, below).hits) { edges[h.from]!++; edges[h.to]!--; }
+  const hidden = new Uint8Array(read.length);
+  for (let i = 0, open = 0; i < read.length; i++) hidden[i] = (open += edges[i]!) > 0 ? 1 : 0;
+  // exposed[k]: how many characters before k stand outside every path, are no bare closing mark and are not hidden in `read`.
+  const exposed = new Uint32Array(cut.length + 1);
+  for (let k = 0, next = 0, toSent = 0; k < cut.length; k++) {
+    while (next < paths.length && paths[next]!.to <= k) toSent = paths[next++]!.toSent;
+    exposed[k + 1] = exposed[k]! + (!inPath[k] && !hidden[k + toSent] && /[^\s"'`()[\]{}<>,;:.]/.test(cut[k]!) ? 1 : 0);
+  }
+  return [...named, ...unnamed.filter((h) => exposed[h.to]! > exposed[h.from]!)].map((h) => h.rule);
 }
 
 // Every body made publishable or the whole run refused: paths replaced, credential shapes refused.
