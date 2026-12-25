@@ -2246,6 +2246,28 @@ function returnedExpressions(fn: ts.FunctionDeclaration | ts.FunctionExpression 
   return out;
 }
 
+interface ModuleConst { path: string; initializer: ts.Expression; prefix: string[] }
+/** What a module's own statements declare a name to be; null when they declare it as something else. */
+type DeclarationFinder<T> = (path: string, sf: ts.SourceFile, name: string) => T | null | undefined;
+
+const constNamed: DeclarationFinder<ModuleConst> = (path, sf, name) => {
+  for (const s of sf.statements) {
+    if (!ts.isVariableStatement(s)) continue;
+    for (const d of s.declarationList.declarations) {
+      const prefix = bindingPath(d.name, name);
+      if (prefix === undefined) continue;
+      return prefix !== null && d.initializer && (s.declarationList.flags & ts.NodeFlags.Const) !== 0 ? { path, initializer: d.initializer, prefix } : null;
+    }
+  }
+  return undefined;
+};
+
+const classNamed: DeclarationFinder<ts.ClassDeclaration> = (_path, sf, name) => {
+  const alias = name === "default" ? sf.statements.find((s): s is ts.ExportAssignment => ts.isExportAssignment(s) && ts.isIdentifier(s.expression)) : undefined;
+  const wanted = alias && ts.isIdentifier(alias.expression) ? alias.expression.text : name;
+  return sf.statements.find((s): s is ts.ClassDeclaration => ts.isClassDeclaration(s) && (s.name?.text === wanted || (wanted === "default" && (ts.getCombinedModifierFlags(s) & ts.ModifierFlags.Default) !== 0)));
+};
+
 export class BindingReader {
   private readonly memo = new Map<string, Binding>();
   constructor(
@@ -2370,22 +2392,20 @@ export class BindingReader {
 
   // The module-level `const` a name reads, in `path` or through the import that binds it (renamed and
   // re-exported exports followed), with the property path a destructuring takes from its initializer.
-  private moduleConst(path: string, name: string, hops: number): { path: string; initializer: ts.Expression; prefix: string[] } | undefined {
-    const sf = this.sources.get(path);
-    if (!sf || hops <= 0) return undefined;
-    for (const s of sf.statements) {
-      if (!ts.isVariableStatement(s)) continue;
-      for (const d of s.declarationList.declarations) {
-        const prefix = bindingPath(d.name, name);
-        if (prefix === undefined) continue;
-        return prefix !== null && d.initializer && (s.declarationList.flags & ts.NodeFlags.Const) !== 0 ? { path, initializer: d.initializer, prefix } : undefined;
-      }
-    }
-    const imported = this.importedFrom(path, name);
-    return imported && imported.name !== "*" ? this.exportedConst(imported.path, imported.name, hops - 1) : undefined;
+  private moduleConst(path: string, name: string, hops: number): ModuleConst | undefined {
+    return this.moduleValue(path, name, hops, constNamed);
   }
 
-  private exportedConst(path: string, exported: string, hops: number): { path: string; initializer: ts.Expression; prefix: string[] } | undefined {
+  private moduleValue<T>(path: string, name: string, hops: number, find: DeclarationFinder<T>): T | undefined {
+    const sf = this.sources.get(path);
+    if (!sf || hops <= 0) return undefined;
+    const own = find(path, sf, name);
+    if (own !== undefined) return own ?? undefined;
+    const imported = this.importedFrom(path, name);
+    return imported && imported.name !== "*" ? this.exportedConst(imported.path, imported.name, hops - 1, find) : undefined;
+  }
+
+  private exportedConst<T>(path: string, exported: string, hops: number, find: DeclarationFinder<T>): T | undefined {
     const sf = this.sources.get(path);
     if (!sf || hops <= 0) return undefined;
     for (const s of sf.statements) {
@@ -2393,57 +2413,35 @@ export class BindingReader {
       const el = s.exportClause.elements.find((x) => !x.isTypeOnly && x.name.text === exported);
       if (!el) continue;
       const local = (el.propertyName ?? el.name).text;
-      if (!s.moduleSpecifier) return this.moduleConst(path, local, hops - 1);
+      if (!s.moduleSpecifier) return this.moduleValue(path, local, hops - 1, find);
       const target = ts.isStringLiteral(s.moduleSpecifier) ? resolveImport(path, s.moduleSpecifier.text, this.sourcePaths, this.aliases) : undefined;
-      return target ? this.exportedConst(target, local, hops - 1) : undefined;
+      return target ? this.exportedConst(target, local, hops - 1, find) : undefined;
     }
-    return this.moduleConst(path, exported, hops - 1);
+    return this.moduleValue(path, exported, hops - 1, find);
   }
 
   // GitLab #2355: the class method a member call runs: a static one (`Auth.current()`), one on an
   // instance (`new Auth().current()`, or a `const` holding one), or a sibling (`this.read()`). It only
   // tells a route's finding which getSession a method makes; it credits and refuses nothing.
   methodOf(path: string, callee: ts.PropertyAccessExpression): { path: string; node: ts.MethodDeclaration } | undefined {
-    const inClass = (at: { path: string; node: ts.ClassLikeDeclaration } | undefined, isStatic: boolean | undefined) => {
-      const node = at?.node.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && m.body !== undefined && ts.isIdentifier(m.name) && m.name.text === callee.name.text && (isStatic === undefined || isStatic === ((ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static) !== 0)));
-      return at && node && { path: at.path, node };
+    const inClass = (owner: ts.ClassLikeDeclaration | undefined, isStatic: boolean | undefined) => {
+      const node = owner?.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && m.body !== undefined && ts.isIdentifier(m.name) && m.name.text === callee.name.text && (isStatic === undefined || isStatic === ((ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static) !== 0)));
+      return node && { path: node.getSourceFile().fileName, node };
     };
     const built = (at: string, e: ts.Expression) => {
       const v = unwrapValue(e);
-      return ts.isNewExpression(v) && ts.isIdentifier(v.expression) ? inClass(this.classNamed(at, v.expression.text, BINDING_HOPS), false) : undefined;
+      return ts.isNewExpression(v) && ts.isIdentifier(v.expression) ? inClass(this.moduleValue(at, v.expression.text, BINDING_HOPS, classNamed), false) : undefined;
     };
     const object = unwrapValue(callee.expression);
     if (object.kind === ts.SyntaxKind.ThisKeyword) {
-      const node = ts.findAncestor(callee, ts.isClassLike);
-      return node && inClass({ path, node }, undefined);
+      return inClass(ts.findAncestor(callee, ts.isClassLike), undefined);
     }
     if (!ts.isIdentifier(object)) return built(path, object);
     const local = aliasOf(object);
     if (local !== undefined) return local.kind === "const" && local.prefix.length === 0 ? built(path, local.initializer) : undefined;
     const held = this.moduleConst(path, object.text, BINDING_HOPS);
     if (held !== undefined) return held.prefix.length === 0 ? built(held.path, held.initializer) : undefined;
-    return inClass(this.classNamed(path, object.text, BINDING_HOPS), true);
-  }
-
-  // The class a name is in `path`: declared there, or imported (renamed and re-exported exports followed).
-  private classNamed(path: string, name: string, hops: number): { path: string; node: ts.ClassLikeDeclaration } | undefined {
-    const sf = this.sources.get(path);
-    if (!sf || hops <= 0) return undefined;
-    for (const s of sf.statements) {
-      if (ts.isClassDeclaration(s) && (s.name?.text === name || (name === "default" && (ts.getCombinedModifierFlags(s) & ts.ModifierFlags.Default) !== 0))) return { path, node: s };
-      if (name === "default" && ts.isExportAssignment(s) && ts.isIdentifier(s.expression)) return this.classNamed(path, s.expression.text, hops - 1);
-      const el = ts.isExportDeclaration(s) && s.exportClause && ts.isNamedExports(s.exportClause) ? s.exportClause.elements.find((x) => x.name.text === name) : undefined;
-      if (!el || !ts.isExportDeclaration(s)) continue;
-      const local = (el.propertyName ?? el.name).text;
-      if (s.moduleSpecifier === undefined) {
-        if (local !== name) return this.classNamed(path, local, hops - 1);
-        continue;
-      }
-      const target = ts.isStringLiteral(s.moduleSpecifier) ? resolveImport(path, s.moduleSpecifier.text, this.sourcePaths, this.aliases) : undefined;
-      return target ? this.classNamed(target, local, hops - 1) : undefined;
-    }
-    const imported = this.importedFrom(path, name);
-    return imported && imported.name !== "*" ? this.classNamed(imported.path, imported.name, hops - 1) : undefined;
+    return inClass(this.moduleValue(path, object.text, BINDING_HOPS, classNamed), true);
   }
 
   /** The module and export a local name is imported from, when the scan loaded that module. */
