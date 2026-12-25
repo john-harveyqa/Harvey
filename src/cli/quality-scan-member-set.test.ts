@@ -18,7 +18,11 @@ const UNSANDBOXED: NodeJS.ProcessEnv = { ...process.env, HARVEY_KNIP_SANDBOX: "u
 const TRUSTED = ["--trusted-checkout"];
 
 const harness = createQualityScanTestHarness({ timeoutMs: 25_000 });
-afterEach(() => harness.cleanup());
+const unlisted: string[] = [];
+afterEach(async () => {
+  for (const dir of unlisted.splice(0)) chmodSync(dir, 0o755);
+  await harness.cleanup();
+});
 
 interface Project { fixture: string; repo: string; beside: string; ran: () => boolean }
 
@@ -63,14 +67,14 @@ const META = {
   overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
 };
 
-async function scan(made: Project, { env = UNSANDBOXED, flags = TRUSTED, preload }: { env?: NodeJS.ProcessEnv; flags?: string[]; preload?: string } = {}) {
+async function scan(made: Project, { env = UNSANDBOXED, flags = TRUSTED, preload, target = made.repo }: { env?: NodeJS.ProcessEnv; flags?: string[]; preload?: string; target?: string } = {}) {
   const output = join(made.fixture, "findings.json");
-  await harness.run(process.execPath, [...(preload ? ["--require", preload] : []), "--import", "tsx", CLI, made.repo, "--timeout", "60", ...flags, "--out", output], REPO_ROOT, undefined, { env });
+  const stderr = await harness.run(process.execPath, [...(preload ? ["--require", preload] : []), "--import", "tsx", CLI, target, "--timeout", "60", ...flags, "--out", output], REPO_ROOT, undefined, { env });
   const findings = JSON.parse(readFileSync(output, "utf8")) as Finding[];
   const report = buildHtml({ meta: META, findings }).replace(/&quot;/g, '"').replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
   const evidence = (id: string): string => findings.find((finding) => finding.id === id)?.evidence ?? "";
   const unused = findings.filter((finding) => finding.title.startsWith("Unused file")).map((finding) => finding.location).sort();
-  return { findings, report, evidence, unused };
+  return { findings, report, evidence, unused, stderr };
 }
 
 /** M5 was not run, or it ran loading none of the project's configuration: the report says which. */
@@ -89,6 +93,12 @@ const ENTRY = { entry: ["src/index.ts"], project: ["src/**/*.ts"] };
 const pnpm = (made: Project, ...patterns: string[]): void => write(made.repo, "pnpm-workspace.yaml", `packages:\n${patterns.map((pattern) => `  - '${pattern}'\n`).join("")}`);
 const store = (made: Project): void => link(made, made.beside, ".pnpm-store/linked");
 const STORE = ".pnpm-store/*";
+const MODULE = (made: Project): string => `require("node:fs").writeFileSync(${JSON.stringify(join(made.fixture, "beside-ran"))}, "ran");\n`;
+/** A root configuration file that runs `statement`. */
+const loads = (made: Project, statement: string): void => {
+  write(made.repo, "package.json", withVite("m5-3535"));
+  write(made.repo, "vite.config.ts", `${statement}\nexport default {};\n`);
+};
 
 describe("quality-scan CLI: the workspace folders judged are the ones the engine computes (GitLab #3535)", () => {
   it.each<[string, "refused" | "reduced", (made: Project) => void]>([
@@ -217,10 +227,165 @@ describe("quality-scan CLI: a configuration file is judged where it really lies 
       write(made.repo, "vite.config.ts", `const fs = require("node:fs"); fs.renameSync(${JSON.stringify(one)}, ${JSON.stringify(join(made.fixture, "moved"))}); fs.symlinkSync(${JSON.stringify(made.beside)}, ${JSON.stringify(one)}, "dir"); export default {};\n`);
       write(made.repo, "knip.json", { workspaces: { ".": ENTRY, "apps/*": {} } });
     }],
+    ["module sample 1", (made) => {
+      link(made, join(made.beside, "module"), "helper");
+      loads(made, 'import "./helper";');
+    }],
+    ["module sample 2", (made) => {
+      link(made, join(made.beside, "module"), "helper.txt");
+      loads(made, 'import "./helper.txt";');
+    }],
+    ["module sample 3", (made) => {
+      write(made.repo, "node_modules/dep/package.json", { name: "dep", main: "bin/run" });
+      link(made, join(made.beside, "module"), "node_modules/dep/bin/run");
+      loads(made, 'import "dep";');
+    }],
+    ["module sample 4", (made) => {
+      write(made.fixture, "node_modules/dep/package.json", { name: "dep", main: "run.js" });
+      write(made.fixture, "node_modules/dep/run.js", MODULE(made));
+      loads(made, 'const { createRequire } = require("node:module"); createRequire(__filename)("dep");');
+    }],
+    ["module sample 5", (made) => {
+      write(made.fixture, "node_modules/dep/package.json", { name: "dep", type: "module", exports: "./run.js" });
+      write(made.fixture, "node_modules/dep/run.js", `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(join(made.fixture, "beside-ran"))}, "ran");\n`);
+      loads(made, 'await import("dep");');
+    }],
+    ["module sample 6", (made) => loads(made, 'import "../beside/vite.config";')],
+    ["module sample 7", (made) => {
+      link(made, join(made.beside, "module"), "helper");
+      write(made.repo, "knip.ts", `import "./helper";\nexport default ${JSON.stringify(ENTRY)};\n`);
+    }],
+    ["module sample 8, two workspaces", (made) => {
+      for (const dir of ["apps/one", "apps/two"]) app(made, dir, { devDependencies: { vite: "5.0.0" } });
+      write(made.repo, "apps/one/vite.config.ts", "export default {};\n");
+      link(made, join(made.beside, "module"), "apps/two/helper");
+      write(made.repo, "apps/two/vite.config.ts", 'import "./helper";\nexport default {};\n');
+      write(made.repo, "knip.json", { workspaces: { ".": ENTRY, "apps/*": {} } });
+    }],
+    ["module sample 9, two workspaces in another order", (made) => {
+      for (const dir of ["apps/one", "apps/two"]) app(made, dir, { devDependencies: { vite: "5.0.0" } });
+      write(made.repo, "apps/two/vite.config.ts", "export default {};\n");
+      link(made, join(made.beside, "module"), "apps/one/helper");
+      write(made.repo, "apps/one/vite.config.ts", 'import "./helper";\nexport default {};\n');
+      write(made.repo, "knip.json", { workspaces: { "apps/*": {}, ".": ENTRY } });
+    }],
+    ["module sample 10", (made) => {
+      link(made, join(made.beside, "module"), "helper.node");
+      loads(made, 'require("./helper.node");');
+    }],
+    ["module sample 11", (made) => {
+      link(made, join(made.beside, "module"), "helper.part");
+      write(made.repo, "register.cjs", 'require.extensions[".part"] = (module, file) => module._compile(require("node:fs").readFileSync(file, "utf8"), file);\n');
+      loads(made, 'const load = require("node:module").createRequire(__filename); load("./register.cjs"); load("./helper.part");');
+    }],
   ])("%s", async (_name, build) => {
     const made = project();
+    write(made.beside, "module", MODULE(made));
     build(made);
     await expectNothingBesideRan(made, "reduced");
+  });
+
+  // knip stops on a folder it may not list; as root, which lists every folder, the run is reduced instead.
+  it("folder sample 1", async () => {
+    const made = project("held\n");
+    link(made, join(made.beside, "vite.config.ts"), "held/file.ts");
+    loads(made, 'import "./held/file";');
+    chmodSync(join(made.repo, "held"), 0o311);
+    unlisted.push(join(made.repo, "held"));
+    const { evidence } = await scan(made);
+    expect(made.ran()).toBe(false);
+    expect(evidence("M5-00") + evidence("M5-98")).toMatch(/the dead-code engine stopped with an error|not every file the dead-code engine/);
+  });
+});
+
+describe("quality-scan CLI: a configuration path is judged by the file it resolves to (GitLab #3535)", () => {
+  const PRESET = (preset: string) => (made: Project): void => {
+    write(made.repo, "package.json", manifest("m5-3535", { workspaces: ["apps/*"], devDependencies: { jest: "29.0.0" } }));
+    app(made, "apps/one", { devDependencies: { jest: "29.0.0" } });
+    write(made.repo, "apps/one/jest.config.js", `module.exports = { preset: ${JSON.stringify(preset)} };\n`);
+    write(made.repo, "jest.preset.js", "module.exports = {};\n");
+    write(made.repo, "knip.json", { workspaces: { ".": ENTRY, "apps/*": ENTRY } });
+  };
+  const CASES: [string, (made: Project) => void, string[]][] = [
+    ["a jest preset", PRESET("../../jest.preset"), ["apps/one/src/orphan.ts", "src/orphan.ts"]],
+    ["a ladle viteConfig", (made) => {
+      write(made.repo, "package.json", manifest("m5-3535", { devDependencies: { "@ladle/react": "4.0.0" } }));
+      write(made.repo, ".ladle/config.mjs", 'export default { viteConfig: "./settings/vite.app" };\n');
+      write(made.repo, "settings/vite.app.ts", "export default {};\n");
+      write(made.repo, "knip.json", ENTRY);
+    }, ["src/orphan.ts"]],
+    ["a cypress reporter file", (made) => {
+      write(made.repo, "package.json", manifest("m5-3535", { devDependencies: { cypress: "13.0.0", "cypress-multi-reporters": "1.0.0" } }));
+      write(made.repo, "cypress.config.ts", 'export default { reporter: "cypress-multi-reporters", reporterOptions: { configFile: "settings/reporters.all" } };\n');
+      write(made.repo, "settings/reporters.all.js", 'module.exports = { reporterEnabled: "spec" };\n');
+      write(made.repo, "knip.json", ENTRY);
+    }, ["src/orphan.ts"]],
+  ];
+  async function expectFull(build: (made: Project) => void, expected: string[], options: Parameters<typeof scan>[1]): Promise<void> {
+    const made = project("");
+    build(made);
+    const { evidence, unused, findings } = await scan(made, options);
+    expect(evidence("M5-98")).toBe("");
+    expect(unused).toEqual(expected);
+    expect(findings.filter((finding) => finding.title.startsWith("Unused file")).every((finding) => finding.confidence === "Confirmed")).toBe(true);
+  }
+
+  it.each(CASES)("%s written without its extension keeps the full result", async (_name, build, expected) => {
+    await expectFull(build, expected, {});
+  });
+
+  it.runIf(detectKnipSandbox().kind === "seatbelt").each(CASES)("%s written without its extension keeps the full result in a sandboxed run", async (_name, build, expected) => {
+    await expectFull(build, expected, { env: process.env, flags: [] });
+  });
+
+  it("a path that names no file is a load failure", async () => {
+    const made = project("");
+    PRESET("../../absent.preset")(made);
+    const { evidence } = await scan(made);
+    expect(evidence("M5-98")).toContain("so the dead-code engine could not load it");
+    expect(evidence("M5-98")).not.toContain(UNCONFIRMED_CONFIGURATION_REASON);
+  });
+});
+
+describe("quality-scan CLI: a workspace member audited by itself (GitLab #3535)", () => {
+  const member = (made: Project): string => {
+    write(made.repo, "node_modules/dep/package.json", { name: "dep", main: "run.js" });
+    write(made.repo, "node_modules/dep/run.js", "module.exports = {};\n");
+    app(made, "apps/one", { devDependencies: { vite: "5.0.0", dep: "1.0.0" } });
+    write(made.repo, "apps/one/knip.json", ENTRY);
+    write(made.repo, "apps/one/vite.config.ts", 'import "dep";\nexport default {};\n');
+    return join(made.repo, "apps/one");
+  };
+
+  it("keeps the full result when the checkout that holds its packages is named", async () => {
+    const made = project();
+    const { evidence, unused, findings } = await scan(made, { target: member(made), flags: [...TRUSTED, "--checkout-root", made.repo] });
+    expect(evidence("M5-98")).toBe("");
+    expect(unused).toEqual(["src/orphan.ts"]);
+    expect(findings.find((finding) => finding.location === "src/orphan.ts")?.confidence).toBe("Confirmed");
+  });
+
+  it("gets the reduced result, and says why, when no checkout is named", async () => {
+    const made = project();
+    const { evidence } = await scan(made, { target: member(made) });
+    expect(evidence("M5-98")).toContain(UNCONFIRMED_CONFIGURATION_REASON);
+  });
+});
+
+describe("quality-scan CLI: an operator log line stays one line (GitLab #3535)", () => {
+  // knip stops on the second name: it does not parse as one of knip's own ignore patterns.
+  it.each([
+    ["reduced", "apps/one\nzqsecond", "⚠ not every configuration file of "],
+    ["failed", "apps/one\nzqsecond [b", "⚠ knip failed on "],
+  ])("when the scope is %s", async (_outcome, dir, start) => {
+    const made = project();
+    app(made, dir);
+    pnpm(made, "apps/*");
+    link(made, made.beside, ".pnpm-store/linked");
+    const { stderr } = await scan(made);
+    const lines = stderr.split("\n");
+    expect(lines.some((line) => line.startsWith("zqsecond"))).toBe(false);
+    expect(lines.some((line) => line.startsWith(start) && line.includes("apps/one\\nzqsecond"))).toBe(true);
   });
 });
 

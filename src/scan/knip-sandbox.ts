@@ -144,10 +144,11 @@ function outside(root: string, path: string): boolean {
 // as .babelrc. A link to anything else (a virtualenv's bin/python) is never opened by knip (373-R1-1).
 const LOADABLE_FILE = /(?:\.(?:[cm]?[jt]sx?|json5?|jsonc|ya?ml|toml|vue|svelte|astro|mdx)|^\.[^./]+rc)$/i;
 
-function readEntriesLstatSafeOrEmpty(dir: string): ReturnType<typeof readEntriesLstatSafe> {
+function readEntriesLstatSafeOrEmpty(dir: string, onUnread?: () => void): ReturnType<typeof readEntriesLstatSafe> {
   try {
     return readEntriesLstatSafe(dir);
   } catch {
+    onUnread?.();
     return [];
   }
 }
@@ -159,16 +160,16 @@ function readEntriesLstatSafeOrEmpty(dir: string): ReturnType<typeof readEntries
  * .git, which knip's globs ignore; a path `ignored` answers true for (knip's own .gitignore handling, when the
  * configuration leaves it on); a file link knip would never load; and a link that resolves to nothing. When `root`
  * itself resolves outside `boundary` (a package-manager workspace member that is a link), the answer is [""]. `skipped`
- * names the folders not walked.
+ * names the folders not walked, and `onUnread` is told of a folder whose entries were not read, which adds nothing.
  */
-export function outwardKnipLinks(root: string, boundary: string, ignored: (path: string) => boolean = () => false, skipped: readonly string[] = ["node_modules", ".git"]): string[] {
+export function outwardKnipLinks(root: string, boundary: string, ignored: (path: string) => boolean = () => false, skipped: readonly string[] = ["node_modules", ".git"], onUnread?: () => void): string[] {
   const realBoundary = realOrSelf(boundary);
   const realRoot = realPathOf(root);
   // GitLab #3317: a member or a link that opens but whose real path does not resolve is one knip could follow anywhere.
   if (realRoot === undefined ? existsSync(root) : outside(realBoundary, realRoot)) return [""];
   const found: string[] = [];
   const walk = (dir: string): void => {
-    for (const entry of readEntriesLstatSafeOrEmpty(dir)) {
+    for (const entry of readEntriesLstatSafeOrEmpty(dir, onUnread)) {
       if (skipped.includes(entry.name) || ignored(entry.path)) continue;
       if (entry.isSymbolicLink) {
         const real = realPathOf(entry.path);
@@ -200,7 +201,7 @@ export function outwardLinkRefusal(places: ReadonlyArray<string | undefined>): s
  * GitLab #3535: the M5-98 reason of a run that loaded none of the project's configuration files because not every one was
  * confirmed to lie inside the project. It names no cause beyond that, and no client folder.
  */
-export const UNCONFIRMED_CONFIGURATION_REASON = "not every file the dead-code engine could load as configuration was confirmed to lie inside the project, so this result comes from a run that loaded none of the project's configuration files, with the engine's plugins off; remove links in the project that lead outside it, then re-run on a host with a sandbox (macOS) for plugin-resolved findings [MEASURED; falsifier: pnpm quality-scan . --out m5.json && ! grep -q M5-98 m5.json]";
+export const UNCONFIRMED_CONFIGURATION_REASON = "not every file the dead-code engine could load or run as configuration was confirmed to lie inside the project, so this result comes from a run that loaded none of the project's configuration files, with the engine's plugins off; keep each file and package the configuration loads inside the audited folder, readable and not behind a link that leads out of it, or audit the folder that holds them all as the target, then re-run on a host with a sandbox (macOS) for plugin-resolved findings [MEASURED; falsifier: pnpm quality-scan . --out m5.json && ! grep -q M5-98 m5.json]";
 
 /** A file inside the audit target whose TypeScript configuration or imports name a file outside it (GitLab #2351). */
 interface OutwardKnipReference {
