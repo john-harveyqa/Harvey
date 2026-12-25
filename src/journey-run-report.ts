@@ -265,15 +265,20 @@ interface SpecBinding {
   bySuite: Map<string, Map<string, FlattenedSpec[]>>;
   /** Parametrised tests that fit report rows another parametrised test fits equally, with how many such rows. */
   tied: Map<string, number>;
+  /** Parametrised tests whose own title has no fixed text, with how many rows only their shape fits and no stated line attributes. */
+  shapeOnly: Map<string, number>;
   claimed: Set<FlattenedSpec>;
 }
 
 /**
  * Decide which report rows belong to which discovered test, for every suite one task ran. A suite's
  * literal tests bind by file and exact title path. A parametrised test (GitLab #1918) then takes each
- * remaining row of its file that its title pieces can have generated: the test declared on the row's
- * own source line where the report gives one, else the one with the most fixed text, and no test when
- * two fit equally. The whole task is decided before any row is called report-only, so a row one
+ * remaining row of its file that its title pieces can have generated. Where the report gives the row's
+ * source line, only a test declared on that line takes it: a row another call declared stays
+ * report-only. Where it gives none, the test with the most fixed text takes it, but only on the
+ * evidence of fixed text in the test's own title: a title that is all computed (`test(c.name, fn)`)
+ * fits every row of its file, so such a row stays report-only and the test says so. No test takes a
+ * row two fit equally. The whole task is decided before any row is called report-only, so a row one
  * suite's test owns is never listed as undiscovered while another suite of the task is read.
  *
  * MEASURED 2026-12-25 with the Playwright JSON reporter (report version 1.65.2): a spec's `line` is
@@ -281,7 +286,7 @@ interface SpecBinding {
  * generates from that call. The Vitest and Harvey-reporter translations state no line.
  */
 function bindSpecs(report: ParsedTaskReport, suiteIds: readonly string[], testsBySuite: ReadonlyMap<string, readonly JourneyTest[]>): SpecBinding {
-  const binding: SpecBinding = { bySuite: new Map(), tied: new Map(), claimed: new Set() };
+  const binding: SpecBinding = { bySuite: new Map(), tied: new Map(), shapeOnly: new Map(), claimed: new Set() };
   const key = (path: string, titlePath: readonly string[]): string => `${path}\0${JSON.stringify(titlePath)}`;
   for (const suiteId of suiteIds) {
     const suiteTests = testsBySuite.get(suiteId) ?? [];
@@ -293,12 +298,13 @@ function bindSpecs(report: ParsedTaskReport, suiteIds: readonly string[], testsB
       const exact = literal.get(key(spec.path, spec.titlePath));
       if (exact) { bound.get(exact.id)!.push(spec); binding.claimed.add(spec); continue; }
       let candidates = parametrised.filter((test) => test.location.path === spec.path && matchesGeneratedTitlePath(test.parametrised!.titlePieces, spec.titlePath));
-      const onLine = candidates.filter((test) => test.location.line === spec.line);
-      if (onLine.length > 0) candidates = onLine;
+      if (spec.line !== undefined) candidates = candidates.filter((test) => test.location.line === spec.line);
       const fixedText = (test: JourneyTest): number => test.parametrised!.titlePieces.reduce((sum, pieces) => sum + pieces.join("").length, 0);
       const most = Math.max(...candidates.map(fixedText));
       candidates = candidates.filter((test) => fixedText(test) === most);
-      if (candidates.length === 1) { bound.get(candidates[0]!.id)!.push(spec); binding.claimed.add(spec); }
+      const [only] = candidates;
+      if (only && candidates.length === 1 && spec.line === undefined && only.parametrised!.titlePieces.at(-1)!.join("") === "") binding.shapeOnly.set(only.id, (binding.shapeOnly.get(only.id) ?? 0) + 1);
+      else if (only && candidates.length === 1) { bound.get(only.id)!.push(spec); binding.claimed.add(spec); }
       else for (const test of candidates) binding.tied.set(test.id, (binding.tied.get(test.id) ?? 0) + 1);
     }
     binding.bySuite.set(suiteId, bound);
@@ -363,16 +369,24 @@ export function buildHealthRows(inventory: JourneyInventoryV2, tasks: readonly J
     // Flakiness is judged inside one cell across repetitions and retries: one title in one project.
     // A test that passes in one browser and fails in another is failing there, not flaky, and one
     // generated case that passes beside one that fails is a failing parametrised test, not a flaky one.
+    // Rows that share a title are one test only where the run repeated it (Playwright's repeat-each,
+    // which refuses two tests of one title in a file). Without repetition they are different tests:
+    // a table title with no placeholder, or a loop label that repeats, which Vitest and Mocha accept.
     const cellsOf = (group: readonly FlattenedSpec[], cellKey: (spec: FlattenedSpec) => string): { spec: FlattenedSpec; classification: TestClassification }[] => {
       const cells = new Map<string, FlattenedSpec[]>();
-      for (const spec of group) cells.set(cellKey(spec), [...(cells.get(cellKey(spec)) ?? []), spec]);
+      for (const [index, spec] of group.entries()) {
+        const cell = report.repeatEach > 1 ? cellKey(spec) : String(index);
+        cells.set(cell, [...(cells.get(cell) ?? []), spec]);
+      }
       return [...cells.values()].map((cell) => ({ spec: cell[0]!, classification: classifyResults(cell.flatMap((spec) => spec.results), profile, report.repeatEach, report.retries, redact) }));
     };
     for (const test of suiteTests) {
       const specs = binding.bySuite.get(suite.id)?.get(test.id) ?? [];
       const cells = cellsOf(specs, (spec) => `${spec.projectName}\0${JSON.stringify(spec.titlePath)}`);
       const tied = binding.tied.get(test.id) ?? 0;
+      const shapeOnly = binding.shapeOnly.get(test.id) ?? 0;
       const classification: TestClassification = cells.length > 0 ? aggregateClassifications(cells.map((cell) => cell.classification), unobserved.reason!)
+        : shapeOnly > 0 ? { health: "not-assessed", evidence: emptyEvidence(), diagnostics: [], reason: { reasonCode: "generated-results-unattributed", reason: `This parametrised test's own title has no fixed text, so it fits any title, and the framework report does not state which call declared a result. ${shapeOnly} result(s) of its file that no other discovered test owns are therefore not bound to it and are listed with the tests discovery did not list.`, falsifier: "Give the test call a title with fixed text (for example a prefix before the computed part), then rerun discovery and the run." } }
         : tied === 0 ? (test.parametrised ? { ...unobserved, reason: { ...unobserved.reason!, reason: "No result in the framework report has a title this parametrised test can generate, so none of its generated tests was observed in this run." } } : unobserved)
           : { health: "not-assessed", evidence: emptyEvidence(), diagnostics: [], reason: { reasonCode: "generated-results-tied", reason: `${tied} result(s) in the framework report fit this parametrised test and another parametrised test of the same file equally, so they are bound to neither and are listed with the tests discovery did not list.`, falsifier: "Give the two test calls titles whose fixed text differs, then rerun discovery and the run." } };
       const generatedCases: JourneyGeneratedCaseV1[] | undefined = test.parametrised

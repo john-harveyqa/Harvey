@@ -257,6 +257,58 @@ describe("parametrised tests take the results the framework generated from them"
     expect(built.suites[0]).toMatchObject({ health: "failing", evidence: { denominator: 2 } });
   });
 
+  // Vitest and the Mocha-based frameworks accept two tests of one title, and their runs apply no
+  // repetition (MEASURED 2026-12-25, vitest 3.2.7: a table call whose title has no placeholder
+  // reports one result per row, all under that one title). Such results are different tests.
+  const SAME_TITLE = `${HEAD}test.each([[1], [2], [3]])('rejects a bad input', () => {});\nfor (const kind of ['card', 'card', 'cash']) test(\`pays by \${kind}\`, () => {});\n`;
+  it.each([["as reported", false], ["reversed", true]] as const)("generated tests that share a title are separate tests when the run applied no repetition: one failing beside passes is failing, and each is counted, with the report %s", (_name, reversed) => {
+    const specs = [spec("rejects a bad input", [passed()]), spec("rejects a bad input", [failed()]), spec("rejects a bad input", [passed()]), spec("pays by card", [failed()]), spec("pays by card", [passed()]), spec("pays by cash", [passed()])];
+    const { built, at } = bind(SAME_TITLE, reversed ? specs.reverse() : specs);
+    expect(at(2)).toMatchObject({ health: "failing", reason: null, evidence: { denominator: 3, passed: 2, failed: 1, mechanism: "single-run" } });
+    expect(at(2).generatedCases).toEqual([
+      { titlePath: ["rejects a bad input"], projectName: "", health: "failing" }, { titlePath: ["rejects a bad input"], projectName: "", health: "passing" }, { titlePath: ["rejects a bad input"], projectName: "", health: "passing" },
+    ]);
+    expect(at(3)).toMatchObject({ health: "failing", reason: null, evidence: { denominator: 3, passed: 2, failed: 1 } });
+    expect(at(3).generatedCases).toEqual([
+      { titlePath: ["pays by card"], projectName: "", health: "failing" }, { titlePath: ["pays by card"], projectName: "", health: "passing" }, { titlePath: ["pays by cash"], projectName: "", health: "passing" },
+    ]);
+    expect(built.projects[0]).toMatchObject({ health: "failing", evidence: { denominator: 6, passed: 4, failed: 2 } });
+    expect(built.suites[0]).toMatchObject({ health: "failing", evidence: { denominator: 6 } });
+    expect(built.summary.tests).toMatchObject({ failing: 2, flaky: 0 });
+    expect(built.reportOnlyTests).toEqual([]);
+  });
+
+  // `test('checkout works', checkoutFlow)` takes a function reference, so discovery lists no row for it.
+  const BARE_AND_FOREIGN = `${HEAD}for (const c of [{ name: 'case a' }]) test(c.name, () => {});\ntest('checkout works', checkoutFlow);\nfor (const view of ['prices']) test(\`guest sees \${view}\`, () => {});\n`;
+  it.each([["as reported", false], ["reversed", true]] as const)("a result whose stated source line belongs to another call is not taken on title shape, and stays report-only, with the report %s", (_name, reversed) => {
+    const specs = [spec("case a", [passed()], { line: 2 }), spec("checkout works", [failed()], { line: 3 }), spec("guest sees prices", [passed()], { line: 4 }), spec("guest sees totals", [failed()], { line: 9 })];
+    const { built, at, inventory } = bind(BARE_AND_FOREIGN, reversed ? specs.reverse() : specs);
+    expect(inventory.tests).toHaveLength(2);
+    expect(at(2)).toMatchObject({ health: "passing", reason: null, evidence: { denominator: 1, passed: 1 }, generatedCases: [{ titlePath: ["case a"], health: "passing" }] });
+    expect(at(2).generatedCases).toHaveLength(1);
+    expect(at(4)).toMatchObject({ health: "passing", reason: null, evidence: { denominator: 1, passed: 1 }, generatedCases: [{ titlePath: ["guest sees prices"], health: "passing" }] });
+    expect(at(4).generatedCases).toHaveLength(1);
+    expect(built.reportOnlyTests.map((row) => [row.titlePath, row.health]).sort()).toEqual([[["checkout works"], "failing"], [["guest sees totals"], "failing"]]);
+    expect(built.conservation.tests).toEqual({ inventory: 2, rows: 2, bound: 2, notObserved: 0, reportOnly: 2 });
+    expect(built.suites[0]).toMatchObject({ health: "failing", evidence: { denominator: 4, passed: 2, failed: 2 } });
+  });
+
+  it.each([["as reported", false], ["reversed", true]] as const)("where the report states no line, a test whose own title has no fixed text takes no result and says so, while a test with fixed text beside it takes its own, with the report %s", (_name, reversed) => {
+    // The Vitest and Harvey-reporter translations carry no source line; `from shared helper` is what an imported helper would register in this file.
+    const specs = [spec("case a", [passed()]), spec("from shared helper", [failed()]), spec("guest sees prices", [passed()])];
+    const { built, at } = bind(BARE_AND_FOREIGN, reversed ? specs.reverse() : specs);
+    expect(at(2)).toMatchObject({
+      health: "not-assessed", evidence: { denominator: 0 }, generatedCases: [],
+      reason: { reasonCode: "generated-results-unattributed", reason: expect.stringContaining("2 result(s) of its file that no other discovered test owns are therefore not bound to it"), falsifier: expect.stringContaining("title with fixed text") },
+    });
+    expect(at(4)).toMatchObject({ health: "passing", reason: null, generatedCases: [{ titlePath: ["guest sees prices"], health: "passing" }] });
+    expect(at(4).generatedCases).toHaveLength(1);
+    expect(built.reportOnlyTests.map((row) => [row.titlePath, row.health]).sort()).toEqual([[["case a"], "passing"], [["from shared helper"], "failing"]]);
+    expect(built.conservation.tests).toEqual({ inventory: 2, rows: 2, bound: 1, notObserved: 0, reportOnly: 2 });
+    // The unbound results still count toward the suite: they ran.
+    expect(built.suites[0]).toMatchObject({ health: "failing", evidence: { denominator: 3, passed: 2, failed: 1 } });
+  });
+
   it("a call none of whose generated tests is in the report says that, and a result of another file or another suite path is not taken", () => {
     const { built, at } = bind(`${HEAD}test.describe('group', () => { for (const n of [1, 2]) test(\`adds \${n}\`, () => {}); });\n`, [
       spec("adds 1", [passed()]),
