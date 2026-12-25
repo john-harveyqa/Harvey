@@ -14,11 +14,11 @@ import {
 } from "./audit-coverage.js";
 
 const ran = (module: ModuleCoverage["module"]): ModuleCoverage => ({ module, status: "ran" });
-const allTen = (): ModuleCoverage[] => AUDIT_MODULES.map(ran);
+const allModules = (): ModuleCoverage[] => AUDIT_MODULES.map(ran);
 
 // #275: the dead guard shipped enumerating only M1–M9 while the product sold ten, so M10 could
 // never be a gap or a never-run — it was absent from the definition of "complete" itself. No test
-// caught it because every test derived its fixture FROM the guard's own list (see allTen), which
+// caught it because every test derived its fixture FROM the guard's own list (see allModules), which
 // makes the enumeration true by construction: the one thing a guard cannot check about itself is
 // its own list. So this reads the SCOPE AUTHORITY — briefs/audit-modules.md, the doc CLAUDE.md and
 // this gate both cite — rather than restating the module set here. A second hand-kept list would
@@ -42,12 +42,21 @@ describe("the module enumeration itself (#275)", () => {
     expect([...AUDIT_MODULES]).toContain("M10");
   });
 
+  // GitLab #3499: the eleventh module is in the list by name, with its own row of metadata, and a finding that carries
+  // its prefix maps to it instead of falling back to M1.
+  it("enumerates M11, the delivery pipeline module, last and by name", () => {
+    expect(AUDIT_MODULES.at(-1)).toBe("M11");
+    expect(MODULES.M11).toEqual({ name: "Delivery pipeline security", needs: "source", freeTier: true });
+    expect(moduleOfFinding("M11 — anything")).toBe("M11");
+  });
+
   it("sells one module count: the doc's prose agrees with its own table (#289)", () => {
     // The root defect of #289: the scope authority said 7 in its prose, ten in its table, and
     // M1–M9 in its Packaging section. A count in prose can drift from the table silently, so pin
     // the two claims that a reader actually acts on to the table's real length.
     const doc = readFileSync(fileURLToPath(new URL("../briefs/audit-modules.md", import.meta.url)), "utf8");
-    expect(doc).toContain(`A full audit is ten modules (M1–M${documentedModules().length})`);
+    expect(doc).toContain(`A full audit is eleven modules (M1–M${documentedModules().length})`);
+    expect(documentedModules()).toHaveLength(11);
     expect(doc).toContain(`**Full codebase audit** (M1–M${documentedModules().length}`);
   });
 
@@ -107,9 +116,10 @@ describe("the module enumeration itself (#275)", () => {
 
 describe("buildAuditCoverage", () => {
   it("reports complete when every module is accounted for", () => {
-    const report = buildAuditCoverage(allTen());
+    const report = buildAuditCoverage(allModules());
     expect(report.complete).toBe(true);
-    expect(report.ranCount).toBe(10);
+    expect(report.ranCount).toBe(AUDIT_MODULES.length);
+    expect(AUDIT_MODULES).toHaveLength(11);
     expect(report.gaps).toEqual([]);
   });
 
@@ -118,7 +128,7 @@ describe("buildAuditCoverage", () => {
     const securityOnlySubset = [ran("M1"), ran("M4"), ran("M7"), ran("M9")];
     const report = buildAuditCoverage(securityOnlySubset);
     expect(report.complete).toBe(false);
-    expect(report.gaps.map((g) => g.module)).toEqual(["M2", "M3", "M5", "M6", "M8", "M10"]);
+    expect(report.gaps.map((g) => g.module)).toEqual(["M2", "M3", "M5", "M6", "M8", "M10", "M11"]);
   });
 
   it("always emits a row per module, so an unrun module can't vanish from the matrix", () => {
@@ -139,7 +149,7 @@ describe("buildAuditCoverage", () => {
       { module: "M8", status: "requires-live-run", reason: "target ships no test suite (#224)" },
     ];
     expect(buildAuditCoverage(recorded).complete).toBe(true);
-    expect(buildAuditCoverage(recorded).ranCount).toBe(9);
+    expect(buildAuditCoverage(recorded).ranCount).toBe(10);
   });
 
   // A reason-less excuse is a silent skip wearing a label.
@@ -180,7 +190,7 @@ describe("buildAuditCoverage", () => {
   });
 
   it("does not demand a reason from a module that fully ran", () => {
-    expect(buildAuditCoverage(allTen()).gaps).toEqual([]);
+    expect(buildAuditCoverage(allModules()).gaps).toEqual([]);
   });
 
   it("treats a partial module as a gap unless it names the shortfall", () => {
@@ -190,12 +200,12 @@ describe("buildAuditCoverage", () => {
     ];
     expect(buildAuditCoverage(withReason).complete).toBe(true);
     // ...and a partial never counts as a full run.
-    expect(buildAuditCoverage(withReason).ranCount).toBe(9);
+    expect(buildAuditCoverage(withReason).ranCount).toBe(10);
   });
 
   it("flags a module recorded twice rather than trusting either verdict", () => {
     const conflicting: ModuleCoverage[] = [
-      ...allTen(),
+      ...allModules(),
       { module: "M5", status: "requires-live-run", reason: "target deps not installed" },
     ];
     const report = buildAuditCoverage(conflicting);
@@ -206,7 +216,7 @@ describe("buildAuditCoverage", () => {
 
 describe("assertAuditComplete", () => {
   it("passes a fully-accounted-for audit", () => {
-    expect(() => assertAuditComplete(allTen())).not.toThrow();
+    expect(() => assertAuditComplete(allModules())).not.toThrow();
   });
 
   it("throws naming the skipped modules, so a partial audit can't ship as complete", () => {
@@ -252,9 +262,9 @@ describe("never-run modules (#266)", () => {
   });
 
   it("no reason clears never-run — only running the module does", () => {
-    expect(buildAuditCoverage(allTen(), undefined, synthNeverRun).neverRun).toEqual([]);
-    expect(buildAuditCoverage(allTen(), undefined, synthNeverRun).complete).toBe(true);
-    expect(() => assertAuditComplete(allTen(), undefined, synthNeverRun)).not.toThrow();
+    expect(buildAuditCoverage(allModules(), undefined, synthNeverRun).neverRun).toEqual([]);
+    expect(buildAuditCoverage(allModules(), undefined, synthNeverRun).complete).toBe(true);
+    expect(() => assertAuditComplete(allModules(), undefined, synthNeverRun)).not.toThrow();
   });
 
   it("the never-run error names the runner, so the reader knows how to clear it", () => {

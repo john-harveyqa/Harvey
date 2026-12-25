@@ -164,7 +164,7 @@ function producersIn(text: string, file = "probe.ts"): Producer[] {
       if (declares) {
         const taxonomy = literal(property("taxonomy")) ?? "";
         const id = literal(property("id")) ?? "PRODUCER-00";
-        found.push({ file, id, taxonomy, module: /^M(?:10|[1-9])\b/.exec(taxonomy)?.[0] ?? /^M(?:10|[1-9])(?=-)/.exec(id)?.[0] ?? "M1" });
+        found.push({ file, id, taxonomy, module: /^M(?:1[01]|[1-9])\b/.exec(taxonomy)?.[0] ?? /^M(?:1[01]|[1-9])(?=-)/.exec(id)?.[0] ?? "M1" });
       }
     }
     ts.forEachChild(node, visit);

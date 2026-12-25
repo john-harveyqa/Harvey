@@ -21,9 +21,9 @@ describe("neverExecutedModules (#284 — derived, not hand-kept)", () => {
   // Under the hand-kept ledger it silently never got the loud treatment. Derived, it is never-run
   // by DEFAULT — absence of evidence is the alarm, which is the fail-loud direction.
   it("treats a newly-enumerated module with no record as never-run without anyone listing it", () => {
-    const brandNew = [...AUDIT_MODULES, "M11" as AuditModule];
-    const log = AUDIT_MODULES.map(record); // every existing module has run; M11 is brand new
-    expect([...neverExecutedModules(brandNew, log)]).toEqual(["M11"]);
+    const brandNew = [...AUDIT_MODULES, "M12" as AuditModule];
+    const log = AUDIT_MODULES.map(record); // every existing module has run; M12 is brand new
+    expect([...neverExecutedModules(brandNew, log)]).toEqual(["M12"]);
   });
 
   it("derives never-run from an empty log rather than vacuously passing", () => {

@@ -1282,6 +1282,16 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
   }));
   if (producersAt("M10", "paid").length > 0) observations.push(m10PaidObservation(producersAt("M10", "paid"), measuredAt));
 
+  // --- M11 ---
+  // GitLab #3499: the workflow token-permission rows of the answer key (batch B22 and its benign twin) carry the M11
+  // tag, so they are outside the untagged mechanical corpus M1 is scored on and are scored here, once, against the
+  // committed offline scan.
+  const m11Rows = corpus.filter((e) => e.module === "M11");
+  if (m11Rows.length) observations.push(artifactRow("M11/free/workflow-permission-rows-committed-artifact", "M11", m11Rows, "src/scan/gha-permissions.ts (workflow token-permission pass) via the committed dry-run", `${m11Rows.length} answer-key rows for GitHub Actions workflow token permissions, scored against the committed offline scan`, ["the live gate's verdict — this row reads the committed artifact; the live scan of these rows is validate-calibration's tagged block, whose result this row does not carry", "the Semgrep registry rules that match in workflow files — they are third-party rules with no answer-key row under this module"], {
+    measured: `${m11Rows.length} planted build automation files for the checks of what the build's access token is allowed to do, some unsafe and some safe lookalikes, scored against a saved scan.`,
+    limits: ["It is not the verdict of a live scan; this row reads a saved scan.", "Rules written by others that also read those files are not scored here."],
+  }));
+
   // --- every remaining populated cell gets a structural disclosure, never silence ---
   for (const module of AUDIT_MODULES) {
     for (const tier of PRODUCER_TIERS) {
@@ -1381,7 +1391,7 @@ export function validateEffectivenessResult(result: EffectivenessResult, inputs:
   for (const o of result.observations) {
     const key = `${o.module}/${o.tier}`;
     byCell.set(key, [...(byCell.get(key) ?? []), o]);
-    if (!AUDIT_MODULES.includes(o.module)) problems.push(`${o.id}: module ${o.module} is not one of the ten audited modules`);
+    if (!AUDIT_MODULES.includes(o.module)) problems.push(`${o.id}: module ${o.module} is not one of the audited modules`);
     if (!PRODUCER_TIERS.includes(o.tier)) problems.push(`${o.id}: tier ${o.tier} is not a producer tier`);
   }
 

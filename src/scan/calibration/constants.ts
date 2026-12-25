@@ -13,11 +13,11 @@ export function isLiveTier(tier: CorpusEntry["expectedTier"]): tier is LiveTier 
   return tier === "local" || tier === "connected" || tier === "hosted";
 }
 
-// The ten modules the deliverable is sold on. The census is seeded from this list, not from what
+// The modules the deliverable is sold on (eleven since GitLab #3499). The census is seeded from this list, not from what
 // the corpus happens to contain (#1314): a module with zero entries used to emit no row at all, so
 // the parity minimum computed over the census could not see it — M2 and M6 had zero fixtures each
 // while the gate printed "all modules meet it". An absent row never appears in a tally.
-export const AUDIT_MODULES = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"] as const;
+export const AUDIT_MODULES = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"] as const;
 
 // PARITY MINIMUM (#427, made exhaustive by #1314). Every module carries >= MIN_POSITIVES_PER_MODULE
 // positive fixtures (static + connected) and >= MIN_NEGATIVES_PER_MODULE boundary negative.

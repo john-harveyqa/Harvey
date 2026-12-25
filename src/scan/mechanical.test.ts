@@ -54,6 +54,7 @@ vi.mock("./semgrep.js", async (importOriginal) => {
 const { discoverMechanicalCorpusOwnership, runMechanicalScan, runMechanicalScanDetailed } = await import("./mechanical.js");
 const { MechanicalScanContext } = await import("./mechanical-context.js");
 const { assembleEngagementDocument } = await import("../audit-report.js");
+const { pipelineWorkflowPopulation } = await import("../pipeline-security.js");
 const { buildHtml } = await import("../../report-template/render.mjs");
 const META = { client: "C", subtitle: "s", date: "2026-07-26", commit: "abc", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
 const { runRegisteredDependencyDetectors } = await import("./mechanical-dependency-registry.js");
@@ -904,6 +905,27 @@ describe("runMechanicalScan surfaces semgrep parse errors and skipped files (#10
     expect(disclosure?.evidence).toContain("broken.tsx");
     expect(disclosure?.evidence).toContain("huge.js");
   });
+});
+
+// GitLab #3499: M11 names its unread workflow files from the scan's structured records, so they must arrive as paths of the
+// target and not of the scan copy. The mocked engine has no family receipt, which alone adds SEM-00; that row is another case.
+it("hands M11 an errored workflow file as a path of the target, from the scan's own diagnostics", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-mechanical-m11-gap-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture" }));
+    mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(dir, ".github", "workflows", "release.yml"), "on: push\njobs: {}\n");
+    runSemgrep.mockImplementationOnce(((scanDir: string) => ({
+      result: {
+        errors: ["app/broken.tsx", ".github/workflows/release.yml"].map((path) => ({ type: "Syntax error", message: "m", path: join(scanDir, path) })),
+        paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] },
+      },
+    })) as never);
+    const scan = await runMechanicalScanDetailed({ dir, skipNetworkChecks: true });
+    const receipt = pipelineWorkflowPopulation({ ...scan, findings: scan.findings.filter((f) => f.id !== "SEM-00") });
+    expect(receipt?.workflowFiles.files).toBe(1);
+    expect(receipt?.semgrepGap).toContain("1 path(s) that are or hold workflow files, so its workflow rules did not fully read them: .github/workflows/release.yml.");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 // #1954: fixpoint timeout telemetry is intentionally excluded from SEM-ERR-00 because its raw

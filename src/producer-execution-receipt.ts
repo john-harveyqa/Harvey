@@ -465,7 +465,7 @@ export function assertProducerExecutionReceipt(value: unknown): asserts value is
   for (const [label, field] of [["executionId", receipt.executionId], ["producerId", receipt.producerId], ["implementationId", receipt.implementationId]] as const) {
     if (typeof field !== "string" || !field.trim()) throw new Error(`producer execution receipt has an empty ${label}`);
   }
-  if (!/^M(?:10|[1-9])$/.test(receipt.module ?? "")) throw new Error("producer execution receipt has an invalid module");
+  if (!/^M(?:1[01]|[1-9])$/.test(receipt.module ?? "")) throw new Error("producer execution receipt has an invalid module");
   if (!["free", "connected", "dynamic", "paid"].includes(receipt.tier ?? "")) throw new Error("producer execution receipt has an invalid tier");
   if (!Array.isArray(receipt.findingFamilyIds) || !Array.isArray(receipt.findingIds) || !Array.isArray(receipt.edges) || receipt.edges.length === 0) {
     throw new Error("producer execution receipt is missing family, finding, or route evidence");

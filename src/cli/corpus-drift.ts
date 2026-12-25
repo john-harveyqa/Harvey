@@ -613,8 +613,8 @@ function parseDiagnosticReplay(value: unknown): DiagnosticReplayInput {
   }
   const failedRow = exactRecord(root.failedRow, ["slug", "check", "module", "detail"], "diagnostic replay.failedRow");
   const module = nonEmptyString(failedRow.module, "diagnostic replay.failedRow.module");
-  if (!/^M(?:[1-9]|10)(?:-[a-z0-9]+)?$/.test(module)) {
-    throw new Error("diagnostic replay.failedRow.module must be an M1-M10 module identifier");
+  if (!/^M(?:[1-9]|1[01])(?:-[a-z0-9]+)?$/.test(module)) {
+    throw new Error("diagnostic replay.failedRow.module must be an M1-M11 module identifier");
   }
   const priorSnapshot = root.priorSnapshot === null
     ? null

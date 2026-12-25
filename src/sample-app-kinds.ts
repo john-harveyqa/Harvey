@@ -51,7 +51,11 @@ function walk(dir: string, out: string[] = []): string[] {
  */
 export function registryKinds(root: string): ReadonlyMap<KindModule, ReadonlySet<string>> {
   const kinds = new Map<KindModule, Set<string>>(KIND_MODULES.map((m) => [m, new Set<string>()]));
-  for (const row of operatorMechanicalScopeRows()) for (const taxonomy of row.taxonomies) kinds.get(row.module as KindModule)?.add(`tax:${taxonomy}`);
+  // The key's produced kinds are measured from a run (answer-key.produced.json), and the committed measurement was
+  // taken while M1 owned the workflow producer that M11 owns since GitLab #3499. Its kinds stay keyed under M1 here, as
+  // measured, until the key is measured again with the sample's capture (GitLab #3504); KIND_MODULES gains M11 then.
+  const keyModule = (module: string): KindModule => (module === "M11" ? "M1" : module as KindModule);
+  for (const row of operatorMechanicalScopeRows()) for (const taxonomy of row.taxonomies) kinds.get(keyModule(row.module))?.add(`tax:${taxonomy}`);
   for (const file of walk(join(root, "src/scan/rules/semgrep")).filter((p) => p.endsWith(".yml"))) {
     for (const m of readRegularFileText(file).matchAll(/^\s*-?\s*id:\s*(harvey-[a-z0-9-]+)/gm)) if (m[1]) kinds.get("M1")!.add(`semgrep:${m[1]}`);
   }

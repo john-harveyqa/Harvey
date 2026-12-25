@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CALIBRATION_PLANTS } from "../audit-conservation.js";
+import { AUDIT_MODULES } from "../audit-coverage.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import {
   buildEffectivenessInventory,
@@ -188,7 +189,8 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-const MODULES = Array.from({ length: 10 }, (_, i) => `M${i + 1}`);
+// GitLab #3499: the audit's own module list, so a module added there gets a row here (a zero row included).
+const MODULES: readonly string[] = AUDIT_MODULES;
 const detectors = new Map<string, Set<string>>(MODULES.map((m) => [m, new Set<string>()]));
 const registryOwnedFiles = new Set(MECHANICAL_REGISTRY.flatMap((definition) => definition.implementations.map((implementation) => implementation.file)));
 for (const row of operatorMechanicalScopeRows()) {
@@ -233,6 +235,7 @@ const NOTE: Record<string, string> = {
   M6: "non-grading indicators — 5 of these are shipped in the free report today",
   M8: "static test-intent detectors; full mutation (Stryker) is external, not counted here",
   M10: "PII/PHI/PCI classifier pattern rows",
+  M11: "workflow token-permission classes; the Semgrep registry rules that match in workflow files are third-party and not counted here",
 };
 
 console.log("Per-module detector census (measured from source):\n");

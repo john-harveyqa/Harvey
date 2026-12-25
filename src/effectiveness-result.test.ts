@@ -82,7 +82,7 @@ describe("effectiveness result — the clean build (#1167)", () => {
     }
   });
 
-  it("scores all ten modules through a paired population somewhere, never through a fixture count (#1118)", () => {
+  it("scores every module through a paired population somewhere, never through a fixture count (#1118)", () => {
     const scoredModules = new Set(clean.observations.filter((o) => o.state === "scored").map((o) => o.module));
     // M2's findings exist only against a running stack, so its number comes from a recorded live probe run
     // (GitLab #1118, src/effectiveness-m2-dynamic.ts) and exists exactly when that recording is committed. The
@@ -205,6 +205,7 @@ describe("effectiveness result — the clean build (#1167)", () => {
       "M1/free/mechanical-corpus-committed-artifact", "M1/free/module-tagged-rows-committed-artifact", "M2/dynamic/vuln-seam-app-recorded-probe-run", "M3/free/m3-boolean-facts", "M4/free/m4-diverged-clones",
       "M5/free/static-detectors-committed-artifact", "M6/free/source-coverage-disclosure-committed-artifact", "M7/free/m7-owasp-blocking-loop",
       "M8/connected/m8-stryker-captures", "M8/free/vacuous-assertion-committed-artifact", "M9/free/app-router-corpus", "M10/free/m10-column-classifier",
+      "M11/free/workflow-permission-rows-committed-artifact",
     ].sort());
   });
 

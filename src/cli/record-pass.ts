@@ -56,7 +56,7 @@ const hotspotFocus = args.includes("--hotspot-focus") ? true : undefined;
 const hotspotsPath = flag("--hotspots");
 
 if (!module || !target || !pass || !out) {
-  console.error("usage: pnpm record-pass --module <M1..M10> --target <dir> --pass <name> --out <artifacts-dir> [--findings Finding[].json|TRIAGE.json] [--execution-receipts receipts.json] [--require-effectiveness-receipts] [--packet-omissions <file> (M6)]");
+  console.error("usage: pnpm record-pass --module <M1..M11> --target <dir> --pass <name> --out <artifacts-dir> [--findings Finding[].json|TRIAGE.json] [--execution-receipts receipts.json] [--require-effectiveness-receipts] [--packet-omissions <file> (M6)]");
   process.exit(2);
 }
 if (!AUDIT_MODULES.includes(module as AuditModule)) {

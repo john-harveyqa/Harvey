@@ -142,6 +142,12 @@ export function m1TaggedMechanicalCorpus(corpus: CorpusEntry[] = CORPUS): Corpus
   return corpus.filter((e) => e.module === "M1");
 }
 
+// The rows tagged `module: "M11"` (workflow token permissions, GitLab #3499). The mechanical scan emits their findings
+// too, so validate-calibration.ts scores them in the same tagged block and a miss on one is fatal there.
+export function m11TaggedMechanicalCorpus(corpus: CorpusEntry[] = CORPUS): CorpusEntry[] {
+  return corpus.filter((e) => e.module === "M11");
+}
+
 // GitLab #1519, #1893. The independent answer-key view. It once excluded rows flagged `operatorAuthored`;
 // the operator ruled on 2026-11-10 (GitLab #1893) that the OWASP Next.js corpus counts as independent
 // (OWASP maintainers reviewed and merged the sheet), so the flag is now disclosed provenance and no longer

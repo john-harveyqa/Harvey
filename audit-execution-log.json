@@ -58,5 +58,11 @@
     "firstRan": "2026-07-08",
     "target": "targets/calibration",
     "evidence": "PII/PHI/PCI data map from parsed migration columns: 3 tables with hits, 31 columns classified — docs/runbooks/dry-run-calibration.md §3, artifact dry-run/pii-data-map.json"
+  },
+  {
+    "module": "M11",
+    "firstRan": "2026-12-24",
+    "target": "targets/calibration",
+    "evidence": "pnpm exec tsx src/cli/run-audit.ts targets/calibration"
   }
 ]

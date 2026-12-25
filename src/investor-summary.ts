@@ -22,7 +22,7 @@
 // What each module looks at (EXAMINES) is product copy, the same for every engagement, like the renderer's
 // MODULE_LIMITATIONS. It describes the module, never this engagement's result.
 
-import { AUDIT_MODULES, MODULES, type AuditModule } from "./audit-coverage.js";
+import { AUDIT_MODULES, MODULES, modulesOfLedger, type AuditModule } from "./audit-coverage.js";
 import type { CoverageRow, FindingDisposition, FindingsDocument } from "./findings.js";
 import { baselineIntegrityErrors, DISPOSITION_LABELS, DISPOSITIONS, findingModule, prepareFindings } from "../report-template/dispositions.mjs";
 import { DRAFT_NOTICE, DRAFT_TERMS, draftTermsBadge, esc } from "../report-template/sections.mjs";
@@ -52,6 +52,7 @@ const EXAMINES: Record<AuditModule, string> = {
   M8: "Whether the automated tests would notice if the code they cover stopped working.",
   M9: "Whether server-only data and logic stay on the server in the web framework's page structure.",
   M10: "What personal, health and payment data the application stores, and where it is held.",
+  M11: "Whether someone outside the team could tamper with what is built and released: the permissions and triggers of the automated build and release steps.",
 };
 
 // `limited`: every row of the module ran and at least one states method notes, which the full report prints beside the row
@@ -83,6 +84,7 @@ const WORK: Record<AuditModule, string> = {
   M8: "assessment of whether the automated tests would notice breakage",
   M9: "review of what stays on the server",
   M10: "inventory of personal, health and payment data",
+  M11: "review of the automated build and release steps",
 };
 const WHERE_THE_REASON_IS = "The technical reason is in the same row of the full report's Module coverage table.";
 /** The summary's own sentence for a ledger row that partly ran. It claims only that the module's work is incomplete, which one such row shows. */
@@ -140,6 +142,8 @@ const severityRank = (severity: string): number => { const at = SEVERITY_ORDER.i
 const bySeverity = (a: string, b: string): number => severityRank(a) - severityRank(b) || a.localeCompare(b);
 const populationOf = (finding: Prepared): Population =>
   finding.reviewFlagOnly && assertsFinding(finding) ? REVIEW_FLAG : finding.assessment.disposition;
+/** The module count as the summary words it: ten for a document from before M11 was a module, eleven since. */
+const countWord = (count: number): string => (count === 10 ? "ten" : count === 11 ? "eleven" : String(count));
 const isModule = (value: string | undefined): value is AuditModule => (AUDIT_MODULES as readonly string[]).includes(value ?? "");
 
 /** The summary's content as data. Throws, as the full report's renderer does, on a document whose counts do not reconcile. */
@@ -178,7 +182,9 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
   const gaps: InvestorSummaryModel["gaps"] = ledger.filter((row) => row.status !== "ran").map((row) => ({
     module: row.module as AuditModule, ...(row.status === "partial" ? { kind: "partly" as const } : { kind: "not" as const, claim: notRunClaim(row.module) }), ...(row.instance ? { instance: row.instance } : {}), blocked: row.subStatus === "sub-step-blocked",
   }));
-  const modules = AUDIT_MODULES.map((module): ModuleLine => {
+  // The modules this document was audited for: ten for one assembled before M11 was a module (modulesOfLedger).
+  const audited = modulesOfLedger(ledger);
+  const modules = audited.map((module): ModuleLine => {
     const rows = ledger.filter((row) => row.module === module);
     if (rows.length === 0) gaps.push({ module, kind: "no-row", blocked: false });
     const ranRows = rows.filter((row) => row.status === "ran");
@@ -208,8 +214,8 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
   figure("modules:ran", "Modules that ran (fully examined, or assessed with notes in the full report)", modules.filter((line) => line.status === "fully" || line.status === "limited").map((line) => line.module), "modules");
   for (const status of ["fully", "limited", "partly", "not"] as const) figure(`modules:${status}`, `Modules: ${STATUS_LABEL[status].toLowerCase()}`, modules.filter((line) => line.status === status).map((line) => line.module), "modules");
 
-  const unattributed = all.filter((finding) => !isModule(findingModule(finding)));
-  figure("unattributed", "Rows not attributed to one of the ten modules", ids(unattributed));
+  const unattributed = all.filter((finding) => !(audited as readonly (string | undefined)[]).includes(findingModule(finding)));
+  figure("unattributed", `Rows not attributed to one of the ${countWord(audited.length)} modules`, ids(unattributed));
   unlisted("unattributed", ids(unattributed));
 
   const baseline = data.baseline;
@@ -354,11 +360,11 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
       </div>
     </section>
 
-    <section data-summary="modules"><h2>The ten modules</h2>
+    <section data-summary="modules"><h2>The ${countWord(model.modules.length)} modules</h2>
       <table><tr><th>Module</th><th>What it looks at</th><th>How far it ran</th><th>What was found</th></tr>
       ${moduleRows}
       </table>
-      ${model.unattributed.length ? `<div class="note" data-summary="unattributed">${n("unattributed")} further rows in the full report are not attributed to one of the ten modules: ${refs("unattributed")}.</div>` : ""}
+      ${model.unattributed.length ? `<div class="note" data-summary="unattributed">${n("unattributed")} further rows in the full report are not attributed to one of the ${countWord(model.modules.length)} modules: ${refs("unattributed")}.</div>` : ""}
     </section>
 
     ${baselineHtml}

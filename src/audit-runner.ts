@@ -120,11 +120,11 @@ const isTyped = (r: ProbeReport): r is ProbeResult => "kind" in r;
 // for the same reason CALIBRATION_PLANTS/UNEXERCISED are: a half-migration nobody wrote down is
 // indistinguishable from a finished one, and "which probes are typed?" would become a grep instead
 // of a fact. Moving a module from UNTYPED to TYPED is the whole of the remaining work.
-// #1109 completed the migration: all ten probes return Examined | NotAssessed. UNTYPED_PROBES stays
+// #1109 completed the migration: every probe returns Examined | NotAssessed. UNTYPED_PROBES stays
 // (empty, and asserted empty-or-explained by the exhaustiveness check below) because it is the slot a
-// NEW module's probe lands in — an eleventh module added to AUDIT_MODULES without a typed probe has
-// to be written down here rather than quietly rejoining the untyped shape.
-export const TYPED_PROBES: AuditModule[] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"];
+// NEW module's probe lands in — a module added to AUDIT_MODULES without a typed probe has to be
+// written down here rather than quietly rejoining the untyped shape. M11 (GitLab #3499) arrived typed.
+export const TYPED_PROBES: AuditModule[] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"];
 
 export const UNTYPED_PROBES: { module: AuditModule; reason: string }[] = [];
 
@@ -133,7 +133,7 @@ export const UNTYPED_PROBES: { module: AuditModule; reason: string }[] = [];
   const missing = AUDIT_MODULES.filter((m) => !covered.has(m));
   if (missing.length) {
     throw new Error(
-      `The typed-result migration ledger does not account for ${missing.join(", ")} — every module of M1–M10 belongs in TYPED_PROBES or UNTYPED_PROBES with the reason it is not migrated yet (#1096). A module in neither is a half-migration nobody can see.`,
+      `The typed-result migration ledger does not account for ${missing.join(", ")} — every module of ${AUDIT_MODULES[0]}–${AUDIT_MODULES.at(-1)} belongs in TYPED_PROBES or UNTYPED_PROBES with the reason it is not migrated yet (#1096). A module in neither is a half-migration nobody can see.`,
     );
   }
   const both = TYPED_PROBES.filter((m) => UNTYPED_PROBES.some((u) => u.module === m));
@@ -583,7 +583,7 @@ export function assertRegistryComplete(runners: ModuleRunner[]): void {
   if (missing.length) {
     const detail = missing.map((m) => `${m} (${MODULES[m].name})`).join(", ");
     throw new Error(
-      `Audit runner registry is incomplete — no runner for ${missing.length} module(s): ${detail}. Every module of M1–M10 needs a runner, even one that only reports why it cannot execute; a module with no runner is a module the audit cannot know it skipped (#229).`,
+      `Audit runner registry is incomplete — no runner for ${missing.length} module(s): ${detail}. Every module of ${AUDIT_MODULES[0]}–${AUDIT_MODULES.at(-1)} needs a runner, even one that only reports why it cannot execute; a module with no runner is a module the audit cannot know it skipped (#229).`,
     );
   }
   const duplicated = runners.map((r) => r.module).filter((m, i, all) => all.indexOf(m) !== i);

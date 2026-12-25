@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { AUDIT_MODULES, moduleOfFinding, printedTreeName, type AuditModule } from "./audit-coverage.js";
+import { moduleOfFinding, modulesOfLedger, printedTreeName, type AuditModule } from "./audit-coverage.js";
+import { isPipelineFinding } from "./pipeline-security.js";
 import { createAuditReplayBinding, effectivenessCarrierSha256, readAuditReplayBundle, supersededHistory, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope, type AuditReplayBuiltBundleInputV1, type AuditReplayReadinessInput, type OriginalBundleProvenanceV1 } from "./audit-replay.js";
 import { type Examined } from "./audit-runner.js";
-import type { FindingsDocument } from "./findings.js";
+import type { Finding, FindingsDocument } from "./findings.js";
 import { testQualityFromArtifact } from "./mutation-scan.js";
 import { heldCredentials } from "./secret-redact.js";
 
@@ -144,9 +145,13 @@ export function importLegacyAuditEvidence(options: {
   const scopes: AuditEvidenceScope[] = [];
   const passes: AuditEvidenceInput[] = [];
   const held = heldCredentials();
-  for (const module of AUDIT_MODULES) {
+  // The modules the document was delivered against: ten for one from before M11 was a module (GitLab #3499), whose
+  // delivery pipeline rows stay with M1 as delivered. In a later document they are M11's.
+  const audited = modulesOfLedger(document.coverage ?? []);
+  const ownerOf = (finding: Finding): AuditModule => (audited.includes("M11") && isPipelineFinding(finding) ? "M11" : moduleOfFinding(finding.taxonomy));
+  for (const module of audited) {
     const coverage = (document.coverage ?? []).filter((row) => row.module === module);
-    const moduleFindings = document.findings.filter((finding) => moduleOfFinding(finding.taxonomy) === module);
+    const moduleFindings = document.findings.filter((finding) => ownerOf(finding) === module);
     const instances = coverage.flatMap((row) => row.instance ? [row.instance] : []);
     const unattributed = moduleFindings.filter((finding) => !instances.some((instance) => appSuffix(finding.id, instance, held) !== undefined));
     const rows = coverage.length ? [...coverage] : [{ module, name: module, status: "partial" as const, reason: "No original module coverage row" }];

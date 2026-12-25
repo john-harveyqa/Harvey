@@ -273,9 +273,9 @@ describe("moduleCensus and parityVerdict — the per-module floor (#1237)", () =
   const E = (module: string | undefined, kind: "positive" | "negative", id: string, o: Partial<CorpusEntry> = {}) =>
     entry({ id, kind, cls: "c", location: "x", module, expectedTier: kind === "positive" ? "high" : undefined, ...o });
 
-  it("seeds a row for every audited module, in numeric order (M10 after M9), even with an empty corpus", () => {
+  it("seeds a row for every audited module, in numeric order (M10 and M11 after M9), even with an empty corpus", () => {
     expect(moduleCensus([]).map((r) => r.module)).toEqual([...AUDIT_MODULES]);
-    expect(moduleCensus([]).map((r) => r.module).slice(-2)).toEqual(["M9", "M10"]);
+    expect(moduleCensus([]).map((r) => r.module).slice(-3)).toEqual(["M9", "M10", "M11"]);
     expect(moduleCensus([]).every((r) => r.positivesStatic === 0 && r.positivesConnected === 0 && r.negatives === 0)).toBe(true);
   });
 
@@ -329,9 +329,10 @@ describe("validateParityExemptions — an exemption is a recorded reason plus a 
     expect(gateErrors(exemption([]))).toEqual(["substituteGates: empty — an exemption's whole content is the gate standing in for the missing fixtures"]);
   });
 
-  it("a module outside the audited ten is refused, because the census never renders it", () => {
-    expect(gateErrors(exemption([gate()], "M11"))).toEqual([expect.stringContaining('module: "M11" is not one of the ten audited modules (M1, M2, M3, M4, M5, M6, M7, M8, M9, M10)')]);
+  it("a module outside the audited list is refused, because the census never renders it", () => {
+    expect(gateErrors(exemption([gate()], "M12"))).toEqual([expect.stringContaining('module: "M12" is not one of the audited modules (M1, M2, M3, M4, M5, M6, M7, M8, M9, M10, M11)')]);
     expect(gateErrors(exemption([gate()], "M10"))).toEqual([]);
+    expect(gateErrors(exemption([gate()], "M11"))).toEqual([]);
   });
 
   it("a gate that names no path, or a path missing from the checkout, is refused with each missing path named once", () => {

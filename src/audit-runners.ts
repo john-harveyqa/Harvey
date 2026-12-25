@@ -1,4 +1,4 @@
-// The ten module probes the #229 orchestrator drives. Each one answers exactly one question about
+// The module probes the #229 orchestrator drives, one per module of AUDIT_MODULES. Each one answers exactly one question about
 // its own module — "did I execute, and if not, why not" — from evidence it gathers itself: a probe
 // checks the prereq (target deps, test suite, migrations, live DB, tier), runs its CLI, and reports
 // the outcome. None of them takes a status from a caller.
@@ -48,6 +48,7 @@ import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
+import { isPipelineFinding, PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON, readPipelineWorkflowPopulation } from "./pipeline-security.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
@@ -811,7 +812,7 @@ const noReceiptReason = (ctx: ExcerptContext, tier: string, run: { ok: boolean; 
 
 // ---- #1042: the CONSUME side for the six modules record-pass accepts but no probe ever read ----
 //
-// `record-pass` validates --module against the full M1–M10 list and tells the operator "that module
+// `record-pass` validates --module against the full module list (AUDIT_MODULES) and tells the operator "that module
 // derives `ran` from this artifact", but findFreshPass was called for M1/M2/M3/M6 only. A recorded
 // M7 Lighthouse pass was therefore accepted, written, and then silently dropped: MEASURED
 // 2026-07-25 on targets/calibration, the recorded M7L-01 finding was absent from --findings-out and
@@ -1211,38 +1212,59 @@ const gitHistoryGapNote = (ctx: RunContext): string => {
 // already capture the detect-static side. Taking them twice would double-count — and the indicator
 // ids are a per-run sequential counter, so the two passes emit the SAME id for DIFFERENT findings
 // and validateFindings would refuse to write the deliverable at all.
+// GitLab #3499: the mechanical scan is one child process whose rows belong to two modules. M1 delivers every row but the
+// delivery-pipeline ones, which M11 delivers (isPipelineFinding is the partition, so no row is taken twice and none by
+// neither). Whichever probe asks first starts the child; the other reads the same run. One run per context, so a failed
+// scan is the same failure in both rows, each under its own module.
+interface MechanicalScan {
+  command: string;
+  outPath: string | undefined;
+  run: Awaited<ReturnType<RunContext["exec"]>>;
+  /** quick-scan's JSON report, absent when the child failed or wrote none that parses. */
+  report: unknown;
+}
+const mechanicalScans = new WeakMap<RunContext, Promise<MechanicalScan>>();
+const mechanicalScan = (ctx: RunContext): Promise<MechanicalScan> => {
+  const started = mechanicalScans.get(ctx);
+  if (started) return started;
+  const scan = runMechanicalScanChild(ctx);
+  mechanicalScans.set(ctx, scan);
+  return scan;
+};
+const runMechanicalScanChild = async (ctx: RunContext): Promise<MechanicalScan> => {
+  const outPath = captureOut(ctx, "M1");
+  if (ctx.semgrepRegistry) {
+    if (ctx.semgrepRegistry.source.kind !== "restored-directory") throw new Error("M1 requires a restored Semgrep registry directory for its child invocation");
+    bindSemgrepRegistryInput(ctx.semgrepRegistry, undefined);
+  }
+  const registryArgs = ctx.semgrepRegistry
+    ? ["--semgrep-registry-dir", ctx.semgrepRegistry.directory, "--semgrep-registry-identity", ctx.semgrepRegistry.identity]
+    : [];
+  const verifyArgs = ctx.verifyCredentials ? ["--verify-credentials"] : [];
+  const command = `pnpm --silent quick-scan --dir ${ctx.targetDir} --engagement-tier paid${verifyArgs.map((value) => ` ${value}`).join("")} --json --out <capture dir>/M1.quick-scan-report.json${registryArgs.length ? " " + registryArgs.map((value) => JSON.stringify(value)).join(" ") : ""}`;
+  // GitLab #1593 (operator ruling 2026-10-31, option 2): the JSON report goes to a FILE. On stdout
+  // it passed probeExec's 1 MiB capture limit on targets/calibration (1,170,423 bytes, MEASURED
+  // 2026-10-30), the probe stopped the child, and EVERY M1 mechanical finding left the deliverable.
+  // A capturing run keeps the report beside the other captures, so retention records it as this
+  // invocation's report artifact; a coverage-only run has no capture dir and discards it.
+  const reportDir = ctx.captureDir ?? mkdtempSync(join(tmpdir(), "harvey-m1-report-"));
+  const reportPath = join(reportDir, "M1.quick-scan-report.json");
+  try {
+    // GitLab #2909: the full audit is a paid engagement, so TruffleHog may test connection credentials too, once
+    // the client has agreed to credential testing (GitLab #2898).
+    const run = await ctx.exec("pnpm", ["--silent", "quick-scan", "--dir", ctx.targetDir, "--engagement-tier", "paid", ...verifyArgs, "--json", "--out", reportPath, ...registryArgs, ...(outPath ? ["--findings-out", outPath] : [])]);
+    return { command, outPath, run, report: run.ok ? readM1Report(ctx, reportPath) : undefined };
+  } finally {
+    if (!ctx.captureDir) rmSync(reportDir, { recursive: true, force: true });
+  }
+};
+
 const m1: ModuleRunner = {
   module: "M1",
   typed: true,
   producers: [...M1_AUDIT_PRODUCERS, typedNotAssessed("M1", "m1")],
   run: async (ctx): Promise<ProbeResult> => {
-    const outPath = captureOut(ctx, "M1");
-    if (ctx.semgrepRegistry) {
-      if (ctx.semgrepRegistry.source.kind !== "restored-directory") throw new Error("M1 requires a restored Semgrep registry directory for its child invocation");
-      bindSemgrepRegistryInput(ctx.semgrepRegistry, undefined);
-    }
-    const registryArgs = ctx.semgrepRegistry
-      ? ["--semgrep-registry-dir", ctx.semgrepRegistry.directory, "--semgrep-registry-identity", ctx.semgrepRegistry.identity]
-      : [];
-    const verifyArgs = ctx.verifyCredentials ? ["--verify-credentials"] : [];
-    const command = `pnpm --silent quick-scan --dir ${ctx.targetDir} --engagement-tier paid${verifyArgs.map((value) => ` ${value}`).join("")} --json --out <capture dir>/M1.quick-scan-report.json${registryArgs.length ? " " + registryArgs.map((value) => JSON.stringify(value)).join(" ") : ""}`;
-    // GitLab #1593 (operator ruling 2026-10-31, option 2): the JSON report goes to a FILE. On stdout
-    // it passed probeExec's 1 MiB capture limit on targets/calibration (1,170,423 bytes, MEASURED
-    // 2026-10-30), the probe stopped the child, and EVERY M1 mechanical finding left the deliverable.
-    // A capturing run keeps the report beside the other captures, so retention records it as this
-    // invocation's report artifact; a coverage-only run has no capture dir and discards it.
-    const reportDir = ctx.captureDir ?? mkdtempSync(join(tmpdir(), "harvey-m1-report-"));
-    const reportPath = join(reportDir, "M1.quick-scan-report.json");
-    let run: Awaited<ReturnType<RunContext["exec"]>>;
-    let report: unknown;
-    try {
-      // GitLab #2909: the full audit is a paid engagement, so TruffleHog may test connection credentials too, once
-      // the client has agreed to credential testing (GitLab #2898).
-      run = await ctx.exec("pnpm", ["--silent", "quick-scan", "--dir", ctx.targetDir, "--engagement-tier", "paid", ...verifyArgs, "--json", "--out", reportPath, ...registryArgs, ...(outPath ? ["--findings-out", outPath] : [])]);
-      report = run.ok ? readM1Report(ctx, reportPath) : undefined;
-    } finally {
-      if (!ctx.captureDir) rmSync(reportDir, { recursive: true, force: true });
-    }
+    const { command, outPath, run, report } = await mechanicalScan(ctx);
     // #416: a fresh semantic/live pass artifact is the evidence #311 said `ran` needs. Looked up before the returns below so
     // each of them names a refused one (GitLab #3514).
     const pass = findFreshPass(ctx, "M1");
@@ -1250,7 +1272,7 @@ const m1: ModuleRunner = {
     if (!run.ok) return { kind: "not-assessed", reason: withRejectedPass(`pnpm quick-scan ${childFailure(ctx, run.output, run.receipt)}`, refusedPass), provenance: "MEASURED", falsifier: command };
     const mechanical = [
       ...briefProvenanceFinding(ctx.targetDir),
-      ...readCaptured(ctx, outPath).filter((f) => !["M5 — ", "M6 — ", "M8 — "].some((prefix) => f.taxonomy.startsWith(prefix))),
+      ...readCaptured(ctx, outPath).filter((f) => !isPipelineFinding(f) && !["M5 — ", "M6 — ", "M8 — "].some((prefix) => f.taxonomy.startsWith(prefix))),
     ];
     const assessment = m1SourceAssessment(report);
     const filesMeasured = assessment?.population.productJsTs.files;
@@ -2854,9 +2876,57 @@ const m10: ModuleRunner = {
 //
 // #1042: M1/M2/M3/M6 read their pass artifact inside the probe (a fresh one is their whole missing
 // tier, so it derives `ran`); M7 reads its own too (the pass replaces a named not-run claim). The
-// remaining five go through foldRecordedPass, which merges a recorded pass's findings and names it
-// on the row without ever asserting `ran`. Every module record-pass accepts now has a consumer.
-export const AUDIT_RUNNERS: ModuleRunner[] = [m1, m2, m3, foldRecordedPass(m4), foldRecordedPass(m5), m6, m7, foldRecordedPass(m8), foldRecordedPass(m9), foldRecordedPass(m10)];
+// remaining six (M11 among them, GitLab #3499) go through foldRecordedPass, which merges a recorded pass's findings and
+// names it on the row without ever asserting `ran`. Every module record-pass accepts now has a consumer.
+
+// M11 — Delivery pipeline security (GitLab #3499). Its rows come from the mechanical scan M1 also reads (mechanicalScan
+// above): the token-permission pass and the Semgrep rules that matched in a workflow file. The unit is a workflow file
+// the scan read, counted from that scan's own receipt, so "0 findings" is a claim about a stated number of files.
+//
+// A target with no workflow file is a stated not-assessed result and never an examined row with zero units. The
+// repository's GitHub settings are a connected-tier check that does not exist yet: a connected run records it as its
+// own not-assessed row, and a source-only run states it beside the row as a limit of the method.
+const m11: ModuleRunner = {
+  module: "M11",
+  typed: true,
+  producers: [typedNotAssessed("M11", "m11")],
+  run: async (ctx): Promise<ProbeResult[]> => {
+    const { command, outPath, run, report } = await mechanicalScan(ctx);
+    const settings: ProbeResult[] = ctx.env.connected ? [{ kind: "not-assessed", ...PIPELINE_SETTINGS_NOT_ASSESSED }] : [];
+    if (!run.ok) return [{ kind: "not-assessed", reason: `the mechanical scan that reads workflow files did not complete: pnpm quick-scan ${childFailure(ctx, run.output, run.receipt)}`, provenance: "MEASURED", falsifier: command }, ...settings];
+    const findings = readCaptured(ctx, outPath).filter(isPipelineFinding);
+    const population = readPipelineWorkflowPopulation(report);
+    if (!population) {
+      return [{
+        kind: "not-assessed",
+        reason: `quick-scan supplied no valid workflow-file receipt under ${ctx.targetDir}, so the number of workflow files read is not known. Delivery pipeline rows the scan captured are retained, but do not establish that every workflow file was read.`,
+        provenance: "MEASURED",
+        falsifier: `${command} — a report whose m11WorkflowPopulation receipt counts the workflow files read makes this reason false`,
+        findings,
+      }, ...settings];
+    }
+    if (population.workflowFiles.files === 0) {
+      return [{ kind: "not-assessed", reason: PIPELINE_NO_WORKFLOWS, provenance: "MEASURED", falsifier: `${command} — a report whose m11WorkflowPopulation receipt counts at least one workflow file makes this reason false`, findings }, ...settings];
+    }
+    // What Semgrep left unread is disclosed in full by the scan's M1 rows; the receipt says which of it is a workflow file,
+    // and the reason names the row it is listed in.
+    const reason = [
+      !outPath && "This run captured no findings (coverage-only, no --findings-out/--sarif-out), so the delivery pipeline rows are not collected here — absence is not-collected, not clean.",
+      population.semgrepGap,
+    ].filter(Boolean).join(" ");
+    return [{
+      kind: "examined",
+      detail: `pnpm quick-scan (mechanical tier: workflow token-permission pass and Semgrep workflow rules${population.semgrepGap ? ", the latter only as far as the reason states" : ""})`,
+      unitsExamined: population.workflowFiles.files,
+      scope: "GitHub Actions workflow files",
+      findings,
+      notes: [PIPELINE_SCOPE, PIPELINE_UNGRADED_REASON, ...(ctx.env.connected ? [] : [PIPELINE_SETTINGS_NOT_READ])],
+      ...(reason ? { reason } : {}),
+    }, ...settings];
+  },
+};
+
+export const AUDIT_RUNNERS: ModuleRunner[] = [m1, m2, m3, foldRecordedPass(m4), foldRecordedPass(m5), m6, m7, foldRecordedPass(m8), foldRecordedPass(m9), foldRecordedPass(m10), foldRecordedPass(m11)];
 
 // #1096: the declared migration ledger (TYPED_PROBES/UNTYPED_PROBES) and the real registry must
 // say the same thing. Checked at load, because the two drifting apart is precisely how a

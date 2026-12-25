@@ -1,6 +1,6 @@
 # Full engagement run — the correct end-to-end sequence
 
-Operator runbook for a real (monorepo) engagement: the ten-module audit against a target that
+Operator runbook for a real (monorepo) engagement: the eleven-module audit against a target that
 was NOT built for Harvey (unlike `targets/calibration` or Harvey's own repo). Written after the
 2026-07-17 ATC dry run (Harvey issue #511) got the ordering, per-app/per-DB fan-out, and M2
 stand-up wrong; those gaps are now code (see the companion-issue list at the end), and this doc
@@ -14,7 +14,7 @@ is the human sequence that ties them together. It complements, not replaces:
 - CLAUDE.md's module table — authoritative on which command runs which module; this doc is
   authoritative on the *order* and the *monorepo fan-out*.
 
-All ten modules carry equal weight in the deliverable — this sequence is not "security first,
+All eleven modules carry equal weight in the deliverable — this sequence is not "security first,
 quality later"; it interleaves because of real data dependencies (M3's hotspot ranking feeds the
 M1 semantic pass and M6's verdict), not priority.
 
@@ -463,7 +463,7 @@ a fresh audit of the current target.
 ## 8. Coverage-ledger completeness check — the last gate before delivery
 
 `run-audit` exits non-zero on any coverage gap, never-run module, or crashed runner — a clean exit
-(the final line reads `COVERAGE PASS — all ten modules accounted for, derived from actual
+(the final line reads `COVERAGE PASS — all 11 modules accounted for, derived from actual
 execution.`) is the honest-degrade-aware completeness proof: every module is `ran`, `partial`
 with a reason, or `requires-live-run` with a reason. None is silently absent.
 

@@ -437,7 +437,7 @@ export function coverageSection(rows, m) {
     ? `A module marked <b style="color:#b3261e">Not assessed</b> produced no findings because it did not run — <b>this is not a clean result</b>; the reason is stated.`
     : "Every module was assessed.";
   return `<h2>Module coverage</h2>
-    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">All ten audit modules, and whether each was assessed on this engagement. ${intro}</div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">Every audit module, and whether each was assessed on this engagement. ${intro}</div>
     <table class="cov"><tr><th>Module</th><th>Area</th><th>Status</th><th>What ran / why not</th></tr>${body}</table>
     <div class="kv" style="margin-top:10px"><b>Out of scope</b> ${esc(m.outOfScope)}</div>`;
 }
@@ -501,6 +501,9 @@ const MODULE_LIMITATIONS = {
   M8: { name: "Test quality", note: "A mutation score is only as good as its stated scope — a scoped run is not a whole-repo coverage claim (see Test quality below when present)." },
   M9: { name: "App Router boundary/rendering", note: "AST pattern coverage of App Router conventions, not full framework-semantics execution." },
   M10: { name: "Data classification (PII/PHI/PCI)", note: "Classification is derived from column/schema naming and structure. A JSON/JSONB container is flagged for review, not asserted, and its actual contents are not read." },
+  // GitLab #3499. The sentence on grading is the module's own (PIPELINE_UNGRADED_REASON, src/pipeline-security.ts), which
+  // the M11 coverage row also carries; src/pipeline-security.test.ts fails when this copy differs from it.
+  M11: { name: "Delivery pipeline security", note: "Reads GitHub Actions workflow files directly inside .github/workflows; pipeline definitions of other systems are not read. Delivery pipeline findings are reported in full and are not counted toward any grade or headline severity count in this version of the audit. Whether a workflow can be reached and misused by someone outside the team depends on repository settings this audit did not read: who may open pull requests, the default permissions of the workflow token, and whether a workflow run from an outside contributor needs approval." },
 };
 
 // Rendered alongside (never instead of) the coverage ledger — coverage says whether a module ran

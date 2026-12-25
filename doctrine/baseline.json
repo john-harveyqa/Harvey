@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "51bf37bc64c253c5ffd9cef11c4ed4bd6010f6fb7d3fb6b8f6e5d5d9d969b9ba",
-    "entryId": "DD-0345",
-    "at": "2026-12-22"
+    "sha": "b618cb4033bf3b6e76f1461a1b3c900119bcab458d01c0ccaac151f004722969",
+    "entryId": "DD-0350",
+    "at": "2026-12-25"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "46eb7cf2adbdf1b0214c462e7cc9f0139faa8d79b776dfc5b5b62f62ba2380fd",
@@ -10,9 +10,9 @@
     "at": "2026-12-16"
   },
   "docs/runbooks/agent-doctrine.md": {
-    "sha": "ef4df83c5e0c3d5cfa30ac4b2ba82f11295bf1c4b655c4e75564f04ec584aded",
-    "entryId": "DD-0341",
-    "at": "2026-12-22"
+    "sha": "ef3da10a59d85d0e8ae3ff503094dd3b314150920b65fa3ef03332e57c718f3b",
+    "entryId": "DD-0357",
+    "at": "2026-12-25"
   },
   "docs/runbooks/azure-devops-smoke.md": {
     "sha": "d690ee9e560f5e4f4f9fd6e53cced9a34e02b0edff058c3a0003bfe16f96d1cf",
@@ -35,9 +35,9 @@
     "at": "2026-11-18"
   },
   "docs/runbooks/engagement-access.md": {
-    "sha": "72016c30aa7a5e8aaf23a1e19d8ec7497baa5ed62324abcf811daa17b6466a9f",
-    "entryId": "DD-0076",
-    "at": "2026-10-31"
+    "sha": "4c6c5402dce52481d5c5590a42bb55f64521d63d2db6bebfaa1bc2b9bb925ce2",
+    "entryId": "DD-0351",
+    "at": "2026-12-25"
   },
   "docs/runbooks/engagement-prerequisites.md": {
     "sha": "9f8c8dc03ac5936d8def13ab6d98b74c2d72dbc58125392198d581dd3fba0589",
@@ -55,9 +55,9 @@
     "at": "2026-12-20"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "8dd5c67a0f6e9e93f41153344dde7994499a90c890fdf52aad621df4d0b9b327",
-    "entryId": "DD-0330",
-    "at": "2026-12-20"
+    "sha": "6e6913ca881e713119cc134bb01fa6cfaa64f8798aeae305ffbb104b846cdcb2",
+    "entryId": "DD-0354",
+    "at": "2026-12-25"
   },
   "docs/runbooks/github-migration-handoff.md": {
     "sha": "35e4eaf0e5c620bdfe5493c01a45c71a505c15dab850d524a6ddabcf4713ee81",
@@ -80,9 +80,9 @@
     "at": "2026-12-10"
   },
   "docs/runbooks/README.md": {
-    "sha": "a7341e4de1593de08b59ad0374c71c938a741f61c1602a0bdbc76f9837355495",
-    "entryId": "DD-0315",
-    "at": "2026-12-16"
+    "sha": "da0722941844b5395993e24c6f4e38c638308f96e7ef5247eb0ac43aeaea93fc",
+    "entryId": "DD-0355",
+    "at": "2026-12-25"
   },
   "docs/runbooks/slop-detection.md": {
     "sha": "c9e0644154847b66aeb7e83a3afee8ca9c0c1bc9a3959dcbc75430b52e037173",

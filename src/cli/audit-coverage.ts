@@ -53,4 +53,4 @@ try {
   console.error(`\n${(err as Error).message}`);
   process.exit(1);
 }
-console.log("\nCOVERAGE PASS — all ten modules accounted for.");
+console.log(`\nCOVERAGE PASS — all ${AUDIT_MODULES.length} modules accounted for.`);

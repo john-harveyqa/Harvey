@@ -32,6 +32,14 @@ const STRONG = /^The (.+) was not carried out on this engagement, so this audit 
 const SAYS_NOTHING = /says nothing about that area|was not carried out on this engagement/;
 const REASON_POINTER = "The technical reason is in the same row of the full report's Module coverage table.";
 
+// The modules a document was audited for, written out here and not taken from the code under test: ten for a ledger
+// assembled before the delivery pipeline was a module of its own (GitLab #3499), eleven since.
+const TEN_MODULES = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"];
+const auditedFor = (document: FindingsDocument): string[] => {
+  const ledger = document.coverage ?? [];
+  return ledger.length === 0 || ledger.some((row) => row.module === "M11") ? [...TEN_MODULES, "M11"] : TEN_MODULES;
+};
+
 /**
  * Why a rendered summary does not carry every module and every not-fully-examined ledger row of its document. A row has
  * reached it when a line names its module and instance, says how far it got, and gives a reason sentence that sends the
@@ -40,12 +48,12 @@ const REASON_POINTER = "The technical reason is in the same row of the full repo
 function conservationProblems(document: FindingsDocument, html: string): string[] {
   const problems: string[] = [];
   const rows = [...html.matchAll(/<tr data-module="(M\d+)" data-module-status="(fully|limited|partly|not)">/g)].map((match) => match[1]);
-  if (rows.join(",") !== AUDIT_MODULES.join(",")) problems.push(`module lines are ${rows.join(",") || "absent"}, not M1 to M10 once each in order`);
+  if (rows.join(",") !== auditedFor(document).join(",")) problems.push(`module lines are ${rows.join(",") || "absent"}, not ${auditedFor(document)[0]} to ${auditedFor(document).at(-1)} once each in order`);
   const delivered = renderedGaps(html);
   const ledger = document.coverage ?? [];
   const owed: { module: string; instance: string | undefined; kind: string }[] = [
     ...ledger.filter((row) => row.status !== "ran").map((row) => ({ module: row.module, instance: row.instance, kind: row.status === "partial" ? "partly" : "not" })),
-    ...AUDIT_MODULES.filter((module) => !ledger.some((row) => row.module === module)).map((module) => ({ module, instance: undefined, kind: "no-row" })),
+    ...auditedFor(document).filter((module) => !ledger.some((row) => row.module === module)).map((module) => ({ module, instance: undefined, kind: "no-row" })),
   ];
   for (const gap of owed) {
     const at = delivered.findIndex((row) => row.module === gap.module && row.kind === gap.kind && row.instance === (gap.instance === undefined ? undefined : esc(gap.instance))
@@ -93,8 +101,8 @@ function independentCount(document: FindingsDocument, key: string): number {
     case "actionable": return actionable.length;
     case "severity": return actionable.filter((row) => row.finding.severity === parts[1]).length;
     case "population": return rows.filter((row) => population(row) === parts[1]).length;
-    case "modules": return parts[1] === "total" ? 10 : AUDIT_MODULES.filter((module) => (parts[1] === "ran" ? ["fully", "limited"].includes(moduleState(module)) : moduleState(module) === parts[1])).length;
-    case "unattributed": return rows.filter((row) => !(AUDIT_MODULES as readonly string[]).includes(row.module ?? "")).length;
+    case "modules": return parts[1] === "total" ? auditedFor(document).length : auditedFor(document).filter((module) => (parts[1] === "ran" ? ["fully", "limited"].includes(moduleState(module)) : moduleState(module) === parts[1])).length;
+    case "unattributed": return rows.filter((row) => !auditedFor(document).includes(row.module ?? "")).length;
     case "module": return rows.filter((row) => row.module === parts[1] && (parts[2] === undefined || population(row) === parts[2]) && (parts[3] === undefined || row.finding.severity === parts[3])).length;
     case "baseline":
       if (parts[1] === "unmatched-prior") return document.baseline!.unresolved!.length;
@@ -136,7 +144,8 @@ describe("every module and every coverage gap reaches the summary", () => {
   it("gives every module a line of the same shape, with no module set apart", () => {
     const html = buildInvestorSummaryHtml(sample());
     const lines = [...html.matchAll(/<tr data-module="(M\d+)"[^>]*>([\s\S]*?)<\/tr>/g)];
-    expect(lines.map((line) => line[1])).toEqual([...AUDIT_MODULES]);
+    // The committed sample was captured before M11 was a module, so its summary carries the ten it was audited for.
+    expect(lines.map((line) => line[1])).toEqual(auditedFor(sample()));
     // The cells of a line, with their text taken out: what was found differs by module, how it is laid out does not.
     const shape = (body: string): string => body.replace(/<td data-module-found>[\s\S]*?<\/td>/, "<td data-module-found></td>").replace(/<br><span data-module-limits>[\s\S]*?<\/span>/, "").replace(/>[^<]+</g, "><");
     for (const line of lines) {
@@ -145,7 +154,7 @@ describe("every module and every coverage gap reaches the summary", () => {
     }
     // Each line says in its own words what the module looks at: ten different descriptions, none left empty.
     const looksAt = lines.map((line) => /<\/b><br>([^<]+)<\/td>/.exec(line[2]!)?.[1] ?? "");
-    expect(looksAt.every((description) => description.length > 40) && new Set(looksAt).size === AUDIT_MODULES.length, looksAt.join(" | ")).toBe(true);
+    expect(looksAt.every((description) => description.length > 40) && new Set(looksAt).size === lines.length, looksAt.join(" | ")).toBe(true);
     for (const word of ["low-stakes", "maintainability-only", "cosmetic", "just a nit", "noise", "secondary", "minor", "nice-to-have"]) expect(html.toLowerCase(), word).not.toContain(word);
   });
 
@@ -207,12 +216,12 @@ describe("every module and every coverage gap reaches the summary", () => {
     }
     expect(line("M1")).toContain("<b>Fully examined</b>");
     expect(line("M1")).not.toContain("data-module-limits");
-    expect(headline(html)).toBe("Full audit: all 10 modules ran, 2 of them with notes in the full report on what was and was not covered: M7, M10.");
+    expect(headline(html)).toBe("Full audit: all 11 modules ran, 2 of them with notes in the full report on what was and was not covered: M7, M10.");
         expect(conservationProblems(document, html)).toEqual([]);
     expect(figureProblems(document, html)).toEqual([]);
     // A partial row beside them keeps the partial wording and the count of fully examined modules.
     document.coverage = [...document.coverage, row({ module: "M3", status: "partial", instance: "apps/admin", reason: "x" })];
-    expect(headline(buildInvestorSummaryHtml(document))).toBe("Partial audit: 9 of 10 modules ran, 2 of them with notes in the full report on what was and was not covered: M7, M10. Not fully run: M3 (partly examined). The reasons are under Module coverage below.");
+    expect(headline(buildInvestorSummaryHtml(document))).toBe("Partial audit: 10 of 11 modules ran, 2 of them with notes in the full report on what was and was not covered: M7, M10. Not fully run: M3 (partly examined). The reasons are under Module coverage below.");
   });
 
   // GitLab #3032, review 151-R1-1: the summary and the full report's banner beside it count the same ten modules, so the
@@ -227,7 +236,7 @@ describe("every module and every coverage gap reaches the summary", () => {
     const summary = (document: FindingsDocument): { ran: number; short: string[] } => {
       const text = headline(buildInvestorSummaryHtml(document));
       const [lead, rest = ""] = text.split(" Not fully run: ");
-      return { ran: Number(/(\d+) of 10 modules ran/.exec(lead!)?.[1] ?? NaN), short: [...rest.matchAll(/(M\d+) \(/g)].map((match) => match[1]!).sort() };
+      return { ran: Number(/(\d+) of \d+ modules ran/.exec(lead!)?.[1] ?? NaN), short: [...rest.matchAll(/(M\d+) \(/g)].map((match) => match[1]!).sort() };
     };
     const document = sample();
     expect(banner(document).short.length, "the sample has a gap").toBeGreaterThan(0);
@@ -239,32 +248,49 @@ describe("every module and every coverage gap reaches the summary", () => {
     for (const ledger of [rows, [...rows].reverse()]) {
       const mixed = { ...clone(document), coverage: clone(ledger) };
       expect(summary(mixed)).toEqual(banner(mixed));
-      expect(summary(mixed)).toEqual({ ran: 8, short: ["M2", "M5"] });
+      expect(summary(mixed)).toEqual({ ran: 9, short: ["M2", "M5"] });
     }
   });
 
   // 100-R1-1: the full report's banner counts ledger rows. With no M4 row and nine rows that ran it reads "Full 9-module
   // audit — all modules assessed", above a line that marks M4 not examined.
-  it("never says all modules were examined unless all ten were: a ledger of nine rows that ran is a partial audit", () => {
+  it("never says all modules were examined unless every one was: a ledger with a module's row missing is a partial audit", () => {
     const document = sample();
     const ran = (module: string): CoverageRow => row({ module, status: "ran", detail: `scan [examined 5 files of ${module}]` });
     document.coverage = AUDIT_MODULES.filter((module) => module !== "M4").map(ran);
     document.findings = document.findings.filter((finding) => findingModule(finding) !== "M4");
     const html = buildInvestorSummaryHtml(document);
-    expect(headline(html)).toBe("Partial audit: 9 of 10 modules ran. Not fully run: M4 (not examined). The reasons are under Module coverage below.");
+    expect(headline(html)).toBe("Partial audit: 10 of 11 modules ran. Not fully run: M4 (not examined). The reasons are under Module coverage below.");
     expect(html).toContain('data-completeness="partial"');
-    expect(html).not.toMatch(/Full audit|all modules assessed|9-module/);
+    expect(html).not.toMatch(/Full audit|all modules assessed|\d+-module/);
     expect(conservationProblems(document, html)).toEqual([]);
     expect(figureProblems(document, html)).toEqual([]);
 
-    // All ten, each fully examined, is the one case that reads as a full audit; a second row that fell short ends it.
+    // GitLab #3499: a ledger assembled before M11 was a module holds no M11 row. It is read against the ten modules it
+    // was audited for, so the same missing M4 row reads the same way and M11 is not added to it as a module not examined.
+    document.coverage = AUDIT_MODULES.filter((module) => module !== "M4" && module !== "M11").map(ran);
+    const earlier = buildInvestorSummaryHtml(document);
+    expect(headline(earlier)).toBe("Partial audit: 9 of 10 modules ran. Not fully run: M4 (not examined). The reasons are under Module coverage below.");
+    expect(earlier).toContain("<h2>The ten modules</h2>");
+    expect(earlier).not.toContain('data-module="M11"');
+    expect(conservationProblems(document, earlier)).toEqual([]);
+    expect(figureProblems(document, earlier)).toEqual([]);
+    document.coverage = AUDIT_MODULES.filter((module) => module !== "M11").map(ran);
+    expect(headline(buildInvestorSummaryHtml(document))).toBe("Full audit: all 10 modules ran.");
+    // A ledger that does hold an M11 row is held to all eleven, whatever that row says.
+    document.coverage = [...AUDIT_MODULES.filter((module) => module !== "M11").map(ran), row({ module: "M11", status: "requires-live-run", reason: "No workflow file was found" })];
+    expect(headline(buildInvestorSummaryHtml(document))).toBe("Partial audit: 10 of 11 modules ran. Not fully run: M11 (not examined). The reasons are under Module coverage below.");
+
+    // Every module, each fully examined, is the one case that reads as a full audit; a second row that fell short ends it.
     document.coverage = AUDIT_MODULES.map(ran);
     const full = buildInvestorSummaryHtml(document);
-    expect(headline(full)).toBe("Full audit: all 10 modules ran.");
+    expect(headline(full)).toBe("Full audit: all 11 modules ran.");
+    expect(full).toContain("<h2>The eleven modules</h2>");
+    expect(full).toContain('data-module="M11"');
     expect(full).toContain("Every module row in the coverage ledger ran.");
     expect(figureProblems(document, full)).toEqual([]);
     document.coverage = [...AUDIT_MODULES.map(ran), row({ module: "M7", status: "partial", instance: "apps/admin", reason: "No database was named for apps/admin" })];
-    expect(headline(buildInvestorSummaryHtml(document))).toBe("Partial audit: 9 of 10 modules ran. Not fully run: M7 (partly examined). The reasons are under Module coverage below.");
+    expect(headline(buildInvestorSummaryHtml(document))).toBe("Partial audit: 10 of 11 modules ran. Not fully run: M7 (partly examined). The reasons are under Module coverage below.");
   });
 
   it("is a check that fails: a dropped gap, a dropped module line, a wrong status and a missing reason sentence are each named", () => {
@@ -298,7 +324,7 @@ describe("every number in the summary is derived from the findings document", ()
     const html = buildInvestorSummaryHtml(document);
     expect(figureProblems(document, html)).toEqual([]);
     const keys = new Set(renderedFigures(html).map(([key]) => key));
-    for (const key of ["total", "actionable", "modules:ran", "modules:limited", "modules:partly", "modules:not", ...AUDIT_MODULES.map((module) => `module:${module}`)]) expect(keys, key).toContain(key);
+    for (const key of ["total", "actionable", "modules:ran", "modules:limited", "modules:partly", "modules:not", ...auditedFor(document).map((module) => `module:${module}`)]) expect(keys, key).toContain(key);
     // No digit run in the reader-facing copy stands outside a figure or a quoted ledger statement, the headline included.
     const copy = html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<span data-figure="[^"]*">\d+<\/span>/g, "")
       .replace(/<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>|<td class="b">M\d+<\/td>|<span data-module-ref>M\d+<\/span>|<div class="gap"[^>]*><b>[^<]*<\/b>|<td><b>[^<]*<\/b>|data-[a-z-]+="[^"]*"/g, "")

@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { AUDIT_MODULES } from "../audit-coverage.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { runAudit } from "../audit-runner.js";
 import { assembleEngagementDocument } from "../audit-report.js";
@@ -362,7 +363,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(validateFindings(fresh)).toEqual({ ok: true, errors: [] });
     expect(fresh.conservation).toMatchObject({ ok: true, unaccounted: 0 });
     expect(fresh.coverage?.filter((row) => row.module === "M1")).toEqual([expect.objectContaining({ status: "requires-live-run", reason: expect.stringContaining("No JS/TS product source was available") })]);
-    expect(new Set(fresh.coverage?.map((row) => row.module))).toEqual(new Set(Array.from({ length: 10 }, (_, index) => `M${index + 1}`)));
+    expect(new Set(fresh.coverage?.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
     const hasBackup = (findings: Finding[]) => findings.some((finding) => finding.severity === "High" && finding.title === "Sensitive file served from public/: public/backup.sql");
     expect(hasBackup(fresh.findings)).toBe(backup);
     const replayJson = join(root, "replay.json");
@@ -374,7 +375,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(validateFindings(replay)).toEqual({ ok: true, errors: [] });
     expect(replay.conservation).toMatchObject({ ok: true, unaccounted: 0 });
     expect(hasBackup(replay.findings)).toBe(backup);
-    expect(new Set(replay.coverage?.map((row) => row.module))).toEqual(new Set(Array.from({ length: 10 }, (_, index) => `M${index + 1}`)));
+    expect(new Set(replay.coverage?.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
     expect(replay.coverage?.filter((row) => row.module === "M1")).toEqual([expect.objectContaining({ status: "requires-live-run", reason: expect.stringContaining("No JS/TS product source was available") })]);
     for (const artifact of [freshSarif, replaySarif, replayHtml]) {
       const content = readFileSync(artifact, "utf8");
@@ -394,7 +395,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     const exported = sarif.runs[0]!;
     expect(exported.results.filter((result) => result.properties.severity === "High" && result.message.text.includes("Sensitive file served from public/: public/backup.sql"))).toHaveLength(1);
     expect(exported.properties.harveyCoverage.filter((row) => row.module === "M1")).toEqual([expect.objectContaining({ status: "requires-live-run", reason: expect.stringContaining("No JS/TS product source was available") })]);
-    expect(new Set(exported.properties.harveyCoverage.map((row) => row.module))).toEqual(new Set(Array.from({ length: 10 }, (_, index) => `M${index + 1}`)));
+    expect(new Set(exported.properties.harveyCoverage.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
     expect(execFileSync("git", ["-C", target, "status", "--porcelain"], { encoding: "utf8" })).toBe("");
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
