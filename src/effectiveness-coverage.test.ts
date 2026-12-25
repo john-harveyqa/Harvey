@@ -95,6 +95,20 @@ describe("every registered detector is scored or explained", () => {
     expect(edit((cell) => cell)).toEqual([]);
   });
 
+  // GitLab #3462: a reason that counts other detectors is held to the registrations and to the scores.
+  it("counts the other detectors of a finding family as the reason does", () => {
+    const own = "mechanical:dependency-advisory:next-curated-cves", family = "Known-vulnerable dependency";
+    const others = (registered: readonly ProductionProducerBinding[]) => registered
+      .filter((b) => b.id !== own && b.populationClass === "true-finding-producer" && b.findingFamilies.some((f) => f.kind === "finding" && f.taxonomyPattern === family));
+    const said = (registered: readonly ProductionProducerBinding[]) => others(registered).length === 3
+      && others(registered).every((b) => cellAt(clean, "M1", "free").coverage.unscored.every((entry) => entry.producerId !== b.id || !entry.families.includes(family)));
+    expect(UNSCORED_PRODUCERS.find((entry) => entry.producerId === own)!.why).toContain("Three other dependency detectors do, and all three are scored.");
+    expect(said(bindings)).toBe(true);
+    const [first] = others(bindings);
+    expect(said(bindings.filter((b) => b !== first))).toBe(false);
+    expect(said([...bindings, { ...first!, id: "mechanical:dependency-advisory:newcomer" }])).toBe(false);
+  });
+
   it("gives each detector a reason of its own, in the client's plain words, once per cell", () => {
     for (const key of ["name", "why", "claim"] as const) expect(new Set(UNSCORED_PRODUCERS.map((entry) => entry[key])).size, key).toBe(UNSCORED_PRODUCERS.length);
     for (const entry of UNSCORED_PRODUCERS) for (const text of [entry.name, entry.why]) expect(isPlainClientText(text), `${entry.producerId}: ${text}`).toBe(true);

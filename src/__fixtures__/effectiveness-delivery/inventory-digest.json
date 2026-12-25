@@ -1,6 +1,6 @@
 {
- "sha256": "4fbc92f99502e5e0ae4d7bc99ed7d465126fb8a0fdb5497fd30f27f8438f4265",
- "registryProjectionSha256": "d924a5e3459b0904822b5f7902eac5cc011127c12675786b11aaf8a95703bc01",
- "seal": "cde02958c177222e3db830f26e18dc7f1536ecdba0a2ea89dd609fb060061440",
- "movedBy": "GitLab#3374 (branch feature/sweep-3374-lockfile-omitted-declarations rebased on origin/main 7c7c4d199): MEASURED 2026-12-24 by a diff of `detector-census --effectiveness-json` between main's seven changed src files and this branch's. 321 producers before and after. Only mechanical:dependency-advisory:lockfile-sync moved: one finding family (not-assessed, `Lockfile out of sync with manifest — coverage not assessed`), which exemption:coverage-notice:M1 now lists, two implementations (entryAnswer and syncVerdict in src/scan/importer-declarations.ts) and four route ids with their call receipts and consumers. No exemption was added or removed."
+ "sha256": "f30330a473d0163f63be38a8e2ac2f2f64017d2b07cdeea99d0d7b7ef06d5f57",
+ "registryProjectionSha256": "c36f43c07d3bc061ab485b611533028185db7c6f4c71ec7cb7b081f634a2f171",
+ "seal": "b9d635e280b38efa9aa399ef0177ca52b1ab6c49e331a70fed5931c33804b1be",
+ "movedBy": "GitLab#3458 (branch feature/sweep-3462-unscored-reasons-all-targets): MEASURED 2026-12-24 by a diff of `detector-census --effectiveness-json` with main's src/audit-runners.ts and with this branch's. 321 producers and 80 exemptions before and after, none added or removed. Three producers moved, each only in the taxonomy of its finding family: m2:graphql, m2:powered-by and m2:race-toctou-suite, and the three exemption:unscored rows and three familyCoverage receipt rows that name those families. Then, for the corrected not-scored reason of m2:prisma-cross-tenant-bola (one planted defect, not several), a second diff moved only the reason of exemption:unscored:m2:prisma-cross-tenant-bola."
 }

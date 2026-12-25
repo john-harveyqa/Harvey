@@ -184,7 +184,7 @@ const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   artifactBinding({
     id: "m2:graphql", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
     implementations: [impl("src/pentest/graphql-probe.ts", "runGraphqlProbe", "probe")],
-    findingFamilies: [family("M2", "M2-GRAPHQL-*", "M2 — GraphQL / cross-tenant"), family("M2", "M2-GRAPHQL-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
+    findingFamilies: [family("M2", "M2-GRAPHQL-*", "Tenant isolation / RLS (GraphQL)"), family("M2", "M2-GRAPHQL-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
   }),
   artifactBinding({
     id: "m2:guest", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
@@ -234,7 +234,7 @@ const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   artifactBinding({
     id: "m2:powered-by", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
     implementations: [impl("src/pentest/powered-by-probe.ts", "runPoweredByProbe", "probe")],
-    findingFamilies: [family("M2", "M2-POWERED-BY", "M2 — Framework version disclosure"), family("M2", "M2-POWERED-BY-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
+    findingFamilies: [family("M2", "M2-POWERED-BY", "Framework version disclosed via X-Powered-By"), family("M2", "M2-POWERED-BY-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
   }),
   artifactBinding({
     id: "m2:route-result-converters", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
@@ -279,7 +279,7 @@ const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   artifactBinding({
     id: "m2:race-toctou-suite", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
     implementations: [impl("src/pentest/race-toctou.ts", "runRaceToctouSuite", "probe"), impl("src/pentest/race-toctou.ts", "raceToctouResultsToFindings")],
-    findingFamilies: [family("M2", "M2-RACE-TOCTOU-*", "M2 — Race / TOCTOU *")],
+    findingFamilies: [family("M2", "M2-RACE-TOCTOU-*", "M2 — Race condition / TOCTOU (*)")],
   }),
   artifactBinding({
     id: "m2:webhook-replay-suite", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
