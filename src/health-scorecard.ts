@@ -654,9 +654,16 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     const parts = coverageParts(reviewFindings.filter(isDisclosureRow), locationTitleImpact);
     const scope = assessment?.scope
       ?? "Unused/unreachable code and machine-authored slop, from your source. A count, not a judgment call — no verification needed.";
-    const reviewScope = " Bounded source-rule signals marked review-tier are shown as evidence but excluded from the density grade until triaged.";
+    const reviewScope = " Lower-confidence findings are listed as evidence. They do not count toward the grade until the deep scan confirms them.";
     if (assessment?.examinedFiles === 0) {
-      const row = notAssessedRow(spec("M5"), scope, "provide supported authored product source files for the M5 source rules");
+      // GitLab #3496: a check that reads other files can also leave part of them unread, and this row says so as the others do.
+      const row: HealthDimension = {
+        ...notAssessedRow(spec("M5"), [scope, ...parts.reasons].join("\n"), ["add source files that the dead-code checks can read", ...parts.needs].join("\n")),
+        // "Not attempted" would contradict a coverage row from a check that did run.
+        ...(parts.count || parts.notes.length ? { scope: "This scan found no source files that its dead-code checks can read, so dead code is not assessed here and gets no grade." } : {}),
+        ...(parts.count ? { notAssessedRows: parts.count } : {}),
+        ...(parts.notes.length ? { coverageNotes: parts.notes } : {}),
+      };
       // GitLab #2637: a check that reads other files (unused CSS) still reports here. M5 stays not assessed, and the row
       // carries what was found, which the free report no longer counts anywhere else (selectScorecardM5Rows).
       dimensions.push(reviewDefects.length === 0 ? row : {
@@ -671,14 +678,14 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
         ...spec("M5"),
         status: "indicator-only",
         count: reviewDefects.length,
-        measure: `${reviewDefects.length} review-tier signal(s); no JS/TS source population for a density grade`,
+        measure: `${reviewDefects.length} lower-confidence finding(s); no grade, because there is no JavaScript or TypeScript source to grade`,
         scope: scope + reviewScope,
         reason: [
-          "No JS/TS product source population was admitted for a density grade; bounded source rules may still report review signals.",
+          "This scan found no JavaScript or TypeScript source, so dead code gets no grade here. The dead-code checks may still report lower-confidence findings.",
           ...parts.reasons,
         ].join("\n"),
         needs: [
-          "triage the review-tier signals in the deep scan; add admitted JS/TS product source for a density grade",
+          "have the deep scan check any lower-confidence findings; add JavaScript or TypeScript source to get a grade",
           ...parts.needs,
         ].join("\n"),
         evidence: rollupExamples(reviewDefects),
@@ -688,7 +695,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     } else {
       const row = gradedDensityRow(spec("M5"), gradedFindings, assessment?.kloc ?? kloc, scope + reviewScope);
       row.count = gradedFindings.length + reviewDefects.length;
-      row.measure += `; ${reviewDefects.length} review-tier signal(s) shown separately from the grade`;
+      row.measure += `; ${reviewDefects.length} lower-confidence finding(s), listed below and not graded`;
       row.evidence = rollupExamples([...gradedFindings, ...reviewDefects]);
       if (parts.count) {
         row.notAssessedRows = (row.notAssessedRows ?? 0) + parts.count;

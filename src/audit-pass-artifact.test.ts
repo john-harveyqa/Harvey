@@ -114,7 +114,7 @@ describe("findFreshPass (#416 — derive ran only from a fresh, target-matching 
   it("REJECTS an artifact whose target does not match the audited directory", () => {
     const r = findFreshPass(ctx(artifact({ target: "/some-other-target" })), "M1");
     expect(r.fresh).toBe(false);
-    if (!r.fresh) expect(r.reason).toMatch(/not the audited target/);
+    if (!r.fresh) expect(r.reason).toMatch(/covers a different folder from the audited one/);
   });
 
   it("REJECTS an artifact that names a different module than the one being probed", () => {
@@ -308,6 +308,6 @@ describe("write → derive round-trip (#448 ↔ #416)", () => {
     writePassArtifact(dir, buildPassArtifact({ module: "M2", target: "/some/other/app", pass: "dynamic", generatedAt: iso(DAY) }));
     const r = findFreshPass(realFsCtx, "M2");
     expect(r.fresh).toBe(false);
-    if (!r.fresh) expect(r.reason).toMatch(/not the audited target/);
+    if (!r.fresh) expect(r.reason).toMatch(/covers a different folder from the audited one/);
   });
 });

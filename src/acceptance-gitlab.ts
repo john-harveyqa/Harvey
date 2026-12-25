@@ -16,6 +16,7 @@
 // Every failure but one stops the run: the only read that becomes "does not exist" is GitLab's exact
 // not-found for an issue, never the text 404 somewhere in an error (GitLab #2602).
 import { parseBody, type ClosingRef, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
+import { isRateLimited, retryOnRateLimit, retryOnRateLimitAsync, type RateLimitBudget, type RateLimitHooks } from "./rate-limit-retry.js";
 
 export interface GlabResult {
   status: number;
@@ -50,6 +51,41 @@ export function isGitLabNotFound(r: { status?: number | null; stdout?: unknown; 
 
 const describeFailure = (path: string, r: GlabResult): string =>
   `\`glab api ${path}\` failed (exit ${r.status}): ${r.stderr.trim() || r.stdout.trim() || "no output"}`;
+
+/** Every wait of one gate run adds to at most this, well inside the hosted job's 20 minutes (GitLab #3441). */
+const RETRY_BUDGET_SECONDS = 300;
+
+export const gateRetryBudget = (): RateLimitBudget => ({ totalSeconds: RETRY_BUDGET_SECONDS, spentSeconds: 0 });
+
+function refuseRateLimited(path: string, r: GlabResult): GlabResult {
+  // glab's status line reads `glab: <message> (HTTP 429)` for a JSON body with a message and `glab: HTTP 429` otherwise.
+  if (r.status !== 0 && r.stderr.split("\n").some((line) => line.startsWith("glab: ") && isRateLimited(line))) throw new Error(describeFailure(path, r));
+  return r;
+}
+
+const unread = (e: unknown): never => {
+  if (e instanceof GitLabReadError || !(e instanceof Error)) throw e;
+  throw new GitLabReadError(`the gate could not read GitLab, so there is no acceptance verdict (this is not an acceptance failure): ${e.message}`);
+};
+
+/**
+ * `api`, waiting and reading again while GitLab answers HTTP 429 (GitLab #3441). A limit that does not clear
+ * throws GitLabReadError, so a rate-limited read is never an answer the gate scores.
+ */
+export function retryingGlabApi(api: GlabApi, hooks: RateLimitHooks): GlabApi {
+  return (path) => {
+    try {
+      return retryOnRateLimit(() => refuseRateLimited(path, api(path)), `\`glab api ${path}\``, hooks);
+    } catch (e) {
+      return unread(e);
+    }
+  };
+}
+
+/** retryingGlabApi over the asynchronous HTTP reader the --github-pr gate uses. */
+export function retryingGitLabRead(read: (path: string) => Promise<GlabResult>, hooks: Parameters<typeof retryOnRateLimitAsync>[2]): (path: string) => Promise<GlabResult> {
+  return (path) => retryOnRateLimitAsync(async () => refuseRateLimited(path, await read(path)), `\`glab api ${path}\``, hooks).catch(unread);
+}
 
 function readJson(api: GlabApi, path: string): unknown {
   const r = api(path);

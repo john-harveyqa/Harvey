@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -206,6 +206,66 @@ describe("readRepoLayout → assessStandUpAbility over fixture repo directories 
 });
 
 // #508 part 2: a client's own security suite is only evidence if it PROVED it exercised the DB.
+// GitLab #3489: a refused or aliased source is named in the client's M2 row and scope statement.
+describe("readRepoLayout withholds a refused or aliased name that looks like a credential (GitLab #3489)", () => {
+  const WITHHELD = "(a file whose name looks like a credential, not named)";
+  const SECRET = "password=Zq9fakeValue1234";
+  const roots: string[] = [];
+  const folder = (): string => { const d = mkdtempSync(join(tmpdir(), "harvey-dynval-names-")); roots.push(d); return d; };
+  afterAll(() => { for (const d of roots) rmSync(d, { recursive: true, force: true }); });
+  const tree = (): { dir: string; outside: string } => {
+    const outside = folder();
+    writeFileSync(join(outside, "s.sql"), "create table t(id int);\n");
+    return { dir: folder(), outside };
+  };
+  const named = (dir: string): string => {
+    const read = readRepoLayout(dir);
+    const text = [...(read.refusedSources ?? []), ...(read.aliasedSources ?? []), assessStandUpAbility(read, dir).reason].join("\n");
+    expect(text).not.toContain("Zq9fakeValue1234");
+    return text;
+  };
+
+  it("a standalone schema file and a folder that leave the tree, each still listed", () => {
+    const { dir, outside } = tree();
+    symlinkSync(join(outside, "s.sql"), join(dir, `${SECRET}.sql`));
+    symlinkSync(join(outside, "s.sql"), join(dir, `${SECRET}9.sql`));
+    symlinkSync(outside, join(dir, SECRET));
+    named(dir);
+    const refused = readRepoLayout(dir).refusedSources!;
+    expect(refused.filter((text) => text.startsWith(`${WITHHELD} (present, a link`))).toHaveLength(2);
+    expect(refused.filter((text) => text.startsWith(`${WITHHELD}/ (present, a link`))).toHaveLength(1);
+  });
+
+  it("a migration file that leaves the tree, and the folder it takes with it", () => {
+    const { dir, outside } = tree();
+    mkdirSync(join(dir, SECRET, "supabase", "migrations"), { recursive: true });
+    symlinkSync(join(outside, "s.sql"), join(dir, SECRET, "supabase", "migrations", `${SECRET}.sql`));
+    expect(named(dir)).toContain(`${WITHHELD} (present, a link that leaves the audited tree, not read, so ${WITHHELD}/ was not applied`);
+  });
+
+  it("a second path to one project", () => {
+    const { dir } = tree();
+    mkdirSync(join(dir, "app", "supabase", "migrations"), { recursive: true });
+    writeFileSync(join(dir, "app", "supabase", "migrations", "0001.sql"), "create table t(id int);\n");
+    symlinkSync(join(dir, "app"), join(dir, SECRET));
+    expect(named(dir)).toContain(`(a second path to the project at `);
+    expect(named(dir)).toContain(WITHHELD);
+  });
+
+  it("the audited folder itself", () => {
+    const { dir, outside } = tree();
+    symlinkSync(outside, join(dir, SECRET));
+    const read = readRepoLayout(join(dir, SECRET), dir);
+    expect(read.refusedSources).toEqual([`${WITHHELD}/ (present, a link that leaves the audited tree, not read)`]);
+  });
+
+  it("an ordinary name is still printed", () => {
+    const { dir, outside } = tree();
+    symlinkSync(join(outside, "s.sql"), join(dir, "schema v2.sql"));
+    expect(readRepoLayout(dir).refusedSources).toEqual(["schema%20v2.sql (present, a link that leaves the audited tree, not read)"]);
+  });
+});
+
 describe("interpretClientSuiteRun (#508 — a skipped suite is never evidence)", () => {
   it("counts a suite that executed tests as having exercised the DB", () => {
     const r = interpretClientSuiteRun("Tests  3 passed | 1 skipped (4)");

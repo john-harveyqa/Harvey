@@ -916,14 +916,16 @@ async function main(): Promise<void> {
       .reduce((lines, source) => lines + source.text.split("\n").filter((line) => line.trim() !== "").length, 0) / 1000,
     examinedFiles: m5ExaminedSources.length,
     gradedFiles: m5JsFiles,
-    scope:
-      (identifiedSources.length === 0 ? "No authored product source files were admitted to the M5 source rules. "
-        : `M5 source rules examined ${m5ExaminedSources.length} authored product source file(s). `)
-      + m5Receipt.populations.filter((population) => population.identified.count > 0)
+    scope: [
+      identifiedSources.length === 0 ? "No source files were found for the dead-code checks to read."
+        : `The dead-code checks read ${m5ExaminedSources.length} source file(s).`,
+      // Each part ends its own sentence, so a tree with no population line prints no ". .".
+      m5Receipt.populations.filter((population) => population.identified.count > 0)
         .map((population) => `${population.language}: ${population.examined.count}/${population.identified.count} examined (${population.status}${population.reason ? `; ${population.reason}` : ""})`)
-        .join("; ")
-      + (sourcePopulationGap ? `. ${sourcePopulationGap}` : ".")
-      + (unstaged ? ` ${unstaged.m5Note}` : ""),
+        .join("; ").replace(/.$/, "$&."),
+      sourcePopulationGap,
+      unstaged?.m5Note,
+    ].filter(Boolean).join(" "),
   };
   const pii = classifySchema(absDir, disclosedUnreadable);
   const scorecard = buildHealthScorecard({

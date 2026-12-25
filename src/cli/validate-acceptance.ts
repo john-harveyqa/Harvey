@@ -93,7 +93,8 @@ import {
   type IssueLookup,
   type IssueRecord,
 } from "../acceptance-conservation.js";
-import { dispositionedIssues, GitLabReadError, gitLabTracker, resolveProject, UNMERGED_ORDER, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
+import { dispositionedIssues, gateRetryBudget, GitLabReadError, gitLabTracker, resolveProject, retryingGitLabRead, retryingGlabApi, UNMERGED_ORDER, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
+import { blockingSleep } from "../rate-limit-retry.js";
 import { asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, httpGet, testTitles, withGitHubVenues } from "../acceptance-github-pr.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -204,6 +205,12 @@ const glab = (path: string): GlabResult => {
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 };
 
+const rateLimit = {
+  budget: gateRetryBudget(),
+  onRetry: (seconds: number) => console.error(`validate-acceptance: GitLab answered 429 (rate limit); retrying in ${seconds} s`),
+};
+const retriedGlab = retryingGlabApi(glab, { ...rateLimit, sleep: blockingSleep });
+
 /** A GitLab read that failed for any reason but a confirmed missing issue stops the run: exit 2, never a pass or a zero. */
 function fromGitLab<T>(read: () => T, during = ""): T {
   try {
@@ -244,7 +251,8 @@ async function mergedOnGitHub(repo: string) {
 /** GitLab #2724: the GitHub side, and the GitLab tracker served over HTTP. A read that fails stops the run (exit 2). */
 async function openGitHubPullRequest(pr: number, repo: string, project: string) {
   const env = process.env;
-  const gitlab = asyncGitLab(gitLabHttp(httpGet, env.HARVEY_GITLAB_API_URL || "https://gitlab.com/api/v4", env.GITLAB_TOKEN || undefined));
+  const http = gitLabHttp(httpGet, env.HARVEY_GITLAB_API_URL || "https://gitlab.com/api/v4", env.GITLAB_TOKEN || undefined);
+  const gitlab = asyncGitLab(retryingGitLabRead(http, { ...rateLimit, sleep: (seconds) => new Promise<void>((done) => setTimeout(done, seconds * 1000)) }));
   try {
     // First, before any read: a pull request from another repository is refused here, not after a GitLab read.
     const event = eventHead(env, (p) => readFileSync(p, "utf8"), repo, pr);
@@ -260,7 +268,7 @@ async function openGitHubPullRequest(pr: number, repo: string, project: string) 
 
 const remote = githubPrFlag && githubRepo && repoFlag ? await openGitHubPullRequest(Number(githubPrFlag), githubRepo, repoFlag) : undefined;
 const closeMerged = !remote && onGitLab && githubRepo ? await mergedOnGitHub(githubRepo) : undefined;
-const glabTracker = !remote && onGitLab ? fromGitLab(() => gitLabTracker(glab, resolveProject(glab, repoFlag))) : undefined;
+const glabTracker = !remote && onGitLab ? fromGitLab(() => gitLabTracker(retriedGlab, resolveProject(retriedGlab, repoFlag))) : undefined;
 const tracker: GitLabTracker | undefined = remote
   ? remote.tracker
   : glabTracker && closeMerged && githubRepo ? { ...glabTracker, lookup: withGitHubVenues(glabTracker.lookup, closeMerged, githubRepo, 0) } : glabTracker;

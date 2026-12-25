@@ -651,6 +651,7 @@ function generatedPrivateKeyFixtureProvenance(r: GitleaksResult): string | undef
 //   "sample-path" — the match sits in .env.example / *.sample / *.template. Overwhelmingly a
 //                   placeholder, but a real value committed to a template file is a well-known
 //                   leak class, so the count is stated and the reviewer is told to confirm.
+//   "placeholder-webhook" — a Slack webhook URL in the shape of the documentation example (GitLab #3484).
 //
 // node_modules stays allowlisted in the gitleaks config itself — a dependency tree's own fixtures
 // are not the audited party's code and counting them would bury the two categories above.
@@ -674,7 +675,17 @@ interface GitleaksSuppression {
   shown?: string;
   line?: number;
   rule: string;
-  reason: "public-key" | "sample-path" | "loopback-host" | "short-secret";
+  reason: "public-key" | "sample-path" | "placeholder-webhook" | "loopback-host" | "short-secret";
+}
+
+// GitLab #3484: every id all zeros, or a final part that is one repeated character. The whole matched value has to be the
+// URL, so a match carrying anything else keeps its row.
+const SLACK_WEBHOOK_URL_RE = /^(?:https?:\/\/)?hooks\.slack\.com\/(?:services|workflows|triggers)\/([A-Za-z0-9+/]+)$/;
+
+function isPlaceholderSlackWebhook(raw: string): boolean {
+  const parts = SLACK_WEBHOOK_URL_RE.exec(raw)?.[1]!.split("/") ?? [];
+  if (parts.length < 2) return false;
+  return /^(.)\1+$/.test(parts.at(-1)!) || parts.slice(0, -1).every((id) => /^[TAB]?0+$/.test(id));
 }
 
 // Defect review 108-R1-1 (GitLab #2909): a free-scan found-not-tested hit is held to the policy main already applies to
@@ -698,6 +709,7 @@ function untestedSuppression(r: TruffleHogResult, tier: SecretVerificationTier):
   const named = tier === "none" ? TRUFFLEHOG_DETECTOR_LIST.detectorTypes : connectToHostDetectors();
   const rule = `TruffleHog ${named.find((name) => name === r.DetectorName) ?? "connection-credential"}, not tested`;
   if (SAMPLE_PATH_RE.test(at.file)) return { file: at.file, line: at.line, rule, reason: "sample-path" };
+  if (r.DetectorName === "SlackWebhook" && isPlaceholderSlackWebhook(r.Raw ?? "")) return { file: at.file, line: at.line, rule, reason: "placeholder-webhook" };
   if (tier === "none" && (PUBLISHABLE_KEY_RE.test(r.Raw ?? "") || isPublicAnonJwt(r.Raw ?? ""))) return { file: at.file, line: at.line, rule, reason: "public-key" };
   const uri = SIMPLE_URI_RE.exec(r.Raw ?? "");
   if (!uri) return undefined;
@@ -713,7 +725,9 @@ export function gitleaksSuppression(r: GitleaksResult): GitleaksSuppression | un
       ? "public-key"
       : SAMPLE_PATH_RE.test(r.File)
         ? "sample-path"
-        : undefined;
+        : r.RuleID === "slack-webhook-url" && isPlaceholderSlackWebhook(raw)
+          ? "placeholder-webhook"
+          : undefined;
   return reason ? { file: r.File, line: r.StartLine, rule: r.RuleID, reason } : undefined;
 }
 
@@ -723,6 +737,7 @@ export function gitleaksAllowlistDisclosure(suppressed: GitleaksSuppression[]): 
   if (suppressed.length === 0) return undefined;
   const sample = suppressed.filter((s) => s.reason === "sample-path");
   const publicKeys = suppressed.filter((s) => s.reason === "public-key");
+  const webhookPlaceholders = suppressed.filter((s) => s.reason === "placeholder-webhook");
   const loopback = suppressed.filter((s) => s.reason === "loopback-host");
   const shortSecret = suppressed.filter((s) => s.reason === "short-secret");
   // gitleaks reports File as an absolute path under the mkdtemp scan-scope copy. Every other
@@ -739,6 +754,9 @@ export function gitleaksAllowlistDisclosure(suppressed: GitleaksSuppression[]): 
       : "",
     publicKeys.length > 0
       ? `${publicKeys.length} match(es) were recognized as public-by-design credentials (Stripe publishable key, or a Supabase JWT whose decoded role claim is "anon") and not graded: ${where(publicKeys)}.`
+      : "",
+    webhookPlaceholders.length > 0
+      ? `${webhookPlaceholders.length} match(es) are Slack webhook URLs written as placeholders (every id all zeros, or a final part that repeats one character), like Slack's documentation example, and were not graded: ${where(webhookPlaceholders)}.`
       : "",
     loopback.length > 0
       ? `${loopback.length} connection credential(s) found and not tested name a local-only host (localhost or 127.0.0.1), which Harvey's connection-URI rules treat as local-development defaults, and were not graded: ${where(loopback)}.`

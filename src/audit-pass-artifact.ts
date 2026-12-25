@@ -13,6 +13,7 @@ import type { AuditModule } from "./audit-coverage.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { M2ScopeReceiptV1 } from "./m2-scope-receipt.js";
 import type { PacketOmissions } from "./simplify-scan.js";
+import { stripTerminalControls } from "./terminal-controls.js";
 import {
   assertProducerExecutionReceipt,
   assertUniqueProducerExecutionReceipts,
@@ -119,6 +120,18 @@ interface PassArtifactSource {
   now?: number;
 }
 
+// GitLab #3479: a refusal reason reaches client documents, where a record's path, its folder or the folder it was made
+// for names the operator's machine and possibly another client. The paths go to the operator's console alone.
+function refused(kind: string, path: string, reason: string, operatorDetail = ""): { fresh: false; reason: string } {
+  console.error(stripTerminalControls(`  Refused the ${kind} at ${path}: ${reason}.${operatorDetail}`));
+  return { fresh: false, reason };
+}
+
+const otherFolder = (kind: string, path: string, module: AuditModule, stored: unknown, named: string): { reason: string; operatorDetail: string } => ({
+  reason: typeof stored === "string" ? `${kind} for ${module} covers a different folder from the audited one` : `${kind} for ${module} names no folder it was made for`,
+  operatorDetail: ` It was made for ${typeof stored === "string" ? stored : "<none>"}; the audited folder is ${named}; ${RE_RECORD}.`,
+});
+
 // Reads the pass artifact for `module` and decides whether it is fresh evidence THIS target's pass
 // ran. Reaches the filesystem only through ctx (exists/readArtifact), so it stays offline-testable.
 export function findFreshPass(ctx: PassArtifactSource, module: AuditModule): PassLookup {
@@ -128,27 +141,30 @@ export function findFreshPass(ctx: PassArtifactSource, module: AuditModule): Pas
 
   const raw = ctx.readArtifact(path) as Partial<PassArtifact> | undefined;
   if (!raw || raw.module !== module) {
-    return { fresh: false, reason: `pass artifact at ${path} is missing or names a different module — cannot derive ${module} ran` };
+    return refused("pass artifact", path, `pass artifact for ${module} is missing or names a different module — cannot derive ${module} ran`);
   }
   if (typeof raw.target !== "string" || !recordedFor(raw.target, ctx.targetDir)) {
-    return { fresh: false, reason: `pass artifact at ${path} covers target ${raw.target ?? "<none>"}, not the audited target ${ctx.targetDir} — not evidence THIS target's ${module} ran (${RE_RECORD})` };
+    const other = otherFolder("pass artifact", path, module, raw.target, ctx.targetDir);
+    return refused("pass artifact", path, `${other.reason} — not evidence THIS target's ${module} ran`, other.operatorDetail);
   }
   if (module === "M3" && raw.rankedCount === 0) {
-    return { fresh: false, reason: `pass artifact at ${path} ranked 0 files — an empty capture cannot prove M3 ran` };
+    return refused("pass artifact", path, `pass artifact for ${module} ranked 0 files — an empty capture cannot prove M3 ran`);
   }
-  const rejected = timestampRejection("pass artifact", path, module, raw.generatedAt, ctx.now ?? Date.now());
-  return rejected ? { fresh: false, reason: rejected } : { fresh: true, artifact: raw as PassArtifact };
+  const rejected = timestampRejection("pass artifact", module, raw.generatedAt, ctx.now ?? Date.now());
+  return rejected ? refused("pass artifact", path, rejected) : { fresh: true, artifact: raw as PassArtifact };
 }
 
-function timestampRejection(kind: string, path: string, module: AuditModule, generatedAt: string | undefined, now: number): string | undefined {
+function timestampRejection(kind: string, module: AuditModule, generatedAt: string | undefined, now: number): string | undefined {
   const ts = generatedAt ? Date.parse(generatedAt) : NaN;
-  if (Number.isNaN(ts)) return `${kind} at ${path} has no valid generatedAt timestamp — cannot judge freshness`;
+  if (Number.isNaN(ts)) return `${kind} for ${module} has no valid generatedAt timestamp — cannot judge freshness`;
+  // Date.parse accepts text beside a date, so the stored string is never quoted: it can hold a path (GitLab #3479).
+  const generated = new Date(ts).toISOString();
   const ageDays = Math.round((now - ts) / (24 * 60 * 60 * 1000));
   if (ts - now > MAX_PASS_FUTURE_SKEW_MS) {
-    return `${kind} for ${module} is future-dated (generated ${generatedAt}, more than the ${MAX_PASS_FUTURE_SKEW_MS / 60_000}-minute clock-skew tolerance); correct the producer clock and re-run the pass`;
+    return `${kind} for ${module} is future-dated (generated ${generated}, more than the ${MAX_PASS_FUTURE_SKEW_MS / 60_000}-minute clock-skew tolerance); correct the producer clock and re-run the pass`;
   }
   if (now - ts > MAX_PASS_AGE_MS) {
-    return `${kind} for ${module} is stale (generated ${generatedAt}, ${ageDays} days ago — past the ${Math.round(MAX_PASS_AGE_MS / (24 * 60 * 60 * 1000))}-day freshness window); re-run the pass`;
+    return `${kind} for ${module} is stale (generated ${generated}, ${ageDays} days ago — past the ${Math.round(MAX_PASS_AGE_MS / (24 * 60 * 60 * 1000))}-day freshness window); re-run the pass`;
   }
   return undefined;
 }
@@ -185,13 +201,14 @@ export function findFreshNotAssessed(ctx: PassArtifactSource, module: AuditModul
   if (!ctx.exists(path)) return { fresh: false };
   const raw = ctx.readArtifact(path) as Partial<NotAssessedRecord> | undefined;
   if (!raw || raw.module !== module || typeof raw.reason !== "string" || !raw.reason.trim()) {
-    return { fresh: false, reason: `not-assessed record at ${path} is malformed or names a different module` };
+    return refused("not-assessed record", path, `not-assessed record for ${module} is malformed or names a different module`);
   }
   if (typeof raw.target !== "string" || !recordedFor(raw.target, ctx.targetDir)) {
-    return { fresh: false, reason: `not-assessed record at ${path} covers target ${raw.target ?? "<none>"}, not the audited target ${ctx.targetDir} (${RE_RECORD})` };
+    const other = otherFolder("not-assessed record", path, module, raw.target, ctx.targetDir);
+    return refused("not-assessed record", path, other.reason, other.operatorDetail);
   }
-  const rejected = timestampRejection("not-assessed record", path, module, raw.generatedAt, ctx.now ?? Date.now());
-  return rejected ? { fresh: false, reason: rejected } : { fresh: true, record: raw as NotAssessedRecord };
+  const rejected = timestampRejection("not-assessed record", module, raw.generatedAt, ctx.now ?? Date.now());
+  return rejected ? refused("not-assessed record", path, rejected) : { fresh: true, record: raw as NotAssessedRecord };
 }
 
 // Every pass the slot holds, split by its OWN freshness (#1522). A superseded tier is evidence in

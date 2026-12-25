@@ -1,0 +1,175 @@
+// GitLab #3452: a knip `workspaces` setting whose expansion fails, or whose matched folders are not all judged, is
+// refused. Driven through the CLI with real knip, and read back from the rendered report.
+
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { AUDIT_RUNNERS } from "../audit-runners.js";
+import { plantOverlongFolders } from "../__tests__/client-links.js";
+import { buildHtml } from "../../report-template/render.mjs";
+import type { Finding } from "../findings.js";
+import { detectKnipSandbox } from "../scan/knip-sandbox.js";
+import { createQualityScanTestHarness } from "./quality-scan-test-support.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const CLI = join(REPO_ROOT, "src", "cli", "quality-scan.ts");
+const SENTENCE = "the knip setting workspaces could not be checked for every folder it matches, so the dead-code pass was not run; correct or remove the key in the project's knip configuration";
+const UNSANDBOXED: NodeJS.ProcessEnv = { ...process.env, HARVEY_KNIP_SANDBOX: "unavailable" };
+
+const harness = createQualityScanTestHarness({ timeoutMs: 25_000 });
+const unlocked: string[] = [];
+const removals: (() => void)[] = [];
+afterEach(async () => {
+  for (const dir of unlocked.splice(0)) chmodSync(dir, 0o755);
+  for (const remove of removals.splice(0)) remove();
+  await harness.cleanup();
+});
+
+function write(root: string, path: string, text: string): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+}
+
+interface Project { fixture: string; repo: string; ran: () => boolean }
+
+/**
+ * A pnpm project with a git-ignored store folder that links to a folder beside it. The folder beside it holds a
+ * configuration file that leaves a marker when it is run.
+ */
+function project(keys: string[]): Project {
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-3452-")));
+  harness.dirs.push(fixture);
+  const repo = join(fixture, "target");
+  const sibling = join(fixture, "beside");
+  const marker = join(fixture, "beside-ran");
+  write(sibling, "package.json", JSON.stringify({ name: "beside", private: true, devDependencies: { vite: "5.0.0" } }));
+  write(sibling, "vite.config.ts", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran"); export default {};\n`);
+  write(repo, "package.json", JSON.stringify({ name: "m5-3452", private: true }));
+  write(repo, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+  write(repo, ".gitignore", ".pnpm-store\nzqclientlocked\ndeep\n");
+  write(repo, "src/index.ts", "export const a = 1;\n");
+  write(repo, "src/orphan.ts", "export const orphan = 1;\n");
+  mkdirSync(join(repo, ".pnpm-store"));
+  symlinkSync(sibling, join(repo, ".pnpm-store", "linked"), "dir");
+  const [first, ...rest] = keys;
+  const entry = { entry: ["src/index.ts"], project: ["src/**/*.ts"] };
+  const workspaces = Object.fromEntries([[".", entry], [first ?? ".pnpm-store/*", {}], ...rest.map((key) => [key, {}])]);
+  write(repo, "knip.json", JSON.stringify({ workspaces, ignoreWorkspaces: keys.filter((key) => key !== ".pnpm-store/*") }));
+  return { fixture, repo, ran: () => existsSync(marker) };
+}
+
+const META = {
+  client: "Acme", subtitle: "q", date: "2026-12-24", commit: "abc1234", auditor: "Harvey", confidential: true,
+  overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+};
+
+async function scan(made: Project, options: { env?: NodeJS.ProcessEnv; flags?: string[]; preload?: string } = {}): Promise<{ findings: Finding[]; row: string; report: string }> {
+  const output = join(made.fixture, "findings.json");
+  await harness.run(process.execPath, [...(options.preload ? ["--require", options.preload] : []), "--import", "tsx", CLI, made.repo, "--timeout", "60", ...(options.flags ?? ["--trusted-checkout"]), "--out", output], REPO_ROOT, undefined, { env: options.env ?? UNSANDBOXED });
+  const findings = JSON.parse(readFileSync(output, "utf8")) as Finding[];
+  const report = buildHtml({ meta: META, findings }).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  return { findings, row: findings.find((finding) => finding.id === "M5-00")?.evidence ?? "", report };
+}
+
+/** `unread` names a folder the audit could not read: its own M4 and M5 disclosure rows name it. */
+async function expectRefused(made: Project, options: Parameters<typeof scan>[1] = {}, unread = false): Promise<void> {
+  const { findings, row, report } = await scan(made, options);
+  expect(made.ran()).toBe(false);
+  expect(row).toContain(SENTENCE);
+  expect(report).toContain(SENTENCE);
+  expect(findings.some((finding) => finding.title.startsWith("Unused file"))).toBe(false);
+  if (!unread) expect(report).not.toContain("zqclient");
+  // The handler's own note states the failure and quotes no cause.
+  expect(row).not.toMatch(/workspace discovery at the target failed:/);
+}
+
+function lockedFolder(made: Project): void {
+  const locked = join(made.repo, "zqclientlocked");
+  mkdirSync(locked);
+  chmodSync(locked, 0o000);
+  unlocked.push(locked);
+}
+
+const STORE = ".pnpm-store/*";
+
+describe("quality-scan CLI: a workspaces setting that is not fully expanded is refused (GitLab #3452)", () => {
+  it.each([
+    ["a key below a file", [STORE, "package.json/zqclient"]],
+    ["a pattern below a file, listed first", ["package.json/zqclient*", STORE]],
+    ["a pattern below a file", [STORE, "package.json/*"]],
+    ["a link to itself", [STORE, "zqclientloop/x"]],
+    ["a link to itself, listed first", ["zqclientloop/x", STORE]],
+  ])("refuses %s, and nothing beside the project runs", async (_name, keys) => {
+    const made = project(keys);
+    symlinkSync("zqclientloop", join(made.repo, "zqclientloop"));
+    await expectRefused(made);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("refuses a pattern over a folder that may not be listed", async () => {
+    const made = project([STORE, "zqclientlocked/**"]);
+    lockedFolder(made);
+    await expectRefused(made, {}, true);
+  });
+
+  // macOS only: Linux allows a longer path.
+  it.skipIf(process.platform !== "darwin")("refuses a project holding both an over-long folder and a key below a file", async () => {
+    const made = project([STORE, "package.json/zqclient", "deep/**"]);
+    mkdirSync(join(made.repo, "deep"));
+    removals.push(plantOverlongFolders(join(made.repo, "deep")));
+    await expectRefused(made, {}, true);
+  });
+
+  // The matched folder expands, and then the system takes no answer for it: made to fail, so it runs on either system.
+  it("refuses a matched folder that was not judged, with no link out of the project", async () => {
+    const made = project(["zqclientpkgs/*"]);
+    write(made.repo, "zqclientpkgs/a/index.ts", "export const a = 1;\n");
+    const preload = join(made.fixture, "unjudged.cjs");
+    writeFileSync(preload, `const fs=require("node:fs");const {syncBuiltinESMExports}=require("node:module");
+const fail=(original)=>Object.assign(function(path,...rest){if(String(path).endsWith("/zqclientpkgs/a"))throw Object.assign(new Error("made to fail"),{code:"ENAMETOOLONG"});return original.call(this,path,...rest);},original);
+fs.realpathSync.native=fail(fs.realpathSync.native);fs.lstatSync=fail(fs.lstatSync);syncBuiltinESMExports();`);
+    await expectRefused(made, { preload }, true);
+  });
+
+  it.runIf(detectKnipSandbox().kind === "seatbelt")("names the refusal in a sandboxed run", async () => {
+    await expectRefused(project([STORE, "package.json/zqclient"]), { env: process.env, flags: [] });
+  });
+
+  it("refuses for a member folder that the repository's own configuration governs", async () => {
+    const made = project([STORE, "package.json/zqclient"]);
+    mkdirSync(join(made.repo, ".git"));
+    write(made.repo, "package.json", JSON.stringify({ name: "m5-3452", private: true, workspaces: ["apps/*"] }));
+    write(made.repo, "apps/web/package.json", JSON.stringify({ name: "web", private: true }));
+    write(made.repo, "apps/web/src/index.ts", "export const a = 1;\n");
+    await expectRefused({ ...made, repo: join(made.repo, "apps", "web") });
+  });
+
+  // The M4 and M5 runners read what a run examined from its stderr, so the failure's own words stay off that stream.
+  it.each([
+    ["M5", "package.json/M5 dead code across 7 scope(s)"],
+    // The fixture's own two files give M4 no line to compare.
+    ["M4", "package.json/M4 duplication: 1% (1/7 lines)"],
+  ])("leaves the %s audit runner no count to read from a failed expansion's error", async (module, key) => {
+    const made = project([STORE, key]);
+    const output = join(made.fixture, "findings.json");
+    const scanned = spawnSync("tools/harvey-tsx", [CLI, made.repo, "--timeout", "60", "--trusted-checkout", "--out", output], { cwd: REPO_ROOT, env: UNSANDBOXED, encoding: "utf8", timeout: 25_000 });
+    expect(scanned.status).toBe(0);
+    const findings = JSON.parse(readFileSync(output, "utf8")) as Finding[];
+    const result = await AUDIT_RUNNERS.find((runner) => runner.module === module)!.run({
+      targetDir: made.repo, env: { connected: false, dynamic: false, llm: false }, captureDir: join(made.fixture, "capture"), exists: () => false,
+      exec: async (_command, args) => args.includes("quality-scan") ? { ok: true, output: "", stderr: scanned.stderr } : { ok: false, output: "" },
+      readFindings: () => findings,
+    });
+    expect(result).toMatchObject({ kind: "not-assessed" });
+    expect(scanned.stderr).toContain("knip workspaces expansion failed (operator log only, not in the report): ENOTDIR");
+  });
+
+  it("measures a project whose workspaces keys name missing folders", async () => {
+    const made = project(["zqclientmissing", "zqclientgone/*"]);
+    const { findings, row } = await scan(made);
+    expect(row).toBe("");
+    expect(findings.some((finding) => finding.title === "Unused file: src/orphan.ts")).toBe(true);
+  });
+});

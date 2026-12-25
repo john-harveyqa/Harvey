@@ -3877,7 +3877,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     const wrong = withPass("M2", { target: "/some-other-app" });
     const m2 = await status(AUDIT_RUNNERS, wrong, "M2");
     expect(m2?.status).toBe("requires-live-run");
-    expect(m2?.reason).toMatch(/rejected:.*not the audited target/);
+    expect(m2?.reason).toMatch(/rejected:.*covers a different folder from the audited one/);
   });
 
   it("no artifacts dir ⇒ the #311/#356/#351 behaviour is exactly unchanged", async () => {

@@ -37,7 +37,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
-import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
+import { renderClientText, reportFrame } from "../client-path-text.js";
 import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
@@ -377,6 +377,9 @@ function rootLabel(root: string): string {
   return withinDirectory(root, targetDir) ? relative(targetDir, root) : "an ancestor folder of the target";
 }
 
+// The one refusal for a `workspaces` setting whose matches were not all judged. It names no cause and no client folder.
+const UNJUDGED_WORKSPACES_REFUSAL = "the knip setting workspaces could not be checked for every folder it matches, so the dead-code pass was not run; correct or remove the key in the project's knip configuration";
+
 async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig): Promise<{ dirs: string[]; refusal?: string }> {
   if (!("value" in config) || !config.value.workspaces
     || typeof config.value.workspaces !== "object" || Array.isArray(config.value.workspaces)) return { dirs: [] };
@@ -432,6 +435,7 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
     if (inside.length + notRead < dirs.length) {
       refusal ??= "the knip setting workspaces matches a folder that links outside the project, which this scan does not apply, so the dead-code pass was not run; remove the link or the key in the project's knip configuration";
     }
+    if (notRead > 0) refusal ??= UNJUDGED_WORKSPACES_REFUSAL;
     // A configuration above the target with a match not read takes no members, as a failed expansion does.
     if (!quote && notRead > 0) {
       knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed`);
@@ -439,13 +443,12 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
     }
     return { dirs: inside.map((dir) => resolve(root, dir)), ...(refusal ? { refusal } : {}) };
   } catch (err) {
-    // GitLab #3379: an expansion a long path cut short has matches nobody judged, so the configuration is refused.
-    if ((err as NodeJS.ErrnoException).code === "ENAMETOOLONG") {
-      refusal ??= "the knip setting workspaces reaches a folder whose path is longer than the system allows, so the folders it matches could not all be checked and the dead-code pass was not run; shorten that path, or remove the key in the project's knip configuration";
-    }
-    // Above the target, the cause could name the outer configuration's folders: only the fact is reported (367-S2-1).
-    knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed${quote ? `: ${renderClientText(errorCause(err), reportFrame(targetDir))}` : ""}`);
-    return { dirs: [], ...(refusal ? { refusal } : {}) };
+    // GitLab #3452: whatever stopped the expansion, its matches were not judged, so the configuration is refused. The
+    // error's message and path can hold the client's text, and the audit runners read counts from this stream.
+    const { code, syscall } = err as NodeJS.ErrnoException;
+    console.error(`knip workspaces expansion failed (operator log only, not in the report): ${code ?? "no error code"} ${syscall ?? ""}`);
+    knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed`);
+    return { dirs: [], refusal: refusal ?? UNJUDGED_WORKSPACES_REFUSAL };
   }
 }
 

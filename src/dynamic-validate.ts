@@ -20,7 +20,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, type SafeDirEntry, statSafe, WalkedFolders } from "./fs-walk.js";
-import { operatorFileName, targetRelativeName } from "./pentest/target-links.js";
+import { checkedTargetName, operatorFileName, targetRelativeName } from "./pentest/target-links.js";
 import { parseJsonObject } from "./workspaces.js";
 import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
 import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
@@ -75,6 +75,7 @@ interface StandUpVerdict {
 // so a refused `supabase/migrations` reads as present and not read, never as a project with no migrations. A link that does
 // not resolve at all is not listed by readEntriesSafe and still reads as absent (GitLab #2963).
 interface RefusedSource {
+  path: string; // identifies the source: two withheld names can read alike, and each is still listed
   text: string;
   migrations: boolean; // a refused Supabase migrations source: the standalone schema-file fallback must not stand in for it
 }
@@ -98,6 +99,10 @@ const CAUSE: Record<Exclude<Containment, "inside">, string> = {
 const NOT_REGULAR = "present, not a regular file (a FIFO, socket or device), not read";
 // 127-R1-3: a folder is not a FIFO, socket or device; a caller that looks for a file treats one as no file at all.
 const FOLDER = "present, a folder, not a file, not read";
+
+// GitLab #3489: a refused or aliased source's name is withheld when a redactor would change it as written, because the
+// percent-encoding hides a credential's shape from every later pass. No stand-up exists yet, so it holds no values.
+const sourceName = (tree: string, path: string): string => checkedTargetName(tree, path, heldNameMask([]));
 
 // Why the file at `path` is not read, or undefined when it is a regular file inside the tree. Nothing is opened here.
 function refusedFileCause(tree: string, path: string): string | undefined {
@@ -181,9 +186,9 @@ export function discoverMigrationDirs(targetDir: string, opts: { tree?: string; 
       const sql = entries.filter((e) => !e.isDirectory && e.name.endsWith(".sql"));
       const notRead = sql.flatMap((e) => {
         const cause = refusedFileCause(tree, e.path);
-        return cause ? [`${targetRelativeName(tree, e.path)} (${cause}, so ${targetRelativeName(tree, dir)}/ was not applied: a schema missing one of its migrations is not the project's)`] : [];
+        return cause ? [{ path: e.path, text: `${sourceName(tree, e.path)} (${cause}, so ${sourceName(tree, dir)}/ was not applied: a schema missing one of its migrations is not the project's)`, migrations: true }] : [];
       });
-      if (notRead.length) refused.push(...notRead.map((text) => ({ text, migrations: true })));
+      if (notRead.length) refused.push(...notRead);
       else if (sql.length) found.push(dir);
       return; // a migrations dir has no nested migrations dirs to find
     }
@@ -193,7 +198,7 @@ export function discoverMigrationDirs(targetDir: string, opts: { tree?: string; 
       if (e.isLink) {
         const where = containment(tree, e.path);
         if (where !== "inside") {
-          refused.push({ text: `${targetRelativeName(tree, e.path)}/ (${CAUSE[where]})`, migrations: e.name === "supabase" || isMigrationsDir(e.path) });
+          refused.push({ path: e.path, text: `${sourceName(tree, e.path)}/ (${CAUSE[where]})`, migrations: e.name === "supabase" || isMigrationsDir(e.path) });
           continue;
         }
       }
@@ -209,7 +214,7 @@ export function discoverMigrationDirs(targetDir: string, opts: { tree?: string; 
       seen.set(project, dir);
       return true;
     }
-    aliased.push(`${targetRelativeName(tree, dir)}/ (a second path to the project at ${targetRelativeName(tree, join(first, "..", ".."))}/, stood up once there)`);
+    aliased.push(`${sourceName(tree, dir)}/ (a second path to the project at ${sourceName(tree, join(first, "..", ".."))}/, stood up once there)`);
     return false;
   });
 }
@@ -253,7 +258,7 @@ export function discoverSchemaFiles(targetDir: string, maxDepth = 3, scope?: { t
       const refusal = schemaFileRefusal(readBytesInside(scope.tree, p));
       if (refusal) cause = `present, ${refusal}, not applied`;
     }
-    if (cause) scope.refused.push({ text: `${targetRelativeName(scope.tree, p)} (${cause})`, migrations: false });
+    if (cause) scope.refused.push({ path: p, text: `${sourceName(scope.tree, p)} (${cause})`, migrations: false });
     return !cause;
   };
   const conventional = SCHEMA_FILE_CANDIDATES.map((rel) => join(targetDir, rel)).filter((p) => existsSync(p) && admitted(p) && declaresTable(p, scope?.tree));
@@ -274,7 +279,7 @@ export function discoverSchemaFiles(targetDir: string, maxDepth = 3, scope?: { t
         if (scope && e.isLink) {
           const where = containment(scope.tree, p);
           if (where !== "inside") {
-            scope.refused.push({ text: `${targetRelativeName(scope.tree, p)}/ (${CAUSE[where]})`, migrations: false });
+            scope.refused.push({ path: p, text: `${sourceName(scope.tree, p)}/ (${CAUSE[where]})`, migrations: false });
             continue;
           }
         }
@@ -358,7 +363,7 @@ export function assessStandUpAbility(layout: RepoLayout, tree: string, alsoMasks
 export function readRepoLayout(targetDir: string, tree: string = targetDir): RepoLayout {
   const where = containment(tree, targetDir);
   if (where !== "inside") {
-    return { migrationDirs: [], schemaFiles: [], scripts: {}, externalSeamDeps: [], refusedSources: [`${targetRelativeName(tree, targetDir)}/ (${CAUSE[where]})`] };
+    return { migrationDirs: [], schemaFiles: [], scripts: {}, externalSeamDeps: [], refusedSources: [`${sourceName(tree, targetDir)}/ (${CAUSE[where]})`] };
   }
   let scripts: Record<string, string> = {};
   let deps: string[] = [];
@@ -390,7 +395,7 @@ export function readRepoLayout(targetDir: string, tree: string = targetDir): Rep
   const aliasedSources: string[] = [];
   const migrationDirs = discoverMigrationDirs(targetDir, { tree, refused, aliased: aliasedSources });
   const schemaFiles = migrationDirs.length === 0 && !refused.some((r) => r.migrations) ? discoverSchemaFiles(targetDir, 3, { tree, refused }).files : [];
-  const refusedSources = [...new Set(refused.map((r) => r.text))];
+  const refusedSources = [...new Map(refused.map((r) => [`${r.path}\0${r.text}`, r.text])).values()];
   return { migrationDirs, schemaFiles, scripts, externalSeamDeps: deps.filter((d) => EXTERNAL_SEAM_DEP.test(d)), ...(manifestNote ? { manifestNote } : {}), ...(refusedSources.length ? { refusedSources } : {}), ...(aliasedSources.length ? { aliasedSources } : {}) };
 }
 
