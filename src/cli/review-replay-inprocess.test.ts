@@ -169,8 +169,11 @@ describe("review-replay --rescore in-process (GitLab#2882)", () => {
 });
 
 describe("review-replay --escapes in-process (GitLab#2882)", () => {
-  /** The escape reader answers what the test gives it, and asks the CLI's own glab wrapper once, with `glab` itself answered by an empty list. */
-  const escapes = (traced: unknown[] | Error | string, rateLimited = false, pacing?: { reads: number; slept: number[] }) => (): void => {
+  /**
+   * The escape reader answers what the test gives it, and asks the CLI's own glab wrapper once. `glab` itself is answered here:
+   * each recording issue asked for by iid is closed, and every other listing is empty.
+   */
+  const escapes = (traced: unknown[] | Error | string, rateLimited = false, pacing?: { reads: number; slept: number[]; calls: number }) => (): void => {
     let glabCalls = 0;
     vi.doMock("../rate-limit-retry.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../rate-limit-retry.js")>()), blockingSleep: (seconds: number) => { pacing?.slept.push(seconds); } }));
     vi.doMock("node:child_process", async (importOriginal) => {
@@ -178,7 +181,9 @@ describe("review-replay --escapes in-process (GitLab#2882)", () => {
       const execFileSync = ((command: string, ...rest: unknown[]) => {
         if (command !== "glab") return (actual.execFileSync as (...a: unknown[]) => unknown)(command, ...rest);
         if (rateLimited && glabCalls++ === 0) throw new Error("glab: HTTP 429");
-        return "[]";
+        if (pacing) pacing.calls++;
+        const path = (rest[0] as string[])[1]!;
+        return JSON.stringify([...path.matchAll(/iids\[\]=(\d+)/g)].map((m) => ({ iid: Number(m[1]), state: "closed", confidential: false, labels: [], description: "" })));
       }) as typeof actual.execFileSync;
       return { ...actual, execFileSync };
     });
@@ -220,9 +225,11 @@ describe("review-replay --escapes in-process (GitLab#2882)", () => {
   });
 
   it("spaces its GitLab reads under the account's request limit (GitLab#3507)", async () => {
-    const pacing = { reads: 3, slept: [] as number[] };
+    const pacing = { reads: 3, slept: [] as number[], calls: 0 };
     expect((await run(["--escapes"], { setup: escapes([], false, pacing) })).code).toBe(0);
-    expect(pacing.slept).toHaveLength(2);
+    // The withheld check reads through the same reader, after the escape reader, so every read but the first is spaced.
+    expect(pacing.calls).toBeGreaterThan(pacing.reads);
+    expect(pacing.slept).toHaveLength(pacing.calls - 1);
     for (const seconds of pacing.slept) expect(seconds).toBeGreaterThan(0.5);
   });
 
@@ -232,6 +239,103 @@ describe("review-replay --escapes in-process (GitLab#2882)", () => {
     expect(r.err).toContain("review-replay --escapes: GitLab answered 429 (rate limit); retrying in 1 s");
     expect(r.out).toContain("traced escapes since ");
     expect(r.out).toContain("without a replay case: 0");
+  });
+});
+
+describe("review-replay: the withheld check in-process (GitLab#3526)", () => {
+  /** `HEAD` holds case 1938 word for word; under a ref that does not exist every entry reads as new. */
+  const UNPUBLISHED = ["--published-ref", "no-such-ref-for-review-replay"];
+  const glabAnswering = (open: Record<number, { labels?: string[]; description?: string; note?: string } | Error | "absent">) => (): void => {
+    // The reader spaces its requests; no test here waits for that.
+    vi.doMock("../rate-limit-retry.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../rate-limit-retry.js")>()), blockingSleep: () => undefined }));
+    vi.doMock("node:child_process", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:child_process")>();
+      const execFileSync = ((command: string, args: string[]) => {
+        expect(command).toBe("glab");
+        const path = args[1]!;
+        const notesOf = /issues\/(\d+)\/notes/.exec(path);
+        if (notesOf) {
+          const row = open[Number(notesOf[1])] as { note?: string } | undefined;
+          return JSON.stringify(row?.note ? [{ body: row.note, system: false }] : []);
+        }
+        return JSON.stringify([...path.matchAll(/iids\[\]=(\d+)/g)].flatMap((m) => {
+          const row = open[Number(m[1])];
+          if (row instanceof Error) throw row;
+          if (row === "absent") return [];
+          return [{ iid: Number(m[1]), state: row ? "opened" : "closed", confidential: false, labels: row?.labels ?? [], description: row?.description ?? "" }];
+        }));
+      }) as typeof actual.execFileSync;
+      return { ...actual, execFileSync };
+    });
+  };
+  const noTracedEscapes = (open: Record<number, { labels?: string[] }>) => (): void => {
+    glabAnswering(open)();
+    vi.doMock("../escape-rate.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../escape-rate.js")>()),
+      readBugIssues: () => ({ bugs: [], mrMerged: new Map(), prMerged: new Map(), mergedAt: new Map() }),
+      summarizeBugs: () => ({ tracedIssues: [] }),
+    }));
+  };
+
+  it("fails --escapes on a new case for an open security issue even when every traced escape has a case", async () => {
+    const r = await run(["--escapes", ...UNPUBLISHED], { setup: noTracedEscapes({ 1938: { labels: ["security"] } }) });
+    expect(r.out).toContain("without a replay case: 0");
+    expect(r.err).toContain("withheld check, refused: case 1938-tracer-node-options: #1938 is open and labelled security");
+    expect(r.code).toBe(1);
+  });
+
+  it("lists an entry the published ref already holds, and does not fail on it", async () => {
+    const r = await run(["--withheld", "all", "--published-ref", "HEAD"], { setup: glabAnswering({ 1938: { labels: ["security"] } }) });
+    expect(r.err).toContain("withheld check, already on HEAD and left as it is: case 1938-tracer-node-options: #1938 is open and labelled security");
+    expect(r.err).not.toContain("refused: case");
+    expect(r.code).toBe(0);
+  });
+
+  it("refuses an open issue whose note asks for its detail to be withheld", async () => {
+    const r = await run(["--withheld", "all", ...UNPUBLISHED], { setup: glabAnswering({ 1938: { note: "Keep this detail off\nGitHub until the fix is merged." } }) });
+    expect(r.err).toContain("case 1938-tracer-node-options: #1938 is open and asks for its detail to be withheld");
+    expect(r.code).toBe(1);
+  });
+
+  it("fails, and says which, when GitLab does not return an issue or cannot be read", async () => {
+    const absent = await run(["--withheld", "all", ...UNPUBLISHED], { setup: glabAnswering({ 1938: "absent" }) });
+    expect(absent.err).toContain("GitLab did not return #1938, so their entries are not known to be publishable");
+    expect(absent.code).toBe(1);
+    const down = await run(["--withheld", "all", ...UNPUBLISHED], { setup: glabAnswering({ 1938: new Error("glab: HTTP 500") }) });
+    expect(down.err).toContain("withheld check: could not read GitLab, so no case is known to be publishable: Command failed: glab api projects/:id/issues?");
+    expect(down.err).toContain("glab: HTTP 500");
+    expect(down.code).toBe(1);
+  });
+
+  it("refuses a new case whose text names a withheld issue other than its own", async () => {
+    const cases = JSON.parse(readFileSync(join(REPO_ROOT, "src", "review-replay-cases.json"), "utf8")) as { cases: { issue: number; provenance: string }[] };
+    cases.cases.find((c) => c.issue === 1938)!.provenance += " Left, and filed apart: GitLab#900001.";
+    const file = join(scratch, "names-another.json");
+    writeFileSync(file, JSON.stringify(cases));
+    const r = await run(["--withheld", "all", "--cases", file, "--published-ref", "HEAD"], { setup: glabAnswering({ 900001: { labels: ["security"] } }) });
+    expect(r.err).toContain("case 1938-tracer-node-options: its text names #900001, which is open and labelled security");
+    expect(r.code).toBe(1);
+  });
+
+  it("answers for named issues before a case is authored", async () => {
+    const r = await run(["--withheld", "11", "--withheld", "12", "--withheld", "13"], { setup: glabAnswering({ 11: { labels: ["security"] }, 13: "absent" }) });
+    expect(r.out.split("\n")).toEqual([
+      "#11: open and labelled security; author no case, add an escapeExclusions entry that names no introducing change and no defect detail",
+      "#12: a case may be authored",
+      "#13: GitLab did not return it, so author no case",
+    ]);
+    expect(r.code).toBe(1);
+    expect((await run(["--withheld", "12"], { setup: glabAnswering({}) })).code).toBe(0);
+    const down = await run(["--withheld", "11"], { setup: glabAnswering({ 11: new Error("glab: HTTP 500") }) });
+    expect({ code: down.code, said: down.err.includes("so author no case") }).toEqual({ code: 1, said: true });
+  });
+
+  it.each([
+    ["a --withheld value that is no issue", ["--withheld", "abc"], "--withheld: `all`, or GitLab issue numbers"],
+    ["a --published-ref that is an option", ["--withheld", "all", "--published-ref", "-x"], "--published-ref: not a git ref: -x"],
+  ])("exits 2 on %s", async (_label, args, message) => {
+    const r = await run(args);
+    expect({ code: r.code, said: r.err.includes(message) }).toEqual({ code: 2, said: true });
   });
 });
 
