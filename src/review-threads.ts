@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { glabJsonReader } from "./rate-limit-retry.js";
 
 export const RESOLUTIONS = ["fixed", "wrong", "intentional", "not-material"] as const;
 export type Resolution = (typeof RESOLUTIONS)[number];
@@ -142,6 +143,7 @@ const ALLOWED_PATH = /^projects\/:id\/merge_requests(\/\d+\/discussions(\/[0-9a-
 // The body travels in a JSON file given to `--input`, never in `-f`/`-F`: glab substitutes `:id`
 // style placeholders inside field values, so prose such as "the :id route" would be rewritten.
 export function createGlabApi(bin = "glab"): GlabApi {
+  const read = glabJsonReader("review-threads", { bin });
   const run = (args: string[]): unknown => {
     const out = execFileSync(bin, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     return out.trim() === "" ? null : JSON.parse(out);
@@ -149,7 +151,7 @@ export function createGlabApi(bin = "glab"): GlabApi {
   return {
     get(path) {
       if (!ALLOWED_PATH.test(path)) throw new Error(`refusing unexpected API path ${path}`);
-      return run(["api", path]);
+      return read(path);
     },
     send(method, path, body) {
       if (!ALLOWED_PATH.test(path)) throw new Error(`refusing unexpected API path ${path}`);

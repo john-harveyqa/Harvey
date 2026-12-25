@@ -170,9 +170,9 @@ describe("review-replay --rescore in-process (GitLab#2882)", () => {
 
 describe("review-replay --escapes in-process (GitLab#2882)", () => {
   /** The escape reader answers what the test gives it, and asks the CLI's own glab wrapper once, with `glab` itself answered by an empty list. */
-  const escapes = (traced: unknown[] | Error | string, rateLimited = false) => (): void => {
+  const escapes = (traced: unknown[] | Error | string, rateLimited = false, pacing?: { reads: number; slept: number[] }) => (): void => {
     let glabCalls = 0;
-    vi.doMock("../rate-limit-retry.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../rate-limit-retry.js")>()), blockingSleep: () => undefined }));
+    vi.doMock("../rate-limit-retry.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../rate-limit-retry.js")>()), blockingSleep: (seconds: number) => { pacing?.slept.push(seconds); } }));
     vi.doMock("node:child_process", async (importOriginal) => {
       const actual = await importOriginal<typeof import("node:child_process")>();
       const execFileSync = ((command: string, ...rest: unknown[]) => {
@@ -185,7 +185,7 @@ describe("review-replay --escapes in-process (GitLab#2882)", () => {
     vi.doMock("../escape-rate.js", async (importOriginal) => ({
       ...(await importOriginal<typeof import("../escape-rate.js")>()),
       readBugIssues: (deps: { api: (path: string) => unknown }) => {
-        expect(deps.api("projects/1/issues")).toEqual([]);
+        for (let i = 0; i < (pacing?.reads ?? 1); i++) expect(deps.api("projects/1/issues")).toEqual([]);
         if (traced instanceof Error || typeof traced === "string") throw traced;
         return { bugs: [], mrMerged: new Map(), prMerged: new Map(), mergedAt: new Map() };
       },
@@ -217,6 +217,13 @@ describe("review-replay --escapes in-process (GitLab#2882)", () => {
     expect(r.out).toBe("");
     const plain = await run(["--escapes"], { setup: escapes("plain refusal") });
     expect(plain.err).toContain("so nothing is reported: plain refusal");
+  });
+
+  it("spaces its GitLab reads under the account's request limit (GitLab#3507)", async () => {
+    const pacing = { reads: 3, slept: [] as number[] };
+    expect((await run(["--escapes"], { setup: escapes([], false, pacing) })).code).toBe(0);
+    expect(pacing.slept).toHaveLength(2);
+    for (const seconds of pacing.slept) expect(seconds).toBeGreaterThan(0.5);
   });
 
   it("backs off and reads again when GitLab answers HTTP 429, and says so", async () => {

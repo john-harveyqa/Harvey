@@ -14,14 +14,14 @@ import "./sync-stdio.js";
 //
 // Exit: 0 reported (census) or every follow-up rated (--mr, --github-pr); 1 a follow-up failed, or
 // GitLab or GitHub unreachable (never a pass); 2 bad flags.
-import { execFileSync } from "node:child_process";
 import { arg, assertKnownFlags } from "./args.js";
 import { checkFollowUps, checkMrFollowUps, collectPriorityCensus, formatPriorityCensus } from "../priority-census.js";
 import { gitHubPulls, gitLabReferencesOnGitHub, httpGet } from "../acceptance-github-pr.js";
+import { glabJsonReader } from "../rate-limit-retry.js";
 
 assertKnownFlags(["--json", "--mr", "--github-pr", "--github-repo"] as const);
 
-const api = (path: string): unknown => JSON.parse(execFileSync("glab", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+const api = glabJsonReader("priority-census");
 
 const mr = arg("--mr");
 const pr = arg("--github-pr");
