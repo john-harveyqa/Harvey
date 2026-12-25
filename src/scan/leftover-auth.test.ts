@@ -2853,6 +2853,7 @@ describe("a sensitive route whose only session read is Supabase auth.getSession(
     expect.soft(scan({ "lib/guard.ts": `export async function requireAdmin(sb) {\n  if (!sb) throw new Error("no client");\n}\n`, ...guarded("requireAdmin") }), "requireAdmin that checks nobody").toHaveLength(1);
   });
 
+  // The base cleared these routes by the name `createServerClient`, so following a guard here gives no new credit.
   it("follows the guard of such a route through every form an app exports it in", () => {
     const BUILD = `const supabase = createServerClient("u", "k", { cookies: {} });`;
     for (const [form, build] of Object.entries(EXPORT_FORMS)) {

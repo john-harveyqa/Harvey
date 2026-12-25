@@ -162,14 +162,17 @@ describe("a helper that only reads Supabase auth.getSession() is not a guard (Gi
     expect(names(factory, { path: "lib/token.ts", text: `import jwt from "jsonwebtoken";\nexport async function readClaims(t) { return jwt.verify(t, key); }` }, { ...helper, text: `import { readClaims } from "./token";\n${helper.text}` })).toEqual(["mustBeMember"]);
   });
 
-  it("keeps a guard whose verifying helper is exported in any form, and drops the one whose helper only decodes", () => {
+  // Operator ruling 2026-12-25 on GitHub PR 324: a verifier behind one of the wider export forms gives no credit.
+  it("keeps a guard whose verifying helper is a plain export, and drops the one behind any other form or whose helper only decodes", () => {
     for (const [form, build] of Object.entries(EXPORT_FORMS)) {
       const at = (body: string) => {
         const { files, from } = build("readClaims", "t", body, `import { jwtVerify, decodeJwt } from "jose";`);
         const g = guard(`const { data: { session } } = await supabase.auth.getSession();\n  if (!session) throw new Error("no");\n  await readClaims(session.access_token);`);
         return names(factory, ...Object.entries(files).map(([path, text]) => ({ path, text })), { ...g, text: `${from("../")}\n${g.text}` });
       };
-      expect.soft(at("return (await jwtVerify(t, key)).payload;"), form).toContain("mustBeMember");
+      const found = at("return (await jwtVerify(t, key)).payload;");
+      if (form === "a named export") expect.soft(found, form).toContain("mustBeMember");
+      else expect.soft(found, form).not.toContain("mustBeMember");
       expect.soft(at("return decodeJwt(t);"), `${form}, only decoded`).not.toContain("mustBeMember");
     }
   });

@@ -89,8 +89,10 @@ describe("Supabase auth.getSession() is no caller check in a Server Action (GitL
   const JOSE = `${SSR}\nimport { jwtVerify } from "jose";`;
   const VERIFY = "await jwtVerify(session.access_token, key);";
   const CAPTCHA = `${SSR}\nimport { verifyToken } from "captcha";`;
+  const KEY = "const key = new TextEncoder().encode(process.env.JWT_SECRET);";
   const TOKENS = {
     "lib/token.ts": `import { jwtVerify } from "jose";
+${KEY}
 export async function readClaims(t) { const { payload } = await jwtVerify(t, key); return payload; }
 export async function verifySupabaseJwt(t) { return (await jwtVerify(t, key)).payload; }
 export async function claimsOf(s) { return readClaims(s.access_token); }
@@ -207,10 +209,11 @@ export async function tryRead({ token }) { try { return (await jwtVerify(token, 
     "a local function of the same name": "const jwtVerify = async () => {};\n  await jwtVerify(session.access_token, key);",
     "a value that may come from the caller": "await jwtVerify(id || session.access_token, key);",
   };
-  const VIMP = `${SSR}\nimport { jwtVerify } from "jose";\nimport jwt from "jsonwebtoken";\nimport { verify as tv } from "@tsndr/cloudflare-worker-jwt";\nimport { invalidateSession, schema, after } from "elsewhere";\nimport { verifyIt, soft, maybe, late, never, readClaims, checkClaims, passOn } from "../lib/weak";`;
+  const VIMP = `${SSR}\nimport { jwtVerify } from "jose";\nimport jwt from "jsonwebtoken";\nimport { verify as tv } from "@tsndr/cloudflare-worker-jwt";\nimport { invalidateSession, schema, after } from "elsewhere";\nimport { verifyIt, soft, maybe, late, never, readClaims, checkClaims, passOn } from "../lib/weak";\n${KEY}`;
   const WEAK_HELPERS = {
     "lib/weak.ts": `import { jwtVerify, decodeJwt } from "jose";
 import jwt from "jsonwebtoken";
+${KEY}
 export async function verifyIt(t) { return decodeJwt(t); }
 export async function soft(t) { try { await jwtVerify(t, key); } catch { return null; } }
 export async function maybe(t) { if (strict) { await jwtVerify(t, key); } }
@@ -250,7 +253,9 @@ export const passOn = (t) => jwtVerify(t, key);`,
     }
   });
 
-  it("follows a guard through every form an app exports it in, and still reads what it does", () => {
+  // Operator ruling 2026-12-25 on GitHub PR 324: the wider export forms take credit away and never give it. A guard
+  // behind one is reported, as it was before they were followed, even when it does verify the caller.
+  it("takes credit away through every form an app exports a helper in, and never gives it", () => {
     for (const [form, build] of Object.entries(EXPORT_FORMS)) {
       for (const own of ["", `${CLIENT}\n  const { data: { session } } = await supabase.auth.getSession();\n  log(session);\n  `]) {
         const at = (m: Method) => {
@@ -258,7 +263,10 @@ export const passOn = (t) => jwtVerify(t, key);`,
           return authz({ ...f, ...action(`${own}await ensureStaff();`, WRITE, `${SSR}\n${from("../")}`) });
         };
         const row = `${form}${own === "" ? "" : ", beside a session read"}`;
-        expect.soft(at("getUser"), row).toEqual([]);
+        const verified = at("getUser");
+        if (form === "a named export") expect.soft(verified, row).toEqual([]);
+        else expect.soft(verified, row).toHaveLength(1);
+        if (form !== "a named export" && own !== "") expect.soft(verified[0]?.evidence, row).toContain("not counted either, because this pass reaches them only through a default export, cache() or a barrel file: `ensureStaff()` at app/actions.ts:");
         expect.soft(at("getSession"), `${row}, getSession`).toEqual([expect.objectContaining({ evidence: expect.stringContaining("reads the session with Supabase") })]);
       }
     }
@@ -273,31 +281,107 @@ export const passOn = (t) => jwtVerify(t, key);`,
     expect(authz({ ...quoted, "lib/index.ts": `export * from "./a";\nexport { ensureStaff } from "./missing";`, ...action("await ensureStaff();", WRITE, `import { ensureStaff } from "../all";`) })).toHaveLength(1);
   });
 
-  // The Server Action checks reported these helpers before the resolver reached them, so a weak verifier earns nothing there.
-  it("credits a helper reached through a new export form only for a check that proves something", () => {
-    const at = (form: string, body: string, imports = "") => {
-      const { files: f, from } = EXPORT_FORMS[form]!("loadStaff", "", body, `${VIMP.replace("../lib/weak", "./weak")}\n${imports}`);
-      return authz({ ...WEAK_HELPERS, ...f, ...action("await loadStaff();", WRITE, from("../")) });
-    };
-    const session = `${SESSION}\n  ${DENY}`;
-    for (const form of ["a default export", "React cache()", "an export * barrel"]) {
-      expect.soft(at(form, `${session}\n  await invalidateSession(session.access_token);`), `${form}, a weak verifier`).toHaveLength(1);
-      expect.soft(at(form, `const { data } = await createClient().auth.getSession();\n  if (!data) throw new Error("no");`, `import { createClient } from "./missing";`), `${form}, a client the scan cannot trace`).toHaveLength(1);
-      expect.soft(at(form, `${session}\n  await jwtVerify(session.access_token, key);`), `${form}, a library verify`).toEqual([]);
-    }
-    const { files: f, from } = EXPORT_FORMS["a default export"]!("loadSession", "", `${SESSION}\n  ${DENY}\n  return session;`, SSR);
-    const loaded = (verify: string) => authz({ ...WEAK_HELPERS, ...f, ...action(`const s = await loadSession();\n  ${verify}`, WRITE, `${VIMP}\n${from("../")}`) });
-    expect(loaded("schema.validate(s.access_token);")).toHaveLength(1);
-    expect(loaded("await jwtVerify(s.access_token, key);")).toEqual([]);
+  // The module's own export hides the barrel's function of that name, whichever way it is declared. A neutral name was
+  // reported and stays so; a check's name was credited and keeps that, since what it holds is not what the barrel gives.
+  it.each([
+    ["let", (n: string) => `export let ${n} = makeGuard();`],
+    ["var", (n: string) => `export var ${n} = makeGuard();`],
+    ["a destructured const", (n: string) => `export const { ${n} } = makeGuards();`],
+    ["a renamed and nested one", (n: string) => `export const { staff: [{ guard: ${n} }] } = makeGuards();`],
+    ["a class", (n: string) => `export class ${n} {}`],
+    ["an enum", (n: string) => `export enum ${n} { A }`],
+    ["a namespace", (n: string) => `export * as ${n} from "./missing";`],
+  ])("does not read a barrel's function for a name the module exports itself as %s", (_, own) => {
+    const at = (name: string, m: Method) => authz({
+      "lib/a.ts": `${SSR}\nexport async function ${name}() {\n  ${CLIENT}\n  ${helperRead(m)}\n}`,
+      "lib/index.ts": `export * from "./a";\n${own(name)}`,
+      ...action(`await ${name}();`, WRITE, `import { ${name} } from "../lib";`),
+    });
+    expect(at("ensureStaff", "getUser")).toHaveLength(1);
+    expect(at("requireUser", "getSession")).toEqual([]);
   });
 
-  it("follows the token to a verifier behind each export form, and through the narrower ways to store or pass it", () => {
+  it("keeps an action reported whose helper checks nobody, however the helper is exported", () => {
+    const guard = `import { requireUser, requireSession } from "./inner";\nimport { run, load } from "elsewhere";\n${SSR}`;
+    const inner = { "lib/inner.ts": `${VIMP.replace("../lib/weak", "./weak")}\nexport async function requireUser() {\n  ${SESSION}\n  ${DENY}\n  await invalidateSession(session.access_token);\n}\nexport async function requireSession() {\n  ${CLIENT}\n  const sb = supabase.auth;\n  const { data: { session } } = await sb.getSession();\n  ${DENY}\n  await invalidateSession(session.access_token);\n}` };
+    const session = `${SESSION}\n  ${DENY}`;
+    const missing = `const row = await load(id);\n  if (!row) throw new Error("missing");`;
+    const bodies: Record<string, string> = {
+      "a session read beside an option": `${session}\n  await load({ requireAuth: true });`,
+      "a session read beside a guard passed as a value": `${session}\n  await run(requireUser);`,
+      "an inner requireUser with a weak verifier": "await requireUser();",
+      "an inner requireSession with an aliased read and a weak verifier": "await requireSession();",
+      "an option beside a missing-row throw": `await load({ requireAuth: true });\n  ${missing}`,
+      "a guard passed as a value beside a missing-row throw": `await run(requireUser);\n  ${missing}`,
+      "getUser unchecked beside an input throw": `${CLIENT}\n  await supabase.auth.getUser();\n  if (!id) throw new Error("id");`,
+      "getUser denied on in an empty catch": `${CLIENT}\n  try { const { data } = await supabase.auth.getUser();\n  if (!data.user) throw new Error("no"); } catch {}`,
+      "getUser in a function never called": `${CLIENT}\n  const later = async () => { await supabase.auth.getUser(); };\n  if (!id) throw new Error("id");`,
+      "a library verify": `${session}\n  await jwtVerify(session.access_token, key);`,
+    };
+    for (const [form, build] of Object.entries(EXPORT_FORMS)) {
+      if (form === "a named export") continue;
+      for (const [name, body] of Object.entries(bodies)) {
+        const { files: f, from } = build("loadStaff", "id", body, `${guard}\nimport { jwtVerify } from "jose";\n${KEY}`);
+        expect.soft(authz({ ...WEAK_HELPERS, ...inner, ...f, ...action("await loadStaff(id);", WRITE, from("../")) }), `${form}: ${name}`).toHaveLength(1);
+      }
+    }
+    const { files: f, from } = EXPORT_FORMS["a default export"]!("loadSession", "", `${SESSION}\n  ${DENY}\n  return session;`, SSR);
+    expect(authz({ ...f, ...action("const s = await loadSession();\n  await jwtVerify(s.access_token, key);", WRITE, `${VIMP}\n${from("../")}`) })).toHaveLength(1);
+  });
+
+  it("takes a verify for proof only with a key nobody who sends the request chooses", () => {
+    const at = (key: string, before = "", imports = "", more: Record<string, string> = {}) => authz({ ...WEAK_HELPERS, ...more, ...action(`${CLIENT}\n  const sb = supabase.auth;\n  const { data: { session } } = await sb.getSession();\n  ${DENY}\n  ${before}\n  await jwtVerify(session.access_token, ${key});`, WRITE, `${VIMP}\nimport { headers, cookies } from "next/headers";\nimport { createRemoteJWKSet, decodeJwt, importSPKI } from "jose";\n${imports}`) });
+    const fixed: Record<string, Parameters<typeof at>> = {
+      "an environment read": ["new TextEncoder().encode(process.env.JWT_SECRET!)"],
+      "the same in a variable": ["secret", "const secret = Buffer.from(process.env.JWT_SECRET!, \"base64\");"],
+      "destructured from the environment": ["enc.encode(JWT_SECRET)", "const { JWT_SECRET } = process.env;\n  const enc = new TextEncoder();"],
+      "a module-level constant": ["key"],
+      "an imported constant": ["PUBLIC_KEY", "", `import { PUBLIC_KEY } from "../lib/keys";`, { "lib/keys.ts": "export const PUBLIC_KEY = process.env.PUBLIC_KEY;" }],
+      "an import the scan does not hold": ["env.JWT_SECRET", "", `import { env } from "@acme/env";`],
+      "a remote key set at a fixed address": ["createRemoteJWKSet(new URL(`${process.env.SUPABASE_URL}/auth/v1/.well-known/jwks.json`))"],
+      "a key imported from the environment": ["pub", `const pub = await importSPKI(process.env.PUBLIC_KEY!, "RS256");`],
+    };
+    const chosen: Record<string, Parameters<typeof at>> = {
+      "a request header": [`new TextEncoder().encode((await headers()).get("x-key"))`],
+      "a request header in a variable": ["secret", `const h = await headers();\n  const secret = new TextEncoder().encode(h.get("x-key"));`],
+      "a cookie": [`cookies().get("k").value`],
+      "the action's parameter": ["id"],
+      "the action's parameter, encoded": ["new TextEncoder().encode(id)"],
+      "a constant or the action's parameter": ["process.env.JWT_SECRET ?? id"],
+      "a member of the session": ["session.user.id"],
+      "a member of the session, encoded": ["new TextEncoder().encode(session.user.id)"],
+      "a key set the token names, inline": ["createRemoteJWKSet(new URL(decodeJwt(session.access_token).iss))"],
+      "a key set the token names, in variables": ["jwks", "const { iss } = decodeJwt(session.access_token);\n  const jwks = createRemoteJWKSet(new URL(iss));"],
+      "a key picked by the action's parameter": ["KEYS[id]", "", `import { KEYS } from "@acme/env";`],
+      "a constant whose member is replaced": ["held.key", `const held = { key: process.env.JWT_SECRET };\n  held.key = id;`],
+      "a variable assigned later": ["secret", "let secret = process.env.JWT_SECRET;\n  secret = id;"],
+      "an imported function's answer": ["await keyFor()", "", `import { keyFor } from "@acme/env";`],
+      "an imported key function": ["keyFor", "", `import { keyFor } from "../lib/keys";`, { "lib/keys.ts": "export const keyFor = async (h) => fetch(h.jku);" }],
+      "an empty imported constant": ["PUBLIC_KEY", "", `import { PUBLIC_KEY } from "../lib/keys";`, { "lib/keys.ts": `export const PUBLIC_KEY = "";` }],
+      "options the action's parameter chooses": ["key, { algorithms: [id] }"],
+    };
+    for (const [name, args] of Object.entries(fixed)) expect.soft(at(...args), name).toEqual([]);
+    for (const [name, args] of Object.entries(chosen)) expect.soft(at(...args), name).toHaveLength(1);
+  });
+
+  it("does not take a helper's verify for proof of a token it was not given", () => {
+    const at = (call: string, helper: string, imports = `import { check } from "../lib/check";`) => authz({ "lib/check.ts": `import { jwtVerify } from "jose";\n${KEY}\n${helper}`, ...action(`${CLIENT}\n  const sb = supabase.auth;\n  const { data: { session } } = await sb.getSession();\n  ${DENY}\n  ${call}`, WRITE, `${SSR}\n${imports}`) });
+    expect(at("await check(session.access_token);", "export async function check(t) { await jwtVerify(t, key); }")).toEqual([]);
+    for (const change of ["t = other();", "t ??= other();", "({ t } = other());", "[t] = other();"]) expect.soft(at("await check(session.access_token);", `export async function check(t) { ${change} await jwtVerify(t, key); }`), change).toHaveLength(1);
+    expect.soft(at("await check(session);", "export async function check(s) { s.access_token = other(); await jwtVerify(s.access_token, key); }"), "a member replaced").toHaveLength(1);
+    const same = "export async function check(t) { await jwtVerify(t, key); }";
+    expect.soft(at("await svc().check(session.access_token);", same, `import { check } from "../lib/check";\nimport { svc } from "@acme/svc";`), "a method of an unknown object").toHaveLength(1);
+    expect.soft(at("await svc.check(session.access_token);", same, `import { check } from "../lib/check";\nimport { svc } from "@acme/svc";`), "a method of an unknown import").toHaveLength(1);
+    expect.soft(at("await lib.check(session.access_token);", same, `import * as lib from "../lib/check";`), "a namespace import").toEqual([]);
+  });
+
+  it("follows the token to a verifier only as far as a plain export, and through the narrower ways to store or pass it", () => {
     for (const [form, build] of Object.entries(EXPORT_FORMS)) {
       const at = (body: string) => {
         const { files: f, from } = build("readClaims", "t", body, `import { jwtVerify, decodeJwt } from "jose";`);
         return authz({ ...f, ...action(`${SESSION}\n  ${DENY}\n  await readClaims(session.access_token);`, WRITE, `${SSR}\n${from("../")}`) });
       };
-      expect.soft(at("return (await jwtVerify(t, key)).payload;"), form).toEqual([]);
+      expect.soft(at("return (await jwtVerify(t, key)).payload;"), form).toHaveLength(form === "a named export" ? 0 : 1);
       expect.soft(at("return decodeJwt(t);"), `${form}, only decoded`).toHaveLength(1);
     }
     const narrow: Record<string, [string, string?]> = {

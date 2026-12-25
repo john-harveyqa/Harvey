@@ -3311,14 +3311,17 @@ export function resultIsConsumed(call: ts.CallExpression, action: ts.Node): bool
 
 // GitLab #2355: which export forms a call is followed through. `declared` is #1500's rule: a named function,
 // through one named re-export. `every` adds a default export, React's `cache(fn)`, `export *`, a barrel over a
-// barrel, an import exported again and a name given on export. Only the checks that ask who the caller is use
-// it; the validation, waterfall, owner-id and sole-middleware checks keep the rule they were measured with.
-type ExportReach = "declared" | "every";
+// barrel, an import exported again and a name given on export. It may only take away credit the older rule
+// gave (operator ruling 2026-12-25 on GitHub PR 324): a Server Action whose helper `declared` does not reach
+// stays reported, whatever the helper does, because a helper is judged by its text and a weak one would clear it.
+export type ExportReach = "declared" | "every";
 interface Resolved { path: string; node: ts.Node; /** Reached only through a form `declared` does not follow. */ beyond?: boolean }
 
 interface ModuleExports {
   /** `re-export`: named from another module, which `reExportsIn` gives when the scan holds it. */
   named: Map<string, { local: string } | { value: ts.Node } | "re-export">;
+  /** Every name the module's own declarations export, read or not: none of them is `export *`'s to give. */
+  own: Set<string>;
   /** Module-level consts holding something other than a function written in place. */
   consts: Map<string, ts.Expression>;
   stars: string[];
@@ -3327,13 +3330,22 @@ interface ModuleExports {
 const namespacePath = (b: ImportedBinding | undefined): string | undefined => (b?.name === NAMESPACE_IMPORT ? b.path : undefined);
 
 function collectExports(sf: ts.SourceFile, path: string, allPaths: Set<string>, aliases: PathAlias[]): ModuleExports {
-  const out: ModuleExports = { named: new Map(), consts: new Map(), stars: starReExportTargets(sf, path, allPaths, aliases) };
+  const out: ModuleExports = { named: new Map(), own: new Set(), consts: new Map(), stars: starReExportTargets(sf, path, allPaths, aliases) };
+  const record = (name: ts.BindingName): void => {
+    if (ts.isIdentifier(name)) out.own.add(name.text);
+    else for (const el of name.elements) if (!ts.isOmittedExpression(el)) record(el.name);
+  };
   for (const s of sf.statements) {
+    if (ts.canHaveModifiers(s) && ts.getModifiers(s)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+      if (ts.isVariableStatement(s)) s.declarationList.declarations.forEach((d) => record(d.name));
+      else if ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) || ts.isEnumDeclaration(s) || ts.isModuleDeclaration(s) || ts.isImportEqualsDeclaration(s)) && s.name && ts.isIdentifier(s.name)) out.own.add(s.name.text);
+    }
     if (ts.isExportAssignment(s) && !s.isExportEquals) out.named.set("default", { value: s.expression });
     else if (ts.isFunctionDeclaration(s) && s.body && (ts.getCombinedModifierFlags(s) & ts.ModifierFlags.Default) !== 0) out.named.set("default", { value: s });
     else if (ts.isVariableStatement(s) && (s.declarationList.flags & ts.NodeFlags.Const) !== 0) {
       for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) out.consts.set(d.name.text, d.initializer);
-    } else if (ts.isExportDeclaration(s) && !s.isTypeOnly && s.exportClause && ts.isNamedExports(s.exportClause)) {
+    } else if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamespaceExport(s.exportClause)) out.own.add(s.exportClause.name.text);
+    else if (ts.isExportDeclaration(s) && !s.isTypeOnly && s.exportClause && ts.isNamedExports(s.exportClause)) {
       for (const el of s.exportClause.elements) {
         const local = el.propertyName ?? el.name;
         if (!el.isTypeOnly) out.named.set(el.name.text, s.moduleSpecifier === undefined && ts.isIdentifier(local) ? { local: local.text } : "re-export");
@@ -3457,7 +3469,7 @@ export class GateResolver {
     const key = `${path}#export#${name}`;
     if (seen.has(key)) return undefined;
     seen.add(key);
-    const { named, consts, stars } = this.exportsIn(path);
+    const { named, own: declared, consts, stars } = this.exportsIn(path);
     const own = named.get(name);
     if (own === "re-export") {
       // One from a module the scan does not hold stays unresolved: no `export *` answers for its name.
@@ -3467,15 +3479,24 @@ export class GateResolver {
     if (own !== undefined) return "local" in own ? this.valueNamed(path, own.local, seen) : this.functionIn(path, own.value, seen);
     if (name === "default") return undefined;
     if (this.declaredIn(path).has(name) || consts.has(name)) return this.valueNamed(path, name, seen);
+    if (declared.has(name)) return undefined;
     const found = new Map(stars.map((star) => this.exportNamed(star, name, seen)).flatMap((r) => (r ? [[r.node, r] as const] : [])));
     return found.size === 1 ? [...found.values()][0] : undefined;
+  }
+
+  /** What an imported name holds in `path`: `outside` for a module the scan does not hold, the const's value, or undefined for anything else. */
+  importedConst(path: string, name: string): "outside" | ts.Expression | undefined {
+    const from = this.importsIn(path).get(name);
+    if (from === undefined) return "outside";
+    const again = this.reExportsIn(from.path).get(from.name) ?? from;
+    return this.exportsIn(again.path).consts.get(again.name);
   }
 
   private exportsIn(path: string): ModuleExports {
     let hit = this.moduleExports.get(path);
     if (!hit) {
       const sf = this.sources.get(path);
-      hit = sf ? collectExports(sf, path, new Set(this.sources.keys()), this.aliases) : { named: new Map(), consts: new Map(), stars: [] };
+      hit = sf ? collectExports(sf, path, new Set(this.sources.keys()), this.aliases) : { named: new Map(), own: new Set(), consts: new Map(), stars: [] };
       this.moduleExports.set(path, hit);
     }
     return hit;
@@ -3504,23 +3525,21 @@ export class GateResolver {
   private firstCallee(
     path: string,
     fn: ts.Node,
-    matches: (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node, beyond: boolean) => boolean,
+    matches: (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node) => boolean,
     depth: number,
     seen: Set<string>,
     exports: ExportReach = "declared",
-    beyond = false,
   ): string | undefined {
     if (depth <= 0) return undefined;
     for (const site of calledSites(fn)) {
-      const key = `${path}#${site.qualifier ?? ""}#${site.name}${beyond ? "#beyond" : ""}`;
+      const key = `${path}#${site.qualifier ?? ""}#${site.name}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const hit = this.resolve(path, site, exports);
       if (!hit || hit.node === fn) continue; // a same-named self-call resolves to the frame already open one level up — re-testing it can never match (we only got here because it didn't) and would burn a depth level and pre-seed `seen` with names the OUTER loop has not reached yet, starving a real hop further out. #1500's tanstack chain hits this exactly: `requireCapability` calls `getAuthGuards().requireCapability(...)`, an unrelated method that happens to share its enclosing function's own name.
       const sf = this.sources.get(hit.path);
-      const further = beyond || hit.beyond === true;
-      if (sf && matches(sf, hit.node, site, fn, further)) return site.name;
-      if (this.firstCallee(hit.path, hit.node, matches, depth - 1, seen, exports, further)) return site.name;
+      if (sf && matches(sf, hit.node, site, fn)) return site.name;
+      if (this.firstCallee(hit.path, hit.node, matches, depth - 1, seen, exports)) return site.name;
     }
     return undefined;
   }
@@ -3531,11 +3550,11 @@ export class GateResolver {
 
   // gateIn with the helper's own test in place of a text pattern (GitLab #1701: mw-sole-authz
   // recognizes a shared-secret COMPARISON structurally, which no pattern over the text can).
-  gateWhere(test: (sf: ts.SourceFile, node: ts.Node, beyond: boolean) => boolean, path: string, fn: ts.Node, depth = GATE_DEPTH, seen = new Set<string>(), exports: ExportReach = "declared"): string | undefined {
+  gateWhere(test: (sf: ts.SourceFile, node: ts.Node) => boolean, path: string, fn: ts.Node, depth = GATE_DEPTH, seen = new Set<string>(), exports: ExportReach = "declared"): string | undefined {
     // #1439: matching the test is not enough — the helper must be able to deny, or the caller
     // must consume what it returns. A logger that reads the session, and a boolean nobody looks
     // at, are not gates.
-    return this.firstCallee(path, fn, (sf, node, site, caller, beyond) => test(sf, node, beyond) && (canDeny(node) || resultIsConsumed(site.node, caller)), depth, seen, exports);
+    return this.firstCallee(path, fn, (sf, node, site, caller) => test(sf, node) && (canDeny(node) || resultIsConsumed(site.node, caller)), depth, seen, exports);
   }
 
   private reads: UnverifiedSessionReads | undefined;
@@ -3549,7 +3568,7 @@ export class GateResolver {
     return this.resolveCall(path, call, "declared")?.node;
   }
 
-  /** The module and declaration a call made in `path` resolves to, through every export form unless `exports` narrows it. */
+  /** The module and declaration a call made in `path` resolves to. `every`: through every export form, but not a method of a value (`svc().check()`), which the older rule takes for a function of that name. */
   resolveCall(path: string, call: ts.CallExpression, exports: ExportReach = "every"): Resolved | undefined {
     const callee = call.expression;
     const site: CallSite | undefined = ts.isIdentifier(callee)
@@ -3557,6 +3576,7 @@ export class GateResolver {
       : ts.isPropertyAccessExpression(callee)
         ? { name: callee.name.text, qualifier: ts.isIdentifier(callee.expression) ? callee.expression.text : undefined, node: call }
         : undefined;
+    if (exports === "every" && ts.isPropertyAccessExpression(callee) && !ts.isIdentifier(callee.expression)) return undefined;
     return site && this.resolve(path, site, exports);
   }
 
@@ -3569,23 +3589,19 @@ export class GateResolver {
   // requireUser(); }`) is a gate too, so `await ensure()` places the check.
   gateSites(pattern: RegExp, path: string, fn: ts.Node): CheckSite[] {
     const reads = this.sessionReads;
-    const creditIn = (beyond: boolean) => (beyond ? "proof" : "base");
-    const textOf = (sf: ts.SourceFile, node: ts.Node, beyond: boolean) => reads.text(pattern, sf.fileName, node, creditIn(beyond));
-    const test = (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node, beyond: boolean) => {
-      const text = textOf(sf, node, beyond);
-      return (reads.checks(pattern, sf.fileName, node, creditIn(beyond)) || reads.crediting(pattern, site.node, caller, creditIn(beyond)).length > 0) && (canDeny(node) || DENYING_AUTH_CALL.test(text) || resultIsConsumed(site.node, caller));
-    };
+    const textOf = (sf: ts.SourceFile, node: ts.Node) => reads.text(pattern, sf.fileName, node, "base");
+    const test = (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node) =>
+      (reads.checks(pattern, sf.fileName, node, "base") || reads.crediting(pattern, site.node, caller, "base").length > 0) && (canDeny(node) || DENYING_AUTH_CALL.test(textOf(sf, node)) || resultIsConsumed(site.node, caller));
     const out: CheckSite[] = [];
     for (const site of calledSites(fn)) {
-      const hit = this.resolve(path, site, "every");
+      const hit = this.resolve(path, site, "declared");
       if (!hit || hit.node === fn) continue;
-      const beyond = hit.beyond === true;
       const sf = this.sources.get(hit.path);
-      if (!sf || !(test(sf, hit.node, site, fn, beyond) || this.firstCallee(hit.path, hit.node, test, GATE_DEPTH - 1, new Set([`${path}#${site.qualifier ?? ""}#${site.name}`]), "every", beyond))) continue;
-      const denies = canDeny(hit.node) || DENYING_AUTH_CALL.test(textOf(sf, hit.node, beyond)) || this.throwingCallee(hit.path, hit.node, "every") !== undefined;
+      if (!sf || !(test(sf, hit.node, site, fn) || this.firstCallee(hit.path, hit.node, test, GATE_DEPTH - 1, new Set([`${path}#${site.qualifier ?? ""}#${site.name}`])))) continue;
+      const denies = canDeny(hit.node) || DENYING_AUTH_CALL.test(textOf(sf, hit.node)) || this.throwingCallee(hit.path, hit.node) !== undefined;
       const async = ts.isFunctionLike(hit.node) && (ts.getCombinedModifierFlags(hit.node as ts.Declaration) & ts.ModifierFlags.Async) !== 0;
       // A helper that only reads is a session read when it, or a helper it calls, makes one.
-      const session = !denies && (reads.crediting(pattern, site.node, fn, creditIn(beyond)).length > 0 || reads.checks(SESSION_CALL_TEXT, hit.path, hit.node, creditIn(beyond)) || this.firstCallee(hit.path, hit.node, (sf2, node2, _site, _caller, further) => reads.checks(SESSION_CALL_TEXT, sf2.fileName, node2, creditIn(further)), GATE_DEPTH - 1, new Set(), "every", beyond) !== undefined);
+      const session = !denies && (reads.crediting(pattern, site.node, fn, "base").length > 0 || reads.checks(SESSION_CALL_TEXT, hit.path, hit.node, "base") || this.firstCallee(hit.path, hit.node, (sf2, node2) => reads.checks(SESSION_CALL_TEXT, sf2.fileName, node2, "base"), GATE_DEPTH - 1, new Set()) !== undefined);
       out.push({ call: site.node, name: site.name, reads: !denies, async, envelope: [], session });
     }
     return out;
@@ -3596,8 +3612,8 @@ export class GateResolver {
   // rather than re-implemented. Deliberately not "the callee contains a return": a return leaves
   // only THAT helper and control carries straight on to the next query, so counting it would
   // suppress every pair whose intervening statement calls any value-returning helper.
-  throwingCallee(path: string, stmt: ts.Node, exports: ExportReach = "declared"): string | undefined {
-    return this.firstCallee(path, stmt, (_sf, node) => canDeny(node), GATE_DEPTH, new Set<string>(), exports);
+  throwingCallee(path: string, stmt: ts.Node): string | undefined {
+    return this.firstCallee(path, stmt, (_sf, node) => canDeny(node), GATE_DEPTH, new Set<string>());
   }
 }
 
