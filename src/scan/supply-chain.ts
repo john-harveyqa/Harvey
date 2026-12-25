@@ -420,8 +420,8 @@ function declarationPopulations(deps: readonly DeclaredDependency[]): { direct: 
   return [true, false].map((direct) => ({ direct, declarations: deps.filter((dependency) => (dependency.edge?.direct !== false) === direct) }));
 }
 
-// Shown only when a printed range holds the word "redacted" (a commit or path cut short with an ellipsis is not that). The audit hides whatever it cannot
-// prove ordinary, so a harmless branch name can be hidden too; the package name and the finding's location stay visible.
+// Shown only when a printed range holds the word "redacted"; a commit or path cut short with an ellipsis is not that. A harmless branch name can print that way,
+// so the sentence points the reader to the package name and the finding's location.
 const REDACTED_RANGE_NOTICE = "Where a source above shows \"redacted\", that part of it (for example a branch name) is withheld because the audit could not rule out that it is a credential; the audit hides whatever it cannot prove ordinary, so a harmless name can be hidden too. The package name above and this finding's location (the manifest file) stay visible and identify the dependency.";
 
 function rangeEvidence(deps: readonly DeclaredDependency[], matched: readonly DeclaredDependency[], label: string): { evidence: string; artifact: DependencyRangeEvidence } {

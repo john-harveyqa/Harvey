@@ -6,8 +6,8 @@ import { validateFindings, type ReportMeta } from "../findings.js";
 import { toSarif } from "../sarif.js";
 import { checkNonRegistryDependencies, checkUnpinnedDependencies } from "./supply-chain.js";
 
-// The operator accepted that a real camel-case branch name the printer cannot prove ordinary prints as `redacted` (the rule
-// stays fail-safe). The report says so, in the finding's own evidence, so the findings document, the HTML and SARIF carry it.
+// The operator accepted that some real camel-case branch names print as `redacted`. The finding's own evidence says why, so the
+// findings document, the HTML and SARIF carry it.
 const NOTICE = "could not rule out that it is a credential";
 const meta: ReportMeta = {
   client: "Acme", subtitle: "Dependency review", date: "2026-12-14", commit: "abc1234", auditor: "Harvey", confidential: false,
