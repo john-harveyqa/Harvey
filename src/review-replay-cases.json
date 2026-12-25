@@ -242,6 +242,11 @@
       "issue": 3665,
       "reason": "MEASURED 2026-12-25: GitLab #3665 was closed as filed in error, so no defect exists for a reviewer to report. The hosted acceptance gate renders its log with formatPublicAcceptance (src/acceptance-github-pr.ts), which prints criterion numbers and verdicts only, and the test 'the public log carries no GitLab issue text (GitLab #2724)' in src/acceptance-github-pr.test.ts holds that. The issue still carries a bug label and its trace lines, so the escape rate reads it.",
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 3665 -R harvieux-enterprises-group/Harvey 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^state:[[:space:]]*open' && exit 0; exit 1"
+    },
+    {
+      "issue": 3686,
+      "reason": "MEASURED 2026-12-25: GitLab #3686 is withheld from this file. Its replay case is owed once the fix is on main, tracked in GitLab #3679.",
+      "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 3686 -R harvieux-enterprises-group/Harvey 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^state:[[:space:]]*closed' && exit 0; exit 1"
     }
   ],
   "notReplayable": [
