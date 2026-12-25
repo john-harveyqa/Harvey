@@ -3566,8 +3566,7 @@ class SafeActionReader {
   private exported(path: string, name: string, hop: number): Located | undefined {
     const sf = this.sources.get(path);
     if (!sf || hop > CLIENT_CHAIN_DEPTH) return undefined;
-    const through = collectReExports(sf, path, this.allPaths, this.aliases).get(name);
-    if (through) return this.exported(through.path, through.name, hop + 1);
+    for (const [as, from] of collectReExports(sf, path, this.allPaths, this.aliases)) if (as === name) return this.exported(from.path, from.name, hop + 1);
     for (const st of sf.statements) {
       if (name === "default" && ts.isExportAssignment(st)) return ts.isIdentifier(st.expression) ? this.binding(path, st.expression.text, hop + 1) : { path, node: st.expression };
       if (!ts.isExportDeclaration(st) || st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
