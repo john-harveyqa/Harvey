@@ -46,7 +46,7 @@ describe("the module enumeration itself (#275)", () => {
   // its prefix maps to it instead of falling back to M1.
   it("enumerates M11, the delivery pipeline module, last and by name", () => {
     expect(AUDIT_MODULES.at(-1)).toBe("M11");
-    expect(MODULES.M11).toEqual({ name: "Delivery pipeline security", needs: "source", freeTier: false });
+    expect(MODULES.M11).toEqual({ name: "Delivery pipeline security", needs: "source", freeTier: true });
     expect(moduleOfFinding("M11 — anything")).toBe("M11");
   });
 

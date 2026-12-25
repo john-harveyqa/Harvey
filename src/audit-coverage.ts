@@ -84,11 +84,10 @@ export const MODULES: Record<AuditModule, { name: string; needs: ModuleNeed; fre
   M8: { name: "Test quality", needs: "source", freeTier: true },
   M9: { name: "App Router boundary/rendering", needs: "source", freeTier: true },
   M10: { name: "Data classification (PII/PHI/PCI)", needs: "source", freeTier: true },
-  // GitLab #3499. `freeTier` is false because docs/free-tier-scope.md, the source of truth for this column, has no M11
-  // row yet and its wording needs the operator's approval (the test below reads that document). It changes nothing a
-  // free-scan client receives today: selectFreeFindings (src/quick-scan.ts) splits by taxonomy prefix, a
-  // delivery-pipeline row has none, and so it is still delivered in the free report's own ungraded section as before.
-  M11: { name: "Delivery pipeline security", needs: "source", freeTier: false },
+  // Operator ruling 2026-12-24 (GitLab #3498): M11 is part of the free scan. The flag changes no row a free-scan client
+  // receives: selectFreeFindings (src/quick-scan.ts) splits by taxonomy prefix, a delivery-pipeline row has none, and
+  // it is delivered in the free report's own ungraded section either way.
+  M11: { name: "Delivery pipeline security", needs: "source", freeTier: true },
 };
 
 // #1296 shipped a load-time invariant here that threw whenever `freeTier !== (needs === "source")`.
