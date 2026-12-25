@@ -902,3 +902,28 @@ describe("a credential name a path run takes with it (GitLab #3320)", () => {
     expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] }).lifted).toEqual([[phrase]]);
   });
 });
+
+// 327-R1-1 and 327-S1-1. Once the widened reading takes an ordinary name's operator, its search goes on inside the quote
+// that opens a credential name behind it, so main's narrower reading has to stay a source of its own.
+const ORDINARY_LEADS: [string, string][] = [
+  ...["+=", "?=", "||=", "??=", "&&="].map((op): [string, string] => [`an ordinary name and ${op}`, `opts ${op} `]),
+  ["a scheme word assigned to in a value", "mode: Basic = "],
+  ["a scheme word appended to in a value", "mode: Basic += "],
+];
+const QUOTED_NAMES = ["-DB_AUTH", "--db-auth", ".SIGNING_KEY", "1-db-auth", "2.signing_key"].flatMap((name) => [`"${name}"`, `'${name}'`]);
+const SHORT_VALUE = "Zx98" + "Yw";
+const CLOSED_VALUES = [`["${VALUE}"]`, `{"${VALUE}"}`, `("${VALUE}")`, `"${SHORT_VALUE}"`, `'${SHORT_VALUE}'`];
+
+describe("a quoted credential name behind an ordinary assignment (327-R1-1, 327-S1-1)", () => {
+  it.each(ORDINARY_LEADS)("refuses it behind %s, never showing the value", (_name, lead) => {
+    for (const name of QUOTED_NAMES) for (const sign of [": ", "="]) for (const value of CLOSED_VALUES) {
+      const hit = `${lead}${name}${sign}${value}`;
+      // Alone, then beside a value another rule refuses in both orders, then twice over, then behind a harmless local path.
+      for (const body of [hit, `DB_AUTH="${VALUE}"\n${hit}`, `${hit}\nDB_AUTH="${VALUE}"`, `${hit} ${hit}`, `${folder("home", "someone", "app", "x.ts")}:12 ${hit}`]) {
+        const said = refusalOf(body);
+        expect(said, body).toMatch(/refusing to publish/);
+        expect(said, body).not.toMatch(VALUE_PART);
+      }
+    }
+  });
+});

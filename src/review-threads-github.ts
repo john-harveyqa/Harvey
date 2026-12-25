@@ -215,10 +215,13 @@ const credentialName = (name: string): boolean => {
 // Main's expression, unchanged. Apart from a bare file-and-line citation (isFileLineReference), a body it refused is refused here, so no
 // change to the expression below can turn a refusal into a send (GitLab #2744: the first rewrite did, three rounds running, each time for another shape of name).
 const LEGACY_ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
-// The same shape read from the start of a run of name characters only, so it stays linear (GitLab #2744). It also
-// reads an appending or defaulting assignment (`+=`, `?=`, `||=`, `??=`, `&&=`), whatever opens its value, and
-// takes no scheme word that is itself assigned to, as in `config.yml:token = ["value"]` (GitLab #3320).
-const ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|(?:[+?]|\|\||\?\?|&&)?=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+(?!(?:[+?]|\|\||\?\?|&&)?[:=]))?([^\s"'`,;]+)/dgi;
+// The same shape read from the start of a run of name characters only, so it stays linear (GitLab #2744).
+const ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
+// That shape, also reading an appending or defaulting assignment (`+=`, `?=`, `||=`, `??=`, `&&=`), and taking no
+// scheme word that is itself assigned to, as in `config.yml:token = ["value"]` (GitLab #3320). It is a third source and
+// never replaces the second: once it reads `opts += "`, the search goes on inside the quote of a `"--db-auth"` behind
+// it, a name only the second then reads (327-R1-1, 327-S1-1).
+const WIDENED_ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|(?:[+?]|\|\||\?\?|&&)?=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+(?!(?:[+?]|\|\||\?\?|&&)?[:=]))?([^\s"'`,;]+)/dgi;
 
 const VENDOR_PREFIX = /(?<![A-Za-z0-9_-])(?:sk-ant-|sk-proj-|sk-|npm_|sb_secret_|AGE-SECRET-KEY-|gh[opsu]_|github_pat_|glpat-|xox[abp]-)[A-Za-z0-9_-]{8,}/g;
 
@@ -290,7 +293,7 @@ function credentialHits(asWritten: string, secrets: readonly string[], clean: (f
   // A body that holds a held value is read whole: blanking must never stand between a value and its match.
   const text = secrets.some((s) => s !== "" && asWritten.includes(s)) ? asWritten : blankProse(asWritten, below);
   const hits: Hit[] = [];
-  for (const source of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
+  for (const source of [LEGACY_ASSIGNMENT, ASSIGNMENT, WIDENED_ASSIGNMENT]) {
     const re = new RegExp(source.source, source.flags);
     for (let m = re.exec(text); m !== null; m = re.exec(text)) {
       const [from, to] = m.indices![3]!;
