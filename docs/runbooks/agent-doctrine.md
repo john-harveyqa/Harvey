@@ -5,7 +5,7 @@ This document preserves the reasoning behind Harvey's always-on agent rules with
 
 ## Scope and judgment are separate guards
 
-Harvey is a ten-module codebase-health audit. Running all ten modules is necessary but not sufficient: synthesis can still distort the result by treating security as the only important lens. The recurring signal is dismissive language attached to non-M1 findings. When volume is genuinely excessive, solve that with an explicit threshold or disclosed rollup. Do not lower a module's standing.
+Harvey is an eleven-module codebase-health audit. Running all eleven modules is necessary but not sufficient: synthesis can still distort the result by treating security as the only important lens. The recurring signal is dismissive language attached to non-M1 findings. When volume is genuinely excessive, solve that with an explicit threshold or disclosed rollup. Do not lower a module's standing.
 
 The authoritative scope remains `briefs/audit-modules.md`. `MODULES.md` is a compact capability map, and `.agents/skills/run-audit/SKILL.md` owns the execution procedure.
 

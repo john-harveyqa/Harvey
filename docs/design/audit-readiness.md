@@ -3,7 +3,7 @@
 Readiness uses the discovered `ReadinessPlanV1` as its command source. The plan
 digest binds stage IDs, prerequisites, tokenized commands and the workspace
 inventory. A source sentinel captured before discovery binds content and Git
-state to execution admission. The CLI collects M1–M10 first, then executes
+state to execution admission. The CLI collects M1–M11 first, then executes
 readiness and delivers both sets of results. Readiness has its own statuses;
 it contributes no audit findings or module score.
 

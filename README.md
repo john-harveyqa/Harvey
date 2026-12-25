@@ -4,7 +4,7 @@ HarveyQA is an independent software quality company that helps engineering teams
 
 ## What we do
 
-Our product is a comprehensive ten-module codebase audit built for modern, multi-tenant applications. It examines tenant isolation and application security, performs dynamic penetration testing, identifies risky code hotspots and duplication, detects dead or low-quality code, evaluates maintainability and performance, assesses test effectiveness, reviews Next.js application boundaries, and classifies sensitive data such as PII, PHI, and PCI data.
+Our product is a comprehensive eleven-module codebase audit built for modern, multi-tenant applications. It examines tenant isolation and application security, performs dynamic penetration testing, identifies risky code hotspots and duplication, detects dead or low-quality code, evaluates maintainability and performance, assesses test effectiveness, reviews Next.js application boundaries, checks whether someone outside the team could tamper with the GitHub Actions pipeline that ships the code, and classifies sensitive data such as PII, PHI, and PCI data.
 
 Each engagement turns the results into a prioritized, actionable report so teams know what is wrong, why it matters, and what to fix next. Harvey supports Supabase, Prisma/Postgres, and other common application data layers through detection-gated analysis.
 

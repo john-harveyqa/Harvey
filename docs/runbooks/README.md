@@ -17,7 +17,7 @@ read it at runtime, so it lives with the other functional briefs rather than her
 
 These runbooks describe Harvey's own engagement and repository operations:
 
-- `full-engagement-run.md` — the correct end-to-end sequence for a real ten-module engagement.
+- `full-engagement-run.md` — the correct end-to-end sequence for a real eleven-module engagement.
 - `engagement-access.md` — operator checklist for what to request from a client at kickoff, and teardown.
 - `connected-access-hardening.md` — DRAFT: least-privilege, revocable, auditable read-only DB access for a paid connected-tier engagement.
 - `m2-pentest-ops.md` — operational guide for the M2 probe kit (`src/pentest/`, `src/cli/pentest.ts`).

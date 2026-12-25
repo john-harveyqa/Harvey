@@ -17,7 +17,7 @@ harness (`src/corpus-aggregate.ts` + `tools/harvey-tsx src/cli/corpus-aggregate.
 synthetic inputs.
 
 **What is deliberately NOT done here (operator-gated — see the remainder issue):** choosing and approving
-the actual corpus of public apps, running the ten-module audit against them, coordinating responsible
+the actual corpus of public apps, running the eleven-module audit against them, coordinating responsible
 disclosure with any identifiable live app, and approving publication of the number. None of that is done
 autonomously; this document is the plan the operator executes, not a claim that any app was audited.
 
@@ -40,7 +40,7 @@ publish. All are computed by `aggregateCorpus()` and printed by the CLI.
    defensible against a "you p-hacked it" rebuttal.
 3. **Supporting breakdown:** severity totals across the corpus, median findings per app, the most
    prevalent finding classes (by number of apps affected), and per-module coverage (how many apps each of
-   the ten tiers actually ran on).
+   the eleven modules actually ran on).
 
 **Do NOT reuse the refuted "70% RLS disabled" stat** (`docs/gtm/01-market-competitive-analysis.md`) — the
 whole point is a number that is Harvey's own and stands up to scrutiny.
@@ -82,7 +82,7 @@ above are a starting point for that approval, not a pre-approved list.
 
 ---
 
-## 3. How the ten modules feed the stat
+## 3. How the eleven modules feed the stat
 
 Each app is audited with the standard orchestrator and its per-app findings written out:
 
@@ -90,10 +90,10 @@ Each app is audited with the standard orchestrator and its per-app findings writ
 tools/harvey-tsx src/cli/run-audit.ts <app> --findings-out corpus/<app-anon>.json [--llm --dynamic --artifacts-dir …]
 ```
 
-Every engagement runs all ten modules (the coverage guard applies per app: a tier not in scope records
+Every engagement runs all eleven modules (the coverage guard applies per app: a tier not in scope records
 `requires-live-run`/`partial` WITH a reason, never a skip). The headline cross-tenant number draws on M1
 (multi-tenant security) and, where a local stack is stood up, M2 (dynamic pen-test). The supporting
-breakdown draws on all ten — the research doubles as proof that Harvey is a full ten-module codebase
+breakdown draws on all eleven — the research doubles as proof that Harvey is a full eleven-module codebase
 audit, not a security-only scanner (`harvey-full-quality-suite-not-security-only` memory).
 
 The per-app findings.json documents are then aggregated:

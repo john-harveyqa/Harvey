@@ -1,7 +1,7 @@
 # Conservation of findings — the contract
 
 Design record for #1064, #1096 and #1109. Invariants **(1), (2), (4) and (5)** are built and
-enforced — (2) is migrated for **all ten** probes since #1109; **(3)** is a rule, recorded below,
+enforced — (2) is migrated for **every** probe (the first ten since #1109, M11 since GitLab #3499); **(3)** is a rule, recorded below,
 whose motivating case (#1063) is closed and whose general form (a repo-wide fixture inventory) is
 still open.
 
@@ -21,7 +21,7 @@ not span a seam.
 
 ### Invariant 4 — per-module end-to-end plant-and-assert
 
-`tools/harvey-tsx src/cli/validate-conservation.ts` runs the **real** ten-module orchestrator
+`tools/harvey-tsx src/cli/validate-conservation.ts` runs the **real** eleven-module orchestrator
 (`runAudit` over `AUDIT_RUNNERS`) against `targets/calibration`, assembles the **real** deliverable
 (`assembleEngagementDocument`, then `validateFindings` — a document that fails the report schema is
 not a deliverable at all), and for each module asks two questions in order:
@@ -49,9 +49,9 @@ scan did not run, for example a probe child stopped at `probeExec`'s 1 MiB outpu
 quote `GONE` as it was printed then.
 
 No existing gate could carry this. `validate-calibration` scores only the M1 mechanical corpus via
-`runMechanicalScan` and never runs the other nine modules; `dry-run` is the same mechanical scan
+`runMechanicalScan` and never runs the other modules; `dry-run` is the same mechanical scan
 plus M10's classifier; `audit-coverage` reads a ledger and has no findings at all. The
-zero-is-suspicious question needs **per-module findings from a ten-module run**, which only the
+zero-is-suspicious question needs **per-module findings from an eleven-module run**, which only the
 orchestrator path produces.
 
 ### Why the two questions are separate
@@ -163,7 +163,7 @@ The 7-finding gap between the two ledgers is exactly M3's vitals-only sub-signal
 
 ## Invariant 1 — the conservation ledger (#1096)
 
-(4) and (5) watch **ten rows**: the one finding planted per module. They cannot see the other 595.
+(4) and (5) watch **eleven rows**: the one finding planted per module. They cannot see the other 595.
 The ledger is the arithmetic over the whole set, and it needs no fixture and no plant — so unlike
 (4)/(5) it holds on a real client engagement.
 
@@ -297,7 +297,7 @@ names zero files read is no longer expressible; one that names 388 is a claim th
 
 ### The migration, declared rather than implied
 
-**Migrated: all ten.** #1096 took M6/M7/M9 — the three `detect-static` consumers, chosen because the
+**Migrated: all eleven.** M11 was registered typed (GitLab #3499). #1096 took M6/M7/M9 — the three `detect-static` consumers, chosen because the
 tool prints a real product-source-file count that can legitimately be zero, which is what gives the
 invariant teeth rather than a rubber-stamp `unitsExamined: 1`. #1109 took the remaining seven, and
 `UNTYPED_PROBES` is now empty. It is kept, not deleted: it is the landing slot for an eleventh

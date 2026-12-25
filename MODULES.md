@@ -1,11 +1,11 @@
-# Harvey — the ten modules, what each one finds, and how it runs
+# Harvey — the eleven modules, what each one finds, and how it runs
 
-A single-page reference for the complete **M1–M10 security & codebase-health audit**.
+A single-page reference for the complete **M1–M11 security & codebase-health audit**.
 
 **Scope authority is `briefs/audit-modules.md`** — this file summarises it and adds the run
 commands. Where the two disagree, the brief wins.
 
-> **All ten modules carry equal weight.** None is "the lead," none is secondary. Running a
+> **All eleven modules carry equal weight.** None is "the lead," none is secondary. Running a
 > security-only (or any ad-hoc) subset is a defect, not a scan. Security is the *wedge* that gets
 > the meeting; the breadth is what makes the engagement worth buying.
 
@@ -46,8 +46,9 @@ detector that lands.
 | **M8** | Test quality & intent | source + target test suite | *Is the coverage number lying to me?* |
 | **M9** | Server→client boundary | source-only | *Is privileged data being shipped to the browser?* |
 | **M10** | Data classification | connected or schema | *Which data is exposed — not just "data".* |
+| **M11** | Delivery pipeline security | source-only | *Can someone outside the team tamper with what we ship?* |
 
-**Stack coverage.** Every module is written against Supabase Postgres + RLS, but **Prisma/Postgres
+**Stack coverage.** Every module from M1 to M10 is written against Supabase Postgres + RLS, but **Prisma/Postgres
 is a first-class supported shape** (epic #756), and since #869/#901 `detectOrm` also resolves
 Drizzle, Kysely, TypeORM, Sequelize, Knex, Mongoose and bare raw-SQL drivers. A non-Supabase target
 does not silently lose the RLS detectors — an `M1-ARCH-<LAYER>` row names the layer read at the
@@ -380,12 +381,31 @@ label and ambiguous names default to low/review.
 
 ---
 
+## M11 — Delivery pipeline security
+
+**Finds:** ways into the GitHub Actions pipeline that builds and releases the code: a workflow or job that
+grants its token every permission (`permissions: write-all`), a workflow with no `permissions:` block (the
+token takes the repository default), an action pinned to a mutable tag, a `pull_request_target` workflow
+that checks out the pull request's code, untrusted input interpolated into a shell step, and a script piped
+from the network into a shell.
+
+**Run:** `pnpm quick-scan --dir <t>` (`run-audit` runs it and delivers these rows under M11).
+
+M11 findings are reported in full and counted in no grade; the report states why.
+
+**What it cannot see:** M11 reads workflow files directly inside `.github/workflows`, from source. The
+repository's GitHub settings (default token permissions, approval of runs from outside contributors, branch
+protection) are not read, and the report says so. GitLab CI and other pipeline systems are not read. A
+repository with no workflow file is recorded as not assessed. Dependency checks are M1.
+
+---
+
 ## How the modules compose into one engagement
 
 1. **Threat-model** — focus areas
 2. **M10 data classification** — the data map runs *first*, because it weights every exposure
    finding's severity — plus **M1** static security
-3. **M3 + M4 + M5 + M6 + M7 + M8 + M9** in parallel (full-repo Stryker with perTest + concurrency)
+3. **M3 + M4 + M5 + M6 + M7 + M8 + M9 + M11** in parallel (full-repo Stryker with perTest + concurrency)
 4. **M2 local pen test** to *prove* the high-severity M1/M9 findings
 5. **Assemble** into the ranked report, cross-referencing hotspots and surviving mutants against
    findings
@@ -393,7 +413,7 @@ label and ambiguous names default to low/review.
 
 ### Running it — one orchestrator, three modes
 
-`pnpm run-audit <target>` drives all ten modules and **derives** the coverage ledger from what each
+`pnpm run-audit <target>` drives all eleven modules and **derives** the coverage ledger from what each
 probe actually reported. There is no parameter through which a caller can assert that a module ran.
 
 | Mode | Command | Environment it assumes |
@@ -403,7 +423,7 @@ probe actually reported. There is no parameter through which a caller can assert
 | **Paid** | add `--connected` | a live read-only client DB |
 
 **The flags declare which environments the engagement HAS — not which modules to run.** Every mode
-runs all ten; a tier not in scope records `requires-live-run` or `partial` *with a reason*.
+runs all eleven; a tier not in scope records `requires-live-run` or `partial` *with a reason*.
 
 **Also available:**
 
@@ -416,7 +436,7 @@ runs all ten; a tier not in scope records `requires-live-run` or `partial` *with
 
 ---
 
-## The principle that runs through all ten
+## The principle that runs through all eleven
 
 **A module that cannot run is recorded as `partial` / `requires-live-run` WITH THE REASON — never
 silently omitted. Fail loud.**
@@ -442,8 +462,8 @@ Two mechanisms enforce it beyond good intentions:
 
 | Offer | Modules | Position |
 |---|---|---|
-| **Security audit** | M1 + M2 + the M9 security items | the wedge — lower price, faster, gets the meeting |
-| **Full codebase audit** | M1–M10 | the upsell — the reason the engagement is worth it |
+| **Security audit** | M1 + M2 + M11 + the M9 security items | the wedge — lower price, faster, gets the meeting |
+| **Full codebase audit** | M1–M11 | the upsell — the reason the engagement is worth it |
 
 Lead the pitch with the security depth; show the full report as the reason to buy the bigger
 package. Do **not** market as generic code quality — that is the commoditized lane.
