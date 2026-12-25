@@ -8,6 +8,12 @@ import "./sync-stdio.js";
 //        [--timeout-min 30] [--max-budget-usd 15] [--group-wait-ms 10000] [--survivor-wait-ms 60000] [--profiles .claude/agents | --profiles-ref origin/main]
 //   tools/harvey-tsx src/cli/review-replay.ts --rescore <out dir> [--case id]   re-score saved transcripts
 //   tools/harvey-tsx src/cli/review-replay.ts --escapes [--since ISO]  traced escapes with no case
+//   tools/harvey-tsx src/cli/review-replay.ts --withheld all       cases that may not be published
+//   tools/harvey-tsx src/cli/review-replay.ts --withheld N [--withheld M ...]  run before authoring a case for issue N
+//
+// --withheld (GitLab#3526, and part of --escapes) refuses replay text for an issue that is open and labelled `security`,
+// confidential, or asking for its detail to be withheld (src/review-replay-withheld.ts). An entry that --published-ref (default
+// origin/main) already holds word for word is listed and does not fail; an issue GitLab does not return fails.
 //
 // --execute runs one headless `claude -p` reviewer per case, in a detached git worktree of the case's
 // head under a temporary directory, with the profile from --profiles as the session's agent. It costs
@@ -39,7 +45,8 @@ import "./sync-stdio.js";
 // Exit: 0 every selected case ran and was scored (the score itself is a measurement, not a gate);
 // 1 a case could not run or produced no verdict, a work directory is still on disk when the run ends (the scores are still
 // written and printed, and the directories left behind are named), a reviewer process group still had members after the wait, a process
-// was found running under a case directory after the case, or --escapes found an escape with no case; 2 bad flags or an invalid case set.
+// was found running under a case directory after the case, --escapes found an escape with no case, or --withheld or --escapes found an
+// entry to refuse or an issue it could not read; 2 bad flags or an invalid case set.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -53,9 +60,10 @@ import { describeHolders, holdersOf } from "../path-holders.js";
 import { signalOwnedGroup, waitForGroupGone } from "../process-group-signal.js";
 import { redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "../secret-redact.js";
 import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, gitlabReads, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
+import { readIssueStatuses, recordingIssues, withheldEntries } from "../review-replay-withheld.js";
 
-const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--group-wait-ms", "--survivor-wait-ms", "--json"] as const;
-assertKnownFlags(FLAGS, process.argv.slice(2), { repeatable: ["--case"] });
+const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--group-wait-ms", "--survivor-wait-ms", "--json", "--withheld", "--published-ref"] as const;
+assertKnownFlags(FLAGS, process.argv.slice(2), { repeatable: ["--case", "--withheld"] });
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const casesPath = resolve(arg("--cases") ?? join(ROOT, "src", "review-replay-cases.json"));
@@ -88,8 +96,9 @@ const helperEnv = (): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(rep
 const lsofEnv = (): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(helperEnv()).filter(([name]) => /^(PATH|LANG|LC_ALL|LC_CTYPE)$/.test(name)));
 
 function git(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): string {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...helperEnv(), ...extraEnv } });
-  if (r.status !== 0) throw new Error(`git ${args[0]} failed (${r.status}): ${(r.stderr ?? "").trim().slice(0, 400)}`);
+  // `show` of the cases file is past the 1 MiB default.
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...helperEnv(), ...extraEnv } });
+  if (r.status !== 0) throw new Error(`git ${args[0]} failed (${r.status}): ${(r.stderr || r.error?.message || "").trim().slice(0, 400)}`);
   return r.stdout.trim();
 }
 
@@ -284,6 +293,53 @@ const leftBehind: string[] = [];
 
 const originOf = (t: { mr: number | null; pr: number | null }): string => (t.mr === null ? `PR #${t.pr}` : `!${t.mr}`);
 
+const publishedRef = arg("--published-ref") ?? "origin/main";
+if (publishedRef.startsWith("-")) { console.error(`--published-ref: not a git ref: ${publishedRef}`); process.exit(2); }
+
+/** The cases file main holds. A failed `git show` prints its reason and returns null, and every entry then reads as new. */
+function publishedCaseSet(): ReturnType<typeof parseCaseSet>["set"] | null {
+  try { return parseCaseSet(git(["show", `${publishedRef}:src/review-replay-cases.json`], ROOT)).set; } catch (e) {
+    console.error(`could not read the cases file at ${publishedRef}, so no entry counts as already published: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
+}
+
+/** Prints what may not be published; true when something is refused or an issue could not be read. */
+function reportWithheld(): boolean {
+  let found: ReturnType<typeof withheldEntries>;
+  try {
+    const published = publishedCaseSet();
+    found = withheldEntries(set, readIssueStatuses(glab, recordingIssues(set, published)), published);
+  } catch (e) {
+    console.error(`withheld check: could not read GitLab, so no case is known to be publishable: ${e instanceof Error ? e.message : String(e)}`);
+    return true;
+  }
+  // stderr, so that --escapes --json stays one JSON document on stdout.
+  for (const line of found.published) console.error(`withheld check, already on ${publishedRef} and left as it is: ${line}`);
+  for (const line of found.refused) console.error(`withheld check, refused: ${line}`);
+  if (found.unread.length) console.error(`withheld check: GitLab did not return ${found.unread.map((n) => `#${n}`).join(", ")}, so their entries are not known to be publishable`);
+  console.error(`withheld check: ${found.refused.length} refused, ${found.published.length} already published, ${found.unread.length} issue(s) not read`);
+  return found.refused.length + found.unread.length > 0;
+}
+
+if (arg("--withheld") !== undefined) {
+  const values = process.argv.flatMap((a, i) => (a === "--withheld" ? [process.argv[i + 1]] : []));
+  if (values.length === 1 && values[0] === "all") process.exit(reportWithheld() ? 1 : 0);
+  const asked = values.map(Number);
+  if (asked.some((n) => !Number.isInteger(n) || n <= 0)) { console.error("--withheld: `all`, or GitLab issue numbers"); process.exit(2); }
+  let refused = false;
+  try {
+    for (const [iid, status] of readIssueStatuses(glab, asked)) {
+      refused ||= status.state !== "clear";
+      console.log(status.state === "clear" ? `#${iid}: a case may be authored` : status.state === "unread" ? `#${iid}: GitLab did not return it, so author no case` : `#${iid}: ${status.why}; author no case, add an escapeExclusions entry that names no introducing change and no defect detail`);
+    }
+  } catch (e) {
+    console.error(`withheld check: could not read GitLab, so author no case: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+  process.exit(refused ? 1 : 0);
+}
+
 if (process.argv.includes("--escapes")) {
   const since = new Date(arg("--since") ?? set.escapesSince);
   if (Number.isNaN(since.getTime())) { console.error(`--since: not a date: ${arg("--since")}`); process.exit(2); }
@@ -301,7 +357,8 @@ if (process.argv.includes("--escapes")) {
     console.log(`traced escapes since ${since.toISOString()}: ${traced.length} (${traced.map((t) => `#${t.iid} ${originOf(t)}`).join(", ")}); without a replay case: ${missing.length}`);
     for (const m of missing) console.log(`  #${m.iid} introduced by ${originOf(m)} (${m.reason}): add a positive case to ${casesPath} (or an escapeExclusions entry with its reason)`);
   }
-  process.exit(missing.length ? 1 : 0);
+  const withheld = reportWithheld();
+  process.exit(missing.length || withheld ? 1 : 0);
 }
 
 const rescore = arg("--rescore");

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import { admitReadinessStage, bindReadinessPlanV1, createReadinessAdmission } fr
 import { captureReadinessAuthorization } from "../src/audit-readiness-cli-boundary.js";
 import { parseReadinessAuthorizations } from "../src/audit-readiness-run.js";
 import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget } from "../src/disposable-target.js";
+import { READINESS_DISK_LIMIT_BYTES, readinessDiskRefusal } from "../src/readiness-disk-limit.js";
 import { redactSecrets } from "../src/secret-redact.js";
 import { capturePublicProblems, machinePaths, neutralRootProblems, pathRulesOf, type SampleCapture, type SampleManifest } from "../src/sample-report.js";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
@@ -153,6 +154,59 @@ describe("tools/sample-neutral-root.mjs", () => {
     expect(sampleAuthorization({ stages: [] }, "0".repeat(64), `sha256:${"a".repeat(64)}`).disposableTempParent).toBe(`${LAYOUT.root}work/scratch/readiness`);
     expect(entrypoint).toContain('mkdir -p "$HOME" "$TMPDIR" "$0"');
     expect(entrypoint).toContain('"$work/scratch/readiness" "$@"');
+  });
+
+  // GitLab#3245: readiness runs no stage unless the disposable copies sit on a filesystem within the cap, and a plain directory of the daemon
+  // host's disk is not one. The real entry point runs here against a stand-in `docker` that records its arguments.
+  const stubs = (names: Record<string, string>): { dir: string; calls: () => string[][] } => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-sample-disk-"));
+    roots.push(dir);
+    const log = join(dir, "calls");
+    for (const [name, body] of Object.entries(names)) {
+      writeFileSync(join(dir, name), `#!/bin/sh\nprintf '%s\\0' ${name} "$@" >> '${log}'\nprintf '\\036' >> '${log}'\n${body}\n`);
+      chmodSync(join(dir, name), 0o755);
+    }
+    return { dir, calls: () => (existsSync(log) ? readFileSync(log, "utf8").split("\x1e").slice(0, -1).map((call) => call.split("\0").slice(0, -1)) : []) };
+  };
+  const runThroughStubDocker = (args: string[]): string[][] => {
+    const docker = stubs({ docker: `echo sha256:${"a".repeat(64)}` });
+    const script = new URL("tools/sample-neutral-root.mjs", ROOT).pathname;
+    const run = spawnSync(process.execPath, [script, "run", ...args], { encoding: "utf8", env: { PATH: docker.dir, HOME: docker.dir } });
+    expect(run.status, run.stderr).toBe(0);
+    return docker.calls().filter((call) => call[1] === "run");
+  };
+
+  it("mounts, before the capture's readiness container starts, a filesystem within the readiness disk cap at the disposable temp parent on the daemon's host", () => {
+    const [mount, capture, ...rest] = runThroughStubDocker(["--build-environment", "--", "node", "-e", "0"]);
+    expect(rest).toEqual([]);
+    expect(capture).toEqual(expect.arrayContaining([`${LAYOUT.work}:${LAYOUT.work}`, "harvey-sample-neutral", "node"]));
+    expect(mount!.slice(0, -1)).toEqual(["docker", "run", "--rm", "--privileged", "--pid=host", "--entrypoint", "nsenter", "harvey-sample-neutral", "--target", "1", "--mount", "--", "sh", "-c"]);
+
+    // The script itself, run with stand-in tools: first on a host where nothing is mounted, then where the mount already exists.
+    const tools = ["mkdir", "rm", "truncate", "mkfs.ext4", "mount", "chown"];
+    const onHost = (mounted: boolean): string[][] => {
+      const host = stubs({ mountpoint: `exit ${mounted ? 0 : 1}`, ...Object.fromEntries(tools.map((name) => [name, "exit 0"])) });
+      const run = spawnSync("/bin/sh", ["-c", mount!.at(-1)!], { encoding: "utf8", env: { PATH: host.dir } });
+      expect(run.status, run.stderr).toBe(0);
+      return host.calls();
+    };
+    const made = onHost(false);
+    const size = Number(made.find((call) => call[0] === "truncate")![2]);
+    const image = made.find((call) => call[0] === "truncate")![3];
+    expect(made.filter((call) => call[0] === "mkfs.ext4").map((call) => call.at(-1))).toEqual([image]);
+    expect(made.find((call) => call[0] === "mount")!.slice(-2)).toEqual([image, sampleAuthorization({ stages: [] }, "0".repeat(64), "").disposableTempParent]);
+    // The filesystem is no larger than its image, and readiness admits one of that size; the run's unprivileged user owns it.
+    expect(size).toBeLessThanOrEqual(READINESS_DISK_LIMIT_BYTES);
+    expect(readinessDiskRefusal({ capacityBytes: size - (size % 4096), availableBytes: 0, blockBytes: 4096 })).toBeNull();
+    expect(made.at(-1)).toEqual(["chown", "1000:1000", LAYOUT.disposable]);
+    // A second run leaves the mounted filesystem as it is.
+    expect(onHost(true).map((call) => call[0])).toEqual(["mountpoint"]);
+  });
+
+  it("starts no privileged container for a run that makes no readiness execution", () => {
+    const calls = runThroughStubDocker(["--", "node", "-e", "0"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toContain("--privileged");
   });
 
   // GitLab#3212: without the placeholders the capture's build reads Not assessed with no warning, so `run` refuses the command before a container starts.

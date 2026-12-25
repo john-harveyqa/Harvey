@@ -1,0 +1,212 @@
+{
+  "_note": "CAPTURED, not hand-written. Real `vitals 0.2.0 report --json` output of a SECOND analysis of the repo seed.py builds: the second analysis follows further commits to core/reporting.ts and core/billing.ts that leave their code as it was; each file's health slips, by less than the 0.5 vitals counts as degrading. The first analysis's saved snapshot is moved 14 days back between the two. To re-capture: python3 src/__fixtures__/vitals-recapture/seed.py --trend steady --out src/__fixtures__/vitals-report-trend-steady.json",
+  "_gitScopeSanity": {
+    "commits": 72,
+    "returncode": 0,
+    "stderr": null,
+    "scopeMatchesToplevel": true
+  },
+  "mode": "full",
+  "repo_info": {
+    "total_commits": 84,
+    "contributors": 3,
+    "repo_age_days": 0
+  },
+  "file_health": {
+    "core/billing.ts": 4.4,
+    "core/reporting.ts": 4.4,
+    "core/a.ts": 5.7,
+    "core/b.ts": 5.7,
+    "lib/stable.ts": 7.7,
+    "generated/schema.gen.ts": 6.7,
+    "core/checkout.ts": 4.3
+  },
+  "hotspots": [
+    {
+      "file_path": "core/reporting.ts",
+      "health": 4.4,
+      "role": "core",
+      "centrality": 0,
+      "churn_data": {
+        "changes": 26,
+        "lines_added": 242,
+        "lines_removed": 25,
+        "author_count": 3,
+        "last_change": "2026-12-24T15:10:18Z"
+      },
+      "churn_label": "HIGH",
+      "complexity_score": 81,
+      "coupling_strength": 0.0,
+      "changes": 26,
+      "risk_score": 145.6
+    },
+    {
+      "file_path": "core/checkout.ts",
+      "health": 4.3,
+      "role": "core",
+      "centrality": 0,
+      "churn_data": {
+        "changes": 17,
+        "lines_added": 243,
+        "lines_removed": 16,
+        "author_count": 3,
+        "last_change": "2026-12-22T15:10:09Z"
+      },
+      "churn_label": "HIGH",
+      "complexity_score": 81,
+      "coupling_strength": 0.0,
+      "changes": 17,
+      "risk_score": 96.9
+    },
+    {
+      "file_path": "core/billing.ts",
+      "health": 4.4,
+      "role": "core",
+      "centrality": 0,
+      "churn_data": {
+        "changes": 16,
+        "lines_added": 152,
+        "lines_removed": 15,
+        "author_count": 1,
+        "last_change": "2026-12-24T15:10:20Z"
+      },
+      "churn_label": "HIGH",
+      "complexity_score": 77,
+      "coupling_strength": 0.0,
+      "changes": 16,
+      "risk_score": 89.6
+    },
+    {
+      "file_path": "generated/schema.gen.ts",
+      "health": 6.7,
+      "role": "core",
+      "centrality": 0,
+      "churn_data": {
+        "changes": 18,
+        "lines_added": 41,
+        "lines_removed": 17,
+        "author_count": 3,
+        "last_change": "2026-12-05T15:10:09Z"
+      },
+      "churn_label": "HIGH",
+      "complexity_score": 31,
+      "coupling_strength": 0.0,
+      "changes": 18,
+      "risk_score": 59.4
+    },
+    {
+      "file_path": "core/a.ts",
+      "health": 5.7,
+      "role": "core",
+      "centrality": 1,
+      "churn_data": {
+        "changes": 5,
+        "lines_added": 18,
+        "lines_removed": 4,
+        "author_count": 3,
+        "last_change": "2026-10-16T15:10:09Z"
+      },
+      "churn_label": "MED",
+      "complexity_score": 61,
+      "coupling_strength": 1.0,
+      "changes": 5,
+      "risk_score": 25.8
+    },
+    {
+      "file_path": "core/b.ts",
+      "health": 5.7,
+      "role": "core",
+      "centrality": 1,
+      "churn_data": {
+        "changes": 5,
+        "lines_added": 18,
+        "lines_removed": 4,
+        "author_count": 3,
+        "last_change": "2026-10-16T15:10:09Z"
+      },
+      "churn_label": "MED",
+      "complexity_score": 61,
+      "coupling_strength": 1.0,
+      "changes": 5,
+      "risk_score": 25.8
+    },
+    {
+      "file_path": "lib/stable.ts",
+      "health": 7.7,
+      "role": "core",
+      "centrality": 0,
+      "churn_data": {
+        "changes": 2,
+        "lines_added": 13,
+        "lines_removed": 1,
+        "author_count": 2,
+        "last_change": "2026-10-18T15:10:09Z"
+      },
+      "churn_label": "LOW",
+      "complexity_score": 58,
+      "coupling_strength": 0.0,
+      "changes": 2,
+      "risk_score": 4.6
+    }
+  ],
+  "coupling": [
+    {
+      "file_a": "core/a.ts",
+      "file_b": "core/b.ts",
+      "co_changes": 5,
+      "coupling_strength": 1.0,
+      "total_a": 5,
+      "total_b": 5
+    }
+  ],
+  "knowledge_risk": [
+    {
+      "file_path": "core/billing.ts",
+      "truck_factor": 1,
+      "author_count": 1,
+      "authors": [
+        [
+          "alice",
+          16
+        ]
+      ]
+    }
+  ],
+  "provenance": {
+    "has_data": true,
+    "summary": {
+      "total_events": 46,
+      "unique_files": 2,
+      "total_sessions": 3,
+      "first_event": 1796051409.0,
+      "last_event": 1798125009.0
+    },
+    "ai_files": [
+      {
+        "file_path": "core/checkout.ts",
+        "edit_count": 30,
+        "write_count": 4,
+        "last_modified": 1798125009.0,
+        "total_events": 34
+      },
+      {
+        "file_path": "lib/stable.ts",
+        "edit_count": 10,
+        "write_count": 2,
+        "last_modified": 1798125009.0,
+        "total_events": 12
+      }
+    ]
+  },
+  "trends": {
+    "previous_overall": 5.4,
+    "previous_timestamp": 1797001810.652663,
+    "days_since": 14,
+    "overall_delta": -0.1,
+    "degrading": [],
+    "improving": []
+  },
+  "overall_health": 5.3,
+  "files_analyzed": 7,
+  "scope": null
+}

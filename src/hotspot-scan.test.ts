@@ -9,6 +9,7 @@ import { aiProvenanceFiles, buildFallbackReport, buildM3PassArtifact, capScopeFi
 import { summarizeMutationReport, type StrykerReport } from "./mutation-scan.js";
 import { buildCoverageMatrix } from "./scan/calibration.js";
 import { m3Entries } from "./scan/calibration/m3.entries.js";
+import { scoreM3TrendCorpus } from "./scan/module-corpora.js";
 
 // REAL `vitals 0.2.0 report --json` capture (see hotspot-scan.ts's header). Since #1146 this is
 // genuine tool output, produced by src/__fixtures__/vitals-recapture/seed.py from a purpose-seeded
@@ -351,6 +352,22 @@ describe("M3 trend findings (#1075)", () => {
   it("does not appear in the calibration corpus fixture (trends: null there — regression check)", () => {
     expect(report.trends).toBeNull();
     expect(toFactFindings(report).map((f) => f.id)).not.toContain("M3-TREND-00");
+  });
+});
+
+describe("M3 health-trend corpus entries (GitLab #3447)", () => {
+  it("reports the degrading recording and nothing for the recording that slipped below vitals' threshold", () => {
+    const { matrix, pairs } = scoreM3TrendCorpus();
+    expect(matrix.rows.map((r) => [r.id, r.pass])).toEqual([["M3-P-TREND-DEGRADING", true], ["M3-N-TREND-STEADY", true]]);
+    const [degrading, steady] = pairs!.map((pair) => pair.findings.map((f) => f.id));
+    expect(degrading).toContain("M3-TREND-00");
+    expect(steady).not.toContain("M3-TREND-00");
+  });
+
+  it("plants a steady recording that has a previous analysis and an overall fall, so only the degrading list keeps it quiet", () => {
+    const recording = JSON.parse(readFileSync(new URL("./__fixtures__/vitals-report-trend-steady.json", import.meta.url), "utf8")) as VitalsReport;
+    expect(recording.trends?.overall_delta).toBeLessThan(0);
+    expect(recording.trends?.degrading).toEqual([]);
   });
 });
 

@@ -1,6 +1,6 @@
 {
- "sha256": "ae6a04cb49a21b53dea50a94608ca78b09a795315438eff7ea7d7acfbf237031",
+ "sha256": "244845b6829960b069fbb795a32e8b45ac572d882d92e38054dac137d40febc4",
  "registryProjectionSha256": "1c78f7a4d3124a040ee259c369ee76c0fa46468da579c3f375d314076cf6f258",
- "seal": "e04414be1ebb5f582912d33bfe6ab9e080e8edec4849a9c0dbc76fd9ac906e99",
- "movedBy": "GitLab#2361 (branch claude/sweep-2361-safe-action-population): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main e072dbdac1's sources and with this branch's. detector:app-router gains one coverage-disclosure family, `M1 — next-safe-action Server Actions — scope` (24 to 25 families), with its one familyCoverage row (553 to 554), and exemption:coverage-notice:M1-M9 applies to it (6 to 7 families). Disclosure families 72 to 73; finding families, producers, calls, routes and venues did not move."
+ "seal": "096e4776c9bd6025a5a3f208206bfc170d4170ed15f4d4acdc7963d4f971eb72",
+ "movedBy": "GitLab#2361 (branch claude/sweep-2361-safe-action-population): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main f3237c3901's sources and with this branch's. detector:app-router gains one coverage-disclosure family, `M1 — next-safe-action Server Actions — scope` (24 to 25 families), with its one familyCoverage row (553 to 554), and exemption:coverage-notice:M1-M9 applies to it (6 to 7 families). Disclosure families 72 to 73; finding families, producers, calls, routes and venues did not move."
 }

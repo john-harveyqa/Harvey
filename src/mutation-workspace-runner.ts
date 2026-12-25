@@ -12,8 +12,8 @@ import { readEntriesSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
-import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces } from "./mutation-workspace.js";
-import { detectDryRunFailure, detectNoTestSuite, detectTestEnv, isSuiteTestFile, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, summarizeMutationReport, toReportRows, type PackageJsonForTestDetection, type StrykerReport } from "./mutation-scan.js";
+import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces, collectAncestorSignals, readPackageJsonAt } from "./mutation-workspace.js";
+import { detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, isCensusTestFile, isSuiteTestFile, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
@@ -280,8 +280,9 @@ function workspaceNoSuiteFinding(workspace: MutationWorkspace, reason: string): 
 /**
  * The "no automated test suite" findings of a tree, with nothing run: a tree with several workspaces takes each
  * member's pre-run state and any other the single-package decision, the same split src/cli/mutation-scan.ts makes.
+ * `repositoryRoot` bounds the walk upward for a tree that stands for a repository without holding .git.
  */
-export function suiteAbsenceFindings(root: string): Finding[] {
+export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Finding[] {
   const plan = planMutationWorkspaces(root);
   if (plan.workspaces.length > 1) {
     return plan.workspaces.flatMap((workspace) => {
@@ -289,11 +290,17 @@ export function suiteAbsenceFindings(root: string): Finding[] {
       return stopped?.state === "no-tests" ? [workspaceNoSuiteFinding(workspace, stopped.reason)] : [];
     });
   }
-  const manifest = JSON.parse(readFileSync(join(plan.root, "package.json"), "utf8")) as PackageJsonForTestDetection;
-  const testFiles = plan.files.filter((file) => !file.inventoryExcluded && isSuiteTestFile(file.path))
+  const manifest = readPackageJsonAt(plan.root);
+  const candidates = plan.files.filter((file) => !file.inventoryExcluded && isSuiteTestFile(file.path))
     .map((file) => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") }));
+  const testFiles = candidates.filter((file) => isCensusTestFile(file.path, file.text));
   const { missing, reason } = detectNoTestSuite(manifest, false, testFiles);
-  return missing ? [noTestSuiteFinding(reason!)] : [];
+  if (!missing) return [];
+  // The guard for a suite at the repository root, then the command's check of the runner's own settings.
+  if (detectRootWorkspaceTestSuite(collectAncestorSignals(plan.root, repositoryRoot && realpathSync.native(repositoryRoot)))) return [];
+  const rootFiles = plan.files.map((file) => ({ path: file.path, text: file.path.includes("/") && file.path !== "spec/support/jasmine.json" ? undefined : readFileSync(join(plan.root, file.path), "utf8") }));
+  if (testSelectionGapReason(testSelection(manifest, rootFiles), testFiles, candidates)) return [];
+  return [noTestSuiteFinding(reason!)];
 }
 
 function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[]): WorkspaceResult {

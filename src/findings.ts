@@ -1,7 +1,7 @@
 // Findings schema for the audit deliverable. report-template/render.mjs consumes
 // this shape; validate an engagement's findings.json here before rendering.
 
-import { maskSourceTokens, sourcePartTokenLike } from "./sbom.js";
+import { brokenSourceHoldsCredential, maskSourceTokens, sourcePartTokenLike, TOKEN_MASK } from "./sbom.js";
 import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
@@ -341,8 +341,24 @@ const WHOLE_SOURCE_SPEC = /^(?:(?:git\+|git:|git@|ssh:|https?:|file:|link:|porta
  * rule of src/sbom.ts (maskSourceTokens) and an http(s) tarball URL of two or more path segments printed as host,
  * ellipsis and file name, as the lockfile strip prints it, so a token in any of its path segments is not printed. A tag or
  * branch fragment, an scp-style address and a registry range print as before.
+ *
+ * The validator refuses a document whose stored range this would print differently (GitLab#2971), so what a first print turns into another source (an
+ * empty query, an address a mask uncovers) is printed again until it stays the same.
  */
 export function redactDependencyRange(range: string): string {
+  let printed = printDependencyRange(range);
+  for (let round = 0; round < MAX_PRINT_ROUNDS; round++) {
+    const again = printDependencyRange(printed);
+    if (again === printed) return printed;
+    printed = again;
+  }
+  return TOKEN_MASK;
+}
+
+const MAX_PRINT_ROUNDS = 5;
+function printDependencyRange(range: string): string {
+  // GitLab#2971: asked before the URL is serialized, which deletes the tab or line break between a credential word and its value.
+  if (brokenSourceHoldsCredential(range)) return TOKEN_MASK;
   const redacted = redactCredentialsInDependencyRange(range);
   return WHOLE_SOURCE_SPEC.test(normalizeDependencyUrlInput(range)) ? maskSourceTokens(redacted) : redacted;
 }

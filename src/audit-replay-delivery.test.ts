@@ -504,6 +504,21 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     expect(reconcileBuiltBundleSarif(state.member, state.readiness, doc.findings, JSON.parse(readFileSync(only, "utf8")), { baseUri: f.target }).ok).toBe(true);
   });
 
+  // GitLab #3416: the renderer withholds a prior audit's label that names a machine path, so the written page is checked
+  // against the document the renderer read.
+  it("delivers HTML against a baseline whose commit names a machine path", async () => {
+    const f = retention(state); f.write();
+    const baselinePath = join(f.root, "prior.json"), htmlOut = join(f.root, "report.html");
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: baselinePath });
+    const prior = JSON.parse(readFileSync(baselinePath, "utf8")) as FindingsDocument;
+    prior.meta.commit = "/Users/operator-marker/checkout";
+    writeFileSync(baselinePath, JSON.stringify(prior));
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, baselinePath, htmlOut });
+    const html = readFileSync(htmlOut, "utf8");
+    expect(html).toContain("[withheld: this text holds what reads as a machine file path]");
+    expect(html).not.toContain("operator-marker");
+  });
+
   // GitLab #3222: the replay assembly wrote its --out ledger, and chose the M2 tenant-isolation wording, from the raw
   // recorded statuses while its own document carried the derived ones.
   // GitLab #3238: with M2 short the cover is derived from the document (an M2 cross-tenant row the probe graded Confirmed is

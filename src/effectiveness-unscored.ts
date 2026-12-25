@@ -47,18 +47,40 @@ export type TreeQuery =
   | { readonly in: "scan"; readonly match: string; readonly count?: number }
   | { readonly in: "recordings" }
   /** The addresses the recorded probe run over the application requested, and the passes it made. */
-  | { readonly in: "requests"; readonly path: string }
+  | { readonly in: "requests"; readonly path: string; readonly succeeded?: true }
   | { readonly in: "passes"; readonly name: string }
   /** The detector's registered categories in the application's run: none unless more than half are there. */
   | { readonly in: "scan-categories"; readonly of: string }
   | { readonly in: "env-schema" }
-  | { readonly in: "assets" };
+  | { readonly in: "assets" }
+  /**
+   * Planted rows of the scored answer keys. `rows` and `not` read a row's module, id, tier, class, place and keyword;
+   * `of` takes the rows naming a category the detector is registered under; `finding` takes the rows the saved scan
+   * satisfies with a matching finding, `also` those a second matching finding satisfies too, `without` those none does.
+   */
+  | { readonly in: "key"; readonly rows?: string; readonly not?: string; readonly of?: string; readonly finding?: string; readonly also?: string; readonly without?: string; readonly count?: number }
+  /** The detectors the planted rows score through findings of the category. */
+  | { readonly in: "producers-credited"; readonly category: string; readonly count?: number }
+  /** The recorded probe runs that are scored, and the saved scan, that are of the application. */
+  | { readonly in: "scored-recordings" }
+  | { readonly in: "replayed"; readonly match: string }
+  /** Recorded probe runs of the application that a live run started on this machine. */
+  | { readonly in: "self-started" }
+  /** Committed probe recordings of anything but a folder of targets/ on this machine. */
+  | { readonly in: "recorded-elsewhere" }
+  | { readonly in: "load-tests"; readonly of: "this-machine" | "elsewhere" }
+  | { readonly in: "mutation-runs"; readonly with?: "mostly-uncovered-file" | "no-result"; readonly count?: number }
+  /** Rows of the recorded adviser input that name a table the application's schema has, or has not. */
+  | { readonly in: "advisor-input"; readonly table: "of-the-application" | "other" }
+  /** Harvey's own files under `dir`. */
+  | { readonly in: "repo"; readonly dir: string; readonly path: string; readonly text?: string; readonly count?: number };
 
 /** A statement of a reason about the practice applications, in a form src/effectiveness-unscored.test.ts evaluates (GitLab #3462). */
 export interface TreeFact {
   /** The words of `why` or `claim` that rest on this fact. */
   readonly says: string;
-  readonly targets: "every" | readonly string[];
+  /** "repository" asks once, about Harvey's own files, not about a practice application. */
+  readonly targets: "every" | "repository" | readonly string[];
   /** Whether each of those applications has a match, or none of them does. */
   readonly holds: "some" | "none";
   readonly query: TreeQuery;
@@ -72,6 +94,16 @@ const some = (says: string, targets: TreeFact["targets"], query: TreeQuery): Tre
 const none = (says: string, targets: TreeFact["targets"], query: TreeQuery): TreeFact => ({ says, targets, holds: "none", query });
 const several = (says: string, targets: TreeFact["targets"], query: TreeQuery, atLeast: number): TreeFact => ({ ...some(says, targets, query), atLeast });
 const CALIBRATION = ["calibration"], SAMPLE = ["sample-app"], SCORED = ["vuln-seam-app"], PRISMA = ["prisma-xtenant-app"], ACTIVE = ["active-exploit-app"];
+const REPO = "repository" as const;
+/** The files that score: a recording or sample none of them names is read by no scored check. */
+const SCORERS = "^(effectiveness-result|effectiveness-m2-dynamic|m7-capacity-corpus|cli/validate-[^/]*|scan/calibration[^/]*|scan/calibration/.*|scan/heuristic[^/]*)(?<!\\.test)\\.ts$";
+const scoredByNoCheck = (says: string, text: string): TreeFact => none(says, REPO, { in: "repo", dir: "src", path: SCORERS, text });
+const notRun = (says: string): TreeFact => none(says, SAMPLE, { in: "scored-recordings" });
+/** "Also caught by another rule": every planted row this rule's finding satisfies is satisfied by the other's too. */
+const shared = (caught: string, unchanged: string, finding: string, also: string, count: number): TreeFact[] => [
+  some(caught, REPO, { in: "key", finding, also, count }),
+  none(unchanged, REPO, { in: "key", finding, without: also }),
+];
 
 export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
   // M1, connected tier: the live check runs another scan than these four.
@@ -88,6 +120,10 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "Planted functions with this fault are scored where they appear in saved migration files. Reading them back from a connected database is not scored.",
     claim: "definerReviewFindings reads function bodies from a connected database through src/cli/detect-deeper.ts; the same review is scored only over migration SQL, by mechanical:configuration:migration-definer-authz at the free tier",
     provenance: "MEASURED 2026-12-24 — src/cli/validate-connected.ts imports runSupabaseScan, probeExposedSchemas and hasPgGraphql from src/scan/supabase.ts and none of the classifiers; src/scan/supabase-static.ts calls definerReviewFindings over the migrations, and P-SECDEF-PRIV-WRITE-NOAUTH keys on that half",
+    facts: [
+      some("Planted functions with this fault are scored where they appear in saved migration files.", REPO, { in: "key", rows: "^M1\t[^\t]*\t(high|review)\tSECURITY DEFINER function does a privileged write with no" }),
+      none("Reading them back from a connected database is not scored.", REPO, { in: "key", rows: "\t(connected|hosted|local)\t.*(caller check|auth\\.uid)" }),
+    ],
   },
   {
     producerId: "detector:deeper-grants", kind: "empirical", issue: 3448,
@@ -95,6 +131,10 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "The live check finds the planted open tables through the database adviser, which is a different detector from this one.",
     claim: "grantFindings classifies tables that have grants and no policy; the live rows of that shape are satisfied by runSupabaseScan's own findings, and src/cli/dry-run.ts runs it over migration text with no finding",
     provenance: "MEASURED 2026-12-24 — src/cli/validate-connected.ts imports runSupabaseScan, probeExposedSchemas and hasPgGraphql from src/scan/supabase.ts and none of the classifiers; src/cli/detect-deeper.ts and src/cli/dry-run.ts are the two callers, and dry-run/findings.json holds no M1-GRANT row",
+    facts: [
+      some("The live check finds the planted open tables through the database adviser, which is a different detector from this one.", REPO, { in: "key", rows: "\tlocal\t.*rls_enabled_no_policy" }),
+      none("The live check finds the planted open tables through the database adviser, which is a different detector from this one.", REPO, { in: "key", rows: "M1-GRANT" }),
+    ],
   },
   {
     producerId: "detector:deeper-policy-review", kind: "empirical", issue: 3448,
@@ -102,6 +142,10 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "Planted weak policies are scored where they appear in saved migration files. Reading them back from a connected database is not scored.",
     claim: "policyReviewFindings reads deployed policies from the catalog; the same rules are scored only over migration SQL, by mechanical:configuration:migration-policy-semantics at the free tier",
     provenance: "MEASURED 2026-12-24 — src/cli/validate-connected.ts imports runSupabaseScan, probeExposedSchemas and hasPgGraphql from src/scan/supabase.ts and none of the classifiers; src/cli/detect-deeper.ts is what reads the deployed policies, and src/scan/supabase-static.ts holds the migration half",
+    facts: [
+      some("Planted weak policies are scored where they appear in saved migration files.", REPO, { in: "key", rows: "^M1\t[^\t]*\t(high|review)\t.*polic" }),
+      none("Reading them back from a connected database is not scored.", REPO, { in: "key", rows: "\t(connected|hosted|local)\t.*(permissive|USING\\(true\\)|WITH CHECK|auth\\.uid)" }),
+    ],
   },
   // M1, free tier: a finding family with no planted defect.
   {
@@ -110,6 +154,10 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "This part reads a finished build, and the saved scan that is scored is made without one.",
     claim: "the Client-inlined secret family needs a built client bundle; the committed scan supplies none and says so in its own coverage row",
     provenance: "MEASURED 2026-12-24 — dry-run/findings.json holds SEC-BUNDLE-00 and no Client-inlined candidate; src/scan/built-bundle-secrets.ts emits the family",
+    facts: [
+      some("the saved scan that is scored is made without one", CALIBRATION, { in: "scan", match: "^SEC-BUNDLE-00\t" }),
+      none("the saved scan that is scored is made without one", CALIBRATION, { in: "scan", match: "^(?!SEC-BUNDLE-00)[^\t]*\tClient-inlined" }),
+    ],
   },
   {
     producerId: "mechanical:dependency-advisory:next-curated-cves", families: ["Known-vulnerable dependency"], kind: "structural", issue: 3448,
@@ -117,6 +165,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "This check no longer raises this kind of finding itself. Three other dependency detectors do, and all three are scored.",
     claim: "the registration still lists a taxonomy that checkNextVersionCVEs and its companions do not emit; the emitters are curated-dependency-cves, osv-advisories and manifest-osv-advisories, each credited with rows",
     provenance: "MEASURED 2026-12-24 — the taxonomy is written in checkKnownDependencyCVEs and parseOsvFindings (src/scan/dependencies.ts) and in src/scan/manifest-osv.ts, and nowhere in the framework checks",
+    facts: [
+      some("Three other dependency detectors do, and all three are scored.", REPO, { in: "producers-credited", category: "Known-vulnerable dependency", count: 3 }),
+    ],
   },
   {
     producerId: "mechanical:dependency-advisory:dependency-license", families: ["Unknown/missing dependency license", "Install lifecycle script (dependency)"], kind: "empirical", issue: 3448,
@@ -127,6 +178,10 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     facts: [
       some("targets/calibration and targets/sample-app each hold an unknown-licence finding", ["calibration", "sample-app"], { in: "scan", match: "^SUP-LICENSE-UNKNOWN-" }),
       none("SUP-INSTALL-SCRIPT-METADATA needs a registry answer the saved scan does not fetch", CALIBRATION, { in: "scan", match: "^SUP-INSTALL-SCRIPT-METADATA" }),
+      some("The check for copyleft licences is scored.", REPO, { in: "key", rows: "^M1\tP-LICENSE-COPYLEFT" }),
+      none("The answer key expects no missing licence", REPO, { in: "key", rows: "(unknown|missing)[^\t]*licen|SUP-LICENSE-UNKNOWN" }),
+      none("The answer key expects no missing licence", REPO, { in: "key", finding: "^SUP-LICENSE-UNKNOWN-" }),
+      none("no install script that only the public package record shows", REPO, { in: "key", rows: "SUP-INSTALL-SCRIPT-METADATA|registry metadata|public (package|registry) record" }),
     ],
   },
   {
@@ -155,6 +210,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("It reports two places in the application behind the saved scan", CALIBRATION, { in: "scan", match: "\tStatic secret verified with no rotation-pair", count: 2 }),
       some("the detector fires twice on targets/calibration", CALIBRATION, { in: "scan", match: "\tStatic secret verified with no rotation-pair", count: 2 }),
       some("also on targets/sample-app", SAMPLE, { in: "scan", match: "\tStatic secret verified with no rotation-pair" }),
+      none("no planted example expects either", REPO, { in: "key", finding: "\tStatic secret verified with no rotation-pair" }),
     ],
   },
   {
@@ -170,6 +226,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("Harvey's sample application has both faults", SAMPLE, { in: "scan", match: "\tEnv var read but not declared in env schema" }),
       some("targets/sample-app plants both families", SAMPLE, { in: "scan", match: "\tEnv var declared in env schema but never read" }),
       some("targets/sample-app plants both families", SAMPLE, { in: "scan", match: "\tEnv var read but not declared in env schema" }),
+      none("its scan is not scored", SAMPLE, { in: "scored-recordings" }),
     ],
   },
   // M1, free tier: the only scored planted defect is caught by a second rule too, so losing either one leaves the score as it is.
@@ -179,6 +236,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "The planted unlimited request body that is scored is also caught by another of Harvey's own rules, so the score would not change if this detector stopped finding it.",
     claim: "P-OWASP-NODE-BODY-LIMIT is satisfied by this producer and by mechanical:structural-ast:raw-body-limit, so the row does not show that this one works",
     provenance: "MEASURED 2026-12-24 — familyCredits over dry-run/findings.json: P-OWASP-NODE-BODY-LIMIT has findings of two owners",
+    facts: [
+      ...shared("The planted unlimited request body that is scored is also caught by another of Harvey's own rules", "so the score would not change if this detector stopped finding it", "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-body-parser-no-limit", "\tRequest body accumulated with no size limit", 1),
+    ],
   },
   {
     producerId: "mechanical:structural-ast:raw-body-limit", kind: "empirical", issue: 1846,
@@ -188,6 +248,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — familyCredits over dry-run/findings.json: P-OWASP-NODE-BODY-LIMIT has findings of two owners",
     facts: [
       some("targets/sample-app holds one more", SAMPLE, { in: "scan", match: "\tRequest body accumulated with no size limit\t", count: 1 }),
+      ...shared("The one planted example that is scored is also caught by Harvey's rule for body parsers with no limit", "so the score would not change if this detector stopped finding it", "\tRequest body accumulated with no size limit", "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-body-parser-no-limit", 1),
     ],
   },
   {
@@ -198,6 +259,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — familyCredits over dry-run/findings.json: P-CIPHER-NO-IV has findings of two owners",
     facts: [
       some("targets/sample-app holds one more", SAMPLE, { in: "scan", match: "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-crypto-createcipher\t", count: 1 }),
+      ...shared("The planted weak encryption call that is scored is also caught by a rule from a public rule pack", "so the score would not change if this detector stopped finding it", "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-crypto-createcipher", "\tjavascript\\..*\\.create-de-cipher-no-iv", 1),
     ],
   },
   {
@@ -208,6 +270,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — familyCredits over dry-run/findings.json: P-PSEUDORANDOM-BYTES has findings of two owners",
     facts: [
       some("targets/sample-app holds one more", SAMPLE, { in: "scan", match: "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-crypto-pseudorandombytes\t", count: 1 }),
+      ...shared("The planted use of predictable random bytes that is scored is also caught by a rule from a public rule pack", "so the score would not change if this detector stopped finding it", "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-crypto-pseudorandombytes", "\tjavascript\\..*\\.detect-pseudoRandomBytes", 1),
     ],
   },
   {
@@ -218,6 +281,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — familyCredits over dry-run/findings.json: P-TLS-VERIFY-DISABLED has findings of two owners",
     facts: [
       some("targets/sample-app holds one more", SAMPLE, { in: "scan", match: "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-tls-verify-disabled\t", count: 1 }),
+      ...shared("The planted connection with certificate checking turned off that is scored is also caught by a rule from a public rule pack", "so the score would not change if this detector stopped finding it", "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-tls-verify-disabled", "\tproblem-based-packs\\..*\\.bypass-tls-verification", 1),
     ],
   },
   {
@@ -228,6 +292,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — familyCredits over dry-run/findings.json: P-CSRF-MISSING has findings of two owners",
     facts: [
       some("targets/sample-app holds one more", SAMPLE, { in: "scan", match: "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-csrf-missing\t", count: 1 }),
+      ...shared("The planted unprotected state change that is scored is also caught by another of Harvey's own rules", "so the score would not change if this detector stopped finding it", "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-csrf-missing", "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-server-action-noauth", 1),
     ],
   },
   {
@@ -238,6 +303,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — familyCredits over dry-run/findings.json: P-XSS-DSIH and P-OWASP-REACT-SSR-DOMPURIFY-FAKE-INSTANCE have findings of two owners",
     facts: [
       some("targets/sample-app holds one more", SAMPLE, { in: "scan", match: "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-dangerously-set-inner-html\t", count: 1 }),
+      ...shared("The two planted examples that are scored are also caught by another of Harvey's own rules", "so the score would not change if this detector stopped finding them", "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-dangerously-set-inner-html$", "\tsrc\\.scan\\.rules\\.semgrep\\.harvey-dangerously-set-inner-html-prop", 2),
     ],
   },
   {
@@ -249,6 +315,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     facts: [
       several("It reports several places in the application behind the saved scan", CALIBRATION, { in: "scan", match: "direct-response-write" }, 3),
       some("the pinned third-party rule fires on targets/calibration", CALIBRATION, { in: "scan", match: "direct-response-write" }),
+      none("no planted example expects them from this rule", REPO, { in: "key", finding: "direct-response-write" }),
     ],
   },
   // M2: the recorded live run that is scored is of targets/vuln-seam-app. It holds the passes verify, verify-controls and
@@ -268,6 +335,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("targets/sample-app plants open tables", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "^\\| M2 \\| tax:Tenant isolation / RLS \\|.*billing_exports.*employee_health.*invoices" }),
       some("Harvey's sample application plants leaks of this kind", SAMPLE, { in: "scan", match: "^M2-EXPLORE-.*\tTenant isolation / RLS\t" }),
       some("targets/sample-app plants open tables", SAMPLE, { in: "scan", match: "^M2-EXPLORE-.*\tTenant isolation / RLS\t" }),
+      notRun("its test run is not scored"),
     ],
   },
   {
@@ -281,6 +349,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("Harvey's sample application plants leaks of this kind", SAMPLE, { in: "scan", match: "^M2-GRAPHQL-" }),
       some("targets/sample-app plants three tables readable through pg_graphql", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "billing_exportsCollection.*employee_healthCollection.*invoicesCollection" }),
       none("the scored target's key names no GraphQL defect", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "graphql" }),
+      notRun("its test run is not scored"),
+      none("The recorded test run that is scored does not include this probe.", SCORED, { in: "replayed", match: "^M2-GRAPHQL-" }),
+      none("The recorded test run that is scored does not include this probe.", SCORED, { in: "requests", path: "graphql" }),
     ],
   },
   {
@@ -296,6 +367,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       none("on the scored target the guest door's expected verdict is not-vulnerable, a control with no positive beside it", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-GUEST-XTENANT" }),
       some("Harvey's sample application plants a leak for guests", SAMPLE, { in: "scan", match: "^M2-GUEST-XTENANT-" }),
       some("targets/sample-app plants the positive", SAMPLE, { in: "scan", match: "^M2-GUEST-XTENANT-" }),
+      notRun("its test run is not scored"),
     ],
   },
   {
@@ -311,6 +383,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("Harvey's sample application plants both faults", SAMPLE, { in: "scan", match: "^M2-STORAGE-BOLA-" }),
       some("targets/sample-app plants a public bucket and an open object policy", SAMPLE, { in: "scan", match: "^M2-STORAGE-PUBLIC-" }),
       some("targets/sample-app plants a public bucket and an open object policy", SAMPLE, { in: "scan", match: "^M2-STORAGE-BOLA-" }),
+      notRun("its test run is not scored"),
     ],
   },
   {
@@ -324,6 +397,8 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       none("the application of the recorded test run plants no leak there", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-REALTIME-LEAK" }),
       some("the scored target's documents channel is a clean control", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-REALTIME-SCOPE-documents`.*`VERIFIED not-vulnerable`" }),
       none("the scored target's documents channel is a clean control", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-REALTIME-LEAK" }),
+      none("which the recording of web requests does not hold", SCORED, { in: "requests", path: "^/realtime/" }),
+      some("which the recording of web requests does not hold", SCORED, { in: "requests", path: "^/rest/v1/" }),
     ],
   },
   {
@@ -336,6 +411,8 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("The application of the recorded test run does leave these channels open", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-REALTIME-BROADCAST-OPEN.*M2-REALTIME-PRESENCE-OPEN" }),
       some("the scored target and targets/sample-app both have the defect", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-REALTIME-BROADCAST-OPEN.*M2-REALTIME-PRESENCE-OPEN" }),
       some("the scored target and targets/sample-app both have the defect", SAMPLE, { in: "scan", match: "^M2-REALTIME-BROADCAST-OPEN" }),
+      none("the probe uses a live connection that the recording of web requests does not hold", SCORED, { in: "requests", path: "^/realtime/" }),
+      some("the probe uses a live connection that the recording of web requests does not hold", SCORED, { in: "requests", path: "^/rest/v1/" }),
     ],
   },
   {
@@ -388,6 +465,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("targets/sample-app has both and a planted cross-tenant read", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-SVCCRED" }),
       none("the scored target has neither", SCORED, { in: "files", path: "service-credential-contract\\.json$" }),
       none("the scored target has neither", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-SVCCRED" }),
+      notRun("its test run is not scored"),
     ],
   },
   {
@@ -405,6 +483,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("removing a customer there leaves nothing behind", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-DATA-RESIDUE-SCOPE`.*tenant teardown `not-vulnerable`" }),
       some("tenant teardown is a clean control", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-DATA-RESIDUE-SCOPE`.*tenant teardown `not-vulnerable`" }),
       some("Harvey's sample application plants readable deleted rows", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "Data residue / soft delete \\|.*public\\.projects.*public\\.tasks" }),
+      notRun("its test run is not scored"),
     ],
   },
   {
@@ -418,6 +497,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("targets/sample-app's key lists the header", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "Framework version disclosed via X-Powered-By" }),
       none("the scored target's key has no row for the header", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "x-powered-by" }),
       none("and no pass records the probe", SCORED, { in: "passes", name: "powered" }),
+      notRun("its test run is not scored"),
+      none("The recorded test run that is scored does not include this probe.", SCORED, { in: "replayed", match: "^M2-POWERED-BY" }),
+      none("The recorded test run that is scored does not include this probe.", SCORED, { in: "passes", name: "powered" }),
     ],
   },
   {
@@ -426,9 +508,10 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "The recorded test run starts its practice application itself. The path for an application that is already running elsewhere has no recording.",
     claim: "the M2-EXT family comes from runExternalTarget, which the replay never calls",
     provenance: "MEASURED 2026-12-24 — src/pentest/m2-dynamic-replay.ts imports verifyResultToFinding and not runExternalTarget; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
-    unchecked: [
-      { says: "The recorded test run starts its practice application itself.", because: "how a recording was made is not a fact about the files of a target" },
-      { says: "The path for an application that is already running elsewhere has no recording.", because: "it is about an application outside the repository" },
+    facts: [
+      some("The recorded test run starts its practice application itself.", SCORED, { in: "self-started" }),
+      none("The path for an application that is already running elsewhere has no recording.", REPO, { in: "recorded-elsewhere" }),
+      none("the M2-EXT family comes from runExternalTarget, which the replay never calls", REPO, { in: "repo", dir: "src/pentest", path: "^m2-dynamic-replay\\.ts$", text: "import [^\\n]*runExternalTarget" }),
     ],
   },
   {
@@ -469,10 +552,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     facts: [
       none("the application ships no isolation tests", SCORED, { in: "files", path: "\\.(test|spec)\\.|(^|/)__tests__/" }),
       none("it holds no client test suite", SCORED, { in: "files", path: "\\.(test|spec)\\.|(^|/)__tests__/" }),
-    ],
-    unchecked: [
-      { says: "The database of the recorded test run's application is prepared cleanly on purpose", because: "whether a migration applies needs a running database" },
-      { says: "the scored target's migration applies", because: "whether a migration applies needs a running database" },
+      some("The database of the recorded test run's application is prepared cleanly on purpose", SCORED, { in: "replayed", match: "^M2-APP-" }),
+      some("The database of the recorded test run's application is prepared cleanly on purpose", SCORED, { in: "requests", path: "^/rest/v1/", succeeded: true }),
+      some("the scored target's migration applies", SCORED, { in: "requests", path: "^/rest/v1/", succeeded: true }),
     ],
   },
   {
@@ -485,6 +567,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       several("Harvey's sample application shows several of these faults", SAMPLE, { in: "scan", match: "^M2-AUTH-" }, 3),
       some("targets/sample-app's key lists four auth-attack rows", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "^\\| M2 \\| tax:M2 — Auth attack / ", count: 4 }),
       none("the scored target's key names no auth-attack or session class", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "auth attack|session (fixation|lifecycle)" }),
+      notRun("its test run is not scored"),
+      none("The recorded test run that is scored does not include these attacks.", SCORED, { in: "replayed", match: "^M2-AUTH-" }),
+      none("The recorded test run that is scored does not include these attacks.", SCORED, { in: "requests", path: "^/auth/" }),
     ],
   },
   {
@@ -535,28 +620,6 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       none("no target ships either", "every", { in: "files", path: ".", text: "\"?webhookContracts\"?\\s*:" }),
     ],
   },
-  // M3 and M4.
-  {
-    producerId: "analytics:m3-facts", families: ["Codebase health trend (degrading)"], kind: "empirical", issue: 3447,
-    name: "Falling code health over time (one part of the hotspot signals)",
-    why: "A trend needs two analyses of the same code at different times, and only one is recorded.",
-    claim: "the M3-TREND family reads trends.degrading and the recorded vitals report has no trends",
-    provenance: "MEASURED 2026-12-24 — src/__fixtures__/vitals-report.json has trends null",
-  },
-  {
-    producerId: "quality:diverged-security-clones", families: ["M4 — Duplication"], kind: "empirical", issue: 3447,
-    name: "Exact copies in security code that the copy detector missed (one part of the drifted copy check)",
-    why: "Every copy planted for this check in the answer key has drifted. None is an exact copy that the copy detector had missed, which is what this part reports.",
-    claim: "the M4-DUPD family needs an identical pair the exact-clone pass did not report, and every positive keys on a drifted pair",
-    provenance: "MEASURED 2026-12-24 — src/scan/calibration/m4-m5.entries.ts matches \"diverged\" on each row of this pass",
-  },
-  {
-    producerId: "quality:diverged-whole-repo", families: ["M4 — Duplication"], kind: "empirical", issue: 3447,
-    name: "Exact copies elsewhere in the code that the copy detector missed (one part of the drifted copy check)",
-    why: "The one scored copy outside security code has drifted, so the exact copies this part reports have no planted example in the answer key.",
-    claim: "the M4-DUPDW family needs an identical pair the exact-clone pass did not report, and the pass's one positive is drifted",
-    provenance: "MEASURED 2026-12-24 — M4-P-DIVERGED-WIDE is the only positive of this pass in src/scan/calibration/m4-m5.entries.ts",
-  },
   // M7.
   {
     producerId: "detector:perf-code", families: ["M7 — Raw <img> without dimensions or lazy-loading"], kind: "empirical", issue: 3444,
@@ -566,6 +629,10 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — src/scan/calibration/m7-code.entries.ts holds M7CODE-P-IMG-TAG for \"M7 — Raw <img> instead of next/image\" only",
     unchecked: [
       { says: "This form of the image check applies to applications that do not use the Next web framework", because: "it is the scope of a rule, not a fact about one of the targets" },
+    ],
+    facts: [
+      some("the image example that is scored uses it", REPO, { in: "key", rows: "^M7\tM7CODE-P-IMG-TAG\t.*Raw <img> instead of next/image" }),
+      none("the image example that is scored uses it", REPO, { in: "key", rows: "Raw <img> without dimensions" }),
     ],
   },
   {
@@ -577,6 +644,8 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     facts: [
       some("Harvey's sample application has a component with this fault", SAMPLE, { in: "scan", match: "\tM7 — Missing hook dependencies" }),
       some("targets/sample-app plants one hook", SAMPLE, { in: "scan", match: "\tM7 — Missing hook dependencies", count: 1 }),
+      none("its scan is not scored", SAMPLE, { in: "scored-recordings" }),
+      none("The answer key that is scored has none.", REPO, { in: "key", of: "detector:hook-deps" }),
     ],
   },
   {
@@ -598,6 +667,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "It reads the size report of a finished build, and no such report is in the answer key.",
     claim: "parseBundleStats needs a build's stats and the answer key holds none",
     provenance: "MEASURED 2026-12-24 — src/detectors/bundle-stats.test.ts and the src/coverage-classes suites hold the only stats, written in the tests; no row in src/scan/calibration names the family",
+    facts: [
+      none("no such report is in the answer key", REPO, { in: "key", of: "detector:bundle-next" }),
+    ],
   },
   {
     producerId: "detector:bundle-analyzer", kind: "empirical", issue: 3444,
@@ -605,6 +677,10 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "It reads the output of a separate analysis tool. A sample exists for its own tests and is not scored.",
     claim: "parseBundleAnalyzerStats is run over src/detectors/__fixtures__/bundle-analyzer-stats and over stats written in unit suites, and by no scorer",
     provenance: "MEASURED 2026-12-24 — src/detectors/bundle-stats.test.ts reads the fixture; no scorer does",
+    facts: [
+      some("A sample exists for its own tests", REPO, { in: "repo", dir: "src/detectors", path: "^__fixtures__/bundle-analyzer-stats/" }),
+      scoredByNoCheck("and is not scored", "__fixtures__/bundle-analyzer-stats"),
+    ],
   },
   {
     producerId: "detector:bundle-vite", kind: "empirical", issue: 3444,
@@ -612,6 +688,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "It weighs the output folder of a finished Vite build, and no such folder is in the answer key.",
     claim: "parseViteBundleStats needs a built output directory and the answer key holds none",
     provenance: "MEASURED 2026-12-24 — src/detectors/bundle-stats.test.ts and the src/coverage-classes suites write the only directories read; no row in src/scan/calibration names the family",
+    facts: [
+      none("no such folder is in the answer key", REPO, { in: "key", of: "detector:bundle-vite" }),
+    ],
   },
   {
     producerId: "detector:prisma-schema-perf", kind: "empirical", issue: 3444,
@@ -646,8 +725,15 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "The live check scores planted database problems through a second reading of the adviser's report. The reading used here has no planted example that is scored.",
     claim: "validate-connected reads the advisor through src/scan/supabase-advisors.ts, and the registered producer is src/perf-scan.ts#parseAdvisorFindings, which runs over a hand-modelled report and over the recorded input of targets/sample-app, neither read by a scorer",
     provenance: "MEASURED 2026-12-24 — src/scan/supabase.ts imports parseAdvisorFindings from ./supabase-advisors.js; src/perf-scan.test.ts checks the registered one over a modelled report and report-template/sample-advisor-input.json",
-    unchecked: [
-      { says: "validate-connected reads the advisor through src/scan/supabase-advisors.ts, and the registered producer is src/perf-scan.ts#parseAdvisorFindings, which runs over a hand-modelled report and over the recorded input of targets/sample-app, neither read by a scorer", because: "the recorded input is report-template/sample-advisor-input.json, which is not a file of the target" },
+    facts: [
+      some("The live check scores planted database problems through a second reading of the adviser's report.", REPO, { in: "key", rows: "\tlocal\t.*rls_enabled_no_policy" }),
+      some("The live check scores planted database problems through a second reading of the adviser's report.", REPO, { in: "repo", dir: "src/scan", path: "^supabase\\.ts$", text: "parseAdvisorFindings[^\\n]*supabase-advisors" }),
+      scoredByNoCheck("The reading used here has no planted example that is scored.", "import [^\\n]*parseAdvisorFindings[^\\n]*/perf-scan"),
+      some("validate-connected reads the advisor through src/scan/supabase-advisors.ts, and the registered producer is src/perf-scan.ts#parseAdvisorFindings, which runs over a hand-modelled report and over the recorded input of targets/sample-app, neither read by a scorer", REPO, { in: "repo", dir: "src/scan", path: "^supabase\\.ts$", text: "parseAdvisorFindings[^\\n]*supabase-advisors" }),
+      some("validate-connected reads the advisor through src/scan/supabase-advisors.ts, and the registered producer is src/perf-scan.ts#parseAdvisorFindings, which runs over a hand-modelled report and over the recorded input of targets/sample-app, neither read by a scorer", REPO, { in: "repo", dir: "src", path: "^perf-scan\\.test\\.ts$", text: "sample-advisor-input\\.json" }),
+      some("validate-connected reads the advisor through src/scan/supabase-advisors.ts, and the registered producer is src/perf-scan.ts#parseAdvisorFindings, which runs over a hand-modelled report and over the recorded input of targets/sample-app, neither read by a scorer", SAMPLE, { in: "advisor-input", table: "of-the-application" }),
+      none("validate-connected reads the advisor through src/scan/supabase-advisors.ts, and the registered producer is src/perf-scan.ts#parseAdvisorFindings, which runs over a hand-modelled report and over the recorded input of targets/sample-app, neither read by a scorer", SAMPLE, { in: "advisor-input", table: "other" }),
+      scoredByNoCheck("validate-connected reads the advisor through src/scan/supabase-advisors.ts, and the registered producer is src/perf-scan.ts#parseAdvisorFindings, which runs over a hand-modelled report and over the recorded input of targets/sample-app, neither read by a scorer", "sample-advisor-input|import [^\\n]*parseAdvisorFindings[^\\n]*/perf-scan"),
     ],
   },
   {
@@ -658,6 +744,10 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — src/__fixtures__/lighthouse-report-slow-server.json and lighthouse-report-fast-page.json are read by src/lighthouse.test.ts; no row in src/scan/calibration names an M7L finding; report-template/sample-capture.json is that application's run and no scorer reads it",
     facts: [
       some("over the pages of targets/sample-app", SAMPLE, { in: "scan", match: "^M7L-" }),
+      some("Recorded page speed reports of a slow page and of a fast one exist", REPO, { in: "repo", dir: "src/__fixtures__", path: "^lighthouse-report-slow-server\\.json$" }),
+      some("Recorded page speed reports of a slow page and of a fast one exist", REPO, { in: "repo", dir: "src/__fixtures__", path: "^lighthouse-report-fast-page\\.json$" }),
+      scoredByNoCheck("but no scored check reads them", "lighthouse-report-(slow|fast)"),
+      none("none is in the answer key", REPO, { in: "key", rows: "lighthouse|Core Web Vitals|M7L" }),
     ],
   },
   {
@@ -666,6 +756,11 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "It is scored on recorded load tests of a test fixture, under the dynamic tier. No load test of a connected system has been recorded.",
     claim: "the recorded captures are of the loopback fixture, which is the dynamic tier",
     provenance: "MEASURED 2026-12-24 — src/scan/__fixtures__/m7-capacity/PROVENANCE.md; M7/dynamic/capacity-recorded-captures scores the producer",
+    facts: [
+      some("It is scored on recorded load tests of a test fixture, under the dynamic tier.", REPO, { in: "load-tests", of: "this-machine" }),
+      some("It is scored on recorded load tests of a test fixture, under the dynamic tier.", REPO, { in: "repo", dir: "src", path: "^effectiveness-result\\.ts$", text: "M7/dynamic/capacity-recorded-captures" }),
+      none("No load test of a connected system has been recorded.", REPO, { in: "load-tests", of: "elsewhere" }),
+    ],
   },
   // M8.
   {
@@ -676,6 +771,8 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-25 — src/scan/__fixtures__/stryker: discount.ts has 2 uncovered of 15, vacuous.ts 2 of 12, authz.ts none; the thresholds are NO_COVERAGE_MIN_MUTANTS and NO_COVERAGE_RATIO_THRESHOLD in src/mutation-scan.ts",
     facts: [
       some("targets/sample-app's run, which holds one", SAMPLE, { in: "scan", match: "\tM8 — Module has no mutation test coverage" }),
+      some("In the two recorded mutation tests that are scored, tests reach most of the code in every file.", REPO, { in: "mutation-runs", count: 2 }),
+      none("In the two recorded mutation tests that are scored, tests reach most of the code in every file.", REPO, { in: "mutation-runs", with: "mostly-uncovered-file" }),
     ],
   },
   {
@@ -684,6 +781,10 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "Both recorded mutation tests that are scored start from a passing test suite, so no failing start is on record to score.",
     claim: "dryRunFailureFinding needs the output of a failed initial run and both scored captures completed",
     provenance: "MEASURED 2026-12-25 — src/scan/__fixtures__/stryker/PROVENANCE.md records no failed run; src/audit-runner.test.ts and src/mutation-scan.test.ts pass it written output",
+    facts: [
+      some("Both recorded mutation tests that are scored start from a passing test suite", REPO, { in: "mutation-runs", count: 2 }),
+      none("Both recorded mutation tests that are scored start from a passing test suite", REPO, { in: "mutation-runs", with: "no-result" }),
+    ],
   },
   // M10.
   {
@@ -694,6 +795,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — src/scan/calibration/m10.entries.ts declares no live expectedTier; report-template/sample-capture.json is that application's run and no scorer reads it",
     facts: [
       some("the connected run of targets/sample-app holds the map", SAMPLE, { in: "scan", match: "^M10-\\d" }),
+      some("The free classifier is scored on a planted schema.", REPO, { in: "key", rows: "^M10\t" }),
+      some("The free classifier is scored on a planted schema.", CALIBRATION, { in: "files", path: "^supabase/migrations/.*pii_calibration\\.sql$" }),
+      none("No planted example is scored for the map read from a connected database.", REPO, { in: "key", rows: "^M10\t[^\t]*\t(connected|hosted|local)\t" }),
     ],
   },
   {
@@ -704,6 +808,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — src/scan/__fixtures__/m10-semantic/response.json does not exist; the evidence of the M10-01 to M10-07 rows in report-template/sample-capture.json says name/type classification only",
     facts: [
       some("the data map in the run of targets/sample-app was made from column names and types", SAMPLE, { in: "scan", match: "^M10-\\d.*\tM10 — .*name.?/?type" }),
+      none("No answer of the AI model over a labelled set of columns has been recorded.", REPO, { in: "repo", dir: "src/scan", path: "^__fixtures__/m10-semantic/" }),
     ],
   },
   {
@@ -714,6 +819,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — targets/calibration/supabase/migrations/20260708000003_pii_calibration.sql creates pii_calibration_fixture, and no insert statement under targets names it",
     facts: [
       none("the calibration columns are created without rows", "every", { in: "files", path: "\\.sql$", text: "insert\\s+into\\s+(public\\.)?\"?pii_calibration_fixture" }),
+      none("the columns planted for the data map hold no data", "every", { in: "files", path: "\\.sql$", text: "insert\\s+into\\s+(public\\.)?\"?pii_calibration_fixture" }),
     ],
   },
   {
@@ -725,6 +831,8 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     facts: [
       some("Harvey's sample application has a health column open to visitors", SAMPLE, { in: "scan", match: "^M10-PII-.*employee_health" }),
       some("targets/sample-app plants one", SAMPLE, { in: "scan", match: "^M10-PII-" }),
+      notRun("its test run is not scored"),
+      none("The answer key that is scored has no such column and no well protected twin.", REPO, { in: "key", rows: "M10-PII|M10-PROT|^M10\t.*(protect|encrypt|revoked|visitor|\\banon\\b)" }),
     ],
   },
   {
@@ -733,5 +841,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "It is tried in its own tests, on small sample databases. No planted exposure is in the answer key that is scored.",
     claim: "no M10 answer-key row expects an M10-PROT finding",
     provenance: "MEASURED 2026-12-24 — src/scan/calibration/m10.entries.ts holds column classifications only; src/scan/__fixtures__/m10-protection is read by unit suites and no scorer",
+    facts: [
+      some("It is tried in its own tests, on small sample databases.", REPO, { in: "repo", dir: "src/scan", path: "^__fixtures__/m10-protection/.*\\.sql$" }),
+      none("No planted exposure is in the answer key that is scored.", REPO, { in: "key", rows: "M10-PII|M10-PROT|^M10\t.*(protect|encrypt|revoked|visitor|\\banon\\b)" }),
+    ],
   },
 ]);

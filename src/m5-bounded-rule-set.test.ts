@@ -131,9 +131,10 @@ describe("the M5 runner agrees with the rows: a bounded rule set alone never mak
     const context: RunContext = {
       targetDir: "/target",
       env,
+      readArtifact: (path) => (path.endsWith("-counts.json") ? { linesCompared: 5000, knipScopes: 2 } : undefined),
       exec: async (_command, argv) => argv.includes("detect-static")
         ? { ok: true, output: detect }
-        : { ok: true, output: "[]", stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 2 scope(s): 1 unused file(s)" },
+        : { ok: true, output: "[]" },
       exists: () => true,
       isGitRepoRoot: () => true,
       detectOrm: () => "unknown",

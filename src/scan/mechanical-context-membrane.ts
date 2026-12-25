@@ -21,12 +21,18 @@
 // passes no `scanDir` or `dir` identifier to a phase; and no structural implementation file
 // imports a filesystem or process module.
 //
+// Phase preparation (code of a registry file that runs outside a producer callback, such as
+// dependencyState) runs inside context.asPreparation under the `fn:` name its rows are declared by
+// (GitLab #2117): the context refuses the root to one that is not declared and records each access
+// against that name, and this module holds every such grant to its scope. The scopes are kept per
+// asynchronous call chain, so a read outside any scope is never taken for a pending producer's.
+//
 // What neither part holds (carried on GitLab #2117):
-// - Code of a registry file that runs outside a producer callback (phase preparation such as
-//   dependencyState) is held by the static spelling rules only; at run time its access is recorded
-//   as "(outside a producer)" and allowed.
-// - A producer that is not run on the planted target and takes the root from its implementation
-//   file is refused when a scan runs it, not in the light suite.
+// - A read of the root outside every scope (the session's identity check, a direct caller of the
+//   context) is recorded as "(outside a producer)" and allowed.
+// - A producer's implementation file that reaches the root by an alias or a copy of the identity
+//   (the direct spellings are held by implementationRootProblems) is refused when a run gives the
+//   producer something to examine; the test names the producers neither measured target does.
 // - A directory carried inside a named type an input refers to (not an inline one), returned by a
 //   function-typed field, or passed by the orchestrator under another variable name is not seen.
 // - Which files a legacy adapter then opens is measured by the test for the in-process phases only;
@@ -40,11 +46,18 @@ import { DECLARED_INPUT_STRINGS, LEGACY_ROOT_GRANTS, type LegacyRootGrant } from
 
 const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
 const STRUCTURAL_REGISTRY_FILE = "src/scan/mechanical-detector-registry.ts";
+const CONFIGURATION_REGISTRY_FILE = "src/scan/mechanical-configuration-registry.ts";
+// The phases whose every producer consumes context-owned selections: no producer of theirs is handed the target
+// root, a root grant declared there is a problem, and asProducer refuses with `false`. The configuration phase
+// joins them when its last three producers leave the directory form (GitLab #3578).
+const ROOT_FREE_REGISTRIES: Readonly<Record<string, { producer: string; consumes: string }>> = Object.freeze({
+  [STRUCTURAL_REGISTRY_FILE]: { producer: "a structural detector", consumes: "the context's selections" },
+});
 export const PHASE_REGISTRY_FILES: readonly string[] = Object.freeze([
   "src/scan/mechanical-secrets-registry.ts",
   "src/scan/mechanical-dependency-registry.ts",
   "src/scan/mechanical-semgrep-registry.ts",
-  "src/scan/mechanical-configuration-registry.ts",
+  CONFIGURATION_REGISTRY_FILE,
   STRUCTURAL_REGISTRY_FILE,
   "src/scan/mechanical-normalization-registry.ts",
 ]);
@@ -92,6 +105,10 @@ function ownerOf(node: ts.Node): string {
 }
 
 function consumerOf(grant: ts.CallExpression): string {
+  // A preparation scope that returns the grant and nothing else (`asPreparation(name, decision, () => <grant>)`) hands
+  // it to whoever takes the scope's result, so that is the consumer (GitLab #2117).
+  const scope = ts.isArrowFunction(grant.parent) && grant.parent.body === grant ? grant.parent.parent : undefined;
+  if (scope && ts.isCallExpression(scope) && ts.isPropertyAccessExpression(scope.expression) && scope.expression.name.text === "asPreparation" && scope.arguments[2] === grant.parent) return consumerOf(scope);
   const parent = grant.parent;
   if (ts.isCallExpression(parent) && parent.arguments.includes(grant)) return calleeName(parent.expression);
   if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return `binding:${parent.name.text}`;
@@ -166,18 +183,78 @@ function inputProblems(registryFile: string, source: ts.SourceFile, seenInputStr
         problems.push(`${registryFile}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}: a producer is invoked outside context.asProducer, so the context has no say in whether it is handed the target root`);
       }
     }
-    // Who may be handed the root is the declared list's decision and nothing else's: never, for a structural detector.
+    // Who may be handed the root is the declared list's decision and nothing else's: never, in a root-free registry.
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "asProducer") {
       const decision = node.arguments[1]?.getText(source).replace(/\s+/g, "") ?? "(none)";
-      const expected = registryFile === STRUCTURAL_REGISTRY_FILE ? /^false$/ : /^LEGACY_ROOT_PRODUCERS\.has\(\w+\.id\)$/;
+      const rootFree = ROOT_FREE_REGISTRIES[registryFile];
+      const expected = rootFree ? /^false$/ : /^LEGACY_ROOT_PRODUCERS\.has\(\w+\.id\)$/;
       if (!expected.test(decision)) {
-        problems.push(`${registryFile}:${line()}: asProducer decides the root grant with \`${decision}\`; ${registryFile === STRUCTURAL_REGISTRY_FILE ? "a structural detector is always refused (`false`)" : "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"}`);
+        problems.push(`${registryFile}:${line()}: asProducer decides the root grant with \`${decision}\`; ${rootFree ? `${rootFree.producer} is always refused (\`false\`)` : "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"}`);
+      }
+    }
+    // Phase preparation enters a scope under the name its root grants are declared by, and that name is the function
+    // the scope runs: the call sits in that function, or it wraps one call of it.
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "asPreparation") {
+      const owner = preparationOwner(node);
+      const decision = node.arguments[1]?.getText(source).replace(/\s+/g, "") ?? "(none)";
+      if (owner === undefined || !(ownerOf(node) === owner || wrappedPreparation(node) === owner)) {
+        problems.push(`${registryFile}:${line()}: asPreparation is not named \`fn:<function>\` after the function it sits in or the one call it wraps, so its accesses cannot be held to that function's declared rows`);
+      } else if (decision !== `LEGACY_ROOT_PREPARATIONS.has(${JSON.stringify(owner)})`) {
+        problems.push(`${registryFile}:${line()}: asPreparation decides the root grant with \`${decision}\`; it is LEGACY_ROOT_PREPARATIONS.has(${JSON.stringify(owner)})`);
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
   return problems;
+}
+
+/** The `fn:<name>` literal an asPreparation call is named by. */
+function preparationOwner(call: ts.CallExpression): string | undefined {
+  const name = call.arguments[0];
+  return name && ts.isStringLiteralLike(name) && /^fn:\w+$/.test(name.text) ? name.text : undefined;
+}
+
+/** `fn:<name>` when the scope's callback is `() => name(...)` and nothing else. */
+function wrappedPreparation(call: ts.CallExpression): string | undefined {
+  const run = call.arguments[2];
+  return run && ts.isArrowFunction(run) && ts.isCallExpression(run.body) && ts.isIdentifier(run.body.expression) ? `fn:${run.body.expression.text}` : undefined;
+}
+
+/**
+ * GitLab #2117: a root grant declared for phase preparation (a `fn:` row that names no producer) is asked for
+ * inside context.asPreparation under that name, so the context records it against the declared row and refuses
+ * a preparation that is not declared. Either the grant sits inside the scope, or every call of its function does.
+ */
+function preparationProblems(registryFile: string, source: ts.SourceFile, declared: readonly LegacyRootGrant[]): string[] {
+  const preparations = new Set(declared.filter((grant) => grant.registryFile === registryFile && grant.owner.startsWith("fn:") && grant.producer === undefined).map((grant) => grant.owner));
+  const calls = new Map<string, { wrapped: number; bare: number }>();
+  const grants: ts.CallExpression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && preparations.has(`fn:${node.expression.text}`)) {
+      const owner = `fn:${node.expression.text}`;
+      const scope = ts.isArrowFunction(node.parent) && node.parent.body === node && ts.isCallExpression(node.parent.parent) ? node.parent.parent : undefined;
+      const wrapped = scope !== undefined && ts.isPropertyAccessExpression(scope.expression) && scope.expression.name.text === "asPreparation" && preparationOwner(scope) === owner;
+      const count = calls.get(owner) ?? { wrapped: 0, bare: 0 };
+      calls.set(owner, wrapped ? { ...count, wrapped: count.wrapped + 1 } : { ...count, bare: count.bare + 1 });
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "legacyAdapterRoot" && preparations.has(ownerOf(node))) grants.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  const problems = new Set<string>();
+  for (const grant of grants) {
+    const owner = ownerOf(grant);
+    let inside = false;
+    for (let current: ts.Node | undefined = grant.parent; current && !inside; current = current.parent) {
+      inside = ts.isCallExpression(current) && ts.isPropertyAccessExpression(current.expression) && current.expression.name.text === "asPreparation" && preparationOwner(current) === owner;
+    }
+    const count = calls.get(owner);
+    if (!inside && !(count !== undefined && count.wrapped > 0 && count.bare === 0)) {
+      problems.add(`${registryFile}#${owner}: phase preparation asks for the target root outside context.asPreparation(${JSON.stringify(owner)}, ...), so the context cannot hold it to its declared rows`);
+    }
+  }
+  return [...problems];
 }
 
 function orchestratorProblems(source: ts.SourceFile): string[] {
@@ -212,30 +289,58 @@ function filesystemImports(file: string, text: string): string[] {
 }
 
 /**
+ * GitLab #2117: no implementation file a registered producer names asks a scan context for the target root
+ * by the grant's name or as `identity.root`; a declared adapter is handed the root by its registry. This is
+ * the static half for the direct spellings. An alias or a copy of the identity is decided when the producer
+ * runs, by the context's refusal.
+ */
+export function implementationRootProblems(files: readonly string[], read: (file: string) => string): string[] {
+  const problems: string[] = [];
+  for (const file of [...new Set(files)].filter((candidate) => !PHASE_REGISTRY_FILES.includes(candidate)).sort()) {
+    const source = parse(file, read(file));
+    const visit = (node: ts.Node): void => {
+      const asksByName = (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === "legacyAdapterRoot";
+      const asksByIdentity = ts.isPropertyAccessExpression(node) && node.name.text === "root"
+        && ((ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "identity") || (ts.isIdentifier(node.expression) && node.expression.text === "identity"));
+      if (asksByName || asksByIdentity) {
+        problems.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}: a producer's implementation asks the scan context for the target root (${asksByName ? "legacyAdapterRoot" : "identity.root"}); consume a context-owned selection, or take the root from a registry that declares the grant`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  return problems;
+}
+
+/**
  * Problems with how the live registries hand the shared context to their producers. Empty means:
  * no phase input or orchestrator call carries a root of its own beyond the declared second roots,
  * every root grant is declared, no declaration is stale, and no structural detector is granted the
  * root or imports a filesystem or process module directly (a module it imports may still; that is
- * not followed here). `read` replaces the source of a repository file, for controls.
+ * not followed here). `read` replaces the source of a repository file, and `declared` the declared list, for controls.
  */
-export function validateContextMembrane(repoRoot: string, read: (file: string) => string = (file) => readFileSync(join(repoRoot, file), "utf8")): string[] {
-  const declared = LEGACY_ROOT_GRANTS;
+export function validateContextMembrane(repoRoot: string, read: (file: string) => string = (file) => readFileSync(join(repoRoot, file), "utf8"), declared: readonly LegacyRootGrant[] = LEGACY_ROOT_GRANTS): string[] {
   const problems: string[] = [];
   const seenInputStrings = new Set<string>();
-  for (const registryFile of PHASE_REGISTRY_FILES) problems.push(...inputProblems(registryFile, parse(registryFile, read(registryFile)), seenInputStrings));
+  for (const registryFile of PHASE_REGISTRY_FILES) {
+    const source = parse(registryFile, read(registryFile));
+    problems.push(...inputProblems(registryFile, source, seenInputStrings), ...preparationProblems(registryFile, source, declared));
+  }
   for (const key of Object.keys(DECLARED_INPUT_STRINGS)) if (!seenInputStrings.has(key)) problems.push(`${key}: declared text field is no longer a field of that input; remove its row`);
   problems.push(...orchestratorProblems(parse(MECHANICAL_ORCHESTRATOR_FILE, read(MECHANICAL_ORCHESTRATOR_FILE))));
   const discovered = discoverLegacyRootGrants(read);
   const discoveredKeys = new Set(discovered.map(grantKey));
   const declaredKeys = new Set(declared.map(grantKey));
   for (const grant of discovered) {
-    if (grant.registryFile === STRUCTURAL_REGISTRY_FILE || grant.registryFile === MECHANICAL_ORCHESTRATOR_FILE) {
-      problems.push(`${grantKey(grant)}: ${grant.registryFile === STRUCTURAL_REGISTRY_FILE ? "a structural detector consumes the context's selections and is never handed the target root" : "the orchestrator hands out no target root; a phase registry asks the context for it"}`);
+    const rootFree = ROOT_FREE_REGISTRIES[grant.registryFile];
+    if (rootFree || grant.registryFile === MECHANICAL_ORCHESTRATOR_FILE) {
+      problems.push(`${grantKey(grant)}: ${rootFree ? `${rootFree.producer} consumes ${rootFree.consumes} and is never handed the target root` : "the orchestrator hands out no target root; a phase registry asks the context for it"}`);
     } else if (!declaredKeys.has(grantKey(grant))) {
       problems.push(`${grantKey(grant)}: producer is handed the target root but is not a declared legacy adapter; consume a context-owned selection, or declare the grant in LEGACY_ROOT_GRANTS`);
     }
   }
   for (const key of declaredKeys) if (!discoveredKeys.has(key)) problems.push(`${key}: declared legacy root grant no longer exists; remove its row`);
+  for (const grant of declared) if (ROOT_FREE_REGISTRIES[grant.registryFile]) problems.push(`${grantKey(grant)}: a root grant is declared in a registry whose producers are never handed the target root; remove its row`);
   for (const file of [...new Set(MECHANICAL_DETECTORS.map((definition) => definition.implementation.file))].sort()) {
     for (const module of filesystemImports(file, read(file))) problems.push(`${file}: structural detector implementation imports ${module}; it reads the target only through the context's selections`);
   }

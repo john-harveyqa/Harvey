@@ -117,8 +117,11 @@ export function relativizeChildOutput(output: string, targetRoot: string, checko
 // A folder a quote's cut split (GitLab #3472) is what stands right before the `…`, when it is the start of a folder the run
 // knows. A start no longer than the folder's first segment names nothing of this machine and stays, so a closing tag or a
 // slash in a sentence is never taken for one. The boundary before it is PATH_BEFORE's, plus `<`.
+// GitLab #3556: it is also a whole temp folder and the start of a Harvey scratch name under it (SCRATCH_PATH's shape), which
+// the scratch rewrite does not match before a `…`. A one-segment temp folder (`/tmp`) is left to the rule above.
+const SPLIT_SCRATCH = /^\/(?:hv-\d+\/)?(?:harvey-[A-Za-z0-9._-]*|h(?:a(?:r(?:v(?:ey?)?)?)?|v(?:-\d*)?)?)?$/;
 const BEFORE_SPLIT_FOLDER = /(?:^|[^\w.~<\\/-])(?:file:\/\/)?$/;
-function withoutSplitFolder(text: string, forms: readonly string[]): string {
+function withoutSplitFolder(text: string, forms: readonly string[], tempForms: readonly string[]): string {
   let out = "";
   let copied = 0;
   for (let cut = text.indexOf("…"); cut >= 0; cut = text.indexOf("…", cut + 1)) {
@@ -128,6 +131,11 @@ function withoutSplitFolder(text: string, forms: readonly string[]): string {
       for (let length = Math.min(form.length, cut - copied); length > split && (length === form.length || (firstSegment > 0 && length > firstSegment)); length--) {
         if (text.startsWith(form.slice(0, length), cut - length) && BEFORE_SPLIT_FOLDER.test(text.slice(Math.max(0, cut - length - 8), cut - length))) split = length;
       }
+    }
+    for (const form of tempForms) {
+      if (form.indexOf("/", 1) < 0) continue;
+      const at = text.lastIndexOf(form, cut - form.length);
+      if (at >= copied && cut - at > split && SPLIT_SCRATCH.test(text.slice(at + form.length, cut)) && BEFORE_SPLIT_FOLDER.test(text.slice(Math.max(0, at - 8), at))) split = cut - at;
     }
     if (split === 0) continue;
     const start = cut - split;
@@ -147,8 +155,9 @@ export function relativizeFindingProse(findings: readonly Finding[], targetRoot:
   const target = pathSpellings(targetRoot);
   const checkout = checkoutRoot === undefined ? undefined : pathSpellings(checkoutRoot);
   const forms = folderForms([...target, ...(checkout ?? []), ...pathSpellings(homedir()), ...TEMP_ROOTS, HARVEY_ROOT]);
+  const tempForms = folderForms(TEMP_ROOTS);
   // The findings are read back from the probe's JSON file, so a field is rewritten only when it holds text.
-  const written = (text: string): string => (typeof text === "string" ? homeAsTilde(relativizeRunPaths(withoutSplitFolder(text, forms), target, checkout)) : text);
+  const written = (text: string): string => (typeof text === "string" ? homeAsTilde(relativizeRunPaths(withoutSplitFolder(text, forms, tempForms), target, checkout)) : text);
   return findings.map((f) => ({ ...f, title: written(f.title), evidence: written(f.evidence), impact: written(f.impact) }));
 }
 
@@ -173,6 +182,11 @@ export function relativizeRunPathsDeep<T>(value: T, targetRoot?: PathRoots, chec
   return value;
 }
 
+/** A child's output with its escapes removed and its paths as childOutputExcerpt writes them, its lines still apart. */
+export function childOutputText(output: string, targetRoot?: string): string {
+  return relativizeRunPaths(stripTerminalControls(output).replace(CAPTURE_ARTIFACT_PATH, "<capture artifact>"), targetRoot);
+}
+
 /**
  * A child's output, made fit to quote in a client-facing reason: escapes and decoration lines
  * removed, run-unique capture paths named only as `<capture artifact>`, the target root and temp
@@ -181,7 +195,7 @@ export function relativizeRunPathsDeep<T>(value: T, targetRoot?: PathRoots, chec
  * why it stopped. The cut is stated, never silent.
  */
 export function childOutputExcerpt(output: string, limit = 200, targetRoot?: string): string {
-  const text = relativizeRunPaths(stripTerminalControls(output).replace(CAPTURE_ARTIFACT_PATH, "<capture artifact>"), targetRoot)
+  const text = childOutputText(output, targetRoot)
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line && !DECORATION.test(line))
