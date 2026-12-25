@@ -3500,7 +3500,10 @@ function allBoundNames(name: ts.BindingName, into: Set<string> = new Set()): Set
 
 // The calls before `next` that let every caller through. A call outside this list and the scanned tree
 // is taken as a possible stop.
-const HARMLESS_BEFORE_NEXT = /^(String|Number|Boolean|Date\.now|performance\.now|JSON\.stringify|console\.\w+|Promise\.(all|allSettled|resolve))$/;
+const HARMLESS_BEFORE_NEXT = /^(String|Number|Boolean|(Number\.)?parse(Int|Float)|Math\.\w+|crypto\.randomUUID|Date\.now|performance\.now|JSON\.stringify|console\.\w+|Promise\.(all|allSettled|resolve))$/;
+const ID_GENERATOR = new Map([["crypto", /^random(UUID|Bytes|Int)$/], ["node:crypto", /^random(UUID|Bytes|Int)$/], ["nanoid", /^nanoid$/], ["uuid", /^v\d$/]]);
+const VALUE_METHOD = /^(toString|toLowerCase|toUpperCase|trim|slice|substring|split|join|padStart|padEnd|startsWith|endsWith|includes|indexOf|at|concat|replaceAll|toFixed|toISOString|getTime|map|filter|some|every|forEach|reduce)$/;
+const TAKES_CALLBACK = /^(replaceAll|map|filter|some|every|forEach|reduce)$/;
 const HARMLESS_NEW = /^(Date|Map|Set|Error)$/;
 const DB_READ_STEP = /^(from|select|selectDistinct|find|findMany|findFirst|findUnique|findOne|count|aggregate|groupBy|where|eq|neq|in|is|gt|gte|lt|lte|order|orderBy|limit|offset|range|single|maybeSingle|leftJoin|innerJoin)$/;
 const DRIZZLE_OPERATOR = /^(eq|and)$/;
@@ -3537,7 +3540,8 @@ function bindCtxKeys(name: ts.BindingName, key: string, into: Map<string, string
 interface CallbackInput {
   client: Set<string>;
   ctx: Map<string, string>;
-  raw: Set<string>;
+  // Each kind of raw client input, with the expressions that read it.
+  raw: Map<string, ts.Node[]>;
   // One name holds both client input and `ctx`.
   opaque: boolean;
   // The argument goes where the keys read from it are not seen, so raw input may be read there.
@@ -3547,11 +3551,13 @@ interface CallbackInput {
 // What the callback takes from the library's argument: by its parameter pattern, or by member reads,
 // destructuring, a rest element and constant aliases of the whole argument.
 function callbackInput(callback: ts.SignatureDeclaration): CallbackInput {
-  const out: CallbackInput = { client: new Set(), ctx: new Map(), raw: new Set(), opaque: false, unread: false };
+  const out: CallbackInput = { client: new Set(), ctx: new Map(), raw: new Map(), opaque: false, unread: false };
   const lose = () => {
     out.opaque = true;
     out.unread = true;
   };
+  const addRaw = (kind: string, reads: readonly ts.Node[]) => out.raw.set(kind, [...(out.raw.get(kind) ?? []), ...reads]);
+  const readsOfNames = (name: ts.BindingName) => [...allBoundNames(name)].flatMap((n) => identifierReads(callback, n));
   const takeWhole = (name: string, hop: number) => {
     let handsCtx = false;
     for (const read of identifierReads(callback, name)) {
@@ -3562,7 +3568,7 @@ function callbackInput(callback: ts.SignatureDeclaration): CallbackInput {
       if (key !== undefined) {
         out.client.add(name);
         if (!SAFE_ACTION_CLIENT_KEYS.has(key)) out.opaque = true;
-        if (SAFE_ACTION_RAW_KEYS.has(key)) out.raw.add(key);
+        if (SAFE_ACTION_RAW_KEYS.has(key)) addRaw(key, [p]);
       } else if (ts.isVariableDeclaration(p) && p.initializer === u && !ts.isIdentifier(p.name)) {
         const before = out.ctx.size;
         takePattern(p.name, hop);
@@ -3586,7 +3592,7 @@ function callbackInput(callback: ts.SignatureDeclaration): CallbackInput {
         lose();
       } else if (key === "ctx") bindCtxKeys(el.name, el.initializer ? UNTRACED : WHOLE_CTX, out.ctx);
       else if (SAFE_ACTION_CLIENT_KEYS.has(key)) allBoundNames(el.name, out.client);
-      if (key !== undefined && !el.dotDotDotToken && SAFE_ACTION_RAW_KEYS.has(key)) out.raw.add(key);
+      if (key !== undefined && !el.dotDotDotToken && SAFE_ACTION_RAW_KEYS.has(key)) addRaw(key, readsOfNames(el.name));
     }
   };
   const [args, state] = callback.parameters;
@@ -3598,13 +3604,21 @@ function callbackInput(callback: ts.SignatureDeclaration): CallbackInput {
   if (args && ts.isIdentifier(args.name)) takeWhole(args.name.text, 0);
   else if (args) takePattern(args.name as ts.BindingPattern, 0);
   // `.stateAction` hands over the previous result, which the client sends back and no schema covers.
-  const previous = state ? allBoundNames(state.name) : new Set<string>();
-  for (const name of previous) {
-    out.client.add(name);
-    if (identifierReads(callback, name).length > 0) out.raw.add("previous result");
+  if (state) {
+    allBoundNames(state.name, out.client);
+    addRaw("previous result", readsOfNames(state.name));
   }
   return out;
 }
+
+// Where a raw value ends up: in an argument of a write, in code this pass did not follow, or in neither (it is
+// returned, logged or tested).
+type RawEnd = "write" | "unfollowed" | "elsewhere";
+const worseEnd = (ends: readonly RawEnd[]): RawEnd => (ends.includes("write") ? "write" : ends.includes("unfollowed") ? "unfollowed" : "elsewhere");
+// Built-ins whose result still carries the value they are given.
+const CARRIES_VALUE = /^(String|Number|Boolean|(Number\.)?parse(Int|Float)|Math\.\w+|JSON\.(stringify|parse)|Object\.(keys|values|entries|fromEntries|assign|freeze)|Array\.(from|of|isArray)|structuredClone|encodeURIComponent|decodeURIComponent|Promise\.(all|allSettled|resolve))$/;
+const CARRIES_VALUE_NEW = /^(Date|Map|Set|URL|Error)$/;
+const NEXT_RESPONSE_CALL = /^(revalidatePath|revalidateTag|redirect|permanentRedirect)$/;
 
 const isAssignment = (n: ts.Node): n is ts.BinaryExpression => ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
 
@@ -3765,6 +3779,8 @@ class SafeActionReader {
     const { client, ctx, raw, opaque, unread } = callbackInput(callback);
     const inputSchema = chain.methods.has("inputSchema") || chain.methods.has("schema");
     const bindSchemas = chain.methods.has("bindArgsSchemas");
+    const uncovered = [...raw].filter(([kind]) => !(kind === "clientInput" ? inputSchema : kind === "bindArgsClientInputs" && bindSchemas)).flatMap(([, reads]) => reads);
+    const rawEnd = this.rawEnd(path, callback, uncovered, new Map(), 0);
     const readsInput = (m: Located | undefined) => m !== undefined && /clientInput|bindArgsClientInputs/.test(m.node.getText());
     return {
       middleware: this.verdict(path, callback, chain, new Set(ctx.keys()), opaque),
@@ -3774,8 +3790,8 @@ class SafeActionReader {
       ctxNames: ctx,
       verifiedCtx: this.verifiedCtx(chain),
       opaqueInput: opaque,
-      unvalidatedInput: (raw.has("clientInput") && !inputSchema) || (raw.has("bindArgsClientInputs") && !bindSchemas) || raw.has("previous result"),
-      unreadInput: unread && !(inputSchema && bindSchemas),
+      unvalidatedInput: rawEnd === "write",
+      unreadInput: rawEnd === "unfollowed" || (unread && !(inputSchema && bindSchemas)),
       outputSchema: chain.methods.has("outputSchema"),
       setAside: new Set(),
     };
@@ -3858,18 +3874,102 @@ class SafeActionReader {
     }
     const c = call.expression;
     if (HARMLESS_BEFORE_NEXT.test(c.getText(sf))) return false;
-    if (ts.isIdentifier(c)) return !DYNAMIC_API_PATTERN.test(c.text) && !readsSession(sf, call) && !this.isDrizzleOperator(sf, c);
+    if (ts.isIdentifier(c)) {
+      const imp = importOf(sf, c.text);
+      return !DYNAMIC_API_PATTERN.test(c.text) && !readsSession(sf, call) && !this.isDrizzleOperator(sf, c) && !(imp && ID_GENERATOR.get(imp.spec)?.test(imp.imported));
+    }
     if (!ts.isPropertyAccessExpression(c)) return true;
     const name = c.name.text;
     // The handlers are read where they stand.
     if (/^(then|catch|finally)$/.test(name) && call.arguments.every((a) => isFunctionNode(unwrapExpr(a)))) return false;
+    // A string, array or date method, on nothing imported: an unread object's own method may be a check.
+    if (VALUE_METHOD.test(name) && !importedRoot(sf, c.expression) && (!TAKES_CALLBACK.test(name) || call.arguments.every((a) => !ts.isIdentifier(unwrapExpr(a)) && !ts.isPropertyAccessExpression(unwrapExpr(a))))) return false;
     if (DB_READ_STEP.test(name) && (name === "from" || isDbReceiver(c.expression, new Set()))) return false;
     if (/^(get|getAll|has)$/.test(name) && isRequestStore(c.expression)) return false;
     return !this.isSessionMember(sf, c);
   }
 
-  private isDrizzleOperator(sf: ts.SourceFile, id: ts.Identifier): boolean {
-    return DRIZZLE_OPERATOR.test(id.text) && importOf(sf, id.text)?.spec.startsWith("drizzle-orm") === true;
+  // Where the values at `reads`, expressions in `fn`, end up.
+  private rawEnd(path: string, fn: ts.Node, reads: readonly ts.Node[], done: Map<ts.Node, RawEnd>, hop: number): RawEnd {
+    if (hop > CLIENT_CHAIN_DEPTH) return "unfollowed";
+    const sf = this.sources.get(path)!;
+    const txParams = transactionParams(fn);
+    const locals = builtinCollectionLocals(sf);
+    const again = (more: readonly ts.Node[]) => worseEnd(more.map(end));
+    const named = (name: ts.BindingName, scope: ts.Node = fn) => again([...allBoundNames(name)].flatMap((n) => identifierReads(scope, n)));
+    const end = (read: ts.Node): RawEnd => {
+      const known = done.get(read);
+      if (known) return known;
+      done.set(read, "elsewhere");
+      const out = follow(read);
+      done.set(read, out);
+      return out;
+    };
+    // The function `f` hands its value back to the call it is written in.
+    const returned = (f: ts.Node): RawEnd => {
+      if (f === fn) return "elsewhere";
+      const up = skipParensUp(f);
+      return ts.isCallExpression(up.parent) && up.parent.arguments.includes(up as ts.Expression) ? end(up.parent) : "unfollowed";
+    };
+    const isWrite = (call: ts.CallExpression) => chainOfCalls(call).some((c) => writeCall(c, sf, txParams, locals));
+    const argument = (call: ts.CallExpression, arg: ts.Node): RawEnd => {
+      const text = call.expression.getText(sf);
+      if (isWrite(call)) return "write";
+      if (/^console\./.test(text) || (NEXT_RESPONSE_CALL.test(text) && importOf(sf, text)?.spec.startsWith("next/") === true)) return "elsewhere";
+      if (CARRIES_VALUE.test(text) || this.isDrizzleOperator(sf, call.expression)) {
+        const target = text === "Object.assign" && arg !== call.arguments[0] ? call.arguments[0] : undefined;
+        const root = target && rootIdentifier(unwrapExpr(target));
+        return worseEnd([end(call), ...(root ? [again(identifierReads(fn, root))] : [])]);
+      }
+      // The result was not read here, so a write that takes it is not known to take the value.
+      const result = (): RawEnd => (end(call) === "write" ? "unfollowed" : "elsewhere");
+      if (ts.isPropertyAccessExpression(call.expression) && isDbReceiver(call.expression.expression, txParams)) return result();
+      const target = this.calledInTree(path, call);
+      if (!target || target === "unread" || call.arguments.some((a) => ts.isSpreadElement(a))) return "unfollowed";
+      const param = target.node.parameters[call.arguments.indexOf(arg as ts.Expression)];
+      if (!param) return result();
+      if (param.dotDotDotToken) return "unfollowed";
+      return worseEnd([this.rawEnd(target.path, target.node, [...allBoundNames(param.name)].flatMap((n) => identifierReads(target.node, n)), done, hop + 1), result()]);
+    };
+    const follow = (read: ts.Node): RawEnd => {
+      for (let u = read, p = u.parent; ; u = p, p = u.parent) {
+        if (isCast(p) || ts.isAwaitExpression(p) || ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p) || ts.isTypeOfExpression(p) || ts.isTemplateSpan(p) || ts.isTemplateExpression(p)) continue;
+        if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isSpreadAssignment(p) || ts.isComputedPropertyName(p) || ts.isObjectLiteralExpression(p) || ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p)) continue;
+        if (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) continue;
+        if (ts.isTaggedTemplateExpression(p)) return ts.isPropertyAccessExpression(p.tag) && DB_WRITE_VERB.test(p.tag.name.text) && isDbReceiver(p.tag.expression, txParams) ? "write" : worseEnd([end(p), "unfollowed"]);
+        if (ts.isBinaryExpression(p)) {
+          if (!isAssignment(p)) continue;
+          if (p.left === u) return "elsewhere";
+          const root = rootOf(p.left);
+          return root === undefined ? "unfollowed" : worseEnd([again(identifierReads(fn, root)), end(p)]);
+        }
+        if (ts.isConditionalExpression(p)) {
+          if (p.condition === u) return "elsewhere";
+          continue;
+        }
+        if (ts.isVariableDeclaration(p) || ts.isBindingElement(p) || ts.isParameter(p)) return named(p.name);
+        if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return ts.isVariableDeclarationList(p.initializer) ? worseEnd(p.initializer.declarations.map((d) => named(d.name))) : "unfollowed";
+        if (ts.isNewExpression(p)) {
+          if (!CARRIES_VALUE_NEW.test(p.expression.getText(sf))) return "unfollowed";
+          continue;
+        }
+        if (ts.isCallExpression(p)) {
+          if (p.expression !== u) return argument(p, u);
+          // A method of the value itself: its callbacks are handed the value's parts.
+          const callbacks = p.arguments.map(unwrapExpr);
+          if (TAKES_CALLBACK.test(calleeName(p)) && callbacks.some((a) => (ts.isIdentifier(a) || ts.isPropertyAccessExpression(a)) && !CARRIES_VALUE.test(a.getText(sf)))) return "unfollowed";
+          return worseEnd([end(p), ...callbacks.flatMap((f) => (isFunctionNode(f) ? f.parameters.map((x) => named(x.name, f)) : []))]);
+        }
+        if (ts.isReturnStatement(p)) return returned(enclosingFunction(p, fn) ?? fn);
+        if (ts.isArrowFunction(p)) return returned(p);
+        return ts.isStatement(p) || ts.isCaseClause(p) || ts.isDeleteExpression(p) || ts.isVoidExpression(p) ? "elsewhere" : "unfollowed";
+      }
+    };
+    return again(reads);
+  }
+
+  private isDrizzleOperator(sf: ts.SourceFile, id: ts.Expression): boolean {
+    return ts.isIdentifier(id) && DRIZZLE_OPERATOR.test(id.text) && importOf(sf, id.text)?.spec.startsWith("drizzle-orm") === true;
   }
 
   // `supabase.auth.getUser()`, or a session reader of a namespace import (`clerk.auth()`): a method of that
@@ -4050,6 +4150,41 @@ class SafeActionReader {
   }
 }
 
+// The name an expression reads from, through members, calls and awaits.
+function rootOf(x: ts.Expression): string | undefined {
+  let e = strippedValue(x);
+  while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) || ts.isCallExpression(e)) e = strippedValue(e.expression);
+  return ts.isIdentifier(e) ? e.text : undefined;
+}
+
+function importedRoot(sf: ts.SourceFile, x: ts.Expression): boolean {
+  const root = rootOf(x);
+  const imp = root === undefined ? undefined : importOf(sf, root);
+  return imp !== undefined && !ID_GENERATOR.has(imp.spec);
+}
+
+// Whether `call` is a data write by the test that makes an action a writing one: a mutation verb on anything
+// but a built-in collection or a hash, or a database client's own write verb.
+function writeCall(call: ts.CallExpression, sf: ts.SourceFile, txParams: ReadonlySet<string>, locals: Set<string>): boolean {
+  const c = call.expression;
+  if (!ts.isPropertyAccessExpression(c)) return false;
+  if (DB_WRITE_VERB.test(c.name.text)) return isDbReceiver(c.expression, txParams);
+  return MUTATION_PATTERN.test(`.${c.name.text}(`) && !isBuiltinCollectionReceiver(c.expression, locals) && !/\bcreate(Hash|Hmac)\(/.test(c.expression.getText(sf));
+}
+
+// Every call of the chain `call` is part of: `db.from(…)`, `.update(…)` and `.eq(…)` in one statement.
+function chainOfCalls(call: ts.CallExpression): ts.CallExpression[] {
+  let top: ts.Node = skipParensUp(call);
+  while (ts.isPropertyAccessExpression(top.parent) && top.parent.expression === top && ts.isCallExpression(top.parent.parent) && top.parent.parent.expression === top.parent) top = skipParensUp(top.parent.parent);
+  const out: ts.CallExpression[] = [];
+  for (let c = top as ts.Expression; ; ) {
+    c = strippedValue(c);
+    if (ts.isCallExpression(c)) out.push(c);
+    else if (!ts.isPropertyAccessExpression(c)) return out;
+    c = c.expression;
+  }
+}
+
 const hasDefault = (name: ts.BindingName): boolean => !ts.isIdentifier(name) && name.elements.some((el) => ts.isBindingElement(el) && (el.initializer !== undefined || hasDefault(el.name)));
 
 function containsFunction(n: ts.Node): boolean {
@@ -4223,7 +4358,7 @@ function safeActionScopeNote(nextId: NextId, safeActions: SafeActionReader, sour
   const classes = [
     ...(authorization ? [`${authorization} with no deciding caller check in the action itself, whose client has middleware that may stop a caller in a way this pass cannot confirm: it does not resolve to a function in the scanned tree, stops callers on a condition not recognised as a session check, or hands the action a session that nothing in the middleware denies on`] : []),
     ...(ownerId ? [`${ownerId} that pick the row they write by a value the client sent, where the middleware may already have authorized that value, or the action compares it only with a value from the middleware that this pass could not trace to the caller's session; what the middleware checks is not followed to the row`] : []),
-    ...(input ? [`${input} that use their argument whole, so client input could not be told from what the middleware supplies, or unchecked input from input a schema accepted`] : []),
+    ...(input ? [`${input} that use their argument whole, so client input could not be told from what the middleware supplies or from input a schema accepted, or that hand unchecked client input to code this pass did not follow to a write`] : []),
     ...(output ? [`${output} that return a whole database row through an \`.outputSchema(...)\`, whose effect on the returned columns depends on the schema and the library version`] : []),
     ...(unresolved ? [`${unresolved} exported as \`.action(...)\` or \`.stateAction(...)\` whose client or callback did not resolve in the scanned tree, so no Server Action check examined them`] : []),
   ];
@@ -4327,7 +4462,8 @@ function detectServerActionAuthAndValidation(
       }
 
       // GitLab #2361: next-safe-action runs the callback only on input its schemas accepted, so only raw
-      // input no schema covers is unvalidated. The previous result of a `.stateAction` is always raw.
+      // input no schema covers is unvalidated, and only where it reaches a write. The previous result of a
+      // `.stateAction` is always raw.
       if (safe && !safe.unvalidatedInput && !safe.unreadInput) continue;
       if (!VALIDATION_PATTERN.test(text) && !gates.gateIn(VALIDATION_PATTERN, path, action.node)) {
         if (safe && !safe.unvalidatedInput) {

@@ -74,9 +74,9 @@ export interface SafeAction {
   verifiedCtx: ReadonlySet<string>;
   // The parameter is used in a way that does not tell client input from the client's `ctx`.
   opaqueInput: boolean;
-  // The callback reads raw input no schema on the chain covers.
+  // Raw input no schema on the chain covers reaches an argument of a write in the callback.
   unvalidatedInput: boolean;
-  // The callback passes its argument on whole, and no schema covers all the raw input in it.
+  // The callback hands such input, or its whole argument, to code that was not followed.
   unreadInput: boolean;
   // An `.outputSchema(...)` replaces or checks what the callback returns, depending on the version.
   outputSchema: boolean;

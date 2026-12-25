@@ -277,6 +277,9 @@ describe("a middleware call the scan cannot read may stop a caller, whatever its
     ["a constructor of a package class", before("const g = new Gate();"), 'import { Gate } from "some-package";\n'],
     ["an in-tree helper that makes such a call", before("const u = await load();"), "const load = async () => { const { userId } = await auth.protect(); return userId; };\n"],
     ["a cached in-tree session reader that throws", before("const u = await getCurrentUser();"), `const getCurrentUser = cache(async () => { const s = await getServerSession(); if (!s) throw new Error('no'); return s.user; });\n`],
+    ["a guard handed to an array method", before("roles.map(requireRole);"), 'import { requireRole } from "some-package";\n'],
+    ["a value-named method of a package object", before("const ok = policy.includes('x');"), 'import { policy } from "some-package";\n'],
+    ["an id made by a function of an unknown package", before("const id = randomUUID();"), 'import { randomUUID } from "some-package";\n'],
     ["a read that throws when it finds nothing", before("const u = await db.user.findUniqueOrThrow({ where: { id: 1 } });"), ""],
   ])("sets every action on the client aside for %s", (_name, chain, decl) => {
     const files = { "lib/c.ts": `${NSA}${decl}export const c = createSafeActionClient()${chain};\n`, "app/a.ts": two };
@@ -289,6 +292,9 @@ describe("a middleware call the scan cannot read may stop a caller, whatever its
     ["logs through an in-tree class's method", before("audit.log('x');"), "class Audit { log(m) { console.log(m); } }\nconst audit = new Audit();\n"],
     ["logs through an in-tree function", before("await log('x');"), "const log = async (m) => { console.log(m); };\n"],
     ["reads a cookie and a header", before("const store = await cookies(); const org = store.get('org'); const h = (await headers()).get('x-org');"), ""],
+    ["makes a request id", before("const id = crypto.randomUUID().slice(0, 8).toUpperCase(); const n = Math.floor(Math.random() * 10).toString();"), ""],
+    ["makes a request id with an imported generator", before("const id = `${randomUUID()}-${nanoid()}-${uuid()}`;"), 'import { randomUUID } from "node:crypto";\nimport { nanoid } from "nanoid";\nimport { v4 as uuid } from "uuid";\n'],
+    ["parses a number and joins strings", before("const n = parseInt('7', 10); const m = Number.parseFloat('1.5'); const tag = ['a', 'b'].map((x) => x.trim()).join('-');"), ""],
     ["reads a row", before("const flags = await db.flag.findMany({ where: { on: true } });"), ""],
     ["reads the session and swallows its failure", before("const s = await getServerSession().catch(() => null);"), ""],
   ])("still reports every action where the middleware only %s", (_name, chain, decl) => {
@@ -346,5 +352,66 @@ describe("raw client input is found however the callback takes its argument (Git
     expect(judged(purge("async (args, { prevResult }) => { revalidateTag(prevResult.tag); }"))).toEqual([`${AUTH} @ app/a.ts:4`]);
     expect(scan(purge("async (args) => { const { ctx } = args; revalidateTag(ctx.tag); }"))).toEqual([]);
     expect(judged(purge("async (args) => { const { parsedInput } = args; revalidateTag(parsedInput.tag); }"))).toEqual([`${AUTH} @ app/a.ts:4`]);
+  });
+});
+
+describe("raw client input is reported as unvalidated only where it reaches a write (GitLab #2361)", () => {
+  const PARSED = "await db.post.update({ where: { id: parsedInput.id }, data: { name: parsedInput.name } });";
+  // Each source of raw input, with the chain that leaves it uncovered: an input schema never covers the
+  // previous result or the bind arguments.
+  const SOURCES: [string, string, string, string][] = [
+    ["the previous result", "{ parsedInput }, { prevResult: v }", ".inputSchema(S)", "stateAction"],
+    ["raw client input", "{ parsedInput, clientInput: v }", "", "action"],
+    ["raw bind arguments", "{ parsedInput, bindArgsClientInputs: v }", ".inputSchema(S)", "action"],
+  ];
+  const run = (params: string, chain: string, method: string, body: string, head = "") => app(DENIES, `${HEAD}${head}export const go = c${chain}.${method}(async (${params}) => { ${body} });\n`);
+  const IMPORTS = 'import { track } from "some-package";\nimport { redirect } from "next/navigation";\n';
+
+  describe.each(SOURCES)("%s", (_source, params, chain, method) => {
+    const scanned = (body: string, head?: string) => run(params, chain, method, body, head);
+
+    it.each([
+      ["only returned", `${PARSED} return v;`],
+      ["only in the returned object", `${PARSED} return { before: v?.name, after: parsedInput.name };`],
+      ["only logged", `console.log("was", v); ${PARSED}`],
+      ["only tested", `if (v?.count > 3) return { error: "limit" }; ${PARSED}`],
+      ["only in a redirect", `${PARSED} redirect(\`/x/\${v.id}\`);`, IMPORTS],
+      ["only logged by a function in the tree", `note(v); ${PARSED}`, "const note = (x) => { console.log(x); };\n"],
+    ])("is silent where it is %s", (_name, body, head?: string) => {
+      expect(scan(scanned(body, head))).toEqual([]);
+    });
+
+    it.each([
+      ["written", "await db.post.create({ data: v });"],
+      ["written as one field beside parsed ones", "await db.post.create({ data: { name: parsedInput.name, note: v.note } });"],
+      ["what picks the row", 'await supabase.from("posts").update({ a: 1 }).eq("id", v.id);'],
+      ["written through constants", "const { note } = v; const data = { note: String(note).trim() }; await db.post.create({ data });"],
+      ["put in an object that is written", "const data = {}; data.note = v.note; await db.post.create({ data });"],
+      ["written item by item", "for (const item of v.items) await db.post.create({ data: item });"],
+      ["written in a callback", "await Promise.all(v.items.map((item) => db.post.create({ data: { note: item.note } })));"],
+      ["written in a transaction", "await db.$transaction(async (tx) => { await tx.post.create({ data: v }); });"],
+      ["written by a function in the module", `await save(v); ${PARSED}`, "const save = async (x) => { await db.post.create({ data: x }); };\n"],
+      ["passed to a remote procedure", 'await supabase.rpc("save", { note: v.note });'],
+    ])("is reported where it is %s", (_name, body, head?: string) => {
+      expect(judged(scanned(body, head))).toEqual([`${VALIDATION} @ app/a.ts:${head ? 4 : 3}`]);
+    });
+
+    it.each([
+      ["passed to an unread call", `track(v); ${PARSED}`, IMPORTS],
+      ["used to look up the row that is written", "const row = await db.post.findFirst({ where: { slug: v.slug } }); await db.post.delete({ where: { id: row.id } });"],
+      ["turned into the written value by an unread call", "const data = track(v); await db.post.create({ data });", IMPORTS],
+    ])("sets the action aside where it is %s", (_name, body, head?: string) => {
+      const files = scanned(body, head);
+      expect(judged(files)).toEqual([]);
+      expect(scopeOf(files).map((f) => f.evidence)).toEqual([expect.stringContaining("hand unchecked client input to code this pass did not follow")]);
+    });
+  });
+
+  it("judges each action of a module on its own, in either order", () => {
+    const lines = ["export const a1 = c.inputSchema(S).stateAction(async ({ parsedInput }, { prevResult: v }) => { " + PARSED + " return v; });", "export const a2 = c.inputSchema(S).stateAction(async ({ parsedInput }, { prevResult: v }) => { await db.post.create({ data: v }); });"];
+    for (const order of [lines, [...lines].reverse()]) {
+      const rows = scan(app(DENIES, `${HEAD}${order.join("\n")}\n`));
+      expect(rows.map((f) => f.title)).toEqual(["Server Action `a2` has no input schema validation"]);
+    }
   });
 });
