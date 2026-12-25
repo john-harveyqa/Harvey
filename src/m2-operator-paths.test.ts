@@ -18,6 +18,7 @@ import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js"
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { readRepoLayout, runMultiProjectDynamicValidation } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
+import { readRecursiveSafe } from "./fs-walk.js";
 import { routeTextRewrite, withheldPathIds } from "./pentest/app-behavior-seeds.js";
 import type { DiscoveredRoute } from "./pentest/discovery.js";
 import { createLiveStandUp } from "./pentest/live-standup.js";
@@ -356,6 +357,22 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     expect(argvsHolding(HELD_FOLDER)).toEqual([]);
   });
 
+  // GitLab #3651 — the recorder told the negative-control pass from the replays by the flag in argv, which moved into the paths file.
+  it("with recording on, the replays and the negative-control pass each write their own recording", async () => {
+    const served = await acceptingApp();
+    try {
+      realModes = ["verify"];
+      const capture = scratch("capture-");
+      vi.stubEnv("HARVEY_M2_HTTP_CAPTURE", capture);
+      const route = "export async function GET() { return Response.json([]); }\n";
+      const tree = linkedTree({ ...app("", SCRIPTS), "supabase/schema.sql": SCHEMA, "app/api/limited/route.ts": route, "harvey-controls.json": JSON.stringify({ "NO-RATE-LIMIT": "/api/limited" }) });
+      await deliver(tree);
+      expect(readRecursiveSafe(capture).sort()).toEqual(["verify-controls.json", "verify.json"]);
+    } finally {
+      served.stop();
+    }
+  });
+
   // GitLab #3653 — a confirmation that itself failed cleared the route, and no row said a route had gone unanswered.
   const childError = (): void => { throw Object.assign(new Error("Command failed"), { status: 1, stderr: "boom" }); };
   it.each([
@@ -417,16 +434,17 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
   });
 
   // A URL writes a space as %20, so the path that hung matches no route template and reaches the id encoded.
-  it("a hung route that reaches the id percent-encoded is withheld there too (GitLab #3654)", async () => {
-    const held = "zq7 held value 3654 Xm9Pq2Rt";
-    const asked = encodeURIComponent(held);
+  // A vertical bar and a percent sign are sent as written beside an encoded space, a spelling no whole-name encoding gives.
+  it.each([["a space", " "], ["a vertical bar and a space", "|"], ["a percent sign and a space", "%"]])("a hung route whose held folder has %s is withheld in the id and the location (GitLab #3654)", async (_what, mark) => {
+    const held = ["zq7 held", "value 3654 Xm9Pq2Rt"].join(mark);
+    const asked = new URL(`http://h/${held}`).pathname.slice(1);
     const served = await acceptingApp([`GET /api/coupon/${asked}`]);
     try {
       realModes = ["verify", "confirm-route"];
       const route = "export async function GET() { return Response.json([]); }\n";
       const session = 'import jwt from "jsonwebtoken";\nexport async function GET(req: Request) { return Response.json(jwt.verify(req.headers.get("authorization")!, process.env.SESSION_SECRET!)); }\n';
       const tree = linkedTree({ "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }), [`app/api/coupon/${held}/route.ts`]: route, "app/api/session/route.ts": session, ".env.example": `SESSION_SECRET="${held}"\n`, "supabase/schema.sql": SCHEMA });
-      const findings = await deliver(tree, false, [rawDigest("GET", `/api/coupon/${asked}`), rawDigest("GET", `/api/coupon/${held}`)], (audited, reversed) => supabaseStandUp(audited, reversed, { allowDestructive: true }, 1000));
+      const findings = await deliver(tree, false, [held, asked, encodeURIComponent(held), rawDigest("GET", `/api/coupon/${asked}`), rawDigest("GET", `/api/coupon/${held}`)], (audited, reversed) => supabaseStandUp(audited, reversed, { allowDestructive: true }, 1000));
       expect(findings.filter((f) => f.id.startsWith("M2-APP-ROUTE-HANG")).map((f) => f.id)).toEqual(["M2-APP-ROUTE-HANG-GET-withheld-route-1"]);
     } finally {
       served.stop();
