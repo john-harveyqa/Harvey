@@ -161,6 +161,16 @@ const callerGate: Gate = ({ taxonomy, file, sources, targetDir }) => {
   return firesAt(runAppRouter(sources.filter((s) => s.path === file), targetDir), taxonomy, file) ? importReasons(gaps) : [];
 };
 
+// GitLab #3434: an import of a declared package's subpath counts as that package, unless the check fires again with
+// it pointed at a file of the tree sitting at the same subpath.
+// `runIn` reads what the check needs from disk once: the rounds differ only in the sources held in memory.
+const lookalikeGate = (runIn: (targetDir: string) => (sources: SourceInput[]) => readonly Finding[]): Gate => ({ taxonomy, file, sources, targetDir }) => {
+  const rounds = importReader(sources, targetDir).lookalikes(sources);
+  if (rounds.length === 0) return [];
+  const run = runIn(targetDir);
+  return rounds.some((pointed) => firesAt(run(sources.map((s) => pointed.get(s.path) ?? s)), taxonomy, file)) ? [IMPORT_LOST] : [];
+};
+
 const SLOP_CHECKS: AstEngine["checks"] = {
   "M5 — Orphan TODO": OWN_SOURCE,
   "M5 — Narrating comment": OWN_SOURCE,
@@ -175,7 +185,7 @@ const SLOP_CHECKS: AstEngine["checks"] = {
   "M5 — Redundant JSDoc": OWN_SOURCE,
   "M5 — Unused parameter": OWN_SOURCE,
   "M5 — Unused import": OWN_SOURCE,
-  "M5 — Single-use helper": helperGate,
+  "M5 — Single-use helper": first(helperGate, lookalikeGate(() => (sources) => detectSlopFindings(sources))),
   "M5 — Unreachable branch": OWN_SOURCE,
 };
 
@@ -254,7 +264,11 @@ function appRouterUnchecked({ taxonomy, file, emitted, sources, targetDir, deliv
   }));
 }
 
-const runAppRouter = (sources: SourceInput[], dir: string): Finding[] => detectAppRouterFindings(sources, detectTargetFramework(dir), nonNextWorkspaces(dir), detectOrm(dir));
+const appRouterIn = (dir: string): ((sources: SourceInput[]) => Finding[]) => {
+  const [framework, spaces, orm] = [detectTargetFramework(dir), nonNextWorkspaces(dir), detectOrm(dir)];
+  return (sources) => detectAppRouterFindings(sources, framework, spaces, orm);
+};
+const runAppRouter = (sources: SourceInput[], dir: string): Finding[] => appRouterIn(dir)(sources);
 
 // Each framework's adapter reads its own markers, so a move to another silences a check with the code unchanged.
 const ADAPTER_FRAMEWORKS: readonly TargetFramework[] = ["next", "remix", "tanstack-start"];
@@ -289,9 +303,9 @@ const serverOnlyGate: Gate = (input) => {
 // finding, so a lost import makes them report more, not less; the other checks without an import gate follow none.
 const APP_ROUTER_CHECKS: AstEngine["checks"] = {
   "M9 — SPA missing root error boundary": m9Gate(spaBoundaryGate),
-  "M9 — Missing server-only guard": m9Gate(first(serverOnlyGate, clientReachGate)),
-  "M9 — Server→client data leak": m9Gate(first(otherReading, leakGate)),
-  "M9 — SSR-only API misuse": m9Gate(first(otherReading, callerGate)),
+  "M9 — Missing server-only guard": m9Gate(first(serverOnlyGate, first(clientReachGate, lookalikeGate(appRouterIn)))),
+  "M9 — Server→client data leak": m9Gate(first(otherReading, first(leakGate, lookalikeGate(appRouterIn)))),
+  "M9 — SSR-only API misuse": m9Gate(first(otherReading, first(callerGate, lookalikeGate(appRouterIn)))),
   ...Object.fromEntries([
     "M9 — * missing input validation", "M9 — Unsafe/missing cache config", "M9 — Cross-user cache bleed",
     "M9 — Data-fetching waterfall", "M9 — Accidental dynamic rendering", "M9 — Unbounded/self-calling route or edge fn",
@@ -429,8 +443,10 @@ interface ProducerGateInput {
   selected: readonly SourceInput[];
   finding: Finding;
   file: string;
-  /** The producer over other input files, with this run's context. */
-  invoke: (files: readonly SourceInput[]) => readonly Finding[];
+  /** The source files an import of this producer can be followed to. */
+  reads: ReadonlySet<string>;
+  /** The producer over other input files, with this run's context; `rewritten` also replaces them in that context. */
+  invoke: (files: readonly SourceInput[], rewritten?: ReadonlyMap<string, SourceInput>) => readonly Finding[];
   /** The checkout's product sources, tsconfig and manifests included. */
   sources: () => readonly SourceInput[];
   targetDir: string;
@@ -438,8 +454,14 @@ interface ProducerGateInput {
 type ProducerGate = (input: ProducerGateInput) => readonly string[];
 
 // GitLab #3389: `deep` for a producer that follows imports of imports, else the finding file's own.
-const producerLost = (deep: boolean): ProducerGate => ({ file, sources, targetDir }) =>
-  importReasons(importReader(sources(), targetDir).lost([file], deep).gaps);
+const producerLost = (deep: boolean): ProducerGate => ({ file, finding, selected, invoke, sources, targetDir, reads }) => {
+  const all = sources();
+  const reader = importReader(all, targetDir, reads);
+  const reasons = importReasons(reader.lost([file], deep).gaps);
+  if (reasons.length > 0) return reasons;
+  const again = reader.lookalikes(all).some((pointed) => firesAt(invoke(selected.map((s) => pointed.get(s.path) ?? s), pointed), finding.taxonomy, file));
+  return again ? [IMPORT_LOST] : [];
+};
 
 // These two resolve from their own input, which holds no tsconfig or manifest: beside a lost import, read the
 // finding's file with its imports placed as the checkout's configuration places them.

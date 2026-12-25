@@ -13,14 +13,56 @@ import { SOURCE_FILE } from "../detectors/load-sources.js";
 import { findEntriesNamed, readCitedTextInside } from "../fs-walk.js";
 import { parseJsonObject } from "../workspaces.js";
 
-// Specifiers no file in the tree answers to: a URL-like scheme, a framework's virtual module, an asset.
-const NEVER_A_MODULE = /^(?:[a-z][\w+.-]*:|\$(?:app|env|service-worker)(?:\/|$)|(?:server-only|client-only)$)|\?|\.(?:css|scss|sass|less|styl|svg|png|jpe?g|gif|webp|avif|ico|bmp|mp[34]|webm|woff2?|ttf|otf|eot|json|md|mdx|txt|html|wasm|ya?ml|toml|graphql|gql|sql|vue|svelte|astro)$/i;
+// Specifiers no file in the tree answers to: a runtime's or bundler's own scheme, a framework's virtual module, an asset.
+// Any other `name:` prefix may be a path alias, so it is not listed (GitLab #3434).
+const NEVER_A_MODULE = /^(?:(?:https?|data|virtual|astro|cloudflare|bun|npm|jsr|workerd):|\$(?:app|env|service-worker)(?:\/|$)|(?:server-only|client-only)$)/i;
+// Read without the query: `./icon.svg?react` is an asset, `./key?raw` is a module the check does not follow.
+const ASSET = /\.(?:css|scss|sass|less|styl|svg|png|jpe?g|gif|webp|avif|ico|bmp|mp[34]|webm|woff2?|ttf|otf|eot|json|md|mdx|txt|html|wasm|ya?ml|toml|graphql|gql|sql|vue|svelte|astro)$/i;
 // Build output a checkout need not hold.
 const GENERATED = /(?<=^|\/)(?:generated|__generated__|\.prisma|\.next|\.svelte-kit)(?=\/|$)/g;
 // The extensions resolveImport tries, to find a source file that shares a Node built-in's name.
 const MODULE_EXTS = ["tsx", "ts", "jsx", "js", "mjs", "cjs", "mts", "cts"];
 // A bound on what one probe or lockfile read holds; a larger file counts as not there.
 const PROBE_MAX_BYTES = 32 * 1024 * 1024;
+const bare = (specifier: string): string => specifier.split("?", 1)[0]!;
+
+/** The names an import takes from its module; undefined when it takes the module whole. */
+function importedNames(literal: ts.StringLiteralLike): string[] | undefined {
+  const node = literal.parent;
+  if (ts.isExportDeclaration(node)) return node.exportClause && ts.isNamedExports(node.exportClause) ? node.exportClause.elements.map((e) => (e.propertyName ?? e.name).text) : undefined;
+  if (!ts.isImportDeclaration(node) || !node.importClause) return undefined;
+  const { name, namedBindings } = node.importClause;
+  if (namedBindings && !ts.isNamedImports(namedBindings)) return undefined;
+  return [...(name ? ["default"] : []), ...(namedBindings?.elements.map((e) => (e.propertyName ?? e.name).text) ?? [])];
+}
+
+/**
+ * The names the module itself defines and exports; "any" when its statements do not list them (CommonJS, `export *`
+ * from the tree). A name it only destructures from a call or passes on from a package defines nothing to read there.
+ */
+function definedNames(sf: ts.SourceFile, inTree: (specifier: string) => boolean): ReadonlySet<string> | "any" {
+  if (sf.text.includes("module.exports") || sf.text.includes("exports.")) return "any";
+  const names = new Set<string>();
+  for (const statement of sf.statements) {
+    if (ts.isExportAssignment(statement)) names.add("default");
+    else if (ts.isExportDeclaration(statement)) {
+      const from = statement.moduleSpecifier;
+      if (from && ts.isStringLiteral(from) && !inTree(from.text)) continue;
+      const clause = statement.exportClause;
+      if (!clause) return "any";
+      for (const e of ts.isNamedExports(clause) ? clause.elements : [clause]) names.add(e.name.text);
+    } else if (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+      if (ts.getModifiers(statement)!.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) names.add("default");
+      const declared = ts.isVariableStatement(statement) ? statement.declarationList.declarations.map((d) => d.name) : [(statement as ts.DeclarationStatement).name];
+      for (const name of declared) if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) names.add(name.text);
+    }
+  }
+  return names;
+}
+
+// The most files one subpath is read as, one re-run of the check each.
+const LOOKALIKE_ROUNDS = 8;
+
 // A dependency version that names a directory in the tree rather than a registry release.
 const LOCAL_VERSION = /^(?:workspace|file|link|portal):/;
 // The same, or `*`, which a workspace tree also writes for a member.
@@ -229,7 +271,8 @@ function registryEvidence(targetDir: string): (from: string, name: string) => bo
 /** Why the check's resolver has no file for an import: none answers it, or one does that this check does not read. */
 export type ImportGap = "absent" | "unread";
 
-export function importReader(files: readonly SourceInput[], targetDir: string) {
+/** `reads`: the source files the check selected, when it reads fewer than `files` (GitLab #3434). */
+export function importReader(files: readonly SourceInput[], targetDir: string, reads?: ReadonlySet<string>) {
   const texts = new Map(files.map((f) => [f.path, f.text]));
   const paths = new Set(texts.keys());
   const aliases = collectPathAliases([...files]);
@@ -260,15 +303,25 @@ export function importReader(files: readonly SourceInput[], targetDir: string) {
     }
     return declared.names.has(name) && (!declared.workspace || fromRegistry(from, name));
   };
-  const classify = (from: string, specifier: string): ImportGap | undefined => {
-    if (resolve(from, specifier) !== undefined || NEVER_A_MODULE.test(specifier)) return undefined;
+  // Whether a configured alias places `specifier` in the tree. The built-in `@/` fallback declares nothing, and a
+  // baseUrl places a bare name only where its first folder is there.
+  const mapped = (from: string, specifier: string): boolean =>
+    own(from).some((a) => {
+      if (a.kind !== "base-url") return a.kind !== "fallback" && specifier.startsWith(a.prefix);
+      const first = `${posix.join(a.baseDir, specifier.split("/")[0]!)}/`;
+      return [...paths].some((path) => path.startsWith(first));
+    });
+  const classify = (from: string, literal: ts.StringLiteralLike): ImportGap | undefined => {
+    const specifier = literal.text;
+    if (NEVER_A_MODULE.test(specifier) || ASSET.test(bare(specifier)) || (specifier.startsWith("node:") && isBuiltin(specifier))) return undefined;
     const dotted = specifier.startsWith(".");
     const beside = posix.join(posix.dirname(from), specifier);
     // A specifier climbing out of the checkout is not probed: nothing outside it is part of the audit.
     if (dotted && (beside === ".." || beside.startsWith("../"))) return "absent";
     if (resolveImport(from, specifier, onDisk, own(from)) !== undefined) return "unread";
     const generated = specifier.match(GENERATED);
-    if (generated && entries(generated, ["node_modules", ".git"])?.length === 0) return undefined;
+    // Only a path the configuration still places, or a relative one, shows the folder is missing build output.
+    if (generated && (dotted || mapped(from, specifier)) && entries(generated, ["node_modules", ".git"])?.length === 0) return undefined;
     if (dotted) return "absent";
     if (isBuiltin(specifier)) {
       const name = specifier.split("/")[0]!;
@@ -278,9 +331,9 @@ export function importReader(files: readonly SourceInput[], targetDir: string) {
     return isExternal(from, packageOf(specifier)) ? undefined : "absent";
   };
   // A probe that fails (a name too long for the file system, a NUL, no permission) proves nothing, so the import is lost.
-  const gap = (from: string, specifier: string): ImportGap | undefined => {
+  const gap = (from: string, literal: ts.StringLiteralLike): ImportGap | undefined => {
     try {
-      return classify(from, specifier);
+      return classify(from, literal);
     } catch {
       return "absent";
     }
@@ -289,9 +342,73 @@ export function importReader(files: readonly SourceInput[], targetDir: string) {
     const text = texts.get(path);
     return text === undefined || !SOURCE_FILE.test(path) ? [] : valueSpecifiers(parse(path, text));
   };
+  // The tree's source files by the last segment of each way a subpath can name them, built once for every import.
+  let index: Map<string, { path: string; stems: string[] }[]> | undefined;
+  const found = new Map<string, string[]>();
+  const atSubpath = (subpath: string): string[] => {
+    if (!index) {
+      index = new Map();
+      for (const path of paths) {
+        if (!SOURCE_FILE.test(path)) continue;
+        const stem = path.replace(SOURCE_FILE, "").replace(/\.d$/, "");
+        const entry = { path, stems: [stem, stem.replace(/\/index$/, "")] };
+        for (const key of new Set(entry.stems.map((s) => s.slice(s.lastIndexOf("/") + 1)))) index.set(key, [...(index.get(key) ?? []), entry]);
+      }
+    }
+    let held = found.get(subpath);
+    if (!held) {
+      held = (index.get(subpath.slice(subpath.lastIndexOf("/") + 1)) ?? []).filter((e) => e.stems.some((s) => s === subpath || s.endsWith(`/${subpath}`))).map((e) => e.path);
+      found.set(subpath, held);
+    }
+    return held;
+  };
+  // Read once a file: every import of every finding's subpath asks about the same few.
+  const definitions = new Map<string, ReadonlySet<string> | "any">();
+  /** Whether the file at `path` defines one of the names taken from it (any name, when it is taken whole). */
+  const defines = (path: string, wanted: readonly string[] | undefined): boolean => {
+    let names = definitions.get(path);
+    if (!names) {
+      names = definedNames(parse(path, texts.get(path)!), (next) => resolve(path, next) !== undefined);
+      definitions.set(path, names);
+    }
+    if (names === "any") return true;
+    return wanted === undefined ? names.size > 0 : wanted.some((name) => names.has(name));
+  };
+  // A declared package's subpath is also what a lost alias of the same first name looks like. These are the files of
+  // the tree it could then have named.
+  const candidates = (from: string, literal: ts.StringLiteralLike): string[] => {
+    const specifier = literal.text;
+    const name = packageOf(specifier);
+    const subpath = specifier.slice(name.length + 1);
+    if (!subpath || specifier.startsWith(".") || bare(specifier) !== specifier || resolve(from, specifier) !== undefined) return [];
+    if (NEVER_A_MODULE.test(specifier) || ASSET.test(specifier) || isBuiltin(specifier)) return [];
+    try {
+      if (!isExternal(from, name)) return [];
+    } catch {
+      return [];
+    }
+    const wanted = importedNames(literal);
+    return atSubpath(subpath).filter((path) => path !== from && defines(path, wanted));
+  };
   return {
     resolve,
     specifiers,
+    /**
+     * The files of `files` with each such import pointed at a file of the tree, one rewriting for each file it could
+     * name. A check that fires again under one of them has not been shown a fix (GitLab #3434).
+     */
+    lookalikes(sources: readonly SourceInput[]): Map<string, SourceInput>[] {
+      const doubts = sources.flatMap((file) => {
+        const pointed = specifiers(file.path).map((literal) => ({ literal, at: candidates(file.path, literal) })).filter((p) => p.at.length > 0);
+        return pointed.length > 0 ? [{ file, pointed }] : [];
+      });
+      const rounds = Math.min(LOOKALIKE_ROUNDS, Math.max(0, ...doubts.flatMap((d) => d.pointed.map((p) => p.at.length))));
+      return Array.from({ length: rounds }, (_, round) =>
+        new Map(doubts.map(({ file, pointed }) => {
+          const to = new Map(pointed.map((p) => [p.literal, relativeSpecifier(file.path, p.at[Math.min(round, p.at.length - 1)]!)]));
+          return [file.path, repoint(file, [...to.keys()], (literal) => to.get(literal))] as const;
+        })));
+    },
     /** Each file among `roots` (and, when `deep`, every file they import) with the imports no file answers. */
     lost(roots: Iterable<string>, deep: boolean): { at: Map<string, ts.StringLiteralLike[]>; gaps: Set<ImportGap> } {
       const at = new Map<string, ts.StringLiteralLike[]>();
@@ -301,12 +418,13 @@ export function importReader(files: readonly SourceInput[], targetDir: string) {
       for (let path = queue.pop(); path !== undefined; path = queue.pop()) {
         for (const literal of specifiers(path)) {
           const target = resolve(path, literal.text);
-          if (target === undefined) {
-            const why = gap(path, literal.text);
-            if (why === undefined) continue;
+          // The check follows only targets among the files it selected, wherever else they resolve.
+          const unselected = target !== undefined && reads !== undefined && SOURCE_FILE.test(target) && !reads.has(target);
+          const why = target === undefined ? gap(path, literal) : unselected ? "unread" : undefined;
+          if (why !== undefined) {
             gaps.add(why);
             at.set(path, [...(at.get(path) ?? []), literal]);
-          } else if (deep && !seen.has(target)) {
+          } else if (target !== undefined && deep && !seen.has(target)) {
             seen.add(target);
             queue.push(target);
           }

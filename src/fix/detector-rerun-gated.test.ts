@@ -3,7 +3,7 @@
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
@@ -12,12 +12,18 @@ import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPerfCodeFindings, nextVersionSettled } from "../detectors/perf-code.js";
 import type { Finding } from "../findings.js";
-import type { TargetFramework } from "../scan/framework-detect.js";
+import { nonNextWorkspaces, type TargetFramework } from "../scan/framework-detect.js";
 import { MECHANICAL_DETECTORS } from "../scan/mechanical-detector-registry.js";
 import { ProducerReplay, rerunDetector } from "./detector-rerun.js";
 import { runGate, type GateStatus } from "./gate.js";
 import { importReader } from "./rerun-imports.js";
 import { AST_ENGINES, PRODUCER_GATES, rerunOwner } from "./rerun-engines.js";
+
+// Passed through, to count the disk reads one gate makes.
+vi.mock("../scan/framework-detect.js", async (original) => {
+  const real = await original<typeof import("../scan/framework-detect.js")>();
+  return { ...real, nonNextWorkspaces: vi.fn(real.nonNextWorkspaces) };
+});
 
 const created: string[] = [];
 afterEach(() => {
@@ -689,7 +695,7 @@ describe("the lost-import filter withholds on doubt (#3389)", () => {
     expect(await statuses(raisedOn(raised, KEYED), [raised, lost])).toEqual(["persistent", "unverifiable"]);
   });
 
-  it.each([["a generated folder the tree does not hold", "~/generated/client"], ["a node: built-in", "node:constants"], ["a built-in no file is named for", "constants"]])("closes a real fix beside an import of %s", async (_name, specifier) => {
+  it.each([["a generated folder the tree does not hold", "./generated/client"], ["a node: built-in", "node:constants"], ["a built-in no file is named for", "constants"]])("closes a real fix beside an import of %s", async (_name, specifier) => {
     const fixed = under(noPaths, { "src/c.ts": `import x from ${JSON.stringify(specifier)};\n${keyed["src/c.ts"]!.replace('"~/key"', '"./key"')}`, "src/key.ts": cleanKey });
     expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
   });
@@ -804,5 +810,165 @@ describe("every replayed producer that reads a framework, a manifest or import a
   it("decides each one, and names no producer that reads none", () => {
     expect(reading).toContain("handrolled-indicators");
     expect(Object.keys(PRODUCER_GATES).sort()).toEqual([...reading].sort());
+  });
+});
+
+// GitLab #3434: the defect is still there, and its module sits where the check does not read it.
+describe("a module moved where the check does not read it is not a fix (#3434)", () => {
+  interface Follower {
+    check: string;
+    taxonomy: string;
+    importer: string;
+    /** The importer, importing the module by `from`. */
+    code: (from: string) => string;
+    module: string;
+    body: string;
+    extra?: Files;
+    /** These two resolve from their own input, which holds no tsconfig: only the `@/` fallback or a relative path. */
+    ownResolver?: boolean;
+  }
+  const followers: Follower[] = [
+    { check: "service-role literal", taxonomy: KEYED, importer: "src/c.ts", code: (from) => keyed["src/c.ts"]!.replace("~/key", from), module: "src/key.ts", body: keyed["src/key.ts"]! },
+    { check: "SSRF wrapper", taxonomy: "M1 — SSRF via an uncurated cross-file fetch wrapper", importer: "pages/api/x.ts", code: (from) => ssrf["pages/api/x.ts"]!.replace("@/lib/get", from), module: "lib/get.ts", body: fetcher, ownResolver: true },
+    { check: "BOLA across a module", taxonomy: "Object-level authorization gap across a module boundary", importer: "pages/api/o.js", code: (from) => orders["pages/api/o.js"]!.replace("@/lib/repo", from), module: "lib/repo.js", body: repo, ownResolver: true },
+    { check: "sole middleware", taxonomy: "Middleware is the sole authorization layer for a privileged route", importer: "app/admin/page.tsx", code: (from) => metricsPage("").replace("~/lib/admin", from), module: "src/lib/admin.ts", body: metrics["src/lib/admin.ts"]!, extra: { "middleware.ts": middleware } },
+    { check: "admin route", taxonomy: "Unauthenticated debug/admin route", importer: "app/api/admin/users/route.ts", code: (from) => adminRoute.replace("~/auth/stub", from), module: "src/noop/stub.ts", body: "export const authz = { requireAdmin(_r: Request) {} };\n" },
+    { check: "server-to-client leak", taxonomy: LEAK, importer: "app/page.tsx", code: (from) => leakPage.replace("~/view", from), module: "src/view.tsx", body: view },
+  ];
+
+  const folderOf = (f: Follower): string => posix.dirname(f.module);
+  const nameOf = (f: Follower): string => posix.basename(f.module).replace(/\.\w+$/, "");
+  const extOf = (f: Follower): string => posix.extname(f.module);
+  const working = (f: Follower): string => (f.ownResolver ? `@/lib/${nameOf(f)}` : f.check === "admin route" ? "~/auth/stub" : `~/${nameOf(f)}`);
+  const aliasing = (f: Follower, key: string): string => paths({ [`${key}/*`]: [`${folderOf(f)}/*`] });
+  const workingConfig = (f: Follower): string => (f.ownResolver ? noPaths : aliasing(f, f.check === "admin route" ? "~/auth" : "~"));
+  const relativeTo = (f: Follower, target: string): string => {
+    const path = posix.relative(posix.dirname(f.importer), target);
+    return path.startsWith(".") ? path : `./${path}`;
+  };
+  const at = (f: Follower, config: string, from: string, module: string): Files => under(config, { [f.importer]: f.code(from), [module]: f.body, ...f.extra });
+
+  type Shape = [string, (f: Follower) => { raised: Files; moved: Files }, string, Follower[]];
+  const renamed = (ext: string): Shape[1] => (f) => ({ raised: at(f, workingConfig(f), working(f), f.module), moved: at(f, workingConfig(f), working(f), f.module.replace(/\.\w+$/, ext)) });
+  const relocated = (folder: string, suffix: (f: Follower) => string): Shape[1] => (f) => {
+    // The folders the guard is judged by stay in the path, so the moved module is the same one.
+    const target = `${folder}/${working(f).replace(/^(?:~|@)\//, "")}`;
+    return { raised: at(f, workingConfig(f), working(f), f.module), moved: at(f, workingConfig(f), `${relativeTo(f, target)}${suffix(f)}`, `${target}${extOf(f)}`) };
+  };
+  /** An alias `key` the finding is raised under, then gone from the configuration with the code unchanged. */
+  const lostAlias = (key: (f: Follower) => string): Shape[1] => (f) => {
+    const from = `${key(f)}/${nameOf(f)}`;
+    return { raised: at(f, aliasing(f, key(f)), from, f.module), moved: at(f, noPaths, from, f.module) };
+  };
+  const auth = (f: Follower): string => (f.check === "admin route" ? "/auth" : "");
+
+  const configured = followers.filter((f) => !f.ownResolver);
+
+  const shapes: Shape[] = [
+    ["renamed to .mts", renamed(".mts"), IMPORT_UNREAD, followers],
+    ["renamed to .cts", renamed(".cts"), IMPORT_UNREAD, followers],
+    ["moved to dist", relocated("dist", () => ""), IMPORT_UNREAD, followers],
+    ["under node_modules by a relative path with its extension", relocated("node_modules/moved", extOf), IMPORT_UNREAD, followers],
+    ["imported with a query suffix", (f) => ({ raised: at(f, workingConfig(f), working(f), f.module), moved: at(f, workingConfig(f), `${working(f)}?v=2`, f.module) }), IMPORT_LOST, followers],
+    ["behind a lost alias that looks like a URL scheme", lostAlias((f) => `lib:${auth(f)}`), IMPORT_LOST, configured],
+    ["behind a lost alias path holding a generated folder", lostAlias((f) => `~${auth(f)}/generated`), IMPORT_LOST, configured],
+    ["behind a lost alias whose first segment is a declared dependency", lostAlias((f) => `zod${auth(f)}`), IMPORT_LOST, configured],
+  ];
+
+  it.each(shapes)("%s: withheld by every check that follows the import", async (_name, shape, reason, checks) => {
+    const got: Record<string, string> = {};
+    const want: Record<string, string> = {};
+    for (const follower of checks) {
+      const { raised, moved: after } = shape(follower);
+      const found = raisedOn(raised, follower.taxonomy);
+      expect(found, `${follower.check} is not raised before the move`).toBeDefined();
+      const [before] = await statuses(found, [raised]);
+      const row = await judged(found, after);
+      got[follower.check] = `${before}, ${row.status}${row.status === "unverifiable" && ![IMPORT_LOST, IMPORT_UNREAD].some((r) => row.detail.includes(r)) ? ` (${row.detail})` : ""}`;
+      // An engine that reads the moved file itself still reports the defect.
+      want[follower.check] = row.status === "persistent" ? "persistent, persistent" : "persistent, unverifiable";
+      if (row.status === "unverifiable") expect.soft(row.detail, follower.check).toContain(reason);
+    }
+    expect(got).toEqual(want);
+  });
+
+  // The other direction: these name nothing the check fails to read, so a real fix still closes.
+  it.each<[string, string, Files]>([
+    ["a generated client a configured alias places", 'import { db } from "~/generated/client";', {}],
+    ["a generated client at a relative path", 'import { db } from "./generated/client";', {}],
+    ["a package subpath beside a file of that name with other exports", 'import { NextResponse } from "next/server";', { "src/utils/server.ts": "export const createClient = 1;\n" }],
+    ["a package subpath beside a default export it does not take", 'import { NextResponse } from "next/server";', { "src/server.ts": "export default function start() {}\n" }],
+    ["an asset with a query suffix", 'import Logo from "./logo.svg?react";', {}],
+    ["a runtime's own scheme", 'import { z } from "npm:zod@3";', {}],
+    ["the project's package.json", 'import pkg from "../package.json";', {}],
+  ])("closes a real fix beside %s", async (_name, line, extra) => {
+    const fixed = under(tilde, { "src/c.ts": `${line}\n${keyed["src/c.ts"]!.replace("~/key", "./key")}`, "src/key.ts": cleanKey, ...extra });
+    expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
+  });
+
+  // A tree file at a declared package's subpath only raises the question: the check decides.
+  const fixedRoute = (line: string): string => `${line}\n${keyed["src/c.ts"]!.replace("~/key", "./key")}`;
+  const nextIntl = 'import { createNavigation } from "next-intl/navigation";\nimport { routing } from "./routing";\nexport const { Link, redirect, usePathname } = createNavigation(routing);\n';
+  it.each<[string, string, Files]>([
+    ["next/navigation beside a destructured i18n/navigation.ts", 'import { notFound, redirect } from "next/navigation";', { "src/i18n/navigation.ts": nextIntl }],
+    ["next/link beside a default-exporting link.tsx", 'import Link from "next/link";', { "src/components/link.tsx": 'export default function Link() { return <a /> }\n' }],
+    ["a package subpath beside a file exporting the same name", 'import { NextResponse } from "next/server";', { "src/utils/server.ts": "export const NextResponse = 1;\n" }],
+  ])("closes a real fix beside %s", async (_name, line, extra) => {
+    const fixed = under(tilde, { "src/c.ts": fixedRoute(line), "src/key.ts": cleanKey, ...extra });
+    expect(await statuses(raisedOn(under(tilde, keyed), KEYED), [fixed])).toEqual(["resolved"]);
+  });
+
+  it("closes a sole-middleware repair that redirects through next/navigation beside an i18n/navigation.ts", async () => {
+    const repaired = metricsPage('if (!(await getServerSession())) redirect("/login");').replace("\n", '\nimport { redirect } from "next/navigation";\n');
+    const taxonomy = "Middleware is the sole authorization layer for a privileged route";
+    const found = raisedOn(under(tilde, metrics), taxonomy);
+    expect(await statuses(found, [under(tilde, metrics), under(tilde, { ...metrics, "app/admin/page.tsx": repaired, "src/i18n/navigation.ts": nextIntl })])).toEqual(["persistent", "resolved"]);
+  });
+
+  it("withholds when a later file at the subpath is the one holding the defect", async () => {
+    const raised = under(paths({ "zod/*": ["src/*"] }), { ...keyed, "src/c.ts": keyed["src/c.ts"]!.replace("~/key", "zod/key") });
+    const found = raisedOn(raised, KEYED);
+    const lost = under(noPaths, { "a/key.ts": cleanKey, "src/c.ts": raised["src/c.ts"]!, "src/key.ts": keyed["src/key.ts"]! });
+    expect((await judged(found, lost)).detail).toContain(IMPORT_LOST);
+  });
+
+  it("finds the files at a subpath once, not by reading every path for every import", () => {
+    const dir = tree({
+      "package.json": pkg({ next: "14.2.0" }),
+      ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`src/f${i}.ts`, 'import Link from "next/link";\nimport { redirect } from "next/navigation";\n'])),
+    });
+    const loaded = loadSources(dir);
+    const reader = importReader(loaded, dir);
+    const compared = vi.spyOn(String.prototype, "endsWith");
+    expect(reader.lookalikes(loaded)).toEqual([]);
+    expect(compared.mock.calls.length).toBeLessThan(loaded.length * 5);
+    compared.mockRestore();
+  });
+
+  it("reads each file at a subpath once, however many imports ask", () => {
+    const files = (dir: string, count: number, text: string): Files => Object.fromEntries(Array.from({ length: count }, (_, i) => [`src/${dir}${i}/link.tsx`, text]));
+    const dir = tree({
+      "package.json": pkg({ next: "14.2.0" }),
+      ...files("at", 10, "export default function Link() { return null }\n"),
+      ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/use${i}.ts`, 'import Link from "next/link";\n'])),
+    });
+    const loaded = loadSources(dir);
+    const reader = importReader(loaded, dir);
+    const read = vi.spyOn(String.prototype, "includes");
+    expect(reader.lookalikes(loaded)).toHaveLength(8);
+    expect(read.mock.calls.filter(([text]) => text === "module.exports").length).toBeLessThanOrEqual(10);
+    read.mockRestore();
+  });
+
+  it("asks the disk for the workspaces no more often with four files at a subpath than with one", async () => {
+    const found = raisedOn(under(tilde, { "app/page.tsx": leakPage, "src/view.tsx": view }), LEAK);
+    const reads = async (count: number): Promise<number> => {
+      const links = Object.fromEntries(Array.from({ length: count }, (_, i) => [`src/at${i}/link.tsx`, "export default function Link() { return null }\n"]));
+      const fixed = tree(under(tilde, { "app/page.tsx": `import Link from "next/link";\n${projected}`, "src/view.tsx": view, ...links }));
+      vi.mocked(nonNextWorkspaces).mockClear();
+      expect((await runGate([found], fixed)).results[0]!.status).toBe("resolved");
+      return vi.mocked(nonNextWorkspaces).mock.calls.length;
+    };
+    expect(await reads(4)).toBe(await reads(1));
   });
 });

@@ -23,6 +23,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Finding } from "../findings.js";
 import { loadValidatedSemgrepRegistryInput, materializeSemgrepRegistryExecution, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import ts from "typescript";
+import { buildImportGraphFromSources } from "../detectors/app-router.js";
 import { parseFresh, type SourceInput } from "../detectors/common.js";
 import { isGeneratedSource, loadSources, NON_PRODUCT, SOURCE_FILE } from "../detectors/load-sources.js";
 import { pythonCode, pythonLexicalProblem } from "../detectors/m8-vacuous-assertion.js";
@@ -274,6 +275,8 @@ interface ProducerRun {
   findings: Finding[];
   selected: readonly SourceInput[];
   examined: ReadonlySet<string>;
+  /** The selected files an import can be followed to: the context's product JS/TS sources, where the import graph lives. */
+  reads: ReadonlySet<string>;
   unexamined: ReadonlyMap<string, string>;
 }
 
@@ -298,6 +301,8 @@ export class ProducerReplay {
     const context = (this.#context ??= new MechanicalScanContext(this.#targetDir));
     const run = context.withAstCache((): ProducerRun => {
       const selected = producer.applicableFiles.select(context);
+      const followable = new Set(context.sourceFiles.map((f) => f.path));
+      const reads = new Set(selected.map((f) => f.path).filter((path) => followable.has(path)));
       let findings: Finding[];
       try {
         findings = producer.invoke(context, selected);
@@ -306,18 +311,29 @@ export class ProducerReplay {
         // none of its files, so each is unexamined and no finding of it can be scored fixed.
         if (!isStackOverflow(error)) throw error;
         const why = `producer ${producer.id} overflowed the call stack while walking its files on this run (GitLab #2020), so it judged none of them`;
-        return { findings: [], selected, examined: new Set<string>(), unexamined: new Map(selected.map((f) => [f.path, why] as const)) };
+        return { findings: [], selected, reads, examined: new Set<string>(), unexamined: new Map(selected.map((f) => [f.path, why] as const)) };
       }
-      return { findings, selected, examined: new Set(selected.map((f) => f.path)), unexamined: PRODUCER_UNEXAMINED[producer.id]?.(context, selected, findings) ?? new Map() };
+      return { findings, selected, reads, examined: new Set(selected.map((f) => f.path)), unexamined: PRODUCER_UNEXAMINED[producer.id]?.(context, selected, findings) ?? new Map() };
     });
     this.#runs.set(producer.id, run);
     return run;
   }
 
-  /** The producer over other input files, sharing this run's context. */
-  invoke(producer: MechanicalDetectorDefinition, files: readonly SourceInput[]): Finding[] {
+  /**
+   * The producer over other input files, sharing this run's context. With `rewritten`, the context's source list and
+   * import graph hold those files in place of the ones on disk.
+   */
+  invoke(producer: MechanicalDetectorDefinition, files: readonly SourceInput[], rewritten?: ReadonlyMap<string, SourceInput>): Finding[] {
     const context = (this.#context ??= new MechanicalScanContext(this.#targetDir));
-    return context.withAstCache(() => producer.invoke(context, [...files]));
+    return context.withAstCache(() => {
+      if (rewritten === undefined) return producer.invoke(context, [...files]);
+      const swap = (list: readonly SourceInput[]): SourceInput[] => list.map((f) => rewritten.get(f.path) ?? f);
+      const view = Object.create(context, {
+        sourceFiles: { value: swap(context.sourceFiles) },
+        importGraph: { value: buildImportGraphFromSources(swap(context.envSourceFiles), [...context.pathAliases]) },
+      }) as MechanicalScanContext;
+      return producer.invoke(view, [...files]);
+    });
   }
 
   dispose(): void {
@@ -405,7 +421,7 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
   if (owner.kind === "producer") {
     const replay = options.replay ?? new ProducerReplay(targetDir);
     try {
-      const { findings, selected, examined, unexamined } = replay.run(owner.producer);
+      const { findings, selected, reads, examined, unexamined } = replay.run(owner.producer);
       const hits = findings.filter((f) => fileOfLocation(f.location) === file && f.taxonomy === finding.taxonomy);
       if (hits.length > 0) return { detectorId: finding.taxonomy, fired: true, output: `still firing at ${hits.map((h) => h.location).join(", ")}` };
       const m1 = owner.producer.module === "M1";
@@ -423,7 +439,7 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
       if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
       const gate = PRODUCER_GATES[owner.producer.id];
       const gated = typeof gate === "function"
-        ? gate({ selected, finding, file, targetDir, invoke: (files) => replay.invoke(owner.producer, files), sources: () => (sources ?? loadSources(targetDir)).filter((f) => !NON_PRODUCT.test(f.path)) })
+        ? gate({ selected, reads, finding, file, targetDir, invoke: (files, rewritten) => replay.invoke(owner.producer, files, rewritten), sources: () => (sources ?? loadSources(targetDir)).filter((f) => !NON_PRODUCT.test(f.path)) })
         : [];
       if (gated.length > 0) return unverifiable(didNotJudge(finding, `producer ${owner.producer.id}`, file, gated));
       const moved = possibleMoves(findings, finding, file, options.delivered ?? [finding], m1);
