@@ -567,10 +567,166 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "opts.getRawInput()": `async (opts) => { const raw = await opts.getRawInput(); if (!opts.ctx.session.user.projects.includes(raw.projectId)) ${T3}; return opts.next(); }`,
       "schema.safeParse(opts.rawInput)": `async (opts) => { const parsed = schema.safeParse(opts.rawInput); if (!opts.ctx.session.user.projects.includes(parsed.data.projectId)) ${T3}; return opts.next(); }`,
       "rawInput as {...}": `async ({ ctx, rawInput, next }) => { const { projectId } = rawInput as { projectId: string }; if (!ctx.session.user.projects.includes(projectId)) ${T3}; return next(); }`,
-      "a helper handed both": `${P3} if (!(await isMember(ctx.session.user.id, input.projectId))) ${T3}; ${E3}`,
       "a where object through a const": `${P3} const where = { projectId: input.projectId, userId: ctx.session.user.id }; const m = await ctx.prisma.member.findFirst({ where }); if (!m) ${T3}; ${E3}`,
     };
     for (const [name, mw] of Object.entries(rows)) expect.soft(scan(procedureWith(mw)), name).toBe(0);
+  });
+
+  // GitLab #2214: a condition is judged whole, a coerced read keeps its own kind, and a helper counts
+  // by its body. `gate` is a middleware on the procedure, `helpers` the rest of its module.
+  const gate = (mw: string, helpers = "", more: Record<string, string> = {}) => ({ "src/server/trpc.ts": `${helpers}\n${TRPC}const mw = t.middleware(${mw});\nexport const protectedProjectProcedure = t.procedure.use(mw);\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`), ...more });
+  const deny = (condition: string, pre = "") => `${P3} ${pre} if (${condition}) ${T3}; ${E3}`;
+  const MEMBER = "ctx.session.user.projectIds.includes(input.projectId)";
+  const INDEX = "ctx.session.user.projectIds.indexOf(input.projectId)";
+  const both = (reports: Record<string, ReturnType<typeof gate>>, clears: Record<string, ReturnType<typeof gate>>) => {
+    for (const [name, files] of Object.entries(reports)) expect.soft(unverified(files), `reports: ${name}`).toBe(1);
+    for (const [name, files] of Object.entries(clears)) expect.soft(scan(files), `clears: ${name}`).toBe(0);
+  };
+
+  it("credits an && deny only when both sides deny every non-member (GitLab #2214)", () => {
+    both({
+      "the issue's row, a flag the caller sends": gate(deny(`!${MEMBER} && input.force`)),
+      "the flag first": gate(deny(`input.force && !${MEMBER}`)),
+      "the conjunction through a const": gate(deny("denied", `const denied = !${MEMBER} && input.force;`)),
+      "a negated ||": gate(deny(`!(${MEMBER} || input.force)`)),
+      "two memberships of different keys": gate(deny(`!${MEMBER} && !ctx.session.user.orgIds.includes(input.orgId)`)),
+      "an && inside an ||": gate(deny(`(!${MEMBER} && input.force) || input.other`)),
+      "an index conjunct": gate(deny(`${INDEX} === -1 && input.force`)),
+    }, {
+      "the membership alone": gate(deny(`!${MEMBER}`)),
+      "an || beside it": gate(deny(`!${MEMBER} || input.force`)),
+      "an || through a const": gate(deny("denied", `const denied = input.force || !${MEMBER};`)),
+      "a negated &&": gate(deny(`!(${MEMBER} && input.confirmed)`)),
+      "two memberships of the same key": gate(deny(`!${MEMBER} && !ctx.session.user.guestProjectIds.includes(input.projectId)`)),
+    });
+  });
+
+  // Langfuse's organization middleware (web/src/server/api/trpc.ts @ 0ca8994) lets a platform
+  // administrator through with `&& ctx.session.user.admin !== true`.
+  it("sets aside only a boolean administrator flag of the session's own user (GitLab #2214)", () => {
+    both({
+      "a role name, as often one tenant's administrator": gate(deny(`!${MEMBER} && ctx.session.user.role !== "ADMIN"`)),
+      "a flag the request sends": gate(deny(`!${MEMBER} && !input.admin`)),
+      "a flag of the session's organization": gate(deny(`!${MEMBER} && !ctx.session.org.admin`)),
+      "another flag of the user": gate(deny(`!${MEMBER} && !ctx.session.user.verified`)),
+      "the flag the wrong way round": gate(deny(`!${MEMBER} && ctx.session.user.admin`)),
+      "the flag alone": gate(deny("ctx.session.user.admin !== true")),
+      "the flag and one the request sends": gate(deny(`!${MEMBER} && !ctx.session.user.admin && input.force`)),
+    }, {
+      "Langfuse's !== true": gate(deny(`!${MEMBER} && ctx.session.user.admin !== true`)),
+      "a negated flag, through a const": gate(deny(`!${MEMBER} && !isAdmin`, "const isAdmin = ctx.session.user.isAdmin;")),
+      "allowed = member || admin": gate(deny("!allowed", `const { user } = ctx.session; const allowed = ${MEMBER} || user.isSuperAdmin === true;`)),
+    });
+  });
+
+  it("takes a coerced read's own kind, and never credits a value that cannot say 'no' (GitLab #2214)", () => {
+    const FIND = "ctx.prisma.member.findFirst({ where: { projectId: input.projectId, userId: ctx.session.user.id } })";
+    const FILTER = "ctx.session.user.projects.filter((p) => p.id === input.projectId)";
+    both({
+      "the issue's row, !Boolean(indexOf)": gate(deny(`!Boolean(${INDEX})`)),
+      "!!indexOf": gate(deny(`!!!${INDEX}`)),
+      "Boolean(indexOf) === false": gate(deny(`Boolean(${INDEX}) === false`)),
+      "Boolean(indexOf) === -1": gate(deny(`Boolean(${INDEX}) === -1`)),
+      "!String(indexOf)": gate(deny(`!String(${INDEX})`)),
+      "!String(includes): the text \"false\" is truthy": gate(deny(`!String(${MEMBER})`)),
+      "Boolean(includes) that throws for members": gate(deny(`Boolean(${MEMBER})`)),
+      "Boolean(includes) === null": gate(deny(`Boolean(${MEMBER}) === null`)),
+      "an empty list is truthy": gate(deny(`!${FILTER}`)),
+      "a findMany is truthy": gate(deny("!rows", `const rows = await ${FIND.replace("findFirst", "findMany")};`)),
+      "a promise is truthy": gate(deny("!m", `const m = ${FIND};`)),
+      "includes is never null": gate(deny(`${MEMBER} === null`)),
+      "a row is never false": gate(deny("m === false", `const m = await ${FIND};`)),
+    }, {
+      "!Boolean(includes)": gate(deny(`!Boolean(${MEMBER})`)),
+      "!!!includes": gate(deny(`!!!${MEMBER}`)),
+      "Boolean(includes) === false": gate(deny(`Boolean(${MEMBER}) === false`)),
+      "Boolean(includes) !== true through a const": gate(deny("ok !== true", `const ok = Boolean(${MEMBER});`)),
+      "Boolean(indexOf === -1)": gate(deny(`Boolean(${INDEX} === -1)`)),
+      "the list's length": gate(deny(`!${FILTER}.length`)),
+      "findMany's length": gate(deny("rows.length === 0", `const rows = await ${FIND.replace("findFirst", "findMany")};`)),
+      "a promise awaited later": gate(deny("!(await m)", `const m = ${FIND};`)),
+      "a row === null": gate(deny("m === null", `const m = await ${FIND};`)),
+      "a query builder's row": gate(deny("!m", `const m = await db.selectFrom("member").select("id").where("projectId", "=", input.projectId).where("userId", "=", ctx.session.user.id).executeTakeFirst();`)),
+      "a query builder's list, by length": gate(deny("rows.length === 0", `const rows = await db.select().from(member).where(and(eq(member.projectId, input.projectId), eq(member.userId, ctx.session.user.id)));`)),
+    });
+  });
+
+  const WHERE = "{ where: { userId, projectId } }";
+  const CALL = "!(await isMember(ctx.session.user.id, input.projectId))";
+  it("credits a helper only when its own body is a membership read of the caller and the key (GitLab #2214)", () => {
+    const helper = (body: string, condition = CALL) => gate(deny(condition), body);
+    both({
+      "the issue's row, an audit write": gate(deny("!(await audit.write({ user: ctx.session.user.id, projectId: input.projectId }))")),
+      "a helper nothing defines": gate(deny(CALL)),
+      "a method of an object": gate(deny("!(await access.isMember(ctx.session.user.id, input.projectId))")),
+      "a write named like a check": helper(`async function isMember(userId, projectId) { return prisma.audit.create({ data: { userId, projectId } }); }`),
+      "a helper that ignores the caller": helper(`async function isMember(userId, projectId) { return prisma.project.findFirst({ where: { projectId } }); }`),
+      "a helper that ignores the key": helper(`async function isMember(userId, projectId) { return prisma.member.findFirst({ where: { userId } }); }`),
+      "a helper that lets some non-members through": helper(`async function isMember(userId, projectId) { if (flags.open) return true; const m = await prisma.member.findFirst(${WHERE}); return !!m; }`),
+      "a helper that answers true when the query fails": helper(`async function isMember(userId, projectId) { try { return !!(await prisma.member.findFirst(${WHERE})); } catch { return true; } }`),
+      "an inverted helper": helper(`async function isMember(userId, projectId) { return !(await prisma.member.findFirst(${WHERE})); }`),
+      "a helper returning an index": helper(`const isMember = (ids, projectId) => ids.indexOf(projectId);`, "!isMember(ctx.session.user.projectIds, input.projectId)"),
+      "a helper that is only a second hop": helper(`const inner = async (userId, projectId) => prisma.member.findFirst(${WHERE});\nconst isMember = async (userId, projectId) => inner(userId, projectId);`),
+      "a helper not awaited": helper(`async function isMember(userId, projectId) { return !!(await prisma.member.findFirst(${WHERE})); }`, "!isMember(ctx.session.user.id, input.projectId)"),
+      "a boolean helper compared with null": helper(`async function isMember(userId, projectId) { return !!(await prisma.member.findFirst(${WHERE})); }`, "(await isMember(ctx.session.user.id, input.projectId)) === null"),
+      "the caller handed twice": helper(`const isMember = async (userId, projectId) => prisma.member.findFirst(${WHERE});`, "!(await isMember(ctx.session.user.id, ctx.session.activeProjectId))"),
+      "a parameter the helper re-assigns": helper(`async function isMember(userId, projectId) { projectId = current(); return prisma.member.findFirst(${WHERE}); }`),
+      "another function of that name inside the middleware": gate(deny(CALL, "const isMember = async (a, b) => true;"), `const isMember = async (userId, projectId) => prisma.member.findFirst(${WHERE});`),
+      "a helper && a flag": helper(`const isMember = async (userId, projectId) => prisma.member.findFirst(${WHERE});`, `${CALL} && input.force`),
+      "a loop that can answer true": helper(`function isMember(ids, projectId) { for (const id of ids) { return true; } return ids.includes(projectId); }`, "!isMember(ctx.session.user.projectIds, input.projectId)"),
+    }, {
+      "a query returned": helper(`async function isMember(userId, projectId) { return prisma.member.findFirst(${WHERE}); }`),
+      "a query through a const, coerced": helper(`async function isMember(userId, projectId) { const m = await prisma.member.findUnique({ where: { userId_projectId: { userId, projectId } } }); return m !== null; }`),
+      "a count": helper(`const isMember = async (userId, projectId) => (await prisma.member.count(${WHERE})) > 0;`),
+      "early returns": helper(`async function isMember(userId, projectId) { if (!userId) return false; const m = await prisma.member.findFirst(${WHERE}); if (!m) return false; return true; }`),
+      "if (m) return true": helper(`async function isMember(userId, projectId) { const m = await prisma.member.findFirst(${WHERE}); if (m) { return true; } else { return false; } }`),
+      "false when the query fails": helper(`async function isMember(userId, projectId) { try { return !!(await prisma.member.findFirst(${WHERE})); } catch { return false; } }`),
+      "one object argument": helper(`const isMember = async ({ userId, projectId }) => prisma.member.findFirst(${WHERE});`, "!(await isMember({ userId: ctx.session.user.id, projectId: input.projectId }))"),
+      "one object argument read by member": helper(`const isMember = async (args) => prisma.member.findFirst({ where: { userId: args.userId, projectId: args.projectId } });`, "!(await isMember({ userId: ctx.session.user.id, projectId: input.projectId }))"),
+      "the session handed whole": helper(`const isMember = (session, projectId) => session.user.projects.some((p) => p.id === projectId);`, "!isMember(ctx.session, input.projectId)"),
+      "the arguments the other way round": helper(`const isMember = async (projectId, userId) => prisma.member.findFirst(${WHERE});`, "!(await isMember(input.projectId, ctx.session.user.id))"),
+      "through a const, compared with false": gate(deny("ok === false", "const ok = await isMember(ctx.session.user.id, input.projectId);"), `async function isMember(userId, projectId) { return !!(await prisma.member.findFirst(${WHERE})); }`),
+      "a row compared with null": helper(`const isMember = async (userId, projectId) => prisma.member.findFirst(${WHERE});`, "(await isMember(ctx.session.user.id, input.projectId)) === null"),
+    });
+  });
+
+  it("reads a helper through its import, a rename and a barrel, and at the call site's own .use (GitLab #2214)", () => {
+    const HELPER = `export async function isMember(userId, projectId) { return prisma.member.findFirst(${WHERE}); }\n`;
+    const via = (line: string, more: Record<string, string>) => gate(deny(CALL), line, more);
+    const callSite = (body: string) => ({ "src/server/trpc.ts": `${TRPC}export const protectedProjectProcedure = publicProcedure;\n`, "src/server/access.ts": body, "src/server/routers/docs.ts": `import { protectedProjectProcedure } from "../trpc";\nimport { isMember } from "../access";\nexport const r = protectedProjectProcedure.use(${deny(CALL)}).input(schema).mutation(({ input }) => prisma.project.delete({ where: { id: input.projectId } }));\n` });
+    const OPEN = `export async function isMember(userId, projectId) { return true; }\n`;
+    both({
+      "an imported helper that checks nothing": via(`import { isMember } from "./access";`, { "src/server/access.ts": OPEN }),
+      "a package's helper": via(`import { isMember } from "@acme/access";`, { "src/server/access.ts": HELPER }),
+      "a barrel with two of the name": via(`import { isMember } from "./barrel";`, { "src/server/barrel.ts": `export * from "./access";\nexport * from "./open";\n`, "src/server/access.ts": HELPER, "src/server/open.ts": OPEN }),
+      "a barrel cycle that never defines it": via(`import { isMember } from "./barrel";`, { "src/server/barrel.ts": `export * from "./other";\n`, "src/server/other.ts": `export * from "./barrel";\n` }),
+      "a helper that checks nothing, at the call site": callSite(OPEN),
+    }, {
+      "an import": via(`import { isMember } from "./access";`, { "src/server/access.ts": HELPER }),
+      "a renamed import": via(`import { check as isMember } from "./access";`, { "src/server/access.ts": `${HELPER.replace("export ", "")}export { isMember as check };\n` }),
+      "a barrel": via(`import { isMember } from "./barrel";`, { "src/server/barrel.ts": `export * from "./other";\nexport { isMember } from "./access";\n`, "src/server/access.ts": HELPER, "src/server/other.ts": "export const x = 1;\n" }),
+      "at the call site": callSite(HELPER),
+    });
+  });
+
+  // Several procedures in one run, in both orders: the same helper name means another function in
+  // another module, and one kept answer must not serve both.
+  it("gives each module's helper its own answer, whatever the order (GitLab #2214)", () => {
+    const area = (name: string, helper: string): [string, string][] => [
+      [`src/${name}/access.ts`, helper],
+      [`src/${name}/trpc.ts`, `import { isMember } from "./access";\n${TRPC}const mw = t.middleware(${deny(CALL)});\nexport const protectedProjectProcedure = t.procedure.use(mw);\n`],
+      [`src/${name}/docs.ts`, router(`import { protectedProjectProcedure } from "./trpc";`)],
+    ];
+    const files = [...area("a", `export const isMember = async (userId, projectId) => prisma.member.findFirst(${WHERE});\n`), ...area("b", `export const isMember = async (userId, projectId) => audit(userId, projectId);\n`)];
+    for (const order of [files, [...files].reverse()]) expect(run(Object.fromEntries(order)).map((f) => f.location)).toEqual(["src/b/docs.ts:3"]);
+  });
+
+  // A const read many times is one shared part, judged once: without that, twelve reads a step over
+  // twenty steps do not finish.
+  it("judges a chain of repeated consts and a long helper without repeating work (GitLab #2214)", () => {
+    const chain = Array.from({ length: 20 }, (_, i) => `const d${i + 1} = ${Array.from({ length: 12 }, () => `d${i}`).join(" || ")};`).join(" ");
+    const long = Array.from({ length: 1500 }, (_, i) => `if (await prisma.m${i}.findFirst(${WHERE})) return true;`).join("\n");
+    both({ "a flag in every repeated part": gate(deny("d20", `const d0 = !${MEMBER} && input.force; ${chain}`)) }, { "the helper's 1,500 returns": gate(deny(CALL), `async function isMember(userId, projectId) {\n${long}\nreturn false; }`) });
   });
 
   it("clears Langfuse's shape, and the organization procedure through a function declaration", () => {
