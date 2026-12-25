@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml, limitationsSection } from "../report-template/render.mjs";
-import { findingModule, PIPELINE_CATEGORY } from "../report-template/dispositions.mjs";
+import { assessmentFor, findingModule, PIPELINE_CATEGORY } from "../report-template/dispositions.mjs";
 import { AUDIT_MODULES, type AuditModule, MODULES } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
@@ -17,10 +17,11 @@ import { AUDIT_RUNNERS } from "./audit-runners.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { buildHealthScorecard } from "./health-scorecard.js";
 import {
-  isPipelineFinding, PIPELINE_NO_WORKFLOWS, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON,
+  isPipelineFinding, PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON,
   pipelineSemgrepGap, pipelineWorkflowPopulation, readPipelineWorkflowPopulation, SEMGREP_NOT_RUN_ID, WORKFLOW_PRODUCER,
 } from "./pipeline-security.js";
 import { checkWorkflowPermissions } from "./scan/gha-permissions.js";
+import { redactSecrets } from "./secret-redact.js";
 import { CI_PIPELINE_CATEGORY, parseSemgrepFindings, semgrepApplicabilityFindings, semgrepErrorFinding, type SemgrepOutput, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { mergeSemgrepFamilyOutputs, semgrepDiagnosticEvidence } from "./scan/semgrep-family-cache.js";
 import { renderScorecard } from "./cli/quick-scan.js";
@@ -118,6 +119,16 @@ describe("which rows are M11's", () => {
     expect(findingModule({ ...tenantRow, module: "M11" })).toBe("M11");
   });
 
+  // An "actionable" row is counted in the report's current health findings; M11 is ungraded, so its rows wait for review.
+  it("keeps a pipeline row out of the report's counted health findings", () => {
+    const row = pipelineRows()[0]!;
+    expect(findingModule(row)).toBe("M11");
+    expect(assessmentFor(row).disposition).toBe("pending-review");
+  });
+  // The audit context passes every reason through the plain redactor, which reads some ordinary phrasings as a held value.
+  it("words its fixed sentences so the report's redactor leaves them whole", () => {
+    for (const said of [PIPELINE_SCOPE, PIPELINE_UNGRADED_REASON, PIPELINE_SETTINGS_NOT_READ, PIPELINE_NO_WORKFLOWS]) expect(redactSecrets(said, [])).toBe(said);
+  });
   it("counts the workflow files the producer's own receipt names, and only files directly inside .github/workflows", () => {
     const receipt = [{ detector: WORKFLOW_PRODUCER, examinedUnitIdentities: [
       { identity: ".github/workflows/release.yml" }, { identity: ".github/workflows/test.yaml" }, { identity: ".github/workflows/release.yml" },

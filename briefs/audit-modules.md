@@ -311,7 +311,7 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   not assessed with that reason, never as an examined module with zero units. Pipeline definitions of other systems
   are not read.
 - **Tiers:** the source tier is the one that exists. The connected tier is a read-only check of the repository's
-  GitHub settings (default workflow-token permissions, approval of workflow runs from outside contributors, branch
+  GitHub settings (default permissions of the workflow token, approval of workflow runs from outside contributors, branch
   protection); it is not built, so a connected run records it as its own not-assessed row and a source-only run
   states it beside the module's row.
 - **Grading:** M11 findings are reported in full and counted in no grade and no headline severity count. The

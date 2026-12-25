@@ -150,7 +150,7 @@ export const PIPELINE_NO_WORKFLOWS =
   "so there was no pipeline definition for this module to read. This is not a clean result for a pipeline defined in another system, which this module does not read.";
 
 export const PIPELINE_SETTINGS_NOT_READ =
-  "The repository's GitHub settings were not read: this version of the audit has no check of the default workflow-token permissions, the approval rule for workflow runs from outside contributors, or branch protection. " +
+  "The repository's GitHub settings were not read: this version of the audit has no check of the default permissions of the workflow token, the approval rule for workflow runs from outside contributors, or branch protection. " +
   "A finding that depends on one of those settings is reported from the workflow file alone.";
 
 /** What the connected tier lacks, with its provenance and what would show the reason is no longer true. */
