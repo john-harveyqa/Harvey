@@ -826,3 +826,104 @@ describe("a dotenv file named by a local path (283-R1-1)", () => {
     expect(comments).toHaveLength(0);
   });
 });
+
+// GitLab #3320. A path run goes on through a colon, so a credential name printed after a file's name goes into the
+// placeholder with it. Each form is refused with no path before it, and must be refused behind one.
+const VALUE = "Zx98Yw76" + "Vu54";
+const VALUE_PART = /Zx98|Yw76|Vu54/;
+const RUN_FORMS: [string, string][] = [
+  ["a quoted value", `DB_PASSWORD="${VALUE}"`],
+  ["a single-quoted value after a spaced sign", `DB_PASSWORD = '${VALUE}'`],
+  ["a value after an equals sign and a tab", `API_KEY=\t${VALUE}`],
+  ["a value after a colon", `api-key: \`${VALUE}\``],
+  ["a value of two words", `DB_PASSWORD="my ${VALUE}"`],
+  ["a value in a list", `token = ["${VALUE}"]`],
+  ["a quoted value after a space", `DB_PASSWORD "${VALUE}"`],
+  ["a bare value after a space", `API_KEY ${VALUE}`],
+  ["a bare value after a tab", `API_KEY\t${VALUE}`],
+  ["an appended quoted value", `DB_PASSWORD+="${VALUE}"`],
+  ["an appended spaced value", `SERVICE_TOKEN += ${VALUE}`],
+  ["an appended list", `DB_PASSWORD+=("${VALUE}")`],
+  ["a defaulted value", `API_KEY ?= ${VALUE}`],
+  ["a value defaulted in code", `password ||= "${VALUE}"`],
+  ["a value after an arrow", `password => "${VALUE}"`],
+  ["a flag and its value", `--password "${VALUE}"`],
+  ["a default beside an environment read", `process.env.API_KEY ?? "${VALUE}"`],
+  ["a fallback beside an environment read", `process.env.API_KEY || "${VALUE}"`],
+];
+const RUN_PATHS: [string, string][] = [
+  ["a dotenv file", `${folder("home", "someone", "app", DOTENV)}:`],
+  ["a settings file and a line number", `${folder("Users", "someone", "app", "config.yml")}:12:`],
+  ["a user directory itself", `${folder("home", "someone")}:`],
+  ["a tilde path and a space", `${["~", "app", "config.yml"].join("/")}: `],
+  ["a folder holding an equals sign", `${folder("home", "someone", "a=b", "config.yml")}:`],
+  ["a context line of search output", `${folder("home", "someone", "app", "config.yml")}-12-`],
+  ["a user directory on Windows", `${["C:", "Users", "someone", "app", "config.yml"].join("\\")}:`],
+  ["a user directory on Windows in forward slashes", `${["C:", "Users", "someone", "app", "config.yml"].join("/")}:`],
+];
+const refusalOf = (body: string): string => {
+  try { return `sent: ${publishable([{ id: "x", body }], []).sent[0]}`; } catch (e) { return String(e); }
+};
+
+describe("a credential name a path run takes with it (GitLab #3320)", () => {
+  it.each(RUN_FORMS)("refuses %s behind every path form, never showing the value", (_name, form) => {
+    const harmless = `see ${folder("home", "someone", "app", "x.ts")}:12 first`;
+    for (const [path, prefix] of [["no path", ""], ...RUN_PATHS]) {
+      const hit = `${prefix}${form}`;
+      // Alone, then beside a harmless path in both orders, then twice over, then beside a value another rule refuses.
+      for (const body of [hit, `${harmless}\n${hit}`, `${hit}\n${harmless}`, `${hit} ${hit}`, `${hit}\nDB_AUTH="${VALUE}"`, `DB_AUTH="${VALUE}"\n${hit}`]) {
+        const said = refusalOf(body);
+        expect(said, `${path}: ${body}`).toMatch(/refusing to publish/);
+        expect(said, `${path}: ${body}`).not.toMatch(VALUE_PART);
+      }
+    }
+  });
+
+  it("reads a value that itself opens with a path", () => {
+    const said = refusalOf(`${HOME_ENV}:DB_PASSWORD "${folder("home", "someone", "x")} ${VALUE}"`);
+    expect(said).toMatch(/after a name in a local path; no excerpt is shown/);
+    expect(said).not.toMatch(VALUE_PART);
+  });
+
+  it.each([
+    ["a citation and a sentence", `${folder("home", "someone", "app", "token.ts")}:12 is read by the check`],
+    ["a word about a credential after a path", `${folder("home", "someone", "app", "x.ts")}:12: the password is checked here`],
+    ["an environment read that ends the text", `(\`${folder("home", "someone", "x.ts")}:12:process.env.API_KEY\`)`],
+    ["a path that is itself what a credential word names", `the token ${folder("tmp", "zzdir", "x1y2z3w4")} is a file`],
+  ])("still sends %s", (_name, body) => {
+    const { sent, rewritten } = publishable([{ id: "x", body }], []);
+    expect(rewritten).toHaveLength(1);
+    expect(sent[0]).toContain("[local path]");
+  });
+
+  it("leaves a value the replaced text still names to the override", () => {
+    const phrase = "options.env: undefined";
+    const body = `${folder("home", "someone", "x.ts")}:12\n${phrase}`;
+    expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [phrase] }).lifted).toEqual([[phrase]]);
+  });
+});
+
+// 327-R1-1 and 327-S1-1. Once the widened reading takes an ordinary name's operator, its search goes on inside the quote
+// that opens a credential name behind it, so main's narrower reading has to stay a source of its own.
+const ORDINARY_LEADS: [string, string][] = [
+  ...["+=", "?=", "||=", "??=", "&&="].map((op): [string, string] => [`an ordinary name and ${op}`, `opts ${op} `]),
+  ["a scheme word assigned to in a value", "mode: Basic = "],
+  ["a scheme word appended to in a value", "mode: Basic += "],
+];
+const QUOTED_NAMES = ["-DB_AUTH", "--db-auth", ".SIGNING_KEY", "1-db-auth", "2.signing_key"].flatMap((name) => [`"${name}"`, `'${name}'`]);
+const SHORT_VALUE = "Zx98" + "Yw";
+const CLOSED_VALUES = [`["${VALUE}"]`, `{"${VALUE}"}`, `("${VALUE}")`, `"${SHORT_VALUE}"`, `'${SHORT_VALUE}'`];
+
+describe("a quoted credential name behind an ordinary assignment (327-R1-1, 327-S1-1)", () => {
+  it.each(ORDINARY_LEADS)("refuses it behind %s, never showing the value", (_name, lead) => {
+    for (const name of QUOTED_NAMES) for (const sign of [": ", "="]) for (const value of CLOSED_VALUES) {
+      const hit = `${lead}${name}${sign}${value}`;
+      // Alone, then beside a value another rule refuses in both orders, then twice over, then behind a harmless local path.
+      for (const body of [hit, `DB_AUTH="${VALUE}"\n${hit}`, `${hit}\nDB_AUTH="${VALUE}"`, `${hit} ${hit}`, `${folder("home", "someone", "app", "x.ts")}:12 ${hit}`]) {
+        const said = refusalOf(body);
+        expect(said, body).toMatch(/refusing to publish/);
+        expect(said, body).not.toMatch(VALUE_PART);
+      }
+    }
+  });
+});
