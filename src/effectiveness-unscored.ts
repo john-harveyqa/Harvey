@@ -46,6 +46,11 @@ export type TreeQuery =
   | { readonly in: "files"; readonly path: string; readonly text?: string; readonly count?: number }
   | { readonly in: "scan"; readonly match: string; readonly count?: number }
   | { readonly in: "recordings" }
+  /** The addresses the recorded probe run over the application requested, and the passes it made. */
+  | { readonly in: "requests"; readonly path: string }
+  | { readonly in: "passes"; readonly name: string }
+  /** The detector's registered categories in the application's run: none unless more than half are there. */
+  | { readonly in: "scan-categories"; readonly of: string }
   | { readonly in: "env-schema" }
   | { readonly in: "assets" };
 
@@ -57,10 +62,15 @@ export interface TreeFact {
   /** Whether each of those applications has a match, or none of them does. */
   readonly holds: "some" | "none";
   readonly query: TreeQuery;
+  /** Each application has at least this many, for a statement that says several. */
+  readonly atLeast?: number;
+  /** The applications hold exactly this many between them. */
+  readonly total?: number;
 }
 
 const some = (says: string, targets: TreeFact["targets"], query: TreeQuery): TreeFact => ({ says, targets, holds: "some", query });
 const none = (says: string, targets: TreeFact["targets"], query: TreeQuery): TreeFact => ({ says, targets, holds: "none", query });
+const several = (says: string, targets: TreeFact["targets"], query: TreeQuery, atLeast: number): TreeFact => ({ ...some(says, targets, query), atLeast });
 const CALIBRATION = ["calibration"], SAMPLE = ["sample-app"], SCORED = ["vuln-seam-app"], PRISMA = ["prisma-xtenant-app"], ACTIVE = ["active-exploit-app"];
 
 export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
@@ -116,6 +126,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — dry-run/findings.json holds SUP-LICENSE-UNKNOWN-caniuse-lite and no SUP-INSTALL-SCRIPT-METADATA row (its SUP-INSTALL-SCRIPT-DEP rows are another producer's); no positive in src/scan/calibration matches either",
     facts: [
       some("targets/calibration and targets/sample-app each hold an unknown-licence finding", ["calibration", "sample-app"], { in: "scan", match: "^SUP-LICENSE-UNKNOWN-" }),
+      none("SUP-INSTALL-SCRIPT-METADATA needs a registry answer the saved scan does not fetch", CALIBRATION, { in: "scan", match: "^SUP-INSTALL-SCRIPT-METADATA" }),
     ],
   },
   {
@@ -126,7 +137,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — dry-run/findings.json holds no \"Architecture —\" row; src/scan/mechanical-architecture.ts returns rows for the other database layers",
     facts: [
       none("The application behind the saved scan uses the one Harvey checks fully", CALIBRATION, { in: "scan", match: "\tArchitecture —" }),
-      some("targets/calibration, a Supabase application", CALIBRATION, { in: "files", path: "^supabase/migrations/.*\\.sql$" }),
+      some("the scored scan is of targets/calibration, a Supabase application", CALIBRATION, { in: "files", path: "^supabase/migrations/.*\\.sql$" }),
       none("for which architectureFindings returns no row", CALIBRATION, { in: "scan", match: "\tArchitecture —" }),
       none("targets/prisma-xtenant-app has no committed scan", PRISMA, { in: "recordings" }),
     ],
@@ -236,7 +247,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     claim: "the pinned third-party rule fires on targets/calibration and no positive row keys on its id or its message",
     provenance: "MEASURED 2026-12-24 — dry-run/findings.json holds SEM rows with this taxonomy; none is relevant to a positive under relevantFindings",
     facts: [
-      some("It reports several places in the application behind the saved scan", CALIBRATION, { in: "scan", match: "direct-response-write" }),
+      several("It reports several places in the application behind the saved scan", CALIBRATION, { in: "scan", match: "direct-response-write" }, 3),
       some("the pinned third-party rule fires on targets/calibration", CALIBRATION, { in: "scan", match: "direct-response-write" }),
     ],
   },
@@ -250,12 +261,13 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     claim: "the scored target's key gives the cross-tenant matrix a clean expected verdict; targets/sample-app plants open tables and its run is outside every scorer",
     provenance: "MEASURED 2026-12-24 — targets/vuln-seam-app/ANSWER-KEY.md section 7; targets/sample-app/ANSWER-KEY.md lists Tenant isolation / RLS on three tables; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
     facts: [
+      some("The recorded test run is of an application whose tables are protected correctly on purpose.", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "The schema plants no RLS bug" }),
+      some("The recorded test run is of an application whose tables are protected correctly on purpose.", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-EXPLORE-SCOPE`.*`0 cross-tenant/unauthenticated read or write leak" }),
+      some("the scored target's key gives the cross-tenant matrix a clean expected verdict", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-EXPLORE-SCOPE`.*`0 cross-tenant/unauthenticated read or write leak" }),
+      some("Harvey's sample application plants leaks of this kind", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "^\\| M2 \\| tax:Tenant isolation / RLS \\|.*billing_exports.*employee_health.*invoices" }),
+      some("targets/sample-app plants open tables", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "^\\| M2 \\| tax:Tenant isolation / RLS \\|.*billing_exports.*employee_health.*invoices" }),
       some("Harvey's sample application plants leaks of this kind", SAMPLE, { in: "scan", match: "^M2-EXPLORE-.*\tTenant isolation / RLS\t" }),
       some("targets/sample-app plants open tables", SAMPLE, { in: "scan", match: "^M2-EXPLORE-.*\tTenant isolation / RLS\t" }),
-    ],
-    unchecked: [
-      { says: "The recorded test run is of an application whose tables are protected correctly on purpose.", because: "whether a planted application is protected correctly is a judgement no file states in a form a check can read" },
-      { says: "the scored target's key gives the cross-tenant matrix a clean expected verdict", because: "the expected verdict is prose in the answer key" },
     ],
   },
   {
@@ -265,6 +277,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     claim: "targets/sample-app plants three tables readable through pg_graphql and its run is outside every scorer; the scored target's key names no GraphQL defect",
     provenance: "MEASURED 2026-12-24 — targets/sample-app/ANSWER-KEY.md lists Tenant isolation / RLS (GraphQL); no GraphQL entry in targets/vuln-seam-app/ANSWER-KEY.md; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
     facts: [
+      some("Harvey's sample application plants leaks of this kind", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "billing_exportsCollection.*employee_healthCollection.*invoicesCollection" }),
       some("Harvey's sample application plants leaks of this kind", SAMPLE, { in: "scan", match: "^M2-GRAPHQL-" }),
       some("targets/sample-app plants three tables readable through pg_graphql", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "billing_exportsCollection.*employee_healthCollection.*invoicesCollection" }),
       none("the scored target's key names no GraphQL defect", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "graphql" }),
@@ -277,12 +290,12 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     claim: "on the scored target the guest door's expected verdict is not-vulnerable, a control with no positive beside it; targets/sample-app plants the positive outside every scorer",
     provenance: "MEASURED 2026-12-24 — targets/vuln-seam-app/ANSWER-KEY.md section 7; targets/sample-app/ANSWER-KEY.md lists the guest rows; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
     facts: [
+      some("The recorded test run is of an application that keeps guests inside their own customer on purpose.", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "The schema plants no RLS bug" }),
+      some("The recorded test run is of an application that keeps guests inside their own customer on purpose.", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-GUEST-SCOPE`.*VERIFIED not-vulnerable" }),
+      some("on the scored target the guest door's expected verdict is not-vulnerable, a control with no positive beside it", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-GUEST-SCOPE`.*VERIFIED not-vulnerable" }),
+      none("on the scored target the guest door's expected verdict is not-vulnerable, a control with no positive beside it", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-GUEST-XTENANT" }),
       some("Harvey's sample application plants a leak for guests", SAMPLE, { in: "scan", match: "^M2-GUEST-XTENANT-" }),
       some("targets/sample-app plants the positive", SAMPLE, { in: "scan", match: "^M2-GUEST-XTENANT-" }),
-    ],
-    unchecked: [
-      { says: "The recorded test run is of an application that keeps guests inside their own customer on purpose.", because: "whether a planted application confines guests on purpose is a judgement no file states in a form a check can read" },
-      { says: "on the scored target the guest door's expected verdict is not-vulnerable", because: "the expected verdict is prose in the answer key" },
     ],
   },
   {
@@ -306,9 +319,11 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     why: "This probe listens on a live connection, which the recording of web requests does not hold, and the application of the recorded test run plants no leak there.",
     claim: "the probe reads a WebSocket and the recorder keeps HTTP exchanges; the scored target's documents channel is a clean control",
     provenance: "MEASURED 2026-12-24 — targets/vuln-seam-app/ANSWER-KEY.md section 7; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
-    unchecked: [
-      { says: "the application of the recorded test run plants no leak there", because: "that a channel is correctly closed is a live verdict the tree does not hold" },
-      { says: "the scored target's documents channel is a clean control", because: "the expected verdict is prose in the answer key" },
+    facts: [
+      some("the application of the recorded test run plants no leak there", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-REALTIME-SCOPE-documents`.*`VERIFIED not-vulnerable`" }),
+      none("the application of the recorded test run plants no leak there", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-REALTIME-LEAK" }),
+      some("the scored target's documents channel is a clean control", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-REALTIME-SCOPE-documents`.*`VERIFIED not-vulnerable`" }),
+      none("the scored target's documents channel is a clean control", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-REALTIME-LEAK" }),
     ],
   },
   {
@@ -387,10 +402,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("Harvey's sample application plants readable deleted rows", SAMPLE, { in: "schema", column: "soft-delete" }),
       some("Harvey's sample application plants readable deleted rows", SAMPLE, { in: "scan", match: "^M2-RESIDUE-SOFTDELETE-" }),
       some("targets/sample-app plants the soft-delete defect", SAMPLE, { in: "scan", match: "^M2-RESIDUE-SOFTDELETE-" }),
-    ],
-    unchecked: [
-      { says: "removing a customer there leaves nothing behind", because: "what survives a deletion needs a running database" },
-      { says: "tenant teardown is a clean control", because: "what survives a deletion needs a running database" },
+      some("removing a customer there leaves nothing behind", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-DATA-RESIDUE-SCOPE`.*tenant teardown `not-vulnerable`" }),
+      some("tenant teardown is a clean control", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "`M2-DATA-RESIDUE-SCOPE`.*tenant teardown `not-vulnerable`" }),
+      some("Harvey's sample application plants readable deleted rows", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "Data residue / soft delete \\|.*public\\.projects.*public\\.tasks" }),
     ],
   },
   {
@@ -403,6 +417,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
       some("Harvey's sample application shows its framework version", SAMPLE, { in: "scan", match: "^M2-POWERED-BY\t" }),
       some("targets/sample-app's key lists the header", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "Framework version disclosed via X-Powered-By" }),
       none("the scored target's key has no row for the header", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "x-powered-by" }),
+      none("and no pass records the probe", SCORED, { in: "passes", name: "powered" }),
     ],
   },
   {
@@ -419,13 +434,14 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
   {
     producerId: "m2:prisma-cross-tenant-bola", kind: "empirical", issue: 3340,
     name: "Opening another customer's record by changing its number",
-    why: "Its planted defects are in another practice application, and no test run of that one has been recorded.",
-    claim: "targets/prisma-xtenant-app plants cross-tenant routes and no recording of it is committed",
+    why: "Its planted defect is in another practice application, and no test run of that one has been recorded.",
+    claim: "targets/prisma-xtenant-app plants one cross-tenant route beside a safe one, and no recording of it is committed",
     provenance: "MEASURED 2026-12-24 — targets/prisma-xtenant-app exists and M2_DYNAMIC_KEY names targets/vuln-seam-app routes only; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
     facts: [
-      some("Its planted defects are in another practice application", PRISMA, { in: "files", path: "^app/api/teams/.*/route\\.js$" }),
+      some("Its planted defect is in another practice application", PRISMA, { in: "files", path: "^README\\.md$", text: "UNSCOPED.*positive control", count: 1 }),
       none("no test run of that one has been recorded", PRISMA, { in: "recordings" }),
-      some("targets/prisma-xtenant-app plants cross-tenant routes", PRISMA, { in: "files", path: "^app/api/teams/.*/route\\.js$" }),
+      some("targets/prisma-xtenant-app plants one cross-tenant route beside a safe one", PRISMA, { in: "files", path: "^README\\.md$", text: "UNSCOPED.*positive control", count: 1 }),
+      some("targets/prisma-xtenant-app plants one cross-tenant route beside a safe one", PRISMA, { in: "files", path: "^README\\.md$", text: "membership-checked.*negative control", count: 1 }),
       none("no recording of it is committed", PRISMA, { in: "recordings" }),
     ],
   },
@@ -436,12 +452,12 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     claim: "the scored target's key plants no secret in a served page or script and no pass records the survey; the sample run holds no finding of it either",
     provenance: "MEASURED 2026-12-24 — no client-surface entry in targets/vuln-seam-app/ANSWER-KEY.md; no M2-SURFACE row in report-template/sample-capture.json; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
     facts: [
+      none("The recorded test run does not read the pages of its application", SCORED, { in: "requests", path: "^/(?!api/|rest/v1/)" }),
+      some("The recorded test run does not read the pages of its application", SCORED, { in: "requests", path: "^/api/" }),
+      none("and no pass records the survey", SCORED, { in: "passes", name: "surface|client" }),
       none("that application's answer key plants no secret in them", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-SURFACE|embedded secret" }),
       none("the scored target's key plants no secret in a served page or script", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "M2-SURFACE|embedded secret" }),
       none("the sample run holds no finding of it either", SAMPLE, { in: "scan", match: "^M2-SURFACE-" }),
-    ],
-    unchecked: [
-      { says: "The recorded test run does not read the pages of its application", because: "which pages a recorded run fetched is not a fact about the files of a target" },
     ],
   },
   {
@@ -466,7 +482,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     claim: "targets/sample-app's key lists four auth-attack rows and its run is outside every scorer; the scored target's key names no auth-attack or session class",
     provenance: "MEASURED 2026-12-24 — targets/sample-app/ANSWER-KEY.md lists signature bypass, account enumeration, missing rate limit and session fixation; no M2-AUTH entry in targets/vuln-seam-app/ANSWER-KEY.md; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
     facts: [
-      some("Harvey's sample application shows several of these faults", SAMPLE, { in: "scan", match: "^M2-AUTH-" }),
+      several("Harvey's sample application shows several of these faults", SAMPLE, { in: "scan", match: "^M2-AUTH-" }, 3),
       some("targets/sample-app's key lists four auth-attack rows", SAMPLE, { in: "files", path: "^ANSWER-KEY\\.md$", text: "^\\| M2 \\| tax:M2 — Auth attack / ", count: 4 }),
       none("the scored target's key names no auth-attack or session class", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "auth attack|session (fixation|lifecycle)" }),
     ],
@@ -478,9 +494,9 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     claim: "targets/active-exploit-app plants the routes with safe twins and no recording of it is committed",
     provenance: "MEASURED 2026-12-24 — targets/active-exploit-app/ANSWER-KEY.md exists and M2_DYNAMIC_KEY names targets/vuln-seam-app routes only; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
     facts: [
-      some("Its planted defects, each with a safe twin, are in a practice application", ACTIVE, { in: "files", path: "^app/api/run-cmd-safe/route\\.js$" }),
+      some("Its planted defects, each with a safe twin, are in a practice application", ACTIVE, { in: "files", path: "^(app/api/(run-cmd|run-cmd-safe|fetch-url|fetch-url-guarded)/route|pages/api/(echo|echo-safe))\\.js$", count: 6 }),
       none("that no recorded test run covers", ACTIVE, { in: "recordings" }),
-      some("targets/active-exploit-app plants the routes with safe twins", ACTIVE, { in: "files", path: "^app/api/fetch-url-guarded/route\\.js$" }),
+      some("targets/active-exploit-app plants the routes with safe twins", ACTIVE, { in: "files", path: "^(app/api/(run-cmd|run-cmd-safe|fetch-url|fetch-url-guarded)/route|pages/api/(echo|echo-safe))\\.js$", count: 6 }),
       none("no recording of it is committed", ACTIVE, { in: "recordings" }),
     ],
   },
@@ -492,6 +508,8 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — targets/vuln-seam-app/ANSWER-KEY.md section 6, re-measured 2026-11-21; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
     facts: [
       some("A planted defect exists in the application of the recorded test run", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "BIZLOGIC-LIMIT.*/api/coupon/redeem" }),
+      some("the probe sends nothing until a person has reviewed a safe test request for it, and none has been written", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "this fixture ships none" }),
+      none("the probe sends nothing until a person has reviewed a safe test request for it, and none has been written", SCORED, { in: "files", path: "\\.(json|js|ts|ya?ml)$", text: "\"?(raceTargets|valueCases|limitCases|workflowCases|authzCases)\"?\\s*:" }),
     ],
   },
   {
@@ -502,6 +520,8 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — targets/vuln-seam-app/ANSWER-KEY.md section 6, re-measured 2026-11-21; src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.capture.json holds the passes verify, verify-controls and upload-attack",
     facts: [
       some("A planted defect exists in the application of the recorded test run", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "RACE-TOCTOU.*/api/coupon/redeem" }),
+      some("the probe holds back until a person has reviewed a safe burst of requests for it, and none has been written", SCORED, { in: "files", path: "^ANSWER-KEY\\.md$", text: "this fixture ships none" }),
+      none("the probe holds back until a person has reviewed a safe burst of requests for it, and none has been written", SCORED, { in: "files", path: "\\.(json|js|ts|ya?ml)$", text: "\"?(raceTargets|valueCases|limitCases|workflowCases|authzCases)\"?\\s*:" }),
     ],
   },
   {
@@ -545,11 +565,8 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     claim: "15 finding families have fixtures under src/detectors/__fixtures__/slop that no scorer reads, and targets/sample-app plants most of them outside every scorer; no M5 answer-key row carries their taxonomies",
     provenance: "MEASURED 2026-12-24 — no row in src/scan/calibration names a taxonomy of src/detectors/slop.ts; dry-run/findings.json holds none of the 15; report-template/sample-capture.json is that application's run and no scorer reads it",
     facts: [
-      some("Harvey's sample application plants many of these", SAMPLE, { in: "scan", match: "\tM5 — " }),
-      some("targets/sample-app plants most of them", SAMPLE, { in: "scan", match: "\tM5 — " }),
-    ],
-    unchecked: [
-      { says: "targets/sample-app plants most of them", because: "which of the 15 families a finding belongs to is the detector registry's mapping, so only the presence of some is checked" },
+      some("Harvey's sample application plants many of these", SAMPLE, { in: "scan-categories", of: "detector:slop" }),
+      some("targets/sample-app plants most of them", SAMPLE, { in: "scan-categories", of: "detector:slop" }),
     ],
   },
   // M7.
@@ -583,6 +600,8 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     facts: [
       none("None of Harvey's practice applications holds an image or media file of the kinds this check weighs", "every", { in: "assets" }),
       none("no target commits one", "every", { in: "assets" }),
+      { ...some("(the one icon has an extension it does not weigh)", CALIBRATION, { in: "files", path: "\\.ico$" }), total: 1 },
+      none("(the one icon has an extension it does not weigh)", ["active-exploit-app", "calibration-polyglot", "monorepo-service-app", "prisma-xtenant-app", "sample-app", "ssr-cookie-app", "test-only-export-control", "vuln-seam-app"], { in: "files", path: "\\.ico$" }),
     ],
   },
   {
@@ -628,7 +647,8 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     facts: [
       some("The application behind the saved scan has Prisma queries", CALIBRATION, { in: "files", path: "^src/.*\\.ts$", text: "prisma\\.\\w+\\.find" }),
       none("no schema file", CALIBRATION, { in: "files", path: "\\.prisma$" }),
-      some("targets/calibration holds the queries (src/db, src/owasp-mt)", CALIBRATION, { in: "files", path: "^src/(db|owasp-mt)/", text: "prisma\\.\\w+\\.find" }),
+      some("targets/calibration holds the queries (src/db, src/owasp-mt)", CALIBRATION, { in: "files", path: "^src/db/", text: "prisma\\.\\w+\\.find" }),
+      some("targets/calibration holds the queries (src/db, src/owasp-mt)", CALIBRATION, { in: "files", path: "^src/owasp-mt/", text: "prisma\\.\\w+\\.find" }),
       none("and no schema", CALIBRATION, { in: "files", path: "\\.prisma$" }),
     ],
   },
@@ -639,7 +659,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     claim: "validate-connected reads the advisor through src/scan/supabase-advisors.ts, and the registered producer is src/perf-scan.ts#parseAdvisorFindings, which runs over a hand-modelled report and over the recorded input of targets/sample-app, neither read by a scorer",
     provenance: "MEASURED 2026-12-24 — src/scan/supabase.ts imports parseAdvisorFindings from ./supabase-advisors.js; src/perf-scan.test.ts checks the registered one over a modelled report and report-template/sample-advisor-input.json",
     unchecked: [
-      { says: "the recorded input of targets/sample-app", because: "the recorded input is report-template/sample-advisor-input.json, which is not a file of the target" },
+      { says: "validate-connected reads the advisor through src/scan/supabase-advisors.ts, and the registered producer is src/perf-scan.ts#parseAdvisorFindings, which runs over a hand-modelled report and over the recorded input of targets/sample-app, neither read by a scorer", because: "the recorded input is report-template/sample-advisor-input.json, which is not a file of the target" },
     ],
   },
   {
@@ -678,7 +698,7 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
     provenance: "MEASURED 2026-12-24 — targets/calibration/test-quality holds a suite; no test file under targets/vuln-seam-app; src/mutation-scan.test.ts calls the finding directly",
     facts: [
       some("The application behind the scored mutation tests has tests.", CALIBRATION, { in: "files", path: "\\.(test|spec)\\.|(^|/)__tests__/" }),
-      none("Other practice applications have none", SCORED, { in: "files", path: "\\.(test|spec)\\.|(^|/)__tests__/" }),
+      none("Other practice applications have none", ["vuln-seam-app", "monorepo-service-app"], { in: "files", path: "\\.(test|spec)\\.|(^|/)__tests__/" }),
       some("noTestSuiteFinding needs a target with no suite", SCORED, { in: "files", path: "^app/" }),
       none("noTestSuiteFinding needs a target with no suite", SCORED, { in: "files", path: "\\.(test|spec)\\.|(^|/)__tests__/" }),
       some("targets/calibration has one", CALIBRATION, { in: "files", path: "^test-quality/.*\\.test\\.ts$" }),
