@@ -11,7 +11,7 @@ import { DEPENDENCY_DETECTORS } from "./mechanical-dependency-registry.js";
 import { NORMALIZATION_ENGINES } from "./mechanical-normalization-registry.js";
 import { SECRETS_ENGINES } from "./mechanical-secrets-registry.js";
 import { SEMGREP_ENGINES } from "./mechanical-semgrep-registry.js";
-import { PHASE_REGISTRY_FILES, validateContextMembrane } from "./mechanical-context-membrane.js";
+import { implementationRootProblems, PHASE_REGISTRY_FILES, validateContextMembrane } from "./mechanical-context-membrane.js";
 
 export interface MechanicalRegistryEntry {
   id: string;
@@ -704,6 +704,8 @@ export function validateMechanicalEngineRegistry(
     if (!membraneFiles.has(registryFile)) problems.push(`${registryFile}: phase registry is outside the scan-context membrane (PHASE_REGISTRY_FILES)`);
   }
   problems.push(...validateContextMembrane(repoRoot).map((problem) => `scan-context membrane: ${problem}`));
+  // A missing implementation file is its entry's own problem above; here it has no text to ask with.
+  problems.push(...implementationRootProblems(registry.flatMap((entry) => entry.implementations.map((implementation) => implementation.file)), (file) => existsSync(join(repoRoot, file)) ? readFileSync(join(repoRoot, file), "utf8") : "").map((problem) => `scan-context membrane: ${problem}`));
   return problems;
 }
 

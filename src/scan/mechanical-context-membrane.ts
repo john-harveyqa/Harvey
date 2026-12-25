@@ -31,8 +31,9 @@
 // What neither part holds (carried on GitLab #2117):
 // - A read of the root outside every scope (the session's identity check, a direct caller of the
 //   context) is recorded as "(outside a producer)" and allowed.
-// - A producer that is not run on the planted target and takes the root from its implementation
-//   file is refused when a scan runs it, not in the light suite.
+// - A producer's implementation file that reaches the root by an alias or a copy of the identity
+//   (the direct spellings are held by implementationRootProblems) is refused when a run gives the
+//   producer something to examine; the test names the producers neither measured target does.
 // - A directory carried inside a named type an input refers to (not an inline one), returned by a
 //   function-typed field, or passed by the orchestrator under another variable name is not seen.
 // - Which files a legacy adapter then opens is measured by the test for the in-process phases only;
@@ -282,6 +283,30 @@ const FILESYSTEM_MODULE = /^(?:node:)?(?:fs|fs\/promises|child_process)$|(?:^|\/
 function filesystemImports(file: string, text: string): string[] {
   return parse(file, text).statements.flatMap((statement) => ts.isImportDeclaration(statement) && !statement.importClause?.isTypeOnly
     && ts.isStringLiteral(statement.moduleSpecifier) && FILESYSTEM_MODULE.test(statement.moduleSpecifier.text) ? [statement.moduleSpecifier.text] : []);
+}
+
+/**
+ * GitLab #2117: no implementation file a registered producer names asks a scan context for the target root
+ * by the grant's name or as `identity.root`; a declared adapter is handed the root by its registry. This is
+ * the static half for the direct spellings. An alias or a copy of the identity is decided when the producer
+ * runs, by the context's refusal.
+ */
+export function implementationRootProblems(files: readonly string[], read: (file: string) => string): string[] {
+  const problems: string[] = [];
+  for (const file of [...new Set(files)].filter((candidate) => !PHASE_REGISTRY_FILES.includes(candidate)).sort()) {
+    const source = parse(file, read(file));
+    const visit = (node: ts.Node): void => {
+      const asksByName = (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === "legacyAdapterRoot";
+      const asksByIdentity = ts.isPropertyAccessExpression(node) && node.name.text === "root"
+        && ((ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "identity") || (ts.isIdentifier(node.expression) && node.expression.text === "identity"));
+      if (asksByName || asksByIdentity) {
+        problems.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}: a producer's implementation asks the scan context for the target root (${asksByName ? "legacyAdapterRoot" : "identity.root"}); consume a context-owned selection, or take the root from a registry that declares the grant`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  return problems;
 }
 
 /**

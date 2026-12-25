@@ -17,7 +17,7 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 import { MechanicalScanContext } from "./mechanical-context.js";
-import { PHASE_REGISTRY_FILES, validateContextMembrane } from "./mechanical-context-membrane.js";
+import { implementationRootProblems, PHASE_REGISTRY_FILES, validateContextMembrane } from "./mechanical-context-membrane.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
@@ -201,6 +201,31 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
     }
     const typeOnly = withSource(file, (text) => `import type { Stats } from "node:fs";\n${text}`);
     expect(validateContextMembrane(repoRoot, typeOnly)).toEqual([]);
+  });
+
+  // Review finding 292-R1-1, variant (a), statically (GitLab #2117): the registry files were the only ones read, so an
+  // implementation file that asked the context for the root itself was seen only when a scan ran its producer.
+  const implementationFiles = MECHANICAL_REGISTRY.flatMap((entry) => entry.implementations.map((implementation) => implementation.file));
+  it("finds no implementation file of a registered producer asking the context for the root", () => {
+    expect(new Set(implementationFiles).size).toBeGreaterThan(40);
+    expect(implementationRootProblems(implementationFiles, source)).toEqual([]);
+  });
+
+  it.each([
+    ["the grant method", "export const probe = (context: MechanicalScanContext) => context.legacyAdapterRoot();", "legacyAdapterRoot"],
+    ["the grant by element access", 'export const probe = (context: MechanicalScanContext) => context["legacyAdapterRoot"]();', "legacyAdapterRoot"],
+    ["the identity's root", "export const probe = (context: MechanicalScanContext) => context.identity.root;", "identity.root"],
+    ["the identity's root, destructured first", "export const probe = ({ identity }: MechanicalScanContext) => identity.root;", "identity.root"],
+  ])("fails when an implementation file asks the context for the root by %s", (_name, snippet, access) => {
+    const file = "src/scan/language-coverage.ts";
+    const problems = implementationRootProblems(implementationFiles, withSource(file, (text) => `${text}\n${snippet}\n`));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(new RegExp(`^${file.replaceAll(".", "\\.")}:\\d+: a producer's implementation asks the scan context for the target root \\(${access.replace(".", "\\.")}\\)`));
+  });
+
+  it("runs the implementation-file rule in the registry validation, on every registered implementation", () => {
+    const engine = source("src/scan/mechanical-engine-registry.ts");
+    expect(engine).toContain("problems.push(...implementationRootProblems(registry.flatMap((entry) => entry.implementations.map((implementation) => implementation.file))");
   });
 
   it("refuses a root grant and an admitted-file read after the scan lifetime has ended", () => {
@@ -460,13 +485,23 @@ async function runInProcessPhases(root: string): Promise<MembraneRun> {
   return { context, root, opened, foreign, producers, configurationFindings: configuration.findings, rootAccesses: context.rootAccesses(), producerScopes: [...new Set(context.producerScopes())].sort() };
 }
 
+// Each target is measured once for the file.
+const measuredRuns = new Map<string, Promise<MembraneRun>>();
+const measuredOn = (name: "planted" | "calibration"): Promise<MembraneRun> => {
+  let run = measuredRuns.get(name);
+  if (!run) measuredRuns.set(name, run = runInProcessPhases(name === "planted" ? plantTarget() : copyCalibrationTarget()));
+  return run;
+};
+afterAll(async () => {
+  for (const run of await Promise.allSettled(measuredRuns.values())) {
+    if (run.status !== "fulfilled") continue;
+    run.value.context.dispose();
+    rmSync(run.value.root, { recursive: true, force: true });
+  }
+});
+
 describe("GitLab #1143: what the in-process producers open, measured on a planted target", () => {
-  let run: MembraneRun | undefined;
-  const measured = async (): Promise<MembraneRun> => run ??= await runInProcessPhases(plantTarget());
-  afterAll(() => {
-    run?.context.dispose();
-    if (run) rmSync(run.root, { recursive: true, force: true });
-  });
+  const measured = (): Promise<MembraneRun> => measuredOn("planted");
 
   it("plants files the context declines, and surfaces the producers do run on", async () => {
     const { context, producers } = await measured();
@@ -576,12 +611,7 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
 // GitLab #2117: the same measurement on the calibration target, which holds the shapes the planted
 // target does not (workspaces, nested lockfiles, prebuilt bundles, vendored trees).
 describe("GitLab #2117: what the in-process producers open, measured on the calibration target", () => {
-  let run: MembraneRun | undefined;
-  const measured = async (): Promise<MembraneRun> => run ??= await runInProcessPhases(copyCalibrationTarget());
-  afterAll(() => {
-    run?.context.dispose();
-    if (run) rmSync(run.root, { recursive: true, force: true });
-  });
+  const measured = (): Promise<MembraneRun> => measuredOn("calibration");
 
   it("runs the producers on real surfaces: every phase but the structural one opens target files", async () => {
     const { opened, producers } = await measured();
@@ -613,5 +643,23 @@ describe("GitLab #2117: what the in-process producers open, measured on the cali
     const declared = new Set([...LEGACY_ROOT_PREPARATIONS, ...LEGACY_ROOT_PRODUCERS]);
     expect(rootAccesses.map((access) => access.split("|")[0]).filter((who) => !declared.has(who!))).toEqual([]);
     expect(rootAccesses).toEqual(expect.arrayContaining(["lockfile-presence|legacyAdapterRoot", "fn:dependencyState|legacyAdapterRoot", "fn:nestedCuratedRoots|legacyAdapterRoot", "fn:buildNestedSupply|legacyAdapterRoot"]));
+  });
+});
+
+// GitLab #2117: the refusal is decided when a producer runs, so a producer no run examines anything with
+// could ask for the root from its implementation file unseen until a scan gives it something to examine.
+// Every producer the registries may not hand the root to examines units on one of the two targets, or is named here.
+describe("GitLab #2117: every producer that is refused the root is exercised by a measured run", () => {
+  const EXAMINES_NOTHING_HERE: Readonly<Record<string, string>> = {
+    "unwalkable-source-disclosure": "neither target holds a source file past the nesting limit; src/scan/walk-depth.test.ts runs it over one through the registry",
+  };
+
+  it("names exactly the refused producers that examine nothing on the planted and the calibration target", async () => {
+    const runs = [await measuredOn("planted"), await measuredOn("calibration")];
+    const refused = MECHANICAL_REGISTRY
+      .filter((entry) => ["configuration", "dependency-advisory", "structural-ast"].includes(entry.phase) && !LEGACY_ROOT_PRODUCERS.has(entry.id))
+      .map((entry) => entry.id);
+    expect(refused.length).toBeGreaterThan(70);
+    expect(refused.filter((id) => !runs.some((run) => run.producers[id]?.status === "ran")).sort()).toEqual(Object.keys(EXAMINES_NOTHING_HERE).sort());
   });
 });
