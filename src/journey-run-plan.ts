@@ -1,6 +1,6 @@
 // M8 Journey Coverage — execution planner (GitLab #1159).
 //
-// Turns a schema-valid JourneyInventoryV1 into an explicit execution plan built ONLY from what the
+// Turns a schema-valid JourneyInventoryV2 into an explicit execution plan built ONLY from what the
 // target declared: its package scripts (already tokenized by discovery as `<pm> run <script>`), its
 // framework config (static literals only — the planner never evaluates target code), its workspace
 // layout and the environment names those files reference. Where a suite declares no runnable
@@ -17,7 +17,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { adapterById } from "./journey-adapter-registry.js";
 import { parseStaticConfig, type StaticValue } from "./journey-discovery.js";
-import type { JourneyCommand, JourneyInventoryV1, JourneyProjectId, JourneySuite, JourneySuiteId, JourneyTestId } from "./journey-schema.js";
+import type { JourneyCommand, JourneyInventoryV2, JourneyProjectId, JourneySuite, JourneySuiteId, JourneyTestId } from "./journey-schema.js";
 import { executionProfileFor, OUTPUT_DIR_PLACEHOLDER, REPORT_PATH_PLACEHOLDER } from "./journey-run-registry.js";
 import {
   journeyTaskId,
@@ -286,7 +286,7 @@ function harveyArgsFor(bin: PackageManager, observation: string[], repetition: s
   };
 }
 
-export function planJourneyRun(inventory: JourneyInventoryV1, options: JourneyRunPlanOptions): JourneyRunPlanV1 {
+export function planJourneyRun(inventory: JourneyInventoryV2, options: JourneyRunPlanOptions): JourneyRunPlanV1 {
   if (!Number.isSafeInteger(options.repeatEach) || options.repeatEach < 1 || options.repeatEach > 100) throw new Error("repeatEach must be an integer from 1 to 100");
   if (options.shuffleSeed !== undefined && !Number.isSafeInteger(options.shuffleSeed)) throw new Error("shuffleSeed must be a safe integer");
   const commands = new Map(inventory.commands.map((row) => [row.id, row]));

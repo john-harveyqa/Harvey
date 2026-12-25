@@ -19,21 +19,23 @@ import {
   journeySuiteId,
   focusedForwardingTokens,
   journeyTestId,
-  validateJourneyInventoryV1,
+  validateJourneyInventoryV2,
   type JourneyAdapterDefinition,
   type JourneyAdapterId,
   type JourneyCommand,
   type JourneyConfigFamilyDefinition,
   type JourneyEvidence,
   type JourneyFixture,
-  type JourneyInventoryV1,
+  type JourneyInventoryV2,
   type JourneyLocation,
   type JourneyObservation,
   type JourneyPageObject,
   type JourneyProject,
   type JourneySuite,
   type JourneyTest,
+  type JourneyTestParametrisation,
 } from "./journey-schema.js";
+import { journeyCalleeShape, journeyCallTitle, type JourneyCallTitle } from "./journey-title.js";
 import {
   resolvePackageManagerEvidence,
   runPackageScriptCommand,
@@ -85,6 +87,7 @@ interface TreeFile {
 interface ParsedTest {
   title: string;
   titlePath: string[];
+  parametrised?: JourneyTestParametrisation;
   location: JourneyLocation;
   routes: string[];
   fixtures: string[];
@@ -510,11 +513,17 @@ function literalText(expression: ts.Expression | undefined): string | undefined 
   return ts.isStringLiteralLike(expression) || ts.isNoSubstitutionTemplateLiteral(expression) ? expression.text : undefined;
 }
 
-function callName(call: ts.CallExpression, aliases: ReadonlyMap<string, string>): string {
-  const raw = expressionName(call.expression);
-  const [head, ...tail] = raw.split(".");
-  const canonicalHead = aliases.get(head ?? "") ?? head;
-  return [canonicalHead, ...tail].filter(Boolean).join(".");
+// `it.skip.each(rows)(...)` and `test.describe.serial(...)` register what `it` and `test.describe` do.
+const REGISTRAR_MODIFIER = /\.(only|skip|fixme|todo|concurrent|sequential|fails|serial|parallel)$/;
+
+/** The adapter-level name of the registrar a call is made on; "" when the call is not one. */
+function registrarOf(call: ts.CallExpression, aliases: ReadonlyMap<string, string>): string {
+  const shape = journeyCalleeShape(call);
+  if (!shape) return "";
+  const [head, ...tail] = shape.name.split(".");
+  let name = [aliases.get(head ?? "") ?? head, ...tail].filter(Boolean).join(".");
+  while (REGISTRAR_MODIFIER.test(name)) name = name.replace(REGISTRAR_MODIFIER, "");
+  return name;
 }
 
 function normalizedRoute(value: string): string | undefined {
@@ -569,20 +578,27 @@ function parseTestFile(path: string, text: string, adapter: JourneyAdapterDefini
   const tests = new Set(adapter.testCalls);
   const routeCalls = new Set(adapter.routeCalls);
   const out: ParsedTest[] = [];
-  const walk = (node: ts.Node, titleStack: readonly string[]): void => {
+  const walk = (node: ts.Node, titleStack: readonly JourneyCallTitle[]): void => {
     if (ts.isCallExpression(node)) {
-      const name = callName(node, aliases).replace(/\.(only|skip|fixme|todo)$/, "");
+      const name = registrarOf(node, aliases);
       if (suites.has(name)) {
-        const title = literalText(node.arguments[0]);
+        const title = journeyCallTitle(node);
         const callback = callbackOf(node);
-        if (callback?.body) walk(callback.body, title ? [...titleStack, title] : titleStack);
+        if (callback?.body) walk(callback.body, title?.text ? [...titleStack, title] : titleStack);
         return;
       }
       if (tests.has(name)) {
-        const title = literalText(node.arguments[0]);
+        const title = journeyCallTitle(node);
         const callback = callbackOf(node);
-        if (!title || !callback?.body) return;
-        const titlePath = [...titleStack, title];
+        if (!title?.text || !callback?.body) return;
+        const segments = [...titleStack, title];
+        const titlePath = segments.map((segment) => segment.text);
+        // One row per source call (operator ruling 2026-11-18, GitLab #1918): a title or an enclosing
+        // suite title that is generated when the file runs makes this call a parametrised test.
+        const table = segments.some((segment) => segment.table);
+        const parametrised: JourneyTestParametrisation | undefined = table || segments.some((segment) => segment.pieces.length > 1)
+          ? { form: table ? "each" : "computed-title", titlePieces: segments.map((segment) => [...segment.pieces]) }
+          : undefined;
         const routes: string[] = [];
         const routeWalk = (child: ts.Node): void => {
           if (ts.isCallExpression(child)) {
@@ -599,8 +615,9 @@ function parseTestFile(path: string, text: string, adapter: JourneyAdapterDefini
         const actors = inferredActors(titlePath, fixtures);
         const position = source.getLineAndCharacterOfPosition(node.getStart(source));
         out.push({
-          title,
+          title: title.text,
           titlePath,
+          ...(parametrised ? { parametrised } : {}),
           location: { path, line: position.line + 1, column: position.character + 1 },
           routes: sorted(routes),
           fixtures,
@@ -811,7 +828,7 @@ function linkCollections(
  * Discover candidate end-to-end journeys without importing configs or running target commands.
  * Package-script bodies remain inside WorkspaceInventoryV1 as provenance and are never inspected.
  */
-export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
+export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV2 {
   const root = resolve(repoRoot);
   const registryProblems = validateJourneyAdapterRegistry(journeyRegistrySourceRoot());
   if (registryProblems.length > 0) throw new Error(`Journey adapter registry is incomplete:\n${registryProblems.join("\n")}`);
@@ -862,9 +879,10 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
       catch { continue; }
       const projectIds = matchingNames.map((name) => projectIdsByName.get(name)!).sort();
       for (const parsedTest of parseTestFile(candidate.path, source, adapter)) {
-        const testId = journeyTestId(suite.id, candidate.path, parsedTest.titlePath);
+        const testId = journeyTestId(suite.id, candidate.path, parsedTest.titlePath, parsedTest.parametrised ? parsedTest.location : undefined);
         tests.push({
           id: testId, suiteId: suite.id, projectIds, title: parsedTest.title, titlePath: parsedTest.titlePath,
+          ...(parsedTest.parametrised ? { parametrised: parsedTest.parametrised } : {}),
           location: parsedTest.location, routes: parsedTest.routes, fixtures: parsedTest.fixtures,
           personas: parsedTest.personas, roles: parsedTest.roles, commandIds: [], criticality: "unconfirmed",
           evidence: [sourceEvidence("test-source", candidate.path, adapter.id, family.id, { line: parsedTest.location.line, column: parsedTest.location.column })],
@@ -875,7 +893,7 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
     if (suiteTests.length === 0) observations.push({
       status: "not-assessed", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
       reason: "zero-tests", populationCount: 1, unitsExamined: 0, scope: suite.configPath, provenance: evidence,
-      falsifier: "Add one literal-title test under the declared or conventional test population, then rerun discovery.",
+      falsifier: "Add one test with a title under the declared or conventional test population, then rerun discovery.",
     });
     else observations.push({
       status: "examined", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
@@ -1135,8 +1153,8 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
   const sortedObservations = observations
     .map((row) => ({ ...row, provenance: sortedEvidence(row.provenance) }))
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-  const inventory: JourneyInventoryV1 = {
-    schemaVersion: 1,
+  const inventory: JourneyInventoryV2 = {
+    schemaVersion: 2,
     repoRootId: "workspace:root",
     workspaceIds: packages.map((entry) => entry.id).sort(),
     registry: {
@@ -1157,12 +1175,12 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
       notAssessedRows: sortedObservations.filter((row) => row.status === "not-assessed").length,
     },
   };
-  const problems = validateJourneyInventoryV1(inventory);
+  const problems = validateJourneyInventoryV2(inventory);
   if (problems.length > 0) throw new Error(`Journey discovery produced an invalid inventory:\n${problems.join("\n")}`);
   return inventory;
 }
 
-export function discoverJourneyInventoryFromCliTarget(target: string): JourneyInventoryV1 {
+export function discoverJourneyInventoryFromCliTarget(target: string): JourneyInventoryV2 {
   if (!existsSync(target)) throw new Error(`Journey target does not exist: ${target}`);
   return discoverJourneyInventory(target);
 }
