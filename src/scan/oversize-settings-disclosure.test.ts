@@ -1,7 +1,7 @@
 // GitLab #3428: a package-manager settings file Harvey splits or parses whole is refused above a byte bound, so a very
 // large one is named in M1-UNREAD-SIZE-00 instead of aborting the process. Network, secrets and Semgrep are stubbed the
 // way wide-directory-disclosure.test.ts stubs them.
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,8 +16,9 @@ import { discoverJourneyInventory } from "../journey-discovery.js";
 import { gradeJourneys } from "../journey-grade.js";
 import { executeJourneyRun } from "../journey-run.js";
 import { serializeJourneyInventoryV2 } from "../journey-schema.js";
-import { readFileInside, readRegularFileText, RefusedTargetFileError, SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
+import { findEntriesNamed, readFileInside, readRegularFileText, RefusedTargetFileError, SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import { discoverTargets } from "../pentest/targets.js";
+import { licenseScope } from "../sbom.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import { mechanicalFinding } from "./common.js";
 import { inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
@@ -41,6 +42,7 @@ vi.mock("./semgrep.js", async (importOriginal) => {
 });
 
 const { runMechanicalScan } = await import("./mechanical.js");
+const { supplyChainScopeFinding } = await vi.importActual<typeof import("./supply-chain.js")>("./supply-chain.js");
 
 const meta: ReportMeta = {
   client: "Oversize settings fixture", subtitle: "Scope", date: "2026-12-24", commit: "fixture",
@@ -124,6 +126,9 @@ describe("an oversized settings file is not read and is disclosed (GitLab #3428)
 
 const NOT_USED = "the workspace declaration at the audited root was not used, so the packages enumerated may differ from the ones the declaration names";
 const SEARCHED = " (packages were taken from the audited root and the repository's folders instead)";
+const NOT_ENTERED = "That search did not enter `node_modules` or `.git` folders.";
+const NOT_READ = "Folders that search could not read in full, so a package inside them may not be a target:";
+const TWICE = "can be listed twice";
 
 // A valid pnpm monorepo whose declaration is over the bound, with members under folders other searches skip by name.
 const monorepo = (workspace: string): Record<string, string> => ({
@@ -191,6 +196,32 @@ describe("a refused workspace declaration is unknown, not empty (GitLab #3428)",
     expect(document.findings.map((finding) => finding.id)).toEqual(expect.arrayContaining(["M4-01@root", "M4-01@apps/web"]));
     const ledger = conservationLedger(findings, document.findings, findingsByModule);
     expect(ledger).toMatchObject({ produced: 5, deliveredFromProduced: 5, deduped: 0, unaccounted: 0 });
+    // GitLab#3554: the report says why, on the root pass's row only.
+    const noted = document.coverage!.filter((row) => JSON.stringify(row).includes(TWICE));
+    expect(noted.map((row) => [row.module, row.instance])).toEqual([["M4", "root"]]);
+    expect(buildHtml(document)).toContain("can be listed twice: under an id ending `@root`");
+  });
+
+  it("says why a duplicate repeats when the root row delivers it without being assessed", async () => {
+    const perPass: ModuleRunner = {
+      module: "M4", producers: [], typed: true,
+      run: async (ctx: RunContext) => (ctx.apps ?? []).map((app): ProbeResult => ({ kind: "not-assessed", reason: "no programming-language file", provenance: "MEASURED", falsifier: "rerun", instance: app.name, findings: [mechanicalFinding({ id: "M4-01", title: "Duplicate block", severity: "Low", category: "Duplication", taxonomy: "Duplication", location: "a.css:1", evidence: "e", impact: "i", fix: "f", precisionTier: "review" })] })),
+    };
+    const { recorded, findings } = await run(target(monorepo(oversizeWorkspace)), [perPass]);
+    const document = assembleEngagementDocument(recorded, ENV, findings, meta);
+    expect(document.coverage!.filter((row) => JSON.stringify(row).includes(TWICE)).map((row) => [row.module, row.instance])).toEqual([["M4", "root"]]);
+    expect(buildHtml(document)).toContain("can be listed twice: under an id ending `@root`");
+  });
+
+  it("says nothing about a repeated duplicate when no pass runs over the audited root beside others", async () => {
+    const perPass: ModuleRunner = {
+      module: "M4", producers: [], typed: true,
+      run: async (ctx: RunContext) => (ctx.apps ?? []).map((app): ProbeResult => ({ kind: "examined", unitsExamined: 1, scope: "files", detail: "probe", instance: app.name, findings: [] })),
+    };
+    const declared: Record<string, string> = { "pnpm-workspace.yaml": "packages:\n  - apps/*", "apps/web/package.json": "{}", "apps/api/package.json": "{}" };
+    for (const files of [declared, { "pnpm-workspace.yaml": oversizeWorkspace }]) {
+      expect(JSON.stringify((await run(target(files), [perPass])).recorded)).not.toContain(TWICE);
+    }
   });
 
   it("does not tell the client to correct a workspace pattern in a file it did not read", async () => {
@@ -245,5 +276,78 @@ describe("a refused workspace declaration is unknown, not empty (GitLab #3428)",
     expect(severity(padded(declaring, SETTINGS_FILE_BYTE_LIMIT))).toBe("Critical");
     expect(severity(padded(declaring, SETTINGS_FILE_BYTE_LIMIT + 1))).toBe("Critical");
     expect(severity("patchedDependencies: [")).toBe("Critical");
+  });
+});
+
+describe("the tree search names what it could not read and keeps reading (GitLab #3554)", () => {
+  const members = { "pnpm-workspace.yaml": oversizeWorkspace, "apps/a/package.json": "{}", "apps/b/package.json": "{}" };
+
+  it.skipIf(process.getuid?.() === 0)("keeps the members beside an unlistable folder, and names it on the module rows and supply-chain rows", async () => {
+    // The walk takes the last folder listed first, so this one is met before the members.
+    const repo = target({ ...members, "zz-locked/package.json": "{}" });
+    const locked = join(repo, "zz-locked");
+    chmodSync(locked, 0);
+    try {
+      expect(discoverTargets(repo).apps.map((app) => app.name)).toEqual(["apps/a", "apps/b", "root"]);
+      const { recorded, findings } = await run(repo);
+      const named = `${NOT_READ} \`zz-locked\` (EACCES).`;
+      for (const module of ["M2", "M4", "M5", "M8", "M9", "M10"]) {
+        const row = recorded.find((entry) => entry.module === module)!;
+        expect(row.status, module).toBe("partial");
+        expect(JSON.stringify(row), module).toContain(named);
+        expect(JSON.stringify(row), module).toContain(NOT_ENTERED);
+      }
+      const scanned = await runMechanicalScan({ dir: repo, skipNetworkChecks: true });
+      expect(scanned.find((finding) => finding.id === "SUP-SCOPE-00")!.evidence).toContain(named.slice(0, -1));
+      const document = assembleEngagementDocument(recorded, ENV, [...findings, ...scanned], meta);
+      expect(buildHtml(document)).toContain("`zz-locked` (EACCES)");
+      const license = licenseScope(repo);
+      expect(license.declaredFrom.searchGaps).toEqual({ skipped: ["zz-locked: EACCES"], stopped: undefined });
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)("names a folder that lists but is not entered, whose package.json is therefore not opened", async () => {
+    const repo = target({ ...members, "zz444/package.json": "{}" });
+    const locked = join(repo, "zz444");
+    chmodSync(locked, 0o444);
+    try {
+      expect(discoverTargets(repo).apps.map((app) => app.name)).toEqual(["apps/a", "apps/b", "root"]);
+      const named = `${NOT_READ} \`zz444\` (EACCES).`;
+      const recorded = await moduleRows(repo);
+      for (const module of ["M2", "M4", "M5", "M8", "M9", "M10"]) {
+        expect(JSON.stringify(recorded.find((entry) => entry.module === module)), module).toContain(named);
+      }
+      const scanned = await runMechanicalScan({ dir: repo, skipNetworkChecks: true });
+      expect(scanned.find((finding) => finding.id === "SUP-SCOPE-00")!.evidence).toContain(named.slice(0, -1));
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
+
+  it("passes over a folder wider than the bound, keeping its own package and the folders beside it", () => {
+    const repo = target({ "wide/package.json": "{}", "wide/1": "", "wide/2": "", "wide/3": "", "wide/4": "", "wide/5": "", "wide/deep/package.json": "{}", "zz/package.json": "{}" });
+    const walk = findEntriesNamed(repo, ["package.json"], { width: 6, keepGoing: true });
+    expect(walk.found.sort()).toEqual(["package.json", "wide/package.json", "zz/package.json"]);
+    expect(walk).toMatchObject({ complete: false, skipped: ["wide: wider than 6 entries"], stopped: undefined });
+    expect(findEntriesNamed(repo, ["package.json"], { width: 6 })).toMatchObject({ complete: false, stopped: "wide: wider than 6 entries" });
+  });
+
+  it("states a search that ended early on the supply-chain rows", () => {
+    const license = licenseScope(target(members));
+    license.declaredFrom.searchGaps = { skipped: [], stopped: "apps: more than 500000 entries" };
+    const row = supplyChainScopeFinding({ license, treeNames: 1, declaredNames: 1, workspaceInternalNames: [] });
+    expect(row.evidence).toContain("The search for undeclared nested packages did not finish (it stopped at `apps`: more than 500000 entries), so there may be more that were not enumerated.");
+  });
+
+  it("takes a member that is a link into node_modules as a target, and says dependency folders were not entered", async () => {
+    const repo = target({ ...members, "node_modules/linked/package.json": "{}", "node_modules/unlinked/package.json": "{}" });
+    symlinkSync("../node_modules/linked", join(repo, "apps/linked"));
+    const outside = target({});
+    symlinkSync(outside, join(repo, "apps/outside"));
+    expect(discoverTargets(repo).apps.map((app) => app.name)).toEqual(["apps/a", "apps/b", "node_modules/linked", "root"]);
+    const { recorded, findings } = await run(repo);
+    expect(buildHtml(assembleEngagementDocument(recorded, ENV, findings, meta))).toContain("That search did not enter `node_modules` or `.git` folders.");
   });
 });

@@ -1154,7 +1154,7 @@ describe("quality-scan CLI — root Knip workspace configuration (#2151)", () =>
     expect(calls.map((call) => call.cwd)).toEqual(members.map((member) => join(repo, member)));
     // Inside the sandbox the knip arguments follow sandbox-exec's profile, the Node binary and knip's entry script.
     const knipArgs = (call: { bin: string; args: string[] }) => call.bin.endsWith("/knip") ? call.args : call.args.slice(call.args.findIndex((arg) => /\/knip(?:\/bin\/knip\.js)?$/.test(arg)) + 1);
-    expect(calls.map((call) => knipArgs(call).map((arg) => basename(arg)))).toEqual(members.map(() => ["-c", ".knip.harvey.json", "--reporter", "json", "--no-exit-code"]));
+    expect(calls.map((call) => knipArgs(call).map((arg) => basename(arg)))).toEqual(members.map(() => ["-c", ".knip.harvey.ts", "--reporter", "json", "--no-exit-code"]));
     // Three reads before the first child, none after: the product inventory's, M5-SCOPE-00's scan of the target's
     // imports (GitLab #2351), and the security-path walk that reads every eligible source before knip runs
     // (quality-scan.ts securityPathFiles, GitLab #2499; GitLab #2318 measured it as the third). A rebuild per child would
@@ -1806,8 +1806,9 @@ const path = require("node:path");
 const original = cp.execFileSync;
 cp.execFileSync = function (file, args, options) {
   const config = args && args[args.indexOf("-c") + 1];
-  if ([file, ...(args || [])].some((arg) => path.basename(String(arg)) === "knip") && config && config.endsWith(".json")) {
-    fs.writeFileSync(${JSON.stringify(observedConfig)}, fs.readFileSync(path.resolve(options.cwd, config)));
+  // The static configuration lies beside the one knip is handed; the retry runs last, so its copy is the one kept.
+  if ([file, ...(args || [])].some((arg) => path.basename(String(arg)) === "knip") && config) {
+    fs.writeFileSync(${JSON.stringify(observedConfig)}, fs.readFileSync(path.join(path.dirname(config), ".knip.harvey.json")));
   }
   return original.apply(this, arguments);
 };

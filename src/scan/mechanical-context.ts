@@ -29,7 +29,7 @@ import {
   type SourceInventoryScope,
 } from "../detectors/load-sources.js";
 import { isSettingsFile, isUnreadablePathError, readFileInside, readRecursiveSafe, realPathUnanswered, RefusedTargetFileError, SETTINGS_FILE_BYTE_LIMIT, statSafe } from "../fs-walk.js";
-import { collectWorkspaceManifests } from "../workspaces.js";
+import { collectWorkspaceManifests, type SearchGaps } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
 import { productSourceInventory } from "../source-inventory.js";
@@ -268,6 +268,8 @@ export class MechanicalScanContext {
   readonly unreadablePaths: readonly string[];
   /** Directories wider than the per-directory bound, which the scan scope left out, named by M1-WIDE-00 (GitLab #1440). */
   readonly wideDirectories: readonly WideDirectory[];
+  /** GitLab #3554: what a tree search of the target could not read, asked of the target and not of the scan's copy. */
+  readonly targetSearchGaps?: SearchGaps;
   /** Admitted settings files over the byte bound, which the constructor does not read, named by M1-UNREAD-SIZE-00 (GitLab #3428). */
   readonly oversizeSettingsFiles: readonly string[];
   readonly pathAliases: ReturnType<typeof collectPathAliases>;
@@ -292,7 +294,7 @@ export class MechanicalScanContext {
   readonly #producerScopes: string[] = [];
   #disposed = false;
 
-  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[]; readonly supabaseSigns?: readonly SupabaseSign[] } = {}) {
+  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[]; readonly supabaseSigns?: readonly SupabaseSign[]; readonly targetSearchGaps?: SearchGaps } = {}) {
     const started = performance.now();
     this.#supabaseSigns = options.supabaseSigns;
     // GitLab #2152: on a directory the scan scope did not copy first, a file or directory the process may not read
@@ -363,6 +365,7 @@ export class MechanicalScanContext {
     this.unassessedAliases = Object.freeze([...(options.unassessedAliases ?? []), ...refused].map((alias) => Object.freeze({ ...alias })));
     this.unreadablePaths = Object.freeze([...new Set([...(options.unreadablePaths ?? []), ...unreadable])].sort());
     this.wideDirectories = Object.freeze((options.wideDirectories ?? []).map((row) => Object.freeze({ ...row })));
+    this.targetSearchGaps = options.targetSearchGaps;
     this.oversizeSettingsFiles = Object.freeze(oversizeSettings);
     // A path the process could not read, one beneath a directory it could not list, or one refused when it was opened
     // is not admitted: no detector may read it, and M1-UNREAD-00 or M1-ALIAS-00 names it instead.
