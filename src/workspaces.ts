@@ -356,8 +356,8 @@ const GLOB_SKIP_DIRS = new Set([
 const IMPLICIT_WORKSPACE_EXCLUDE_DIRS = new Set(["generated", "vendor", "fixtures", "fixture", "examples"]);
 
 /** What discovery records as the pattern of a declaration it could not use. */
-export const PNPM_DECLARATION = "pnpm-workspace.yaml#packages";
-export const MANIFEST_DECLARATION = "package.json#workspaces";
+const PNPM_DECLARATION = "pnpm-workspace.yaml#packages";
+const MANIFEST_DECLARATION = "package.json#workspaces";
 
 export const isUnusedDeclaration = (scope: string): boolean => scope === PNPM_DECLARATION || scope === MANIFEST_DECLARATION;
 
