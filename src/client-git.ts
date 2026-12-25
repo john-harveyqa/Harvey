@@ -35,7 +35,7 @@
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, constants, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
@@ -458,14 +458,14 @@ function pushSummary(stderr: string, repo: string): string | undefined {
 const subcommandOf = (argv: readonly string[]): string => (argv.includes("-C") ? argv[argv.indexOf("-C") + 2] : argv.find((arg) => arg !== "--no-pager")) ?? "command";
 
 /**
- * git's own refusal of a `-C` it cannot enter, made here for a repository passed as the working directory: Node reports
- * such a directory as `spawn git ENOENT`, which callers read as no git installed (gitNotInstalled).
+ * git's own refusal of a `-C` folder, made here for a repository passed as the working directory: Node reports a missing
+ * one as `spawn git ENOENT`, which callers read as no git installed (gitNotInstalled).
  */
 function assertEnterable(root: string, label: string): void {
   let why: string | undefined;
   try {
-    if (statSync(root).isDirectory()) accessSync(root, constants.X_OK);
-    else why = "Not a directory";
+    // The trailing `/.` makes a file answer ENOTDIR.
+    accessSync(`${root}${sep}.`, constants.X_OK);
   } catch (error) {
     const { code } = error as { code?: unknown };
     why = code === "ENOENT" ? "No such file or directory" : code === "ENOTDIR" ? "Not a directory" : String(code);
