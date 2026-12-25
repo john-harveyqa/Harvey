@@ -1745,6 +1745,8 @@ const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
 };
 const m4: ModuleRunner = { module: "M4", typed: true, producers: [...forModule(QUALITY_PRODUCERS, "M4"), typedNotAssessed("M4", "m4Run")], run: perApp(m4Run) };
 
+const M5_REDUCED_TIER_REASON = "reduced (no-dependencies) tier — knip ran with all plugins disabled and Harvey-inferred entry points instead of the target's own configuration (M5-98, GitLab #449; its row says why: the configuration could not be loaded, dependency preparation was incomplete, or the machine has no sandbox for it). Dead code IS reported; the file-level findings are review-tier, not confirmed. Install the target's dependencies, or re-run on a machine with a sandbox, for confirmed file findings (GitLab #599)";
+
 // M5 (#350): knip exits 0 even when it could not run — quality-scan then substitutes an M5-00
 // disclosure finding (#223). So the exit code is not the evidence; the presence of that finding in
 // the emitted array is. A knip that never resolved the target's deps is a coverage gap (partial),
@@ -1851,13 +1853,15 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
         falsifier: staticCommand,
       };
     }
+    // GitLab#3595: no scope counts, but a reduced-tier knip run still shortens what its rows (an unused dependency) say.
+    const noteReason = [emitted("M5-98") ? M5_REDUCED_TIER_REASON : undefined, sourceGap].filter(Boolean).join(" ");
     return {
       kind: "examined",
       detail: `${staticCommand} (source tier; ${identified} identified, ${sourceExamined} examined); ${command} (no JavaScript or TypeScript source for knip, see M5-00)`,
       unitsExamined: sourceExamined,
       scope: `identified product source files (${identified} identified; exact per-language receipt emitted)`,
       findings: [...noteRows, ...staticFindings],
-      ...(sourceGap ? { reason: sourceGap } : {}),
+      ...(noteReason ? { reason: noteReason } : {}),
     };
   }
   if (!scopes) {
@@ -1903,7 +1907,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
       kind: "examined",
       detail: command,
       ...analysed,
-      reason: "reduced (no-dependencies) tier — knip ran with all plugins disabled and Harvey-inferred entry points instead of the target's own configuration (M5-98, GitLab #449; its row says why: the configuration could not be loaded, dependency preparation was incomplete, or the machine has no sandbox for it). Dead code IS reported; the file-level findings are review-tier, not confirmed. Install the target's dependencies, or re-run on a machine with a sandbox, for confirmed file findings (GitLab #599)",
+      reason: M5_REDUCED_TIER_REASON,
     });
   }
   // GitLab#3179: with no JavaScript or TypeScript source there is no file-level dead code for installed dependencies to confirm.

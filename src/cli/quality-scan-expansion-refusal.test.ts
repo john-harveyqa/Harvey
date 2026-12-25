@@ -222,7 +222,7 @@ describe("the M5 examined count is the scopes knip completed over product source
   const SINGLE: Tree = { "package.json": manifest("m5-3595"), "src/index.ts": "export const a = 1;\n", "src/orphan.ts": "export const orphan = 1;\n" };
 
   /** The shipping M4 and M5 runners over the real CLIs, through runAudit and the assembled document. */
-  async function assessed(tree: Tree, { sealed, linkedOut }: { sealed?: string; linkedOut?: string } = {}) {
+  async function assessed(tree: Tree, { sealed, linkedOut, trust = ["--trusted-checkout"] }: { sealed?: string; linkedOut?: string; trust?: string[] } = {}) {
     const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-3595-")));
     harness.dirs.push(fixture);
     const repo = join(fixture, "target");
@@ -236,7 +236,7 @@ describe("the M5 examined count is the scopes knip completed over product source
     const scope = join(fixture, "scope.json");
     const exec: RunContext["exec"] = async (command, args, options) => {
       if (args[0] !== "quality-scan") return probeExec(command, args, { ...options, cwd: REPO_ROOT });
-      const scanned = spawnSync("tools/harvey-tsx", [CLI, ...args.slice(1), "--trusted-checkout", "--scope-out", scope], { cwd: REPO_ROOT, env: UNSANDBOXED, encoding: "utf8", timeout: 25_000 });
+      const scanned = spawnSync("tools/harvey-tsx", [CLI, ...args.slice(1), ...trust, "--scope-out", scope], { cwd: REPO_ROOT, env: UNSANDBOXED, encoding: "utf8", timeout: 25_000 });
       expect(scanned.status, scanned.stderr).toBe(0);
       return { ok: true, output: scanned.stdout, stderr: scanned.stderr };
     };
@@ -269,6 +269,15 @@ describe("the M5 examined count is the scopes knip completed over product source
     expect([got.row.status, got.documentRow.status]).toEqual(["requires-live-run", "requires-live-run"]);
     expect(got.documentRow.reason).toContain("no JavaScript or TypeScript source for knip");
     expect(got.documentRow.reason).toContain("[MEASURED; falsifier: pnpm detect-static");
+  });
+
+  // No sandbox and no vouching: knip runs reduced, over the manifest of an app written in another language.
+  it("keeps M5 partial on a Python app with a manifest when knip ran in its reduced tier", async () => {
+    const got = await assessed({ "package.json": manifest("m5-3595", { dependencies: { zqunused: "1.0.0" } }), "app/main.py": "def main():\n    return 1\n" }, { trust: [] });
+    expect([got.row.status, got.documentRow.status]).toEqual(["partial", "partial"]);
+    expect(got.documentRow.reason).toContain("reduced (no-dependencies) tier");
+    expect(got.row.detail).toContain("no JavaScript or TypeScript source for knip");
+    expect(got.titles).toContain("Unused dependencies declared in package.json");
   });
 
   // quality-scan reads no file here and the source tier reads the generated one, so M5 is that tier alone.
