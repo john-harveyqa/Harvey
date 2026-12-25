@@ -13,6 +13,7 @@
 //      coverage ledger does not show M1 as "ran" is NOT evidence of absence — it is excluded from
 //      that stat's denominator and counted in a caveat, never silently folded in as a clean app.
 
+import { AUDIT_MODULES, modulesOfLedger } from "./audit-coverage.js";
 import type { CoverageRow, Finding, FindingsDocument, Severity } from "./findings.js";
 import { SEVERITIES } from "./findings.js";
 
@@ -79,7 +80,8 @@ interface CorpusStat {
 interface ModuleCoverageStat {
   module: string;
   appsRan: number; // apps whose ledger shows this module status "ran"
-  appsTotal: number;
+  appsTotal: number; // apps audited for this module, whatever its status; the denominator of appsRan
+  appsNotAudited: number; // apps audited before this module existed (modulesOfLedger): outside appsTotal, never a module that failed to run
 }
 
 export interface CorpusSummary {
@@ -185,9 +187,10 @@ export function aggregateCorpus(docs: FindingsDocument[], opts: AggregateOptions
     },
   ];
 
-  const moduleCoverage: ModuleCoverageStat[] = Array.from({ length: 10 }, (_, i) => {
-    const module = `M${i + 1}`;
-    return { module, appsRan: docs.filter((d) => moduleRan(d.coverage, module)).length, appsTotal: apps.length };
+  const auditedModules = docs.map((d) => modulesOfLedger(d.coverage ?? []));
+  const moduleCoverage: ModuleCoverageStat[] = AUDIT_MODULES.map((module) => {
+    const appsTotal = auditedModules.filter((modules) => modules.includes(module)).length;
+    return { module, appsRan: docs.filter((d) => moduleRan(d.coverage, module)).length, appsTotal, appsNotAudited: docs.length - appsTotal };
   });
 
   const taxonomyApps = new Map<string, number>();
@@ -228,7 +231,10 @@ export function renderSummaryText(summary: CorpusSummary): string {
   for (const s of SEVERITIES) lines.push(`- ${s}: ${summary.severityTotals[s]}`);
   lines.push("");
   lines.push(`## Module coverage across the corpus (apps where each tier ran)`);
-  for (const m of summary.moduleCoverage) lines.push(`- ${m.module}: ran on ${m.appsRan}/${m.appsTotal}`);
+  for (const m of summary.moduleCoverage) {
+    const earlier = m.appsNotAudited > 0 ? `${m.appsNotAudited} app(s) not audited for ${m.module}: their audits predate the module` : "";
+    lines.push(m.appsTotal === 0 && earlier ? `- ${m.module}: ${earlier}` : `- ${m.module}: ran on ${m.appsRan}/${m.appsTotal}${earlier ? ` (${earlier})` : ""}`);
+  }
   lines.push("");
   lines.push(`## Most prevalent finding classes (by number of apps affected)`);
   for (const t of summary.topTaxonomies) lines.push(`- ${t.apps} app(s): ${t.taxonomy}`);
