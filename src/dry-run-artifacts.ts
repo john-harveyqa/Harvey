@@ -224,9 +224,20 @@ export function validateDryRunFamily(outDir: string, { stored = false }: { store
   return { ok: errors.length === 0, errors, ...(admission?.notice ? { notice: admission.notice } : {}) };
 }
 
+// GitLab#3519: the calibration target holds no live credential, so a "verified" row there is this machine's network
+// answering for the provider (MEASURED 2026-12-25: a cloud session's proxy attaches its own credential to requests to
+// gitlab.com and api.github.com, so TruffleHog reads a made-up token as live).
+function refuseUntrustedVerification(family: DryRunFamily): void {
+  if (family["artifact-family.json"].source.target !== "targets/calibration") return;
+  const verified = family["findings.json"].filter((f) => f.id.startsWith("SEC-TH-") && f.title.startsWith("Verified secret: "));
+  if (verified.length === 0) return;
+  throw new Error(`Dry-run publication refused: TruffleHog reported ${verified.length} verified secret(s) in the calibration target (${[...new Set(verified.map((f) => f.title.slice("Verified secret: ".length)))].sort().join(", ")}), which holds no live credential, so secret verification on this machine cannot be trusted (a proxy that attaches its own credential to outgoing requests does this). Previous artifacts were not updated. Regenerate on a host that reaches those providers directly.`);
+}
+
 /** Directory activation: readers see a complete previous/new family or an absent current path.
  * A SIGKILL between renames leaves the previous directory under the lock for recovery. */
 export function publishDryRunFamily(outDir: string, family: DryRunFamily, timing: unknown): void {
+  refuseUntrustedVerification(family);
   const destination = resolve(outDir);
   const lock = join(dirname(destination), `.${basename(destination)}.generation-lock`);
   const staged = join(lock, "staged");
