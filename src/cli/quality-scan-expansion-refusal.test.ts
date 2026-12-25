@@ -206,3 +206,27 @@ describe("the M4 and M5 runners' examined counts (GitLab#3534)", () => {
     expect(result).toMatchObject({ kind: "examined", unitsExamined: units });
   });
 });
+
+describe("terminal control characters in project-supplied text are removed from operator log lines", () => {
+  const TEXT = "zqstart\x1b[31m\x07\nzqsecond";
+  const stderrOf = (made: Project): string => {
+    const scanned = spawnSync("tools/harvey-tsx", [CLI, made.repo, "--timeout", "60", "--trusted-checkout", "--out", join(made.fixture, "findings.json")], { cwd: REPO_ROOT, env: UNSANDBOXED, encoding: "utf8", timeout: 25_000 });
+    expect(scanned.status).toBe(0);
+    return scanned.stderr;
+  };
+  const expectClean = (stderr: string, line: string): void => {
+    expect(stderr.split("\n").find((printed) => printed.startsWith(line))).toContain("zqstart\\nzqsecond");
+    expect(stderr).not.toContain("\x1b");
+    expect(stderr).not.toContain("\x07");
+  };
+
+  it("on the failed-expansion line", () => {
+    expectClean(stderrOf(project([STORE, `package.json/${TEXT}`])), "knip workspaces expansion failed");
+  });
+
+  it("on the knip output line", () => {
+    const made = project(["zqclientmissing"]);
+    write(made.repo, "knip.json", JSON.stringify({ [TEXT]: 1 }));
+    expectClean(stderrOf(made), "knip output for");
+  });
+});

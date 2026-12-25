@@ -89,6 +89,7 @@ import {
   type JscpdReport,
   type KnipReport,
 } from "../quality-scan.js";
+import { stripTerminalControls } from "../terminal-controls.js";
 
 // node_modules/.bin shim (not require.resolve — knip's package.json "exports" map doesn't expose
 // its bin script as an importable subpath). jscpd is started by runJscpd's own default (GitLab #2474).
@@ -250,7 +251,9 @@ function isTimeout(err: unknown): boolean {
 // report are left as written (verifiedKnipReport, 396-R1-2).
 const held = heldCredentials();
 const redactHeld = (text: string): string => redactSecrets(text, held);
-const excerpt = (text: string, keep: number): string => redactedExcerpt(text, keep, redactHeld, held);
+const excerpt = (text: string, keep: number): string => redactedExcerpt(stripTerminalControls(text), keep, redactHeld, held);
+// A line of the operator's log that quotes the project's text stays one line.
+const oneLogLine = (line: string): string => line.replaceAll("\n", "\\n");
 
 // A cited file larger than this is not read to check report names against, so its names are redacted (396-R1-2).
 const KNIP_CITED_FILE_LIMIT = 2 * 1024 * 1024;
@@ -302,7 +305,7 @@ function knipOperatorLine(label: string, err: unknown): string {
   const printed = err instanceof KnipOutputError && err.output ? `; it printed: ${err.output}` : "";
   const stderr = (err as { stderr?: unknown }).stderr;
   const raw = isTimeout(err) || stderr === undefined ? gapReason(err) : excerpt(String(stderr).trim(), 2000);
-  return `knip output for ${label} (operator log only, not in the report): ${raw}${printed}`;
+  return oneLogLine(`knip output for ${label} (operator log only, not in the report): ${raw}${printed}`);
 }
 
 // Decision (GitLab #2253): the M4 row reaches the client, so jscpd's own stderr is shown only when it names no absolute
@@ -446,7 +449,7 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
     return { dirs: inside.map((dir) => resolve(root, dir)), ...(refusal ? { refusal } : {}) };
   } catch (err) {
     // GitLab #3452: whatever stopped the expansion, its matches were not judged, so the configuration is refused.
-    console.error(`knip workspaces expansion failed (operator log only, not in the report): ${excerpt(String((err as Error).message ?? err), 2000)}`);
+    console.error(oneLogLine(`knip workspaces expansion failed (operator log only, not in the report): ${excerpt(String((err as Error).message ?? err), 2000)}`));
     knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed`);
     return { dirs: [], refusal: refusal ?? UNJUDGED_WORKSPACES_REFUSAL };
   }
