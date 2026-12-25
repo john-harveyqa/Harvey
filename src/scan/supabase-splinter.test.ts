@@ -10,7 +10,8 @@ import { readOnlyLocalConnection } from "./supabase.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
 import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, refusedHosts, runSplinter, sessionTls, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
-vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
+// Partial: the scanner's import graph also takes other exports of this module.
+vi.mock("node:child_process", async (importOriginal) => ({ ...(await importOriginal<typeof import("node:child_process")>()), execFileSync: vi.fn(() => "") }));
 
 // #54 — recorded `psql <local-db> -t -A -F'|' -f splinter.sql` output from a real connected-tier
 // confirmation run (docs/runbooks/dry-run-calibration.md §9, 2026-07-09), against the B8/M7
