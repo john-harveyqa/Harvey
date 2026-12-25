@@ -120,30 +120,53 @@ const LOCAL_PATH = "[local path]";
 const PATH_STOP = "<>()\\[\\]{},;|`'\"\\s";
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const rootsWith = (sep: string, name: string): string[] => [
+  ...[homedir(), tmpdir()].filter((root) => root.length > 1).map((root) => escapeRe(root).replaceAll("/", sep)),
+  `${sep}(?:Users|home|Volumes)${sep}${name}`, `${sep}root`, `${sep}private${sep}(?:tmp|var)`, `${sep}tmp`, `${sep}var${sep}(?:folders|tmp)`, `~(?=${sep})`,
+];
+
 function localPathRe(afterEscape: boolean): RegExp {
-  const rootsWith = (sep: string, name: string): string[] => [
-    ...[homedir(), tmpdir()].filter((root) => root.length > 1).map((root) => escapeRe(root).replaceAll("/", sep)),
-    `${sep}(?:Users|home|Volumes)${sep}${name}`, `${sep}root`, `${sep}private${sep}(?:tmp|var)`, `${sep}tmp`, `${sep}var${sep}(?:folders|tmp)`, `~(?=${sep})`,
-  ];
   const plain = rootsWith("/", `[^/${PATH_STOP}]+`);
   if (!afterEscape) return new RegExp(`(?<![\\w.~-])(?:${plain.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
   // The wide form keeps every root of the narrow form as it is and adds to them, so it replaces at
   // least what the narrow form does (238-R1-1, 238-R2-1). Added: the same roots with up to eight
-  // backslashes before each slash, as quoted JSON may write a path (`\\/home\\/name`), where a
-  // backslash ends a directory name (GitLab #3287); and a backslash accepted after a root.
-  const escaped = rootsWith("\\\\{0,8}/", `[^/\\\\${PATH_STOP}]+`);
+  // backslashes before each slash, as quoted JSON may write a path (`\\/home\\/name`), with the
+  // same directory-name class, so a name may open with a written-out escape there too (GitLab
+  // #3287, #3314); and a backslash accepted after a root.
+  const escaped = rootsWith("\\\\{0,8}/", `[^/${PATH_STOP}]+`);
   // A path may also open right after a written-out escape (a backslash and n, r, t, b, f, v or 0, a
   // \\xXX or a \\uXXXX): quoted JSON and test assertions carry line breaks that way, and the escape's
-  // letters are not part of a word (GitLab #3271, 226-R1-3). Likewise right after a terminal colour
-  // sequence, raw or written out, whose closing `m` is not part of a word either (GitLab #3287).
+  // letters are not part of a word (GitLab #3271, 226-R1-3). Likewise right after a terminal control
+  // sequence, raw or written out (a colour with `;` or `:` separators, an erase-line), whose closing
+  // letter is not part of a word either (GitLab #3287, #3314).
+  const control = "(?<=(?:\\x1b|\\\\(?:u001[bB]|x1[bB]|033|e))\\[[0-9;:?]*[A-Za-z])";
+  const open = `(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbfv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}))|${control})`;
+  // A run ends at a stop character, but this machine's own home or temp root may hold one (a space
+  // in an account name). Met inside a run that opened earlier, such a root is taken whole, as the
+  // narrow form takes it when the run opens there, in either spelling of its slashes (GitLab #3314,
+  // 240-R1-1, 240-S1-1).
+  const whole = [homedir(), tmpdir()].filter((root) => root.length > 1 && new RegExp(`[${PATH_STOP}]`).test(root)).map((root) => escapeRe(root).replaceAll("/", "\\\\{0,8}/"));
+  const rest = whole.length ? `(?:${whole.join("|")}|[^${PATH_STOP}])*` : `[^${PATH_STOP}]*`;
+  // A bare `/home` or `/Users` directly before such a root must not take the root's first piece as
+  // its own directory name, or the run would again end at the stop character.
+  const bare = whole.length ? [`\\\\{0,8}/(?:Users|home|Volumes)(?=${whole.join("|")})`] : [];
+  return new RegExp(`${open}(?:${[...bare, ...plain, ...escaped].join("|")})(?=[/\\\\${PATH_STOP}]|$)${rest}`, "g");
+}
+
+// The wide form as it was before GitLab #3314, kept unchanged: the check of the text to be sent also
+// reads with it, to refuse and never to send. A new opening or a longer run can take a credential name
+// this expression leaves standing (240-S2-1, 240-S3-1).
+function legacyLocalPathRe(): RegExp {
+  const plain = rootsWith("/", `[^/${PATH_STOP}]+`);
+  const escaped = rootsWith("\\\\{0,8}/", `[^/\\\\${PATH_STOP}]+`);
   const colour = "(?<=(?:\\x1b|\\\\(?:u001[bB]|x1[bB]|033|e))\\[[0-9;]*m)";
   const open = `(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbfv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}))|${colour})`;
   return new RegExp(`${open}(?:${[...plain, ...escaped].join("|")})(?=[/\\\\${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
-function replaceLocalPaths(text: string, afterEscape = true): { text: string; count: number } {
+function replaceLocalPaths(text: string, afterEscape = true, re = localPathRe(afterEscape)): { text: string; count: number } {
   let count = 0;
-  const out = text.replace(localPathRe(afterEscape), (path) => {
+  const out = text.replace(re, (path) => {
     count++;
     return LOCAL_PATH + (/[.,:;!?]+$/.exec(path)?.[0] ?? "");
   });
@@ -448,19 +471,30 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     if (seen && again?.hits.length) refused.push(...excerpts(seen.text, again.hits, again.shown).map((line) => `  ${id}: (invisible characters taken out) ${line}`));
     // What is sent has more replaced than what was read. A hit that shows only there is named by
     // its rule, with no excerpt: around it, a name the replacement took no longer hides its value (226-S4-2).
-    const releasedAsSent = new Map<number, string>();
-    if (text !== read) {
-      const sentView = strippedView(text);
-      const late = [...afterOverride(text, credentialHits(text, secrets, ALWAYS_CLEAN, !laidOut).hits, phrases, releasedAsSent, denied), ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean, !laidOut).hits : [])];
+    // One map for each reading checked: a phrase released in two of them stands at two offsets.
+    const releasedLate: Map<number, string>[] = [];
+    // Taking this machine's own root whole inside a run can take a credential name behind it too, so
+    // the body is also read as the wide form read it before, where that name is left standing
+    // (240-S2-1, 240-S3-1). A reading equal to `read` has been judged above.
+    const views = [...new Set([text, replaceLocalPaths(body, true, legacyLocalPathRe()).text])].filter((view) => view !== read);
+    if (views.length) {
+      const late = views.flatMap((view) => {
+        const releasedAsSent = new Map<number, string>();
+        releasedLate.push(releasedAsSent);
+        const sentView = strippedView(view);
+        return [...afterOverride(view, credentialHits(view, secrets, ALWAYS_CLEAN, !laidOut).hits, phrases, releasedAsSent, denied), ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean, !laidOut).hits : [])];
+      });
       if (late.length && !hits.length) refused.push(`  ${id}: ${[...new Set(late.map((h) => h.rule))].join(", ")}, in the text as it would be sent; no excerpt is shown`);
     }
     if (refused.some((line) => line.startsWith(`  ${id}: `))) for (const reason of denied) refused.push(`  ${id}: an allowed phrase covers a match but was not applied: ${reason}`);
-    // The two readings hold the same words at different offsets, so a phrase is recorded as often as the
+    // The readings hold the same words at different offsets, so a phrase is recorded as often as the
     // reading that released it most often did.
     const recorded = [...released.values()];
-    for (const phrase of new Set(releasedAsSent.values())) {
-      const more = [...releasedAsSent.values()].filter((p) => p === phrase).length - recorded.filter((p) => p === phrase).length;
-      for (let i = 0; i < more; i++) recorded.push(phrase);
+    for (const releasedAsSent of releasedLate) {
+      for (const phrase of new Set(releasedAsSent.values())) {
+        const more = [...releasedAsSent.values()].filter((p) => p === phrase).length - recorded.filter((p) => p === phrase).length;
+        for (let i = 0; i < more; i++) recorded.push(phrase);
+      }
     }
     lifted.push(recorded);
     return text;
