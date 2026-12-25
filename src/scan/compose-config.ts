@@ -24,7 +24,7 @@
 
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
-import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, type Document, type Node as YamlNode } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, type CollectionTag, type Document, type Node as YamlNode } from "yaml";
 import type { Finding } from "../findings.js";
 import type { AdmittedFiles, MechanicalScanContext } from "./mechanical-context.js";
 
@@ -136,12 +136,51 @@ function resolveDocument(doc: Document, file: string, lines: LineCounter, budget
   return doc.contents === null ? undefined : convert(doc.contents, 0, new Set());
 }
 
+// Where a mapping repeats a key, by the comparison the yaml library's own uniqueKeys check makes. That check compares each
+// key with every earlier one (GitLab #3147: about 22 s for one 1 MB file of 80,000 keys); this reads each key once.
+function firstRepeatedKey(doc: Document): number | undefined {
+  let first: number | undefined;
+  const stack: unknown[] = [doc.contents];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (isSeq(node)) for (const item of node.items) stack.push(item);
+    if (!isMap(node)) continue;
+    const seen = new Set<unknown>();
+    for (const { key, value } of node.items) {
+      stack.push(key, value);
+      if (!isScalar(key)) continue;
+      const at = key.range?.[0] ?? 0;
+      if (seen.has(key.value) && at < (first ?? Infinity)) first = at;
+      seen.add(key.value);
+    }
+  }
+  return first;
+}
+
+// The library's own `!!omap` compares its keys the same way (15 s for 70,000), so an ordered map is kept as the sequence
+// it is written as, and a repeated key in it is still an error.
+const ORDERED_MAP: CollectionTag = {
+  tag: "tag:yaml.org,2002:omap",
+  collection: "seq",
+  resolve: (value, onError) => {
+    const seen = new Set<unknown>();
+    for (const item of value.items) {
+      const key = isMap(item) ? item.items[0]?.key : undefined;
+      if (!isScalar(key)) continue;
+      if (seen.has(key.value)) onError("Ordered maps must not include duplicate keys");
+      seen.add(key.value);
+    }
+    return value;
+  },
+};
+
 type Parsed = { ok: true; root: Value | undefined; nodes: number } | { ok: false; reason: string };
 
 function parseComposeText(text: string, file: string): Parsed {
   const lines = new LineCounter();
-  const doc = parseDocument(text, { lineCounter: lines, prettyErrors: false, uniqueKeys: true });
-  if (doc.errors.length > 0) return { ok: false, reason: `a YAML syntax error at line ${lines.linePos(doc.errors[0]!.pos[0]).line}` };
+  const doc = parseDocument(text, { lineCounter: lines, prettyErrors: false, uniqueKeys: false, customTags: (tags) => [ORDERED_MAP, ...tags] });
+  const wrongAt = [...doc.errors.slice(0, 1).map((error) => error.pos[0]), firstRepeatedKey(doc)].filter((at) => at !== undefined);
+  if (wrongAt.length > 0) return { ok: false, reason: `a YAML syntax error at line ${lines.linePos(Math.min(...wrongAt)).line}` };
   const budget = { aliases: 0, nodes: 0 };
   try {
     return { ok: true, root: resolveDocument(doc, file, lines, budget), nodes: budget.nodes };

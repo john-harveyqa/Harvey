@@ -5,12 +5,14 @@
 // finding located at `path:line`, through the same helpers, after every producer has run. It also applies one
 // credential mask to every excerpt and trace: a line that any credential-class finding flags, from whichever
 // producer (the committed-credential and service-role detectors, TruffleHog, gitleaks, Semgrep's secret rules),
-// is withheld in every finding's excerpt, its own included. Before #1866 the mask saw only Semgrep's own
-// credential results, so a secret that only another producer reported could be quoted in a Semgrep excerpt.
+// is withheld in every finding's excerpt, its own included, with every other line of the value it belongs to
+// (credential-value-lines.ts, GitLab #3147). Before #1866 the mask saw only Semgrep's own credential results,
+// so a secret that only another producer reported could be quoted in a Semgrep excerpt.
 
 import { SNIPPET_LINE_LIMIT, TRACE_TEXT_LIMIT, type Finding, type SourceSnippet, type TaintTraceStep } from "../findings.js";
 import { isAbsolute, relative, sep } from "node:path";
 import { hideQuotedValues, redactSecrets, redactSecretsThen, redactSecretsWithoutQuotedValues } from "../secret-redact.js";
+import { credentialValueLines } from "./credential-value-lines.js";
 import { relativizeScanScope } from "./scan-scope.js";
 
 const SNIPPET_CONTEXT = 2;
@@ -19,6 +21,8 @@ export const SOURCE_BYTES = 2_000_000;
 
 /** Shown where an excerpt or trace line carries a credential that a finding reports (GitLab #1708 fix round 2). */
 export const WITHHELD_LINE = "[withheld: this line carries a credential reported as its own finding]";
+/** Shown for the other lines of the value a reported line belongs to (GitLab #3147). */
+const WITHHELD_VALUE_LINE = "[withheld: this line may continue a credential reported as its own finding]";
 
 /** One line of evidence text: trailing space trimmed, secrets redacted, bounded. */
 // GitLab #2495 (461-S2-1's rule): the cut is made on main's redaction (the quoted-value pass off); the quoted values the
@@ -712,6 +716,13 @@ export function attachSourceExcerpts(findings: readonly Finding[], read: (path: 
     for (let line = at.lines.first; line <= at.lines.last; line += 1) lines.add(line);
     credentialLines.set(at.path, lines);
   }
+  // GitLab #3147: a scanner names one line of a value written over several, so the mask takes the value's other lines too.
+  const valueLines = new Map<string, Set<number>>();
+  for (const [path, reported] of credentialLines) {
+    const text = read(path)!;
+    if (Buffer.byteLength(text) > SOURCE_BYTES || text.includes("\0")) withheldPaths.add(path);
+    else valueLines.set(path, credentialValueLines(path, text, reported));
+  }
   const fullyWithheld = (path: string): boolean => [...withheldPaths].some((named) => named === path || (isAbsolute(named) && named.endsWith(`/${path}`)));
   const texts = new Map<string, string[] | undefined>();
   const linesOf = (path: string): string[] | undefined => {
@@ -726,12 +737,17 @@ export function attachSourceExcerpts(findings: readonly Finding[], read: (path: 
     if (!at || at.kind === "elsewhere") return finding;
     const withheld = fullyWithheld(at.path);
     const masked = credentialLines.get(at.path);
-    const hidden = (line: number): boolean => withheld || masked?.has(line) === true;
+    const continued = valueLines.get(at.path);
+    const maskOf = (line: number): string | undefined => (withheld || masked?.has(line) ? WITHHELD_LINE : continued?.has(line) ? WITHHELD_VALUE_LINE : undefined);
     const firstLine = at.placed ? at.lines?.first : undefined;
     const lines = finding.sourceSnippet || withheld || firstLine === undefined ? undefined : linesOf(at.path);
     const snippet = withheld ? undefined : finding.sourceSnippet ?? (lines && firstLine !== undefined ? snippetFor(lines, firstLine) : undefined);
-    const sourceSnippet = snippet && masked ? { ...snippet, lines: snippet.lines.map((entry, i) => masked.has(snippet.startLine + i) ? WITHHELD_LINE : entry) } : snippet;
-    const hide = (step: TaintTraceStep): TaintTraceStep => (hidden(step.line) ? { line: step.line, text: WITHHELD_LINE } : step);
+    const sourceSnippet = snippet && masked ? { ...snippet, lines: snippet.lines.map((entry, i) => maskOf(snippet.startLine + i) ?? entry) } : snippet;
+    // A step quotes every line of its expression, from step.line down.
+    const hide = (step: TaintTraceStep): TaintTraceStep => {
+      const mark = step.text.split("\n").map((_entry, i) => maskOf(step.line + i)).find((entry) => entry !== undefined);
+      return mark === undefined ? step : { line: step.line, text: mark };
+    };
     const trace = finding.taintTrace;
     const taintTrace = trace && (masked || withheld) ? { source: hide(trace.source), intermediates: trace.intermediates.map(hide), sink: hide(trace.sink) } : trace;
     if (JSON.stringify([sourceSnippet, taintTrace]) === JSON.stringify([finding.sourceSnippet, finding.taintTrace])) return finding;

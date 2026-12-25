@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "../audit-coverage.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { validateFindings, type Finding, type ReportMeta } from "../findings.js";
+import { cpuMsPerPass } from "../cli/thread-cpu-test-support.js";
+import { parseDocument } from "yaml";
 import { checkInfrastructureScope } from "./infra-scope.js";
 import { checkComposeFiles, composeFilePaths, COMPOSE_CATEGORY, isComposeFileName } from "./compose-config.js";
 import { enrichFindingsCwe } from "../cwe-map.js";
@@ -802,5 +804,44 @@ describe("an image under build is the build's tag, not a deciding value (171-R3-
     const scope = findings.find((f) => f.id === "COMPOSE-SCOPE-00")?.evidence ?? "";
     expect(scope).not.toContain("`image`");
     expect(findings.some((f) => f.id.startsWith("COMPOSE-MUTABLE-IMAGE-"))).toBe(false);
+  });
+});
+
+// GitLab #3147: the yaml library's own duplicate-key check compares every key with every earlier one, so one 1 MB file of
+// 80,000 keys took about 22 s to parse. The check here reads each key once and refuses the same files.
+describe("a repeated key is refused without comparing every key with every other", () => {
+  it.each([
+    ["at the top", "services: {}\nname: a\nname: b\n", 3],
+    ["in a nested mapping", "services:\n  web:\n    image: a:1\n    image: a:2\n", 4],
+    ["in a flow mapping", "services: {}\nx-a: {k: 1, k: 2}\n", 2],
+    ["in a mapping inside a sequence", "services: {}\nx-a:\n  - k: 1\n    j: 1\n    k: 2\n", 5],
+    ["a quoted key and the same plain key", "services: {}\nx-a:\n  k: 1\n  \"k\": 2\n", 4],
+    ["two merge keys", "x-b: &b {k: 1}\nservices: {}\nx-a:\n  <<: *b\n  <<: *b\n", 5],
+    ["in a mapping used as a key", "services: {}\nx-a:\n  ? {k: 1, k: 2}\n  : v\n", 3],
+    ["an inner one before an outer one", "x-a:\n  k: 1\n  k: 2\nservices: {}\nservices: {}\n", 3],
+    ["one before a syntax error", "name: a\nname: b\nservices: [unclosed\n", 2],
+    ["in an ordered map", "services: {}\nx-a: !!omap\n  - k: 1\n  - j: 1\n  - k: 2\n", 2],
+    ["in a YAML 1.1 ordered map", "%YAML 1.1\n---\nservices: {}\nx-a: !!omap\n  - k: 1\n  - k: 2\n", 4],
+    ["an ordered map of distinct keys", "services: {}\nx-a: !!omap\n  - k: 1\n  - j: 2\n", undefined],
+    ["the same name in two mappings", "services: {}\nx-a: {k: 1}\nx-b: {k: 1}\n", undefined],
+    ["a number and its text", "services: {}\nx-a:\n  1: a\n  \"1\": b\n", undefined],
+  ])("%s", (_label, text, line) => {
+    // The library's verdict is the reference: this check must refuse what it refuses and nothing else.
+    expect(parseDocument(text).errors.length > 0).toBe(line !== undefined);
+    const evidence = scan({ "compose.yaml": text }).find((f) => f.id === "COMPOSE-PARSE-00")?.evidence;
+    if (line === undefined) expect(evidence).toBeUndefined();
+    else expect(evidence).toContain(`compose.yaml (a YAML syntax error at line ${line})`);
+  });
+
+  it.each([
+    ["a mapping", 2_500, "", "k"],
+    ["an ordered map", 8_000, "x-a: !!omap\n", " - k"],
+  ])("does work in proportion to the number of keys of %s", (_label, count, header, item) => {
+    const keysFile = (keys: number): MechanicalScanContext => context(tree({ "compose.yaml": `services: {}\n${header}${Array.from({ length: keys }, (_, i) => `${item}${i}: v\n`).join("")}` }));
+    const [small, large] = [keysFile(count), keysFile(count * 8)];
+    const base = cpuMsPerPass(() => checkComposeFiles(small));
+    const grown = cpuMsPerPass(() => checkComposeFiles(large));
+    // Eight times the keys: about 8 when linear; the library's checks made it 30 or more.
+    expect(grown).toBeLessThan(base * 18 + 20);
   });
 });
