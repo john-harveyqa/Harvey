@@ -6,6 +6,7 @@
 // Not covered: what a real child, the app under audit or a tool prints (GitLab #3432's rewriting and its tests), the Prisma
 // path, the connected and external tiers, and a branch these layouts do not reach.
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,6 +33,8 @@ let realModes: readonly string[] = [];
 // GitLab #3472 — where the stand-up's API is, and what `supabase init` fails with, when a case sets them.
 let apiUrl = "http://127.0.0.1:54321";
 let initFailure: ((workdir: string) => string) | undefined;
+// GitLab #3653 — what the confirmation child does in place of running, when a case sets it.
+let confirmChild: ((out: string) => void) | undefined;
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFileSync: vi.fn(),
@@ -94,6 +97,7 @@ beforeEach(async () => {
   realModes = [];
   apiUrl = "http://127.0.0.1:54321";
   initFailure = undefined;
+  confirmChild = undefined;
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
   vi.mocked(spawn).mockImplementation((() => ({ pid: undefined, killed: false, stdout: null, stderr: null })) as unknown as typeof spawn);
@@ -121,6 +125,7 @@ beforeEach(async () => {
     }
     if (cmd !== "pnpm") throw new Error(`unexpected mocked child command: ${cmd}`);
     const mode = args.find((arg) => arg.startsWith("--mode="))!.slice("--mode=".length);
+    if (mode === "confirm-route" && confirmChild) { confirmChild(args[args.indexOf("--out") + 1]!); return ""; }
     if (realModes.includes(mode)) return actual.execFileSync("tools/harvey-tsx", args.slice(2), options as never);
     const value = (flag: string): string | undefined => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
     const out = value("--out")!;
@@ -186,6 +191,7 @@ async function deliver(tree: { target: string; artifacts: string }, reversed = f
   return document.findings;
 }
 
+const rawDigest = (method: string, path: string): string => createHash("sha256").update(`${method} http://127.0.0.1:3000${path}`).digest("hex").slice(0, 8);
 const evidenceOf = (findings: Finding[], id: string): string => findings.find((f) => f.id === id)!.evidence;
 
 describe("no M2 finding or row of a delivered run holds a folder of the operator's machine (GitLab #3481)", () => {
@@ -327,6 +333,87 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     } finally {
       served.stop();
     }
+  });
+
+  // GitLab #3651 — the pentest children were given the audited folder and tree root as arguments, where the argv check refused a
+  // folder named after a held value and the refusal ended the whole dynamic run.
+  // The service key: the stand-in probes quote their inputs, whose headers carry the anon key.
+  const HELD_FOLDER = ["dummy", "service", "role", "key"].join("-");
+  const argvsHolding = (value: string): string[] => vi.mocked(execFileSync).mock.calls.filter(([cmd]) => cmd !== "git").map(([cmd, args]) => [cmd, ...(args as string[])].join(" ")).filter((argv) => argv.includes(value));
+  const childModes = (): string[] => vi.mocked(execFileSync).mock.calls.flatMap(([, args]) => ((args as string[]).includes("--app-paths") ? (args as string[]).filter((a) => a.startsWith("--mode=")) : []));
+
+  it("an audited folder named after a held value completes the run, with its path in no argv (GitLab #3651)", async () => {
+    realModes = ["verify", "active-exploit"];
+    const route = "export async function GET() { return Response.json([]); }\n";
+    const tree = linkedTree({ ...app("", SCRIPTS), "supabase/schema.sql": SCHEMA, "app/api/limited/route.ts": route, "harvey-controls.json": JSON.stringify({ "NO-RATE-LIMIT": "/api/limited" }) }, HELD_FOLDER);
+    vi.mocked(execFileSync).mockClear();
+    const findings = await deliver(tree, false, [HELD_FOLDER]);
+    expect(findings.map((f) => f.id)).toEqual(expect.arrayContaining(["M2-APP-ROUTE-COVERAGE", "M2-CONTROL-PROBED-00", "M2-ACTIVE-EXPLOIT-COVERAGE"]));
+    // The real replays discovered the routes from the file.
+    expect(evidenceOf(findings, "M2-APP-ROUTE-COVERAGE")).toContain("NOT ASSESSED");
+    expect(childModes()).toEqual(expect.arrayContaining(["--mode=verify", "--mode=active-exploit"]));
+    expect(childModes().filter((m) => m === "--mode=verify")).toHaveLength(2);
+    expect(argvsHolding(HELD_FOLDER)).toEqual([]);
+  });
+
+  // GitLab #3653 — a confirmation that itself failed cleared the route, and no row said a route had gone unanswered.
+  const childError = (): void => { throw Object.assign(new Error("Command failed"), { status: 1, stderr: "boom" }); };
+  it.each([
+    ["exits non-zero", childError, "the confirming step ended with an error"],
+    ["writes a result that does not parse", (out: string) => writeFileSync(out, "{"), "the confirming step wrote no readable answer"],
+    ["writes no result", () => {}, "the confirming step wrote no readable answer"],
+    ["writes a result with no answer", (out: string) => writeFileSync(out, "{}"), "the confirming step wrote no readable answer"],
+    ["cannot open the connection", (out: string) => writeFileSync(out, JSON.stringify({ confirmation: "unreached" })), "the second request failed without a response or a timeout"],
+  ] as const)("a hang confirmation that %s is delivered as NOT ASSESSED, never cleared in silence (GitLab #3653)", async (_case, child, why) => {
+    const served = await acceptingApp([`GET /api/coupon/${HELD_FOLDER}`]);
+    try {
+      realModes = ["verify"];
+      confirmChild = child;
+      const route = "export async function GET() { return Response.json([]); }\n";
+      const tree = linkedTree({ "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }), [`app/api/coupon/${HELD_FOLDER}/route.ts`]: route, "supabase/schema.sql": SCHEMA });
+      vi.mocked(execFileSync).mockClear();
+      const findings = await deliver(tree, false, [HELD_FOLDER, rawDigest("GET", `/api/coupon/${HELD_FOLDER}`)], (audited, reversed) => supabaseStandUp(audited, reversed, { allowDestructive: true }, 1000));
+      const rows = findings.filter((f) => /^M2-APP-ROUTE-(HANG|UNCONFIRMED|UNREPEATABLE)/.test(f.id));
+      expect(rows.map((f) => f.id)).toEqual(["M2-APP-ROUTE-UNCONFIRMED-GET-withheld-route-1"]);
+      expect(rows[0]!.evidence).toContain(`NOT ASSESSED: a GET /api/coupon/(withheld folder 1: its name reads as a credential) request got no response headers within 1000 ms`);
+      expect(rows[0]!.evidence).toContain(`did not complete (${why}), so Harvey did not establish whether this route sends no response`);
+      expect(argvsHolding(HELD_FOLDER)).toEqual([]);
+    } finally {
+      served.stop();
+    }
+  });
+
+  // GitLab #3654 — a hung route's id ended in a short unsalted digest of its raw path, withheld folder included.
+  it("a withheld hung route's id is its number among the withheld routes, and an ordinary route keeps its digest (GitLab #3654)", async () => {
+    const held = [HELD_FOLDER, ["dummy", "service", "role", "key"].join("-")];
+    const silent = [["GET", `coupon/${held[0]}`], ["POST", `upload/${held[1]}`], ["POST", "upload/open"]] as const;
+    const served = await acceptingApp(silent.map(([method, name]) => `${method} /api/${name}`));
+    try {
+      realModes = ["verify", "upload-attack", "confirm-route"];
+      const route = "export async function GET() { return Response.json([]); }\nexport async function POST() { return Response.json({}); }\n";
+      const tree = linkedTree({ "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }), ...Object.fromEntries(silent.map(([, name]) => [`app/api/${name}/route.ts`, route])), "supabase/schema.sql": SCHEMA });
+      const digests = silent.slice(0, 2).map(([method, name]) => rawDigest(method, `/api/${name}`));
+      const findings = await deliver(tree, false, [...held, ...digests], (audited, reversed) => supabaseStandUp(audited, reversed, { allowDestructive: true }, 1000));
+      expect(findings.filter((f) => f.id.startsWith("M2-APP-ROUTE-HANG")).map((f) => f.id).sort()).toEqual([
+        `M2-APP-ROUTE-HANG-${rawDigest("POST", "/api/upload/open")}`,
+        "M2-APP-ROUTE-HANG-GET-withheld-route-1",
+        "M2-APP-ROUTE-HANG-POST-withheld-route-2",
+      ].sort());
+    } finally {
+      served.stop();
+    }
+  });
+
+  // The project's label still prints its folder name, as it did when the run for that project failed, so only the findings are held to it.
+  it("a monorepo project folder named after a held value is probed like the others (GitLab #3651)", async () => {
+    realModes = ["verify", "active-exploit"];
+    const tree = linkedTree({ "package.json": JSON.stringify({ scripts: SCRIPTS }), ...app(`apps/${HELD_FOLDER}/`, SCRIPTS), ...app("apps/b/", SCRIPTS), [`apps/${HELD_FOLDER}/supabase/migrations/0001.sql`]: SCHEMA, "apps/b/supabase/migrations/0001.sql": SCHEMA });
+    vi.mocked(execFileSync).mockClear();
+    const findings = await deliver(tree);
+    expect(findings.filter((f) => f.id.startsWith("M2-APP-ROUTE-COVERAGE"))).toHaveLength(2);
+    expect(findings.filter((f) => f.id.startsWith("M2-ACTIVE-EXPLOIT-COVERAGE"))).toHaveLength(2);
+    expect(JSON.stringify(findings)).not.toContain(HELD_FOLDER);
+    expect(argvsHolding(HELD_FOLDER)).toEqual([]);
   });
 
   // GitLab #3638 — the confirmation of a hung route used to carry its path in argv, where the argv rail refused a held value
