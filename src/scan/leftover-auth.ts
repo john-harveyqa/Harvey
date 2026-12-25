@@ -40,9 +40,11 @@ const AUTH_HINT = /(getServerSession|getSession|getUser|auth\.getClaims|getCurre
 
 // GitLab #2355: a route whose session read is Supabase's `auth.getSession()` is judged by what else its
 // code calls.
+// A route that builds its client with `createServerClient` and names no check is judged by what its calls
+// resolve to: `await requireAdmin(supabase)` counts when that helper calls getUser and can deny.
 function hasAuthHint(file: SourceFile, reads: UnverifiedSessionReads | undefined): boolean {
-  if (!AUTH_HINT.test(file.content)) return false;
   const sf = reads?.source(file.path);
+  if (!AUTH_HINT.test(file.content)) return sf !== undefined && file.content.includes("createServerClient") && reads!.credits(AUTH_HINT, file.path, sf);
   return reads === undefined || sf === undefined || reads.read(file.path, sf) === undefined || reads.credits(AUTH_HINT, file.path, sf);
 }
 const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;

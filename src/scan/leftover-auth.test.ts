@@ -2836,4 +2836,19 @@ describe("a sensitive route whose only session read is Supabase auth.getSession(
     expect(rest).toEqual([]);
     expect(f?.evidence).not.toContain("getSession");
   });
+
+  it("clears a route that builds a Supabase client and calls a guard helper it does not know by name", () => {
+    const BUILD = `const supabase = createServerClient("u", "k", { cookies: {} });`;
+    const guard = (name: string, method: string) => ({ "lib/guard.ts": `export async function ${name}(sb) {\n  const { data } = await sb.auth.${method}();\n  if (!data.user) throw new Error("no");\n}\n` });
+    const guarded = (name: string, extra = "") => ({ "app/api/admin/route.ts": route(`${INLINE}\nimport { ${name} } from "../../../lib/guard";`, `${BUILD}\n  ${extra}await ${name}(supabase);`) });
+    for (const name of ["requireAdmin", "requireUser", "ensureStaff"]) {
+      expect.soft(scan({ ...guard(name, "getUser"), ...guarded(name) }), name).toEqual([]);
+      expect.soft(scan({ ...guard(name, "getUser"), ...guarded(name, "await supabase.auth.getSession();\n  ") }), `${name}, beside a session read`).toEqual([]);
+      expect.soft(scan({ ...guard(name, "getSession"), ...guarded(name) }), `${name}, only reading the session`).toHaveLength(1);
+    }
+    const wrapper = { "lib/guard.ts": `export const withStaff = (handler) => async (req) => {\n  const { data } = await client().auth.getUser();\n  return data.user ? handler(req) : new Response(null, { status: 401 });\n};\n` };
+    expect.soft(scan({ ...wrapper, "app/api/admin/route.ts": `${INLINE}\nimport { withStaff } from "../../../lib/guard";\nexport const GET = withStaff(async () => {\n  ${BUILD}\n  return Response.json(await supabase.from("t").select());\n});\n` }), "a wrapper").toEqual([]);
+    // A helper that looks nobody up is no guard, whatever it is called.
+    expect.soft(scan({ "lib/guard.ts": `export async function requireAdmin(sb) {\n  if (!sb) throw new Error("no client");\n}\n`, ...guarded("requireAdmin") }), "requireAdmin that checks nobody").toHaveLength(1);
+  });
 });

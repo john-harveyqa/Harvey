@@ -160,7 +160,7 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     prerequisites: ["shared path-alias inventory"],
     invoke: (context, selected) => {
       const authModule = authModuleCheck(context.sourceFiles, [...context.pathAliases]);
-      const reads = supabaseSessionReads(context.sourceFiles, context.pathAliases);
+      const reads = supabaseSessionReads(context.sourceFiles, context.pathAliases, /getSession|createServerClient/);
       return selected.flatMap((file) => classifyLeftoverAuth({ path: file.path, content: file.text }, authModule, reads));
     },
   }),
