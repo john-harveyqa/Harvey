@@ -48,6 +48,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "../fs-walk.js";
+import { SCHEDULED_ONLY_MODULES } from "./corpus-module-classification.js";
 import type { ExternalTarget, FreeTierExpectation, ModuleBaseline, ModuleNotRun, MutationBaseline, Provenance } from "./corpus-records.js";
 
 export const CORPUS_BASELINE_DIR = resolve(import.meta.dirname, "corpus-baselines");
@@ -58,7 +59,7 @@ type ModuleKey = keyof ExternalTarget["modules"];
 // compiling here instead of loading as an unknown or missing module. Insertion order is the order
 // every loaded target lists its modules in, whatever order its file uses.
 const MODULE_KEYS: Record<ModuleKey, true> = {
-  "M1-boundary": true, M4: true, "M4-diverged": true, "M5-knip": true, "M5-slop": true, "M6-indicator": true,
+  "M1-boundary": true, "M1-bola-owner": true, "M1-job-tenant-scope": true, M4: true, "M4-diverged": true, "M5-knip": true, "M5-slop": true, "M6-indicator": true,
   M7: true, M8: true, "M8-intent": true, M9: true, M10: true,
 };
 export const CORPUS_MODULE_KEYS = Object.keys(MODULE_KEYS) as ModuleKey[];
@@ -84,6 +85,8 @@ type FindingCountEntry = Measurement & {
   fpFloor?: true;
   /** Why this row is NOT a flagged floor although its note uses floor vocabulary. external-corpus.ts lists these as FLOOR_CLAIM_TRIAGE. */
   floorClaimDisposition?: string;
+  /** Files the detector read. Required on a scheduled-only row and refused on any other (corpus-records.ts). */
+  unitsExamined?: number;
   note: string;
 };
 type MutationScoreEntry = Measurement & { kind: "mutation-score"; mutationScore: number; killed: number; valid: number; tolerance?: number; coveredScope: string[]; note: string };
@@ -226,13 +229,16 @@ function parseCorpusBaselineFile(text: string, file: string, today?: string): Co
     if (typeof value !== "object" || value === null || Array.isArray(value)) bad(where, "expected an object");
     const kind = (value as Record<string, unknown>).kind;
     if (kind === "finding-count") {
-      const entry = object(where, value, ["kind", "counted", "total", "measuredOn", "toolchain", "note"], ["fpFloor", "floorClaimDisposition"]);
+      const entry = object(where, value, ["kind", "counted", "total", "measuredOn", "toolchain", "note"], ["fpFloor", "floorClaimDisposition", "unitsExamined"]);
       if (count(`${where}.counted`, entry.counted) > count(`${where}.total`, entry.total)) bad(where, "counted exceeds total");
       if (entry.fpFloor !== undefined && entry.fpFloor !== true) bad(`${where}.fpFloor`, "expected true, or no fpFloor key at all");
       if (entry.floorClaimDisposition !== undefined) {
         str(`${where}.floorClaimDisposition`, entry.floorClaimDisposition);
         if (entry.fpFloor) bad(`${where}.floorClaimDisposition`, "a flagged floor is not an unflagged floor claim; drop one of the two");
       }
+      if (Object.hasOwn(SCHEDULED_ONLY_MODULES, module)) {
+        if (count(`${where}.unitsExamined`, entry.unitsExamined) === 0 && (entry.counted !== 0 || entry.total === 0)) bad(where, "a detector that read no file has no finding to count, and total must include its not-assessed row");
+      } else if (entry.unitsExamined !== undefined) bad(`${where}.unitsExamined`, "only a scheduled-only module records the files its detector read");
       measurement(where, entry, str(`${where}.note`, entry.note));
     } else if (kind === "mutation-score") {
       if (module !== "M8") bad(where, "a mutation score is an M8 baseline only");
@@ -315,7 +321,7 @@ export function scorerModules(file: CorpusBaselineFile): ExternalTarget["modules
     } else if (entry.kind === "mutation-score") {
       modules[module] = { mutationScore: entry.mutationScore, killed: entry.killed, valid: entry.valid, ...(entry.tolerance === undefined ? {} : { tolerance: entry.tolerance }), coveredScope: entry.coveredScope, note: entry.note };
     } else {
-      modules[module] = { counted: entry.counted, total: entry.total, ...(entry.fpFloor ? { fpFloor: true as const } : {}), note: entry.note };
+      modules[module] = { counted: entry.counted, total: entry.total, ...(entry.fpFloor ? { fpFloor: true as const } : {}), ...(entry.unitsExamined === undefined ? {} : { unitsExamined: entry.unitsExamined }), note: entry.note };
     }
   }
   return modules as ExternalTarget["modules"];
@@ -325,7 +331,7 @@ function expected(entry: CorpusBaselineEntry | undefined): string {
   if (!entry) return "no schema input";
   if (entry.kind === "not-assessed") return "not assessed";
   if (entry.kind === "mutation-score") return `${entry.mutationScore}% (${entry.killed}/${entry.valid}${entry.tolerance ? `, ±${entry.tolerance}` : ""})`;
-  return `${entry.counted}/${entry.total}${entry.fpFloor ? " floor" : ""}`;
+  return `${entry.counted}/${entry.total}${entry.fpFloor ? " floor" : ""}${entry.unitsExamined === undefined ? "" : ` over ${entry.unitsExamined} files`}`;
 }
 
 /** The baselines as Markdown tables, generated so no hand-kept copy of these numbers has to exist. */
@@ -341,7 +347,7 @@ export function renderCorpusBaselineTable(files: Iterable<CorpusBaselineFile>): 
   ]]));
   const notAssessed = rows.flatMap(({ file, module, entry }) => (entry.kind === "not-assessed" ? [[file.slug, module, entry.reason]] : []));
   return [
-    "Expected values per target and module. Counts are counted/total: counted is the number the drift check compares (rows above Info; every row for M6-indicator), total adds the Info rows. `floor` marks a declared false-positive floor, whose counted value must stay 0. A mutation row is score (killed/valid, ± its measured tolerance).",
+    "Expected values per target and module. Counts are counted/total: counted is the number the drift check compares (rows above Info; every row for M6-indicator), total adds the Info rows. `floor` marks a declared false-positive floor, whose counted value must stay 0. `over N files` is what the detector of a scheduled-only module read; over 0 files the module is not assessed on that target. A mutation row is score (killed/valid, ± its measured tolerance).",
     "",
     ...table(["Target", "Pin", ...CORPUS_MODULE_KEYS], all.map((file) => [file.slug, `${file.pin.repo}@${file.pin.commit.slice(0, 12)}`, ...CORPUS_MODULE_KEYS.map((module) => expected(file.modules[module]))])),
     ...table(["Target", "Module", "Expected", "Measured on", "Toolchain"], measured),

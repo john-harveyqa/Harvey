@@ -38,7 +38,7 @@ import { errorCause, renderClientText, reportFrame } from "./client-path-text.js
 import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { hideDottedPasswdAfter, redactSecrets } from "./secret-redact.js";
-import { collectWorkspaceManifests } from "./workspaces.js";
+import { collectWorkspaceManifests, type SearchGaps } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
 
@@ -1990,7 +1990,7 @@ export interface LicenseScope {
   /** Measured: the target holds no lockfile at all (GitLab#3216); absent when one is there, whether or not it was read. */
   lockfileAbsent?: true;
   /** #1232 — how the DECLARED half of the scope was resolved, so a monorepo can say so. */
-  declaredFrom: { manifests: number; source: string; unresolvedGlobs: string[]; unreadable: string[]; declarationUnread?: true; treeSearch?: true };
+  declaredFrom: { manifests: number; source: string; unresolvedGlobs: string[]; unreadable: string[]; declarationUnread?: true; treeSearch?: true; searchGaps?: SearchGaps };
 }
 
 // #1213: the candidate set for checkLicenseCompliance, from the same parse the SBOM uses — so the
@@ -2206,6 +2206,7 @@ export function licenseScope(dir: string, judgeEmpty = true): LicenseScope {
       unreadable: workspace.unreadable,
       declarationUnread: workspace.declarationUnread,
       treeSearch: workspace.treeSearch,
+      searchGaps: workspace.searchGaps,
     },
   };
 }

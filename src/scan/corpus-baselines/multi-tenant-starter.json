@@ -19,6 +19,28 @@
     "why": "The don't-stay-quiet case: any authed user self-joins any tenant as owner (#217 Critical, confirmed dynamically). If the free tier is silent here it has failed the promise. Measured 2026-07-15: 4 High RLS indicators. RE-MEASURED 2026-07-28 (#1473): grade B (89/100), 2 graded (0 Critical/High), 3 indicators of which 2 are loud — both public.tenants RLS semantic-review rows, i.e. the row still passes on the surface the #217 Critical is about, not on an unrelated signal. Its grade is deliberately unconstrained — the Critical is an indicator, never a graded hygiene verdict (#213/#220). RE-VERIFIED 2026-07-31 (#1473's 'was any existing row passing for the wrong reason?' check, run rather than inherited): identical — B (89/100), 3 indicators, the same 2 public.tenants rows loud."
   },
   "modules": {
+    "M1-bola-owner": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "unitsExamined": 0,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The bola-owner detector read 0 files: this target has no Pages Router API file (`pages/api/**`). NOT ASSESSED here, not clean; the 1 Info row in `total` is its M1-PATHSCOPE-BOLA-00 disclosure."
+    },
+    "M1-job-tenant-scope": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "unitsExamined": 0,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The job-tenant-scope detector read 0 files: this target has no file in a background-job directory (`inngest/`, `jobs/`, `queues/`, `workers/`, `app/api/cron/`). NOT ASSESSED here, not clean; the 1 Info row in `total` is its M1-PATHSCOPE-JOB-00 disclosure."
+    },
     "M1-boundary": {
       "kind": "finding-count",
       "counted": 0,

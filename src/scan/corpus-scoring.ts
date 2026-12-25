@@ -3,7 +3,7 @@
 // corpus-policy-ownership.test.ts fails on a target slug, repo or pin written into this file.
 
 import type { Finding } from "../findings.js";
-import { countedFor, moduleMatches } from "./corpus-module-classification.js";
+import { countedFor, moduleMatches, SCHEDULED_ONLY_MODULES } from "./corpus-module-classification.js";
 import { isMutationBaseline, isNotRun, type ExternalTarget, type ModuleBaseline, type MutationBaseline } from "./corpus-records.js";
 
 // #319: the ONE way a mutation score is written into the manifest's drift output — score always
@@ -142,12 +142,35 @@ function scanScopeOf(target: ExternalTarget, module: string): string {
  */
 type RowLevelChecks = Partial<Record<string, (findings: Finding[], baseline: ModuleBaseline) => { pass: boolean; detail: string }>>;
 
+/** What a scheduled run hands the scorer beside the mechanical scan's findings: which detectors ran, over how many files. */
+export interface ScheduledScan {
+  detectors: readonly { detector: string; unitsExamined: number; status: string }[];
+}
+
+// GitLab #1769: most of these rows count 0, and a count alone would still match with the detector
+// unregistered or its path filter broken. So the score also holds the execution record and the Info
+// rows, which is where a pin the detector read nothing on says "not assessed".
+function scheduledCheck(module: string, detector: string, findings: Finding[], baseline: ModuleBaseline, scan: ScheduledScan): { pass: boolean; detail: string } {
+  const record = scan.detectors.find((entry) => entry.detector === detector);
+  const coverageRows = findings.filter((f) => moduleMatches(f.taxonomy, module) && f.severity === "Info").length;
+  const expectedRows = baseline.total - baseline.counted;
+  const problems = [
+    ...(record ? [] : [`${detector} left no execution record, so it did not run`]),
+    ...(record?.status === "not-assessed" ? [`${detector} did not finish, so it judged no file`] : []),
+    ...(record && record.unitsExamined !== baseline.unitsExamined ? [`${detector} read ${record.unitsExamined} file(s), expected ${baseline.unitsExamined}`] : []),
+    ...(coverageRows === expectedRows ? [] : [`${coverageRows} coverage row(s), expected ${expectedRows}`]),
+  ];
+  if (problems.length > 0) return { pass: false, detail: `POPULATION DRIFT: ${problems.join("; ")}` };
+  return { pass: true, detail: baseline.unitsExamined === 0 ? `${detector} read 0 files: not assessed on this target, and its coverage row says so` : `${detector} read ${baseline.unitsExamined} file(s)` };
+}
+
 // Scores a real scan of `target`'s pinned commit against its recorded baseline. Exact equality:
 // these are deterministic AST/text passes over a frozen tree, so any movement is a real change in
 // scanner behavior and should be looked at — either a precision fix (update the baseline in the
 // same PR) or a regression (fix the scanner). A tolerance band would just hide small drifts.
 // Modules recorded as not-run are skipped, never scored 0 — a 0 would read as "clean".
-export function scoreCountedBaselines(target: ExternalTarget, findings: Finding[], rowLevelChecks: RowLevelChecks = {}): DriftRow[] {
+// With `scheduled`, exactly the SCHEDULED_ONLY_MODULES are scored; without it, every other module is.
+export function scoreCountedBaselines(target: ExternalTarget, findings: Finding[], rowLevelChecks: RowLevelChecks = {}, scheduled?: ScheduledScan): DriftRow[] {
   const hasRoots = Object.keys(target.scanRoots ?? {}).length > 0;
   return Object.entries(target.modules).flatMap(([module, baseline]) => {
     if (isNotRun(baseline)) return [];
@@ -155,11 +178,13 @@ export function scoreCountedBaselines(target: ExternalTarget, findings: Finding[
     // scores it from the Stryker report. Counting findings here would score it 0 and read as
     // "no M8 problems" on a target whose suite was never mutated.
     if (isMutationBaseline(baseline)) return [];
+    const detector = SCHEDULED_ONLY_MODULES[module];
+    if ((detector !== undefined) !== (scheduled !== undefined)) return [];
     const actual = countedFor(findings, module);
     const drift = actual - baseline.counted;
     const scope = scanScopeOf(target, module);
     const scopeNote = hasRoots ? ` [scanned scope: ${scope}]` : "";
-    const semantic = rowLevelChecks[module]?.(findings, baseline);
+    const semantic = detector !== undefined && scheduled ? scheduledCheck(module, detector, findings, baseline, scheduled) : rowLevelChecks[module]?.(findings, baseline);
     return [{
       slug: target.slug,
       module,

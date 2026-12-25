@@ -25,7 +25,7 @@ import {
   type TargetOrm,
   type WorkspaceFramework,
 } from "../scan/framework-detect.js";
-import type { BoundaryAdapter, M9Check, ServerMutation } from "./boundary-model.js";
+import type { BoundaryAdapter, M9Check, SafeAction, SafeActionSetAside, ServerMutation } from "./boundary-model.js";
 import { notAssessedCheckNote } from "./boundary-model.js";
 import { returnedRawRow, returnExpressions } from "./boundary-leak.js";
 import { callChainNames, leadingDirective, loc, parse, type NextId, type SourceInput } from "./common.js";
@@ -814,17 +814,17 @@ function describeReturnedRow(hit: { name: string; field?: string }, target: stri
 // The population detectNextReturnLeaks reads: a non-client module that declares a Server Action or exports
 // `getServerSideProps`/`getStaticProps`. One predicate, used by the detector and by the path-scope selector
 // below, so the zero-population disclosure is about exactly the files the detector examined (255-R1-2).
-function isReturnLeakModule(sf: ts.SourceFile): boolean {
+function isReturnLeakModule(path: string, sf: ts.SourceFile, safeActions: SafeActionReader): boolean {
   if (isAppRouterClientSource(sf)) return false;
-  return collectServerActions(sf).length > 0 || PAGES_PROPS_LOADERS.some((loader) => exportedFunctionNamed(sf, loader) !== undefined);
+  return nextServerActions(path, sf, safeActions).length > 0 || PAGES_PROPS_LOADERS.some((loader) => exportedFunctionNamed(sf, loader) !== undefined);
 }
 
-function detectNextReturnLeaks(sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
+function detectNextReturnLeaks(sources: Map<string, ts.SourceFile>, nextId: NextId, safeActions: SafeActionReader): Finding[] {
   const findings: Finding[] = [];
   for (const [path, sf] of sources) {
-    if (!isReturnLeakModule(sf)) continue;
+    if (!isReturnLeakModule(path, sf, safeActions)) continue;
 
-    for (const action of collectServerActions(sf)) {
+    for (const action of nextServerActions(path, sf, safeActions)) {
       const body = (action.node as ts.FunctionLikeDeclaration).body;
       if (!body) continue;
       const rows = collectRawRowOrigins(action.node);
@@ -832,6 +832,10 @@ function detectNextReturnLeaks(sources: Map<string, ts.SourceFile>, nextId: Next
       for (const ret of ts.isBlock(body) ? returnExpressions(body) : [body]) {
         const hit = returnedRawRow(ret, new Set(rows.keys()));
         if (!hit) continue;
+        if (action.safeAction?.outputSchema) {
+          action.safeAction.setAside.add("output");
+          break;
+        }
         findings.push(
           returnLeakFinding(nextId, path, sf, ret, {
             title: `Server Action \`${action.name}\` returns a whole database row to the client`,
@@ -2437,6 +2441,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
     const purgers = nextCachePurgeBindings(sf);
     if (purgers.size === 0) continue;
     for (const action of mutationsFor(path, sf)) {
+      if (action.safeAction?.middleware === "denies") continue; // GitLab #2361: the check ran before the body
       const text = stripLiteralsAndComments(sf, action.node);
       const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
       // GitLab #1964: a check counts only where it runs before the purge.
@@ -2446,7 +2451,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
       // The data-write check owns an action that writes with no check, or writes before its check
       // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.
       if (((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node)) && (!anyCheck || unguardedWrite(action.node, checks, deniesCall) !== undefined)) continue;
-      const params = collectParamRootNames(action.node);
+      const params = clientRootNames(action);
       const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
       for (const site of calledSites(action.node)) {
         const purge = site.qualifier === undefined ? purgers.get(site.name) : undefined;
@@ -2454,6 +2459,10 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         const from = purge && arg ? mentionsAny(arg, clientNames) : undefined;
         if (!purge || !from) continue;
         if (checks.some((c) => checkGuards(c, site.node, action.node, deniesCall))) continue;
+        if (action.safeAction && (action.safeAction.middleware === "undecided" || action.safeAction.opaqueInput)) {
+          action.safeAction.setAside.add(action.safeAction.middleware === "undecided" ? "authorization" : "input");
+          break;
+        }
         const order = checks.length === 0 ? undefined : orderReason(checks, site.node, action.node, "purge", purge, `every \`${purge}\` call`, deniesCall);
         const unacted = checks.length === 0 ? undefined : unactedRead(checks, site.node, action.node, deniesCall);
         const kind = purge === "revalidatePath" ? "path" : "tag";
@@ -2471,11 +2480,11 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, site.node),
-            evidence: unacted
+            evidence: (unacted
               ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. It ${unactedSentence(unacted.check.name, unacted.tested)} (GitLab #2210, GitLab #2281.)`
               : order
               ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. ${order} (GitLab #1964, GitLab #2210.)`
-              : `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
+              : `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`) + safeActionClause(action),
             impact: `${noun}s are public POST endpoints. Anyone can call this one with any ${purge === "revalidatePath" ? "path" : "tag"} and force the cached data behind it to be recomputed, repeatedly: a cache-wipe and load-amplification lever, and a way to defeat stale-while-revalidate protections.`,
             fix: "Authenticate and authorize the caller first (`await requireUser()`), and derive the purge target from an authorized object or validate it against a constrained, application-owned set of paths and tags.",
             value: 4,
@@ -2623,10 +2632,7 @@ function detectMissingServerOnly(sources: Map<string, ts.SourceFile>, nextId: Ne
 
 // --- Server Actions: missing auth / missing validation [HIGH] -------------
 
-interface ServerAction {
-  name: string;
-  node: ts.Node;
-}
+type ServerAction = ServerMutation;
 
 function bodyStartsWithUseServer(body: ts.Block | undefined): boolean {
   const first = body?.statements[0];
@@ -2840,7 +2846,7 @@ function detectClientSuppliedOwnerId(
       const gate = inBodyAuth ? undefined : gates.gateIn(AUTH_PATTERN, path, action.node);
       const hasAuth = inBodyAuth || gate !== undefined;
       const sessionNames = collectSessionBoundNames(action.node, sf);
-      const paramRoots = collectParamRootNames(action.node);
+      const paramRoots = clientRootNames(action);
       const clientNames = new Set([...paramRoots, ...collectDerivedClientNames(action.node, paramRoots)]);
       // Session precedence: `const session = await getServerSession(req)` is DERIVED from a
       // client root in the dataflow sense, but its value is server-verified — it must never
@@ -2851,6 +2857,7 @@ function detectClientSuppliedOwnerId(
       const serviceNames = collectServiceClientNames(action.node, sf);
       const site = findClientOwnerSite(action.node, sf, clientNames, serviceNames);
       if (!site) continue;
+      if (action.safeAction && safeActionOwnsSite(action, action.safeAction, sessionNames, clientNames)) continue;
       // #1652: the two policy exclusions below used to `continue` in silence, and BOTH are moved
       // here — after the site is known — precisely so the count means what it says. Testing them
       // earlier (where the first one used to sit) would count actions that never had a
@@ -2902,7 +2909,7 @@ function detectClientSuppliedOwnerId(
             // of every helper it can resolve to a declaration in the scanned tree. A gate reached
             // only through a package import is still invisible, so the sentence states its bound
             // instead of asserting the universal.
-            : `\`${action.name}\` runs on the service-role client (RLS bypassed) and decides which row it writes with \`${siteText}\` on a value from its own arguments, with no auth/session call in its body and none in any helper it calls that this pass could resolve to a declaration in the scanned tree. No check on the caller's right to that row was found in what it could read.`,
+            : `\`${action.name}\` runs on the service-role client (RLS bypassed) and decides which row it writes with \`${siteText}\` on a value from its own arguments, with no auth/session call in its body and none in any helper it calls that this pass could resolve to a declaration in the scanned tree. No check on the caller's right to that row was found in what it could read.${safeActionClause(action)}`,
           impact:
             "The caller is never authorized for the row: any user can pass another user's/tenant's id and mutate (or take ownership of) their data. Schema validation does not close this — a well-formed id from the wrong tenant still passes.",
           fix: hasAuth
@@ -3445,6 +3452,1008 @@ export class GateResolver {
   }
 }
 
+// --- next-safe-action actions in the Server Action population (GitLab #2361) ---
+//
+// `export const x = actionClient.inputSchema(s).action(async ({ parsedInput, ctx }) => { … })` in a
+// `"use server"` module is a public endpoint like any other, but its initializer is a call, so
+// collectServerActions never saw it. The chain is followed to next-safe-action's `createSafeActionClient`
+// (through this module's constants, imports and re-exports), the callback is the action's body, and the
+// functions the chain passes to `.use(...)` run before it.
+//
+// Read from the published next-safe-action 7.10.7 and 8.7.5 sources: the callback runs only when every
+// middleware calls `next`; without an input schema `parsedInput` is undefined, never the raw input;
+// `outputSchema` checks the returned value in 7 and replaces it in 8.
+//
+// An action whose client or middleware does not resolve is set aside and counted in the scope row
+// (safeActionScopeNote): not a finding, since the check usually lives in the middleware, and not a pass.
+const SAFE_ACTION_PACKAGE = "next-safe-action";
+const SAFE_ACTION_CLIENT_KEYS = new Set(["parsedInput", "clientInput", "bindArgsParsedInputs", "bindArgsClientInputs"]);
+const SAFE_ACTION_RAW_KEYS = new Set(["clientInput", "bindArgsClientInputs"]);
+const SAFE_ACTION_BUILDERS = new Set(["metadata", "schema", "inputSchema", "bindArgsSchemas", "outputSchema"]);
+const CLIENT_CHAIN_DEPTH = 12;
+
+interface Located<T extends ts.Node = ts.Node> {
+  path: string;
+  node: T;
+}
+
+interface SafeActionChain {
+  // Undefined for a middleware argument that did not resolve to a function in the scanned tree.
+  middleware: (Located<ts.SignatureDeclaration> | undefined)[];
+  // The builder methods called on the way, `useValidated` and any other this pass does not model included.
+  methods: Set<string>;
+}
+
+const unwrapExpr = (x: ts.Expression): ts.Expression => {
+  let c = x;
+  while (ts.isParenthesizedExpression(c) || ts.isAsExpression(c) || ts.isSatisfiesExpression(c) || ts.isNonNullExpression(c)) c = c.expression;
+  return c;
+};
+
+const isFunctionNode = (n: ts.Node): n is ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction => ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n);
+
+function allBoundNames(name: ts.BindingName, into: Set<string> = new Set()): Set<string> {
+  if (ts.isIdentifier(name)) into.add(name.text);
+  else for (const el of name.elements) if (ts.isBindingElement(el)) allBoundNames(el.name, into);
+  return into;
+}
+
+// The calls before `next` that let every caller through. A call outside this list and the scanned tree
+// is taken as a possible stop.
+const HARMLESS_BEFORE_NEXT = /^(String|Number|Boolean|(Number\.)?parse(Int|Float)|Math\.\w+|crypto\.randomUUID|Date\.now|performance\.now|JSON\.stringify|console\.\w+|Promise\.(all|allSettled|resolve))$/;
+const ID_GENERATOR = new Map([["crypto", /^random(UUID|Bytes|Int)$/], ["node:crypto", /^random(UUID|Bytes|Int)$/], ["nanoid", /^nanoid$/], ["uuid", /^v\d$/]]);
+const VALUE_METHOD = /^(toString|toLowerCase|toUpperCase|trim|slice|substring|split|join|padStart|padEnd|startsWith|endsWith|includes|indexOf|at|concat|replaceAll|toFixed|toISOString|getTime|map|filter|some|every|forEach|reduce)$/;
+const TAKES_CALLBACK = /^(replaceAll|map|filter|some|every|forEach|reduce)$/;
+const HARMLESS_NEW = /^(Date|Map|Set|Error)$/;
+const DB_READ_STEP = /^(from|select|selectDistinct|find|findMany|findFirst|findUnique|findOne|count|aggregate|groupBy|where|eq|neq|in|is|gt|gte|lt|lte|order|orderBy|limit|offset|range|single|maybeSingle|leftJoin|innerJoin)$/;
+const DRIZZLE_OPERATOR = /^(eq|and)$/;
+
+// The key a name taken from `ctx` holds: a key of `ctx`, the whole object, or no key that can be traced.
+const WHOLE_CTX = "*";
+const UNTRACED = "";
+
+const staticKey = (n: ts.PropertyName | ts.BindingName): string | undefined => (ts.isIdentifier(n) || ts.isStringLiteral(n) ? n.text : undefined);
+
+function memberOf(x: ts.Node): string | undefined {
+  if (ts.isPropertyAccessExpression(x)) return x.name.text;
+  return ts.isElementAccessExpression(x) && ts.isStringLiteralLike(x.argumentExpression) ? x.argumentExpression.text : undefined;
+}
+
+const strippedValue = (x: ts.Expression): ts.Expression => {
+  const e = unwrapExpr(x);
+  return ts.isAwaitExpression(e) ? strippedValue(e.expression) : e;
+};
+
+// The names `name` binds from the value under `key` of `ctx`. A default may supply another value.
+function bindCtxKeys(name: ts.BindingName, key: string, into: Map<string, string>): void {
+  if (ts.isIdentifier(name)) {
+    into.set(name.text, key);
+    return;
+  }
+  for (const el of name.elements) {
+    if (!ts.isBindingElement(el)) continue;
+    const taken = el.dotDotDotToken ? undefined : staticKey(el.propertyName ?? el.name);
+    bindCtxKeys(el.name, el.initializer ? UNTRACED : key === WHOLE_CTX ? (taken ?? UNTRACED) : key, into);
+  }
+}
+
+interface CallbackInput {
+  client: Set<string>;
+  ctx: Map<string, string>;
+  // Each kind of raw client input, with the expressions that read it.
+  raw: Map<string, ts.Node[]>;
+  // One name holds both client input and `ctx`.
+  opaque: boolean;
+  // The argument goes where the keys read from it are not seen, so raw input may be read there.
+  unread: boolean;
+}
+
+// What the callback takes from the library's argument: by its parameter pattern, or by member reads,
+// destructuring, a rest element and constant aliases of the whole argument.
+function callbackInput(callback: ts.SignatureDeclaration): CallbackInput {
+  const out: CallbackInput = { client: new Set(), ctx: new Map(), raw: new Map(), opaque: false, unread: false };
+  const lose = () => {
+    out.opaque = true;
+    out.unread = true;
+  };
+  const addRaw = (kind: string, reads: readonly ts.Node[]) => out.raw.set(kind, [...(out.raw.get(kind) ?? []), ...reads]);
+  const readsOfNames = (name: ts.BindingName) => [...allBoundNames(name)].flatMap((n) => identifierReads(callback, n));
+  const takeWhole = (name: string, hop: number) => {
+    let handsCtx = false;
+    for (const read of identifierReads(callback, name)) {
+      let u: ts.Node = read;
+      while (isCast(u.parent)) u = u.parent;
+      const p = u.parent;
+      const key = ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) ? (p.expression === u ? memberOf(p) : undefined) : undefined;
+      if (key !== undefined) {
+        out.client.add(name);
+        if (!SAFE_ACTION_CLIENT_KEYS.has(key)) out.opaque = true;
+        if (SAFE_ACTION_RAW_KEYS.has(key)) addRaw(key, [p]);
+      } else if (ts.isVariableDeclaration(p) && p.initializer === u && !ts.isIdentifier(p.name)) {
+        const before = out.ctx.size;
+        takePattern(p.name, hop);
+        handsCtx ||= out.ctx.size > before;
+      } else if (ts.isVariableDeclaration(p) && p.initializer === u && ts.isIdentifier(p.name) && isConst(p) && hop < CLIENT_CHAIN_DEPTH) {
+        takeWhole(p.name.text, hop + 1);
+      } else {
+        out.client.add(name);
+        lose();
+      }
+    }
+    if (handsCtx && out.client.has(name)) out.opaque = true;
+  };
+  const takePattern = (pattern: ts.BindingPattern, hop: number) => {
+    for (const el of pattern.elements) {
+      if (!ts.isBindingElement(el)) continue;
+      const key = ts.isArrayBindingPattern(pattern) ? undefined : staticKey(el.propertyName ?? el.name);
+      if (el.dotDotDotToken && ts.isObjectBindingPattern(pattern) && ts.isIdentifier(el.name)) takeWhole(el.name.text, hop + 1);
+      else if (key === undefined) {
+        allBoundNames(el.name, out.client);
+        lose();
+      } else if (key === "ctx") bindCtxKeys(el.name, el.initializer ? UNTRACED : WHOLE_CTX, out.ctx);
+      else if (SAFE_ACTION_CLIENT_KEYS.has(key)) allBoundNames(el.name, out.client);
+      if (key !== undefined && !el.dotDotDotToken && SAFE_ACTION_RAW_KEYS.has(key)) addRaw(key, readsOfNames(el.name));
+    }
+  };
+  const [args, state] = callback.parameters;
+  if (callback.parameters.some((p) => p.dotDotDotToken) || readsArguments(callback)) {
+    for (const p of callback.parameters) allBoundNames(p.name, out.client);
+    lose();
+    return out;
+  }
+  if (args && ts.isIdentifier(args.name)) takeWhole(args.name.text, 0);
+  else if (args) takePattern(args.name as ts.BindingPattern, 0);
+  // `.stateAction` hands over the previous result, which the client sends back and no schema covers.
+  if (state) {
+    allBoundNames(state.name, out.client);
+    addRaw("previous result", readsOfNames(state.name));
+  }
+  return out;
+}
+
+// Where a raw value ends up: in a write, in code this pass did not follow, or in neither. "elsewhere" is a
+// closed list: the value is returned, logged, tested, put in a redirect, or dropped. Any use outside the uses
+// modelled below is "unfollowed".
+type RawEnd = "write" | "unfollowed" | "elsewhere";
+const worseEnd = (ends: readonly RawEnd[]): RawEnd => (ends.includes("write") ? "write" : ends.includes("unfollowed") ? "unfollowed" : "elsewhere");
+// Built-ins whose result still carries the value they are given.
+const CARRIES_VALUE = /^(String|Number|Boolean|(Number\.)?parse(Int|Float)|Math\.\w+|JSON\.(stringify|parse)|Object\.(keys|values|entries|fromEntries|assign|freeze)|Array\.(from|of|isArray)|structuredClone|encodeURIComponent|decodeURIComponent|Promise\.(all|allSettled|resolve))$/;
+const CARRIES_VALUE_NEW = /^(Date|Map|Set|URL|Error)$/;
+const REDIRECT_CALL = /^(redirect|permanentRedirect)$/;
+// The built-in methods of a string, array, map or promise that callbacks and results are followed through.
+const DATA_METHOD = /^(then|catch|finally|find|findIndex|findLast|flatMap|flat|sort|reverse|replace|charAt|get|has|keys|values|entries|push|pop|shift|getTime)$/;
+
+const isAssignment = (n: ts.Node): n is ts.BinaryExpression => ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+
+// Whether `fn` writes to a member of any object, so a value read earlier may no longer be what was read.
+function writesMembers(fn: ts.Node): boolean {
+  if (isAssignment(fn) && !ts.isIdentifier(unwrapExpr(fn.left))) return true;
+  if (ts.isDeleteExpression(fn)) return true;
+  if (ts.isCallExpression(fn) && /^(Object\.(assign|definePropert(y|ies)|setPrototypeOf)|Reflect\.set)$/.test(fn.expression.getText())) return true;
+  return ts.forEachChild(fn, writesMembers) === true;
+}
+
+// The reads of the `ctx` a middleware receives: none when it takes `ctx` apart in its parameters.
+function middlewareCtxReads(fn: ts.SignatureDeclaration): ts.Node[] {
+  const param = fn.parameters[0]!.name;
+  if (ts.isIdentifier(param)) return identifierReads(fn, param.text).map((r) => r.parent).filter((p) => memberOf(p) === "ctx");
+  const el = ts.isObjectBindingPattern(param) ? param.elements.find((x) => !x.dotDotDotToken && staticKey(x.propertyName ?? x.name) === "ctx") : undefined;
+  return el && !el.initializer && ts.isIdentifier(el.name) ? identifierReads(fn, el.name.text) : [];
+}
+
+class SafeActionReader {
+  private readonly byPath = new Map<string, ServerAction[]>();
+  // Exported `.action(cb)` / `.stateAction(cb)` values whose client or callback did not resolve.
+  unresolved = 0;
+  private readonly allPaths: Set<string>;
+  private readonly gates: GateResolver;
+
+  constructor(
+    private readonly sources: Map<string, ts.SourceFile>,
+    private readonly aliases: PathAlias[],
+  ) {
+    this.allPaths = new Set(sources.keys());
+    this.gates = new GateResolver(sources, aliases);
+  }
+
+  actionsIn(path: string, sf: ts.SourceFile): ServerAction[] {
+    let out = this.byPath.get(path);
+    if (!out) {
+      out = this.collect(path, sf);
+      this.byPath.set(path, out);
+    }
+    return out;
+  }
+
+  private collect(path: string, sf: ts.SourceFile): ServerAction[] {
+    const fileLevel = leadingDirective(sf) === "use server";
+    const reExported = fileLevel ? reExportedNames(sf) : new Set<string>();
+    const out: ServerAction[] = [];
+    const add = (name: string, initializer: ts.Expression, exported: boolean) => {
+      const call = unwrapExpr(initializer);
+      if (!ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression) || !/^(action|stateAction)$/.test(call.expression.name.text)) return;
+      const arg = call.arguments[0] && unwrapExpr(call.arguments[0]);
+      const inline = arg !== undefined && isFunctionNode(arg) && arg.body !== undefined && ts.isBlock(arg.body) && bodyStartsWithUseServer(arg.body);
+      if (!exported && !inline) return;
+      const chain = this.chainOf(path, call.expression.expression, 0);
+      if (chain === "other") return;
+      const callback = arg && this.functionAt(path, arg, 0);
+      // A callback in another module has no position in this file to report at.
+      if (chain === undefined || callback === undefined || callback.path !== path) this.unresolved++;
+      else out.push({ name, node: callback.node, safeAction: this.describe(path, callback.node, chain) });
+    };
+    const visit = (node: ts.Node) => {
+      if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name)) add(node.name.text, node.initializer, fileLevel && isModuleExport(node, reExported));
+      else if (ts.isExportAssignment(node) && !node.isExportEquals) add("default", node.expression, fileLevel);
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return out;
+  }
+
+  // What `name` is bound to at the top level of `path`: a constant's initializer, a function, or the same
+  // in the module it is imported or re-exported from. A `let` can be bound to another client later.
+  private binding(path: string, name: string, hop: number): Located | undefined {
+    const sf = this.sources.get(path);
+    if (!sf || hop > CLIENT_CHAIN_DEPTH) return undefined;
+    for (const st of sf.statements) {
+      if (((ts.isFunctionDeclaration(st) && st.body) || ts.isClassDeclaration(st)) && st.name?.text === name) return { path, node: st };
+      if (!ts.isVariableStatement(st)) continue;
+      const d = st.declarationList.declarations.find((x) => ts.isIdentifier(x.name) && x.name.text === name);
+      if (d) return d.initializer && st.declarationList.flags & ts.NodeFlags.Const ? { path, node: d.initializer } : undefined;
+    }
+    const imp = importOf(sf, name);
+    const target = imp && !imp.namespace ? resolveImport(path, imp.spec, this.allPaths, this.aliases) : undefined;
+    return target === undefined ? undefined : this.exported(target, imp!.imported, hop + 1);
+  }
+
+  private exported(path: string, name: string, hop: number): Located | undefined {
+    const sf = this.sources.get(path);
+    if (!sf || hop > CLIENT_CHAIN_DEPTH) return undefined;
+    for (const [as, from] of collectReExports(sf, path, this.allPaths, this.aliases)) if (as === name) return this.exported(from.path, from.name, hop + 1);
+    for (const st of sf.statements) {
+      if (name === "default" && ts.isExportAssignment(st)) return ts.isIdentifier(st.expression) ? this.binding(path, st.expression.text, hop + 1) : { path, node: st.expression };
+      if (!ts.isExportDeclaration(st) || st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
+      const el = st.exportClause.elements.find((e) => e.name.text === name);
+      if (el) return this.binding(path, (el.propertyName ?? el.name).text, hop + 1);
+    }
+    if (name === "default") return undefined;
+    const own = this.binding(path, name, hop + 1);
+    if (own) return own;
+    for (const from of starReExportTargets(sf, path, this.allPaths, this.aliases)) {
+      const hit = this.exported(from, name, hop + 1);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
+  // An identifier, or a member of a namespace import (`clients.authClient`).
+  private reference(path: string, x: ts.Expression, hop: number): Located | undefined {
+    if (ts.isIdentifier(x)) return this.binding(path, x.text, hop + 1);
+    if (!ts.isPropertyAccessExpression(x) || !ts.isIdentifier(x.expression)) return undefined;
+    const imp = importOf(this.sources.get(path)!, x.expression.text);
+    const target = imp?.namespace ? resolveImport(path, imp.spec, this.allPaths, this.aliases) : undefined;
+    return target === undefined ? undefined : this.exported(target, x.name.text, hop + 1);
+  }
+
+  private isPackageCall(path: string, call: ts.CallExpression, name: string): boolean {
+    const c = call.expression;
+    const local = ts.isIdentifier(c) ? c : ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression) && c.name.text === name ? c.expression : undefined;
+    const imp = local && importOf(this.sources.get(path)!, local.text);
+    return imp !== undefined && (imp.spec === SAFE_ACTION_PACKAGE || imp.spec.startsWith(`${SAFE_ACTION_PACKAGE}/`)) && (imp.namespace ? local !== c : imp.imported === name);
+  }
+
+  // The client chain `x` builds, "other" for an object of a known other class (`new Command()`), or
+  // undefined when it does not resolve to `createSafeActionClient`.
+  private chainOf(path: string, x: ts.Expression, hop: number): SafeActionChain | "other" | undefined {
+    if (hop > CLIENT_CHAIN_DEPTH) return undefined;
+    const e = unwrapExpr(x);
+    if (ts.isNewExpression(e)) return "other";
+    if (ts.isCallExpression(e)) {
+      if (this.isPackageCall(path, e, "createSafeActionClient")) return { middleware: [], methods: new Set() };
+      if (!ts.isPropertyAccessExpression(e.expression)) return undefined;
+      const base = this.chainOf(path, e.expression.expression, hop);
+      if (base === undefined || base === "other") return base;
+      const method = e.expression.name.text;
+      if (method !== "use") return { middleware: base.middleware, methods: new Set([...base.methods, method]) };
+      return { middleware: [...base.middleware, e.arguments[0] && this.functionAt(path, e.arguments[0], 0)], methods: base.methods };
+    }
+    const ref = this.reference(path, e, hop);
+    return ref && ts.isExpression(ref.node) ? this.chainOf(ref.path, ref.node, hop + 1) : undefined;
+  }
+
+  // The function `x` is: written in place, bound elsewhere in the tree, or wrapped in the library's
+  // `createMiddleware().define(fn)`.
+  private functionAt(path: string, x: ts.Expression, hop: number): Located<ts.SignatureDeclaration> | undefined {
+    if (hop > CLIENT_CHAIN_DEPTH) return undefined;
+    const e = unwrapExpr(x);
+    if (isFunctionNode(e)) return { path, node: e };
+    if (ts.isCallExpression(e)) {
+      const define = ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "define" ? unwrapExpr(e.expression.expression) : undefined;
+      return define && ts.isCallExpression(define) && this.isPackageCall(path, define, "createMiddleware") && e.arguments[0] ? this.functionAt(path, e.arguments[0], hop + 1) : undefined;
+    }
+    const ref = this.reference(path, e, hop);
+    if (!ref) return undefined;
+    if (isFunctionNode(ref.node)) return { path: ref.path, node: ref.node };
+    return ts.isExpression(ref.node) ? this.functionAt(ref.path, ref.node, hop + 1) : undefined;
+  }
+
+  private describe(path: string, callback: ts.SignatureDeclaration, chain: SafeActionChain): SafeAction {
+    const { client, ctx, raw, opaque, unread } = callbackInput(callback);
+    const inputSchema = chain.methods.has("inputSchema") || chain.methods.has("schema");
+    const bindSchemas = chain.methods.has("bindArgsSchemas");
+    const uncovered = [...raw].filter(([kind]) => !(kind === "clientInput" ? inputSchema : kind === "bindArgsClientInputs" && bindSchemas)).flatMap(([, reads]) => reads);
+    const rawEnd = this.rawEnd(path, callback, uncovered, new Map(), 0);
+    const readsInput = (m: Located | undefined) => m !== undefined && /clientInput|bindArgsClientInputs/.test(m.node.getText());
+    return {
+      middleware: this.verdict(path, callback, chain, new Set(ctx.keys()), opaque),
+      middlewareCount: chain.middleware.length,
+      middlewareReadsInput: chain.middleware.some(readsInput),
+      clientNames: client,
+      ctxNames: ctx,
+      verifiedCtx: this.verifiedCtx(chain),
+      opaqueInput: opaque,
+      unvalidatedInput: rawEnd === "write",
+      unreadInput: rawEnd === "unfollowed" || (unread && !(inputSchema && bindSchemas)),
+      outputSchema: chain.methods.has("outputSchema"),
+      setAside: new Set(),
+    };
+  }
+
+  private verdict(path: string, callback: ts.SignatureDeclaration, chain: SafeActionChain, ctx: ReadonlySet<string>, opaqueInput: boolean): SafeAction["middleware"] {
+    const verdicts = chain.middleware.map((m) => (m ? this.middlewareVerdict(m) : "undecided"));
+    if (verdicts.includes("denies")) return "denies";
+    if (verdicts.includes("undecided") || [...chain.methods].some((m) => !SAFE_ACTION_BUILDERS.has(m))) return "undecided";
+    if (verdicts.length === 0) return "passes";
+    // No middleware can stop a caller, but one may hand the callback a session the callback tests.
+    if (opaqueInput || (ctx.size > 0 && verdicts.includes("reads"))) return "undecided";
+    const handed = new Set([...ctx, ...collectDerivedClientNames(callback, new Set(ctx))]);
+    return actsOnNames(callback, handed, deniesCallIn(this.gates, path)) ? "undecided" : "passes";
+  }
+
+  // "denies": every call of `next` runs only after a check that stops a caller with no session, placed as
+  // the purge check places it (runsBefore, readGuards). A read whose effect that placement only assumes
+  // (its call-position fallbacks) does not count here. "reads": it reads the session and can stop nobody.
+  private middlewareVerdict(m: Located<ts.SignatureDeclaration>): "denies" | "undecided" | "passes" | "reads" {
+    const fn = m.node;
+    const sf = this.sources.get(m.path)!;
+    const nexts = nextCallsOf(fn);
+    if (nexts === undefined) return "undecided";
+    const text = stripLiteralsAndComments(sf, fn);
+    const anyCheck = AUTH_PATTERN.test(text) || this.gates.gateIn(AUTH_PATTERN, m.path, fn) !== undefined;
+    const checks = anyCheck ? actionChecks(this.sources, sf, m.path, fn, this.gates, this.aliases) : [];
+    if (anyCheck && checks.length === 0) return "undecided";
+    const dc = deniesCallIn(this.gates, m.path);
+    const credits = (c: CheckSite, next: ts.Node): boolean => {
+      const inside = (d: ts.Node) => encloses(next, d) && unconditionalIn(d, next);
+      if (!c.reads) return checkGuards(c, next, fn, dc, inside);
+      if (!c.session) return false;
+      return settledAt(c, fn).some((at) => {
+        const known = (envelope: readonly string[]) => (readValues({ ...c, envelope }, at, fn) ?? []).filter((v) => !PROXY_VALUES.has(v));
+        return readGuards(c, known, next, fn, dc, inside, mainDenials(c, at, fn, dc));
+      });
+    };
+    if (nexts.every((next) => checks.some((c) => credits(c, next)))) return "denies";
+    if (this.gates.throwingCallee(m.path, fn) !== undefined || checks.some((c) => !c.reads) || this.mayStop(m, nexts, new Set())) return "undecided";
+    return checks.length > 0 ? "reads" : "passes";
+  }
+
+  // Whether anything in the middleware before its last `next`, or anywhere in a function it calls there
+  // (no `nexts`), could stop a caller: a throw, a return that leaves `next` uncalled, a denial or
+  // guard-shaped call, a call handed the session, a call whose code is outside the scan, or a `next`
+  // that runs only on some paths.
+  private mayStop({ path, node: fn }: Located<ts.SignatureDeclaration>, nexts: readonly ts.CallExpression[], seen: Set<ts.Node>): boolean {
+    const sf = this.sources.get(path)!;
+    const dc = deniesCallIn(this.gates, path);
+    const inHelper = nexts.length === 0;
+    const last = inHelper ? Infinity : Math.max(...nexts.map((n) => n.getEnd()));
+    const body = (fn as ts.FunctionLikeDeclaration).body;
+    if (!body || !(inHelper || nexts.some((n) => unconditionalIn(n, body)))) return true;
+    const session = collectSessionBoundNames(fn, sf);
+    let found = false;
+    const visit = (n: ts.Node) => {
+      if (found || n.getStart(sf) >= last) return;
+      if (ts.isThrowStatement(n)) found = true;
+      else if (ts.isReturnStatement(n)) found = !inHelper && enclosingFunction(n, fn) === undefined && !nexts.some((c) => encloses(n, c));
+      else if (ts.isNewExpression(n)) found = !HARMLESS_NEW.test(n.expression.getText(sf));
+      else if (ts.isCallExpression(n) && !nexts.includes(n)) {
+        const name = calleeName(n);
+        const handed = !/^console\./.test(n.expression.getText(sf)) && n.arguments.some((a) => mentionsAny(a, session) !== undefined);
+        found = DENIAL_CALL.test(name) || /^return(ValidationErrors|ServerError)$/.test(name) || KNOWN_ASSERTION.test(name) || CHECK_SHAPED.test(name) || dc(n) || handed || this.callMayStop(path, sf, n, seen);
+      }
+      if (!found) ts.forEachChild(n, visit);
+    };
+    visit(body);
+    return found;
+  }
+
+  private callMayStop(path: string, sf: ts.SourceFile, call: ts.CallExpression, seen: Set<ts.Node>): boolean {
+    const target = this.calledInTree(path, call);
+    if (target === "unread") return true;
+    if (target) {
+      if (seen.has(target.node)) return false;
+      seen.add(target.node);
+      return this.mayStop(target, [], seen);
+    }
+    const c = call.expression;
+    if (HARMLESS_BEFORE_NEXT.test(c.getText(sf))) return false;
+    if (ts.isIdentifier(c)) {
+      const imp = importOf(sf, c.text);
+      return !DYNAMIC_API_PATTERN.test(c.text) && !readsSession(sf, call) && !this.isDrizzleOperator(sf, c) && !(imp && ID_GENERATOR.get(imp.spec)?.test(imp.imported));
+    }
+    if (!ts.isPropertyAccessExpression(c)) return true;
+    const name = c.name.text;
+    // The handlers are read where they stand.
+    if (/^(then|catch|finally)$/.test(name) && call.arguments.every((a) => isFunctionNode(unwrapExpr(a)))) return false;
+    // A string, array or date method, on nothing imported: an unread object's own method may be a check.
+    if (VALUE_METHOD.test(name) && !importedRoot(sf, c.expression) && (!TAKES_CALLBACK.test(name) || call.arguments.every((a) => !ts.isIdentifier(unwrapExpr(a)) && !ts.isPropertyAccessExpression(unwrapExpr(a))))) return false;
+    if (DB_READ_STEP.test(name) && (name === "from" || isDbReceiver(c.expression, new Set()))) return false;
+    if (/^(get|getAll|has)$/.test(name) && isRequestStore(c.expression)) return false;
+    return !this.isSessionMember(sf, c);
+  }
+
+  // Where the values at `reads`, expressions in `fn`, end up.
+  private rawEnd(path: string, fn: ts.Node, reads: readonly ts.Node[], frames: Map<ts.Node, Map<ts.Node, RawEnd>>, hop: number): RawEnd {
+    if (hop > CLIENT_CHAIN_DEPTH) return "unfollowed";
+    const done = frames.get(fn) ?? new Map<ts.Node, RawEnd>();
+    frames.set(fn, done);
+    const sf = this.sources.get(path)!;
+    const txParams = transactionParams(fn);
+    const locals = builtinCollectionLocals(sf);
+    const again = (more: readonly ts.Node[]) => worseEnd(more.map(end));
+    const named = (name: ts.BindingName, scope: ts.Node = fn) => again([...allBoundNames(name)].flatMap((n) => identifierReads(scope, n)));
+    const end = (read: ts.Node): RawEnd => {
+      const known = done.get(read);
+      if (known) return known;
+      done.set(read, "elsewhere");
+      const out = follow(read);
+      done.set(read, out);
+      return out;
+    };
+    // The function `f` hands its value back to the call it is written in.
+    const returned = (f: ts.Node): RawEnd => {
+      if (f === fn) return "elsewhere";
+      const up = skipParensUp(f);
+      return ts.isCallExpression(up.parent) && up.parent.arguments.includes(up as ts.Expression) ? end(up.parent) : "unfollowed";
+    };
+    const isWrite = (call: ts.CallExpression) => chainOfCalls(call).some((c) => writeCall(c, sf, txParams, locals));
+    // Whether the name `x` starts from has its built-in meaning here, or the one it was imported with.
+    const unbound = (x: ts.Expression): boolean => {
+      let root = x;
+      while (ts.isPropertyAccessExpression(root)) root = root.expression;
+      return ts.isIdentifier(root) && bindingOf(root) === undefined;
+    };
+    const isGlobal = (x: ts.Expression): boolean => unbound(x) && importOf(sf, rootIdentifier(x)!) === undefined;
+    const carries = (x: ts.Expression): boolean => CARRIES_VALUE.test(x.getText(sf)) && isGlobal(x);
+    // A variable the callback declares itself is followed through its reads; any other may be read anywhere.
+    const localReads = (id: ts.Expression): RawEnd | undefined => {
+      const d = ts.isIdentifier(id) ? bindingOf(id) : undefined;
+      return d !== undefined && d !== "parameter" && ts.isVariableDeclaration(d) && encloses(fn, d) ? again(identifierReads(fn, (id as ts.Identifier).text)) : undefined;
+    };
+    // The value is stored in a member of `object`, or picks that member. Only an object made here and held by
+    // one constant has no other name to be read by.
+    const storedIn = (object: ts.Expression): RawEnd => {
+      const o = unwrapExpr(object);
+      if (ts.isObjectLiteralExpression(o)) return "elsewhere";
+      let root = o;
+      while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = unwrapExpr(root.expression);
+      const d = ts.isIdentifier(o) ? bindingOf(o) : undefined;
+      const init = d !== undefined && d !== "parameter" && ts.isVariableDeclaration(d) && isConst(d) && d.initializer ? unwrapExpr(d.initializer) : undefined;
+      const fresh = init !== undefined && (ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init) || ts.isNewExpression(init));
+      return worseEnd([localReads(root) ?? "unfollowed", fresh ? "elsewhere" : "unfollowed"]);
+    };
+    const assignedTo = (left: ts.Expression): RawEnd => {
+      const to = unwrapExpr(left);
+      return ts.isPropertyAccessExpression(to) || ts.isElementAccessExpression(to) ? storedIn(to.expression) : (localReads(to) ?? "unfollowed");
+    };
+    // The value is the key of `access`: it picks a column of an object that is written, or the model or
+    // method of a call. Undefined where the member is only read, so what is read carries the value on.
+    const pickedMember = (access: ts.ElementAccessExpression): RawEnd | undefined => {
+      let x: ts.Node = access;
+      while (isCast(x.parent) || ((ts.isPropertyAccessExpression(x.parent) || ts.isElementAccessExpression(x.parent)) && x.parent.expression === x)) x = x.parent;
+      const p = x.parent;
+      if (ts.isCallExpression(p) && p.expression === x) return isWrite(p) ? "write" : "unfollowed";
+      const changed = (isAssignment(p) && p.left === x) || ts.isDeleteExpression(p) || ts.isPostfixUnaryExpression(p) || (ts.isPrefixUnaryExpression(p) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken));
+      return changed ? assignedTo(x as ts.Expression) : undefined;
+    };
+    const argument = (call: ts.CallExpression, arg: ts.Node): RawEnd => {
+      const text = call.expression.getText(sf);
+      if (isWrite(call)) return "write";
+      if ((/^console\./.test(text) && isGlobal(call.expression)) || (REDIRECT_CALL.test(text) && unbound(call.expression) && importOf(sf, text)?.spec.startsWith("next/") === true)) return "elsewhere";
+      if (carries(call.expression) || this.isDrizzleOperator(sf, call.expression)) {
+        return worseEnd([end(call), ...(text === "Object.assign" && arg !== call.arguments[0] ? [storedIn(call.arguments[0]!)] : [])]);
+      }
+      // The result was not read here, so a write that takes it is not known to take the value.
+      const result = (): RawEnd => (end(call) === "elsewhere" ? "elsewhere" : "unfollowed");
+      if (ts.isPropertyAccessExpression(call.expression) && isDbReceiver(call.expression.expression, txParams)) return chainOfCalls(call).every((c) => DB_READ_STEP.test(calleeName(c))) ? result() : "unfollowed";
+      const target = this.calledInTree(path, call);
+      if (!target || target === "unread" || call.arguments.some((a) => ts.isSpreadElement(a)) || !callsDeclaration(call, target.node) || readsArguments(target.node)) return "unfollowed";
+      const param = target.node.parameters[call.arguments.indexOf(arg as ts.Expression)];
+      if (!param) return result();
+      if (param.dotDotDotToken) return "unfollowed";
+      return worseEnd([this.rawEnd(target.path, target.node, [...allBoundNames(param.name)].flatMap((n) => identifierReads(target.node, n)), frames, hop + 1), result()]);
+    };
+    const follow = (read: ts.Node): RawEnd => {
+      for (let u = read, p = u.parent; ; u = p, p = u.parent) {
+        if (isCast(p) || ts.isAwaitExpression(p) || ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p) || ts.isTypeOfExpression(p) || ts.isTemplateSpan(p) || ts.isTemplateExpression(p)) continue;
+        if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isSpreadAssignment(p) || ts.isComputedPropertyName(p) || ts.isObjectLiteralExpression(p) || ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p)) continue;
+        if (ts.isElementAccessExpression(p) && p.argumentExpression === u) {
+          const picked = pickedMember(p);
+          if (picked) return picked;
+          continue;
+        }
+        if (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) continue;
+        if (ts.isTaggedTemplateExpression(p)) return ts.isPropertyAccessExpression(p.tag) && DB_WRITE_VERB.test(p.tag.name.text) && isDbReceiver(p.tag.expression, txParams) ? "write" : worseEnd([end(p), "unfollowed"]);
+        if (ts.isBinaryExpression(p)) {
+          if (!isAssignment(p)) continue;
+          if (p.left === u) return "elsewhere";
+          return worseEnd([assignedTo(p.left), end(p)]);
+        }
+        if (ts.isConditionalExpression(p)) {
+          if (p.condition === u) return "elsewhere";
+          continue;
+        }
+        if (ts.isVariableDeclaration(p) || ts.isBindingElement(p) || ts.isParameter(p)) return named(p.name);
+        if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return ts.isVariableDeclarationList(p.initializer) ? worseEnd(p.initializer.declarations.map((d) => named(d.name))) : "unfollowed";
+        if (ts.isNewExpression(p)) {
+          if (!(CARRIES_VALUE_NEW.test(p.expression.getText(sf)) && isGlobal(p.expression))) return "unfollowed";
+          continue;
+        }
+        if (ts.isCallExpression(p)) {
+          if (p.expression !== u) return argument(p, u);
+          // A built-in method of the value: a callback written in place is handed the value's parts. One given
+          // by name, or a method of another name, was not read.
+          const callee = p.expression;
+          if (!ts.isPropertyAccessExpression(callee)) return "unfollowed";
+          const name = callee.name.text;
+          if (DB_READ_STEP.test(name) && isDbReceiver(callee.expression, txParams)) return end(p);
+          if (VALUE_METHOD.test(name) && !TAKES_CALLBACK.test(name)) return end(p);
+          if (!VALUE_METHOD.test(name) && !DATA_METHOD.test(name)) return "unfollowed";
+          const given = p.arguments.map(unwrapExpr);
+          if (given.some((a) => (isFunctionNode(a) ? readsArguments(a) : !ts.isStringLiteralLike(a) && !ts.isNumericLiteral(a) && !ts.isObjectLiteralExpression(a) && !ts.isArrayLiteralExpression(a) && a.kind !== ts.SyntaxKind.RegularExpressionLiteral && !carries(a)))) return "unfollowed";
+          return worseEnd([end(p), ...given.flatMap((f) => (isFunctionNode(f) ? f.parameters.map((x) => named(x.name, f)) : []))]);
+        }
+        if (ts.isReturnStatement(p)) return returned(enclosingFunction(p, fn) ?? fn);
+        if (ts.isArrowFunction(p)) return returned(p);
+        return isTestOrDrop(p) ? "elsewhere" : "unfollowed";
+      }
+    };
+    return again(reads);
+  }
+
+  private isDrizzleOperator(sf: ts.SourceFile, id: ts.Expression): boolean {
+    return ts.isIdentifier(id) && DRIZZLE_OPERATOR.test(id.text) && importOf(sf, id.text)?.spec.startsWith("drizzle-orm") === true;
+  }
+
+  // `supabase.auth.getUser()`, or a session reader of a namespace import (`clerk.auth()`): a method of that
+  // name on any other object is not known to be the session read.
+  private isSessionMember(sf: ts.SourceFile, c: ts.PropertyAccessExpression): boolean {
+    if (!SESSION_READER.test(c.name.text)) return false;
+    if (ts.isPropertyAccessExpression(c.expression)) return c.expression.name.text === "auth" && /^(getUser|getSession)$/.test(c.name.text);
+    return ts.isIdentifier(c.expression) && importOf(sf, c.expression.text)?.namespace === true;
+  }
+
+  // The function in the scanned tree a call runs, "unread" when the tree declares it in a form this does
+  // not follow, or undefined when nothing in the tree declares it.
+  private calledInTree(path: string, call: ts.CallExpression): Located<ts.SignatureDeclaration> | "unread" | undefined {
+    const c = unwrapExpr(call.expression);
+    const located = (node: ts.Node) => (ts.isFunctionLike(node) && (node as ts.FunctionLikeDeclaration).body ? { path: node.getSourceFile().fileName, node } : ("unread" as const));
+    const declared = ts.isIdentifier(c) || (ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression)) ? this.gates.declarationOf(path, call) : undefined;
+    if (declared) return located(declared);
+    if (ts.isIdentifier(c)) {
+      const ref = this.reference(path, c, 0);
+      if (!ref) return undefined;
+      const e = ts.isExpression(ref.node) ? unwrapExpr(ref.node) : ref.node;
+      const cached = ts.isCallExpression(e) && calleeName(e) === "cache" && e.arguments[0] ? this.functionAt(ref.path, e.arguments[0], 0) : undefined;
+      if (cached) return cached;
+      if (isFunctionNode(e)) return { path: ref.path, node: e };
+      return containsFunction(e) ? "unread" : undefined;
+    }
+    if (!ts.isPropertyAccessExpression(c)) return undefined;
+    const object = this.objectAt(path, c.expression, 0);
+    return object && (this.methodOf(object, c.name.text) ?? "unread");
+  }
+
+  // The object literal or class whose members `x` has, with `isStatic` for the class itself.
+  private objectAt(path: string, x: ts.Expression, hop: number): (Located<ts.ObjectLiteralExpression | ts.ClassLikeDeclaration> & { isStatic: boolean }) | undefined {
+    if (hop > CLIENT_CHAIN_DEPTH) return undefined;
+    const e = unwrapExpr(x);
+    if (ts.isObjectLiteralExpression(e)) return { path, node: e, isStatic: false };
+    if (ts.isNewExpression(e)) {
+      const of = this.objectAt(path, e.expression, hop + 1);
+      return of?.isStatic ? { ...of, isStatic: false } : undefined;
+    }
+    if (ts.isClassExpression(e)) return { path, node: e, isStatic: true };
+    const local = ts.isIdentifier(e) ? bindingOf(e) : undefined;
+    if (local === "parameter") return undefined;
+    if (local && ts.isVariableDeclaration(local)) return ts.isIdentifier(local.name) && local.initializer && isConst(local) ? this.objectAt(path, local.initializer, hop + 1) : undefined;
+    const ref = local ? { path, node: local } : this.reference(path, e, hop);
+    if (!ref) return undefined;
+    if (ts.isClassDeclaration(ref.node)) return { path: ref.path, node: ref.node, isStatic: true };
+    return ts.isExpression(ref.node) ? this.objectAt(ref.path, ref.node, hop + 1) : undefined;
+  }
+
+  private methodOf({ path, node, isStatic }: Located<ts.ObjectLiteralExpression | ts.ClassLikeDeclaration> & { isStatic: boolean }, name: string): Located<ts.SignatureDeclaration> | undefined {
+    const members: readonly (ts.ObjectLiteralElementLike | ts.ClassElement)[] = ts.isObjectLiteralExpression(node) ? node.properties : node.members;
+    // A spread may replace the member.
+    if (members.some((m) => ts.isSpreadAssignment(m))) return undefined;
+    const m = members.find((x) => x.name !== undefined && staticKey(x.name as ts.PropertyName) === name && ((ts.getCombinedModifierFlags(x as ts.Declaration) & ts.ModifierFlags.Static) !== 0) === isStatic && !(ts.isMethodDeclaration(x) && !x.body));
+    if (!m) return undefined;
+    if (ts.isMethodDeclaration(m)) return { path, node: m };
+    if (ts.isShorthandPropertyAssignment(m)) return this.functionAt(path, m.name, 0);
+    return (ts.isPropertyAssignment(m) || ts.isPropertyDeclaration(m)) && m.initializer ? this.functionAt(path, m.initializer, 0) : undefined;
+  }
+
+  // The keys of `ctx` whose value the client's middleware takes from the caller's verified session, or from
+  // a database row it reads by one. The library merges each middleware's `ctx` into the last, so a key any
+  // of them fills from elsewhere is never one of these, and one middleware outside the scan leaves none.
+  private verifiedCtx(chain: SafeActionChain): ReadonlySet<string> {
+    const verified = new Set<string>();
+    const other = new Set<string>();
+    if ([...chain.methods].some((m) => !SAFE_ACTION_BUILDERS.has(m))) return other;
+    for (const m of chain.middleware) {
+      const handed = m && this.handedCtx(m, verified);
+      if (!handed) return new Set();
+      for (const [key, ok] of handed) (ok ? verified : other).add(key);
+      for (const key of other) verified.delete(key);
+    }
+    return verified;
+  }
+
+  // Each key the middleware hands to `next`, and whether its value is verified in every call of it.
+  private handedCtx(m: Located<ts.SignatureDeclaration>, before: ReadonlySet<string>): Map<string, boolean> | undefined {
+    const nexts = nextCallsOf(m.node);
+    if (!nexts || writesMembers(m.node)) return undefined;
+    const reads = middlewareCtxReads(m.node);
+    if (reads.some((r) => !(memberOf(r.parent) !== undefined || ts.isSpreadAssignment(r.parent) || ts.isShorthandPropertyAssignment(r.parent) || (ts.isPropertyAssignment(r.parent) && staticKey(r.parent.name) === "ctx")))) return undefined;
+    const own = new Set(reads);
+    const out = new Map<string, boolean>();
+    const times = new Map<string, number>();
+    for (const next of nexts) {
+      if (!next.arguments[0]) continue;
+      const options = objectLiteralOf(next.arguments[0]);
+      if (!options) return undefined;
+      const seen = new Set<string>();
+      for (const p of options.properties) {
+        const key = p.name && staticKey(p.name as ts.PropertyName);
+        if (key === undefined) return undefined;
+        if (key !== "ctx") continue;
+        const value = ts.isShorthandPropertyAssignment(p) ? p.name : ts.isPropertyAssignment(p) ? unwrapExpr(p.initializer) : undefined;
+        if (value && own.has(value)) continue;
+        const ctx = value && objectLiteralOf(value);
+        if (!ctx) return undefined;
+        for (const q of ctx.properties) {
+          if (ts.isSpreadAssignment(q) && own.has(unwrapExpr(q.expression))) continue;
+          const name = q.name && staticKey(q.name as ts.PropertyName);
+          if (name === undefined) return undefined;
+          const from = ts.isShorthandPropertyAssignment(q) ? q.name : ts.isPropertyAssignment(q) ? q.initializer : undefined;
+          out.set(name, from !== undefined && this.isVerified(m.path, from, own, before, 0) && out.get(name) !== false);
+          seen.add(name);
+        }
+      }
+      for (const name of seen) times.set(name, (times.get(name) ?? 0) + 1);
+    }
+    for (const name of out.keys()) if (times.get(name) !== nexts.length) out.set(name, false);
+    return out;
+  }
+
+  private isVerified(path: string, x: ts.Expression, ctx: ReadonlySet<ts.Node>, keys: ReadonlySet<string>, hop: number): boolean {
+    if (hop > CLIENT_CHAIN_DEPTH) return false;
+    const e = strippedValue(x);
+    const again = (y: ts.Expression) => this.isVerified(path, y, ctx, keys, hop + 1);
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+      const member = memberOf(e);
+      return ctx.has(unwrapExpr(e.expression)) ? member !== undefined && keys.has(member) : member !== undefined && again(e.expression);
+    }
+    if (ts.isIdentifier(e)) {
+      const d = bindingOf(e);
+      return d !== undefined && d !== "parameter" && ts.isVariableDeclaration(d) && isConst(d) && d.initializer !== undefined && !hasDefault(d.name) && again(d.initializer);
+    }
+    if (ts.isObjectLiteralExpression(e)) {
+      return e.properties.length > 0 && e.properties.every((p) => (ts.isShorthandPropertyAssignment(p) ? again(p.name) : ts.isPropertyAssignment(p) ? again(p.initializer) : ts.isSpreadAssignment(p) && again(p.expression)));
+    }
+    if (!ts.isCallExpression(e)) return false;
+    const target = this.calledInTree(path, e);
+    if (target) return target !== "unread" && this.returnsVerified(target, hop + 1);
+    const sf = this.sources.get(path)!;
+    const c = e.expression;
+    if (ts.isPropertyAccessExpression(c)) {
+      if (isDbReceiver(c.expression, new Set())) return this.rowIsVerified(sf, e, again);
+      // Supabase's `auth.getSession()` returns what the cookie says; `auth.getUser()` asks the server.
+      if (ts.isPropertyAccessExpression(c.expression)) return c.expression.name.text === "auth" && c.name.text === "getUser";
+      if (!this.isSessionMember(sf, c)) return false;
+    }
+    return readsSession(sf, e) && readerKind(sf, c, readerKindResolver(this.sources, path, this.aliases)) !== "unknown";
+  }
+
+  // Whether every value `fn` returns, besides nothing, is verified. Its parameters are not.
+  private returnsVerified({ path, node: fn }: Located<ts.SignatureDeclaration>, hop: number): boolean {
+    const body = (fn as ts.FunctionLikeDeclaration).body!;
+    if (writesMembers(fn)) return false;
+    const nothing = (x: ts.Expression) => x.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(x) && x.text === "undefined") || (ts.isCallExpression(x) && DENIAL_CALL.test(calleeName(x)));
+    const values = (ts.isBlock(body) ? returnExpressions(body) : [body as ts.Expression]).filter((x) => !nothing(strippedValue(x)));
+    return values.length > 0 && values.every((x) => this.isVerified(path, x, new Set(), new Set(), hop + 1));
+  }
+
+  // Whether a database read picks its row by verified values alone: a row looked up by what the caller sent
+  // says no more about the caller than the value itself.
+  private rowIsVerified(sf: ts.SourceFile, read: ts.CallExpression, verified: (x: ts.Expression) => boolean): boolean {
+    let used = 0;
+    const safe = (x: ts.Expression): boolean => {
+      const e = unwrapExpr(x);
+      if (ts.isStringLiteralLike(e) || ts.isNumericLiteral(e) || /^(true|false|null)$/.test(e.getText(sf))) return true;
+      if (ts.isObjectLiteralExpression(e)) return e.properties.every((p) => (ts.isPropertyAssignment(p) ? !ts.isComputedPropertyName(p.name) && safe(p.initializer) : ts.isShorthandPropertyAssignment(p) && safe(p.name)));
+      if (ts.isArrayLiteralExpression(e)) return e.elements.every(safe);
+      if (ts.isCallExpression(e)) return ts.isIdentifier(e.expression) && this.isDrizzleOperator(sf, e.expression) && e.arguments.every(safe);
+      if (verified(e)) {
+        used++;
+        return true;
+      }
+      // An imported table or column.
+      const root = rootIdentifier(e);
+      return root !== undefined && importOf(sf, root) !== undefined;
+    };
+    for (let c: ts.Expression = read; ; ) {
+      if (ts.isCallExpression(c)) {
+        if (!c.arguments.every(safe)) return false;
+        c = c.expression;
+      } else if (ts.isPropertyAccessExpression(c) || ts.isParenthesizedExpression(c) || ts.isAwaitExpression(c) || ts.isNonNullExpression(c)) c = c.expression;
+      else return ts.isIdentifier(c) && used > 0;
+    }
+  }
+}
+
+// The name an expression reads from, through members, calls and awaits.
+function rootOf(x: ts.Expression): string | undefined {
+  let e = strippedValue(x);
+  while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) || ts.isCallExpression(e)) e = strippedValue(e.expression);
+  return ts.isIdentifier(e) ? e.text : undefined;
+}
+
+function importedRoot(sf: ts.SourceFile, x: ts.Expression): boolean {
+  const root = rootOf(x);
+  const imp = root === undefined ? undefined : importOf(sf, root);
+  return imp !== undefined && !ID_GENERATOR.has(imp.spec);
+}
+
+// Whether `call` is a data write by the test that makes an action a writing one: a mutation verb on anything
+// but a built-in collection or a hash, or a database client's own write verb.
+function writeCall(call: ts.CallExpression, sf: ts.SourceFile, txParams: ReadonlySet<string>, locals: Set<string>): boolean {
+  const c = call.expression;
+  if (!ts.isPropertyAccessExpression(c)) return false;
+  if (DB_WRITE_VERB.test(c.name.text)) return isDbReceiver(c.expression, txParams);
+  return MUTATION_PATTERN.test(`.${c.name.text}(`) && !isBuiltinCollectionReceiver(c.expression, locals) && !/\bcreate(Hash|Hmac)\(/.test(c.expression.getText(sf));
+}
+
+// Every call of the chain `call` is part of: `db.from(…)`, `.update(…)` and `.eq(…)` in one statement.
+function chainOfCalls(call: ts.CallExpression): ts.CallExpression[] {
+  let top: ts.Node = skipParensUp(call);
+  while (ts.isPropertyAccessExpression(top.parent) && top.parent.expression === top && ts.isCallExpression(top.parent.parent) && top.parent.parent.expression === top.parent) top = skipParensUp(top.parent.parent);
+  const out: ts.CallExpression[] = [];
+  for (let c = top as ts.Expression; ; ) {
+    c = strippedValue(c);
+    if (ts.isCallExpression(c)) out.push(c);
+    else if (!ts.isPropertyAccessExpression(c)) return out;
+    c = c.expression;
+  }
+}
+
+// The value is a condition, or its result is dropped.
+const isTestOrDrop = (p: ts.Node): boolean => ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p) || ts.isForStatement(p) || ts.isSwitchStatement(p) || ts.isCaseClause(p) || ts.isExpressionStatement(p) || ts.isVoidExpression(p) || ts.isDeleteExpression(p);
+
+const readsArguments = (fn: ts.Node): boolean => !ts.isArrowFunction(fn) && identifierReads(fn, "arguments").length > 0;
+
+// Whether the name `call` uses is bound, where it stands, to the declaration it was resolved to by name.
+function callsDeclaration(call: ts.CallExpression, declaration: ts.Node): boolean {
+  const c = unwrapExpr(call.expression);
+  const b = ts.isIdentifier(c) ? bindingOf(c) : undefined;
+  if (b === undefined || b === declaration) return true;
+  return b !== "parameter" && ts.isVariableDeclaration(b) && isConst(b) && b.getSourceFile() === declaration.getSourceFile() && encloses(b, declaration);
+}
+
+const hasDefault = (name: ts.BindingName): boolean => !ts.isIdentifier(name) && name.elements.some((el) => ts.isBindingElement(el) && (el.initializer !== undefined || hasDefault(el.name)));
+
+function containsFunction(n: ts.Node): boolean {
+  return ts.isFunctionLike(n) || ts.forEachChild(n, containsFunction) === true;
+}
+
+// An object literal, written in place or bound to a constant.
+function objectLiteralOf(x: ts.Expression): ts.ObjectLiteralExpression | undefined {
+  const e = unwrapExpr(x);
+  if (ts.isObjectLiteralExpression(e)) return e;
+  const d = ts.isIdentifier(e) ? bindingOf(e) : undefined;
+  if (d === undefined || d === "parameter" || !ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || !d.initializer || !isConst(d)) return undefined;
+  const init = unwrapExpr(d.initializer);
+  return ts.isObjectLiteralExpression(init) ? init : undefined;
+}
+
+// `cookies()` or `headers()`, or a constant bound to one.
+function isRequestStore(x: ts.Expression): boolean {
+  const e = strippedValue(x);
+  if (ts.isCallExpression(e)) return ts.isIdentifier(e.expression) && /^(headers|cookies)$/.test(e.expression.text);
+  const d = ts.isIdentifier(e) ? bindingOf(e) : undefined;
+  return d !== undefined && d !== "parameter" && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && isConst(d) && d.initializer !== undefined && ts.isCallExpression(strippedValue(d.initializer)) && isRequestStore(d.initializer);
+}
+
+// The calls of the middleware's `next`, or undefined when there is none or `next` goes anywhere else.
+function nextCallsOf(fn: ts.SignatureDeclaration): ts.CallExpression[] | undefined {
+  const param = fn.parameters[0]?.name;
+  if (!param) return undefined;
+  const calls: ts.CallExpression[] = [];
+  const take = (callee: ts.Node): boolean => {
+    if (!ts.isCallExpression(callee.parent) || callee.parent.expression !== callee) return false;
+    calls.push(callee.parent);
+    return true;
+  };
+  if (ts.isIdentifier(param)) {
+    for (const read of identifierReads(fn, param.text)) {
+      const p = read.parent;
+      if (!ts.isPropertyAccessExpression(p) || p.expression !== read || (p.name.text === "next" && !take(p))) return undefined;
+    }
+  } else {
+    const el = ts.isObjectBindingPattern(param) ? param.elements.find((x) => !x.dotDotDotToken && (x.propertyName ?? x.name).getText() === "next") : undefined;
+    if (!el || !ts.isIdentifier(el.name)) return undefined;
+    for (const read of identifierReads(fn, el.name.text)) if (!take(read)) return undefined;
+  }
+  return calls.length > 0 ? calls : undefined;
+}
+
+// Whether `fn` tests one of `names` in a condition or hands it to a call that can deny.
+function actsOnNames(fn: ts.Node, names: ReadonlySet<string>, dc: DeniesCall): boolean {
+  if (names.size === 0) return false;
+  let found = false;
+  const visit = (n: ts.Node) => {
+    if (found) return;
+    if (ts.isIdentifier(n) && names.has(n.text)) found = inCondition(n);
+    else if (ts.isCallExpression(n) && (CHECK_SHAPED.test(calleeName(n)) || KNOWN_ASSERTION.test(calleeName(n)) || dc(n))) found = n.arguments.some((a) => mentionsAny(a, names) !== undefined);
+    if (!found) ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return found;
+}
+
+// A function that is itself an endpoint and also a callback is judged once, as the endpoint no
+// middleware protects.
+function nextServerActions(path: string, sf: ts.SourceFile, safeActions: SafeActionReader): ServerAction[] {
+  const plain = collectServerActions(sf);
+  const nodes = new Set(plain.map((a) => a.node));
+  return [...plain, ...safeActions.actionsIn(path, sf).filter((a) => !nodes.has(a.node))];
+}
+
+const clientRootNames = (action: ServerAction): Set<string> => (action.safeAction ? new Set(action.safeAction.clientNames) : collectParamRootNames(action.node));
+
+function safeActionClause({ safeAction }: ServerAction): string {
+  if (!safeAction) return "";
+  const n = safeAction.middlewareCount;
+  const chain = n === 0 ? "its client adds no middleware" : `none of the ${n} middleware function${n === 1 ? "" : "s"} on its client can stop a caller`;
+  return ` It is built with next-safe-action, and ${chain}. (GitLab #2361.)`;
+}
+
+// Which values from `ctx` the callback compares with a client value: those the middleware took from the
+// caller's session, and those from anywhere else.
+function ctxComparisons(fn: ts.Node, safe: SafeAction, clientNames: ReadonlySet<string>): { verified: boolean; unverified: boolean } {
+  const out = { verified: false, unverified: false };
+  if (safe.ctxNames.size === 0) return out;
+  const names = new Map(safe.ctxNames);
+  const rootOf = (x: ts.Expression): { root: string | undefined; first: string | undefined } => {
+    let first: string | undefined;
+    let e = strippedValue(x);
+    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+      first = memberOf(e) ?? UNTRACED;
+      e = strippedValue(e.expression);
+    }
+    return { root: ts.isIdentifier(e) ? e.text : undefined, first };
+  };
+  const keyOf = (x: ts.Expression): string | undefined => {
+    const { root, first } = rootOf(x);
+    const key = root === undefined ? undefined : names.get(root);
+    return key === WHOLE_CTX ? (first ?? WHOLE_CTX) : key;
+  };
+  const isVerifiedKey = (key: string | undefined) => key !== undefined && safe.verifiedCtx.has(key);
+  // Whether an argument of `call`'s chain takes a value from `ctx` that came from elsewhere than the session.
+  const picksByUnverified = (call: ts.CallExpression): boolean => {
+    let bad = false;
+    const visit = (n: ts.Node) => {
+      if (bad) return;
+      if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) || ts.isIdentifier(n)) {
+        const key = keyOf(n);
+        if (key !== undefined) {
+          bad = !isVerifiedKey(key);
+          return;
+        }
+      }
+      if (ts.isPropertyAccessExpression(n)) visit(n.expression);
+      else if (ts.isPropertyAssignment(n)) visit(n.initializer);
+      else ts.forEachChild(n, visit);
+    };
+    for (let c: ts.Expression = call; ts.isCallExpression(c) || ts.isPropertyAccessExpression(c) || ts.isAwaitExpression(c) || ts.isParenthesizedExpression(c); c = c.expression) if (ts.isCallExpression(c)) c.arguments.forEach(visit);
+    return bad;
+  };
+  const written = new Set<string>();
+  const visit = (n: ts.Node) => {
+    if (ts.isVariableDeclaration(n) && n.initializer) {
+      const init = strippedValue(n.initializer);
+      const key = keyOf(init);
+      if (key !== undefined) bindCtxKeys(n.name, key, names);
+      else if (mentionsAny(init, new Set(names.keys())) !== undefined && !(ts.isCallExpression(init) && callChainNames(init).includes("from") && !picksByUnverified(init))) bindCtxKeys(n.name, UNTRACED, names);
+    } else if (isAssignment(n)) {
+      const { root } = rootOf(n.left);
+      if (root !== undefined) written.add(root);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  for (const name of written) if (names.has(name)) names.set(name, UNTRACED);
+  const compare = (n: ts.Node) => {
+    if (ts.isBinaryExpression(n) && (EQUALITY.has(n.operatorToken.kind) || INEQUALITY.has(n.operatorToken.kind))) {
+      for (const [from, to] of [[n.left, n.right], [n.right, n.left]] as const) {
+        const key = keyOf(from);
+        const client = rootOf(to).root;
+        if (key !== undefined && client !== undefined && clientNames.has(client)) out[isVerifiedKey(key) ? "verified" : "unverified"] = true;
+      }
+    }
+    ts.forEachChild(n, compare);
+  };
+  compare(fn);
+  return out;
+}
+
+// Whether the owner-id check is done with this site. A comparison with the caller's session, a fetched row,
+// or a `ctx` value the middleware took from either clears it. A comparison with any other `ctx` value
+// proves nothing (the caller may control both sides) and disproves nothing, so the site goes to the scope
+// row, as does one whose id the middleware may authorize.
+function safeActionOwnsSite(action: ServerAction, safe: SafeAction, sessionNames: ReadonlySet<string>, clientNames: Set<string>): boolean {
+  const compared = ctxComparisons(action.node, safe, clientNames);
+  if (!safe.opaqueInput && !compared.unverified) {
+    if (compared.verified || hasOwnershipComparison(action.node, new Set([...sessionNames, ...collectDbBoundNames(action.node)]), clientNames)) return true;
+    if (!safe.middlewareReadsInput && (safe.middleware === "passes" || (safe.middleware === "denies" && sessionNames.size > 0))) return false;
+  }
+  safe.setAside.add(safe.opaqueInput ? "input" : "owner-id");
+  return true;
+}
+
+// How many next-safe-action actions each check set aside, and how many did not resolve, with the reason.
+function safeActionScopeNote(nextId: NextId, safeActions: SafeActionReader, sources: Map<string, ts.SourceFile>, scope: string): Finding[] {
+  const actions = [...sources].flatMap(([path, sf]) => nextServerActions(path, sf, safeActions).flatMap((a) => (a.safeAction ? [a.safeAction] : [])));
+  const unresolved = safeActions.unresolved;
+  const count = (kind: SafeActionSetAside) => actions.filter((a) => a.setAside.has(kind)).length;
+  const authorization = count("authorization");
+  const ownerId = count("owner-id");
+  const input = count("input");
+  const output = count("output");
+  const classes = [
+    ...(authorization ? [`${authorization} with no deciding caller check in the action itself, whose client has middleware that may stop a caller in a way this pass cannot confirm: it does not resolve to a function in the scanned tree, stops callers on a condition not recognised as a session check, or hands the action a session that nothing in the middleware denies on`] : []),
+    ...(ownerId ? [`${ownerId} that pick the row they write by a value the client sent, where the middleware may already have authorized that value, or the action compares it only with a value from the middleware that this pass could not trace to the caller's session; what the middleware checks is not followed to the row`] : []),
+    ...(input ? [`${input} that use their argument whole, so client input could not be told from what the middleware supplies or from input a schema accepted, or that hand unchecked client input to code this pass did not follow to a write`] : []),
+    ...(output ? [`${output} that return a whole database row through an \`.outputSchema(...)\`, whose effect on the returned columns depends on the schema and the library version`] : []),
+    ...(unresolved ? [`${unresolved} exported as \`.action(...)\` or \`.stateAction(...)\` whose client or callback did not resolve in the scanned tree, so no Server Action check examined them`] : []),
+  ];
+  if (classes.length === 0) return [];
+  const total = actions.length + unresolved;
+  const setAside = actions.filter((a) => a.setAside.size > 0).length + unresolved;
+  return [
+    {
+      id: `M1-SAFEACTION-SCOPE-${nextId().slice("M9-".length)}`,
+      // Each counted action has a check that was not decided for it, so M1 stays partial.
+      coverageClass: "core-not-run",
+      title: `M1 partially assessed — next-safe-action Server Actions (${setAside} of ${total} set aside by at least one check)`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Security",
+      taxonomy: "M1 — next-safe-action Server Actions — scope",
+      location: scope,
+      status: "Open",
+      evidence: `This scope holds ${total} next-safe-action action(s). These were not judged by at least one Server Action check: ${classes.join("; ")}. (GitLab #2361.)`,
+      impact: "Those actions were NOT judged safe: they were not judged. Each is a public POST endpoint. Recorded so the absence of a finding on them reads as 'not assessed', not 'assessed and clean'.",
+      fix: "Review by hand each `.action(...)` and `.stateAction(...)` that has no finding: confirm that the client's middleware stops a caller with no session before it calls `next`, and that it, or the action, checks the caller's right to the row being written.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      precisionTier: "high",
+    },
+  ];
+}
+
 function detectServerActionAuthAndValidation(
   sources: Map<string, ts.SourceFile>,
   nextId: NextId,
@@ -3462,13 +4471,18 @@ function detectServerActionAuthAndValidation(
       // scope to mutating actions per the brief; #1681 subtracts the built-in-collection `.delete()`
       if (!((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node))) continue;
 
+      const safe = action.safeAction;
+      const checkedFirst = safe?.middleware === "denies";
       const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
       // GitLab #2201, #2281: a check counts only where it has decided before each of the action's
       // writes, on every path, placed as the purge check places it (checkGuards). An AUTH_PATTERN
       // mention that is no call has no position to order, so it keeps the earlier answer: no finding.
       const checks = anyCheck ? actionChecks(sources, sf, path, action.node, gates, aliases) : [];
       const lateWrite = checks.length > 0 ? unguardedWrite(action.node, checks, deniesCallIn(gates, path, bareStops)) : undefined;
-      if (lateWrite) {
+      const unchecked = lateWrite !== undefined || (!anyCheck && !subsumedNoAuthActions.has(action.node));
+      if (unchecked && safe?.middleware === "undecided") safe.setAside.add("authorization");
+      const reportsAuth = unchecked && !checkedFirst && safe?.middleware !== "undecided";
+      if (lateWrite && reportsAuth) {
         const text = writeFindingText(lateWrite, noun, action.name);
         findings.push(
           makeFinding(nextId, {
@@ -3478,7 +4492,7 @@ function detectServerActionAuthAndValidation(
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, lateWrite.write.call),
-            evidence: text.evidence,
+            evidence: text.evidence + safeActionClause(action),
             impact: text.impact,
             fix: "Run the caller check (`await requireUser()`, or the session read and the denial that acts on it) before every write, on every path that reaches it.",
             value: 5,
@@ -3491,7 +4505,7 @@ function detectServerActionAuthAndValidation(
       // The client-supplied-owner-id detector already fired on this no-auth action with a
       // strictly more specific finding (its evidence carries the no-auth fact) — one code
       // defect, one finding (#465).
-      if (!anyCheck && !subsumedNoAuthActions.has(action.node)) {
+      if (!lateWrite && reportsAuth) {
         findings.push(
           makeFinding(nextId, {
             title: `${noun} \`${action.name}\` mutates data with no visible auth check`,
@@ -3503,7 +4517,7 @@ function detectServerActionAuthAndValidation(
             // finding, the same class as the other three instances #221 catalogs.
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, action.node),
-            evidence: `\`${action.name}\` is a ${noun} that calls insert/update/upsert/delete/rpc with no session/authority check found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
+            evidence: `\`${action.name}\` is a ${noun} that calls insert/update/upsert/delete/rpc with no session/authority check found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).${safeActionClause(action)}`,
             impact: `${noun}s are public POST endpoints — invocable directly with a crafted request regardless of which page normally calls them. Anyone can trigger this mutation.`,
             fix: "Verify the caller's session/tenant before the DB call (e.g. `auth.getUser()` + a tenant-scoped `.eq(...)`, or a shared `requireUser()`/`assertPermission()` gate).",
             value: 5,
@@ -3513,7 +4527,15 @@ function detectServerActionAuthAndValidation(
         );
       }
 
+      // GitLab #2361: next-safe-action runs the callback only on input its schemas accepted, so only raw
+      // input no schema covers is unvalidated, and only where it reaches a write. The previous result of a
+      // `.stateAction` is always raw.
+      if (safe && !safe.unvalidatedInput && !safe.unreadInput) continue;
       if (!VALIDATION_PATTERN.test(text) && !gates.gateIn(VALIDATION_PATTERN, path, action.node)) {
+        if (safe && !safe.unvalidatedInput) {
+          safe.setAside.add("input");
+          continue;
+        }
         findings.push(
           makeFinding(nextId, {
             title: `${noun} \`${action.name}\` has no input schema validation`,
@@ -3522,7 +4544,7 @@ function detectServerActionAuthAndValidation(
             category: "Security",
             taxonomy: `M9 — ${noun} missing input validation`,
             location: loc(path, sf, action.node),
-            evidence: `\`${action.name}\` reads its arguments/formData straight into a DB mutation with no Zod/valibot (or similar) \`.parse\`/\`.safeParse\` call found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a validator reached only through a package import stays invisible here).`,
+            evidence: `\`${action.name}\` reads its ${safe ? "raw client input, which no schema on its next-safe-action client covers," : "arguments/formData"} straight into a DB mutation with no Zod/valibot (or similar) \`.parse\`/\`.safeParse\` call found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a validator reached only through a package import stays invisible here).`,
             impact: "Unvalidated input is type-unsafe and injectable, and any id/tenant field on it is trusted from the client.",
             fix: "Parse the action's input through a schema (Zod/valibot) before using any field in the DB call.",
             value: 4,
@@ -5989,7 +7011,9 @@ export function appRouterPageLayoutFiles(files: readonly SourceInput[]): SourceI
 
 /** The modules detectNextReturnLeaks examines: Server Action modules and Pages Router props loaders. */
 export function appRouterReturnLeakFiles(files: readonly SourceInput[]): SourceInput[] {
-  return appRouterProductFiles(files).filter((file) => isReturnLeakModule(parse(file.path, file.text)));
+  const sources = parsedAppRouterProduct(files);
+  const safeActions = new SafeActionReader(sources, collectPathAliases([...files]));
+  return appRouterProductFiles(files).filter((file) => isReturnLeakModule(file.path, sources.get(file.path)!, safeActions));
 }
 
 export function appRouterResponseFiles(files: readonly SourceInput[]): SourceInput[] {
@@ -6190,7 +7214,8 @@ function runBoundaryPass(adapter: BoundaryAdapter, files: SourceInput[], nextId:
   const pagesRouterOnly = isPagesRouterOnly(files);
   const otherDataLayer = nonSupabaseDataLayer(orm, files);
   const S = adapter.supports;
-  const mutations = (path: string, sf: ts.SourceFile) => adapter.serverMutations(path, sf);
+  const safeActions = new SafeActionReader(sources, collectPathAliases(files));
+  const mutations = (path: string, sf: ts.SourceFile) => (adapter.framework === "next" ? nextServerActions(path, sf, safeActions) : adapter.serverMutations(path, sf));
 
   // Owner-id runs first: its subsumed-action set feeds the missing-auth dedupe (#465).
   const ownerId = S.has("client-owner-id")
@@ -6223,7 +7248,7 @@ function runBoundaryPass(adapter: BoundaryAdapter, files: SourceInput[], nextId:
     // Not ORM-gated like the data-layer checks above, on purpose: it reads Prisma/Drizzle row shapes
     // (`db.user.findUnique`), the data layers the gate above would turn into a not-assessed row. The
     // Remix/RR7/TanStack adapters read their own loader/server-function returns.
-    ...(S.has("server-client-leak") && adapter.framework === "next" ? detectNextReturnLeaks(sources, nextId) : []),
+    ...(S.has("server-client-leak") && adapter.framework === "next" ? detectNextReturnLeaks(sources, nextId, safeActions) : []),
     // Not ORM-gated with the three data-layer checks above: it keys on the auth + cache signals,
     // not on Supabase call shapes, so it stays live on a Prisma/Drizzle/raw-SQL target.
     ...(S.has("cache-bleed") ? detectCrossUserCacheBleed(sources, nextId) : []),
@@ -6234,6 +7259,8 @@ function runBoundaryPass(adapter: BoundaryAdapter, files: SourceInput[], nextId:
     ...(S.has("route-segment-config") ? detectRouteSegmentConfig(sources, nextId) : []),
     ...(S.has("missing-suspense") ? detectMissingSuspenseBoundary(sources, nextId) : []),
   ];
+
+  if (adapter.framework === "next") out.push(...safeActionScopeNote(nextId, safeActions, sources, scope));
 
   // Disclose every check this framework's adapter does not implement — partial coverage is stated,
   // never silently upgraded to full (the coverage guard).

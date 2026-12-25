@@ -19,6 +19,28 @@
     "why": "#1473's separating case, and the reason `mustBeLoud` exists. MEASURED 2026-07-31 at the pinned commit 513a8f0: grade F (51/100), graded set 5 (4 High + 1 Low), indicators 0. Three of the four Highs are #1174's object-level-authz rows on app/api/user/delete/route.ts and app/api/email/send/route.ts — `tenant scope user_id is populated from the request` — i.e. the free tier surfaces #774's unauthenticated service-role account deletion as GRADED findings, at Confirmed confidence and category 'Broken access control', which is exactly why they never reach the review-tier indicator channel selectIndicators draws from. Under `mustRaiseLoudIndicator` all three values were false about this repo: true fails with 'STAYED QUIET' on a repo graded F, false asserts 'must not accuse a sound repo' about two unauth Criticals, undefined calls a twice-disclosed target NOT ASSESSED. The row passes because the graded channel is loud, and it would FAIL the day those three Highs stop firing — which is the regression this target was added to the corpus to catch (the same scan on the 2026-07-26 scanner emitted ZERO)."
   },
   "modules": {
+    "M1-bola-owner": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "unitsExamined": 0,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The bola-owner detector read 0 files: this target has no Pages Router API file (`pages/api/**`). NOT ASSESSED here, not clean; the 1 Info row in `total` is its M1-PATHSCOPE-BOLA-00 disclosure."
+    },
+    "M1-job-tenant-scope": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "unitsExamined": 0,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The job-tenant-scope detector read 0 files: this target has no file in a background-job directory (`inngest/`, `jobs/`, `queues/`, `workers/`, `app/api/cron/`). NOT ASSESSED here, not clean; the 1 Info row in `total` is its M1-PATHSCOPE-JOB-00 disclosure."
+    },
     "M1-boundary": {
       "kind": "finding-count",
       "counted": 0,

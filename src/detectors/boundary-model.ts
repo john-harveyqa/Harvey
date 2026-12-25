@@ -53,7 +53,38 @@ export type M9Check =
 export interface ServerMutation {
   name: string;
   node: ts.Node;
+  // Set when the entry point is a next-safe-action action and `node` its callback (GitLab #2361).
+  safeAction?: SafeAction;
 }
+
+// What a next-safe-action action's client chain and callback signature say about it. The library hands
+// the callback one object, so which names hold client input is read from that object's keys, not from
+// the parameter list, and the client's `.use(...)` middleware runs before the callback.
+export interface SafeAction {
+  // "denies": a middleware stops a caller with no session. "undecided": one may, on a
+  // condition or in code this pass does not read. "passes": every middleware was read and none stops one.
+  middleware: "denies" | "undecided" | "passes";
+  middlewareCount: number;
+  // A middleware reads the raw client input, so it may authorize the ids in it.
+  middlewareReadsInput: boolean;
+  clientNames: ReadonlySet<string>;
+  // The names bound from `ctx`, each with the key of `ctx` it holds.
+  ctxNames: ReadonlyMap<string, string>;
+  // The keys of `ctx` the middleware fills from the caller's verified session.
+  verifiedCtx: ReadonlySet<string>;
+  // The parameter is used in a way that does not tell client input from the client's `ctx`.
+  opaqueInput: boolean;
+  // Raw input no schema on the chain covers reaches an argument of a write in the callback.
+  unvalidatedInput: boolean;
+  // The callback hands such input, or its whole argument, to code that was not followed.
+  unreadInput: boolean;
+  // An `.outputSchema(...)` replaces or checks what the callback returns, depending on the version.
+  outputSchema: boolean;
+  // The checks that set this action aside instead of judging it, for the scope row.
+  setAside: Set<SafeActionSetAside>;
+}
+
+export type SafeActionSetAside = "authorization" | "owner-id" | "input" | "output";
 
 export interface BoundaryAdapter {
   framework: TargetFramework;

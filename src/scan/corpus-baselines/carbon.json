@@ -18,6 +18,28 @@
     "why": "#934's scale case: a professionally-maintained ERP whose self-hosting docs/contrib/dev-compose surface drew 14 'Critical' placeholder credentials and an F (0/100). The weekly assertions: the reclassification invariant (those hits stay REPORTED informational and OUT of the graded set) and, since #996, mustNotScoreF — measured 2026-07-24 post-#996 at A (97/100), graded set 1 Low (unpinned deps); the former 11 Highs (7 bare-wildcard CORS, 3 GHA workflow, 1 postMessage) are non-grading but still reported. Scored against a real 4k-file repo, not only starter kits. #1344: RE-MEASURED 2026-07-27 at C (74/100), graded set 2 High + 1 Low. The F (0/100) this run started from was 21 High 'Slopsquatted/hallucinated dependency' rows on carbon's OWN @carbon/* workspace packages — #1231 widened the registry existence check from the root manifest to every workspace member, and a member is resolved from inside the repo, so the registry 404s on it; #1344 excludes workspace-internal names and discloses them in SUP-SCOPE-00. The 2 residual Highs are NOT false positives and are deliberately left graded: #1210's Supabase `.eq()` sink correctly finds packages/database/supabase/functions/seed-company/index.ts scoping a service-role query on companyId AND userId taken straight from `req.json()`. The invariant this row asserts (must not score F) holds; the grade moving A -> C is a real new detection, not noise."
   },
   "modules": {
+    "M1-bola-owner": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "unitsExamined": 0,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The bola-owner detector read 0 files: this target has no Pages Router API file (`pages/api/**`). NOT ASSESSED here, not clean; the 1 Info row in `total` is its M1-PATHSCOPE-BOLA-00 disclosure."
+    },
+    "M1-job-tenant-scope": {
+      "kind": "finding-count",
+      "counted": 85,
+      "total": 85,
+      "unitsExamined": 66,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The job-tenant-scope detector read 66 files and reported 85. All 85 rows were read at source (scheduled-run key, review tier). 35 are FALSE: every flagged query already filters on `companyId`, `companyGroupId` or `userId`, camelCase names the detector's ownership-column list does not know (GitLab #3683). 13 read a company's or user's own row by its primary key, and 3 are inserts that name the company and read the new row back: no missing tenant filter in either (same issue). 15 select or change rows by an id from the job payload or an earlier query, with no tenant filter on that query. 19 are scheduled sweeps over every company by design (cleanup, digest, weekly and similar jobs). 34 of the 85 are therefore true to the detector's shape; none was shown to be exploitable. The count records what the detector does today, not 85 defects."
+    },
     "M1-boundary": {
       "kind": "finding-count",
       "counted": 5,

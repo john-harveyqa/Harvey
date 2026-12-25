@@ -232,7 +232,9 @@ what remains: a bound stated as an assertion closes the file, so an untested one
   **159** of 200 — the tracker moved by three issues in a day, which is the reason a stored number is
   not an argument's premise. `gh issue list --state all --limit 200` is the input.) The residual bound: a genuine sub-section under
   the acceptance heading now contributes its bullets as criteria, which fails LOUD rather than
-  dropping them. When the acceptance heading is itself bold, the next bold line still ends it.
+  dropping them. When the acceptance heading is itself bold, the next bold line still ends it. An issue with more
+  than one Acceptance list has every list read, numbered on in order; a list in a code block beside one
+  outside it is not graded and is reported (GitLab #3573).
 
   <!--
   REASON: the acceptance section is bounded by "the next heading at or above its own level" (a standalone bold line or a deeper sub-heading does NOT end it) — a section-boundary convention choice about how an issue body is structured, not an empirical claim about how many real bodies it affects (measured as zero moved out of 156/200, then 159/200 a day later)
