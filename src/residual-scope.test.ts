@@ -61,6 +61,14 @@ describe("residual scope inventory (#2142)", () => {
     expect(html).toContain("Fresh Vitals rerun captured 2026-12-25T10:00:00.000Z at source revision");
     expect(html).not.toContain("zq-private");
   });
+  it.each([
+    ["0123abc9", "at source revision 0123abc9;"],
+    ["/srv/clients/zq-private", "at source revision (not recorded as a commit id);"],
+  ])("prints a fresh rerun's unbound revision %s only when it is a commit id", (sourceRevision, shown) => {
+    const inventory = buildResidualScopeInventory(fixture(), { revision: meta.commit, vitalsArtifact: { captureKind: "fresh-rerun", capturedAt: "2026-12-25T10:00:00Z", sourceRevision, population: ["src/a.ts"] } });
+    expect(residualScopeSection(inventory)).toContain(shown);
+    expect(residualScopeSection(inventory)).not.toContain("zq-private");
+  });
   it("rejects truncated Vitals populations in the canonical document validator", () => {
     const inventory = buildResidualScopeInventory(fixture(), { revision: meta.commit, vitalsArtifact: { populationComplete: true, population: ["src/a.ts", "src/b.ts"] } });
     const row = inventory.rows.find((item) => item.domain === "vitals")!;
