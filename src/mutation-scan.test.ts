@@ -2135,7 +2135,7 @@ describe("test settings that choose files (#3612)", () => {
 });
 
 // The command itself, for what only it prints: its stderr, its record and the falsifier it hands the reader.
-describe("the not-assessed record of the command (#3612)", { timeout: 120_000 }, () => {
+describe("the not-assessed record of the command (#3612)", () => {
   const ROOT = fileURLToPath(new URL("../", import.meta.url));
   const project = (files: Record<string, string>): string => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-3612-cli-"));
