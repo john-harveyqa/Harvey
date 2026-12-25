@@ -734,6 +734,7 @@ function discoverWorkspaceRecords(repoRoot: string): {
   declarationUnread?: true;
   treeSearch?: true;
   searchGaps?: SearchGaps;
+  linked: string[];
 } {
   const logicalRoot = resolve(repoRoot);
   const { globs, source, sourceField, declarationError, declarationGlob = PNPM_DECLARATION, treeSearch } = parseWorkspaceGlobs(logicalRoot);
@@ -788,6 +789,7 @@ function discoverWorkspaceRecords(repoRoot: string): {
   const byId = new Map<WorkspaceId, WorkspaceInventoryPackage>();
   const applicationWorkspaceIds = new Set<WorkspaceId>();
   const observedUnreadable = new Set<string>();
+  const linked: string[] = [];
 
   const read = (candidate: string, discoveredBy: WorkspaceDiscoveryEvidence, application: boolean): boolean => {
     const dir = canonicalWorkspaceDir(logicalRoot, candidate);
@@ -800,6 +802,7 @@ function discoverWorkspaceRecords(repoRoot: string): {
       if (application) applicationWorkspaceIds.add(id);
       return true;
     }
+    if (dir.split("/").includes("node_modules")) linked.push(relative(logicalRoot, candidate).split(sep).join("/"));
     try {
       const manifest = parseJsonObject(readFileInside(logicalRoot, join(candidate, "package.json"))) as WorkspaceManifest | undefined;
       // A dependency section that is not an object of string ranges would reach the range-edge hash as a non-string.
@@ -916,9 +919,18 @@ function discoverWorkspaceRecords(repoRoot: string): {
     records,
     unresolvedGlobs,
     unreadable,
+    linked,
     ...(declarationError ? { declarationUnread: true as const } : {}),
     ...(treeSearch ? { treeSearch, searchGaps } : {}),
   };
+}
+
+/**
+ * GitLab #3669: the members whose folder is under `node_modules`, by the path the declaration reaches each one by. A scan's
+ * copy holds nothing under `node_modules`, so it asks the target which manifests it has to carry across.
+ */
+export function linkedWorkspaceMembers(repoRoot: string): string[] {
+  return discoverWorkspaceRecords(repoRoot).linked;
 }
 
 export function discoverWorkspaceInventory(repoRoot: string): WorkspaceInventoryV1 {
