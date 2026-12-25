@@ -18,6 +18,7 @@ import { COVERAGE_PRESENTATIONS, coveragePresentation } from "../src/coverage-pr
 
 // The shipping renderer is plain Node. Load the owning TS contracts through the
 // installed public loader API instead of maintaining another readiness validator.
+const { withholdMetaMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { createReadinessDisclosureV1, validateReadinessDeliveryV1 } = await loadTs("../src/audit-readiness-delivery.ts", import.meta.url);
 const { READINESS_POPULATIONS, readinessConservationLedger } = await loadTs("../src/readiness-conservation.ts", import.meta.url);
 const { readinessDependencyPrefetchSummary, readinessStageOutputNote } = await loadTs("../src/audit-readiness-receipts.ts", import.meta.url);
@@ -592,7 +593,8 @@ function journeyCoverageInput(input, coverage) {
 
 const journeySummary = (record) => ({ inputs: record.inputs, confirmation: record.confirmation, subject: record.subject, tier: record.tier, ledger: record.ledger });
 const journeyRow = (population, id, title, value) => `<article data-journey-population="${population}" data-journey-id="${readinessAttr(id)}"><h4>${esc(title)}</h4><dl data-journey-unit>${readinessFields(value, "journey")}</dl></article>`;
-const journeyTestTitle = (row) => `${row.titlePath.join(" › ")}: ${JOURNEY_STATUS_LABEL[row.status]} (${row.criticality === "client-confirmed" ? "client-confirmed" : "unconfirmed candidate"})`;
+// A parametrised row's title is the source's own template, so the heading says how many tests the run generated from it.
+const journeyTestTitle = (row) => `${row.titlePath.join(" › ")}${row.parametrised ? ` [parametrised: ${row.parametrised.generatedCases.length} generated test(s) in this run]` : ""}: ${JOURNEY_STATUS_LABEL[row.status]} (${row.criticality === "client-confirmed" ? "client-confirmed" : "unconfirmed candidate"})`;
 // A group with no rows says so: a bare heading would leave "none" for the reader to infer.
 const journeyRows = (heading, lead, rows) => `<h3>${esc(heading)}</h3><p>${esc(lead)}</p>${rows.length ? rows.join("") : "<p data-journey-empty>None in this run.</p>"}`;
 
@@ -902,7 +904,8 @@ export function draftTermsBadge(data) {
 
 // The PDF's running footer. "Confidential" follows the document's own flag: it was a constant, so
 // the public sample (GitLab #410), which is not confidential, carried it on every page.
-export function footerLabel(meta) {
+export function footerLabel(unfiltered) {
+  const { meta } = withholdMetaMachinePaths({ meta: unfiltered }).document;
   return `${esc(meta.client)}${meta.confidential ? " — Confidential" : ""}`;
 }
 

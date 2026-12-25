@@ -15,7 +15,7 @@ import { discoverJourneyInventoryFromCliTarget } from "../journey-discovery.js";
 import { executeJourneyRun } from "../journey-run.js";
 import type { JourneyAuthorizationInput } from "../journey-run-admission.js";
 import { JOURNEY_HEALTH_STATES, parseJourneyRunAuthorizationV1, sha256Text } from "../journey-run-schema.js";
-import { parseJourneyInventoryV1, serializeJourneyInventoryV1 } from "../journey-schema.js";
+import { parseJourneyInventoryV2, serializeJourneyInventoryV2 } from "../journey-schema.js";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { isCliEntryPoint } from "../cli-entry-point.js";
 
@@ -47,8 +47,8 @@ export async function main(argv: string[] = process.argv, environment: Readonly<
   const target = resolve(targetDir(argv));
   if (!existsSync(target)) throw new Error(`Journey target does not exist: ${target}`);
   const inventoryFlag = arg("--inventory", argv);
-  const inventoryText = inventoryFlag ? readFileSync(resolve(inventoryFlag), "utf8") : serializeJourneyInventoryV1(discoverJourneyInventoryFromCliTarget(target));
-  const inventory = parseJourneyInventoryV1(inventoryText);
+  const inventoryText = inventoryFlag ? readFileSync(resolve(inventoryFlag), "utf8") : serializeJourneyInventoryV2(discoverJourneyInventoryFromCliTarget(target));
+  const inventory = parseJourneyInventoryV2(inventoryText);
   const authorizationPath = arg("--authorization", argv);
   const redaction = captureReadinessAuthorization(authorizationPath, environment);
   installCliConsoleRedaction(redaction.redactionValues);

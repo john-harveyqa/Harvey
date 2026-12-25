@@ -110,6 +110,29 @@ describe("capacity budget verdicts reach the rendered report through the M7 row 
     expect(validateFindings(delivered.document).errors).toEqual([]);
   });
 
+  // GitLab#2192: the route printed and Harvey's own next word was `[REDACTED]`, in the report a client reads.
+  it("prints Harvey's wording after routes that end in a credential word, and hides a credential in one", async () => {
+    const evidence = join(scratchDir(), "capacity");
+    cpSync(join(FIXTURES, "accepted-v1"), evidence, { recursive: true });
+    const value = ["Zq9x7Kp2", "Lm4NabC"].join("");
+    const document = JSON.parse(readFileSync(join(evidence, "evidence.json"), "utf8")) as { generatedAt: string; verdicts: { subject: string }[]; counts: { withinBudget: number; overBudget: number; notAssessed: number } };
+    const orders = document.verdicts.filter((row) => row.subject === "GET /orders (measure)");
+    const routes = ["/resetPassword", "/api/token", "/forgotPassword", `/resetPassword/${value}`];
+    document.verdicts = [...document.verdicts.filter((row) => !orders.includes(row)), ...routes.flatMap((route) => orders.map((row) => ({ ...row, subject: `GET ${route} (measure)` })))];
+    const counted = (verdict: string): number => document.verdicts.filter((row) => (row as unknown as { verdict: string }).verdict === verdict).length;
+    document.counts = { withinBudget: counted("within-budget"), overBudget: counted("over-budget"), notAssessed: counted("not-assessed") };
+    document.generatedAt = new Date().toISOString();
+    writeFileSync(join(evidence, "evidence.json"), JSON.stringify(document));
+
+    const delivered = await deliverEvidence(evidence);
+    for (const route of ["/resetPassword", "/api/token", "/forgotPassword", "/resetPassword/[REDACTED]"]) {
+      expect(delivered.html).toContain(`GET ${route} (measure): database queries per request over the contract's budget`);
+      expect(card(delivered, "M7CAP-SCOPE-00")).toContain(`GET ${route} (measure): p95 response time, observed 27 ms`);
+      expect(delivered.html).not.toContain(`GET ${route} [REDACTED]`);
+    }
+    expect(delivered.html).not.toContain(value);
+  });
+
   it("clean: a run inside every stated budget raises no finding and still shows what was measured", async () => {
     const delivered = await deliverEvidence(await capacityRun({}));
     expect(ids(delivered).filter((id) => /^M7CAP-\d+$/.test(id))).toEqual([]);
