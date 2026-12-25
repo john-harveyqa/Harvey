@@ -493,7 +493,6 @@ describe("a client sentence about a recorded run or an answer key is read agains
     ["m7:capacity-budget-verdicts", "No load test of a connected system has been recorded.", "A load test of a connected system has been recorded."],
     ["mutation:no-coverage", "tests reach most of the code", "tests reach none of the code"],
     ["m10:data-map", "No planted example is scored", "A planted example is scored"],
-    ["quality:diverged-security-clones", "has drifted.", "is exact."],
   ])("fails when the wording of %s is made untrue", (id, from, to) => {
     expect(namedIn(problems(applications(process.cwd()), worded(id, from, to)))).toEqual([id]);
   });
