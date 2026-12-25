@@ -6,9 +6,10 @@
 // Not covered: what a real child, the app under audit or a tool prints (GitLab #3432's rewriting and its tests), the Prisma
 // path, the connected and external tiers, and a branch these layouts do not reach.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
@@ -23,6 +24,12 @@ import { INTROSPECTION_QUERY, type Introspection } from "./pentest/schema-intros
 import { toSarif } from "./sarif.js";
 import { renderReport } from "../report-template/render.mjs";
 
+// GitLab #3492 — set by the one case that runs the real pentest CLI for these modes, so the ids and sentences in the rows are
+// the ones the shipping suites write rather than a stand-in's. Their route-derived targets send no request.
+let realModes: readonly string[] = [];
+// GitLab #3472 — where the stand-up's API is, and what `supabase init` fails with, when a case sets them.
+let apiUrl = "http://127.0.0.1:54321";
+let initFailure: ((workdir: string) => string) | undefined;
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFileSync: vi.fn(),
@@ -61,13 +68,13 @@ const dirs: string[] = [];
 const scratch = (prefix: string): string => { const d = realpathSync(mkdtempSync(join(tmpdir(), prefix))); dirs.push(d); return d; };
 
 // The audited tree, reached through a link: both the real folders and the link's spelling carry the marker.
-function linkedTree(files: Record<string, string>): { target: string; artifacts: string } {
+function linkedTree(files: Record<string, string>, name = `${MARKER}-linked`): { target: string; artifacts: string } {
   const real = join(scratch(`${MARKER}-real-`), `${MARKER}-checkout`);
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(join(real, name, ".."), { recursive: true });
     writeFileSync(join(real, name), text);
   }
-  const target = join(scratch(`${MARKER}-link-`), `${MARKER}-linked`);
+  const target = join(scratch(`${MARKER}-link-`), name);
   symlinkSync(real, target);
   return { target, artifacts: scratch(`${MARKER}-artifacts-`) };
 }
@@ -80,17 +87,22 @@ const app = (prefix: string, scripts: Record<string, string>): Record<string, st
 // The whole of a probe's input file, quoted as the reason of one unanswered unit.
 const quotedBack = (input: string): { id: string; status: string; severity: string; reason: string }[] => [{ id: "QUOTED", status: "NotAssessed", severity: "Info", reason: readFileSync(input, "utf8") }];
 
-beforeEach(() => {
+beforeEach(async () => {
+  realModes = [];
+  apiUrl = "http://127.0.0.1:54321";
+  initFailure = undefined;
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
   vi.mocked(spawn).mockImplementation((() => ({ pid: undefined, killed: false, stdout: null, stderr: null })) as unknown as typeof spawn);
   vi.mocked(execFileSync).mockImplementation(((cmd: string, args: string[], options?: { input?: string }) => {
     if (cmd === "supabase") {
       if (args[0] === "init") {
+        if (initFailure) throw Object.assign(new Error("supabase init failed"), { stderr: initFailure(args[args.indexOf("--workdir") + 1]!) });
         const configDir = join(args[args.indexOf("--workdir") + 1]!, "supabase");
         mkdirSync(configDir, { recursive: true });
         writeFileSync(join(configDir, "config.toml"), 'project_id = "fixture"\n[api]\nport = 54321\n[db]\nport = 54322\n');
       }
-      return args[0] === "status" ? 'API_URL="http://127.0.0.1:54321"\nANON_KEY="dummy-anon-key"\nSERVICE_ROLE_KEY="dummy-service-role-key"' : "";
+      return args[0] === "status" ? `API_URL="${apiUrl}"\nANON_KEY="dummy-anon-key"\nSERVICE_ROLE_KEY="dummy-service-role-key"` : "";
     }
     if (cmd === "lsof" || cmd === "docker" || cmd === "npm") return "";
     if (cmd === "git") return args[0] === "version" ? "git version 2.54.0\n" : args.includes("core.hooksPath") ? "/dev/null\n" : args.includes("config") ? "" : "a".repeat(40);
@@ -106,6 +118,7 @@ beforeEach(() => {
     }
     if (cmd !== "pnpm") throw new Error(`unexpected mocked child command: ${cmd}`);
     const mode = args.find((arg) => arg.startsWith("--mode="))!.slice("--mode=".length);
+    if (realModes.includes(mode)) return actual.execFileSync("tools/harvey-tsx", args.slice(2), options as never);
     const value = (flag: string): string | undefined => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
     const out = value("--out")!;
     const inputs = value("--seeds") ?? value("--bizlogic") ?? value("--upload-targets");
@@ -152,7 +165,8 @@ async function deliver(tree: { target: string; artifacts: string }, reversed = f
   const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, meta);
   const htmlPath = join(scratch("report-"), "report.html");
   await renderReport(document, { htmlPath });
-  const pass = JSON.parse(readFileSync(join(artifacts, "M2.pass.json"), "utf8")) as { findings: Finding[] };
+  const passPath = join(artifacts, "M2.pass.json");
+  const pass = existsSync(passPath) ? JSON.parse(readFileSync(passPath, "utf8")) as { findings: Finding[] } : { findings: [] };
   const delivered = {
     pass: JSON.stringify(pass.findings),
     findings: JSON.stringify(document.findings),
@@ -183,6 +197,9 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     // Without these the stand-ins quoted nothing and the check above would have nothing to see.
     expect(evidenceOf(findings, "M2-RACE-TOCTOU-COVERAGE")).toContain("app/api/orders/route.ts (app route discovery");
     expect(evidenceOf(findings, "M2-RACE-TOCTOU-COVERAGE")).toContain('"provenance":');
+    // A path Harvey handed a probe and only rewrote on the way back would read `<target>/…` here.
+    expect(evidenceOf(findings, "M2-RACE-TOCTOU-COVERAGE")).not.toContain("<target>");
+    expect(evidenceOf(findings, "M2-BIZLOGIC-COVERAGE")).not.toContain("<target>");
     expect(evidenceOf(findings, "M2-BIZLOGIC-COVERAGE")).toContain("app/api/coupon/redeem/route.ts (app route discovery");
   });
 
@@ -198,6 +215,88 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
       expect(evidenceOf(findings, id).split("(a file whose name looks like a credential, not named) (app route discovery")).toHaveLength(shapes.length + 1);
       expect(evidenceOf(findings, id)).toContain("app/api/coupon/redeem/route.ts (app route discovery");
     }
+  });
+
+  // GitLab #3492 — a route folder named after a value the stand-up holds, or with a direction-changing character: neither
+  // the probe id nor the route sentence of a row carries it, and two withheld routes keep two different ids.
+  it("a route path is encoded or withheld in the race, business-logic and webhook rows", async () => {
+    realModes = ["race-toctou", "business-logic", "webhook-replay"];
+    const held = ["dummy-anon-key", "dummy-service-role-key"];
+    const route = "export async function POST() { return Response.json({}); }\n";
+    const tree = linkedTree({
+      "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }),
+      ...Object.fromEntries([...held.map((name) => `coupon/${name}`), "coupon/[id]", "coupon/x\u202Eexe"].map((name) => [`app/api/${name}/route.ts`, route])),
+      // A receiver is a route that reads a provider's signature header.
+      ...Object.fromEntries(held.map((name) => [`app/api/webhooks/${name}/route.ts`, 'export async function POST(request) { request.headers.get("stripe-signature"); return Response.json({}); }\n'])),
+      "supabase/schema.sql": SCHEMA,
+    });
+    const findings = await deliver(tree, false, [...held, ...held.map((name) => name.replaceAll("-", "_")), "\u202E"]);
+    for (const [id, prefix] of [["M2-RACE-TOCTOU-COVERAGE", "RACE-TOCTOU:"], ["M2-BIZLOGIC-COVERAGE", "BIZLOGIC-LIMIT:coupon:"], ["M2-WEBHOOK-REPLAY-COVERAGE", "WEBHOOK-REPLAY:"]] as const) {
+      const evidence = evidenceOf(findings, id);
+      const ids = [...evidence.matchAll(new RegExp(`${prefix}(withheld-route-\\d+)`, "g"))].map((match) => match[1]);
+      expect(new Set(ids).size).toBe(held.length);
+      expect(evidence).toMatch(/Route discovery found \S*\(withheld route \d+: its path reads as a credential\), but/);
+    }
+    for (const id of ["M2-RACE-TOCTOU-COVERAGE", "M2-BIZLOGIC-COVERAGE"]) {
+      expect(evidenceOf(findings, id)).toContain("Route discovery found /api/coupon/x%E2%80%AEexe, but");
+      expect(evidenceOf(findings, id)).toContain("Route discovery found /api/coupon/:id, but");
+    }
+  });
+
+  // 310-R1-2 / 310-S1-1 — a receiver whose path ends with another receiver's whole path is judged as its own route.
+  it("a webhook receiver whose path ends with another receiver's path keeps its own id and withholding", async () => {
+    realModes = ["webhook-replay"];
+    const held = "dummy-anon-key";
+    const names = ["hook", `zz/${held}/api/hook`, "zz/x\u202Eexe/api/hook"];
+    const receiver = 'export async function POST(request) { request.headers.get("stripe-signature"); return Response.json({}); }\n';
+    const tree = linkedTree({
+      "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }),
+      ...Object.fromEntries(names.map((name) => [`app/api/${name}/route.ts`, receiver])),
+      "supabase/schema.sql": SCHEMA,
+    });
+    const evidence = evidenceOf(await deliver(tree, false, [held, "\u202E"]), "M2-WEBHOOK-REPLAY-COVERAGE");
+    const ids = [...evidence.matchAll(/WEBHOOK-REPLAY:([\w-]+)=/g)].map((match) => match[1]);
+    expect(ids.sort()).toEqual(["api-hook", "api-zz-x_exe-api-hook", "withheld-route-1"]);
+    expect(evidence).toContain("Route discovery found http://127.0.0.1:3000/api/zz/x%E2%80%AEexe/api/hook, but");
+  });
+
+  // GitLab #3472 — a PostgREST stand-in on loopback answers every request of the real explore probe with a refusal that
+  // names the audited folder, the way a server error can. The probe quotes it into its findings.
+  async function refusingApi(message: string): Promise<() => void> {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const script = 'const s=require("http").createServer((q,r)=>{q.resume();r.writeHead(403,{"content-type":"application/json"});r.end(JSON.stringify({code:"42501",message:process.argv[1]}))});s.listen(0,"127.0.0.1",()=>console.log(s.address().port))';
+    const server = actual.spawn(process.execPath, ["-e", script, message], { stdio: ["ignore", "pipe", "inherit"] });
+    const port = await new Promise<string>((resolve, reject) => { server.on("error", reject); server.stdout!.once("data", (data) => resolve(String(data).trim())); });
+    apiUrl = `http://127.0.0.1:${port}`;
+    realModes = ["explore"];
+    return () => { server.kill(); };
+  }
+
+  it.each([
+    ["before a sentence's period and as a file URL", (target: string) => `not in ${target}. See ${pathToFileURL(join(target, "a.sql")).href}`, "not in <target>. See <target>/a.sql"],
+    // The probe cuts the answer it quotes; a cut inside the path must not leave its first half.
+    ["where the quote's cut falls inside the path", (target: string) => `${"the statement could not be completed ".repeat(3)}while reading ${join(target, "supabase", "schema.sql")}`, "while reading …"],
+    // 310-R1-1 — a closing tag or a spaced slash is no folder: the cut keeps what stands before the limit.
+    ["beside markup and a spaced slash", (target: string) => `<p>Denied</p> / second half ${"of a long answer ".repeat(10)}in ${target}`, "<p>Denied</p> / second half of a long answer of a long answer"],
+  ])("a server answer naming the audited folder %s", async (_shape, message, delivered) => {
+    const tree = linkedTree({ ...app("", {}), "supabase/schema.sql": SCHEMA }, `${MARKER} linked`);
+    const stop = await refusingApi(message(tree.target));
+    try {
+      const findings = await deliver(tree);
+      expect(JSON.stringify(findings)).toContain(delivered);
+    } finally {
+      stop();
+    }
+  });
+
+  // GitLab #3472 — with HARVEY_DV_PROJECT set, the stand-up's own working folder still reads as Harvey's scratch folder.
+  it("a stand-up failure naming the working folder of a run with a pinned project id", async () => {
+    vi.stubEnv("HARVEY_DV_PROJECT", "pinnedproject");
+    initFailure = (workdir) => `cannot write ${workdir}/supabase/config.toml`;
+    const tree = linkedTree({ ...app("", {}), "supabase/schema.sql": SCHEMA });
+    const notAssessed = join(tree.artifacts, "M2.not-assessed.json");
+    await deliver(tree, false, [join(tmpdir(), "pinnedproject")]);
+    expect(readFileSync(notAssessed, "utf8")).toContain("cannot write <tmp>/harvey-dv-pinnedproject-*/supabase/config.toml");
   });
 
   it.each([["forward", false], ["reversed", true]])("a monorepo with a project at its root, %s: no label takes the folder's name", async (_order, reversed) => {

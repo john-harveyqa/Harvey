@@ -1,7 +1,8 @@
 import { homedir, tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { Finding } from "./findings.js";
 import { stripTerminalControls } from "./terminal-controls.js";
 
 // GitLab #1593: text a child process wrote for a TERMINAL reached the client's Module coverage table.
@@ -28,7 +29,10 @@ const CAPTURE_ARTIFACT_PATH = /\S*\/harvey-audit-[A-Za-z0-9]{6}\/\S*/g;
 // the target, which says what failed, stays. The temp directory is os.tmpdir(), its /private form on macOS, /tmp, and
 // the short one probe children get under a long one (`/tmp/hv-<uid>`, socket-safe-tmpdir.ts).
 const PATH_BEFORE = String.raw`(?<![\w.~/\\-])`;
-const PATH_AFTER = String.raw`(?=[/\\\s'"\`:,;)\]}>]|$)`;
+// GitLab #3472: a period ends a path only when nothing of a longer name follows it (`<root>.` closing a sentence, never `<root>.bak`).
+const PATH_AFTER = String.raw`(?=[/\\\s'"\`:,;)\]}>]|\.+(?![\w.~-])|$)`;
+// A path written as a URL is replaced with its scheme; a `file://` URL of any other path stays as written.
+const FILE_SCHEME = "(?:file://)?";
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const withoutTrailingSlash = (path: string): string => (path.length > 1 ? path.replace(/\/+$/, "") : path);
 // macOS's /var and /tmp are links into /private, and a child that resolved a path prints the long form.
@@ -37,7 +41,7 @@ const privateForms = (path: string): string[] => {
   return /^\/private\/(?:var|tmp)(?:\/|$)/.test(path) ? [path, path.slice("/private".length)] : [path];
 };
 const TEMP_ROOTS = [...new Set([withoutTrailingSlash(tmpdir()), "/tmp"].flatMap(privateForms))].sort((a, b) => b.length - a.length);
-const SCRATCH_PATH = new RegExp(`${PATH_BEFORE}(?:${TEMP_ROOTS.map(escapeRegExp).join("|")})(?:/hv-\\d+)?/(harvey-[A-Za-z0-9._-]*)${PATH_AFTER}`, "gm");
+const SCRATCH_PATH = new RegExp(`${PATH_BEFORE}${FILE_SCHEME}(?:${TEMP_ROOTS.map(escapeRegExp).join("|")})(?:/hv-\\d+)?/(harvey-(?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)${PATH_AFTER}`, "gm");
 
 // A child's stack frames name Harvey's own checkout (`at resolveScanScope (/Users/<operator>/.../src/scan/scan-scope.ts)`),
 // which is the operator's path too: it is written `<harvey>`.
@@ -47,11 +51,16 @@ type PathRoots = string | readonly string[];
 // GitLab #3432 (287-R1-1): a child's output reaches a record with the home folder already written `~` (homeAsTilde), before
 // run-audit knows the checkout root, so a folder under the home folder is matched in that spelling too.
 const tildeForms = (path: string): string[] => pathSpellings(homedir()).flatMap((home) => (path.startsWith(`${home}/`) ? [`~${path.slice(home.length)}`] : []));
-const rootPattern = (roots: PathRoots): RegExp | undefined => {
+/** Every way a child can write a folder, longest first. */
+const folderForms = (roots: PathRoots): string[] => {
   const written = (typeof roots === "string" ? [roots] : roots).map(withoutTrailingSlash).filter((path) => path.length > 1).flatMap(privateForms);
-  const forms = [...new Set(written.flatMap((path) => [path, ...tildeForms(path)]))].sort((a, b) => b.length - a.length);
+  // GitLab #3472: a `file://` URL percent-encodes the folder's spaces and other characters.
+  return [...new Set(written.flatMap((path) => [path, ...tildeForms(path), ...(isAbsolute(path) ? [pathToFileURL(path).pathname] : [])]))].sort((a, b) => b.length - a.length);
+};
+const rootPattern = (roots: PathRoots): RegExp | undefined => {
+  const forms = folderForms(roots);
   if (forms.length === 0) return undefined;
-  return new RegExp(`${PATH_BEFORE}(?:${forms.map(escapeRegExp).join("|")})${PATH_AFTER}`, "gm");
+  return new RegExp(`${PATH_BEFORE}${FILE_SCHEME}(?:${forms.map(escapeRegExp).join("|")})${PATH_AFTER}`, "gm");
 };
 
 /**
@@ -103,6 +112,49 @@ export function relativizeRunPaths(text: string, targetRoot?: PathRoots, checkou
 export function relativizeChildOutput(output: string, targetRoot: string, checkoutRoot?: string): string {
   const paths = output.replace(/file:\/\/(?=\/)/g, "");
   return homeAsTilde(relativizeRunPaths(paths, pathSpellings(targetRoot), checkoutRoot === undefined ? undefined : pathSpellings(checkoutRoot)));
+}
+
+// A folder a quote's cut split (GitLab #3472) is what stands right before the `…`, when it is the start of a folder the run
+// knows. A start no longer than the folder's first segment names nothing of this machine and stays, so a closing tag or a
+// slash in a sentence is never taken for one. The boundary before it is PATH_BEFORE's, plus `<`.
+const BEFORE_SPLIT_FOLDER = /(?:^|[^\w.~<\\/-])(?:file:\/\/)?$/;
+function withoutSplitFolder(text: string, forms: readonly string[]): string {
+  let out = "";
+  let copied = 0;
+  for (let cut = text.indexOf("…"); cut >= 0; cut = text.indexOf("…", cut + 1)) {
+    let split = 0;
+    for (const form of forms) {
+      const firstSegment = form.indexOf("/", 1) + 1;
+      for (let length = Math.min(form.length, cut - copied); length > split && (length === form.length || (firstSegment > 0 && length > firstSegment)); length--) {
+        if (text.startsWith(form.slice(0, length), cut - length) && BEFORE_SPLIT_FOLDER.test(text.slice(Math.max(0, cut - length - 8), cut - length))) split = length;
+      }
+    }
+    if (split === 0) continue;
+    const start = cut - split;
+    out += text.slice(copied, text.startsWith("file://", start - 7) ? start - 7 : start);
+    copied = cut;
+  }
+  return out + text.slice(copied);
+}
+
+/**
+ * The findings a probe wrote, with the operator's folders in their prose written relativizeRunPaths's way and the home
+ * folder as `~` (GitLab #3472): a probe quotes what the app and its services answered, and an answer can name them.
+ * `location` is left as written: for a probe it is a URL or a table. A `file://` URL of any other path stays too. A folder
+ * a quote's cut split is dropped (cutQuote): only here are the folders known.
+ */
+export function relativizeFindingProse(findings: readonly Finding[], targetRoot: string, checkoutRoot?: string): Finding[] {
+  const target = pathSpellings(targetRoot);
+  const checkout = checkoutRoot === undefined ? undefined : pathSpellings(checkoutRoot);
+  const forms = folderForms([...target, ...(checkout ?? []), ...pathSpellings(homedir()), ...TEMP_ROOTS, HARVEY_ROOT]);
+  // The findings are read back from the probe's JSON file, so a field is rewritten only when it holds text.
+  const written = (text: string): string => (typeof text === "string" ? homeAsTilde(relativizeRunPaths(withoutSplitFolder(text, forms), target, checkout)) : text);
+  return findings.map((f) => ({ ...f, title: written(f.title), evidence: written(f.evidence), impact: written(f.impact) }));
+}
+
+/** The first `limit` characters of an answer a probe quotes, a cut one ending in `…` (relativizeFindingProse reads it). */
+export function cutQuote(text: string, limit: number): string {
+  return text.length <= limit ? text : `${text.slice(0, limit)}…`;
 }
 
 /** Every spelling of the operator's home folder written `~`. */
