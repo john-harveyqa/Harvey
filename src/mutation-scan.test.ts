@@ -2009,11 +2009,12 @@ describe("unreadableFolderName and unreadableDisclosure (467-R1-3, 467-R2-1)", (
     expect(rendered.row.title).toContain("2 ");
   });
 
+  // The row is built by the disclosure builder every module shares; the note is M8's own sentence.
   it("encodes only the path of a sibling folder whose name needs it", () => {
-    const odd = unreadableDisclosure([], ["apps/my app/secret/"])!;
-    expect(odd.row.evidence).toContain("apps/my%20app/secret/");
-    expect(odd.row.evidence).not.toContain("%5B");
-    expect(odd.note).toContain("apps/my%20app/secret/");
+    const odd = unreadableDisclosure([], ["apps/my\napp/secret/", "apps/[id] a/"])!;
+    for (const text of [odd.row.evidence, odd.note]) expect(text).toContain("apps/my%0Aapp/secret/");
+    expect(odd.row.evidence).toContain("apps/%5Bid%5D%20a/");
+    expect(odd.note).toContain("apps/[id] a/");
   });
 
   it("renders in-target folders exactly as before and says nothing about beside the target", () => {
@@ -2051,7 +2052,7 @@ describe("wideDirectoryDisclosure (GitLab #1440)", () => {
       expect(disclosed.row).toMatchObject({ id: "M8-WIDE-00", title: "2 directories wider than the per-directory enumeration bound not assessed", category: "Coverage" });
       expect(disclosed.row.evidence).toContain(`a%20b/ (${reason}); z/ (${reason})`);
       expect(disclosed.row.impact).toContain("mutation testing");
-      expect(disclosed.note).toBe("Not assessed: 2 folders wider than the per-directory enumeration bound (a%20b/, z/) were left out of the copy, so the source files and tests beneath them were not examined by mutation testing (M8-WIDE-00).");
+      expect(disclosed.note).toBe("Not assessed: 2 folders wider than the per-directory enumeration bound (a b/, z/) were left out of the copy, so the source files and tests beneath them were not examined by mutation testing (M8-WIDE-00).");
     }
   });
 
@@ -2307,13 +2308,36 @@ describe("script names and paths quoted by the command", () => {
 
   // How a path that passed the checks is printed. A change to that choice changes these rows.
   it.each([
-    ["src/a.ts", "src/a.ts"],
-    ["packages/postgres-client/test/x.test.ts", "packages/postgres-client/test/x.test.ts"],
-    ["src/app/[id]/page.tsx", "src/app/%5Bid%5D/page.tsx"],
-    ["packages/@acme/core", "packages/%40acme/core"],
-    ["docs/a b.md", "docs/a%20b.md"],
-    ["a\nb.ts", "a%0Ab.ts"],
-  ])("prints the path %j as %j", (path, printed) => {
+    "src/a.ts",
+    "packages/postgres-client/test/x.test.ts",
+    "src/app/[id]/page.tsx",
+    "apps/@scope/core",
+    "src/routes/+page.svelte",
+    "app/routes/$slug.tsx",
+    "docs/a b.md",
+    "docs/a, b.md",
+    "docs/#1.md",
+    "docs/café.md",
+    "docs/日本語.md",
+    "docs/<a> & \"b\" `c`.md",
+    "docs/100%.md",
+  ])("prints the path %j as written", (path) => {
+    expect(projectPath(path)).toBe(path);
+  });
+
+  it.each([
+    ["control character", "a\u001bb.ts", "a%1Bb.ts"],
+    ["line break", "a\nb.ts", "a%0Ab.ts"],
+    ["line separator", "a\u2028b.ts", "a%E2%80%A8b.ts"],
+    ["direction override", "a\u202eb.ts", "a%E2%80%AEb.ts"],
+    ["direction mark", "a\u200fb.ts", "a%E2%80%8Fb.ts"],
+    ["zero-width space", "a\u200bb.ts", "a%E2%80%8Bb.ts"],
+    ["byte-order mark", "a\ufeffb.ts", "a%EF%BB%BFb.ts"],
+    ["soft hyphen", "a\u00adb.ts", "a%C2%ADb.ts"],
+    ["blank filler letter", "a\u3164b.ts", "a%E3%85%A4b.ts"],
+    ["private-use code point", "a\ue000b.ts", "a%EE%80%80b.ts"],
+    ["unpaired surrogate", "a\ud800b.ts", "a%EF%BF%BDb.ts"],
+  ])("prints a path holding a %s encoded", (_what, path, printed) => {
     expect(projectPath(path)).toBe(printed);
   });
 

@@ -906,8 +906,13 @@ function passesAsPath(path: string, held: string[]): boolean {
   return printable(path, 512, held) !== undefined && redactSecrets(carried, held) === carried;
 }
 
-// How a path that passed those checks is printed. This is the one choice between as written and percent-encoded.
-const printedPathForm = (path: string): string => encodedTargetPath(path.replace(/\p{Cs}/gu, "\ufffd"));
+// What a reader does not see as written: controls, direction and other format marks, unpaired surrogates, private and
+// unassigned code points, line and paragraph separators, and characters that are drawn as nothing.
+const NOT_SHOWN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+
+// How a path that passed those checks is printed (GitLab #3641): as written, and percent-encoded only when it holds a
+// character that does not show. This is the one place that chooses between the two.
+const printedPathForm = (path: string): string => (NOT_SHOWN.test(path) ? encodedTargetPath(path.replace(/\p{Cs}/gu, "\ufffd")) : path);
 
 /** Paths the project chose, as a sentence prints them. */
 export function projectPaths(paths: readonly string[]): string[] {
