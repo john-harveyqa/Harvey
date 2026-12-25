@@ -60,7 +60,6 @@ import {
   type SemgrepRoutingSelectorReceipt,
   type SemgrepRoutedCapsuleReceipt,
   type SemgrepFamilyExecutionFailure,
-  type SemgrepFamilyExecutionReceipt,
   type SemgrepFamilyRecord,
   type SemgrepFamilyTimeoutTelemetry,
   type SemgrepApplicabilityPopulationReceipt,
@@ -1684,6 +1683,10 @@ function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, famil
     if (Array.isArray(value)) return value.some(containsOwnedRule);
     return !!value && typeof value === "object" && Object.values(value as Record<string, unknown>).some(containsOwnedRule);
   };
+  // GitLab#3697: a timeout belongs only to families that loaded a taint rule. One with an unresolved language selection
+  // cannot be shown not to cover the file, so it takes every timeout.
+  const loadedTaintRule = family.ownedTaintRuleIds.some((ruleId) => loadedRuleIds.includes(ruleId));
+  const ownsTimeout = (path: string): boolean => loadedTaintRule && (family.applicabilityPopulation.resolution === "unresolved" || attributable(path));
   const time = canonicalizeSemgrepTime(output.time);
   return {
     ...(output.version === undefined ? {} : { version: output.version }),
@@ -1696,7 +1699,7 @@ function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, famil
     },
     time: {
       rules: time.rules.filter((checkId) => loadedRuleIds.some((ruleId) => ruleIdMatches(checkId, ruleId))),
-      fixpoint_timeouts: time.fixpoint_timeouts.filter((row) => attributable(row.location.path)),
+      fixpoint_timeouts: time.fixpoint_timeouts.filter((row) => ownsTimeout(row.location.path)),
     },
   };
 }
@@ -1754,18 +1757,20 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[], mat
       executions.push(familyRun.execution);
     }
     const planned = plannedExecutionReceipt(families);
-    const loaded = new Set(canonicalizeSemgrepTime(parsed.result.time).rules);
+    const sharedTime = canonicalizeSemgrepTime(parsed.result.time);
+    const loaded = new Set(sharedTime.rules);
+    const unownedTimeoutPaths = new Set(sharedTime.fixpoint_timeouts.map((row) => row.location.path));
     for (const [ordinal, family] of families.entries()) {
       if (semgrepFamilyPolicy(family).verification !== "single") continue;
       const plan = planned.families[ordinal]!;
       const ownedLoaded = plan.ownedRuleIds.filter((ruleId) => [...loaded].some((id) => ruleIdMatches(id, ruleId))).sort();
       const familyOutput = monolithicFamilyOutput(parsed.result, dir, plan, ownedLoaded);
-      const familyTimeouts = canonicalizeSemgrepTime(familyOutput.time).fixpoint_timeouts;
-      const monolithicCoverage = familyTimeouts.length > 0 && plan.ownedTaintRuleIds.some((id) => ownedLoaded.includes(id))
-        ? "not-assessed"
-        : "no-timeout-observed";
-      const attempt = semanticAttemptReceipt(familyOutput, dir, monolithicArgv, 1, ownedLoaded, plan.ownedTaintRuleIds, plan.applicabilityPopulation, monolithicCoverage);
+      for (const row of canonicalizeSemgrepTime(familyOutput.time).fixpoint_timeouts) unownedTimeoutPaths.delete(row.location.path);
+      const attempt = semanticAttemptReceipt(familyOutput, dir, monolithicArgv, 1, ownedLoaded, plan.ownedTaintRuleIds, plan.applicabilityPopulation);
       executions.push(familyOutcome({ ...plan, argv: monolithicArgv }, [attempt]));
+    }
+    if (unownedTimeoutPaths.size > 0) {
+      throw new Error(`Semgrep reported a fixpoint timeout that belongs to no loaded taint family: ${[...unownedTimeoutPaths].map((path) => relativeMonolithicPath(dir, path)).sort().join(", ")}`);
     }
     executions.sort((a, b) => a.ordinal - b.ordinal);
     return {
@@ -1916,9 +1921,8 @@ function semanticAttemptReceipt(
   loadedRuleIds: string[] | undefined,
   ownedTaintRuleIds: readonly string[],
   applicabilityPopulation: SemgrepApplicabilityPopulationReceipt,
-  taintCoverageOverride?: "not-assessed" | "no-timeout-observed",
 ): SemgrepCommandSemanticReceipt {
-  return buildSemgrepCommandSemanticReceipt(output, dir, argv, attempt, loadedRuleIds, undefined, "raw", ownedTaintRuleIds, taintCoverageOverride, undefined, applicabilityPopulation);
+  return buildSemgrepCommandSemanticReceipt(output, dir, argv, attempt, loadedRuleIds, undefined, "raw", ownedTaintRuleIds, undefined, undefined, applicabilityPopulation);
 }
 
 type FamilyRun = { result: SemgrepOutput; execution?: SemgrepFamilyOutcomeReceipt; telemetry?: SemgrepFamilyTimeoutTelemetry[]; failure?: string; failedExecution?: SemgrepFamilyExecutionFailure };
@@ -2915,11 +2919,14 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
 /** Convert one-way fixpoint telemetry into stable, family-level client disclosure. */
 export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionOutcomeReceipt): Finding[] {
   return execution.families
-    .filter((family): family is SemgrepFamilyExecutionReceipt => family.status === "succeeded" && family.taintCoverage === "not-assessed")
+    .filter((family) => family.taintCoverage === "not-assessed")
     .map((family) => {
       if (family.loadedTaintRuleIds.length === 0) throw new Error(`${family.id}: taint NotAssessed receipt has no loaded taint-mode candidates`);
       const scanned = family.attempts[0]!.scanned;
-      const scopeSha256 = sha256(stable(scanned));
+      // A family with an unresolved selection keeps only its own results' paths when it ran in the shared command.
+      const scope = family.status !== "succeeded" && family.verification === "single"
+        ? "not established for this family, because Harvey's language table does not resolve every language its rules select"
+        : `${scanned.length} scanned path(s), exact scope SHA-256 ${sha256(stable(scanned))}`;
       const timeoutCensus = family.attempts.map((attempt) => {
         const census = attempt.diagnosticCensus;
         return `attempt ${attempt.attempt}: ${census.fixpointTimeoutRecords.length} raw fixpoint record(s) across ${census.fixpointTimeoutPaths.length} unique path(s) [${census.fixpointTimeoutPaths.join(", ") || "none"}]`;
@@ -2935,7 +2942,7 @@ export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionOutco
         coverageClass: "core-not-run",
         location: "(repo-wide)",
         status: "Open",
-        evidence: `Semgrep reported fixpoint timeout telemetry while running family ${family.id}: ${timeoutCensus}. One or more taint rules in this family did not complete. Bound candidate taint rule IDs (not assertions that each timed out): ${family.loadedTaintRuleIds.join(", ")}; exact rule attribution is unavailable. Examined scope: ${scanned.length} scanned path(s), exact scope SHA-256 ${scopeSha256}. Emitted findings remain valid; absence of additional taint matches is not clearance.`,
+        evidence: `Semgrep reported fixpoint timeout telemetry while running family ${family.id}: ${timeoutCensus}. One or more taint rules in this family did not complete. Bound candidate taint rule IDs (not assertions that each timed out): ${family.loadedTaintRuleIds.join(", ")}; exact rule attribution is unavailable. Examined scope: ${scope}. Emitted findings remain valid; absence of additional taint matches is not clearance.`,
         impact: "Taint-mode analysis was incomplete for at least one bound rule in this family, so this run cannot clear the family merely because no additional matches were emitted.",
         fix: `Re-run the same pinned family until it reports no fixpoint timeout telemetry; then confirm the strict finding, diagnostic, path, rule, argv, and topology receipts still match.`,
         okWhen: `A same-input run of family ${family.id} reports no fixpoint timeout telemetry and all strict semantic receipts remain valid.`,

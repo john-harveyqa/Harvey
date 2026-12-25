@@ -2494,6 +2494,93 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
     }
   });
 
+  // GitLab#3697: the shared command reports a taint timeout by file only, and a family whose rules are not taint rules read it as
+  // its own, which threw and discarded every result.
+  describe("a taint timeout in the shared command (GitLab#3697)", () => {
+    const TAINT = "mode: taint\n    pattern-sources: [{pattern: source($X)}]\n    pattern-sinks: [{pattern: sink($X)}]";
+    /** Two files, one finding in each from the p/react fixture (not a taint rule), and a timeout on every path in `timeouts`. */
+    const runWithTimeouts = (timeouts: string[], options: { taintLoaded?: boolean; unresolvedTaint?: boolean } = {}): ReturnType<typeof runSemgrep> => {
+      const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-shared-timeout-"));
+      const target = join(dir, "target");
+      mkdirSync(target);
+      for (const name of ["a.ts", "b.ts"]) writeFileSync(join(target, name), "x\n");
+      const registry = CACHE_REGISTRY_PACKS.map((_pack, index) => {
+        const path = join(dir, `registry-${index}.yml`);
+        const extra = options.unresolvedTaint && index === 3 ? `  - id: unresolved-taint\n    message: m\n    severity: WARNING\n    languages: [fixture-unresolved-language]\n    ${TAINT}\n` : "";
+        writeFileSync(path, `rules:\n  - id: fixture-${index}\n    message: m\n    severity: WARNING\n    languages: [typescript]\n    pattern: eval($X)\n${extra}`);
+        return path;
+      });
+      semgrepMock.handler = (argv) => {
+        const configs = argv.flatMap((arg, index) => arg === "--config" ? [argv[index + 1]!] : []);
+        const rules = configs.flatMap((config) => (parseYaml(readFileSync(config, "utf8")) as { rules: Array<{ id: string; mode?: string }> }).rules);
+        const shared = rules.some((rule) => rule.id === "fixture-1");
+        const loaded = rules.filter((rule) => !shared || options.taintLoaded !== false || rule.mode !== "taint").map((rule) => rule.id);
+        const at = (name: string): string => join(target, name);
+        return JSON.stringify({
+          version: "1.173.0", errors: [], skipped_rules: [],
+          results: shared ? ["a.ts", "b.ts"].map((name) => ({ check_id: "fixture-1", path: at(name), start: { line: 1 } })) : [],
+          paths: { scanned: ["a.ts", "b.ts"].map(at), skipped: [] },
+          time: { rules: loaded, fixpoint_timeouts: shared ? timeouts.map((name) => ({
+            error_type: "Fixpoint timeout", severity: "warn", message: "Fixpoint timeout while performing taint analysis",
+            location: { path: at(name), start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 } },
+          })) : [] },
+        });
+      };
+      try {
+        return runSemgrep(target, registry);
+      } finally {
+        semgrepMock.handler = undefined;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const timedOut = (run: ReturnType<typeof runSemgrep>): string[] => run.executionPlan!.families.filter((family) => family.taintCoverage === "not-assessed").map((family) => family.id);
+
+    it.each([[["a.ts"]], [["b.ts"]], [["a.ts", "b.ts"]], [["b.ts", "a.ts", "a.ts"]]])("keeps every result and discloses the timeout only for families with a loaded taint rule: %j", (timeouts) => {
+      const run = runWithTimeouts(timeouts);
+      expect(run.failure).toBeUndefined();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      expect(run.result.results).toHaveLength(2);
+      const expected = run.executionPlan!.families.filter((family) => family.verification === "single" && family.loadedTaintRuleIds.length > 0).map((family) => family.id);
+      expect(expected).toContain("local-auth");
+      expect(expected.some((id) => id.startsWith("registry-1"))).toBe(false);
+      expect(timedOut(run)).toEqual(expected);
+      const paths = [...new Set(timeouts)].sort().map((name) => `<SEMGREP_TARGET_ROOT>/${name}`);
+      const auth = run.executionPlan!.families.find((family) => family.id === "local-auth")!;
+      expect(auth.attempts[0]!.diagnosticCensus.fixpointTimeoutRecords).toHaveLength(timeouts.length);
+      const rows = semgrepTaintNotAssessedFindings(run.executionPlan!);
+      expect(rows.map((row) => row.id)).toEqual(expected.map((id) => `SEM-TAINT-NA-${id}`));
+      for (const row of rows) expect(row.evidence).toContain(`[${paths.join(", ")}]`);
+    });
+
+    it("reports no taint gap when nothing timed out", () => {
+      const run = runWithTimeouts([]);
+      expect(run.result.results).toHaveLength(2);
+      expect(timedOut(run)).toEqual([]);
+      expect(semgrepTaintNotAssessedFindings(run.executionPlan!)).toEqual([]);
+    });
+
+    it("fails loudly on a timeout that no loaded taint family covers", () => {
+      const reason = "Semgrep reported a fixpoint timeout that belongs to no loaded taint family: ";
+      // No taint rule loaded at all, then a file outside every taint family's candidates beside one that is covered.
+      expect(runWithTimeouts(["a.ts"], { taintLoaded: false }).failure).toBe(`${reason}a.ts`);
+      expect(runWithTimeouts(["a.ts", "node_modules/c.ts"]).failure).toBe(`${reason}node_modules/c.ts`);
+    });
+
+    it("gives the timeout to a taint family whose languages Harvey cannot resolve, and discloses it", () => {
+      const run = runWithTimeouts(["node_modules/c.ts"], { unresolvedTaint: true });
+      expect(run.failure).toBeUndefined();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      expect(run.result.results).toHaveLength(2);
+      const [id, ...others] = timedOut(run);
+      expect(id).toMatch(/^registry-3-/);
+      expect(others).toEqual([]);
+      const [row] = semgrepTaintNotAssessedFindings(run.executionPlan!);
+      expect(row).toMatchObject({ id: `SEM-TAINT-NA-${id}`, coverageClass: "core-not-run" });
+      expect(row!.evidence).toContain("[<SEMGREP_TARGET_ROOT>/node_modules/c.ts]");
+      expect(row!.evidence).toContain("Examined scope: not established for this family");
+    });
+  });
+
   it("counts monolithic diagnostic paths once across raw and portable family censuses", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-path-census-"));
     const target = join(dir, "target");
