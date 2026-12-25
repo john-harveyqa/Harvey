@@ -830,6 +830,7 @@ describe("a dotenv file named by a local path (283-R1-1)", () => {
 // GitLab #3320. A path run goes on through a colon, so a credential name printed after a file's name goes into the
 // placeholder with it. Each form is refused with no path before it, and must be refused behind one.
 const VALUE = "Zx98Yw76" + "Vu54";
+const VALUE_PART = /Zx98|Yw76|Vu54/;
 const RUN_FORMS: [string, string][] = [
   ["a quoted value", `DB_PASSWORD="${VALUE}"`],
   ["a single-quoted value after a spaced sign", `DB_PASSWORD = '${VALUE}'`],
@@ -873,7 +874,7 @@ describe("a credential name a path run takes with it (GitLab #3320)", () => {
       for (const body of [hit, `${harmless}\n${hit}`, `${hit}\n${harmless}`, `${hit} ${hit}`, `${hit}\nDB_AUTH="${VALUE}"`, `DB_AUTH="${VALUE}"\n${hit}`]) {
         const said = refusalOf(body);
         expect(said, `${path}: ${body}`).toMatch(/refusing to publish/);
-        expect(said, `${path}: ${body}`).not.toContain(VALUE);
+        expect(said, `${path}: ${body}`).not.toMatch(VALUE_PART);
       }
     }
   });
@@ -881,7 +882,7 @@ describe("a credential name a path run takes with it (GitLab #3320)", () => {
   it("reads a value that itself opens with a path", () => {
     const said = refusalOf(`${HOME_ENV}:DB_PASSWORD "${folder("home", "someone", "x")} ${VALUE}"`);
     expect(said).toMatch(/after a name in a local path; no excerpt is shown/);
-    expect(said).not.toContain(VALUE);
+    expect(said).not.toMatch(VALUE_PART);
   });
 
   it.each([
