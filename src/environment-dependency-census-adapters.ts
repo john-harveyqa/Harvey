@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import ts from "typescript";
 import { parseRecordedReasons } from "./recorded-reasons.js";
-import { censusSourceRecords } from "./environment-dependency-census-source.js";
+import { censusImportBoundaries, censusSourceRecords } from "./environment-dependency-census-source.js";
 import { censusLocation, type CensusFile, type CensusSnapshot } from "./environment-dependency-census-discovery.js";
 import { censusDigest, ENVIRONMENT_CLASSES, type CensusReconciliation, type EnvironmentClass, type EnvironmentDependencyRow, type EvidenceLocation, type EvidenceVenue } from "./environment-dependency-census-schema.js";
 
@@ -117,26 +117,38 @@ function authoritative(ctx: AdapterContext, file: CensusFile, owner: string): vo
 
 function consumer(location: EvidenceLocation, reason: string): EnvironmentDependencyRow["consumer"] { return { location, resolution: "authoritative", reason }; }
 
-function sourceRecords(ctx: AdapterContext, file: CensusFile, symbol: string) {
-  return censusSourceRecords(ctx.files, file.path, symbol, ({ file: dependencyFile, node, dependency }) => {
+/**
+ * One row per native or package import, and per main-entry guard, in a registry module's value-import
+ * graph. `admitted` says how the graph was read: through the registry grammar, or by its import
+ * declarations alone.
+ */
+function importBoundaryRow(ctx: AdapterContext, link: string, admitted: boolean) {
+  return ({ file: dependencyFile, node, dependency }: { file: CensusFile; node: ts.Node; dependency: string }): void => {
     // Keyed by the dependency, not the import's offset (GitLab #1688): a second import of the same
     // dependency in the file merges into this row's links below.
     const key = "registry-import-boundary";
     const dependencyClass = dependency.startsWith("node:") || dependency === "standalone-entry-point" ? "runtime" : "tool";
     const id = `${dependencyFile.path}#${key}:${dependencyClass}:${dependency}`;
-    const link = `${file.path}#${symbol}`;
     const existing = ctx.rows.find((r) => r.id === id);
     if (existing) { if (!existing.links.includes(link)) existing.links.push(link); return; }
     const evidence = censusLocation(dependencyFile, key, node.getText());
     row(ctx, dependencyFile, key, dependencyClass, dependency, {
       evidence, declaredIdentity: dependency, declarationSource: evidence,
-      consumer: consumer(evidence, `Value-import initialization is reachable from ${link}, including unused bindings. Every committed relative source dependency passes the finite initializer admission check.`),
+      consumer: consumer(evidence, admitted
+        ? `Value-import initialization is reachable from ${link}, including unused bindings. Every committed relative source dependency passes the finite initializer admission check.`
+        : `Value-import initialization is reachable from ${link}, including unused bindings. This graph is walked by its import and re-export declarations only: the registry module reads files while it loads, so this walk runs no initializer admission check.`),
       owner: "#1906 registry import admission; #1909 runtime and package initialization", links: [link, "#1909"],
       reason: dependency === "standalone-entry-point"
         ? "This exact isCliEntryPoint(import.meta.url) main-entry guard is inactive when the dependency is imported. Standalone execution and its environment are outside the registry import context; its body is not an assertion or an observed run."
-        : "Native/package module initialization is outside the committed relative source graph and remains unresolved. No package code executes in the census. Known inert metadata operations cannot determine registry membership; opaque values cannot control admission. This declaration is not an observed package identity or an environment assertion.",
+        : admitted
+          ? "Native/package module initialization is outside the committed relative source graph and remains unresolved. No package code executes in the census. Known inert metadata operations cannot determine registry membership; opaque values cannot control admission. This declaration is not an observed package identity or an environment assertion."
+          : `Native/package module initialization is outside the committed relative source graph and remains unresolved. No package code executes in the census. The registry behind ${link} is read as a plain literal and its baseline files, so nothing this import does can change the membership read here. This declaration is not an observed package identity or an environment assertion.`,
     });
-  });
+  };
+}
+
+function sourceRecords(ctx: AdapterContext, file: CensusFile, symbol: string) {
+  return censusSourceRecords(ctx.files, file.path, symbol, importBoundaryRow(ctx, `${file.path}#${symbol}`, true));
 }
 
 function genericRows(ctx: AdapterContext): void {
@@ -436,7 +448,12 @@ function corpusRows(ctx: AdapterContext): void {
     // data construction across the whole import graph. The read stays checked two ways: registryLiteral
     // refuses anything but plain object literals, and the population contract of `validate:env-census`
     // holds the members found here equal to the EXTERNAL_CORPUS the running code exports.
+    //
+    // The grammar also reported every native and package import of the module's value-import graph, and
+    // the census gate refuses a new one until it is acknowledged. Those rows are still produced, from
+    // the import declarations alone (censusImportBoundaries), so the gate covers the same files.
     const fromFiles = /^const CORPUS_SCAN_REGISTRY\b/m.test(external.text ?? "");
+    if (fromFiles) censusImportBoundaries(ctx.files, external.path, importBoundaryRow(ctx, `${external.path}#EXTERNAL_CORPUS`, false));
     const scoring = ctx.files.has(CORPUS_SCORING) ? CORPUS_SCORING : external.path;
     for (const { file, node, value } of fromFiles ? registryLiteral(external, "CORPUS_SCAN_REGISTRY") : sourceRecords(ctx, external, "EXTERNAL_CORPUS")) {
       if (!string(value.slug) || (!fromFiles && !value.modules)) throw new Error("environment census: unresolved EXTERNAL_CORPUS target");
@@ -488,7 +505,7 @@ function corpusRows(ctx: AdapterContext): void {
     ctx.reconciliations.push({
       registry: "#1853 external-corpus schema", owner: "#1853", state: baselineFiles ? "present" : "not-present-at-base", members,
       reason: fromFiles
-        ? "The schema-versioned per-target files under src/scan/corpus-baselines/ are the only copy of a baseline (GitLab #2078): src/scan/external-corpus.ts builds EXTERNAL_CORPUS from them through src/scan/corpus-baseline-schema.ts when it loads, and each row is anchored on the file that states it. The registry in src/scan/external-corpus.ts still holds every target's pin. #1909 owns shared stability records."
+        ? "The schema-versioned per-target files under src/scan/corpus-baselines/ are the only copy of a baseline (GitLab #2078): src/scan/external-corpus.ts builds EXTERNAL_CORPUS from them through src/scan/corpus-baseline-schema.ts when it loads, and each row is anchored on the file that states it. The registry in src/scan/external-corpus.ts still holds every target's pin. That registry is read as one array of plain object literals, not through the registry grammar; the native and package imports of its value-import graph are still rows, found from import declarations alone. #1909 owns shared stability records."
         : baselineFiles
         ? "The schema-versioned per-target files are present under src/scan/corpus-baselines/ and are loaded by src/scan/corpus-baseline-schema.ts. The scorers still read EXTERNAL_CORPUS, so these rows stay anchored on src/scan/external-corpus.ts; src/scan/corpus-baseline-parity.ts holds the two equal value for value until the constants are removed (GitLab #2078). #1909 owns shared stability records."
         : "At this immutable source the authoritative registry is EXTERNAL_CORPUS and its typed ModuleBaseline/MutationBaseline/ModuleNotRun shapes in src/scan/external-corpus.ts. A schema-versioned per-target loader is not present here; these rows reconcile the real target/module population without fabricating the future schema. #1853 owns migration and #1909 owns shared stability records.",

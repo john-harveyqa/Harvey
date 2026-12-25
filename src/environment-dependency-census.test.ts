@@ -395,6 +395,7 @@ describe("population contract of this repository (#1906, GitLab #1688)", () => {
   it("rejects an inventory that describes another tree, naming every missing registry, row and venue", () => {
     const problems = populationProblems(repository().committed());
     expect(problems).toContain("#1853 external-corpus schema members differ from EXTERNAL_CORPUS");
+    expect(problems).toContain("src/scan/corpus-baseline-schema.ts#registry-import-boundary:runtime:node:fs: the corpus registry's import graph has no row for the loader's own file read");
     expect(problems).toContain("CORPUS imported/spread entries differ from CORPUS");
     expect(problems).toContain("SEMANTIC_CORPUS members differ from SEMANTIC_CORPUS");
     expect(problems).toContain("trufflehog captured-output rows: 0, expected 2");
@@ -460,6 +461,47 @@ describe("external-corpus baselines are read from the per-target files (GitLab #
     expect(withRegistry(registry.replace("}];", "}, ...MORE];"))).toThrow("src/scan/external-corpus.ts#CORPUS_SCAN_REGISTRY holds an element that is not a plain object literal");
     expect(withRegistry(registry.replace(`{ slug: "acme", repo: "acme/app", commit: "${commit}" }`, `{ slug: "acme", repo: "acme/app", commit: "${commit}", ...shared }`))).toThrow("holds an element that is not a plain object literal");
     expect(withRegistry(registry.replace(/= \[.*\];\n/, "= build();\n"))).toThrow("is not one module-level constant holding a nonempty array literal");
+  });
+
+  // Review finding 323-R1-1: the registry is read as a literal, outside the registry grammar that used
+  // to report these imports, so the rows and the gate over them come from a walk of the import graph.
+  const graph = {
+    ...consumers, "src/scan/corpus-scoring.ts": scorers, "src/scan/corpus-baselines/acme.json": baselines,
+    "src/scan/external-corpus.ts": `import { loadCorpusBaselines } from "./corpus-baseline-schema.js";\nimport type { Shape } from "./shapes.js";\nimport "./side.js";\n${registry}export const LOADED = loadCorpusBaselines();\n`,
+    // Reads a file while it loads: the registry grammar refuses this module, the walk only reads its imports.
+    "src/scan/corpus-baseline-schema.ts": 'import { readFileSync } from "node:fs";\nimport { join } from "node:path";\nconst text = readFileSync(join("a", "b"), "utf8");\nexport function loadCorpusBaselines() { return text; }\n',
+    "src/scan/side.ts": 'export * from "./deep.js";\n',
+    "src/scan/deep.ts": 'import ts from "typescript";\nimport { isCliEntryPoint } from "../cli-entry-point.js";\nexport const kind = ts.SyntaxKind.Unknown;\nif (isCliEntryPoint(import.meta.url)) { process.exit(1); }\n',
+    "src/cli-entry-point.ts": "export function isCliEntryPoint(moduleUrl: string): boolean { return false; }\n",
+    // Reached by a type-only import alone, so loading the registry never loads it.
+    "src/scan/shapes.ts": 'import yaml from "yaml";\nexport type Shape = typeof yaml;\n',
+  };
+  const boundaries = (inventory: EnvironmentInventory) => inventory.rows.filter((row) => row.id.includes("#registry-import-boundary:"));
+
+  it("keeps a row for every native or package import the registry module's value-import graph loads, without interpreting a module", () => {
+    const rows = boundaries(repository(graph).committed());
+    expect(rows.map((row) => row.id).sort()).toEqual([
+      "src/scan/corpus-baseline-schema.ts#registry-import-boundary:runtime:node:fs",
+      "src/scan/corpus-baseline-schema.ts#registry-import-boundary:runtime:node:path",
+      "src/scan/deep.ts#registry-import-boundary:runtime:standalone-entry-point",
+      "src/scan/deep.ts#registry-import-boundary:tool:typescript",
+    ]);
+    for (const row of rows) {
+      expect(row.links).toEqual(["src/scan/external-corpus.ts#EXTERNAL_CORPUS", "#1909"]);
+      expect(row.consumer.reason).toContain("walked by its import and re-export declarations only");
+    }
+    expect(() => repository({ ...graph, "src/scan/side.ts": 'export * from "./absent.js";\n' }).committed()).toThrow("environment census: unresolved import graph source src/scan/absent.ts imported by src/scan/side.ts");
+  });
+
+  it("gates a new native or package import in a file only this registry's graph covers", () => {
+    const p = repository(graph);
+    const before = p.committed();
+    writeFileSync(join(p.root, "src/scan/deep.ts"), `import { lookup } from "node:dns";\nimport pad from "left-pad";\n${graph["src/scan/deep.ts"]}export const unused = [lookup, pad];\n`);
+    // The file's generic content-hint row may be gated too; it names no dependency, so it is not the point here.
+    expect(compareEnvironmentInventory(p.current(), before).gated.filter((id) => id.includes("#registry-import-boundary:"))).toEqual([
+      "src/scan/deep.ts#registry-import-boundary:runtime:node:dns",
+      "src/scan/deep.ts#registry-import-boundary:tool:left-pad",
+    ]);
   });
 
   it("still reads a base revision whose registry literal carries the modules, anchored where it was", () => {
