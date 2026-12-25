@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -1651,10 +1651,11 @@ describe("detectRootWorkspaceTestSuite (#623)", () => {
   });
 
   it("emits an M8-04 measurement-gap finding and partial record — NOT the M8-00 zero-coverage shape", () => {
-    const info = { root: "/repo", reason: 'a root "test:cross-tenant" script; package.json workspaces marks it a monorepo root' };
+    const info = { root: "/repo", levels: 2, reason: 'a root "test:cross-tenant" script; package.json workspaces marks it a monorepo root' };
     const finding = rootWorkspaceTestFinding(info);
     expect(finding.id).toBe("M8-04");
-    expect(finding.evidence).toContain("/repo");
+    expect(finding.evidence).toContain("at ../.. from the scanned folder");
+    expect(finding.evidence).not.toContain("/repo");
     expect(finding.evidence).toMatch(/measurement gap/i);
     const record = rootWorkspaceTestModuleRecord(info);
     expect(record.status).toBe("partial");
@@ -2221,5 +2222,111 @@ describe("the not-assessed record of the command (#3612)", () => {
     expect(scriptLabel("test:unit-2")).toBe('the "test:unit-2" script');
     expect(scriptLabel("test:\u001b[2J")).toBe("a test script");
     expect(scriptLabel(`test:${"a".repeat(80)}`)).toBe("a test script");
+  });
+});
+
+describe("script names and paths quoted by the command", () => {
+  const ROOT = fileURLToPath(new URL("../", import.meta.url));
+  const MARKS = "\u001b]0;title\u0007\u001b[2J\n\u202e";
+  // Joined here so that no literal of this shape is committed.
+  const SAMPLE = ["ghp", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("_");
+  const tree = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m8-quote-"));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    return dir;
+  };
+  // `--scope-out` is asked only of a tree with a test file or none found above or below it: its receipt takes no other.
+  const scan = (dir: string, mode: string, scoped = false) => {
+    const out = join(dir, "..", `${basename(dir)}.m8.json`);
+    const scope = join(dir, "..", `${basename(dir)}.scope.json`);
+    try {
+      const run = spawnSync(join(ROOT, "node_modules/.bin/tsx"), ["src/cli/mutation-scan.ts", dir, mode, "--out", out, ...(scoped ? ["--scope-out", scope] : [])], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status, run.stderr).toBe(0);
+      type Row = { title: string; evidence: string };
+      const record = JSON.parse(readFileSync(out, "utf8")) as { finding?: Row; findings?: Row[]; moduleRecord?: { note: string } };
+      const rows = [...(record.findings ?? []), ...(record.finding ? [record.finding] : [])];
+      return { stderr: run.stderr, note: record.moduleRecord?.note ?? "", evidence: rows.map((row) => row.evidence).join("\n"), titles: rows.map((row) => row.title).join("\n"), scope: existsSync(scope) ? readFileSync(scope, "utf8") : "" };
+    } finally {
+      rmSync(out, { force: true });
+      rmSync(scope, { force: true });
+    }
+  };
+  const expectClean = (texts: readonly string[]) => {
+    for (const text of texts) for (const piece of ["\u001b", "\u0007", "\u202e", "\\u001b", "\\u202e", "title", SAMPLE]) expect(text).not.toContain(piece);
+  };
+  const monorepo = (script: string) => tree({ ".git/HEAD": "ref: refs/heads/main\n", "package.json": JSON.stringify({ workspaces: ["apps/*"], scripts: { [script]: "vitest run" } }), "apps/web/package.json": JSON.stringify({ name: "web" }), "apps/web/src/a.ts": "export const a = 1;\n" });
+
+  it("names a folder above the target by its distance, and an ordinary script as written", () => {
+    const dir = monorepo("test:unit.ci");
+    try {
+      const run = scan(join(dir, "apps/web"), "--detect-only");
+      const where = 'a workspace-root test suite was detected at ../.. from the scanned folder (a root "test:unit.ci" script; package.json workspaces marks it a monorepo root)';
+      expect(run.evidence).toContain(where);
+      expect(run.note.toLowerCase()).toContain(where);
+      for (const text of [run.evidence, run.note]) expect(text).not.toContain(basename(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([["first", `test:${MARKS}`], ["second", `test:${SAMPLE}`]])("quotes a root script name through the shared helper, %s sample", (_what, script) => {
+    const dir = monorepo(script);
+    try {
+      const run = scan(join(dir, "apps/web"), "--detect-only");
+      expect(run.evidence).toContain("(a root test script; package.json workspaces marks it a monorepo root)");
+      expectClean([run.stderr, run.evidence, run.note]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes a member's script name and folder name through the shared helper", () => {
+    const folder = `packages/a${MARKS}b`;
+    const dir = tree({ "package.json": JSON.stringify({ workspaces: ["packages/*"] }), [`${folder}/package.json`]: JSON.stringify({ name: "a", scripts: { [`test:${SAMPLE}`]: "vitest run" } }) });
+    try {
+      const run = scan(dir, "--detect-only");
+      expect(run.evidence).toContain("test suite: packages/a%1B%5D0%3Btitle%07%1B%5B2J%0A%E2%80%AEb (a test script)");
+      for (const text of [run.stderr, run.evidence, run.note]) for (const piece of ["\u001b", "\u202e", SAMPLE]) expect(text).not.toContain(piece);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes a lone placeholder test's file name through the shared helper", () => {
+    const dir = tree({ "package.json": JSON.stringify({ scripts: { test: "vitest run" } }), [`test/${SAMPLE}\u001b[2J\u202e.js`]: "it('x', () => { expect(true).toBe(true); });\n" });
+    try {
+      const run = scan(dir, "--detect-only", true);
+      expect(run.evidence).toContain("ONLY test file ([path not printed]) is a placeholder");
+      expectClean([run.stderr, run.evidence, run.note]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes a test file name through the shared helper in the scope record", () => {
+    const dir = tree({ "package.json": JSON.stringify({ scripts: { test: "tap" }, devDependencies: { tap: "1.0.0" } }), [`test/${SAMPLE}.js`]: "const t = require('tap');\nt.equal(add(1, 2), 3);\n" });
+    try {
+      const run = scan(dir, "--detect-only", true);
+      expect(run.scope).toContain("the first: [path not printed]");
+      expectClean([run.stderr, run.note, run.scope]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes a planned workspace's folder and sources the same way", () => {
+    const folder = "packages/a\u202eb";
+    const source = `src/${SAMPLE}.vue`;
+    const dir = tree({ "package.json": JSON.stringify({ workspaces: ["packages/*"] }), [`${folder}/package.json`]: JSON.stringify({ name: "a" }), [`${folder}/${source}`]: "<template />\n", "packages/c/package.json": JSON.stringify({ name: "c" }), "packages/c/src/c.ts": "export const c = 1;\n" });
+    try {
+      const run = scan(dir, "--plan");
+      expect(run.titles).toContain("Mutation coverage: packages/a%E2%80%AEb — ");
+      for (const text of [run.titles, run.evidence, run.note]) for (const piece of ["\u202e", SAMPLE]) expect(text).not.toContain(piece);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
