@@ -56,9 +56,12 @@ function project(keys: string[]): Project {
   write(repo, ".gitignore", ".pnpm-store\nzqclientlocked\ndeep\n");
   write(repo, "src/index.ts", "export const a = 1;\n");
   write(repo, "src/orphan.ts", "export const orphan = 1;\n");
-  mkdirSync(join(repo, ".pnpm-store"));
-  symlinkSync(sibling, join(repo, ".pnpm-store", "linked"), "dir");
   const [first, ...rest] = keys;
+  // A project holding this link runs in the reduced tier when it is not refused (GitLab #3535), so only its own rows hold it.
+  if ((first ?? "").startsWith(".pnpm-store")) {
+    mkdirSync(join(repo, ".pnpm-store"));
+    symlinkSync(sibling, join(repo, ".pnpm-store", "linked"), "dir");
+  }
   const entry = { entry: ["src/index.ts"], project: ["src/**/*.ts"] };
   const workspaces = Object.fromEntries([[".", entry], [first ?? ".pnpm-store/*", {}], ...rest.map((key) => [key, {}])]);
   write(repo, "knip.json", JSON.stringify({ workspaces, ignoreWorkspaces: keys.filter((key) => key !== ".pnpm-store/*") }));

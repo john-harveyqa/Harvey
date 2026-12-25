@@ -46,10 +46,11 @@ export function detectKnipSandbox(options: { platform?: NodeJS.Platform; overrid
 }
 /**
  * The whole environment a knip child gets: PATH (the running Node's folder first, so knip's unsandboxed shim starts the
- * same Node, then the system folders), HOME and TMPDIR inside the run's own folder, and the locale.
+ * same Node, then the system folders), HOME and TMPDIR inside the run's own folder, the locale, and the setting that keeps
+ * knip's configuration loader (jiti) from writing its cache into the checkout's node_modules.
  */
 export function knipChildEnv(home: string, tmp: string, source: NodeJS.ProcessEnv = process.env, execPath: string = process.execPath): Record<string, string> {
-  const env: Record<string, string> = { PATH: [dirname(execPath), "/usr/bin", "/bin"].join(":"), HOME: home, TMPDIR: tmp, OPENSSL_CONF };
+  const env: Record<string, string> = { PATH: [dirname(execPath), "/usr/bin", "/bin"].join(":"), HOME: home, TMPDIR: tmp, OPENSSL_CONF, JITI_FS_CACHE: "false" };
   for (const name of PASSED_VARIABLES) {
     const value = source[name];
     if (value) env[name] = value;
@@ -157,9 +158,10 @@ function readEntriesLstatSafeOrEmpty(dir: string): ReturnType<typeof readEntries
  * pass through such a link and run a file outside the audit target (#2352). Not counted (373-R1-1): node_modules and
  * .git, which knip's globs ignore; a path `ignored` answers true for (knip's own .gitignore handling, when the
  * configuration leaves it on); a file link knip would never load; and a link that resolves to nothing. When `root`
- * itself resolves outside `boundary` (a package-manager workspace member that is a link), the answer is [""].
+ * itself resolves outside `boundary` (a package-manager workspace member that is a link), the answer is [""]. `skipped`
+ * names the folders not walked.
  */
-export function outwardKnipLinks(root: string, boundary: string, ignored: (path: string) => boolean = () => false): string[] {
+export function outwardKnipLinks(root: string, boundary: string, ignored: (path: string) => boolean = () => false, skipped: readonly string[] = ["node_modules", ".git"]): string[] {
   const realBoundary = realOrSelf(boundary);
   const realRoot = realPathOf(root);
   // GitLab #3317: a member or a link that opens but whose real path does not resolve is one knip could follow anywhere.
@@ -167,7 +169,7 @@ export function outwardKnipLinks(root: string, boundary: string, ignored: (path:
   const found: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of readEntriesLstatSafeOrEmpty(dir)) {
-      if (entry.name === "node_modules" || entry.name === ".git" || ignored(entry.path)) continue;
+      if (skipped.includes(entry.name) || ignored(entry.path)) continue;
       if (entry.isSymbolicLink) {
         const real = realPathOf(entry.path);
         if (real === undefined && !existsSync(entry.path)) continue;
@@ -193,6 +195,12 @@ export function outwardLinkRefusal(places: ReadonlyArray<string | undefined>): s
   const others = places.length > 1 ? ` (and ${places.length - 1} other link(s) like it)` : "";
   return `the project holds ${place}${others} that leads outside the project, which the dead-code engine would follow and could run a file through, so the dead-code pass was not run; remove the link, or audit the folder it leads to as its own target`;
 }
+
+/**
+ * GitLab #3535: the M5-98 reason of a run that loaded none of the project's configuration files because not every one was
+ * confirmed to lie inside the project. It names no cause beyond that, and no client folder.
+ */
+export const UNCONFIRMED_CONFIGURATION_REASON = "not every file the dead-code engine could load as configuration was confirmed to lie inside the project, so this result comes from a run that loaded none of the project's configuration files, with the engine's plugins off; remove links in the project that lead outside it, then re-run on a host with a sandbox (macOS) for plugin-resolved findings [MEASURED; falsifier: pnpm quality-scan . --out m5.json && ! grep -q M5-98 m5.json]";
 
 /** A file inside the audit target whose TypeScript configuration or imports name a file outside it (GitLab #2351). */
 interface OutwardKnipReference {

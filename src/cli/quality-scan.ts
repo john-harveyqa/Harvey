@@ -50,9 +50,9 @@ import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJs
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
 import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
-import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
+import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings, UNCONFIRMED_WORKSPACES_REFUSAL } from "../scan/knip-settings.js";
 import { createCitedFileReader, createInstallCheck, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
-import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, knipReportShapeProblem, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, KNIP_SEARCH_LIMIT, droppedKnipResultsReason, readChildFile, redactedExcerpt, verifiedKnipReport, type DroppedKnipResults } from "../scan/knip-sandbox.js";
+import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, knipReportShapeProblem, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, UNCONFIRMED_CONFIGURATION_REASON, KNIP_SEARCH_LIMIT, droppedKnipResultsReason, readChildFile, redactedExcerpt, verifiedKnipReport, type DroppedKnipResults } from "../scan/knip-sandbox.js";
 import { realOrSelf, seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -603,6 +603,8 @@ const KNIP_SETTINGS_MODULE = fileURLToPath(new URL("../scan/knip-settings.ts", i
 // it, against `boundary` (the audit target, or the graph root knip runs from), and the verdict comes back through a
 // file in Harvey's own temporary folder. A refusal there, or a report naming a file outside `boundary`, is a
 // KnipConfigRefusal, which the caller does not retry.
+// GitLab #3535: both arms hand knip a wrapper, which has knip's own code compute the workspace folders and judges those
+// (keepKnipInside, src/scan/knip-settings.ts), so the folders judged are the ones the run reads.
 // !367 367-S1-3: Harvey's configuration file is written into that temporary folder and passed to knip as an absolute
 // -c path (knip's createOptions takes it as written and uses its location only to print hints), never into the client's
 // checkout, where a committed link at the fixed name turned the write into an overwrite of a file outside the target.
@@ -627,46 +629,71 @@ function execKnip(
   mkdirSync(childHome);
   mkdirSync(childTmp);
   if (config) {
-    const configPath = join(configDir, executablePath ? ".knip.harvey.ts" : HARVEY_KNIP_CONFIG);
+    const configPath = join(configDir, ".knip.harvey.ts");
+    const staticPath = join(configDir, HARVEY_KNIP_CONFIG);
+    verdictPath = join(configDir, "verdict.json");
+    writeFileSync(staticPath, JSON.stringify({ ...config, ...KNIP_HARVEY_VALUES }));
+    const shared = [
+      `import { readFileSync, writeFileSync } from "node:fs";`,
+      `import { keepKnipInside, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseUnusableKnipSettings } from ${JSON.stringify(KNIP_SETTINGS_MODULE)};`,
+      `const verdictPath = ${JSON.stringify(verdictPath)};`,
+      `const staticPath = ${JSON.stringify(staticPath)};`,
+      "const said = {};",
+      "const say = (part: object): void => writeFileSync(verdictPath, JSON.stringify(Object.assign(said, part)));",
+      "async function judged<T>(check: () => T | Promise<T>): Promise<T> {",
+      "  try {",
+      "    return await check();",
+      "  } catch (error) {",
+      "    if (error instanceof KnipConfigRefusal) say({ refusal: error.message });",
+      "    throw error;",
+      "  }",
+      "}",
+      "const keepInside = (config: Record<string, unknown>): Promise<void> =>",
+      `  judged(() => keepKnipInside(config, staticPath, ${JSON.stringify(realOrSelf(readRootFor(boundary)))}, { onOutsideLoad: () => say({ outsideLoad: true }), onUnjudged: () => say({ unjudged: true }) }));`,
+    ];
     if (executablePath) {
-      verdictPath = join(configDir, "verdict.json");
       const inventoryIgnore = productInventoryKnipIgnore(inventory);
       const linkedDirectories = linkedDirectoryGlobs(inventory);
       writeFileSync(configPath, [
         `import original from ${JSON.stringify(resolve(executablePath))};`,
-        `import { writeFileSync } from "node:fs";`,
-        `import { KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseUnusableKnipSettings } from ${JSON.stringify(KNIP_SETTINGS_MODULE)};`,
+        ...shared,
         `const packageConfig = ${JSON.stringify(packageConfig)};`,
         `const inventoryIgnore = ${JSON.stringify(inventoryIgnore)};`,
         `const linkedDirectories = ${JSON.stringify(linkedDirectories)};`,
-        `const verdictPath = ${JSON.stringify(verdictPath)};`,
         `const boundary = ${JSON.stringify(resolve(boundary))};`,
         "export default async function harveyKnipConfig(options: unknown) {",
         "  const resolved = typeof original === \"function\" ? await original(options) : await original;",
         "  if (!resolved || typeof resolved !== \"object\" || Array.isArray(resolved)) throw new Error(\"Knip config did not resolve to an object\");",
         "  const merged = { ...packageConfig, ...resolved };",
-        "  try {",
-        "    refuseUnusableKnipSettings(merged, process.cwd(), boundary, { quote: false });",
-        "  } catch (error) {",
-        "    if (error instanceof KnipConfigRefusal) writeFileSync(verdictPath, JSON.stringify({ refusal: error.message }));",
-        "    throw error;",
-        "  }",
-        "  writeFileSync(verdictPath, JSON.stringify({ notApplied: knipSettingsNotApplied(merged) }));",
+        "  await judged(() => refuseUnusableKnipSettings(merged, process.cwd(), boundary, { quote: false }));",
+        "  say({ notApplied: knipSettingsNotApplied(merged) });",
         "  const existingIgnore = typeof merged.ignore === \"string\" ? [merged.ignore] : Array.isArray(merged.ignore) ? merged.ignore.filter((value): value is string => typeof value === \"string\") : [];",
         "  const existingWorkspaces = typeof merged.ignoreWorkspaces === \"string\" ? [merged.ignoreWorkspaces] : Array.isArray(merged.ignoreWorkspaces) ? merged.ignoreWorkspaces.filter((value): value is string => typeof value === \"string\") : [];",
-        "  return { ...merged, ...KNIP_HARVEY_VALUES, ignoreExportsUsedInFile: merged.ignoreExportsUsedInFile ?? { interface: true, type: true }, ignore: [...new Set([...existingIgnore, ...inventoryIgnore])], ignoreWorkspaces: [...new Set([...existingWorkspaces, ...linkedDirectories])] };",
+        "  const config = { ...merged, ...KNIP_HARVEY_VALUES, ignoreExportsUsedInFile: merged.ignoreExportsUsedInFile ?? { interface: true, type: true }, ignore: [...new Set([...existingIgnore, ...inventoryIgnore])], ignoreWorkspaces: [...new Set([...existingWorkspaces, ...linkedDirectories])] };",
+        "  await keepInside(config);",
+        "  return config;",
         "}",
         "",
       ].join("\n"));
-    } else writeFileSync(configPath, JSON.stringify({ ...config, ...KNIP_HARVEY_VALUES }));
+    } else {
+      writeFileSync(configPath, [
+        ...shared,
+        "export default async function harveyKnipConfig() {",
+        "  const config = JSON.parse(readFileSync(staticPath, \"utf8\")) as Record<string, unknown>;",
+        "  await keepInside(config);",
+        "  return config;",
+        "}",
+        "",
+      ].join("\n"));
+    }
     args = ["-c", configPath, ...plainArgs];
   }
   // The child may rewrite the verdict: it is read without following a link or blocking (373-S1-3), and only a refusal
   // sentence of the settings module's own grammar and known setting names reach the client (373-S1-2).
-  const verdict = (): { refusal?: unknown; notApplied?: unknown } => {
+  const verdict = (): { refusal?: unknown; notApplied?: unknown; outsideLoad?: unknown; unjudged?: unknown } => {
     const text = verdictPath ? readChildFile(verdictPath) : undefined;
     try {
-      return text ? JSON.parse(text) as { refusal?: unknown; notApplied?: unknown } : {};
+      return text ? JSON.parse(text) as ReturnType<typeof verdict> : {};
     } catch {
       return {};
     }
@@ -699,10 +726,14 @@ function execKnip(
         killSignal: "SIGKILL",
       });
     } catch (err) {
-      const { refusal } = verdict();
+      const { refusal, outsideLoad } = verdict();
       if (refusal !== undefined) throw new KnipConfigRefusal(childRefusalSentence(refusal));
+      if (outsideLoad === true && !isTimeout(err)) throw Object.assign(new KnipOutputError(UNCONFIRMED_CONFIGURATION_REASON), { stderr: (err as { stderr?: unknown }).stderr });
       throw err;
     }
+    const { unjudged, outsideLoad } = verdict();
+    if (unjudged === true) throw new KnipConfigRefusal(UNCONFIRMED_WORKSPACES_REFUSAL);
+    if (outsideLoad === true) throw new KnipOutputError(UNCONFIRMED_CONFIGURATION_REASON);
     let report: KnipReport;
     try {
       report = JSON.parse(out.toString("utf8")) as KnipReport;
@@ -1228,6 +1259,13 @@ const sourceLanguageCounts = new Map<string, number>();
 const narrowFiles = securityPathFiles(targetDir, "", observedProductSources, undefined, prismaSchemas, sourceLanguageCounts);
 const schemaRead = readTextsInside(targetDir, prismaSchemas, PRISMA_SCHEMA_LIMIT);
 const tenantKeys = prismaTenantKeys(schemaRead.texts);
+const confirmedRoots = new Map<string, boolean>();
+/** GitLab #3535: whether every link a configuration file could load through, anywhere under `root`, stays inside it. */
+function configurationConfirmed(root: string): boolean {
+  let confirmed = confirmedRoots.get(root);
+  if (confirmed === undefined) confirmedRoots.set(root, confirmed = outwardKnipLinks(root, root, undefined, []).length === 0);
+  return confirmed;
+}
 for (const run of knipRuns) {
   const label = run.covered.map(scopeLabel).join(", ");
   // Descendants project the already-built target inventory; rediscovering their ancestor would
@@ -1264,7 +1302,8 @@ for (const run of knipRuns) {
     const outwardLinks = outwardKnipLinks(run.dir, readRootFor(boundary), await knipGitIgnored(run.dir)).map((link) => join(run.dir, link))
       .map((link) => withinDirectory(link, targetDir) ? relative(targetDir, link) : undefined);
     if (outwardLinks.length > 0) throw new KnipConfigRefusal(outwardLinkRefusal(outwardLinks));
-    const reducedRunReason = degradedKnipReason ?? unsandboxedReason;
+    const reducedRunReason = degradedKnipReason ?? unsandboxedReason
+      ?? (knipSandbox.kind === "none" && !configurationConfirmed(readRootFor(boundary)) ? UNCONFIRMED_CONFIGURATION_REASON : undefined);
     const { report, entriesInferred, pluginsDisabled, reducedReason, populationChange, settingsNotApplied, unverifiedResults } = reducedRunReason
       ? runKnipDegraded(run.dir, reducedRunReason, runInventory, run.graph, boundary)
       : runKnip(run.dir, runInventory, run.graph, boundary);
@@ -1323,6 +1362,8 @@ for (const run of knipRuns) {
       console.error(
         degradedKnipReason
           ? `⚠ dependency preparation was incomplete for ${label} — ran knip directly with target configs/plugins disabled; M5 file findings for it are source-only review tier (#1871, see M5-98)`
+          : reducedReason?.startsWith(UNCONFIRMED_CONFIGURATION_REASON)
+          ? `⚠ not every configuration file of ${label} was confirmed to lie inside the project — ran it with target configs/plugins disabled; M5 file findings for it are source-only review tier (GitLab #3535, see M5-98)`
           : unsandboxedReason
           ? `⚠ no sandbox for knip on this host — ran ${label} with target configs/plugins disabled; M5 file findings for it are source-only review tier (GitLab #2349, see M5-98)`
           : `⚠ knip could not load ${label}'s config (likely no node_modules) — re-ran with plugins disabled; M5 file findings for it are review-tier (#810, see M5-98)`,
