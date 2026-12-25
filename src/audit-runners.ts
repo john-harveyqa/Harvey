@@ -396,6 +396,10 @@ const M9_STATIC_PRODUCERS = Object.freeze(STATIC_DETECT_PRODUCERS.filter((produc
 const withRejectedPass = (base: string, reason: string | undefined): string =>
   reason ? `${base} A pass artifact was found but rejected: ${reason}` : base;
 
+// GitLab #3486: the same for a not-assessed record, whose measured reason would otherwise be dropped with nothing said.
+const withRejectedRecord = (base: string, reason: string | undefined): string =>
+  reason ? `${base.endsWith(".") ? base : `${base}.`} A not-assessed record was found but rejected: ${reason}` : base;
+
 // A child's output is quoted into a client-rendered row, so the excerpt is also pattern-redacted (GitLab #1699),
 // and redacted by value for every credential the process holds: a child inherits the environment, so it can echo
 // an engagement cookie that matches no pattern (GitLab #1848). GitLab #2155: the run's target root is written
@@ -852,14 +856,14 @@ function foldPassInto(outcome: ProbeReport, note: string, passFindings: Finding[
   return merged.status === "ran" ? { ...merged, ...(note ? { detail: `${merged.detail} + ${note}` } : {}) } : { ...merged, reason: `${merged.reason}${suffix}` };
 }
 
-function rejectedPassNote(outcome: ProbeResult, reason: string): ProbeResult;
-function rejectedPassNote(outcome: ProbeReport, reason: string): ProbeReport;
-function rejectedPassNote(outcome: ProbeReport, reason: string): ProbeReport {
+function rejectedPassNote(outcome: ProbeResult, reason: string, withNote?: (base: string, reason: string) => string): ProbeResult;
+function rejectedPassNote(outcome: ProbeReport, reason: string, withNote?: (base: string, reason: string) => string): ProbeReport;
+function rejectedPassNote(outcome: ProbeReport, reason: string, withNote: (base: string, reason: string) => string = withRejectedPass): ProbeReport {
   if ("kind" in outcome) {
-    if (outcome.kind === "not-assessed") return { ...outcome, reason: withRejectedPass(outcome.reason, reason) };
-    return outcome.reason ? { ...outcome, reason: withRejectedPass(outcome.reason, reason) } : { ...outcome, detail: withRejectedPass(outcome.detail, reason) };
+    if (outcome.kind === "not-assessed") return { ...outcome, reason: withNote(outcome.reason, reason) };
+    return outcome.reason ? { ...outcome, reason: withNote(outcome.reason, reason) } : { ...outcome, detail: withNote(outcome.detail, reason) };
   }
-  return outcome.status === "ran" ? { ...outcome, detail: withRejectedPass(outcome.detail, reason) } : { ...outcome, reason: withRejectedPass(outcome.reason, reason) };
+  return outcome.status === "ran" ? { ...outcome, detail: withNote(outcome.detail, reason) } : { ...outcome, reason: withNote(outcome.reason, reason) };
 }
 
 // The note and findings a recorded pass contributes to one of the six folded rows. #1522: EVERY
@@ -1479,9 +1483,11 @@ const m2: ModuleRunner = {
     // dropped silently: the row names both timestamps.
     const supersededPass = pass.fresh && recorded.fresh && Date.parse(recorded.record.generatedAt) > Date.parse(pass.artifact.generatedAt) ? pass.artifact : undefined;
     const rejectedPass = pass.fresh ? undefined : pass.reason;
+    const rejectedRecord = recorded.fresh ? undefined : recorded.reason;
     if (pass.fresh && !supersededPass) {
       const ran = ranFromPass(pass.artifact, "pnpm exec tsx src/cli/pentest.ts (dynamic)", ctx.now ?? Date.now());
-      return m2ExaminedFromPass(ctx, pass.artifact, ran);
+      const examined = m2ExaminedFromPass(ctx, pass.artifact, ran);
+      return rejectedRecord ? rejectedPassNote(examined, rejectedRecord, withRejectedRecord) : examined;
     }
     // GitLab #1583 — a dynamic-validate run that stood the stack up but could not probe (e.g. the
     // app did not build) records WHY; that measured reason, not the generic wording, is the row.
@@ -1494,7 +1500,7 @@ const m2: ModuleRunner = {
       : "no local supabase stack in scope — M2 probes a running two-tenant stack (see CLAUDE.md's module table). No M2 findings are collected into this deliverable — they come from a live pen-test run (GitLab #251)";
     return {
       kind: "not-assessed",
-      reason: withRejectedPass(base, rejectedPass),
+      reason: withRejectedRecord(withRejectedPass(base, rejectedPass), rejectedRecord),
       provenance: "MEASURED",
       falsifier: "pnpm record-pass --module M2 --target <dir> --pass dynamic --out <artifacts-dir> --findings <pentest.json> — a fresh recorded pass makes this row Examined on the next run",
     };

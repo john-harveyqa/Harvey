@@ -99,7 +99,7 @@ describe("a containment check judges a path by its real path (GitLab #3378)", ()
     mkdirSync(join(target, "app"));
     write(join(outside, "app", "supabase", "migrations", "001.sql"), "select 1;\n");
     plantSteppingLink(target, outside, "app", "linked");
-    const refused: { text: string; migrations: boolean }[] = [];
+    const refused: { path: string; text: string; migrations: boolean }[] = [];
     expect(discoverMigrationDirs(target, { refused })).toEqual([]);
     expect(refused.map((row) => row.text).join("\n")).toContain("linked/ (present, a link that leaves the audited tree, not read)");
   });
