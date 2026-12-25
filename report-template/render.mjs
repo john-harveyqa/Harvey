@@ -27,6 +27,7 @@ import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
 import { builtBundleSection, draftTermsBadge, effectivenessAppendix, effectivenessSection, esc, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileEffectivenessHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationLines, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, ledgerWithinBudget, populationSummary, prepareFindings } from "./dispositions.mjs";
+const { withholdMetaMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
 
@@ -633,7 +634,9 @@ export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, 
 
 // `publicSample` (GitLab #3003): the published sample report is read by people with no access to Harvey's tracker, so its
 // capped-table notes leave out the issue number. A client report keeps it.
-export function buildHtml(data, validationContext = {}, { publicSample = false } = {}) {
+export function buildHtml(input, validationContext = {}, { publicSample = false } = {}) {
+  // GitLab #3416: everything below reads document metadata from this copy only.
+  const { document: data } = withholdMetaMachinePaths(input);
   const builtBundle = reportBuiltBundle(data, validationContext);
   const bundleHtml = builtBundleSection(builtBundle, data.readiness);
   const readinessHtml = readinessSection(data.readiness);
@@ -928,6 +931,8 @@ function canonicalPath(file) {
 const isMain = Boolean(process.argv[1]) && canonicalPath(fileURLToPath(import.meta.url)) === canonicalPath(process.argv[1]);
 export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, validationContext = {}, publicSample = false } = {}) {
   const html = buildHtml(data, validationContext, { publicSample });
+  const { withheld } = withholdMetaMachinePaths(data);
+  if (withheld.length) console.error(`WITHHELD from the report: ${withheld.join(", ")} (reads as a machine file path; reword and render again).`);
   if (htmlPath) fs.writeFileSync(htmlPath, html);
   if (!pdfPath && !screenshotPath) return;
   await printHtml(html, { pdfPath, screenshotPath, footer: footerLabel(data.meta) });
