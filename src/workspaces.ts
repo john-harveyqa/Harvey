@@ -17,7 +17,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
-import { findEntriesNamed, readEntriesSafe, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
+import { findEntriesNamed, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 
 interface WorkspaceManifest {
   /** Path relative to the target root — "package.json" for the root manifest. */
@@ -436,7 +436,16 @@ function searchPackageTree(repoRoot: string): { dirs: string[]; gaps: SearchGaps
     const dir = canonicalWorkspaceDir(repoRoot, join(repoRoot, link));
     if (dir?.split("/").includes("node_modules")) dirs.add(link);
   }
-  return { dirs: [...dirs].sort(), gaps: { skipped: [...new Set(walks.flatMap((walk) => walk.skipped))].sort(), stopped: everywhere.stopped } };
+  const skipped = new Set(walks.flatMap((walk) => walk.skipped));
+  // A folder that lists but is not entered still shows its package.json by name.
+  for (const dir of dirs) {
+    try {
+      statSafe(join(repoRoot, dir, "package.json"));
+    } catch (error) {
+      skipped.add(`${dir}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}`);
+    }
+  }
+  return { dirs: [...dirs].sort(), gaps: { skipped: [...skipped].sort(), stopped: everywhere.stopped } };
 }
 
 /** The gaps of a tree search of `repoRoot`; undefined when its declaration is read. Asked of the target, not a scan's copy. */

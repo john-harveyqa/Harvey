@@ -202,6 +202,17 @@ describe("a refused workspace declaration is unknown, not empty (GitLab #3428)",
     expect(buildHtml(document)).toContain("can be listed twice: under an id ending `@root`");
   });
 
+  it("says why a duplicate repeats when the root row delivers it without being assessed", async () => {
+    const perPass: ModuleRunner = {
+      module: "M4", producers: [], typed: true,
+      run: async (ctx: RunContext) => (ctx.apps ?? []).map((app): ProbeResult => ({ kind: "not-assessed", reason: "no programming-language file", provenance: "MEASURED", falsifier: "rerun", instance: app.name, findings: [mechanicalFinding({ id: "M4-01", title: "Duplicate block", severity: "Low", category: "Duplication", taxonomy: "Duplication", location: "a.css:1", evidence: "e", impact: "i", fix: "f", precisionTier: "review" })] })),
+    };
+    const { recorded, findings } = await run(target(monorepo(oversizeWorkspace)), [perPass]);
+    const document = assembleEngagementDocument(recorded, ENV, findings, meta);
+    expect(document.coverage!.filter((row) => JSON.stringify(row).includes(TWICE)).map((row) => [row.module, row.instance])).toEqual([["M4", "root"]]);
+    expect(buildHtml(document)).toContain("can be listed twice: under an id ending `@root`");
+  });
+
   it("says nothing about a repeated duplicate when no pass runs over the audited root beside others", async () => {
     const perPass: ModuleRunner = {
       module: "M4", producers: [], typed: true,
@@ -292,6 +303,24 @@ describe("the tree search names what it could not read and keeps reading (GitLab
       expect(buildHtml(document)).toContain("`zz-locked` (EACCES)");
       const license = licenseScope(repo);
       expect(license.declaredFrom.searchGaps).toEqual({ skipped: ["zz-locked: EACCES"], stopped: undefined });
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)("names a folder that lists but is not entered, whose package.json is therefore not opened", async () => {
+    const repo = target({ ...members, "zz444/package.json": "{}" });
+    const locked = join(repo, "zz444");
+    chmodSync(locked, 0o444);
+    try {
+      expect(discoverTargets(repo).apps.map((app) => app.name)).toEqual(["apps/a", "apps/b", "root"]);
+      const named = `${NOT_READ} \`zz444\` (EACCES).`;
+      const recorded = await moduleRows(repo);
+      for (const module of ["M2", "M4", "M5", "M8", "M9", "M10"]) {
+        expect(JSON.stringify(recorded.find((entry) => entry.module === module)), module).toContain(named);
+      }
+      const scanned = await runMechanicalScan({ dir: repo, skipNetworkChecks: true });
+      expect(scanned.find((finding) => finding.id === "SUP-SCOPE-00")!.evidence).toContain(named.slice(0, -1));
     } finally {
       chmodSync(locked, 0o755);
     }

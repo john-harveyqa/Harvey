@@ -265,7 +265,7 @@ function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded
   const gaps = foldedPackageText(module, folded.packages.filter(onThisRow), (folded.leftOut ?? []).filter(onThisRow), folded, heldCredentials());
   const { downgrades } = gaps;
   // GitLab#3554: the two passes are both delivered, so the row says why one duplicate can appear twice.
-  const twice = module === "M4" && report.kind === "examined" && folded.rootPass !== undefined && report.instance === folded.rootPass
+  const twice = module === "M4" && (report.kind === "examined" || Boolean(report.findings?.length)) && folded.rootPass !== undefined && report.instance === folded.rootPass
     ? "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name."
     : "";
   const text = [gaps.text, twice].filter(Boolean).join(" ");
