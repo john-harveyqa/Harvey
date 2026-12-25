@@ -1,6 +1,6 @@
 {
- "sha256": "244845b6829960b069fbb795a32e8b45ac572d882d92e38054dac137d40febc4",
- "registryProjectionSha256": "1c78f7a4d3124a040ee259c369ee76c0fa46468da579c3f375d314076cf6f258",
- "seal": "096e4776c9bd6025a5a3f208206bfc170d4170ed15f4d4acdc7963d4f971eb72",
- "movedBy": "GitLab#2361 (branch claude/sweep-2361-safe-action-population): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main f3237c3901's sources and with this branch's. detector:app-router gains one coverage-disclosure family, `M1 — next-safe-action Server Actions — scope` (24 to 25 families), with its one familyCoverage row (553 to 554), and exemption:coverage-notice:M1-M9 applies to it (6 to 7 families). Disclosure families 72 to 73; finding families, producers, calls, routes and venues did not move."
+ "sha256": "a50874a55bb63861bf6868102a5daf31d368a8fe850919bf486f7adf9da7fd65",
+ "registryProjectionSha256": "46c942359df6a49b6a860595040684f91fa02f8df3e9d581e473c3a90d76b722",
+ "seal": "d60282361bf63fa5b09c320cd2dd6a45bf8e1df8331cf0adff2613e9b64c02fb",
+ "movedBy": "GitLab#2214 (branch claude/sweep-2214-membership-reader): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main 0277440892's detector and registry sources and with this branch's. One family added: mechanical:structural-ast:prisma-tenant-scope gains the coverage-disclosure family of M1-ADMIN-FLAG-00, covered at the validate-calibration venue by the producer's existing corpus ids; disclosure families move 73 to 74 and finding families stay 438. The producer's other 2 families, and the 2 venues and 2 familyCoverage rows that name them, change only in the id pattern, which now lists that id. No producer, exemption or corpus id moved."
 }
