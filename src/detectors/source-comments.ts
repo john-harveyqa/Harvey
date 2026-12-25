@@ -11,7 +11,7 @@
 // a broken file can report a comment it does not hold.
 import ts from "typescript";
 
-export interface SourceComment {
+interface SourceComment {
   pos: number; // offset of the opening `//` or `/*`
   end: number;
   text: string;
