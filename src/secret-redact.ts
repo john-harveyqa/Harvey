@@ -2110,6 +2110,52 @@ function wideValueRanges(text: string): [number, number][] {
     const flag = match.index === 0 || /\s/.test(text[match.index - 1]!);
     if (mysql || (flag && passwordLike(token))) WIDE_SHORT_FLAG_HEAD.lastIndex = Math.max(match.index + 2, add(start, end));
   }
+  return ranges.concat(dottedPasswdRanges(text));
+}
+// GitLab #2100: a bare value assigned to a dotted key that ends in `passwd` or `pwd` (`db.passwd=...`, `a.b.pwd: ...`,
+// `db[0].passwd=...`, `-Ddb.passwd=...`). credentialValueHidden does not take the word after a `.` or `/`, so a shell error
+// that names a file (`cat: /etc/passwd: Permission denied`) stays readable, and quoted values are read above, all but words
+// after a colon (`a.pwd: "correct horse battery"`), which are read here as the bare word reads them. The value is read as
+// that rule reads one: to the next blank or quote, 8 or more characters, with a digit or a symbol, and an
+// absolute path after `pwd` is the working directory. Code assigns to such a key far more often than to a bare word, so a
+// reference to a variable (`${DB_PASSWD}`) and, after a blank, a property path or a call stay readable. The ranges join
+// wideValueRanges', so they only add to what the other rules hide. A key is read once, from its start, and a value holds
+// no later key unless it is hidden and passed, so the pass is linear.
+const DOTTED_HEAD = /(?<![\w.-])(?=([\w.-]+))\1(?:\\*["'`]\]?)?[^\S\n]*(?::?=(?![=>])|:(?![:=]))([^\S\n]*(?:\n[^\S\n]+)?)/g;
+const DOTTED_PASSWD_KEY = /\.(?!oldpwd$)[\w-]*(?:passwd|pwd)$/i;
+const VARIABLE_REFERENCE = /^(?:\$[A-Z_]+|\$\{[\w.]+\}|\$\([\w./-]*\)?|\{\{[\w.]+\}\}|<[A-Za-z_-]+>)[,;)\]}]*$/;
+const CODE_REFERENCE = /^(?:[$@][A-Za-z_]+|[A-Za-z_$]+(?=[[(.?:-]))(?:(?:\??\.|->|::)[A-Za-z_$]+|\[[\w$]*\]?)*(?:\([\w$.,&*[\]()>-]*)?$/;
+function dottedPasswdRanges(text: string): [number, number][] {
+  const ranges: [number, number][] = [];
+  if (!/passwd|pwd/i.test(text)) return ranges;
+  const run = /[^\s"']{8,}/y;
+  const quoted = /\\*(["'])(?![^\S\n]*[,;)\]}+])((?:(?!\1)[^\n\\]){8,})/y;
+  DOTTED_HEAD.lastIndex = 0;
+  for (let match = DOTTED_HEAD.exec(text); match; match = DOTTED_HEAD.exec(text)) {
+    const [, key, gap] = match as unknown as [string, string, string];
+    if (!DOTTED_PASSWD_KEY.test(key)) continue;
+    // A name with nothing in front of its dot is a hidden file's (`~/.passwd: ...`), unless an index or a call is (`db[0].passwd`).
+    if (/^\.+[^.]*$/.test(key) && /^[\s/\\]?$/.test(text[match.index - 1] ?? "")) continue;
+    const start = DOTTED_HEAD.lastIndex;
+    if (text.startsWith("[REDACTED", start) || (/pwd$/i.test(key) && /[/~]/.test(text[start] ?? ""))) continue;
+    quoted.lastIndex = start;
+    const words = quoted.exec(text)?.[2];
+    if (words !== undefined) {
+      ranges.push([quoted.lastIndex - words.length, quoted.lastIndex]);
+      DOTTED_HEAD.lastIndex = quoted.lastIndex;
+      continue;
+    }
+    run.lastIndex = start;
+    const value = run.exec(text)?.[0];
+    if (value === undefined) continue;
+    // After a blank the value can be the word of a sentence or a statement, with its punctuation.
+    const word = gap === "" ? value : value.replace(/[.,;:)\]}]{1,8}$/, "");
+    if (!/[^A-Za-z-]/.test(word) || VARIABLE_REFERENCE.test(value) || (gap !== "" && CODE_REFERENCE.test(word))) continue;
+    // On the next line, another key is not this one's value.
+    if (gap.includes("\n") && /^[\w.-]+[:=]/.test(value)) continue;
+    ranges.push([start, run.lastIndex]);
+    DOTTED_HEAD.lastIndex = run.lastIndex;
+  }
   return ranges;
 }
 const withCookies = (text: string): [number, number][] => wideValueRanges(text).concat(cookieHeaderRanges(text).ranges);
