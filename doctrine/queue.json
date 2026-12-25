@@ -5496,5 +5496,16 @@
     "approvedAt": "2026-12-24",
     "appliedAt": "2026-12-24",
     "appliedHash": "e06167b000e02c30e25f69a3131410f5779fd34668678634589ee748fe7525f7"
+  },
+  {
+    "id": "DD-0347",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "SARIF fingerprints use the version-2 semantic/occurrence identities.",
+    "recommended": "SARIF fingerprints use the version-3 semantic/occurrence identities.",
+    "claim": "Finding identity is version 3 since GitHub PR 316; the runbook still says version 2",
+    "provenance": "MEASURED 2026-12-25: FINDING_IDENTITY_VERSION = 3 in src/audit-diff.ts; src/sarif.ts builds the fingerprint keys from it",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-25",
+    "status": "proposed"
   }
 ]
