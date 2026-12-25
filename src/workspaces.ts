@@ -857,6 +857,7 @@ export function discoverWorkspaceInventory(repoRoot: string): WorkspaceInventory
 }
 
 export function collectWorkspaceManifests(repoRoot: string): WorkspaceScope {
-  const { inventory, records, ...found } = discoverWorkspaceRecords(repoRoot);
-  return { manifests: records.map((record) => record.manifest), source: inventory.declarationSource, ...found };
+  // Each field is written by name: the finding-text guard follows a value by its write, which a spread hides.
+  const { inventory, records, unresolvedGlobs, unreadable, declarationUnread, treeSearch } = discoverWorkspaceRecords(repoRoot);
+  return { manifests: records.map((record) => record.manifest), source: inventory.declarationSource, unresolvedGlobs, unreadable, declarationUnread, treeSearch };
 }

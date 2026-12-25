@@ -2186,8 +2186,8 @@ export function licenseScope(dir: string, judgeEmpty = true): LicenseScope {
       source: workspace.source,
       unresolvedGlobs: workspace.unresolvedGlobs,
       unreadable: workspace.unreadable,
-      ...(workspace.declarationUnread ? { declarationUnread: workspace.declarationUnread } : {}),
-      ...(workspace.treeSearch ? { treeSearch: workspace.treeSearch } : {}),
+      declarationUnread: workspace.declarationUnread,
+      treeSearch: workspace.treeSearch,
     },
   };
 }
