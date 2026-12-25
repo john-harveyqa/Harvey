@@ -101,7 +101,7 @@ const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandb
   "src/client-app-run.ts#runClientStep": { runs: "the target's npm build (both stand-ups and Lighthouse) and its Prisma CLI through npx (the Prisma stand-up), in the copy Harvey made for the run", grants: "the stand-ups' app values (the disposable stack's URLs and keys or database URL, NEXTAUTH_SECRET, .env.example placeholders, a forced custom-auth secret), PORT, HOSTNAME, CI; for the Prisma CLI the database URL in every datasource name and its package cache", sandbox: "seatbelt" },
   "src/client-app-run.ts#startClientApp": { runs: "the target's start script, `next start` or `vite preview` (both stand-ups and Lighthouse), in the copy Harvey made for the run", grants: "the stand-ups' app values, PORT, HOSTNAME, CI; nothing for Lighthouse", sandbox: "seatbelt" },
   "src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>": { runs: "the target's package manager and install (lifecycle scripts), in the clone Harvey made", grants: "the caller's preparation environment cut to the allowlist, Harvey's NODE_OPTIONS preload and HARVEY_MANAGER_TRACE", sandbox: "seatbelt" },
-  "src/cli/quality-scan.ts#execKnip": { runs: "knip, which evaluates the client's configuration files (GitLab #2349)", grants: "knipChildEnv: its own PATH, HOME and TMPDIR, the locale", sandbox: "seatbelt" },
+  "src/cli/quality-scan.ts#execKnip": { runs: "knip, which evaluates the client's configuration files (GitLab #2349)", grants: "knipChildEnv: its own PATH, HOME and TMPDIR, the locale, the loader cache setting", sandbox: "seatbelt" },
 };
 
 const CLIENT_PROGRAMS = new Set(["npm", "npx", "node", "yarn", "bun", "corepack", "pnpm"]);
