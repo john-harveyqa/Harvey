@@ -1344,13 +1344,8 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
   "src/scan/external-corpus.ts": [
     "//     — all-rights-reserved by default, so its source cannot be copied into this repo at all.",
     "// WHOLE — a minimal extract cannot reproduce a 5.27%-of-52,165-lines duplication figure. The",
-    "// routes every pass/fail line through this so \"20%\" can't appear without \"over lib/server-common.ts\".",
-    "// the real match rule that keeps them apart (a shared \"M5 \" prefix can't distinguish them).",
-    "// BY DESIGN (#267's non-grading ruling), so `counted` here can't mean \"non-Info count\" the way",
-    "// classifyMigrationSql cannot read one — it parses CREATE TABLE SQL. #758 shipped the Prisma",
     "// against packages/utils's own spec after install: `Cannot find module",
     "// narrower blocker than the old \"can't install at all\" — the install now works, and the",
-    "// as 0 on every target forever, making the drift check permanently unable to fail. Every match",
   ],
   "src/scan/fixture-drift-contracts.ts": [
     "// field-reads were verified against. A drift check run against a different version cannot vouch for",

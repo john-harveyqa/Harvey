@@ -154,7 +154,6 @@ const REVIEWED_NAMES: Review = {
   "src/scan/calibration/m5-polyglot-quality.entries.ts": { count: 4, reason: `calibration fixture paths (python-positive.py, python-negative.py) and labels the M5 detectors read as text; ${DATA}` },
   "src/scan/calibration/m8-vacuous-polyglot.entries.ts": { count: 2, reason: `calibration fixture paths (test_vacuous.py, test_controls.py) the M8 detector reads as text; ${DATA}` },
   "src/scan/compose-config.ts": { count: 1, reason: `the official \`python\` container image name in the list of images whose build sets no USER (GitLab #3102); ${DATA}` },
-  "src/scan/external-corpus.ts": { count: 1, reason: `a corpus baseline note; ${DATA}` },
   "src/scan/fixture-drift-contracts.ts": { count: 1, reason: `a drift failure hint naming seed.py; ${DATA}` },
   "src/scan/semgrep-pin.ts": { count: 2, reason: "the remediation text printed for the operator to run by hand (`python3 -m venv ...`, `.../bin/pip install semgrep==...`) when the pinned Semgrep is missing; Harvey does not run it" },
   "src/supported-stacks.ts": { count: 1, reason: `the language id \`python\` that keys the public site's Python row to src/detectors/load-sources.ts; ${DATA}` },

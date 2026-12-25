@@ -202,11 +202,11 @@ const EXTERNAL_MECHANICAL_PRODUCER_OWNERS: Readonly<Record<string, ExternalMecha
   ["src/scan/import-graph-scope.ts#importGraphNotAssessedRows", {
     bridgeFile: "src/scan/import-graph-scope.ts", bridgeExport: "importGraphNotAssessedRows", runnerFile: "src/cli/static-detect.ts", selfBridge: true,
   }],
-  ["src/scan/external-corpus.ts#m10FindingsFromSchema", {
-    bridgeFile: "src/scan/external-corpus.ts", bridgeExport: "m10FindingsFromSchema", runnerFile: "src/cli/corpus-drift.ts", selfBridge: true,
+  ["src/scan/corpus-module-classification.ts#m10FindingsFromSchema", {
+    bridgeFile: "src/scan/corpus-module-classification.ts", bridgeExport: "m10FindingsFromSchema", runnerFile: "src/cli/corpus-drift.ts", selfBridge: true,
   }],
-  ["src/scan/external-corpus.ts#m10FindingsFromPrismaSchema", {
-    bridgeFile: "src/scan/external-corpus.ts", bridgeExport: "m10FindingsFromPrismaSchema", runnerFile: "src/cli/corpus-drift.ts", selfBridge: true,
+  ["src/scan/corpus-module-classification.ts#m10FindingsFromPrismaSchema", {
+    bridgeFile: "src/scan/corpus-module-classification.ts", bridgeExport: "m10FindingsFromPrismaSchema", runnerFile: "src/cli/corpus-drift.ts", selfBridge: true,
   }],
   ["src/scan/prisma-schema-perf.ts#scanPrismaSchemaPerf", {
     bridgeFile: "src/scan/prisma-schema-perf.ts", bridgeExport: "scanPrismaSchemaPerf", runnerFile: "src/cli/static-detect.ts", selfBridge: true,
