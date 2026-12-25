@@ -855,13 +855,53 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "a flag written over by a pattern": gate(deny(`${listed} && !isAdmin`, "let { isAdmin } = ctx.session.user; ({ isAdmin } = input);")),
       "a ctx declared again in a block": gate(`${P3} { const { body: { ctx } } = input; if (${listed} && !${FLAG}) ${T3}; } ${E3}`),
     };
-    both(reports, rows({
+    // Fix round 3 (346-S3-1): a default, a name of another scope, and a parameter written to.
+    const OPTS = "async (opts) => { const { input, next } = opts;";
+    const named = (head: string, pre: string, flag: string) => ({
+      inline: `${head} ${pre} if (${listed} && !${flag}) ${T3}; ${E3}`,
+      "through a const": `${head} ${pre} const denied = ${listed} && !${flag}; if (denied) ${T3}; ${E3}`,
+      "member-or-flag": `${head} ${pre} const allowed = ${MEMBER} || ${flag}; if (!allowed) ${T3}; ${E3}`,
+    });
+    const flags = (all: Record<string, [string, string, string]>) => Object.fromEntries(Object.entries(all).flatMap(([name, [head, pre, flag]]) => Object.entries(named(head, pre, flag)).map(([how, mw]) => [`${name}, ${how}`, gate(mw)])));
+    const LATE = "const { ctx } = opts;";
+    Object.assign(reports, flags({
+      "a flag defaulted from the input": [P3, "const { isAdmin = input.isAdmin } = ctx.session.user;", "isAdmin"],
+      "a flag defaulted to true": [P3, "const { isAdmin = true } = ctx.session.user;", "isAdmin"],
+      "a renamed flag defaulted from the input": [P3, "const { isAdmin: root = input.isAdmin } = ctx.session.user;", "root"],
+      "a user defaulted from the input": [P3, "const { user = input.user } = ctx.session;", "user.isAdmin"],
+      "a session defaulted from the input": [P3, "const { session = input.session } = ctx;", "session.user.isAdmin"],
+      "a ctx defaulted from the input": ["async (opts) => {", "const { input, next } = opts; const { ctx = opts.input.ctx } = opts;", FLAG],
+      "a parameter ctx defaulted": ["async ({ input, next, ctx = input.ctx }) => {", "", FLAG],
+      "a flag of the parameter pattern, declared again in a block": ["async ({ ctx, input, input: { isAdmin }, next }) => {", "{ const { isAdmin } = ctx.session.user; log(isAdmin); }", "isAdmin"],
+      "a user of the parameter pattern, declared again in a function": ["async ({ ctx, input, input: { user }, next }) => {", "const f = () => { const { user } = ctx.session; return user; };", "user.isAdmin"],
+      "a flag declared only in a block": [P3, "{ const { isAdmin } = ctx.session.user; log(isAdmin); }", "isAdmin"],
+      "a flag declared only in a function": [P3, "const f = () => { var isAdmin = ctx.session.user.isAdmin; return isAdmin; };", "isAdmin"],
+      "a flag declared only in a loop": [P3, "for (const { isAdmin } = ctx.session.user; ; ) break;", "isAdmin"],
+      "opts.ctx written through an alias": [OPTS, `const o = opts; o.ctx = input.ctx; ${LATE}`, FLAG],
+      "opts.ctx written through an alias of an alias": [OPTS, `const o = opts as any; let p; p = o; p["ctx"] = input.ctx; ${LATE}`, FLAG],
+      "opts.ctx written through an object that holds it": [OPTS, `const box = { opts }; box.opts.ctx = input.ctx; ${LATE}`, FLAG],
+      "opts.ctx written through a pattern's alias": [OPTS, `const [o] = [opts]; o.ctx = input.ctx; ${LATE}`, FLAG],
+      "Object.assign on opts": [OPTS, `Object.assign(opts, input.extra); ${LATE}`, FLAG],
+      "Object.assign on an alias, opts.ctx read": [OPTS, "const o = opts; Object.assign(o, { ctx: input.ctx });", "opts.ctx.session.user.isAdmin"],
+      "opts re-assigned by an array pattern": [OPTS, `[opts] = [input.opts]; ${LATE}`, FLAG],
+      "opts re-assigned by an object pattern": [OPTS, `({ opts } = input); ${LATE}`, FLAG],
+    }));
+    Object.assign(reports, { "a flag of the parameter pattern, declared again by a later var": gate(`async ({ ctx, input, input: { isAdmin }, next }) => { if (${listed} && !isAdmin) ${T3}; var { isAdmin } = ctx.session.user; ${E3}`) });
+    const clears = flags({
+      "a flag defaulted to false": [P3, "const { isAdmin = false } = ctx.session.user;", "isAdmin"],
+      "a renamed flag defaulted to null": [P3, "const { isAdmin: root = null } = ctx.session.user;", "root"],
+      "a user defaulted to undefined": [P3, "const { user = undefined } = ctx.session;", "user.isAdmin"],
+      "a flag, user and session with no default": [P3, "const { session } = ctx; const { user } = session; const { isAdmin } = user;", "isAdmin"],
+      "an alias of opts only read": [OPTS, `const o = opts; log(o.path); ${LATE}`, FLAG],
+      "Object.assign on another object": [OPTS, `Object.assign(log, { path: opts.path }); ${LATE}`, FLAG],
+    });
+    both(reports, { ...clears, "a flag declared in the block that reads it": gate(`${P3} { const { isAdmin } = ctx.session.user; if (${listed} && !isAdmin) ${T3}; } ${E3}`), ...rows({
       "the parameter's own ctx": [P3, ""],
       "a const of opts.ctx": ["async (opts) => { const { input, next } = opts;", "const ctx = opts.ctx;"],
       "a ctx destructured from opts": ["async (opts) => {", "const { ctx, input, next } = opts;"],
       "a write to another object's ctx": [P3, "log.ctx = input.note; seen[input.projectId] = true;"],
       "a const of rest.ctx": ["async ({ input, next, ...rest }) => {", "const ctx = rest.ctx;"],
-    }));
+    }) });
     for (const [name, files] of Object.entries(reports)) expect.soft(run(files).filter((f) => f.id === ADMIN_ROW), name).toEqual([]);
   });
 

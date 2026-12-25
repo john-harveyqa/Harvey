@@ -1247,23 +1247,55 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     inits.set(name, null);
     firsts.set(name, null);
   }
-  // Each name the body declares, counted, and the names (and whether its parameter's `.ctx`) it writes to, a
-  // destructuring assignment and a loop included. Read for the administrator exception only (346-S2-1).
+  // Each name the body declares, counted, with where the declaration is visible, and the names (and whether
+  // its parameter's `.ctx`) it writes to: a destructuring assignment, a loop and a default other than
+  // false, null or undefined included. Read for the administrator exception only (346-S2-1, 346-S3-1).
   const declared = new Map<string, number>();
+  const visibleIn = new Map<string, ts.Node>();
   const rewritten = new Set<string>();
   let ctxRewritten = false;
-  const declare = (b: ts.BindingName): void => {
-    if (ts.isIdentifier(b)) declared.set(b.text, (declared.get(b.text) ?? 0) + 1);
-    else for (const el of b.elements) if (!ts.isOmittedExpression(el)) {
-      declare(el.name);
-      if (el.propertyName && !ts.isIdentifier(el.propertyName) && ts.isIdentifier(el.name)) rewritten.add(el.name.text);
+  // The names that hold the middleware's whole parameter: its own, and each one given it or an object of it.
+  const holders = new Set<string>();
+  const holds = (e0: ts.Expression): boolean => {
+    const e = unwrap(e0);
+    if (ts.isIdentifier(e)) return holders.has(e.text);
+    if (ts.isConditionalExpression(e)) return holds(e.whenTrue) || holds(e.whenFalse);
+    if (ts.isBinaryExpression(e)) return holds(e.left) || holds(e.right);
+    if (ts.isArrayLiteralExpression(e)) return e.elements.some(holds);
+    return ts.isObjectLiteralExpression(e) && e.properties.some((p) => (ts.isPropertyAssignment(p) ? holds(p.initializer) : ts.isShorthandPropertyAssignment(p) && holders.has(p.name.text)));
+  };
+  const holderOf = (e0: ts.Expression): boolean => {
+    const e = unwrap(e0);
+    return ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) ? holderOf(e.expression) : ts.isIdentifier(e) && holders.has(e.text);
+  };
+  const visitHolders = (n: ts.Node): void => {
+    const add = (x: ts.Node): void => {
+      if (ts.isIdentifier(x)) holders.add(x.text);
+      ts.forEachChild(x, add);
+    };
+    const [to, value] = ts.isVariableDeclaration(n) ? [n.name, n.initializer] : ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind) ? [n.left, n.right] : [];
+    // `const { ctx } = opts` takes members of the parameter, not the parameter.
+    if (to && value && holds(value) && (ts.isIdentifier(to) || !ts.isIdentifier(unwrap(value)))) add(to);
+    ts.forEachChild(n, visitHolders);
+  };
+  const harmlessDefault = (e0: ts.Expression): boolean => {
+    const e = unwrap(e0);
+    return e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === "undefined");
+  };
+  const declare = (b: ts.BindingName, scope?: ts.Node): void => {
+    if (ts.isIdentifier(b)) {
+      declared.set(b.text, (declared.get(b.text) ?? 0) + 1);
+      if (scope) visibleIn.set(b.text, scope);
+    } else for (const el of b.elements) if (!ts.isOmittedExpression(el)) {
+      declare(el.name, scope);
+      if (ts.isIdentifier(el.name) && ((el.propertyName && !ts.isIdentifier(el.propertyName)) || (el.initializer && !harmlessDefault(el.initializer)))) rewritten.add(el.name.text);
     }
   };
   const rewrite = (target: ts.Expression): void => {
     const x = unwrap(target);
     if (ts.isIdentifier(x)) rewritten.add(x.text);
-    else if (ts.isPropertyAccessExpression(x)) ctxRewritten ||= whole.has(unwrap(x.expression).getText()) && x.name.text === "ctx";
-    else if (ts.isElementAccessExpression(x)) ctxRewritten ||= whole.has(unwrap(x.expression).getText()) && (!ts.isStringLiteralLike(x.argumentExpression) || x.argumentExpression.text === "ctx");
+    else if (ts.isPropertyAccessExpression(x)) ctxRewritten ||= holderOf(x.expression) && x.name.text === "ctx";
+    else if (ts.isElementAccessExpression(x)) ctxRewritten ||= ts.isStringLiteralLike(x.argumentExpression) ? holderOf(x.expression) && x.argumentExpression.text === "ctx" : holds(x.expression);
     else if (ts.isBinaryExpression(x)) rewrite(x.left);
     else if (ts.isSpreadElement(x)) rewrite(x.expression);
     else if (ts.isArrayLiteralExpression(x)) x.elements.forEach(rewrite);
@@ -1274,7 +1306,14 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     }
   };
   const visitWrites = (n: ts.Node): void => {
-    if (ts.isVariableDeclaration(n)) declare(n.name);
+    if (ts.isVariableDeclaration(n)) {
+      const block = (ts.getCombinedNodeFlags(n) & ts.NodeFlags.BlockScoped) !== 0;
+      let scope: ts.Node = n.parent;
+      while (scope !== fn && !ts.isFunctionLike(scope) && !(block && (ts.isBlock(scope) || ts.isCaseBlock(scope) || ts.isIterationStatement(scope, false)))) scope = scope.parent;
+      declare(n.name, scope);
+    }
+    // `Object.assign(opts, …)` and the like write to their first argument.
+    if (ts.isCallExpression(n) && n.arguments[0] && /^(?:Object\.(?:assign|definePropert(?:y|ies)|setPrototypeOf)|Reflect\.(?:set|defineProperty))$/.test(n.expression.getText())) ctxRewritten ||= holds(n.arguments[0]);
     if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) && n.name) declare(n.name);
     if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind)) rewrite(n.left);
     if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) rewrite(n.initializer);
@@ -1293,7 +1332,20 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
       if (el.propertyName) renamed.add(el.name.text);
     }
   }
-  if (!helper) visitWrites(body);
+  const parameterNames = new Set<string>();
+  if (!helper) {
+    const bind = (b: ts.BindingName): void => {
+      if (ts.isIdentifier(b)) parameterNames.add(b.text);
+      else for (const el of b.elements) if (!ts.isOmittedExpression(el)) bind(el.name);
+    };
+    for (const p of fn.parameters) bind(p.name);
+    for (const name of whole) holders.add(name);
+    for (let size = 0; size !== holders.size; ) {
+      size = holders.size;
+      visitHolders(body);
+    }
+    visitWrites(body);
+  }
   // A helper's parameters as slots: `0`, or `0.userId` for a `{ userId }` of the first.
   const slots = new Map<string, string>();
   if (helper) fn.parameters.forEach((p, i) => {
@@ -1826,20 +1878,31 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     }
     return (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) || booleanArgument(e) !== undefined;
   };
-  // The one binding of a name the body declares once and never writes to again.
-  const onlyBinding = (e: ts.Expression): { init: ts.Expression; prop?: string } | undefined => (ts.isIdentifier(e) && !shadowed(e) && declared.get(e.text) === 1 && !rewritten.has(e.text) ? (inits.get(e.text) ?? undefined) : undefined);
+  // The one binding of a name the body declares once, where that declaration is visible, and never writes to
+  // again; no name the parameter's own pattern also binds.
+  const onlyBinding = (e: ts.Expression): { init: ts.Expression; prop?: string } | undefined => {
+    if (!ts.isIdentifier(e) || shadowed(e) || declared.get(e.text) !== 1 || rewritten.has(e.text) || parameterNames.has(e.text)) return undefined;
+    const scope = visibleIn.get(e.text);
+    for (let p: ts.Node = e; p !== fn; p = p.parent) if (p === scope) return inits.get(e.text) ?? undefined;
+    return scope === fn ? (inits.get(e.text) ?? undefined) : undefined;
+  };
   // The server's context where the administrator exception trusts it (346-S2-1), stricter than isCtx: an
   // un-renamed `{ ctx }` of the middleware's own parameter, `opts.ctx`, or a const of that. Never a ctx
   // the body builds, takes out of another object or writes to.
-  const ctxElement = fn.parameters.some((p) => ts.isObjectBindingPattern(p.name) && p.name.elements.some((el) => !el.propertyName && !el.dotDotDotToken && ts.isIdentifier(el.name) && el.name.text === "ctx"));
+  const ctxElement = fn.parameters.some((p) => ts.isObjectBindingPattern(p.name) && p.name.elements.some((el) => !el.propertyName && !el.dotDotDotToken && ts.isIdentifier(el.name) && el.name.text === "ctx" && (!el.initializer || harmlessDefault(el.initializer))));
+  // A name of the whole parameter that the body never writes to or declares again.
+  const isUntouched = (e0: ts.Expression): boolean => {
+    const e = unwrap(e0);
+    return ts.isIdentifier(e) && !rewritten.has(e.text) && !declared.has(e.text);
+  };
   const isServerCtx = (e0: ts.Expression, depth = 0): boolean => {
     const e = unwrap(e0);
     if (ctxRewritten || depth > 6) return false;
-    if (ts.isPropertyAccessExpression(e)) return isCtx(e) && !rewritten.has((unwrap(e.expression) as ts.Identifier).text) && !declared.has((unwrap(e.expression) as ts.Identifier).text);
+    if (ts.isPropertyAccessExpression(e)) return isCtx(e) && isUntouched(e.expression);
     if (!ts.isIdentifier(e) || shadowed(e)) return false;
     if (!declared.has(e.text)) return e.text === "ctx" && ctxElement && !rewritten.has("ctx");
     const b = onlyBinding(e);
-    return b !== undefined && isCtx(e) && (b.prop !== undefined || isServerCtx(b.init, depth + 1));
+    return b !== undefined && isCtx(e) && (b.prop !== undefined ? isUntouched(b.init) : isServerCtx(b.init, depth + 1));
   };
   const isCallerUser = (e0: ts.Expression, depth = 0): boolean => {
     const e = unwrap(e0);
