@@ -12,7 +12,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeDependencyUrlInput, quotedDeclaration, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
-import { printedTreeName } from "../audit-coverage.js";
+import { printedTreeName } from "../client-path-text.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";

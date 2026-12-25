@@ -425,8 +425,8 @@ interface UndeclaredPackages {
   searchGaps?: SearchGaps;
 }
 
-// GitLab#3554: the targets of an unread declaration. It goes on past a folder it cannot read, and takes a linked package
-// that the walk itself would never reach because it sits in a dependency folder.
+// GitLab#3554: the targets of an unread declaration, with the packages a link in the source tree names inside a
+// dependency folder.
 function searchPackageTree(repoRoot: string): { dirs: string[]; gaps: SearchGaps } {
   const search = (skipFolders: string[]) => findEntriesNamed(repoRoot, ["package.json"], { skipFolders, keepGoing: true });
   const everywhere = search(NEVER_SEARCHED_DIRS);
@@ -439,7 +439,7 @@ function searchPackageTree(repoRoot: string): { dirs: string[]; gaps: SearchGaps
   return { dirs: [...dirs].sort(), gaps: { skipped: [...new Set(walks.flatMap((walk) => walk.skipped))].sort(), stopped: everywhere.stopped } };
 }
 
-/** What a tree search of `repoRoot` cannot read; nothing when its declaration is read. A scan of a copy asks the original. */
+/** The gaps of a tree search of `repoRoot`; undefined when its declaration is read. Asked of the target, not a scan's copy. */
 export function treeSearchGaps(repoRoot: string): SearchGaps | undefined {
   return parseWorkspaceGlobs(resolve(repoRoot)).treeSearch ? searchPackageTree(resolve(repoRoot)).gaps : undefined;
 }
