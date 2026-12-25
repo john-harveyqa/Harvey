@@ -236,6 +236,23 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     }
   });
 
+  // 310-R1-2 / 310-S1-1 — a receiver whose path ends with another receiver's whole path is judged as its own route.
+  it("a webhook receiver whose path ends with another receiver's path keeps its own id and withholding", async () => {
+    realModes = ["webhook-replay"];
+    const held = "dummy-anon-key";
+    const names = ["hook", `zz/${held}/api/hook`, "zz/x\u202Eexe/api/hook"];
+    const receiver = 'export async function POST(request) { request.headers.get("stripe-signature"); return Response.json({}); }\n';
+    const tree = linkedTree({
+      "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }),
+      ...Object.fromEntries(names.map((name) => [`app/api/${name}/route.ts`, receiver])),
+      "supabase/schema.sql": SCHEMA,
+    });
+    const evidence = evidenceOf(await deliver(tree, false, [held, "\u202E"]), "M2-WEBHOOK-REPLAY-COVERAGE");
+    const ids = [...evidence.matchAll(/WEBHOOK-REPLAY:([\w-]+)=/g)].map((match) => match[1]);
+    expect(ids.sort()).toEqual(["api-hook", "api-zz-x_exe-api-hook", "withheld-route-1"]);
+    expect(evidence).toContain("Route discovery found http://127.0.0.1:3000/api/zz/x%E2%80%AEexe/api/hook, but");
+  });
+
   // GitLab #3472 — a PostgREST stand-in on loopback answers every request of the real explore probe with a refusal that
   // names the audited folder, the way a server error can. The probe quotes it into its findings.
   async function refusingApi(message: string): Promise<() => void> {
@@ -252,6 +269,8 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     ["before a sentence's period and as a file URL", (target: string) => `not in ${target}. See ${pathToFileURL(join(target, "a.sql")).href}`, "not in <target>. See <target>/a.sql"],
     // The probe cuts the answer it quotes; a cut inside the path must not leave its first half.
     ["where the quote's cut falls inside the path", (target: string) => `${"the statement could not be completed ".repeat(3)}while reading ${join(target, "supabase", "schema.sql")}`, "while reading …"],
+    // 310-R1-1 — a closing tag or a spaced slash is no folder: the cut keeps what stands before the limit.
+    ["beside markup and a spaced slash", (target: string) => `<p>Denied</p> / second half ${"of a long answer ".repeat(10)}in ${target}`, "<p>Denied</p> / second half of a long answer of a long answer"],
   ])("a server answer naming the audited folder %s", async (_shape, message, delivered) => {
     const tree = linkedTree({ ...app("", {}), "supabase/schema.sql": SCHEMA }, `${MARKER} linked`);
     const stop = await refusingApi(message(tree.target));

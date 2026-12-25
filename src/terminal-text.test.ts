@@ -1,10 +1,11 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import type { Finding } from "./findings.js";
 import { readRecursiveSafe } from "./fs-walk.js";
-import { childOutputExcerpt, clientPathExcerpt, cutQuote, pathSpellings, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
+import { childOutputExcerpt, clientPathExcerpt, cutQuote, pathSpellings, relativizeFindingProse, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
 
 // GitLab #1723: the run-audit "emits readiness from the same app inventory" control compares the M3 reason of two
 // separate real runs. Their capture directories are different mkdtemp names and only the retaining run numbers its
@@ -275,9 +276,15 @@ describe("a folder in a quoted answer (GitLab #3472)", () => {
     expect(relativizeRunPaths("file:///srv/my%20app/a.ts file:///etc/passwd", "/srv/my app")).toBe("<target>/a.ts file:///etc/passwd");
   });
 
-  it("is not left half-written by a cut, and a short or path-free quote is unchanged", () => {
-    expect(cutQuote("cannot open /srv/operator/app/file", 20)).toBe("cannot open …");
+  const delivered = (evidence: string): string => relativizeFindingProse([{ title: "t", evidence, impact: "i" } as Finding], "/srv/operator/app", "/srv/operator")[0]!.evidence;
+
+  it("is not left half-written by a cut: the split piece of a known folder is dropped", () => {
     expect(cutQuote("cannot open /srv/a", 20)).toBe("cannot open /srv/a");
-    expect(cutQuote("GET http://127.0.0.1/api answered", 24)).toBe("GET http://127.0.0.1/api…");
+    expect(delivered(cutQuote("cannot open /srv/operator/app/file", 20))).toBe("cannot open …");
+    expect(delivered(`(a /srv/operator/app…) (b file:///srv/oper…) (c ${homedir().slice(0, -1)}…)`)).toContain("(a …) (b …) (c ");
+  });
+
+  it("leaves a cut that split no known folder as quoted: markup, a spaced slash, a URL", () => {
+    for (const quote of ["<p>a</p> / b </t…", "either / or /s…", "GET http://127.0.0.1/srv/oper…", "see /srv/other/pa…", "in /sr…"]) expect(delivered(quote)).toBe(quote);
   });
 });
