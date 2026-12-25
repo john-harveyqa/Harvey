@@ -188,6 +188,14 @@ export function checkVitalsContract(report: VitalsReport & { _gitScopeSanity?: G
       }
     }
   }
+  const trends = report.trends;
+  if (trends) {
+    if (!isNum(trends.previous_overall) || !isNum(trends.overall_delta) || !isNum(trends.days_since)) v.push("trends is missing previous_overall/overall_delta/days_since(number), which the health-trend finding prints");
+    if (!Array.isArray(trends.degrading)) v.push("trends.degrading is not an array, and it decides whether the health-trend finding fires");
+    else for (const [i, f] of trends.degrading.entries()) {
+      if (!isStr(f.file_path) || !isNum(f.previous) || !isNum(f.current) || !isNum(f.delta)) v.push(`trends.degrading[${i}] is missing file_path(string)/previous/current/delta(number)`);
+    }
+  }
   return v;
 }
 
