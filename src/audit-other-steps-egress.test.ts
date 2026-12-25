@@ -20,7 +20,16 @@ writeFileSync(join(target, "src", "a.ts"), "export const a = 1;\n");
 
 const passes = join(scratch, "artifacts");
 mkdirSync(passes);
-writeFileSync(join(passes, "M1.pass.json"), JSON.stringify({ module: "M1", target: realpathSync(target), pass: "semantic", generatedAt: new Date().toISOString(), findings: [] }));
+const passRecord = (module: string, pass: string, ageDays = 0): string => JSON.stringify({ module, target: realpathSync(target), pass, generatedAt: new Date(Date.now() - ageDays * 86_400_000).toISOString(), findings: [] });
+writeFileSync(join(passes, "M1.pass.json"), passRecord("M1", "semantic"));
+
+/** A folder of recorded pass files, one per module named. */
+function artifacts(name: string, files: Record<string, string>): string {
+  const dir = join(scratch, name);
+  mkdirSync(dir);
+  for (const [module, text] of Object.entries(files)) writeFileSync(join(dir, `${module}.pass.json`), text);
+  return dir;
+}
 
 async function deliver(over: Partial<RunContext>): Promise<{ evidence: string | undefined; started: string[]; retained: ProbeReport[] }> {
   const started: string[] = [];
@@ -47,9 +56,14 @@ describe("the paid document's account of the steps outside the automated code sc
   it("names each step the run started that can send data, and the recorded AI review", async () => {
     const { evidence, started, retained } = await deliver({ env: { connected: true, dynamic: false, llm: true }, supabaseRef: "abcdefghijklmnopqrst", allowTargetInstall: true, artifactsDir: passes });
     expect(started).toEqual(expect.arrayContaining(["quick-scan", "mutation-scan", "perf-scan", "pii-classify"]));
-    expect(evidence).toContain("started with permission to install packages into a copy of your project");
-    expect(evidence).toContain("started for 1 Supabase project. It asks Supabase (api.supabase.com)");
-    expect(evidence).toContain("started to read your live database");
+    expect(evidence).toContain("started with permission to install packages.");
+    expect(evidence).toContain("install scripts, which can contact other servers and send what they can read");
+    expect(evidence).not.toContain("copy of your project");
+    expect(evidence).toContain("started for 1 Supabase project. If a Supabase access token was available to it, it asks Supabase (api.supabase.com)");
+    // No token and no database address were given to this run, so neither is stated as held.
+    expect(evidence).toContain("If a Supabase access token was available to it");
+    expect(evidence).toContain("where none was supplied, to the database driver's default address");
+    expect(evidence).not.toContain("supplied for this audit");
     expect(evidence).toContain("recorded pass: semantic");
     expect(evidence).toContain("An AI review sends the source code it reads");
     expect(evidence).toContain("The automated code scan was started, did not finish");
@@ -65,6 +79,38 @@ describe("the paid document's account of the steps outside the automated code sc
     expect(evidence).not.toContain("Supabase");
     expect(evidence).not.toContain("database");
     expect(evidence).not.toContain("AI review");
+  });
+
+  it("says a fresh pass the report then refused to use was given, never that it was added", async () => {
+    // M1's scan is stood in, so its population is not established and the M1 row refuses the semantic pass.
+    const { evidence, retained } = await deliver({ artifactsDir: passes });
+    expect(retained.map((r) => ("reason" in r ? r.reason : "")).join(" ")).toContain("found and NOT used");
+    expect(evidence).toContain("was given recorded results of work done outside it (recorded pass: semantic)");
+    expect(evidence).not.toContain("were added");
+  });
+
+  it("names a stale pass as supplied and not accepted, when it is all the run was given", async () => {
+    const { evidence } = await deliver({ exec: async () => ({ ok: true, output: "" }), artifactsDir: artifacts("stale", { M1: passRecord("M1", "semantic", 31) }) });
+    expect(evidence).toContain("did not accept as evidence (recorded pass: semantic)");
+    expect(evidence).toContain("An AI review sends the source code it reads");
+    expect(evidence).not.toContain("results of work done outside it");
+  });
+
+  it("says a refused file it cannot read a pass from is not named", async () => {
+    const { evidence } = await deliver({ exec: async () => ({ ok: true, output: "" }), artifactsDir: artifacts("broken", { M1: "[]" }) });
+    expect(evidence).toContain("no pass was read out of it");
+  });
+
+  it("makes no definite AI claim for a maintainability verdict", async () => {
+    const { evidence } = await deliver({ artifactsDir: artifacts("verdict", { M6: passRecord("M6", "verdict") }) });
+    expect(evidence).toContain("may have been made by a person or by an AI model");
+    expect(evidence).not.toContain("which company or which files");
+  });
+
+  it("writes the audited folder in a pass name as <target>", async () => {
+    const { evidence } = await deliver({ artifactsDir: artifacts("named", { M1: passRecord("M1", `review of ${realpathSync(target)}/src`) }) });
+    expect(evidence).toContain("review of <target>/src");
+    expect(evidence).not.toContain(scratch);
   });
 
   it("adds no row when there is nothing to say", async () => {

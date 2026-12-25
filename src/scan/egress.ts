@@ -97,36 +97,45 @@ export function egressFinding(sentences: readonly string[]): Finding {
 interface OtherSteps {
   /** The argv of every command the run started. */
   commands: readonly (readonly string[])[];
-  /** A live database was in scope, so the data classification step connects to it unless it was handed a schema file. */
+  /** A live database was in scope, so the data classification step runs against one unless it was handed a schema file. */
   connected: boolean;
-  /** The names of the recorded passes the run was given. */
-  recordedPasses: readonly string[];
+  /** Every recorded pass in the files the run was given. `accepted`: it passed the freshness and validity checks. */
+  passes: readonly { name: string; accepted: boolean; kind?: "semantic" | "verdict" }[];
+  /** A recorded pass file was looked for, refused, and yielded no pass to name. */
+  unreadablePassFile: boolean;
   /** The automated code scan failed and returned no account of its own (SEC-EGRESS-00). */
   scanUnaccounted: boolean;
 }
 
-/** Undefined when the run started no such step and was given no recorded pass: SEC-EGRESS-00 already says others are not listed there. */
+// Only what the run established is stated as fact. A command started says nothing about where its child installed, which
+// credential or address it held, or whether it asked anything, so those stay conditional.
+/** Undefined when the run started no such step and was given no recorded pass file: SEC-EGRESS-00 already says others are not listed there. */
 export function otherStepsFinding(steps: OtherSteps): Finding | undefined {
   const started = (script: string): (readonly string[])[] => steps.commands.filter((argv) => argv.find((arg) => !arg.startsWith("-")) === script);
   const projects = new Set(started("perf-scan").map((argv) => argv[1])).size;
-  const passes = [...new Set(steps.recordedPasses)].sort();
+  const names = (accepted: boolean): string | undefined => {
+    const list = [...new Set(steps.passes.filter((pass) => pass.accepted === accepted).map((pass) => pass.name))].sort();
+    return list.length ? `(recorded ${list.length === 1 ? "pass" : "passes"}: ${list.join(", ")})` : undefined;
+  };
+  const given = names(true);
+  const unused = names(false);
+  const kinds = new Set(steps.passes.map((pass) => pass.kind));
   const sentences = [
     ...(steps.scanUnaccounted ? ["The automated code scan was started, did not finish, and returned no account of what it sent."] : []),
     ...(started("mutation-scan").some((argv) => argv.includes("--install"))
-      ? ["The mutation testing step was started with permission to install packages into a copy of your project. Installing asks the package registry your project is set up to use about packages by name, which can include private ones; this run did not record whether it installed or what it asked."]
+      ? ["The mutation testing step was started with permission to install packages. Installing asks a package registry about packages by name, which can include private ones. An install also runs packages' own install scripts, which can contact other servers and send what they can read. This run did not record whether anything was installed, what was asked or what any script sent."]
       : []),
     ...(projects
-      ? [`The database advisor step was started for ${counted(projects, "Supabase project", "Supabase projects")}. It asks Supabase (api.supabase.com) for advisor results, naming the project and presenting the access token supplied for this audit; this run did not record whether the request was made.`]
+      ? [`The database advisor step was started for ${counted(projects, "Supabase project", "Supabase projects")}. If a Supabase access token was available to it, it asks Supabase (api.supabase.com) for advisor results, naming the project and presenting that token; this run did not record whether the request was made.`]
       : []),
     ...(steps.connected && started("pii-classify").some((argv) => !argv.includes("--schema"))
-      ? ["The data classification step was started to read your live database. It connects to the database address supplied for this audit; this run did not record whether it connected or what passed over the connection."]
+      ? ["The data classification step was started against a live database. It tries to connect to the database address supplied to it or, where none was supplied, to the database driver's default address; this run did not record which, whether it connected or what passed over the connection."]
       : []),
-    ...(passes.length
-      ? [`Results of work done outside this run were added to it (recorded ${passes.length === 1 ? "pass" : "passes"}: ${passes.join(", ")}). This run did not record what that work sent, or to whom.`]
-      : []),
-    ...(passes.some((name) => name === "semantic" || name === "verdict")
-      ? ["An AI review sends the source code it reads to the company that runs the AI model; this run did not record which company or which files."]
-      : []),
+    ...(given ? [`This run was given recorded results of work done outside it ${given}. This run did not record what that work sent, or to whom.`] : []),
+    ...(unused ? [`This run was given recorded results it did not accept as evidence ${unused}. Not accepting them does not mean the work they record sent nothing; this run did not record what it sent, or to whom.`] : []),
+    ...(steps.unreadablePassFile ? ["A recorded pass file this run looked for was not accepted and no pass was read out of it, so any work it records is not named here."] : []),
+    ...(kinds.has("semantic") ? ["An AI review sends the source code it reads to the company that runs the AI model; this run did not record which company or which files."] : []),
+    ...(kinds.has("verdict") ? ["A recorded maintainability verdict may have been made by a person or by an AI model; this run did not record which. An AI review sends the source code it reads to the company that runs the model."] : []),
   ];
   if (sentences.length === 0) return undefined;
   return {
@@ -139,8 +148,8 @@ export function otherStepsFinding(steps: OtherSteps): Finding | undefined {
     coverageClass: "method-limit",
     location: "(repo-wide)",
     status: "Open",
-    evidence: ["This row is made from the steps this audit run started and the recorded results it was given. Unlike the automated code scan's, their requests were not counted.", ...sentences].join(" "),
-    impact: "A request described here may or may not have been made. Not covered by this row: work this run neither started nor was given results for, requests your own code made while your tests or build configuration ran, and a readiness check's package downloads.",
+    evidence: ["This row is made from the steps this audit run started and the recorded pass files it was given. Unlike the automated code scan's, their requests were not counted.", ...sentences].join(" "),
+    impact: "A request described here may or may not have been made, and this row may not list everything that left your machine. Among what it does not cover: work this run did not start and was given no recorded pass for, requests your own code made while your tests or build configuration ran, and a readiness check's package downloads.",
     fix: "No action needed. Ask your auditor if you need what a particular step sent confirmed.",
     value: 1,
     ease: 5,
