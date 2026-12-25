@@ -86,7 +86,7 @@ export const m3Entries: CorpusEntry[] = [
 
 // GitLab #3447: the health-trend finding needs two analyses of one repository, so these rows are not
 // scored against the capture above. The negative's location is empty so that a trend finding naming any
-// file, or none, fails it; the two rows key on different words so one cannot take the other's finding. `recording` names the second analysis each row reads
+// file, or none, fails it; the two rows key on different words to keep the positive's stand-in finding out of the negative. `recording` names the second analysis each row reads
 // (src/scan/module-corpora.ts#scoreM3TrendCorpus); both are captured by `seed.py --trend <recording>`.
 export const M3_TREND_RECORDINGS = {
   degrading: "src/__fixtures__/vitals-report-trend-degrading.json",

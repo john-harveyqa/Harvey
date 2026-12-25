@@ -114,7 +114,7 @@ export function scoreM3FactCorpus(corpus: readonly CorpusEntry[] = CORPUS): Modu
 }
 
 // GitLab #3447: each trend row is scored against the findings of its own second analysis, so a trend
-// in one recording cannot satisfy or fail a row of the other.
+// in one recording stays out of the other recording's row.
 export function scoreM3TrendCorpus(corpus: readonly CorpusEntry[] = CORPUS): ModuleCorpusScore {
   const entries = moduleRows(corpus, "M3").filter((e) => trendRecordingOf.has(e.id));
   const pairs = Object.entries(M3_TREND_RECORDINGS).map(([recording, file]) => ({
