@@ -126,7 +126,7 @@ export class UnverifiedSessionReads {
     const visit = (n: ts.Node): void => {
       if (found !== undefined) return;
       if (ts.isCallExpression(n)) {
-        if (this.isRead(path, n.expression)) found = `\`${calleeLabel(n.expression).slice(0, 80)}()\` at ${loc(path, sf, n)}`;
+        if (this.isRead(path, n.expression)) found = `\`${calleeLabel(n.expression).slice(0, 80)}()\` at ${loc(sf.fileName, sf, n)}`;
         calls.push(n);
       }
       ts.forEachChild(n, visit);
