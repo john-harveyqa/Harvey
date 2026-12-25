@@ -43,7 +43,7 @@ const finding = (project: string): Finding => ({
 interface Delivered { documents: Record<string, string>; findings: Finding[]; record: string }
 
 // `holds` names, per project, the values that project's stand-up holds; `fails` are projects whose migrations do not apply.
-async function deliver(projects: readonly string[], holds: Readonly<Record<string, readonly string[]>>, options: { reversed?: boolean; fails?: readonly string[]; down?: boolean } = {}): Promise<Delivered> {
+async function deliver(projects: readonly string[], holds: Readonly<Record<string, readonly string[]>>, options: { reversed?: boolean; fails?: readonly string[]; down?: boolean; says?: Readonly<Record<string, string>> } = {}): Promise<Delivered> {
   const target = monorepo(projects);
   const artifacts = scratch();
   const read = readRepoLayout(target);
@@ -59,7 +59,7 @@ async function deliver(projects: readonly string[], holds: Readonly<Record<strin
         credentialEnvironment: () => Object.fromEntries((holds[name] ?? []).map((value, i) => [`HARVEY_SERVICE_CREDENTIAL_HELD_${i + 1}`, value])),
         standUpDb: () => options.down ? { ok: false, output: `no stack for ${join(project.appDir, "supabase")}` } : options.fails?.includes(name) ? { ok: false, migrationApplyFailed: true, output: `error in ${name}/supabase/migrations/0001.sql` } : { ok: true, output: "" },
         runApp: () => ({ ok: true, output: "" }),
-        pentest: () => ({ ok: true, findings: [finding(name)], output: "" }),
+        pentest: () => ({ ok: true, findings: [{ ...finding(name), ...(options.says?.[name] ? { evidence: options.says[name] } : {}) }], output: "" }),
       };
       return { runner, stop: () => {} };
     },
@@ -138,6 +138,28 @@ describe("a project folder named after a value a stand-up holds is withheld (Git
     const delivered = await deliver([held, "apps/web"], { [held]: [SHORT] }, { down: true });
     expectAbsent(delivered, [SHORT]);
     expect(delivered.record).toContain("apps/(name-withheld): stand-up failed for <target>/apps/(name-withheld)");
+  });
+
+  // A folder directly under the target is one word of the path, and Harvey's prose and the client's say that word too.
+  it.each([["forward", false], ["reversed", true]])("a top-level folder, %s: its path and label are withheld, and the word stays in prose", async (_order, reversed) => {
+    const role = "the table is owned by role postgres, which bypasses RLS";
+    const delivered = await deliver(["postgres", "web"], { web: ["postgres"] }, { reversed, fails: ["postgres"], says: { web: role } });
+    expect(delivered.findings.find((f) => f.id === "M2-STUB-web")!.evidence).toBe(role);
+    expect(delivered.documents.html).toContain(role);
+    expect(delivered.documents.coverage).toContain("Project (name-withheld):");
+    expectAbsent(delivered, ["postgres/", "Project postgres", 'DB \\"postgres']);
+    expect(delivered.findings.find((f) => f.id === "M2-PROVISION-MIGRATE-[REDACTED]")!.location).toBe("(name-withheld): (name-withheld)");
+  });
+
+  it("a top-level folder's path is withheld from the not-assessed record", async () => {
+    const delivered = await deliver(["postgres", "web"], { web: ["postgres"] }, { down: true });
+    expectAbsent(delivered, ["postgres"]);
+    expect(delivered.record).toContain("(name-withheld): stand-up failed for <target>/(name-withheld)");
+  });
+
+  it("a top-level folder whose name is not a word is withheld wherever a text says it", async () => {
+    const delivered = await deliver([SHORT, "web"], { web: [SHORT] }, { fails: [SHORT], says: { web: `the role ${SHORT} owns the table` } });
+    expectAbsent(delivered, [SHORT]);
   });
 
   it("keeps a folder name that holds a word-shaped value inside a longer name, and prints other names as before", async () => {

@@ -1043,9 +1043,18 @@ function printedProjects(tree: string, projects: readonly ProjectLayout[], crede
     }
     return { label, folder, slug };
   });
-  const rules = [...paths].sort(([a], [b]) => b.length - a.length)
-    .map(([path, shown]) => [new RegExp(`(?<![A-Za-z0-9_-])${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`, "g"), shown] as const);
-  return { printed, hide: (text) => rules.reduce((out, [rule, shown]) => out.replace(rule, () => shown), text) };
+  const rules = [...paths].sort(([a], [b]) => b.length - a.length).map(([path, shown]) => [pathRule(path), shown] as const);
+  return { printed, hide: (text) => paths.get(text) ?? rules.reduce((out, [rule, shown]) => out.replace(rule, () => shown), text) };
+}
+
+// Finds a withheld folder's path inside text. A folder directly under the tree is one segment, and one that is a plain
+// word (`postgres`) is also a word of prose, the client's and Harvey's, so it is rewritten only beside a `/` (a whole
+// field Harvey composed from it is matched by `hide` itself). Any other name is rewritten wherever it stands.
+function pathRule(path: string): RegExp {
+  const name = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const [start, end] = ["(?<![A-Za-z0-9_-])", "(?![A-Za-z0-9_-])"];
+  const word = /^[a-z]+(?:[_-][a-z]+)*$/.test(path);
+  return new RegExp(word ? `(?<=/)${name}${end}|${start}${name}(?=/)` : `${start}${name}${end}`, "g");
 }
 
 // A finding's own text with each path to a withheld folder rewritten; its id is Harvey's and stays.
