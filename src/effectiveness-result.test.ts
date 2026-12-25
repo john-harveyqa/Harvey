@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { M2_DYNAMIC_CAPTURE, M2_DYNAMIC_REPLAY } from "./effectiveness-m2-dynamic.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
+import { suiteAbsenceFindings } from "./mutation-workspace-runner.js";
 import { PRODUCER_TIERS } from "./effectiveness-schema.js";
 import {
   buildEffectivenessResult,
@@ -333,6 +334,28 @@ describe("effectiveness result — the clean build (#1167)", () => {
   it("serializes deterministically for the same inputs", () => {
     const again = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW });
     expect(createHash("sha256").update(serializeEffectivenessResult(again)).digest("hex")).toBe(createHash("sha256").update(serializeEffectivenessResult(clean)).digest("hex"));
+  });
+});
+
+describe("the planted missing-suite rows say what their lookalikes do not cover", () => {
+  // The workspace members of two harmless twins, scanned as the single projects the rows do not plant.
+  const flaggedAsSingleProject = (member: string): boolean => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-suite-single-"));
+    try {
+      cpSync(fileURLToPath(new URL(`./scan/__fixtures__/m8-suite-absence/${member}`, import.meta.url)), dir, { recursive: true });
+      return suiteAbsenceFindings(dir).length > 0;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("discloses the single-project false alarm for exactly as long as it happens, and claims no complete set of lookalikes", () => {
+    const happens = ["free/workspace-custom-runner-globs/packages/billing", "connected/workspace-tests-folder/packages/ledger"].map(flaggedAsSingleProject);
+    for (const tier of ["free", "connected"] as const) {
+      const limits = scored(clean, `M8/${tier}/m8-suite-absence`).plain!.limits.join("\n");
+      expect(limits.includes("still wrongly reported as having no test suite"), tier).toBe(happens.every(Boolean));
+      expect(limits, tier).not.toContain("each known false-alarm shape");
+    }
   });
 });
 
