@@ -12,8 +12,8 @@ import { readEntriesSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
-import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan } from "./mutation-workspace.js";
-import { detectDryRunFailure, detectTestEnv, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, summarizeMutationReport, toReportRows, type StrykerReport } from "./mutation-scan.js";
+import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces } from "./mutation-workspace.js";
+import { detectDryRunFailure, detectNoTestSuite, detectTestEnv, isSuiteTestFile, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, summarizeMutationReport, toReportRows, type PackageJsonForTestDetection, type StrykerReport } from "./mutation-scan.js";
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
@@ -261,18 +261,49 @@ function specificStrykerState(artifact: Record<string, unknown> | undefined, out
   return undefined;
 }
 
+/** The state the plan alone settles for a workspace, before anything runs; `undefined` when its tests are to be run. */
+function workspacePlanStop(workspace: MutationWorkspace): { state: State; reason: string } | undefined {
+  if (workspace.gaps.length) return { state: "discovery-failed", reason: workspace.gaps.join("; ") };
+  if (workspace.productionSources.length + workspace.configuredSources.length === 0) return { state: "no-production", reason: "No executable production sources assigned to this package" };
+  if (workspace.selectedSources.length === 0) return { state: "not-selected", reason: "The bounded production selection omits this workspace; its complete population remains unassessed" };
+  if (workspace.runner === "node:test") return { state: "unsupported-runner", reason: `A run over several workspaces does not drive a node:test suite${workspace.directory === "." ? ", so the workspace root's own suite was not run against its sources" : `. M8 can score this package when the scan target is its own folder (\`mutation-scan ${workspace.directory}\`), through Stryker's command test runner`}; ${workspace.candidateTests.length} candidate test files remain unassessed` };
+  if (!["vitest", "jest", "mocha"].includes(workspace.runner)) return { state: "unsupported-runner", reason: `Runner ${workspace.runner} has no supported Stryker adapter${workspace.noRunnerReason ? `: ${workspace.noRunnerReason}` : ""}. Fallback: source test-intent review or an explicitly configured supported runner; ${workspace.candidateTests.length} candidate test files remain unassessed` };
+  if (workspace.candidateTests.length === 0 && !workspace.runnerConfig) return { state: "no-tests", reason: "No candidate tests were discovered for the production population" };
+  return undefined;
+}
+
+function workspaceNoSuiteFinding(workspace: MutationWorkspace, reason: string): Finding {
+  const key = createHash("sha256").update(workspace.id).digest("hex").slice(0, 12);
+  return { ...noTestSuiteFinding(`${workspace.directory}: ${reason}`), id: `M8-00-${key}`, location: workspace.manifest };
+}
+
+/**
+ * The "no automated test suite" findings of a tree, with nothing run: a tree with several workspaces takes each
+ * member's pre-run state and any other the single-package decision, the same split src/cli/mutation-scan.ts makes.
+ */
+export function suiteAbsenceFindings(root: string): Finding[] {
+  const plan = planMutationWorkspaces(root);
+  if (plan.workspaces.length > 1) {
+    return plan.workspaces.flatMap((workspace) => {
+      const stopped = workspacePlanStop(workspace);
+      return stopped?.state === "no-tests" ? [workspaceNoSuiteFinding(workspace, stopped.reason)] : [];
+    });
+  }
+  const manifest = JSON.parse(readFileSync(join(plan.root, "package.json"), "utf8")) as PackageJsonForTestDetection;
+  const testFiles = plan.files.filter((file) => !file.inventoryExcluded && isSuiteTestFile(file.path))
+    .map((file) => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") }));
+  const { missing, reason } = detectNoTestSuite(manifest, false, testFiles);
+  return missing ? [noTestSuiteFinding(reason!)] : [];
+}
+
 function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[]): WorkspaceResult {
   const result: WorkspaceResult = { id: workspace.id, state: "discovery-failed", reason: "Workspace execution did not complete", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: [...new Set([...workspace.productionSources, ...workspace.configuredSources])], receipts: [] };
   let notMirrored: string[] = [];
   const stop = (state: State, reason: string): WorkspaceResult => ({ ...result, state, reason: notMirrored.length ? `${reason.replace(/\.?\s*$/, ".")} ${linksNotMirroredNote(notMirrored)}` : reason });
   // GitLab #2448: a native vitest failure under the sandbox may be the sandbox's, and the reason says so.
   const noted = (reason: string): string => (clientSandbox().kind === "seatbelt" ? `${reason} ${SANDBOXED_SUITE_NOTE}` : reason);
-  if (workspace.gaps.length) return stop("discovery-failed", workspace.gaps.join("; "));
-  if (result.unassessedSources.length === 0) return stop("no-production", "No executable production sources assigned to this package");
-  if (workspace.selectedSources.length === 0) return stop("not-selected", "The bounded production selection omits this workspace; its complete population remains unassessed");
-  if (workspace.runner === "node:test") return stop("unsupported-runner", `A run over several workspaces does not drive a node:test suite${workspace.directory === "." ? ", so the workspace root's own suite was not run against its sources" : `. M8 can score this package when the scan target is its own folder (\`mutation-scan ${workspace.directory}\`), through Stryker's command test runner`}; ${workspace.candidateTests.length} candidate test files remain unassessed`);
-  if (!["vitest", "jest", "mocha"].includes(workspace.runner)) return stop("unsupported-runner", `Runner ${workspace.runner} has no supported Stryker adapter${workspace.noRunnerReason ? `: ${workspace.noRunnerReason}` : ""}. Fallback: source test-intent review or an explicitly configured supported runner; ${workspace.candidateTests.length} candidate test files remain unassessed`);
-  if (workspace.candidateTests.length === 0 && !workspace.runnerConfig) return stop("no-tests", "No candidate tests were discovered for the production population");
+  const stopped = workspacePlanStop(workspace);
+  if (stopped) return stop(stopped.state, stopped.reason);
   mkdirSync(storage, { recursive: true });
   // 431-S1-1: the sandboxed vitest may write only `child` (the copy it runs in and its report folder). Harvey's own
   // captures, configurations and the nested CLI's artifact stay in `storage`, which it may not write.
@@ -420,7 +451,7 @@ export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { st
     for (const finding of singular && !childFindings.some(row => row.id === singular.id) ? [...childFindings, singular] : childFindings) {
       findings.push({ ...finding, id: `${finding.id}-${key}`, location: finding.location ? posix(join(workspace.invocationDirectory, finding.location)) : workspace.manifest });
     }
-    if (result.state === "no-tests") findings.push({ ...noTestSuiteFinding(`${workspace.directory}: ${result.reason}`), id: `M8-00-${key}`, location: workspace.manifest });
+    if (result.state === "no-tests") findings.push(workspaceNoSuiteFinding(workspace, result.reason));
     if (result.state !== "complete" && result.state !== "no-production") findings.push(mutationWorkspaceFinding(workspace, result.state, `${result.reason} Related tests: ${result.relatedTests.join(", ") || "not established"}.`));
   }
   const missing = plan.workspaces.filter(workspace => !results.some(result => result.id === workspace.id));

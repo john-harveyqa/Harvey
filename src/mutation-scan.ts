@@ -772,8 +772,14 @@ export function isPlaceholderSpec(text: string): { placeholder: boolean; why?: s
   return { placeholder: false };
 }
 
-// `testFiles` is the census of the target's actual test files (paths matching *.test.*/*.spec.*
-// or living under __tests__/). Omit it to get the pre-#252 harness-only detection (used by unit
+const TEST_FILE = /(\.(test|spec)\.[cm]?[jt]sx?$)/;
+
+/** A file the test census counts: *.test.*, *.spec.*, or a script under __tests__/. */
+export function isSuiteTestFile(relPath: string): boolean {
+  return TEST_FILE.test(relPath.split("/").at(-1)!) || (/(^|\/)__tests__\//.test(relPath) && /\.[cm]?[jt]sx?$/.test(relPath));
+}
+
+// `testFiles` is the census of the target's actual test files (isSuiteTestFile). Omit it to get the pre-#252 harness-only detection (used by unit
 // tests that only exercise the package.json rules); the CLI always passes it.
 function censusGapReason(unreadable: number): string {
   return `the test census found no test source file it could read that makes a suite (none, or only a placeholder), but it could not read ${unreadable} path${unreadable === 1 ? "" : "s"} that may hold tests, so whether this tree has an automated test suite is not assessed, not absent`;
