@@ -2,7 +2,7 @@
 // any folder of the operator's machine: the folder the record was made for can name another client. The paths go to the
 // operator's console. Every module's real probe runs, with its child processes answering nothing.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +11,7 @@ import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
-import type { ReportMeta } from "./findings.js";
+import type { Finding, ReportMeta } from "./findings.js";
 import { toSarif } from "./sarif.js";
 import { renderReport } from "../report-template/render.mjs";
 
@@ -63,7 +63,7 @@ const exec: RunContext["exec"] = async (_command, argv) => {
 const readRecordFile = (path: string): unknown => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined);
 
 // Returns each module's coverage rows as the client reads them, after checking no delivered document holds the marker.
-async function deliver(target: string, artifacts: string, modules: readonly AuditModule[] = AUDIT_MODULES, over: Partial<RunContext> = {}, saysRejected = true): Promise<(module: AuditModule) => string> {
+async function deliver(target: string, artifacts: string, modules: readonly AuditModule[] = AUDIT_MODULES, over: Partial<RunContext> = {}, says: string | false = "was found but rejected"): Promise<(module: AuditModule) => string> {
   const ctx: RunContext = {
     targetDir: target,
     env: { connected: false, dynamic: false, llm: false },
@@ -91,7 +91,7 @@ async function deliver(target: string, artifacts: string, modules: readonly Audi
   }
   return (module) => {
     const rows = document.coverage!.filter((row) => row.module === module).map((row) => `${row.detail ?? ""} ${row.reason ?? ""}`).join(" ");
-    if (saysRejected) expect(delivered.html).toContain("was found but rejected");
+    if (says) expect(delivered.html).toContain(says);
     return rows;
   };
 }
@@ -258,5 +258,148 @@ describe("a stored timestamp is printed normalised, never as written (GitLab #21
     const { target, artifacts } = folders();
     record(artifacts, "M6", target, trailing);
     expect((await deliver(target, artifacts, ["M6"], {}, false))("M6")).toContain("dynamic pass (2026-12-01T12:00:00.000Z)");
+  });
+});
+
+describe("a record whose lists are the wrong shape is refused on its row (GitLab #3543)", () => {
+  const shapes: Record<string, object> = {
+    "a null finding": { findings: [null] },
+    "findings that are not a list": { findings: 5 },
+    "a finding that is a list": { findings: [[]] },
+    "earlier passes that are not a list": { priorPasses: "semantic" },
+    "a null earlier pass": { priorPasses: [null] },
+    "an earlier pass with a null finding": { priorPasses: [{ pass: "live", generatedAt: AT, findings: [null] }] },
+  };
+  const write = (artifacts: string, module: AuditModule, target: string, shape: object): void =>
+    writeFileSync(join(artifacts, `${module}.pass.json`), JSON.stringify({ module, target, pass: "dynamic", generatedAt: AT, ...shape }));
+  const malformed = (module: AuditModule): string => `pass artifact for ${module} is malformed: its findings or earlier passes are not a list of objects`;
+
+  it("every module at once, each shape in turn, and the run completes", async () => {
+    const { target, artifacts } = folders();
+    const all = Object.values(shapes);
+    AUDIT_MODULES.forEach((module, i) => write(artifacts, module, target, all[i % all.length]!));
+    const row = await deliver(target, artifacts);
+    for (const module of AUDIT_MODULES) {
+      expect(row(module)).toContain(`A pass artifact was found but rejected: ${malformed(module)}`);
+      expect(row(module)).not.toContain("runner failed");
+    }
+  });
+
+  it.each(Object.entries(shapes))("%s", async (_name, shape) => {
+    const { target, artifacts } = folders();
+    write(artifacts, "M9", target, shape);
+    expect((await deliver(target, artifacts, ["M9"]))("M9")).toContain(malformed("M9"));
+  });
+
+  it("the recorder refuses to add a pass to such a record, which would have the new one refused too", () => {
+    const { target, artifacts } = folders();
+    write(artifacts, "M9", target, { findings: [null] });
+    expect(() => record(artifacts, "M9", target)).toThrow("findings or earlier passes that are not a list of objects");
+    expect(readFileSync(join(artifacts, "M9.pass.json"), "utf8")).toContain("[null]");
+  });
+});
+
+// GitLab #3544: a record that is there but cannot be followed or searched is not the same as no record.
+describe("a record path that cannot be examined is named on its row (GitLab #3544)", () => {
+  const link = "is a link that could not be followed to a file";
+
+  it.each([
+    ["to itself", (path: string) => symlinkSync(path, path)],
+    ["to a file that is not there", (path: string) => symlinkSync(`${path}.gone`, path)],
+  ])("a link %s, on every module at once", async (_name, make) => {
+    const { target, artifacts } = folders();
+    for (const module of AUDIT_MODULES) make(join(artifacts, `${module}.pass.json`));
+    make(join(artifacts, "M2.not-assessed.json"));
+    const row = await deliver(target, artifacts);
+    for (const module of AUDIT_MODULES) expect(row(module)).toContain(`A pass artifact was found but rejected: pass artifact for ${module} ${link}`);
+    expect(row("M2")).toContain(`A not-assessed record was found but rejected: not-assessed record for M2 ${link}`);
+    expect(console_.join("\n")).toContain(join(artifacts, "M5.pass.json"));
+  });
+
+  // A test run as root searches a mode-000 folder, so a file in the folder's place raises the lookup error.
+  it("an artifacts path that cannot be searched says it is not known whether a record is there", async () => {
+    const { target, artifacts } = folders();
+    const blocked = join(artifacts, "not-a-folder");
+    writeFileSync(blocked, "");
+    const row = await deliver(target, blocked, AUDIT_MODULES, {}, "its path could not be examined");
+    for (const module of AUDIT_MODULES) {
+      expect(row(module)).toContain(`Whether a pass artifact for ${module} was recorded is not known: its path could not be examined`);
+      expect(row(module)).not.toContain("found but rejected");
+    }
+    expect(console_.join("\n")).toContain("Error code: ENOTDIR.");
+  });
+
+  it("says nothing where there is no record", async () => {
+    const { target, artifacts } = folders();
+    const row = await deliver(target, join(artifacts, "never-made"), AUDIT_MODULES, {}, false);
+    for (const module of AUDIT_MODULES) expect(row(module)).not.toMatch(/found but rejected|is not known: its path/);
+  });
+});
+
+describe("a fresh pass a row does not use is named there with why (GitLab #3544)", () => {
+  const TITLE = "Recorded semantic defect";
+  const finding: Finding = { id: "SEM-REC-1", title: TITLE, severity: "High", confidence: "Likely", category: "Auth", taxonomy: "M1 — Test", location: "app/page.tsx:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 };
+  const semantic = (artifacts: string, target: string): void => {
+    writePassArtifact(artifacts, buildPassArtifact({ module: "M1", target, pass: "semantic", generatedAt: AT, findings: [finding] }));
+  };
+  const none = createHash("sha256").update("[]").digest("hex");
+  const scan = (ok: boolean, report?: string): Partial<RunContext> => ({
+    exec: async (_command, argv) => {
+      if (report !== undefined && argv.includes("quick-scan")) writeFileSync(argv[argv.indexOf("--out") + 1]!, report);
+      return { ok, output: "" };
+    },
+  });
+
+  it.each([
+    ["quick-scan fails", scan(false), "pnpm quick-scan"],
+    ["quick-scan gives no source-population receipt", scan(true), "no valid mechanical source-population receipt"],
+    ["quick-scan admits no application source file", scan(true, M1_REPORT.replaceAll('"files":1', '"files":0').replaceAll(population.pathsSha256, none)), "admitted 0 application source files"],
+  ])("M1 when %s", async (_name, over, said) => {
+    const { target, artifacts } = folders();
+    semantic(artifacts, target);
+    const row = (await deliver(target, artifacts, ["M1"], over, "was found and NOT used"))("M1");
+    expect(row).toContain(said);
+    expect(row).toContain(`A fresh recorded pass was found and NOT used: semantic pass (${AT}). The 1 finding(s) recorded there are not in this report, because this run did not establish which application source M1's mechanical scan covered`);
+  });
+
+  it("M1 with a fresh pass that has no findings list, beside a stale one", async () => {
+    const { target, artifacts } = folders();
+    writeFileSync(join(artifacts, "M1.pass.json"), JSON.stringify({ module: "M1", target, pass: "semantic", generatedAt: AT, priorPasses: [{ module: "M1", target, pass: "live", generatedAt: "2020-01-01T00:00:00.000Z", findings: [finding] }] }));
+    const row = (await deliver(target, artifacts, ["M1"], scan(false), "was found and NOT used"))("M1");
+    expect(row).toContain("The recorded semantic pass has no findings list");
+    expect(row).toContain("Also recorded, but stale and therefore NOT collected: live pass (2020-01-01T00:00:00.000Z) [stale beyond 30-day window]");
+  });
+
+  it("M3 when this run's own capture ranked 0 files", async () => {
+    const { target, artifacts } = folders();
+    record(artifacts, "M3", target);
+    const over: Partial<RunContext> = { exec: async () => ({ ok: true, output: "M3 hotspot table — churn (0 files)" }) };
+    const row = (await deliver(target, artifacts, ["M3"], over, "was found and NOT used"))("M3");
+    expect(row).toContain(`A fresh recorded pass was found and NOT used: dynamic pass (${AT})`);
+    expect(row).toContain("because this run's own vitals capture ranked 0 files");
+  });
+});
+
+describe("the console never quotes a refused record (GitLab #3552)", () => {
+  const SECRET = "zqsecretvalue";
+
+  it.each([
+    ["a pass artifact", "M2.pass.json"],
+    ["a not-assessed record", "M2.not-assessed.json"],
+  ])("%s with a syntax error beside a value", async (_name, file) => {
+    const { target, artifacts } = folders();
+    writeFileSync(join(artifacts, file), `{"t": ${SECRET}}`);
+    await deliver(target, artifacts, ["M2"]);
+    const told = console_.join("\n");
+    expect(told).toContain(`${join(artifacts, file)}: `);
+    expect(told).toContain("The file is not valid JSON.");
+    expect(told).not.toContain(SECRET.slice(0, 6));
+  });
+
+  it("the recorder's own refusal", () => {
+    const { target, artifacts } = folders();
+    writeFileSync(join(artifacts, "M5.pass.json"), `{"t": ${SECRET}}`);
+    expect(() => record(artifacts, "M5", target)).toThrow(/exists but could not be read or is not valid JSON\. The file is not valid JSON\./);
+    expect(() => record(artifacts, "M5", target)).not.toThrow(new RegExp(SECRET.slice(0, 6)));
   });
 });

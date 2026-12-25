@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
-import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownTimestamp } from "./audit-pass-artifact.js";
+import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
@@ -393,12 +393,24 @@ const M9_STATIC_PRODUCERS = Object.freeze(STATIC_DETECT_PRODUCERS.filter((produc
 
 // #416: fold a rejected-pass reason (wrong target, stale, malformed) into a probe's not-run reason,
 // so a pass artifact that was present but rejected fails loud rather than being silently ignored.
+const rejectedSentence = (what: string, reason: string): string =>
+  reason.startsWith(UNKNOWN_RECORD) ? reason : `${what} was found but rejected: ${reason}`;
 const withRejectedPass = (base: string, reason: string | undefined): string =>
-  reason ? `${base} A pass artifact was found but rejected: ${reason}` : base;
+  reason ? `${base} ${rejectedSentence("A pass artifact", reason)}` : base;
 
 // GitLab #3486: the same for a not-assessed record, whose measured reason would otherwise be dropped with nothing said.
 const withRejectedRecord = (base: string, reason: string | undefined): string =>
-  reason ? `${base.endsWith(".") ? base : `${base}.`} A not-assessed record was found but rejected: ${reason}` : base;
+  reason ? `${base.endsWith(".") ? base : `${base}.`} ${rejectedSentence("A not-assessed record", reason)}` : base;
+
+// GitLab #3544: a return that leaves a fresh pass out names it and says why, as it names a refused one.
+const withUnusedPass = (base: string, lookup: PassLookup, why: string, now: number): string => {
+  if (!lookup.fresh) return withRejectedPass(base, lookup.reason);
+  const { fresh, stale } = passSlotCensus(lookup.artifact, now);
+  const count = fresh.reduce((total, pass) => total + (pass.findings?.length ?? 0), 0);
+  const unlisted = fresh.filter((pass) => !pass.findings).map((pass) => ` The recorded ${pass.pass} pass has no findings list, so no results are attached to it.`).join("");
+  const staleNote = stale.length ? ` Also recorded, but stale and therefore NOT collected: ${stale.map((pass) => rejectedPassLabel(pass, now)).join(", ")}.` : "";
+  return `${base} A fresh recorded pass was found and NOT used: ${fresh.map(passLabel).join(", ")}. The ${count} finding(s) recorded there are not in this report, because ${why}.${unlisted}${staleNote}`;
+};
 
 // A child's output is quoted into a client-rendered row, so the excerpt is also pattern-redacted (GitLab #1699),
 // and redacted by value for every credential the process holds: a child inherits the environment, so it can echo
@@ -1246,8 +1258,8 @@ const m1: ModuleRunner = {
     // #416: a fresh semantic/live pass artifact is the evidence #311 said `ran` needs. Looked up before the returns below so
     // each of them names a refused one (GitLab #3514).
     const pass = findFreshPass(ctx, "M1");
-    const refusedPass = pass.fresh ? undefined : pass.reason;
-    if (!run.ok) return { kind: "not-assessed", reason: withRejectedPass(`pnpm quick-scan ${childFailure(ctx, run.output, run.receipt)}`, refusedPass), provenance: "MEASURED", falsifier: command };
+    const withPass = (base: string): string => withUnusedPass(base, pass, "this run did not establish which application source M1's mechanical scan covered; run the audit again once it does", ctx.now ?? Date.now());
+    if (!run.ok) return { kind: "not-assessed", reason: withPass(`pnpm quick-scan ${childFailure(ctx, run.output, run.receipt)}`), provenance: "MEASURED", falsifier: command };
     const mechanical = [
       ...briefProvenanceFinding(ctx.targetDir),
       ...readCaptured(ctx, outPath).filter((f) => !["M5 — ", "M6 — ", "M8 — "].some((prefix) => f.taxonomy.startsWith(prefix))),
@@ -1257,9 +1269,9 @@ const m1: ModuleRunner = {
     if (!filesMeasured || assessment?.gap) {
       return {
         kind: "not-assessed",
-        reason: withRejectedPass(assessment?.gap ?? (assessment
+        reason: withPass(assessment?.gap ?? (assessment
           ? `quick-scan admitted 0 application source files for M1 under ${ctx.targetDir}. Independently assessed mechanical findings are retained, but do not establish product-source coverage. Provenance: ${assessment.population.provenance} Namespace: ${assessment.population.namespace}; admitted ${assessment.population.admitted.files} file(s), paths SHA-256 ${assessment.population.admitted.pathsSha256}; product JS/TS ${assessment.population.productJsTs.files} file(s), paths SHA-256 ${assessment.population.productJsTs.pathsSha256}.`
-          : `quick-scan supplied no valid mechanical source-population receipt under ${ctx.targetDir}. A pricing file count or legacy grade does not prove that M1 admitted source; independently captured mechanical findings are retained.`), refusedPass),
+          : `quick-scan supplied no valid mechanical source-population receipt under ${ctx.targetDir}. A pricing file count or legacy grade does not prove that M1 admitted source; independently captured mechanical findings are retained.`)),
         provenance: "MEASURED",
         falsifier: assessment?.population.falsifier ?? `${command} — a valid mechanical source-population receipt with nonzero admitted product JS/TS files makes this reason false`,
         findings: mechanical,
@@ -1608,7 +1620,7 @@ const m3: ModuleRunner = {
       const disclosed = parseM3DisclosureLines(output);
       return {
         kind: "not-assessed",
-        reason: withRejectedPass(`the current live Vitals capture ranked 0 files under ${ctx.targetDir}; retained prior artifacts cannot supersede this measured empty attempt${currentAvailability ? `; ${currentAvailability}` : ""}${disclosed.length ? `; ${disclosed.join("; ")}` : ""}`, pass.fresh ? undefined : pass.reason),
+        reason: withUnusedPass(`the current live Vitals capture ranked 0 files under ${ctx.targetDir}; retained prior artifacts cannot supersede this measured empty attempt${currentAvailability ? `; ${currentAvailability}` : ""}${disclosed.length ? `; ${disclosed.join("; ")}` : ""}`, pass, "this run's own vitals capture ranked 0 files", ctx.now ?? Date.now()),
         provenance: "MEASURED",
         falsifier: command,
       };
