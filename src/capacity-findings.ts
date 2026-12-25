@@ -311,10 +311,11 @@ function withoutClosingTail(word: string): string {
   return word.slice(0, cut);
 }
 
-// 337-R1-1: redactSecrets blanks a value wherever it stands, so a short bare word ("(ticket #2)" is read as a fragment) is
-// not collected: it would cut that digit out of every measurement. A short value is kept when it carries the pair, path or
-// userinfo mark that anchors it. 8 is secret-redact.ts's MIN_BARE_SECRET.
-const matchableBare = (secret: string): boolean => secret.length >= 8 || /[=/@]/.test(secret);
+// 337-R1-1: redactSecrets hides a value wherever it stands, so a short bare word ("(ticket #2)" is read as a fragment) would
+// cut that digit out of every measurement. 337-S1-1: it is still hidden in the address that carried it, so a short value
+// with no pair, path or userinfo mark is matched after each mark that can precede it there. 8 is secret-redact.ts's
+// MIN_BARE_SECRET.
+const matchable = (secret: string): string[] => (secret.length >= 8 || /[=/@]/.test(secret) ? [secret] : ["?", "&", "#", "="].map((mark) => `${mark}${secret}`));
 
 function urlSecrets(value: unknown): string[] {
   const found = new Set<string>();
@@ -335,7 +336,7 @@ function urlSecrets(value: unknown): string[] {
       for (const entry of Object.values(next)) pending.push(entry);
     }
   }
-  return [...found].filter(matchableBare);
+  return [...found].flatMap(matchable);
 }
 
 function redactFinding(finding: Finding, secrets: readonly string[]): Finding {

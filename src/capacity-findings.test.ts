@@ -175,6 +175,11 @@ describe("every verdict row and not-assessed record has exactly one place in the
     ["/invite/Zq9inviteCode77/accept", "/invite/[REDACTED]/accept", "Zq9inviteCode77"],
     ["/u:MadeUpUserPass11@x/orders", "/[REDACTED]@x/orders", "MadeUpUserPass11"],
     ["/u:Pw12@x/orders", "/[REDACTED]x/orders", "u:Pw12@"],
+    // 337-S1-1: a short code with no name is hidden where the address carries it, its mark with it. Built from parts.
+    ["/join?" + ["Ab", "3dE"].join(""), "/join[REDACTED]", ["Ab", "3dE"].join("")],
+    ["/join?page=2&" + ["Qx", "7kP2"].join(""), "/join?page=2[REDACTED]", ["Qx", "7kP2"].join("")],
+    ["/join#" + ["Zt", "4mR"].join(""), "/join[REDACTED]", ["Zt", "4mR"].join("")],
+    ["/join?" + ["739", "164"].join(""), "/join[REDACTED]", ["739", "164"].join("")],
     ["/orders?page=2", "/orders?page=2", undefined],
     ["/orders?sort=asc&q=shoes", "/orders?sort=asc&q=shoes", undefined],
     // The narrowing #2127 asks for: a plain number under a name that names no credential prints.
