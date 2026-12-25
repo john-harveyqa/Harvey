@@ -17,7 +17,8 @@
 //                  NODE_OPTIONS, (2) classify git commands run inside the repo, (3) record file and
 //                  directory arguments of every child, and (4) disclose children it does not enter;
 //   module         resolve/load hooks (children only) so the modules a CLI loads are recorded; in the
-//                  vitest worker the setup file reads vite-node's module cache instead.
+//                  vitest worker the setup file reads vite-node's module cache instead. A specifier that
+//                  does not resolve is recorded too, in both (GitLab #3248).
 import { Buffer } from "node:buffer";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -99,6 +100,7 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
       if (rel !== null) emit(kind, rel);
     } catch { /* never throw into the caller */ }
   }
+  state.record = record;
 
   // ---- fs -------------------------------------------------------------------------------------
   // The wrapper keeps the original's own properties: graceful-fs (under pnpm) calls
@@ -113,11 +115,21 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
     if (typeof original !== "function") return;
     target[name] = wrapped(original, kind);
   };
+  // A glob takes one pattern or several, against options.cwd.
+  const patchGlob = (target, name) => {
+    const original = target[name];
+    if (typeof original !== "function") return;
+    target[name] = Object.assign(function (patterns, options, ...rest) {
+      for (const pattern of [patterns].flat()) record("list", pattern, toPathString(options?.cwd) ?? undefined);
+      return original.call(this, patterns, options, ...rest);
+    }, original);
+  };
   for (const name of ["readFileSync", "openSync", "realpathSync", "readlinkSync", "createReadStream", "copyFileSync", "watch", "watchFile"]) patch(fs, name, "read");
-  for (const name of ["readdirSync", "opendirSync", "globSync"]) patch(fs, name, "list");
+  for (const name of ["readdirSync", "opendirSync"]) patch(fs, name, "list");
+  patchGlob(fs, "globSync"); patchGlob(fs, "glob"); patchGlob(fs.promises, "glob");
   for (const name of ["existsSync", "statSync", "lstatSync", "accessSync", "statfsSync"]) patch(fs, name, "probe");
   for (const name of ["readFile", "open", "realpath", "readlink", "copyFile"]) { patch(fs, name, "read"); patch(fs.promises, name, "read"); }
-  for (const name of ["readdir", "opendir", "glob"]) { patch(fs, name, "list"); patch(fs.promises, name, "list"); }
+  for (const name of ["readdir", "opendir"]) { patch(fs, name, "list"); patch(fs.promises, name, "list"); }
   for (const name of ["stat", "lstat", "access", "statfs"]) { patch(fs, name, "probe"); patch(fs.promises, name, "probe"); }
 
   // ---- child_process ---------------------------------------------------------------------------
@@ -219,7 +231,7 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
         const rel = relative(candidate, cwd);
         if (rel === null) continue;
         let stat = null;
-        try { stat = fs.lstatSync(path.join(root, rel)); } catch { stat = null; }
+        try { stat = fs.lstatSync(path.join(root, rel)); } catch { stat = null; } // the patched call: an absent argument is recorded as a probe
         if (stat?.isFile()) { emit("read", rel); touchesRepo = true; }
         else if (stat?.isDirectory()) { emit("content", rel); touchesRepo = true; }
       }
@@ -313,8 +325,35 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
   wrap("spawn", fileArgs); wrap("spawnSync", fileArgs); wrap("execFile", fileArgs); wrap("execFileSync", fileArgs);
   wrap("exec", shellArgs); wrap("execSync", shellArgs); wrap("fork", forkArgs);
 
+  // GitLab #3248: a require() or require.resolve() that finds nothing goes through no patched fs call.
+  const resolveFilename = module._resolveFilename;
+  module._resolveFilename = function (request, parent, ...rest) {
+    try {
+      return resolveFilename.call(this, request, parent, ...rest);
+    } catch (error) {
+      recordMissingModule(request, parent?.filename);
+      throw error;
+    }
+  };
+
   module.syncBuiltinESMExports();
   return state;
+}
+
+/**
+ * GitLab #3248: a module specifier that did not resolve, as a probe of the path it names; meetsAbsent in
+ * src/test-deps.ts knows which files would satisfy it. A bare specifier names a package, not a repository path.
+ * `importer` is a file URL or path; without one the specifier is read against the repository root, as vite-node does.
+ */
+export function recordMissingModule(specifier, importer) {
+  const state = globalThis[INSTALLED];
+  if (!state || typeof specifier !== "string") return;
+  try {
+    const local = (value) => (value.startsWith("file://") ? fileURLToPath(value) : value.replace(/^\/@fs\//, "/")).replace(/[?#].*$/, "");
+    const wanted = local(specifier);
+    if (!path.isAbsolute(wanted) && !/^\.\.?(?:\/|$)/.test(wanted)) return;
+    state.record("probe", path.resolve(importer ? path.dirname(local(importer)) : state.root, wanted));
+  } catch { /* never throw into the caller */ }
 }
 
 /** Record a loaded module URL as an import edge (children: from the loader hooks; workers: from vite-node's cache). */
@@ -354,7 +393,13 @@ if (childConfig && !nested && !globalThis[INSTALLED]) {
   installTestDepsTrace({ root: childConfig.root, out: childConfig.out, test: () => childConfig.test, child: true });
   module.registerHooks({
     resolve(specifier, context, nextResolve) {
-      const result = nextResolve(specifier, context);
+      let result;
+      try {
+        result = nextResolve(specifier, context);
+      } catch (error) {
+        recordMissingModule(specifier, context.parentURL);
+        throw error;
+      }
       recordModule(result.url);
       return result;
     },

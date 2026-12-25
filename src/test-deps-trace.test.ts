@@ -100,6 +100,61 @@ describe("test-deps tracer in a child that carries its own trace target", () => 
   });
 });
 
+// GitLab #3248. A path that is absent when a test looks for it is recorded whichever way the test looked, so the manifest
+// can select that test when the path is added.
+describe("test-deps tracer records a look for an absent path", () => {
+  let dir: string;
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "harvey-test-deps-absent-")); });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  const looksFor = (program: string): string[] => {
+    const tree = mkdtempSync(join(dir, "tree-"));
+    const out = join(dir, "trace.jsonl");
+    writeFileSync(out, "");
+    writeFileSync(join(tree, "main.mjs"), program);
+    const flag = `${tracer}?out=${encodeURIComponent(out)}&root=${encodeURIComponent(tree)}&test=x&end=1`;
+    const run = spawnSync(process.execPath, ["--import", flag, join(tree, "main.mjs")], { cwd: tree, encoding: "utf8", timeout: 20_000, env: { ...process.env, HARVEY_TEST_DEPS_OUT: out } });
+    expect(run.status, run.stderr).toBe(0);
+    return readFileSync(out, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { path: string }).path);
+  };
+  const fs = 'import fs from "node:fs"; import { createRequire } from "node:module"; const require = createRequire(import.meta.url);';
+
+  it.each([
+    ["existsSync", 'fs.existsSync("cfg/flag.json")', "cfg/flag.json"],
+    ["statSync", 'try { fs.statSync("cfg/flag.json"); } catch {}', "cfg/flag.json"],
+    ["promises.access", 'await fs.promises.access("cfg/flag.json").catch(() => {})', "cfg/flag.json"],
+    ["readFileSync", 'try { fs.readFileSync("cfg/flag.json"); } catch {}', "cfg/flag.json"],
+    ["readdirSync", 'try { fs.readdirSync("cfg"); } catch {}', "cfg"],
+    ["globSync", 'fs.globSync("cfg/*.json")', "cfg/*.json"],
+    ["globSync of several patterns with a cwd", 'fs.globSync(["a.x", "*.json"], { cwd: "cfg" })', "cfg/*.json"],
+    ["a dynamic import", 'await import("./cfg/flag.mjs").catch(() => {})', "cfg/flag.mjs"],
+    ["a dynamic import by file URL", 'await import(new URL("cfg/flag.js", import.meta.url).href).catch(() => {})', "cfg/flag.js"],
+    ["require", 'try { require("./cfg/flag.cjs"); } catch {}', "cfg/flag.cjs"],
+    ["require.resolve without an extension", 'try { require.resolve("./cfg/flag"); } catch {}', "cfg/flag"],
+    ["an argument of a program that is not traced", 'const { spawnSync } = await import("node:child_process"); spawnSync("sh", ["cfg/flag.sh"])', "cfg/flag.sh"],
+  ])("%s", (_how, statement, path) => {
+    expect(looksFor(`${fs}\n${statement};`)).toContain(path);
+  });
+
+  it("a package that is not installed is not a repository path", () => {
+    expect(looksFor('await import("no-such-package").catch(() => {});').filter((path) => path.includes("no-such-package"))).toEqual([]);
+  });
+
+  // The vitest worker resolves modules in vitest's main process, so this case runs vitest itself on the trace config's setup file.
+  it("an import that resolves to nothing in a vitest worker", () => {
+    const tree = mkdtempSync(join(dir, "vitest-"));
+    const out = join(dir, "vitest.jsonl");
+    writeFileSync(out, "");
+    writeFileSync(join(tree, "a.test.ts"), 'import { expect, it } from "vitest";\nit("looks", async () => { const name = "./cfg/flag.js"; await expect(import(name)).rejects.toThrow(); });\n');
+    writeFileSync(join(tree, "vitest.config.mjs"), `export default { resolve: { alias: { vitest: ${JSON.stringify(join(repo, "node_modules/vitest"))} } }, server: { fs: { strict: false } }, test: { include: ["a.test.ts"], setupFiles: [${JSON.stringify(join(repo, "tools/test-deps-trace-setup.ts"))}] } };\n`);
+    const env: NodeJS.ProcessEnv = { ...process.env, HARVEY_TEST_DEPS_ROOT: tree, HARVEY_TEST_DEPS_OUT: out };
+    const run = spawnSync(process.execPath, [join(repo, "node_modules/vitest/vitest.mjs"), "run", "--root", tree, "--config", join(tree, "vitest.config.mjs")], { cwd: tree, encoding: "utf8", timeout: 40_000, env });
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    const paths = readFileSync(out, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { test: string; path: string });
+    expect(paths).toContainEqual({ test: "a.test.ts", kind: "probe", path: "cfg/flag.js" });
+  });
+});
+
 // GitLab #2321 (368-R1-1). A Python child keeps the environment its caller built, as a Node child does: the launcher in
 // src/python-child.ts builds a Python child's whole environment, its tests assert the exact names, and NODE_OPTIONS added
 // by this tracer turned them red only in main's traced run. A shell child still gets the tracer, so a Node process it

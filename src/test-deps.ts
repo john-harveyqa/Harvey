@@ -35,7 +35,7 @@
 // rule applies to the change's own paths only.
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync } from "node:fs";
-import { join } from "node:path";
+import { join, matchesGlob } from "node:path";
 import { affectsNothingReason, alwaysFullReason, isUntracedNonReader, type PathPolicy } from "./test-selection-policy.js";
 import { defaultBranchRun, githubBranchBase, githubRun, TEST_DEPS_MANIFEST_PATH, type GithubRun } from "./verify-artifacts.js";
 
@@ -59,7 +59,12 @@ export interface TraceRecord {
 const FILE_EDGE_KINDS = ["imports", "reads", "children"] as const;
 const PREFIX_EDGE_KINDS = ["lists", "content"] as const;
 const MARKER_EDGE_KINDS = ["repo", "opaque"] as const;
-const EDGE_KINDS = [...FILE_EDGE_KINDS, ...PREFIX_EDGE_KINDS, ...MARKER_EDGE_KINDS] as const;
+/**
+ * GitLab #3248: paths the test looked for that git's universe did not hold at the trace, and glob patterns it
+ * expanded. An added path at, under or matching one selects the test, and never counts as covered by it.
+ */
+const ABSENT_EDGE_KIND = "absent";
+const EDGE_KINDS = [...FILE_EDGE_KINDS, ...PREFIX_EDGE_KINDS, ...MARKER_EDGE_KINDS, ABSENT_EDGE_KIND] as const;
 type EdgeKind = (typeof EDGE_KINDS)[number];
 
 type TestEdges = Record<EdgeKind, string[]>;
@@ -126,12 +131,6 @@ function contentSha(prefix: string, root: string, universe: ReadonlySet<string>)
   return sha256(under(prefix, universe).map((path) => `${path}\0${fileSha(root, path) ?? "absent"}`).join("\n"));
 }
 
-function hasTrackedDescendant(prefix: string, universe: ReadonlySet<string>): boolean {
-  if (prefix === "") return universe.size > 0;
-  for (const path of universe) if (path.startsWith(`${prefix}/`)) return true;
-  return false;
-}
-
 /** Drop every prefix that has an ancestor in the same set: a walk then records one edge, not one per directory. */
 export function pruneToAncestors(prefixes: Iterable<string>): string[] {
   const sorted = [...new Set(prefixes)].sort();
@@ -144,30 +143,52 @@ export function pruneToAncestors(prefixes: Iterable<string>): string[] {
 }
 
 export function emptyEdges(): TestEdges {
-  return { imports: [], reads: [], children: [], lists: [], content: [], repo: [], opaque: [] };
+  return { imports: [], reads: [], children: [], lists: [], content: [], repo: [], opaque: [], absent: [] };
 }
 
-/** Digest over the edge arrays alone, so a row with an edge removed by hand no longer matches. */
+/**
+ * Digest over the edge arrays alone, so a row with an edge removed by hand no longer matches. An empty `absent` is left
+ * out: a row published before GitLab #3248 has none, and its digest must still match or the union (unionRetrace) would
+ * drop every edge it carries.
+ */
 export function rowDigest(edges: TestEdges): string {
-  return sha256(JSON.stringify(EDGE_KINDS.map((kind) => [kind, [...edges[kind]].sort()])));
+  return sha256(JSON.stringify(EDGE_KINDS.filter((kind) => kind !== ABSENT_EDGE_KIND || edges[kind].length > 0).map((kind) => [kind, [...edges[kind]].sort()])));
+}
+
+/**
+ * Whether adding `path` gives a test that looked for `edge` something it did not find at the trace. The tracer records a
+ * module specifier as written, and a loader tries extensions on it, and a TypeScript file for a `.js` name.
+ */
+function meetsAbsent(path: string, edge: string): boolean {
+  if (isUnder(path, edge)) return true;
+  const stem = path.replace(/\.(?:[cm]?[jt]sx?|json)$/, "");
+  if (stem !== path && (stem === edge || stem === edge.replace(/\.[cm]?jsx?$/, ""))) return true;
+  return /[*?[{(]/.test(edge) && matchesGlob(path, edge);
+}
+
+/** Every tracked path and every directory that holds one. */
+function presentPaths(universe: ReadonlySet<string>): Set<string> {
+  return new Set([...universe, ...directoryCounts(universe).keys()]);
 }
 
 /**
  * Turn raw trace records into per-test edge rows against the git universe (tracked plus unignored
- * paths). Paths outside the universe are dropped: a probe of an absent file, a scratch output, a
- * path under an ignored directory. Directory records become listing edges when the directory holds
- * tracked files. The test file itself is always an import of its own row.
+ * paths). A path outside the universe (a probe of an absent file, a scratch output, a path under an
+ * ignored directory) is an `absent` edge: nothing says whether a later change adds it. Directory
+ * records become listing edges when the directory holds tracked files, and a probe of such a
+ * directory records nothing. The test file itself is always an import of its own row.
  */
 export function classifyTrace(records: Iterable<TraceRecord>, universe: ReadonlySet<string>, tests: Iterable<string>): Record<string, TestRow> {
   const edges = new Map<string, Record<EdgeKind, Set<string>>>();
   const rowFor = (test: string): Record<EdgeKind, Set<string>> => {
     let row = edges.get(test);
     if (!row) {
-      row = { imports: new Set(), reads: new Set(), children: new Set(), lists: new Set(), content: new Set(), repo: new Set(), opaque: new Set() };
+      row = { imports: new Set(), reads: new Set(), children: new Set(), lists: new Set(), content: new Set(), repo: new Set(), opaque: new Set(), absent: new Set() };
       edges.set(test, row);
     }
     return row;
   };
+  const directories = directoryCounts(universe);
   for (const test of tests) rowFor(test).imports.add(test);
   for (const record of records) {
     const row = rowFor(record.test);
@@ -178,15 +199,18 @@ export function classifyTrace(records: Iterable<TraceRecord>, universe: Readonly
       case "read":
       case "probe":
         if (universe.has(path)) row[fileKind].add(path);
-        else if (record.kind !== "probe" && hasTrackedDescendant(path, universe)) row.lists.add(path);
+        else if (!directories.has(path)) row.absent.add(path);
+        else if (record.kind !== "probe") row.lists.add(path);
         break;
       case "list":
         if (universe.has(path)) row[fileKind].add(path);
-        else if (hasTrackedDescendant(path, universe)) row.lists.add(path);
+        else if (directories.has(path)) row.lists.add(path);
+        else row.absent.add(path);
         break;
       case "content":
         if (universe.has(path)) row[fileKind].add(path);
-        else if (hasTrackedDescendant(path, universe)) row.content.add(path);
+        else if (directories.has(path)) row.content.add(path);
+        else row.absent.add(path);
         break;
       case "repo":
         row.repo.add(path);
@@ -204,6 +228,8 @@ export function classifyTrace(records: Iterable<TraceRecord>, universe: Readonly
     out.lists = pruneToAncestors(row.lists);
     out.content = pruneToAncestors(row.content);
     for (const kind of MARKER_EDGE_KINDS) out[kind] = [...row[kind]].sort();
+    // An inline program passed as an argument is recorded like a path; git names no path with a newline in it unquoted.
+    out.absent = pruneToAncestors([...row.absent].filter((path) => !path.includes("\n")));
     rows[test] = { ...out, digest: rowDigest(out) };
   }
   return rows;
@@ -260,7 +286,8 @@ function repositoryRelative(path: string): boolean {
  * file edge is kept only when it is a repository-relative path inside the tracked universe that
  * is still a readable file (the previous row may come from a fetched manifest, so nothing it
  * names is stat'ed before that check); a directory edge only when a tracked file is under it.
- * `repo` and `opaque` markers are never carried. Every other previous edge is dropped and named in `dropped`; `kept` counts the previous edges added.
+ * `repo` and `opaque` markers and `absent` edges are never carried. Every other previous edge is
+ * dropped and named in `dropped`; `kept` counts the previous edges added.
  */
 export function unionRetrace(previous: TestRow | undefined, fresh: TestRow, root: string, universe: ReadonlySet<string>): { row: TestRow; dropped: string[]; kept: number } {
   if (!previous) return { row: fresh, dropped: [], kept: 0 };
@@ -275,6 +302,12 @@ export function unionRetrace(previous: TestRow | undefined, fresh: TestRow, root
         // A marker names no file, so nothing bounds it: it comes from the fresh trace alone, and a reviewed
         // UNTRACED_NON_READERS change can therefore still remove it.
         dropped.push(`${kind}:${String(path)} (a ${kind} marker, not carried; not a deleted file)`);
+        continue;
+      }
+      if (kind === ABSENT_EDGE_KIND) {
+        // Some are random (a scratch directory, a pid in an argument) and none has a file to outlive, so carried ones would
+        // pile up in every published manifest.
+        dropped.push(`${kind}:${String(path)} (not looked for in this trace)`);
         continue;
       }
       const isFile = (FILE_EDGE_KINDS as readonly EdgeKind[]).includes(kind);
@@ -399,6 +432,9 @@ export function parseManifest(text: string): Manifest {
     if (!manifest[key] || typeof manifest[key] !== "object") throw new Error(`test-deps manifest has no ${key} object`);
   }
   for (const [test, row] of Object.entries(manifest.tests!)) {
+    // A manifest published before GitLab #3248 has no `absent` arrays. It is still read, so the next trace unions with it;
+    // it never selects without them, because src/test-deps.ts is then in the diff against its commit, which is FULL.
+    row.absent ??= [];
     for (const kind of EDGE_KINDS) if (!Array.isArray(row[kind])) throw new Error(`test-deps manifest row ${test} has no ${kind} array`);
     if (typeof row.digest !== "string") throw new Error(`test-deps manifest row ${test} has no digest`);
   }
@@ -413,7 +449,7 @@ interface ManifestCheck {
   /** Manifest rows for tests the suite no longer collects. */
   removed: Set<string>;
   /** Receipts that no longer match the tree, by kind. */
-  moved: { paths: Set<string>; listings: Set<string>; contents: Set<string> };
+  moved: { paths: Set<string>; listings: Set<string>; contents: Set<string>; absent: Set<string> };
   /** Problems that are not a moved receipt: missing or extra rows, digests, dangling references. */
   structural: string[];
   /** Light-suite tests with no row. */
@@ -438,6 +474,7 @@ export function unexplainedStaleness(check: ManifestCheck, changed: readonly Cha
   for (const path of check.moved.paths) if (!status.has(path)) return `dependency moved: ${path}, which the diff does not name`;
   for (const prefix of check.moved.listings) if (!changed.some((c) => c.status !== "M" && isUnder(c.path, prefix))) return `listing changed: ${prefix === "" ? "<repo root>" : prefix}/, under which the diff adds or removes nothing`;
   for (const prefix of check.moved.contents) if (!changed.some((c) => isUnder(c.path, prefix))) return `contents changed: ${prefix === "" ? "<repo root>" : prefix}/, under which the diff names nothing`;
+  for (const edge of check.moved.absent) if (!changed.some((c) => c.status === "A" && isUnder(c.path, edge))) return `absent path now tracked: ${edge}, at or under which the diff adds nothing`;
   return null;
 }
 
@@ -473,6 +510,8 @@ export function checkManifest(manifest: Manifest, root: string, universe: Readon
     movedContents.add(prefix);
     problems.push(`contents changed: ${prefix === "" ? "<repo root>" : prefix}/`);
   }
+  const present = presentPaths(universe);
+  const movedAbsent = new Set<string>();
   const suiteSet = new Set(suite);
   for (const test of suite) {
     if (!manifest.tests[test]) {
@@ -506,11 +545,17 @@ export function checkManifest(manifest: Manifest, root: string, universe: Readon
       if (!(prefix in manifest.contents)) { stale.add(test); flag(`row ${test} names ${prefix}/ (content) with no recorded content hash`); }
       else if (movedContents.has(prefix)) stale.add(test);
     }
+    for (const path of row.absent) {
+      if (!present.has(path)) continue;
+      stale.add(test);
+      if (!movedAbsent.has(path)) problems.push(`absent path now tracked: ${path}`);
+      movedAbsent.add(path);
+    }
   }
   const referenced = new Set<string>();
   for (const row of Object.values(manifest.tests)) for (const kind of FILE_EDGE_KINDS) for (const path of row[kind]) referenced.add(path);
   for (const path of Object.keys(manifest.paths)) if (!referenced.has(path)) flag(`hash recorded for a path no row depends on: ${path}`);
-  return { ok: problems.length === 0, problems, stale, removed, moved: { paths: movedPaths, listings: movedListings, contents: movedContents }, structural, unrowed, integrity };
+  return { ok: problems.length === 0, problems, stale, removed, moved: { paths: movedPaths, listings: movedListings, contents: movedContents, absent: movedAbsent }, structural, unrowed, integrity };
 }
 
 export interface ChangedPath {
@@ -547,13 +592,14 @@ const NEW_TEST = "a light-suite test with no manifest row: it runs";
  * commit, are held to the uncovered-path rule. A path main modified or deleted after the trace that
  * no test depends on forces nothing: it existed at the trace, so any test that read, probed or
  * listed it holds an edge to it, and the change under test leaves it as main has it. An added path
- * is different: the tracer records no edge for a probe of a path that is absent at the trace
- * (classifyTrace drops it), so a test that looked for the file and now finds it is known only
- * through a listing of its directory, as the change's own added paths always were. A toolchain path
- * is FULL whoever changed it, because it invalidates the edges themselves. Only rows of tests the
- * suite still collects select or cover anything (212-R1-1): a path read only by a deleted test is
- * uncovered. `isSuiteTest` says whether a path is a light-suite test file. `affectsNothing`
- * defaults to the reviewed list and is overridable only so the branch stays testable.
+ * is different: a test that looked for it at the trace holds an `absent` edge (GitLab #3248) and is
+ * selected, whoever else lists the directory. That edge never counts as covering the path: a path
+ * only `absent` edges name is still FULL, because a program the tracer does not enter may have looked
+ * for it too, and then no row says so. A toolchain path is FULL whoever changed it, because it
+ * invalidates the edges themselves. Only rows of tests the suite still collects select or cover
+ * anything (212-R1-1): a path read only by a deleted test is uncovered. `isSuiteTest` says whether a
+ * path is a light-suite test file. `affectsNothing` defaults to the reviewed list and is overridable
+ * only so the branch stays testable.
  */
 export function selectTests(
   manifest: Manifest,
@@ -589,7 +635,7 @@ export function selectTests(
     if (allowed) { uncoveredAllowed.push({ path: change.path, reason: allowed }); continue; }
     if (!isOwn(change.path)) {
       if (change.status !== "A") { uncoveredNotOwn.push(change.path); continue; }
-      return { kind: "full", reason: `${change.path} was added since the manifest's commit, though not in this change, and no light-suite test depends on it or lists its directory: a test that probed for it while it was absent recorded no edge` };
+      return { kind: "full", reason: `${change.path} was added since the manifest's commit, though not in this change, and no light-suite test depends on it or lists its directory: a test the trace did not see look for it while it was absent would not be selected` };
     }
     return { kind: "full", reason: `${change.path} ${change.status === "D" ? "was removed and" : "changed and"} no light-suite test depends on it (not on the reviewed affects-nothing list)` };
   }
@@ -658,6 +704,9 @@ function dependents(manifest: Manifest, changed: readonly ChangedPath[], collect
         if (prefix !== "") covered.add(change.path);
         add(test, change.path, `under content-dependent ${prefix === "" ? "<repo root>" : prefix}/`);
       }
+    }
+    for (const edge of row.absent) {
+      for (const change of changed) if (change.status === "A" && meetsAbsent(change.path, edge)) add(test, change.path, `added where the test looked for ${edge}`);
     }
     for (const marker of row.repo) add(test, "*", `runs \`${marker}\` in the repo (every change)`);
     for (const marker of row.opaque) add(test, "*", `spawns ${marker}, an untraced reader (every change)`);
