@@ -1172,6 +1172,17 @@ interface CheckSite {
   // AUTH_PATTERN's `auth()` alternative matches by name alone (`createOAuth()`, `basicAuth()`). Only a
   // session read gets the client text that says the action reads the session.
   session: boolean;
+  // GitLab #2355: for a Supabase getSession, the calls that verify its token. The cookie proves nothing
+  // until one of them has run.
+  verifiers?: readonly ts.CallExpression[];
+}
+
+// GitLab #2355: the site at its verifier, when every call that verifies its token comes after `e`; the site
+// itself otherwise. A verifier in a nested function has no position to compare, so it leaves the site alone.
+function decidedAt(c: CheckSite, e: ts.Node, fn: ts.Node): CheckSite {
+  const first = c.verifiers?.[0];
+  if (first === undefined || !c.verifiers!.every((v) => v.getStart() >= e.getEnd() && enclosingFunction(v, fn) === undefined)) return c;
+  return { ...c, call: first, name: calleeName(first), reads: false, verifiers: undefined };
 }
 
 // The calls that read the caller's session: NextAuth's `auth()`/`getServerSession()`, Clerk's
@@ -1351,8 +1362,9 @@ function calleeName(call: ts.CallExpression): string {
 
 // The calls in `fn` whose callee AUTH_PATTERN names (`requireUser()`, `supabase.auth.getUser()`,
 // `auth()`): the callee's text with `()`, so an argument that mentions a session name does not count.
-// GitLab #2355: a call `refused` names is no check of the caller, so it is no site.
-function authCallSites(sf: ts.SourceFile, fn: ts.Node, refused: (call: ts.CallExpression) => boolean, kindOf?: ReaderKind): CheckSite[] {
+// GitLab #2355: a call `refused` names is no check of the caller, so it is no site; one `verified` names is a
+// site however its callee is spelled, since the action is credited for it.
+function authCallSites(sf: ts.SourceFile, fn: ts.Node, refused: (call: ts.CallExpression) => boolean, verified: (call: ts.CallExpression) => boolean, kindOf?: ReaderKind): CheckSite[] {
   const out: CheckSite[] = [];
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n)) {
@@ -1360,7 +1372,7 @@ function authCallSites(sf: ts.SourceFile, fn: ts.Node, refused: (call: ts.CallEx
       if (AUTH_PATTERN.test(`${callee}()`) && !refused(n)) {
         const reads = !DENYING_AUTH_CALL.test(callee);
         out.push({ call: n, name: calleeName(n), reads, async: !SYNC_AUTH_CALL.test(callee), envelope: envelopeOf(sf, n, kindOf), session: reads && readsSession(sf, n) });
-      }
+      } else if (verified(n)) out.push({ call: n, name: calleeName(n), reads: true, async: true, envelope: ["data", "session"], session: true });
     }
     ts.forEachChild(n, visit);
   };
@@ -2284,10 +2296,12 @@ function unguardedWrite(fn: ts.Node, found: CheckSite[], dc: DeniesCall = noReso
     const u = f && skipParensUp(f);
     return u !== undefined && (ts.isFunctionDeclaration(u) || (ts.isVariableDeclaration(u.parent) && u.parent.initializer === u));
   };
-  const checks = found.filter((c) => !defined(c));
-  const guards = [...checks, ...checkShapedCalls(fn)];
+  const placed = found.filter((c) => !defined(c));
+  const shaped = checkShapedCalls(fn);
   for (const w of writeSites(fn)) {
     const ws = writeSiteOf(w, fn);
+    const checks = ws ? placed.map((c) => decidedAt(c, ws.at, fn)) : [];
+    const guards = [...checks, ...shaped];
     if (!ws || guards.some((c) => guardsWrite(c, ws, fn, dc)) || armsGuard(guards, ws.at, fn, dc)) continue;
     const late = () => checks.find((c) => (c.call.getStart() >= ws.at.getEnd() || (encloses(c.call, ws.call) && !functionBetween(ws.call, c.call))) && actsAsCheck(c, fn, dc));
     const before = checks.filter((c) => c.call.getEnd() <= ws.at.getStart() || writeInside(ws)(c.call));
@@ -2407,9 +2421,20 @@ function enclosingChildOf(n: ts.Node, block: ts.Node): ts.Statement | undefined 
 // resolves to a local helper which only reads (a wrapper named `auth`) is read once, with the envelope
 // its import gives; a resolved helper that can deny still counts as the denying check it is.
 function actionChecks(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[]): CheckSite[] {
-  const inline = authCallSites(sf, action, (call) => gates.sessionReads.refuses(AUTH_PATTERN, path, call), readerKindResolver(sources, path, aliases));
+  const reads = gates.sessionReads;
+  const inline = authCallSites(sf, action, (call) => reads.refuses(AUTH_PATTERN, path, call), (call) => reads.verifiedRead(path, call), readerKindResolver(sources, path, aliases));
   const duplicate = (g: CheckSite) => g.reads && inline.some((c) => c.call === g.call && c.envelope.length > 0);
-  return [...inline, ...gates.gateSites(AUTH_PATTERN, path, action).filter((g) => !duplicate(g))];
+  const verifying = reads.throwingVerifiersIn(path, action).map((call): CheckSite => ({ call, name: calleeName(call), reads: false, async: /^(?:jwtVerify|compactVerify)$/i.test(calleeName(call)), envelope: [], session: false }));
+  return [...[...inline, ...gates.gateSites(AUTH_PATTERN, path, action).filter((g) => !duplicate(g))].map((c) => ({ ...c, verifiers: reads.verifiersOf(c.call) })), ...verifying];
+}
+
+// Whether the action makes a caller check, and where each runs. GitLab #2355: a check credited by a mention
+// that is no call (a guard passed along) has no site. That keeps the action silent only when nothing was
+// refused; beside a cookie-only session read it is no evidence that the caller is checked.
+function callerChecks(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[]): { anyCheck: boolean; checks: CheckSite[] } {
+  if (!gates.sessionReads.credits(AUTH_PATTERN, path, action)) return { anyCheck: false, checks: [] };
+  const checks = actionChecks(sources, sf, path, action, gates, aliases);
+  return { anyCheck: checks.length > 0 || !gates.sessionReads.refusesIn(AUTH_PATTERN, path, action), checks };
 }
 
 // Whether a call the action makes denies on its own: a helper this pass resolves that can deny, or one
@@ -2442,14 +2467,13 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
     if (purgers.size === 0) continue;
     for (const action of mutationsFor(path, sf)) {
       const text = stripLiteralsAndComments(sf, action.node);
-      const anyCheck = gates.sessionReads.credits(AUTH_PATTERN, path, action.node);
       // GitLab #1964: a check counts only where it runs before the purge.
-      const checks = anyCheck ? actionChecks(sources, sf, path, action.node, gates, aliases) : [];
-      if (anyCheck && checks.length === 0) continue;
+      const { anyCheck, checks: placed } = callerChecks(sources, sf, path, action.node, gates, aliases);
+      if (anyCheck && placed.length === 0) continue;
       const deniesCall = deniesCallIn(gates, path, bareStops);
       // The data-write check owns an action that writes with no check, or writes before its check
       // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.
-      if (((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node)) && (!anyCheck || unguardedWrite(action.node, checks, deniesCall) !== undefined)) continue;
+      if (((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node)) && (!anyCheck || unguardedWrite(action.node, placed, deniesCall) !== undefined)) continue;
       const params = collectParamRootNames(action.node);
       const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
       for (const site of calledSites(action.node)) {
@@ -2457,6 +2481,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         const arg = site.node.arguments[0];
         const from = purge && arg ? mentionsAny(arg, clientNames) : undefined;
         if (!purge || !from) continue;
+        const checks = placed.map((c) => decidedAt(c, site.node, action.node));
         if (checks.some((c) => checkGuards(c, site.node, action.node, deniesCall))) continue;
         const order = checks.length === 0 ? undefined : orderReason(checks, site.node, action.node, "purge", purge, `every \`${purge}\` call`, deniesCall);
         const unacted = checks.length === 0 ? undefined : unactedRead(checks, site.node, action.node, deniesCall);
@@ -3266,6 +3291,8 @@ export function resultIsConsumed(call: ts.CallExpression, action: ts.Node): bool
   const value = ts.isAwaitExpression(call.parent) ? call.parent : call;
   const parent = value.parent;
   if (parent === undefined || ts.isExpressionStatement(parent)) return false;
+  // A whole file is judged: what it exports (`export const GET = withAdmin(handler)`) is used by its importer.
+  if (ts.isSourceFile(action) && ts.isVariableDeclaration(parent) && (ts.getCombinedModifierFlags(parent) & ts.ModifierFlags.Export) !== 0) return true;
   if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
     // Read anywhere else in the action — a branch, an argument, the mutation itself.
     const name = parent.name.text;
@@ -3435,7 +3462,7 @@ export class GateResolver {
     const textOf = (sf: ts.SourceFile, node: ts.Node) => this.sessionReads.text(pattern, sf.fileName, node);
     const test = (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node) => {
       const text = textOf(sf, node);
-      return pattern.test(text) && (canDeny(node) || DENYING_AUTH_CALL.test(text) || resultIsConsumed(site.node, caller));
+      return (this.sessionReads.checks(pattern, sf.fileName, node) || this.sessionReads.verifiersOf(site.node).length > 0) && (canDeny(node) || DENYING_AUTH_CALL.test(text) || resultIsConsumed(site.node, caller));
     };
     const out: CheckSite[] = [];
     for (const site of calledSites(fn)) {
@@ -3446,7 +3473,7 @@ export class GateResolver {
       const denies = canDeny(hit.node) || DENYING_AUTH_CALL.test(textOf(sf, hit.node)) || this.throwingCallee(hit.path, hit.node) !== undefined;
       const async = ts.isFunctionLike(hit.node) && (ts.getCombinedModifierFlags(hit.node as ts.Declaration) & ts.ModifierFlags.Async) !== 0;
       // A helper that only reads is a session read when it, or a helper it calls, makes one.
-      const session = !denies && (SESSION_CALL_TEXT.test(textOf(sf, hit.node)) || this.firstCallee(hit.path, hit.node, (sf2, node2) => SESSION_CALL_TEXT.test(textOf(sf2, node2)), GATE_DEPTH - 1, new Set()) !== undefined);
+      const session = !denies && (this.sessionReads.verifiersOf(site.node).length > 0 || this.sessionReads.checks(SESSION_CALL_TEXT, hit.path, hit.node) || this.firstCallee(hit.path, hit.node, (sf2, node2) => this.sessionReads.checks(SESSION_CALL_TEXT, sf2.fileName, node2), GATE_DEPTH - 1, new Set()) !== undefined);
       out.push({ call: site.node, name: site.name, reads: !denies, async, envelope: [], session });
     }
     return out;
@@ -3479,11 +3506,10 @@ function detectServerActionAuthAndValidation(
       // scope to mutating actions per the brief; #1681 subtracts the built-in-collection `.delete()`
       if (!((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node))) continue;
 
-      const anyCheck = gates.sessionReads.credits(AUTH_PATTERN, path, action.node);
       // GitLab #2201, #2281: a check counts only where it has decided before each of the action's
       // writes, on every path, placed as the purge check places it (checkGuards). An AUTH_PATTERN
       // mention that is no call has no position to order, so it keeps the earlier answer: no finding.
-      const checks = anyCheck ? actionChecks(sources, sf, path, action.node, gates, aliases) : [];
+      const { anyCheck, checks } = callerChecks(sources, sf, path, action.node, gates, aliases);
       const unverified = gates.sessionReads.note(path, action.node);
       const lateWrite = checks.length > 0 ? unguardedWrite(action.node, checks, deniesCallIn(gates, path, bareStops)) : undefined;
       if (lateWrite) {

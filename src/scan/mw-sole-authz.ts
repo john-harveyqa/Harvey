@@ -2736,7 +2736,7 @@ const declaredIn = (n: ts.BindingName, text: string): ts.Identifier | undefined 
 // The declaration an identifier reads, found through the scopes that enclose it (a block's
 // declarations, then the function's parameters, outward to the module): 355-S1-1's shadowed name is
 // the inner declaration. Undefined for a global or a name nothing in the file declares.
-function declarationOf(id: ts.Identifier): Declaration | undefined {
+export function declarationOf(id: ts.Identifier): Declaration | undefined {
   const name = id.text;
   for (let n: ts.Node = id; !ts.isSourceFile(n); n = n.parent) {
     const p = n.parent;

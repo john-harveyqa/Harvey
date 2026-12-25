@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { detectAppRouterFindings } from "./app-router.js";
+import { describe, expect, it, vi } from "vitest";
+import { detectAppRouterFindings, GateResolver } from "./app-router.js";
 import type { SourceInput } from "./common.js";
 import { supabaseSessionReads } from "./unverified-session.js";
 
@@ -80,6 +80,100 @@ describe("Supabase auth.getSession() is no caller check in a Server Action (GitL
       "a helper one caller hands something else": { "lib/guard.ts": `export async function requireUser(sb) {\n  ${helperRead("getSession", "sb.auth")}\n}`, "lib/other.ts": `import { requireUser } from "./guard";\nexport const x = (repo) => requireUser(repo);`, ...action(`${CLIENT}\n  await requireUser(supabase);`, WRITE, `${SSR}\nimport { requireUser } from "../lib/guard";`) },
     };
     for (const [name, f] of Object.entries(kept)) expect.soft(authz(f).map((x) => x.title), name).toEqual([]);
+  });
+
+  // A verifier earns the credit only for the session read its argument comes from, and only where it runs.
+  const SESSION = `${CLIENT}\n  const { data: { session } } = await supabase.auth.getSession();`;
+  const DENY = `if (!session) throw new Error("no");`;
+  const JOSE = `${SSR}\nimport { jwtVerify } from "jose";`;
+  const VERIFY = "await jwtVerify(session.access_token, key);";
+  const CAPTCHA = `${SSR}\nimport { verifyToken } from "captcha";`;
+  const TOKENS = {
+    "lib/token.ts": `import { jwtVerify } from "jose";
+export async function readClaims(t) { const { payload } = await jwtVerify(t, key); return payload; }
+export async function verifySupabaseJwt(t) { return (await jwtVerify(t, key)).payload; }
+export async function claimsOf(s) { return readClaims(s.access_token); }
+export async function tryRead({ token }) { try { return (await jwtVerify(token, key)).payload; } catch { return null; } }`,
+  };
+  const TIMP = `${SSR}\nimport { readClaims, readClaims as rc, verifySupabaseJwt, claimsOf, tryRead } from "../lib/token";`;
+  const guardWith = (body: string) => ({ ...TOKENS, "lib/guard.ts": `${TIMP.replace("../lib/token", "./token")}\nexport async function requireUser() {\n  ${body}\n}` });
+  const GIMP = `import { requireUser } from "../lib/guard";`;
+  const LOAD = { "lib/session.ts": `${SSR}\nexport async function loadSession() {\n  ${SESSION}\n  ${DENY}\n  return session;\n}` };
+  const LIMP = `import { jwtVerify } from "jose";\nimport { loadSession } from "../lib/session";`;
+
+  it.each([["writes", WRITE], ["purges", PURGE]])("reports an action that %s first, whatever verifier runs after it", (_, effect) => {
+    const first = (rest: string, imports: string) => action(effect, rest, imports);
+    const rows: Record<string, Record<string, string>> = {
+      "the session's token": first(`${SESSION}\n  ${DENY}\n  ${VERIFY}`, JOSE),
+      "a captcha answer": first(`${SESSION}\n  ${DENY}\n  await verifyToken(captcha);`, CAPTCHA),
+      "a check-named helper, then a captcha answer": { ...guardWith(`${SESSION}\n  ${DENY}`), ...first("await requireUser();\n  await verifyToken(captcha);", `${GIMP}\nimport { verifyToken } from "captcha";`) },
+      "a check-named helper that verifies the token": { ...guardWith(`${SESSION}\n  ${DENY}\n  await readClaims(session.access_token);`), ...first("await requireUser();", GIMP) },
+      "a session a helper loads": { ...LOAD, ...first("const s = await loadSession();\n  await jwtVerify(s.access_token, key);", LIMP) },
+      "a read on an alias, verified by a helper": { ...TOKENS, ...first(`${CLIENT}\n  const sb = supabase.auth;\n  const { data: { session } } = await sb.getSession();\n  ${DENY}\n  await readClaims(session.access_token);`, TIMP) },
+      "a guard passed as a value beside the read": first(`${SESSION}\n  ${DENY}\n  await run(requireUser);`, `${SSR}\nimport { requireUser, run } from "elsewhere";`),
+    };
+    for (const [name, f] of Object.entries(rows)) expect.soft(authz(f), name).toHaveLength(1);
+  });
+
+  it.each([["write", WRITE], ["purge", PURGE]])("reports a %s between the session read and the call that verifies its token", (_, effect) => {
+    const [f, ...rest] = authz(action(`${SESSION}\n  ${DENY}\n  ${effect}`, VERIFY, JOSE));
+    expect(rest).toEqual([]);
+    expect(f?.title).toContain("before its caller check runs");
+    expect(f?.evidence).toContain("`jwtVerify` is called after");
+  });
+
+  it("does not credit a verifier given something other than the session's token", () => {
+    const rows: Record<string, Record<string, string>> = {
+      "a captcha answer": action(`${SESSION}\n  ${DENY}\n  await verifyToken(captcha);`, WRITE, CAPTCHA),
+      "another member of the session": action(`${SESSION}\n  ${DENY}\n  await verifyToken(session.user.id);`, WRITE, CAPTCHA),
+      "a token that is only decoded": action(`${SESSION}\n  ${DENY}\n  jwtDecode(session.access_token);`, WRITE, `${SSR}\nimport { jwtDecode } from "jwt-decode";`),
+      "a helper that swallows the failure, its answer unread": { ...TOKENS, ...action(`${SESSION}\n  await tryRead({ token: session?.access_token });`, WRITE, TIMP) },
+      "a loaded session only another caller verifies": { ...LOAD, "lib/other.ts": `import { jwtVerify } from "jose";\nimport { loadSession } from "./session";\nexport const other = async () => jwtVerify((await loadSession()).access_token, key);`, ...action("const s = await loadSession();\n  use(s);", WRITE, `import { loadSession } from "../lib/session";`) },
+    };
+    for (const [name, f] of Object.entries(rows)) expect.soft(authz(f), name).toHaveLength(1);
+  });
+
+  it("follows the token to its verifier through a variable, an application helper or a named library import", () => {
+    const inline: Record<string, [string, string]> = {
+      "a variable given to a helper": ["const token = session.access_token;\n  await verifySupabaseJwt(token);", TIMP],
+      "a neutral-named helper": ["await readClaims(session.access_token);", TIMP],
+      "a helper under another name": ["await rc(session.access_token);", TIMP],
+      "a helper given the whole session": ["await claimsOf(session);", TIMP],
+      "a helper whose answer is denied on": ["const c = await tryRead({ token: session.access_token });\n  if (!c) throw new Error();", TIMP],
+      "a named verify import": ["const token = session.access_token;\n  verify(token, key);", `${SSR}\nimport { verify } from "jsonwebtoken";`],
+      "a renamed verify import and a destructured token": ["const { access_token: t } = session;\n  check(t, key);", `${SSR}\nimport { verify as check } from "jsonwebtoken";`],
+      "a variable assigned later": [`let token = "";\n  token = session.access_token;\n  await jwtVerify(token, key);`, JOSE],
+    };
+    for (const [name, [body, imports]] of Object.entries(inline)) {
+      expect.soft(authz({ ...TOKENS, ...action(`${SESSION}\n  ${DENY}\n  ${body}`, WRITE, imports) }), name).toEqual([]);
+      const guard = { ...TOKENS, "lib/guard.ts": `${imports.replace("../lib/token", "./token")}\nexport async function requireUser() {\n  ${SESSION}\n  ${DENY}\n  ${body}\n}` };
+      expect.soft(authz({ ...guard, ...action("await requireUser();", WRITE, GIMP) }), `${name}, in requireUser()`).toEqual([]);
+    }
+    expect.soft(authz({ ...LOAD, ...action("const s = await loadSession();\n  await jwtVerify(s.access_token, key);", WRITE, LIMP) }), "a session a helper loads").toEqual([]);
+    expect.soft(authz({ ...TOKENS, ...action(`${CLIENT}\n  const sb = supabase.auth;\n  const { data: { session } } = await sb.getSession();\n  ${DENY}\n  await readClaims(session.access_token);`, WRITE, TIMP) }), "a read on an alias").toEqual([]);
+    expect.soft(authz(action(`${CLIENT}\n  const s = await supabase.auth.getSession().then(({ data }) => data.session);\n  if (!s) throw new Error();\n  await jwtVerify(s.access_token, key);`, WRITE, JOSE)), "a .then() handler").toEqual([]);
+    expect.soft(authz(action(`${CLIENT}\n  const [{ data: { session } }] = await Promise.all([supabase.auth.getSession(), load()]);\n  ${DENY}\n  ${VERIFY}`, WRITE, JOSE)), "Promise.all").toEqual([]);
+  });
+
+  it("answers for check-named helpers that all call each other without walking every path between them", () => {
+    const names = Array.from({ length: 8 }, (_, i) => `requireUser${i}`);
+    const tree = (last: Method) => ({
+      "lib/g.ts": names.map((name, i) => `export async function ${name}(sb, n) {\n  ${names.filter((x) => x !== name).map((x) => `if (n) return ${x}(sb, 0);`).join(" ")}\n  ${helperRead(i === 7 ? last : "getSession", "sb.auth")}\n}`).join("\n"),
+      "app/a.ts": `"use server";\n${SSR}\nimport { ${names.join(", ")} } from "../lib/g";\nimport { db } from "../lib/db";\n${names.map((name, i) => `export async function a${i}(id: string) {\n  ${CLIENT}\n  await ${name}(supabase, 0);\n  ${WRITE}\n}`).join("\n")}`,
+    });
+    // Counted, not timed: walking the paths takes hundreds of thousands of these, so the count stops the run.
+    let resolved = 0;
+    const real = GateResolver.prototype.resolveCall;
+    const spy = vi.spyOn(GateResolver.prototype, "resolveCall").mockImplementation(function (this: GateResolver, ...args) {
+      if (++resolved > 3_000) throw new Error("more than 3000 calls resolved");
+      return real.apply(this, args);
+    });
+    try {
+      expect(authz(tree("getSession"))).toHaveLength(8);
+      expect(authz(tree("getUser"))).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("reads a getClaims result by its data, which is null for a signed-out caller", () => {
