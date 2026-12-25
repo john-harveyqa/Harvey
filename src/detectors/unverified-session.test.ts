@@ -267,6 +267,9 @@ export const passOn = (t) => jwtVerify(t, key);`,
   it("does not take one of two functions an export * barrel gives under one name", () => {
     const two = { "lib/a.ts": `${SSR}\nexport async function ensureStaff() {\n  ${CLIENT}\n  ${helperRead("getUser")}\n}`, "lib/b.ts": "export async function ensureStaff() {}", "lib/index.ts": `export * from "./a";\nexport * from "./b";` };
     expect(authz({ ...two, ...action("await ensureStaff();", WRITE, `import { ensureStaff } from "../lib";`) })).toHaveLength(1);
+    // A name given as a string is not followed, and the explicit export still wins over the barrel's.
+    const quoted = { "lib/a.ts": two["lib/a.ts"], "lib/b.ts": `async function none() {}\nexport { none as "no-check" };`, "lib/index.ts": `export * from "./a";\nexport { "no-check" as ensureStaff } from "./b";`, "all/index.ts": `export { ensureStaff } from "../lib";` };
+    expect(authz({ ...quoted, ...action("await ensureStaff();", WRITE, `import { ensureStaff } from "../all";`) })).toHaveLength(1);
   });
 
   // The Server Action checks reported these helpers before the resolver reached them, so a weak verifier earns nothing there.

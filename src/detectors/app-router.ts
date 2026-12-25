@@ -3335,8 +3335,9 @@ function collectExports(sf: ts.SourceFile, path: string, allPaths: Set<string>, 
     } else if (ts.isExportDeclaration(s) && !s.isTypeOnly && s.exportClause && ts.isNamedExports(s.exportClause)) {
       const module = s.moduleSpecifier && ts.isStringLiteral(s.moduleSpecifier) ? resolveImport(path, s.moduleSpecifier.text, allPaths, aliases) : undefined;
       for (const el of s.exportClause.elements) {
-        const name = (el.propertyName ?? el.name).text;
-        if (!el.isTypeOnly) out.named.set(el.name.text, s.moduleSpecifier === undefined ? { local: name } : { from: module === undefined ? undefined : { path: module, name } });
+        const from = el.propertyName ?? el.name;
+        // A name given as a string (`export { "a-b" as check } from …`) is not followed; the entry stays, so no `export *` answers for it.
+        if (!el.isTypeOnly) out.named.set(el.name.text, !ts.isIdentifier(from) ? { from: undefined } : s.moduleSpecifier === undefined ? { local: from.text } : { from: module === undefined ? undefined : { path: module, name: from.text } });
       }
     }
   }
