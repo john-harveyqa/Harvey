@@ -150,9 +150,9 @@ function unexaminable(kind: string, path: string, module: AuditModule): { fresh:
   } catch (error) {
     if (!link && (error as NodeJS.ErrnoException).code === "ENOENT") return { fresh: false };
     const reason = link
-      ? `${kind} for ${module} is a link that could not be followed to a file — cannot derive ${module} ran`
-      : `${UNKNOWN_RECORD}a ${kind} for ${module} was recorded is not known: its path could not be examined — cannot derive ${module} ran`;
-    return unread(kind, path, reason, error);
+      ? `${kind} for ${module} is a link that could not be followed to a file`
+      : `${UNKNOWN_RECORD}a ${kind} for ${module} was recorded is not known: its path could not be examined`;
+    return unread(kind, path, kind === "pass artifact" ? `${reason} — cannot derive ${module} ran` : reason, error);
   }
 }
 

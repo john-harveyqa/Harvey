@@ -409,7 +409,7 @@ const withUnusedPass = (base: string, lookup: PassLookup, why: string, now: numb
   const count = fresh.reduce((total, pass) => total + (pass.findings?.length ?? 0), 0);
   const unlisted = fresh.filter((pass) => !pass.findings).map((pass) => ` The recorded ${pass.pass} pass has no findings list, so no results are attached to it.`).join("");
   const staleNote = stale.length ? ` Also recorded, but stale and therefore NOT collected: ${stale.map((pass) => rejectedPassLabel(pass, now)).join(", ")}.` : "";
-  return `${base} A fresh recorded pass was found and NOT used: ${fresh.map(passLabel).join(", ")}. The ${count} finding(s) recorded there are not in this report, because ${why}.${unlisted}${staleNote}`;
+  return `${base.endsWith(".") ? base : `${base}.`} A fresh recorded pass was found and NOT used: ${fresh.map(passLabel).join(", ")}. The ${count} finding(s) recorded there are not in this report, because ${why}.${unlisted}${staleNote}`;
 };
 
 // A child's output is quoted into a client-rendered row, so the excerpt is also pattern-redacted (GitLab #1699),
