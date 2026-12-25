@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
-import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
+import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownTimestamp } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
@@ -1265,7 +1265,11 @@ const m1: ModuleRunner = {
   producers: [...M1_AUDIT_PRODUCERS, typedNotAssessed("M1", "m1")],
   run: async (ctx): Promise<ProbeResult> => {
     const { command, outPath, run, report } = await mechanicalScan(ctx);
-    if (!run.ok) return { kind: "not-assessed", reason: `pnpm quick-scan ${childFailure(ctx, run.output, run.receipt)}`, provenance: "MEASURED", falsifier: command };
+    // #416: a fresh semantic/live pass artifact is the evidence #311 said `ran` needs. Looked up before the returns below so
+    // each of them names a refused one (GitLab #3514).
+    const pass = findFreshPass(ctx, "M1");
+    const refusedPass = pass.fresh ? undefined : pass.reason;
+    if (!run.ok) return { kind: "not-assessed", reason: withRejectedPass(`pnpm quick-scan ${childFailure(ctx, run.output, run.receipt)}`, refusedPass), provenance: "MEASURED", falsifier: command };
     const mechanical = [
       ...briefProvenanceFinding(ctx.targetDir),
       ...readCaptured(ctx, outPath).filter((f) => !isPipelineFinding(f) && !["M5 — ", "M6 — ", "M8 — "].some((prefix) => f.taxonomy.startsWith(prefix))),
@@ -1275,9 +1279,9 @@ const m1: ModuleRunner = {
     if (!filesMeasured || assessment?.gap) {
       return {
         kind: "not-assessed",
-        reason: assessment?.gap ?? (assessment
+        reason: withRejectedPass(assessment?.gap ?? (assessment
           ? `quick-scan admitted 0 application source files for M1 under ${ctx.targetDir}. Independently assessed mechanical findings are retained, but do not establish product-source coverage. Provenance: ${assessment.population.provenance} Namespace: ${assessment.population.namespace}; admitted ${assessment.population.admitted.files} file(s), paths SHA-256 ${assessment.population.admitted.pathsSha256}; product JS/TS ${assessment.population.productJsTs.files} file(s), paths SHA-256 ${assessment.population.productJsTs.pathsSha256}.`
-          : `quick-scan supplied no valid mechanical source-population receipt under ${ctx.targetDir}. A pricing file count or legacy grade does not prove that M1 admitted source; independently captured mechanical findings are retained.`),
+          : `quick-scan supplied no valid mechanical source-population receipt under ${ctx.targetDir}. A pricing file count or legacy grade does not prove that M1 admitted source; independently captured mechanical findings are retained.`), refusedPass),
         provenance: "MEASURED",
         falsifier: assessment?.population.falsifier ?? `${command} — a valid mechanical source-population receipt with nonzero admitted product JS/TS files makes this reason false`,
         findings: mechanical,
@@ -1292,10 +1296,8 @@ const m1: ModuleRunner = {
     const unfound = orm === "unknown" && !supabase;
     const unfoundNote = (recorded: readonly { pass: string }[]): string =>
       unfound && !recorded.some((entry) => entry.pass === "connected") ? " No supabase folder or package declaration was found in the manifests read." : "";
-    // #416: a fresh semantic/live pass artifact is the evidence #311 said `ran` needs. With it, the
-    // flagship LLM/live work is proven (and its triage findings flow into the deliverable); without
-    // it, M1 stays honestly partial on the mechanical tier alone.
-    const pass = findFreshPass(ctx, "M1");
+    // With a fresh pass the flagship LLM/live work is proven (and its triage findings flow into the deliverable); without
+    // it, M1 stays honestly partial on the mechanical tier alone (#416).
     if (pass.fresh) {
       const now = ctx.now ?? Date.now();
       // GitLab #3284, #3298: a tier's pass is proven by the findings list it carries. Recorded without one, its results never
@@ -1514,7 +1516,7 @@ const m2: ModuleRunner = {
     // GitLab #1583 — a dynamic-validate run that stood the stack up but could not probe (e.g. the
     // app did not build) records WHY; that measured reason, not the generic wording, is the row.
     if (recorded.fresh) {
-      const superseded = supersededPass ? ` [A fresh M2 pass recorded ${supersededPass.generatedAt} was NOT used: this not-assessed record, generated ${recorded.record.generatedAt}, is newer, so the earlier pass does not describe the current run.]` : "";
+      const superseded = supersededPass ? ` [A fresh M2 pass recorded ${shownTimestamp(supersededPass.generatedAt)} was NOT used: this not-assessed record, generated ${shownTimestamp(recorded.record.generatedAt)}, is newer, so the earlier pass does not describe the current run.]` : "";
       return { kind: "not-assessed", reason: `${withRejectedPass(recordedReason(ctx, recorded.record.reason), rejectedPass)}${superseded}`, provenance: recorded.record.provenance, falsifier: recorded.record.falsifier };
     }
     const base = ctx.env.dynamic
@@ -2028,7 +2030,7 @@ const m6: ModuleRunner = {
       const layer = await runIndicatorLayer();
       const verdictFindings = ran.findings ?? [];
       const fresh = passSlotCensus(pass.artifact, ctx.now ?? Date.now()).fresh;
-      const recordedAt = fresh.map((p) => p.generatedAt).join(", ");
+      const recordedAt = fresh.map((p) => shownTimestamp(p.generatedAt)).join(", ");
       const gaps = verdictGaps(fresh);
       const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of ${gaps.scoped ? "part of " : ""}the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;
       if (!layer.indicatorScanned) {
@@ -2095,7 +2097,7 @@ const m6: ModuleRunner = {
             reason: withRejectedPass(`simplify-scan sub-step blocked (${why}); the free indicator layer still ran, so its findings are kept rather than dropped (GitLab #380)`, pass.reason),
             findings: indicatorFindings,
           }
-        : { kind: "not-assessed", reason: `simplify-scan blocked and the free indicator layer could not scan either — ${why}`, provenance: "MEASURED", falsifier: `${command} && ${indicatorCommand}` };
+        : { kind: "not-assessed", reason: withRejectedPass(`simplify-scan blocked and the free indicator layer could not scan either — ${why}`, pass.reason), provenance: "MEASURED", falsifier: `${command} && ${indicatorCommand}` };
     }
     // The packet path: when the indicator layer also scanned, the file count is the honest unit;
     // when it did not, the one thing this pass demonstrably examined is the packet simplify-scan
