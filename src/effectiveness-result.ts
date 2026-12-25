@@ -1237,7 +1237,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
       pairing: { pairs: suite.pairs },
       doesNotEstablish: [
         "field precision or recall: each planted tree is one case, not every catalogued false-alarm shape of this check has a lookalike here, and the rates are properties of the answer key's positive:negative ratio",
-        `${tier === "free" ? "a runner configuration naming its own test files is planted only as a workspace member, and tests in a tests/ folder are not planted here" : "tests in a tests/ folder are planted only as a workspace member, and a runner configuration naming its own test files is not planted here"}; as a single package either layout is wrongly reported as having no test suite (a known defect)`,
+        `${tier === "free" ? "a runner configuration naming its own test files is planted only as a workspace member, and tests in a test/ or tests/ folder without a .test or .spec suffix are not planted here" : "tests in a test/ or tests/ folder without a .test or .spec suffix are planted only as a workspace member, and a runner configuration naming its own test files is not planted here"}; as a single package either layout is wrongly reported as having no test suite (a known defect)`,
         "the root-workspace and child-workspace guards of src/cli/mutation-scan.ts and its census walk, which are not run here, so neither the guards nor that a full run reaches the decision is tried",
         "a target with a Stryker configuration — no planted tree holds one",
         NOT_OTHER_TIERS,
@@ -1249,7 +1249,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
       standIns: [],
       limits: [
         "It is not a rate for real repositories: the example projects include harmless lookalikes for only some of the known false-alarm shapes, so these rates reflect how the examples were built.",
-        `${tier === "free" ? "A project whose tests are named only by the test tool's settings is tried here only as one package of a larger repository, and one whose tests sit in a tests folder is not tried here." : "A project whose tests sit in a tests folder is tried here only as one package of a larger repository, and one whose tests are named only by the test tool's settings is not tried here."} As a single project, either layout is still wrongly reported as having no test suite. This is a known defect, being fixed separately.`,
+        `${tier === "free" ? "A project whose tests are named only by the test tool's settings is tried here only as one package of a larger repository, and one whose tests sit in a folder named test or tests, in files without the usual test or spec name ending, is not tried here." : "A project whose tests sit in a folder named test or tests, in files without the usual test or spec name ending, is tried here only as one package of a larger repository, and one whose tests are named only by the test tool's settings is not tried here."} As a single project, either layout is still wrongly reported as having no test suite. This is a known defect, to be fixed separately.`,
         "The checks for tests kept at the top of a repository of several packages, or in the packages under it, are not tried here, and no whole scan is run.",
         "No example project holds the settings file of a mutation testing tool.",
         NOT_OTHER_TIERS_PLAIN,
