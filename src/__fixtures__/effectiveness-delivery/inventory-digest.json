@@ -1,6 +1,6 @@
 {
- "sha256": "b532992f4f66f69d9b42fd0ab4e3f904a6a17a1874448ffe4a843d6a9581999d",
- "registryProjectionSha256": "b09ae01b555d17b83543546c456651c854848d5aa21f45a2c181973b6c977a41",
- "seal": "340b026c3aef700e869b6492526fd8ec57338154ea253e991419df891a4ec1c8",
- "movedBy": "GitLab#3447 (branch feature/sweep-3447-m3-m4-planted-examples): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main f3284ef866's sources and with this branch's. The health-trend finding and the data-only copy findings of the two diverged passes are now scored by planted examples. 321 producers before and after, none added or removed; exemptions 78 to 75 (exemption:unscored:analytics:m3-facts, :quality:diverged-security-clones and :quality:diverged-whole-repo removed). Those three producers moved in their finding families; exemption:scored-outside-gates:M3 and :M4 gain the families. 3 familyCoverage rows (M3-TREND-*, M4-DUPD-*, M4-DUPDW-*) moved from the removed exemptions to those two. The registry projection did not move."
+ "sha256": "244845b6829960b069fbb795a32e8b45ac572d882d92e38054dac137d40febc4",
+ "registryProjectionSha256": "1c78f7a4d3124a040ee259c369ee76c0fa46468da579c3f375d314076cf6f258",
+ "seal": "096e4776c9bd6025a5a3f208206bfc170d4170ed15f4d4acdc7963d4f971eb72",
+ "movedBy": "GitLab#2361 (branch claude/sweep-2361-safe-action-population): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main f3237c3901's sources and with this branch's. detector:app-router gains one coverage-disclosure family, `M1 — next-safe-action Server Actions — scope` (24 to 25 families), with its one familyCoverage row (553 to 554), and exemption:coverage-notice:M1-M9 applies to it (6 to 7 families). Disclosure families 72 to 73; finding families, producers, calls, routes and venues did not move."
 }

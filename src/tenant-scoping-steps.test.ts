@@ -137,6 +137,7 @@ const PRODUCERS: Record<string, Producer> = {
   "src/audit-runners.ts | M1-BRIEF-00 | Coverage — M1 semantic brief provenance": { sample: "M1-BRIEF-00", not: "what the semantic brief was derived from" },
   "src/detectors/app-router.ts | nextId() | <*> — not assessed": { sample: "M9-01", not: "its taxonomy is built from an M9 check name, so it lands on M9" },
   "src/detectors/app-router.ts | M1-OWNERID-SCOPE-<*> | M1 — Client-supplied owner id — scope": { listed: ["M1-OWNERID-SCOPE-07"] },
+  "src/detectors/app-router.ts | M1-SAFEACTION-SCOPE-<*> | M1 — next-safe-action Server Actions — scope": { listed: ["M1-SAFEACTION-SCOPE-07"] },
   "src/sample-report.ts | finding.id | finding.taxonomy": { sample: "SAMPLE-ROW", not: "copies a captured row for the public sample" },
   "src/scan/common.ts | input.id | input.taxonomy": { sample: "SHARED-ROW", not: "the shared row constructor: its callers are the producers" },
   "src/scan/compose-config.ts | COMPOSE-PARSE-00 | Coverage — Compose file not parsed": { sample: "COMPOSE-PARSE-00", not: "container configuration" },
@@ -227,7 +228,7 @@ describe("every M1 step is classified as tenant-scoping or not (GitLab#3249)", (
 
   it("lists no row by a whole id family, and every listed row has a producer that can declare it not run", () => {
     const patterns = TENANT_SCOPING_STEPS.flatMap((entry) => entry.notices);
-    expect(patterns.filter((pattern) => pattern.endsWith("*")).sort()).toEqual(["M1-OWNERID-SCOPE-*", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-*", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-INJECTION-*"]);
+    expect(patterns.filter((pattern) => pattern.endsWith("*")).sort()).toEqual(["M1-OWNERID-SCOPE-*", "M1-SAFEACTION-SCOPE-*", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-*", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-INJECTION-*"]);
     const produced = Object.values(PRODUCERS).flatMap((producer) => ("listed" in producer ? producer.listed : []));
     const overflow = /^MECH-DEEP-NESTING-[a-z0-9-]+-00$/;
     expect(patterns.filter((pattern) => !overflow.test(pattern) && !NO_CLASS_YET(pattern) && !produced.some((id) => (pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern)))).toEqual([]);
