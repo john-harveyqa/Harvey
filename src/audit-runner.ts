@@ -22,7 +22,7 @@ import type { ProductionProducerBinding } from "./effectiveness-schema.js";
 import { assertUniqueProducerExecutionReceipts, type CommandExecutionReceipt, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
-import { declarationNotUsed, findUndeclaredPackages, leftOutFolderNames } from "./workspaces.js";
+import { declarationNotUsed, findUndeclaredPackages, leftOutFolderNames, printedSearchGap, treeSearchSentences } from "./workspaces.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
@@ -183,7 +183,7 @@ const NAMES_LISTED = 5;
 
 // `failed` is a search that ended on an error, whose text is not printed: it can quote the audited repository.
 type FoldedRow = ReturnType<typeof findUndeclaredPackages>["packages"][number] & { parent?: string };
-type FoldedPackages = Omit<ReturnType<typeof findUndeclaredPackages>, "packages" | "leftOut"> & { packages: FoldedRow[]; leftOut?: FoldedRow[]; failed?: true };
+type FoldedPackages = Omit<ReturnType<typeof findUndeclaredPackages>, "packages" | "leftOut"> & { packages: FoldedRow[]; leftOut?: FoldedRow[]; failed?: true; rootPass?: string };
 
 function listed<T>(items: readonly T[], shown: (item: T) => string): string {
   return `${items.slice(0, NAMES_LISTED).map(shown).join(", ")}${items.length > NAMES_LISTED ? `, and ${items.length - NAMES_LISTED} more` : ""}`;
@@ -191,8 +191,8 @@ function listed<T>(items: readonly T[], shown: (item: T) => string): string {
 
 // findEntriesNamed stops with `<folder>: <why>`; the folder is the repository's text.
 function stoppedAt(stopped: string, held: readonly string[]): string {
-  const at = stopped.lastIndexOf(": ");
-  return `(it stopped at \`${printedTreeName(stopped.slice(0, at), held)}\`: ${stopped.slice(at + 2)})`;
+  const { folder, why } = printedSearchGap(stopped, (name) => printedTreeName(name, held));
+  return `(it stopped at \`${folder}\`: ${why})`;
 }
 
 const PATTERN_SHOWN = 120;
@@ -210,6 +210,7 @@ function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], left
   if (folded.declarationUnread) {
     const notUsed = declarationNotUsed(folded.treeSearch);
     sentences.push(`${notUsed.charAt(0).toUpperCase()}${notUsed.slice(1)}.`);
+    if (folded.treeSearch) sentences.push(...treeSearchSentences(folded.searchGaps, (name) => printedTreeName(name, held)).map((sentence) => `${sentence}.`));
     downgrades = true;
   }
   if (rows.length) {
@@ -261,7 +262,13 @@ function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], left
 function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded: FoldedPackages): ProbeReport {
   if (!FOLDED_PACKAGE_MODULES.includes(module) || !isTyped(report)) return report;
   const onThisRow = (pkg: FoldedRow): boolean => report.instance === undefined || pkg.parent === undefined || pkg.parent === report.instance;
-  const { text, downgrades } = foldedPackageText(module, folded.packages.filter(onThisRow), (folded.leftOut ?? []).filter(onThisRow), folded, heldCredentials());
+  const gaps = foldedPackageText(module, folded.packages.filter(onThisRow), (folded.leftOut ?? []).filter(onThisRow), folded, heldCredentials());
+  const { downgrades } = gaps;
+  // GitLab#3554: the two passes are both delivered, so the row says why one duplicate can appear twice.
+  const twice = module === "M4" && report.kind === "examined" && folded.rootPass !== undefined && report.instance === folded.rootPass
+    ? "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name."
+    : "";
+  const text = [gaps.text, twice].filter(Boolean).join(" ");
   if (!text) return report;
   if (report.kind === "not-assessed") return { ...report, reason: `${report.reason} ${text}` };
   return downgrades
@@ -279,7 +286,8 @@ function foldedPackagesOf(ctx: RunContext): FoldedPackages {
       .map((app) => ({ name: app.name, dir: relative(resolve(ctx.targetDir), app.path).split(sep).join("/") }))
       .sort((a, b) => b.dir.length - a.dir.length);
     const placed = (pkg: FoldedRow): FoldedRow => ({ ...pkg, parent: apps.find((app) => app.dir === "" || pkg.dir.startsWith(`${app.dir}/`))?.name });
-    return { ...found, packages: found.packages.map(placed), leftOut: found.leftOut?.map(placed) };
+    const rootPass = apps.length > 1 ? apps.find((app) => app.dir === "")?.name : undefined;
+    return { ...found, packages: found.packages.map(placed), leftOut: found.leftOut?.map(placed), rootPass };
   } catch {
     // It runs before the first module, outside the per-module catch: an error here must not end the audit.
     return { packages: [], failed: true };
