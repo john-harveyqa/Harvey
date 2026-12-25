@@ -5,6 +5,7 @@ import { brokenSourceHoldsCredential, maskSourceTokens, sourcePartTokenLike, TOK
 import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
+import { machinePathRefusals } from "./machine-paths.js";
 import { residualScopeDisclosures, residualScopeErrors, type ResidualScopeInventory } from "./residual-scope.js";
 import { validateReadinessDiffV1 } from "./audit-diff.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
@@ -1540,6 +1541,7 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
   for (const decision of findingsAdmissionDecisions(data)) {
     if (decision.verdict === "refuse") errors.push(`${decision.path}: ${decision.reason}`);
   }
+  errors.push(...machinePathRefusals(data));
   if (data.legalTerms !== undefined && (!isRecord(data.legalTerms) || typeof data.legalTerms.text !== "string" || data.legalTerms.text.trim() === "")) {
     errors.push("legalTerms.text: expected non-empty string — an empty terms block would render as approved-but-blank");
   }

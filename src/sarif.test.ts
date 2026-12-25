@@ -269,6 +269,8 @@ describe("locations", () => {
       expect(validateSarif210(serialized)).toMatchObject({ valid: true, errors: [] });
       const base = pathToFileURL(`${root}/`);
       serialized.runs[0].results.forEach((result: { locations: { physicalLocation: { artifactLocation: { uri: string } } }[] }, index: number) => {
+        // GitLab #3536: the sibling is outside the audited tree, so it is neither read as inside it nor printed.
+        if (index === names.length) { expect(result.locations).toBeUndefined(); return; }
         const uri = result.locations[0]!.physicalLocation.artifactLocation.uri;
         const expected = index === paths.length ? paths[0]! : paths[index]!;
         expect(fileURLToPath(new URL(uri, base))).toBe(expected);

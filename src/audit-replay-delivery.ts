@@ -7,7 +7,7 @@ import { assembleEngagementDocument, recordedWithDerivedStatuses } from "./audit
 import { replayAuditBundle, type AuditEvidenceReconciliation } from "./audit-replay.js";
 import { assertAuditComplete } from "./audit-coverage.js";
 import { baselineLedger, conservationLedger, formatLedger } from "./conservation-ledger.js";
-import { withholdMetaMachinePaths } from "./machine-paths.js";
+import { withheldNotice, withholdReportMachinePaths } from "./machine-paths.js";
 import { applyBaseline, auditTargetId } from "./audit-diff.js";
 import { pathSpellings, relativizeRunPathsDeep } from "./terminal-text.js";
 import { enrichFindingsCwe } from "./cwe-map.js";
@@ -158,7 +158,7 @@ export async function deliverAuditReplay(options: {
   // Stale files from a prior attempt cannot satisfy the delivery gate for this invocation.
   for (const path of requested) rmSync(path, { force: true });
   for (const [path, data] of outputs) if (path) writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`);
-  await renderReport(doc, { htmlPath: options.htmlOut, pdfPath: options.pdfOut, validationContext });
+  await renderReport(doc, { htmlPath: options.htmlOut, pdfPath: options.pdfOut, validationContext, treeRoots: targetPaths });
   for (const path of requested) {
     const stat = statSafe(path);
     if (!stat?.isFile() || stat.size === 0) throw new Error(`Requested replay export was not written: ${path}`);
@@ -174,11 +174,13 @@ export async function deliverAuditReplay(options: {
   }
   if (options.htmlOut) {
     const html = readFileSync(options.htmlOut, "utf8");
-    const checks = [reconcileBuiltBundleHtml(replay.builtBundle, replay.readiness, html), reconcileBuiltBundleFindingsHtml(replay.builtBundle, replay.readiness, doc.findings, html),
-      reconcileReadinessHtml(replay.readiness, html), reconcileReadinessDiffHtml(withholdMetaMachinePaths(doc).document.readinessDiff, replay.readiness, html)];
+    const checks = [reconcileBuiltBundleHtml(replay.builtBundle, replay.readiness, html), reconcileBuiltBundleFindingsHtml(replay.builtBundle, replay.readiness, doc.findings, html, { treeRoots: targetPaths }),
+      reconcileReadinessHtml(replay.readiness, html), reconcileReadinessDiffHtml(withholdReportMachinePaths(doc, { treeRoots: targetPaths }).document.readinessDiff, replay.readiness, html)];
     const errors = checks.flatMap((check) => check.errors);
     if (checks.some((check) => !check.ok)) throw new Error(`Written replay HTML failed reconciliation: ${errors.join("; ")}`);
   }
+  const { withheld } = withholdReportMachinePaths(doc, { treeRoots: targetPaths });
+  if (withheld.length && !options.htmlOut && !options.pdfOut) console.error(`WITHHELD from the client exports: ${withheldNotice(withheld)}`);
   if (reprinted.changed > 0) console.log(storedFindingsNotice(reprinted.changed));
   console.log(formatLedger(doc.conservation));
   console.log(`ASSEMBLY PASS — ${doc.findings.length} findings; ${requested.length} exports written from bound local evidence. No scanner, target command, network or model execution.`);

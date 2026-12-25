@@ -148,6 +148,7 @@ import { resolveAuditedFolder } from "../scan/common.js";
 import { gitRefusalOf } from "../scan/git-probe.js";
 import { isGitRepoRoot } from "../scan/secrets.js";
 import { enrichFindingsCwe } from "../cwe-map.js";
+import { withheldNotice, withholdReportMachinePaths } from "../machine-paths.js";
 import { toSarif } from "../sarif.js";
 import { buildSbom } from "../sbom.js";
 import { loadValidatedSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
@@ -875,6 +876,8 @@ if (findingsOut || sarifOut) {
     else console.error("⚠ no M8 test-quality table in this deliverable — the mutation tier produced no measurement this run; the M8 coverage row states why (#1045).");
     if (!metaPath) console.error("⚠ no --meta given: the deliverable carries a PLACEHOLDER meta — fill client/health/headline/scope before rendering the report.");
   }
+  const { withheld } = withholdReportMachinePaths(doc, { treeRoots: [resolve(targetDir)] });
+  if (withheld.length) console.error(`⚠ WITHHELD from client exports and reports: ${withheldNotice(withheld)}`);
   exportFindings = doc.findings;
   exportDocument = doc;
 }
