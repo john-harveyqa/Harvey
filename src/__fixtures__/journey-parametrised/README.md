@@ -13,4 +13,6 @@ under the adapter's own test path and restores the name.
   that pass something other than a title first (a condition, a callback), which are not tests.
 
 `src/journey-discovery.test.ts` reads all four. `src/journey-grade.e2e.test.ts` runs the Playwright one
-with the real framework and follows it to the rendered report.
+with the real framework and follows it to the rendered report, and `src/journey-run.browser.test.ts`
+runs the Vitest Browser one against a real Chromium. The Cypress and WebdriverIO specs are read by
+discovery only; no test here runs them with their frameworks.
