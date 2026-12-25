@@ -9,6 +9,9 @@ export const RATE_LIMIT_WAITS_SECONDS: readonly number[] = [1, 2, 4, 8, 16, 32, 
 /** A Retry-After beyond this is not waited for: the run fails loudly instead of sitting for minutes. */
 export const MAX_RETRY_AFTER_SECONDS = 120;
 
+/** Whether a failure's text reports HTTP 429, in either of glab's forms: `HTTP 429` and `(HTTP 429)`. */
+export const isRateLimited = (failure: unknown): boolean => /HTTP 429/.test(String(failure));
+
 /** The delay GitLab asked for, when the failure text carries a `Retry-After: <seconds>` header line. */
 export function retryAfterSeconds(failure: unknown): number | undefined {
   const m = /retry-after:\s*(\d+)/i.exec(String(failure));
@@ -34,7 +37,7 @@ export interface RateLimitHooks {
  * failure that is not an HTTP 429, and throws an error naming `what` when the run will not wait any longer.
  */
 function waitBeforeRetry(failure: unknown, attempt: number, waited: number, what: string, budget?: RateLimitBudget): number {
-  if (!/HTTP 429/.test(String(failure))) throw failure;
+  if (!isRateLimited(failure)) throw failure;
   const backoff = RATE_LIMIT_WAITS_SECONDS[attempt];
   const asked = retryAfterSeconds(failure);
   if (backoff === undefined) throw new Error(`GitLab still answered HTTP 429 after ${attempt} retries (${waited} s of waiting); ${what} and everything after it was not fetched`);

@@ -859,7 +859,13 @@ if (route === "../graphql") {
   process.exit(0);
 }
 if (!(route in fixtures)) { process.stdout.write('{"message":"404 Not found"}'); console.error("glab: 404 Not found (HTTP 404)"); process.exit(1); }
-const value = fixtures[route];
+let value = fixtures[route];
+// $after: the failure is answered once, and every later call to the route gets $after.
+if (value && value.$after !== undefined) {
+  const mark = process.env.HARVEY_GLAB_FIXTURES + ".answered";
+  if (fs.existsSync(mark)) value = value.$after;
+  else fs.writeFileSync(mark, "");
+}
 if (value && value.$status !== undefined) { process.stdout.write(value.$stdout); console.error(value.$stderr); process.exit(value.$status); }
 process.stdout.write(JSON.stringify(Array.isArray(value) && page > 1 ? [] : value));
 `;
@@ -917,6 +923,8 @@ describe("validate-acceptance --forge gitlab (GitLab #1385)", () => {
     expect(r.out).toContain("NO-OP");
   });
 
+  // Real glab prints no retry-after line. The two permanent-limit fixtures carry one so the run ends at once
+  // instead of after 127 s of real waits; the text glab does print is the test with `$after` below.
   it.each([
     ["a rate limit on the issue", { "projects/42/issues/700": { $status: 1, $stdout: '{"message":"429 Too Many Requests"}', $stderr: "glab: 429 Too Many Requests (HTTP 429)\nretry-after: 121" } }],
     ["an empty answer for the MR", { "projects/42/merge_requests/7": { $status: 0, $stdout: "", $stderr: "" } }],
@@ -928,11 +936,22 @@ describe("validate-acceptance --forge gitlab (GitLab #1385)", () => {
   });
 
   it("says a rate limit that will not clear left GitLab unread, which is not an acceptance failure (GitLab #3441)", async () => {
-    const limited = { $status: 1, $stdout: '{"message":"429 Too Many Requests"}', $stderr: "glab: HTTP 429 (HTTP 429)\nretry-after: 121" };
+    const limited = { $status: 1, $stdout: "Retry later", $stderr: "glab: HTTP 429\nretry-after: 121" };
     const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`refs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700), "projects/42/issues/700": limited });
     expect(r.code, r.out).toBe(2);
     expect(r.out).toContain("the gate could not read GitLab, so there is no acceptance verdict (this is not an acceptance failure)");
     expect(r.out).toContain("`glab api projects/42/issues/700` and everything after it was not fetched");
+  });
+
+  it.each([
+    ["a plain-text body", "Retry later", "glab: HTTP 429"],
+    ["a JSON message", '{"message":"429 Too Many Requests"}', "glab: 429 Too Many Requests (HTTP 429)"],
+  ])("reads again after glab's HTTP 429 line for %s, and gives the verdict (GitLab #3441)", async (_name, $stdout, $stderr) => {
+    const notes = "projects/42/issues/700/notes";
+    const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`refs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700), [notes]: { $status: 1, $stdout, $stderr, $after: [] } });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("GitLab answered 429 (rate limit); retrying in 1 s");
+    expect(r.calls.filter((c) => c.startsWith(`api ${notes}?`))).toHaveLength(2);
   });
 
   it("fails a follow-up that is missing, closed or unrated, each by name", async () => {
