@@ -23,6 +23,7 @@
 // MODULE_LIMITATIONS. It describes the module, never this engagement's result.
 
 import { AUDIT_MODULES, MODULES, type AuditModule } from "./audit-coverage.js";
+import { withholdMetaMachinePaths } from "./machine-paths.js";
 import type { CoverageRow, FindingDisposition, FindingsDocument } from "./findings.js";
 import { baselineIntegrityErrors, DISPOSITION_LABELS, DISPOSITIONS, findingModule, prepareFindings } from "../report-template/dispositions.mjs";
 import { DRAFT_NOTICE, DRAFT_TERMS, draftTermsBadge, esc } from "../report-template/sections.mjs";
@@ -281,7 +282,8 @@ const STYLE = `
   [data-figure]{font-weight:800}`;
 
 /** The summary as HTML. `sampleNotice` is set only by the synthetic sample (src/cli/investor-summary.ts sample). */
-export function buildInvestorSummaryHtml(data: FindingsDocument, options: { sampleNotice?: string } = {}): string {
+export function buildInvestorSummaryHtml(input: FindingsDocument, options: { sampleNotice?: string } = {}): string {
+  const { document: data } = withholdMetaMachinePaths(input);
   const model = investorSummaryModel(data);
   const m = data.meta;
   const n = (key: string): string => {

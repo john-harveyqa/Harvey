@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { FindingsDocument } from "./findings.js";
 import { buildInvestorSummaryHtml, fullTierRefusal, sampleSummaryOutputs, summaryFigures, SAMPLE_SUMMARY_FILES } from "./investor-summary.js";
+import { withheldNotice, withholdMetaMachinePaths } from "./machine-paths.js";
 import { readPdfText, SAMPLE_FILES } from "./sample-report.js";
 import { admitStoredReport, printHtml } from "../report-template/render.mjs";
 import { footerLabel } from "../report-template/sections.mjs";
@@ -59,6 +60,8 @@ async function run(args: string[], root: string, log: (line: string) => void): P
   if (!admission.ok || !admission.data) throw new Refusal(admission.errors, `REFUSED: ${findingsPath} is not an admissible findings document; no summary was written to ${outDir}.`);
   const data = admission.data;
   if (!data.baseline) log(NO_COMPARISON_NOTE);
+  const { withheld } = withholdMetaMachinePaths(data);
+  if (withheld.length) log(`WITHHELD from the summary: ${withheldNotice(withheld)}`);
 
   let html: string;
   let figures: string;
