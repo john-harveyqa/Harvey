@@ -72,7 +72,7 @@ describe("every registered detector is scored or explained", () => {
   });
 
   it("fails when a written reason is deleted, and names each detector it spoke for", () => {
-    for (const id of ["detector:hook-deps", "mutation:no-coverage", "analytics:m3-facts", "quality:diverged-whole-repo", "detector:slop"]) {
+    for (const id of ["detector:hook-deps", "mutation:no-coverage", "analytics:m3-facts", "quality:diverged-whole-repo"]) {
       const problems = coverageProblems(bindings, clean.observations, UNSCORED_PRODUCERS.filter((entry) => entry.producerId !== id));
       expect(problems.length, id).toBeGreaterThan(0);
       expect(problems.every((p) => p.includes(`: ${id} is a registered detector`)), problems.join("\n")).toBe(true);

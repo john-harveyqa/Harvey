@@ -190,7 +190,6 @@ const ABOUT_SOMETHING_ELSE = [
   "It needs a working credential of an automated account",
   "It needs a written description of the message and of its lasting effect",
   "the suite stays not assessed without an explicit webhook contract and effect oracle",
-  "15 finding families have fixtures under src/detectors/__fixtures__/slop that no scorer reads",
   "the image example that is scored uses it",
   "the detector weighs committed image and media files",
   "parseLighthouseFindings is run over recorded reports by unit suites",
@@ -325,7 +324,7 @@ describe("the check fails on the two sentences PR 282's review refuted", () => {
 });
 
 describe("a fact fails when what its sentence describes is taken away", () => {
-  const all = ["detector:slop", "m2:active-exploit-suite", "m2:auth-and-session-suites", "semgrep:registry:javascript.express.security.audit.xss.direct-response-write.direct-response-write"];
+  const all = ["m2:active-exploit-suite", "m2:auth-and-session-suites", "semgrep:registry:javascript.express.security.audit.xss.direct-response-write.direct-response-write"];
   const entries = UNSCORED_PRODUCERS.filter((entry) => all.includes(entry.producerId));
   const named = (removed: Removed) => [...new Set(problems(applications(process.cwd(), removed), entries).map((p) => p.split(": ")[0]))].sort();
   /** Every finding the match takes but the first in each run. */
@@ -339,9 +338,6 @@ describe("a fact fails when what its sentence describes is taken away", () => {
   };
 
   it("names the entry when one of many is left", () => {
-    const slop = registeredCategories("detector:slop");
-    expect(slop.length).toBe(15); // the count the reason's claim states
-    expect(named({ finding: butOne((f) => slop.some((category) => patternMatches(category, f.taxonomy))) })).toEqual(["detector:slop"]);
     expect(named({ finding: butOne((f) => f.id.startsWith("M2-AUTH-")) })).toEqual(["m2:auth-and-session-suites"]);
     expect(named({ finding: butOne((f) => f.taxonomy.includes("direct-response-write")) })).toEqual(["semgrep:registry:javascript.express.security.audit.xss.direct-response-write.direct-response-write"]);
   });

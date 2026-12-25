@@ -348,7 +348,7 @@ if (operatorDraftedRows > 0) {
 // corpus (src/scan/heuristic-precision.ts — pure detectors, no binaries), so the calibration
 // report carries a measured precision number for the two noisiest heuristic modules, not just
 // M1. Per-row detail: `tools/harvey-tsx src/cli/validate-precision.ts`.
-console.log("\nHeuristic precision (M1 tenant-scope / M7 code tier / M8 test intent — labeled fixture corpus, #823/#896):");
+console.log("\nHeuristic precision (M1 tenant-scope / M5 slop / M7 code tier / M8 test intent — labeled fixture corpus, #823/#896):");
 const heuristic = measureHeuristicPrecision();
 for (const m of heuristic.modules) {
   console.log(`  ${m.module.padEnd(4)} ${formatMetrics(m.metrics)}`);

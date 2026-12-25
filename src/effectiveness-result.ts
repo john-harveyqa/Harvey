@@ -616,7 +616,7 @@ function m1Observations(root: string, corpus: readonly CorpusEntry[], committed:
 }
 
 // ---------------------------------------------------------------------------------------------
-// Heuristic corpus (M1 tenant-scope, M7 code tier, M8 test intent) — pure detectors.
+// Heuristic corpus (M1 tenant-scope, M5 slop, M7 code tier, M8 test intent) — pure detectors.
 // ---------------------------------------------------------------------------------------------
 
 function heuristicObservations(root: string, gates: readonly ScoredGate[]): ScoredObservation[] {
@@ -624,6 +624,7 @@ function heuristicObservations(root: string, gates: readonly ScoredGate[]): Scor
   const gate = gates.find((g) => g.id === "validate-precision");
   const detectorsFor: Record<string, string> = {
     M1: "src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings + src/scan/client-supplied-tenant.ts#detectClientSuppliedTenantFindings",
+    M5: "src/detectors/slop.ts#detectSlopFindings",
     M7: "src/detectors/perf-code.ts#detectPerfCodeFindings",
     M8: "src/detectors/test-intent.ts#detectTestIntentFindings + src/detectors/vitest-intent.ts#detectVitestIntentFindings",
   };
@@ -657,6 +658,7 @@ function heuristicObservations(root: string, gates: readonly ScoredGate[]): Scor
       doesNotEstablish: [
         CORPUS_NOT_FIELD,
         ...(module === "M1" ? ["M1 mechanical recall — this is the tenant-scope/BOLA heuristic only; the mechanical corpus is M1/free/mechanical-corpus-committed-artifact"] : []),
+        ...(module === "M5" ? ["M5 dead-code or other static-detector recall — this is the slop detector only; see the other M5 rows"] : []),
         NOT_OTHER_TIERS,
         NOT_UNLISTED_PRODUCERS,
       ],
@@ -668,6 +670,7 @@ function heuristicObservations(root: string, gates: readonly ScoredGate[]): Scor
         limits: [
           CORPUS_NOT_FIELD_PLAIN,
           ...(module === "M1" ? ["It covers only the tenant-scope check of this module, not the rest of its rules."] : []),
+          ...(module === "M5" ? ["It covers only the checks for leftover and filler code in this module, not its other checks."] : []),
           NOT_OTHER_TIERS_PLAIN,
           NOT_UNLISTED_PRODUCERS_PLAIN,
         ],
