@@ -420,6 +420,10 @@ function declarationPopulations(deps: readonly DeclaredDependency[]): { direct: 
   return [true, false].map((direct) => ({ direct, declarations: deps.filter((dependency) => (dependency.edge?.direct !== false) === direct) }));
 }
 
+// Shown only when a printed range holds the word "redacted" (a commit or path cut short with an ellipsis is not that). The audit hides whatever it cannot
+// prove ordinary, so a harmless branch name can be hidden too; the package name and the finding's location stay visible.
+const REDACTED_RANGE_NOTICE = "Where a source above shows \"redacted\", that part of it (for example a branch name) is withheld because the audit could not rule out that it is a credential; the audit hides whatever it cannot prove ordinary, so a harmless name can be hidden too. The package name above and this finding's location (the manifest file) stay visible and identify the dependency.";
+
 function rangeEvidence(deps: readonly DeclaredDependency[], matched: readonly DeclaredDependency[], label: string): { evidence: string; artifact: DependencyRangeEvidence } {
   const groups = new Map<string, DeclaredDependency[]>();
   for (const dependency of matched) {
@@ -449,11 +453,12 @@ function rangeEvidence(deps: readonly DeclaredDependency[], matched: readonly De
       name: edge.name, range, section: edge.section, direct: edge.direct,
       redacted: range !== edge.range || ownerName !== edge.ownerName || ownerVersion !== edge.ownerVersion };
   }).sort((a, b) => a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0);
+  const withheldNotice = edges.some((edge) => [edge.range, edge.ownerName, edge.ownerVersion].some((part) => part?.includes("redacted"))) ? ` ${REDACTED_RANGE_NOTICE}` : "";
   const omitted = matched.length - displayed.reduce((n, entries) => n + entries.length, 0);
   return {
     evidence: `${label}: ${prose.join(", ")}. ` +
       `${matched.length} matching declarations in ${sorted.length} distinct name/range specifications; showing ${displayed.length} specifications${omitted > 0 ? ` (${omitted} declarations omitted from prose)` : ""}. ` +
-      "The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+      "The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted." + withheldNotice,
     artifact: { schemaVersion: 1, examined: deps.length, matched: matched.length, distinctSpecifications: sorted.length, displayedSpecifications: displayed.length, edges },
   };
 }
