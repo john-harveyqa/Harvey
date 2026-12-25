@@ -7,12 +7,13 @@
 // to passes that outlive the orchestrator process: a tier flag is intent, an artifact is evidence
 // (#311/#356/#351 each refused to bank `ran` off a flag for exactly this reason).
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { M2ScopeReceiptV1 } from "./m2-scope-receipt.js";
 import type { PacketOmissions } from "./simplify-scan.js";
+import { heldCredentials, redactSecrets } from "./secret-redact.js";
 import { stripTerminalControls } from "./terminal-controls.js";
 import {
   assertProducerExecutionReceipt,
@@ -101,7 +102,7 @@ const RE_RECORD = "a record is matched on the real path of the folder it was mad
 // The conventional filename a pass writes under the engagement's artifacts dir.
 const passArtifactName = (module: AuditModule): string => `${module}.pass.json`;
 
-type PassLookup =
+export type PassLookup =
   | { fresh: true; artifact: PassArtifact }
   // `reason` is set ONLY when an artifact exists but was rejected (wrong target, stale, malformed),
   // so the probe can fail loud about a rejected pass rather than silently ignoring it. Absent
@@ -127,9 +128,40 @@ function refused(kind: string, path: string, reason: string, operatorDetail = ""
   return { fresh: false, reason };
 }
 
-// GitLab #3527: the read or parse error can quote the artifacts folder or the file's own text, so it goes to the console too.
+// GitLab #3552: a parser's message quotes the file's own text, so the console gets a code or a fixed phrase, never the message.
+const failureCode = (error: unknown): string => {
+  if (error instanceof SyntaxError) return "The file is not valid JSON.";
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" ? `Error code: ${code}.` : "The read failed.";
+};
+
 const unread = (kind: string, path: string, reason: string, error: unknown): { fresh: false; reason: string } =>
-  refused(kind, path, reason, ` ${error instanceof Error ? error.message : String(error)}`);
+  refused(kind, path, reason, ` ${failureCode(error)}`);
+
+// A refusal that starts with this word says it is not known whether a record is there, so no caller may say one was found.
+export const UNKNOWN_RECORD = "Whether ";
+
+// GitLab #3544: existsSync also answers false for a dangling or looping link and for a denied lookup.
+function unexaminable(kind: string, path: string, module: AuditModule): { fresh: false; reason?: string } {
+  let link = false;
+  try {
+    link = lstatSync(path).isSymbolicLink();
+    realpathSync.native(path);
+    return { fresh: false };
+  } catch (error) {
+    if (!link && (error as NodeJS.ErrnoException).code === "ENOENT") return { fresh: false };
+    const reason = link
+      ? `${kind} for ${module} is a link that could not be followed to a file`
+      : `${UNKNOWN_RECORD}a ${kind} for ${module} was recorded is not known: its path could not be examined`;
+    return unread(kind, path, kind === "pass artifact" ? `${reason} — cannot derive ${module} ran` : reason, error);
+  }
+}
+
+// GitLab #3543: every reader takes fields from each finding and each earlier pass, so any other shape there stops the run.
+const isRecordObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const absentOrObjects = (value: unknown): boolean => value === undefined || (Array.isArray(value) && value.every(isRecordObject));
+const hasMalformedLists = (record: Record<string, unknown>): boolean =>
+  !absentOrObjects(record.priorPasses) || [record, ...((record.priorPasses ?? []) as Record<string, unknown>[])].some((pass) => !absentOrObjects(pass.findings));
 
 const otherFolder = (kind: string, path: string, module: AuditModule, stored: unknown, named: string): { reason: string; operatorDetail: string } => ({
   reason: typeof stored === "string" ? `${kind} for ${module} covers a different folder from the audited one` : `${kind} for ${module} names no folder it was made for`,
@@ -141,7 +173,7 @@ const otherFolder = (kind: string, path: string, module: AuditModule, stored: un
 export function findFreshPass(ctx: PassArtifactSource, module: AuditModule): PassLookup {
   if (!ctx.artifactsDir || !ctx.readArtifact) return { fresh: false };
   const path = join(ctx.artifactsDir, passArtifactName(module));
-  if (!ctx.exists(path)) return { fresh: false };
+  if (!ctx.exists(path)) return unexaminable("pass artifact", path, module);
 
   let raw: Partial<PassArtifact> | undefined;
   try {
@@ -155,6 +187,9 @@ export function findFreshPass(ctx: PassArtifactSource, module: AuditModule): Pas
   if (typeof raw.target !== "string" || !recordedFor(raw.target, ctx.targetDir)) {
     const other = otherFolder("pass artifact", path, module, raw.target, ctx.targetDir);
     return refused("pass artifact", path, `${other.reason} — not evidence THIS target's ${module} ran`, other.operatorDetail);
+  }
+  if (hasMalformedLists(raw as Record<string, unknown>)) {
+    return refused("pass artifact", path, `pass artifact for ${module} is malformed: its findings or earlier passes are not a list of objects — cannot derive ${module} ran`);
   }
   if (module === "M3" && raw.rankedCount === 0) {
     return refused("pass artifact", path, `pass artifact for ${module} ranked 0 files — an empty capture cannot prove M3 ran`);
@@ -207,7 +242,7 @@ export function writeNotAssessedRecord(dir: string, record: NotAssessedRecord): 
 export function findFreshNotAssessed(ctx: PassArtifactSource, module: AuditModule): { fresh: true; record: NotAssessedRecord } | { fresh: false; reason?: string } {
   if (!ctx.artifactsDir || !ctx.readArtifact) return { fresh: false };
   const path = join(ctx.artifactsDir, notAssessedName(module));
-  if (!ctx.exists(path)) return { fresh: false };
+  if (!ctx.exists(path)) return unexaminable("not-assessed record", path, module);
   let raw: Partial<NotAssessedRecord> | undefined;
   try {
     raw = ctx.readArtifact(path) as Partial<NotAssessedRecord> | undefined;
@@ -247,7 +282,11 @@ export const shownTimestamp = (generatedAt: string): string => {
   return Number.isNaN(timestamp) ? "no valid timestamp" : new Date(timestamp).toISOString();
 };
 
-export const passLabel = (pass: RecordedPass): string => `${pass.pass} pass (${shownTimestamp(pass.generatedAt)}${pass.summary ? `: ${pass.summary}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
+// The name and summary are stored free text and a label reaches client documents, so both are redacted here for every caller.
+const shownText = (stored: string): string => redactSecrets(stripTerminalControls(String(stored)), heldCredentials());
+// A damaged record can hold anything as a pass name, or nothing, and a row that names it must still print its own reason.
+export const shownPassName = (name: unknown): string => (typeof name === "string" ? shownText(name) : "unnamed");
+export const passLabel = (pass: RecordedPass): string => `${shownPassName(pass.pass)} pass (${shownTimestamp(pass.generatedAt)}${pass.summary ? `: ${shownText(pass.summary)}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
 export const rejectedPassLabel = (pass: RecordedPass, now: number): string => {
   const timestamp = Date.parse(pass.generatedAt);
   if (Number.isNaN(timestamp)) return `${passLabel(pass)} [invalid timestamp]`;
@@ -366,7 +405,11 @@ export function writePassArtifact(dir: string, artifact: PassArtifact): string {
       existing = JSON.parse(readFileSync(path, "utf8")) as PassArtifact;
     } catch (err) {
       // Overwriting would discard whatever tiers this slot holds, unread. Refuse loudly instead.
-      throw new Error(`${path} exists but is not valid JSON (${err instanceof Error ? err.message : String(err)}) — recording ${artifact.pass} would discard the passes it holds. Move or delete it first.`);
+      throw new Error(`${path} exists but could not be read or is not valid JSON. ${failureCode(err)} Recording ${artifact.pass} would discard the passes it holds. Move or delete it first.`);
+    }
+    // GitLab #3543: merged in, a malformed list would have the new pass refused along with the old ones.
+    if (isRecordObject(existing) && hasMalformedLists(existing)) {
+      throw new Error(`${path} holds findings or earlier passes that are not a list of objects, so run-audit refuses it. Recording ${artifact.pass} into it is refused. Repair, move or delete it first.`);
     }
   }
   // GitLab #3423: a slot recorded under another spelling of a folder is not carried, so the recorder says which tiers went.
