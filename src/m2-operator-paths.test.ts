@@ -264,15 +264,21 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     expect(evidence).toContain("Route discovery found http://127.0.0.1:3000 (withheld route 1: its path reads as a credential), but");
   });
 
-  // GitLab #3539 — the real app-route, value-manipulation and upload probes against an app on loopback that accepts
-  // everything, so they prove findings. The probe child holds no mask of the stand-up's.
-  it("a proven app-route, value or upload finding withholds a held folder and encodes a direction-changing one", async () => {
+  // An app on loopback that accepts everything, so the real probes prove findings. `asked` is the paths it was sent.
+  async function acceptingApp(): Promise<{ stop: () => void; asked: () => string }> {
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     const script = 'const state={};require("http").createServer((q,r)=>{const b=[];q.on("data",(d)=>b.push(d));q.on("end",()=>{console.log(q.url);let sent={};try{sent=JSON.parse(Buffer.concat(b))}catch{}Object.assign(state,sent);r.writeHead(200,{"content-type":"application/json"});const row={...state,id:"1"};r.end(JSON.stringify(q.url.startsWith("/rest/v1/")?[row]:{...sent,id:"1",key:"k"}))})}).listen(3000,"127.0.0.1",()=>console.log("listening"))';
     const server = actual.spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
     let asked = "";
     server.stdout!.on("data", (data) => { asked += String(data); });
     await new Promise((resolve, reject) => { server.on("error", reject); server.stdout!.once("data", resolve); });
+    return { stop: () => { server.kill(); }, asked: () => asked };
+  }
+
+  // GitLab #3539 — the real app-route, value-manipulation and upload probes against an app on loopback that accepts
+  // everything, so they prove findings. The probe child holds no mask of the stand-up's.
+  it("a proven app-route, value or upload finding withholds a held folder and encodes a direction-changing one", async () => {
+    const served = await acceptingApp();
     try {
       realModes = ["verify", "business-logic", "upload-attack"];
       const held = ["dummy-anon-key", "dummy-service-role-key"];
@@ -293,9 +299,32 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
       expect(uploads).toEqual([expect.stringMatching(withheld), expect.stringMatching(withheld), "http://127.0.0.1:3000/api/upload/x%E2%80%AEexe"]);
       // The requests themselves went to the folders as they are named. The server's log is read once the stand-up, which blocks, is over.
       await new Promise((resolve) => setTimeout(resolve, 200));
-      for (const path of [`/api/admin/${held[1]}`, `/api/upload/${held[0]}`, "/api/upload/x%E2%80%AEexe"]) expect(asked).toContain(`${path}\n`);
+      for (const path of [`/api/admin/${held[1]}`, `/api/upload/${held[0]}`, "/api/upload/x%E2%80%AEexe"]) expect(served.asked()).toContain(`${path}\n`);
     } finally {
-      server.kill();
+      served.stop();
+    }
+  });
+
+  // 340-R1-1 — in the Pages Router the parameter is a file, and the route's `:name` comes from its name without the extension.
+  it("a Pages Router parameter file named after a held value is withheld in the findings and the rows", async () => {
+    const served = await acceptingApp();
+    try {
+      realModes = ["verify", "race-toctou", "business-logic", "upload-attack"];
+      const held = ["dummy", "anon", "key"].join("-");
+      const handler = 'export default function handler(req, res) { if (req.method === "POST") return res.json({}); return res.json([]); }\n';
+      const tree = linkedTree({
+        "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }),
+        [`pages/api/upload/[${held}].ts`]: handler,
+        [`pages/api/admin/[...${held}].ts`]: handler,
+        "supabase/schema.sql": SCHEMA,
+      });
+      const findings = await deliver(tree, false, [held, held.replaceAll("-", "_")], (audited, reversed) => supabaseStandUp(audited, reversed, { allowDestructive: true }));
+      // Both routes are named, the catch-all with its `*`.
+      for (const path of ["/api/upload/:(withheld folder 1: its name reads as a credential)", "/api/admin/:(withheld folder 1: its name reads as a credential)*"]) {
+        expect(JSON.stringify(findings)).toContain(path);
+      }
+    } finally {
+      served.stop();
     }
   });
 
@@ -317,6 +346,10 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     const written = rewrite("GET http://h/api/Zq9fake/Value1234/7 and /api/orders");
     expect(written).not.toContain("Zq9fake");
     expect(written).toMatch(/^GET http:\/\/h\/\(withheld folder 1: its name reads as a credential\)\/7 and \/api\/orders$/);
+    // GitLab #3639 (d): a folder withheld by itself in the same stretch does not stop the spanning value being judged.
+    const both = { route: "/api/Zq9fake/Value1234/heldfolder", file: "app/api/Zq9fake/Value1234/heldfolder/route.ts" } as DiscoveredRoute;
+    const masked = routeTextRewrite([both], (name) => name.includes("Zq9fake/Value1234") || name.includes("heldfolder"))("GET http://h/api/Zq9fake/Value1234/heldfolder");
+    expect(masked).not.toMatch(/Zq9fake|heldfolder/);
   });
 
   // GitLab #3472 — a PostgREST stand-in on loopback answers every request of the real explore probe with a refusal that
