@@ -241,7 +241,7 @@ export function scoreM8CaptureCorpus(corpus: readonly CorpusEntry[] = CORPUS): M
 
 // ---------------------------------------------------------------------------------------------
 // M10 — the name/type classifier over the committed PII calibration migration, one Finding per
-// CLASSIFIED COLUMN. The product's table-level adapter (external-corpus.ts#m10FindingsFromSchema)
+// CLASSIFIED COLUMN. The product's table-level adapter (corpus-module-classification.ts#m10FindingsFromSchema)
 // locates findings by table, so it does not score an answer key whose locations are column names;
 // m10.entries.ts called this column adapter "a documented, unimplemented follow-up" since #72.
 // ---------------------------------------------------------------------------------------------
