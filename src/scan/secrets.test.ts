@@ -762,6 +762,99 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     }
   });
 
+  // Reviews 313-R2-1 and 313-R2-2. \`tree\` and \`history\` are what TruffleHog reports from each pass; \`gitleaks\` is the
+  // tree's match. Every file's line 1 is its own case, all in one run.
+  interface Case {
+    file: string;
+    tree: [string, string, string?][];
+    history: [string, string, string?][];
+    gitleaks?: [string, string];
+  }
+  const allowRow = (cases: Case[]): { evidence: string; findings: Finding[] } => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-3541-spelling-"));
+    const copy = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    const moduleSpawn = vi.mocked(spawnSync).getMockImplementation()!;
+    const moduleExec = vi.mocked(execFileSync).getMockImplementation()!;
+    try {
+      execFileSync("git", ["init", "-q", repo]);
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog") return moduleSpawn(bin, args, opts as never);
+        const git = args.includes("git");
+        const stdout = cases.flatMap((c) => (git ? c.history : c.tree).map(([DetectorName, Raw, RawV2]) => {
+          const Data = git ? { Git: { file: c.file, line: 1, commit: "abc123" } } : { Filesystem: { file: join(copy, c.file), line: 1 } };
+          return `${JSON.stringify({ DetectorName, Raw, RawV2, SourceMetadata: { Data } })}\n`;
+        })).join("");
+        return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
+      }) as never);
+      vi.mocked(execFileSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "gitleaks") return moduleExec(bin, args, opts as never);
+        const report = cases.flatMap((c): GitleaksResult[] => c.gitleaks ? [{ RuleID: c.gitleaks[0], Description: c.gitleaks[0], File: join(copy, c.file), StartLine: 1, Match: c.gitleaks[1], Secret: c.gitleaks[1] }] : []);
+        writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(report));
+        return "";
+      }) as never);
+      const findings = scanSecrets(copy, repo);
+      return { evidence: findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence ?? "", findings };
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleSpawn);
+      vi.mocked(execFileSync).mockImplementation(moduleExec);
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(copy, { recursive: true, force: true });
+    }
+  };
+
+  it("a replaced private half is listed from history although the public half stays on the line", () => {
+    const id = "AKIA" + "Q".repeat(16);
+    const pair = (half: string): [string, string, string] => ["AWS", id, `${id}:${half.repeat(40)}`];
+    const { evidence } = allowRow([
+      { file: "rotated.env.template", tree: [pair("b")], history: [pair("a"), pair("b")], gitleaks: ["aws-access-token", id] },
+      { file: "gone.env.template", tree: [], history: [pair("a")], gitleaks: ["aws-access-token", id] },
+      { file: "same.env.template", tree: [pair("b")], history: [pair("b")], gitleaks: ["aws-access-token", id] },
+    ]);
+    expect(evidence).toContain("5 credential-shaped match(es)");
+    for (const file of ["rotated", "gone"]) expect(evidence).toContain(`${file}.env.template:1 (TruffleHog AWS, not tested, git history commit abc123)`);
+    expect(evidence).not.toContain("same.env.template:1 (TruffleHog");
+  });
+
+  it("one credential the scanners spell differently is counted once", () => {
+    const body = ["M".repeat(64), "Q".repeat(64)];
+    const pemLines = ["-----BEGIN " + "PRIVATE KEY-----", ...body, "-----END " + "PRIVATE KEY-----"];
+    const [pem, crlf, written] = [pemLines.join("\n"), pemLines.join("\r\n"), pemLines.join("\\n")];
+    const secret = "x".repeat(12);
+    const db = url("postgresql", "app", secret, "db.example.test");
+    const short = url("postgresql", "app", "abcd", "db.example.test:5432");
+    const encoded = url("postgres", "app", "xxxx%40yyyyyyyy", "db.example.test");
+    const decoded = url("postgres", "app", "xxxx@yyyyyyyy", "db.example.test:5432");
+    const same = (detector: string, raw: string): Pick<Case, "tree" | "history"> => ({ tree: [[detector, raw]], history: [[detector, raw]] });
+    const cases: Case[] = [
+      { file: "key.pem.sample", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", pem] },
+      { file: "indented.yaml.sample", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", pemLines.join("\n  ")] },
+      { file: "crlf.pem.sample", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", crlf] },
+      { file: "oneline.env.template", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", written] },
+      { file: "jdbc.env.template", ...same("JDBC", `jdbc:${db}:5432/app`), gitleaks: ["harvey-db-uri-credentials", db] },
+      { file: "encoded.env.template", ...same("Postgres", decoded), gitleaks: ["harvey-db-uri-credentials", encoded] },
+      // No gitleaks match on a short password: the two TruffleHog detectors are compared with each other.
+      { file: "short.env.template", tree: [["JDBC", `jdbc:${short}/app`], ["Postgres", short]], history: [["JDBC", `jdbc:${short}/app`], ["Postgres", short]] },
+    ];
+    const { evidence, findings } = allowRow(cases);
+    expect(evidence).toContain("7 credential-shaped match(es)");
+    expect(evidence).not.toContain("git history");
+    expect(evidence).not.toContain("not tested), crlf");
+    for (const value of [body[0]!, secret, "xxxx"]) expect(JSON.stringify(findings)).not.toContain(value);
+  });
+
+  it("respelling never joins two different credentials", () => {
+    const secret = "x".repeat(12);
+    const db = (user: string, password: string): string => url("postgres", user, password, "db.example.test");
+    const pemOf = (letter: string): string => ["-----BEGIN " + "PRIVATE KEY-----", letter.repeat(64), "-----END " + "PRIVATE KEY-----"].join("\n");
+    const { evidence } = allowRow([
+      // An encoded colon belongs to the user name in one and the colon after it starts the password in the other.
+      { file: "colon.env.template", tree: [["Postgres", db("app%3Ax", secret)]], history: [["Postgres", db("app", `x%3A${secret}`)]], gitleaks: ["harvey-db-uri-credentials", db("app%3Ax", secret)] },
+      { file: "percent.env.template", tree: [["Postgres", db("app", `${secret}%2540`)]], history: [["Postgres", db("app", `${secret}%40`)]], gitleaks: ["harvey-db-uri-credentials", db("app", `${secret}%2540`)] },
+      { file: "key.pem.sample", tree: [["PrivateKey", pemOf("M")]], history: [["PrivateKey", pemOf("Q")]], gitleaks: ["private-key", pemOf("M")] },
+    ]);
+    expect(evidence).toContain("6 credential-shaped match(es)");
+  });
+
   it("free: a hit in a sample/template file is counted in SEC-GL-ALLOW-00, not graded", () => {
     withTree((dir) => {
       const findings = scanSecrets(dir, dir, undefined, { verificationTier: "free" });
