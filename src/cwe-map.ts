@@ -488,6 +488,7 @@ const NO_CWE: { match: (t: string) => boolean; reason: string }[] = [
   // so it needs its own decision rather than a prefix. Matched exactly, so a SECOND M1 scope row
   // fails loud here instead of inheriting this one's reason.
   { match: (t) => t === "M1 — Client-supplied owner id — scope", reason: "scope disclosure — counts the client-owner-id sites set aside by policy (auth called but nothing bound; RLS client with no auth). States what was NOT judged; the weakness class itself carries CWE-639 under its own taxonomy" },
+  { match: (t) => t === "M1 — next-safe-action Server Actions — scope", reason: "scope disclosure — names the next-safe-action Server Actions a check set aside or could not resolve (GitLab #2361). States what was NOT judged; the weakness classes carry their CWEs under their own taxonomies" },
   { match: (t) => t === "M10 — Data classification", reason: "data-classification (PII/PHI/PCI) label — a data-sensitivity row, not a vulnerability CWE" },
 ];
 

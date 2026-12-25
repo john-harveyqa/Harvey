@@ -1150,6 +1150,24 @@ describe("the M1 client-owner-id scope row reaches the RENDERED report, populati
   });
 });
 
+// GitLab #2361: the row that names the next-safe-action actions a check set aside.
+describe("the next-safe-action scope row reaches the RENDERED report, with its reason and locations (GitLab #2361)", () => {
+  const scopeRow = detectAppRouterFindings([
+    { path: "lib/c.ts", text: 'import { createSafeActionClient } from "next-safe-action";\nexport const c = createSafeActionClient().use(elsewhere);\n' },
+    { path: "app/a.ts", text: '"use server";\nimport { c } from "@/lib/c";\nexport const go = c.action(async ({ parsedInput: { id } }) => { await db.post.delete({ where: { id } }); });\n' },
+  ]).find((f) => f.taxonomy === "M1 — next-safe-action Server Actions — scope");
+
+  it("is a valid finding that survives into the HTML and is not replaced by 'Not applicable in context.'", () => {
+    const document = doc([finding(), scopeRow!]);
+    expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+    const html = buildHtml(document);
+    expect(reconcileRender(document, html)).toEqual([]);
+    expect(html).toContain("may stop a caller in a way this pass cannot confirm");
+    expect(html).toContain("app/a.ts:3");
+    expect(html).not.toContain("Not applicable in context.");
+  });
+});
+
 // #1503 criterion 1, same three assertions as the two blocks above. The row this issue exists for
 // reports that the cross-file IMPORT GRAPH was partial — the condition that, undisclosed, let a
 // disconnected graph on ghostfolio read as a clean M7/M9 result and then get recorded as the

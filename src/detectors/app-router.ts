@@ -25,7 +25,7 @@ import {
   type TargetOrm,
   type WorkspaceFramework,
 } from "../scan/framework-detect.js";
-import type { BoundaryAdapter, M9Check, ServerMutation } from "./boundary-model.js";
+import type { BoundaryAdapter, M9Check, SafeAction, SafeActionSetAside, ServerMutation } from "./boundary-model.js";
 import { notAssessedCheckNote } from "./boundary-model.js";
 import { returnedRawRow, returnExpressions } from "./boundary-leak.js";
 import { callChainNames, leadingDirective, loc, parse, type NextId, type SourceInput } from "./common.js";
@@ -814,17 +814,17 @@ function describeReturnedRow(hit: { name: string; field?: string }, target: stri
 // The population detectNextReturnLeaks reads: a non-client module that declares a Server Action or exports
 // `getServerSideProps`/`getStaticProps`. One predicate, used by the detector and by the path-scope selector
 // below, so the zero-population disclosure is about exactly the files the detector examined (255-R1-2).
-function isReturnLeakModule(sf: ts.SourceFile): boolean {
+function isReturnLeakModule(path: string, sf: ts.SourceFile, safeActions: SafeActionReader): boolean {
   if (isAppRouterClientSource(sf)) return false;
-  return collectServerActions(sf).length > 0 || PAGES_PROPS_LOADERS.some((loader) => exportedFunctionNamed(sf, loader) !== undefined);
+  return nextServerActions(path, sf, safeActions).length > 0 || PAGES_PROPS_LOADERS.some((loader) => exportedFunctionNamed(sf, loader) !== undefined);
 }
 
-function detectNextReturnLeaks(sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
+function detectNextReturnLeaks(sources: Map<string, ts.SourceFile>, nextId: NextId, safeActions: SafeActionReader): Finding[] {
   const findings: Finding[] = [];
   for (const [path, sf] of sources) {
-    if (!isReturnLeakModule(sf)) continue;
+    if (!isReturnLeakModule(path, sf, safeActions)) continue;
 
-    for (const action of collectServerActions(sf)) {
+    for (const action of nextServerActions(path, sf, safeActions)) {
       const body = (action.node as ts.FunctionLikeDeclaration).body;
       if (!body) continue;
       const rows = collectRawRowOrigins(action.node);
@@ -832,6 +832,10 @@ function detectNextReturnLeaks(sources: Map<string, ts.SourceFile>, nextId: Next
       for (const ret of ts.isBlock(body) ? returnExpressions(body) : [body]) {
         const hit = returnedRawRow(ret, new Set(rows.keys()));
         if (!hit) continue;
+        if (action.safeAction?.outputSchema) {
+          action.safeAction.setAside.add("output");
+          break;
+        }
         findings.push(
           returnLeakFinding(nextId, path, sf, ret, {
             title: `Server Action \`${action.name}\` returns a whole database row to the client`,
@@ -2437,6 +2441,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
     const purgers = nextCachePurgeBindings(sf);
     if (purgers.size === 0) continue;
     for (const action of mutationsFor(path, sf)) {
+      if (action.safeAction?.middleware === "denies") continue; // GitLab #2361: the check ran before the body
       const text = stripLiteralsAndComments(sf, action.node);
       const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
       // GitLab #1964: a check counts only where it runs before the purge.
@@ -2446,7 +2451,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
       // The data-write check owns an action that writes with no check, or writes before its check
       // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.
       if (((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node)) && (!anyCheck || unguardedWrite(action.node, checks, deniesCall) !== undefined)) continue;
-      const params = collectParamRootNames(action.node);
+      const params = clientRootNames(action);
       const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
       for (const site of calledSites(action.node)) {
         const purge = site.qualifier === undefined ? purgers.get(site.name) : undefined;
@@ -2454,6 +2459,10 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         const from = purge && arg ? mentionsAny(arg, clientNames) : undefined;
         if (!purge || !from) continue;
         if (checks.some((c) => checkGuards(c, site.node, action.node, deniesCall))) continue;
+        if (action.safeAction && (action.safeAction.middleware === "undecided" || action.safeAction.opaqueInput)) {
+          action.safeAction.setAside.add(action.safeAction.middleware === "undecided" ? "authorization" : "input");
+          break;
+        }
         const order = checks.length === 0 ? undefined : orderReason(checks, site.node, action.node, "purge", purge, `every \`${purge}\` call`, deniesCall);
         const unacted = checks.length === 0 ? undefined : unactedRead(checks, site.node, action.node, deniesCall);
         const kind = purge === "revalidatePath" ? "path" : "tag";
@@ -2471,11 +2480,11 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, site.node),
-            evidence: unacted
+            evidence: (unacted
               ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. It ${unactedSentence(unacted.check.name, unacted.tested)} (GitLab #2210, GitLab #2281.)`
               : order
               ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. ${order} (GitLab #1964, GitLab #2210.)`
-              : `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
+              : `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`) + safeActionClause(action),
             impact: `${noun}s are public POST endpoints. Anyone can call this one with any ${purge === "revalidatePath" ? "path" : "tag"} and force the cached data behind it to be recomputed, repeatedly: a cache-wipe and load-amplification lever, and a way to defeat stale-while-revalidate protections.`,
             fix: "Authenticate and authorize the caller first (`await requireUser()`), and derive the purge target from an authorized object or validate it against a constrained, application-owned set of paths and tags.",
             value: 4,
@@ -2623,10 +2632,7 @@ function detectMissingServerOnly(sources: Map<string, ts.SourceFile>, nextId: Ne
 
 // --- Server Actions: missing auth / missing validation [HIGH] -------------
 
-interface ServerAction {
-  name: string;
-  node: ts.Node;
-}
+type ServerAction = ServerMutation;
 
 function bodyStartsWithUseServer(body: ts.Block | undefined): boolean {
   const first = body?.statements[0];
@@ -2840,7 +2846,7 @@ function detectClientSuppliedOwnerId(
       const gate = inBodyAuth ? undefined : gates.gateIn(AUTH_PATTERN, path, action.node);
       const hasAuth = inBodyAuth || gate !== undefined;
       const sessionNames = collectSessionBoundNames(action.node, sf);
-      const paramRoots = collectParamRootNames(action.node);
+      const paramRoots = clientRootNames(action);
       const clientNames = new Set([...paramRoots, ...collectDerivedClientNames(action.node, paramRoots)]);
       // Session precedence: `const session = await getServerSession(req)` is DERIVED from a
       // client root in the dataflow sense, but its value is server-verified — it must never
@@ -2851,6 +2857,7 @@ function detectClientSuppliedOwnerId(
       const serviceNames = collectServiceClientNames(action.node, sf);
       const site = findClientOwnerSite(action.node, sf, clientNames, serviceNames);
       if (!site) continue;
+      if (action.safeAction && safeActionOwnsSite(action, action.safeAction, sessionNames, clientNames)) continue;
       // #1652: the two policy exclusions below used to `continue` in silence, and BOTH are moved
       // here — after the site is known — precisely so the count means what it says. Testing them
       // earlier (where the first one used to sit) would count actions that never had a
@@ -2902,7 +2909,7 @@ function detectClientSuppliedOwnerId(
             // of every helper it can resolve to a declaration in the scanned tree. A gate reached
             // only through a package import is still invisible, so the sentence states its bound
             // instead of asserting the universal.
-            : `\`${action.name}\` runs on the service-role client (RLS bypassed) and decides which row it writes with \`${siteText}\` on a value from its own arguments, with no auth/session call in its body and none in any helper it calls that this pass could resolve to a declaration in the scanned tree. No check on the caller's right to that row was found in what it could read.`,
+            : `\`${action.name}\` runs on the service-role client (RLS bypassed) and decides which row it writes with \`${siteText}\` on a value from its own arguments, with no auth/session call in its body and none in any helper it calls that this pass could resolve to a declaration in the scanned tree. No check on the caller's right to that row was found in what it could read.${safeActionClause(action)}`,
           impact:
             "The caller is never authorized for the row: any user can pass another user's/tenant's id and mutate (or take ownership of) their data. Schema validation does not close this — a well-formed id from the wrong tenant still passes.",
           fix: hasAuth
@@ -3445,6 +3452,405 @@ export class GateResolver {
   }
 }
 
+// --- next-safe-action actions in the Server Action population (GitLab #2361) ---
+//
+// `export const x = actionClient.inputSchema(s).action(async ({ parsedInput, ctx }) => { … })` in a
+// `"use server"` module is a public endpoint like any other, but its initializer is a call, so
+// collectServerActions never saw it. The chain is followed to next-safe-action's `createSafeActionClient`
+// (through this module's constants, imports and re-exports), the callback is the action's body, and the
+// functions the chain passes to `.use(...)` run before it.
+//
+// Read from the published next-safe-action 7.10.7 and 8.7.5 sources: the callback runs only when every
+// middleware calls `next`; without an input schema `parsedInput` is undefined, never the raw input;
+// `outputSchema` checks the returned value in 7 and replaces it in 8.
+//
+// The rule for anything this pass cannot read is to set the action aside and say so in the scope row
+// (safeActionScopeNote): not a finding, since the check usually lives in the middleware, and not a pass.
+const SAFE_ACTION_PACKAGE = "next-safe-action";
+const SAFE_ACTION_CLIENT_KEYS = new Set(["parsedInput", "clientInput", "bindArgsParsedInputs", "bindArgsClientInputs"]);
+const SAFE_ACTION_BUILDERS = new Set(["metadata", "schema", "inputSchema", "bindArgsSchemas", "outputSchema"]);
+const CLIENT_CHAIN_DEPTH = 12;
+
+interface Located<T extends ts.Node = ts.Node> {
+  path: string;
+  node: T;
+}
+
+interface SafeActionChain {
+  // Undefined for a middleware argument that did not resolve to a function in the scanned tree.
+  middleware: (Located<ts.SignatureDeclaration> | undefined)[];
+  // The builder methods called on the way, `useValidated` and any other this pass does not model included.
+  methods: Set<string>;
+}
+
+const unwrapExpr = (x: ts.Expression): ts.Expression => {
+  let c = x;
+  while (ts.isParenthesizedExpression(c) || ts.isAsExpression(c) || ts.isSatisfiesExpression(c) || ts.isNonNullExpression(c)) c = c.expression;
+  return c;
+};
+
+const isFunctionNode = (n: ts.Node): n is ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction => ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n);
+
+function allBoundNames(name: ts.BindingName, into: Set<string> = new Set()): Set<string> {
+  if (ts.isIdentifier(name)) into.add(name.text);
+  else for (const el of name.elements) if (ts.isBindingElement(el)) allBoundNames(el.name, into);
+  return into;
+}
+
+class SafeActionReader {
+  private readonly byPath = new Map<string, ServerAction[]>();
+  // `path:line` of each exported `.action(cb)` / `.stateAction(cb)` whose client or callback did not resolve.
+  readonly unresolved = new Set<string>();
+  private readonly allPaths: Set<string>;
+  private readonly gates: GateResolver;
+
+  constructor(
+    private readonly sources: Map<string, ts.SourceFile>,
+    private readonly aliases: PathAlias[],
+  ) {
+    this.allPaths = new Set(sources.keys());
+    this.gates = new GateResolver(sources, aliases);
+  }
+
+  actionsIn(path: string, sf: ts.SourceFile): ServerAction[] {
+    let out = this.byPath.get(path);
+    if (!out) {
+      out = this.collect(path, sf);
+      this.byPath.set(path, out);
+    }
+    return out;
+  }
+
+  private collect(path: string, sf: ts.SourceFile): ServerAction[] {
+    const fileLevel = leadingDirective(sf) === "use server";
+    const reExported = fileLevel ? reExportedNames(sf) : new Set<string>();
+    const out: ServerAction[] = [];
+    const add = (name: string, initializer: ts.Expression, exported: boolean) => {
+      const call = unwrapExpr(initializer);
+      if (!ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression) || !/^(action|stateAction)$/.test(call.expression.name.text)) return;
+      const arg = call.arguments[0] && unwrapExpr(call.arguments[0]);
+      const inline = arg !== undefined && isFunctionNode(arg) && arg.body !== undefined && ts.isBlock(arg.body) && bodyStartsWithUseServer(arg.body);
+      if (!exported && !inline) return;
+      const chain = this.chainOf(path, call.expression.expression, 0);
+      if (chain === "other") return;
+      const callback = arg && this.functionAt(path, arg, 0);
+      // A callback in another module has no position in this file to report at.
+      if (chain === undefined || callback === undefined || callback.path !== path) this.unresolved.add(loc(path, sf, call));
+      else out.push({ name, node: callback.node, safeAction: this.describe(path, callback.node, chain) });
+    };
+    const visit = (node: ts.Node) => {
+      if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name)) add(node.name.text, node.initializer, fileLevel && isModuleExport(node, reExported));
+      else if (ts.isExportAssignment(node) && !node.isExportEquals) add("default", node.expression, fileLevel);
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return out;
+  }
+
+  // What `name` is bound to at the top level of `path`: a constant's initializer, a function, or the same
+  // in the module it is imported or re-exported from. A `let` can be bound to another client later.
+  private binding(path: string, name: string, hop: number): Located | undefined {
+    const sf = this.sources.get(path);
+    if (!sf || hop > CLIENT_CHAIN_DEPTH) return undefined;
+    for (const st of sf.statements) {
+      if (ts.isFunctionDeclaration(st) && st.name?.text === name && st.body) return { path, node: st };
+      if (!ts.isVariableStatement(st)) continue;
+      const d = st.declarationList.declarations.find((x) => ts.isIdentifier(x.name) && x.name.text === name);
+      if (d) return d.initializer && st.declarationList.flags & ts.NodeFlags.Const ? { path, node: d.initializer } : undefined;
+    }
+    const imp = importOf(sf, name);
+    const target = imp && !imp.namespace ? resolveImport(path, imp.spec, this.allPaths, this.aliases) : undefined;
+    return target === undefined ? undefined : this.exported(target, imp!.imported, hop + 1);
+  }
+
+  private exported(path: string, name: string, hop: number): Located | undefined {
+    const sf = this.sources.get(path);
+    if (!sf || hop > CLIENT_CHAIN_DEPTH) return undefined;
+    const stars: string[] = [];
+    for (const st of sf.statements) {
+      if (name === "default" && ts.isExportAssignment(st)) return ts.isIdentifier(st.expression) ? this.binding(path, st.expression.text, hop + 1) : { path, node: st.expression };
+      if (!ts.isExportDeclaration(st)) continue;
+      const from = st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier) ? resolveImport(path, st.moduleSpecifier.text, this.allPaths, this.aliases) : undefined;
+      if (!st.exportClause) {
+        if (from !== undefined) stars.push(from);
+        continue;
+      }
+      const el = ts.isNamedExports(st.exportClause) ? st.exportClause.elements.find((e) => e.name.text === name) : undefined;
+      if (!el) continue;
+      const inner = (el.propertyName ?? el.name).text;
+      if (!st.moduleSpecifier) return this.binding(path, inner, hop + 1);
+      return from === undefined ? undefined : this.exported(from, inner, hop + 1);
+    }
+    const own = name === "default" ? undefined : this.binding(path, name, hop + 1);
+    if (own) return own;
+    for (const from of stars) {
+      const hit = this.exported(from, name, hop + 1);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
+  // An identifier, or a member of a namespace import (`clients.authClient`).
+  private reference(path: string, x: ts.Expression, hop: number): Located | undefined {
+    if (ts.isIdentifier(x)) return this.binding(path, x.text, hop + 1);
+    if (!ts.isPropertyAccessExpression(x) || !ts.isIdentifier(x.expression)) return undefined;
+    const imp = importOf(this.sources.get(path)!, x.expression.text);
+    const target = imp?.namespace ? resolveImport(path, imp.spec, this.allPaths, this.aliases) : undefined;
+    return target === undefined ? undefined : this.exported(target, x.name.text, hop + 1);
+  }
+
+  private isPackageCall(path: string, call: ts.CallExpression, name: string): boolean {
+    const c = call.expression;
+    const local = ts.isIdentifier(c) ? c : ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression) && c.name.text === name ? c.expression : undefined;
+    const imp = local && importOf(this.sources.get(path)!, local.text);
+    return imp !== undefined && (imp.spec === SAFE_ACTION_PACKAGE || imp.spec.startsWith(`${SAFE_ACTION_PACKAGE}/`)) && (imp.namespace ? local !== c : imp.imported === name);
+  }
+
+  // The client chain `x` builds, "other" for an object of a known other class (`new Command()`), or
+  // undefined when it does not resolve to `createSafeActionClient`.
+  private chainOf(path: string, x: ts.Expression, hop: number): SafeActionChain | "other" | undefined {
+    if (hop > CLIENT_CHAIN_DEPTH) return undefined;
+    const e = unwrapExpr(x);
+    if (ts.isNewExpression(e)) return "other";
+    if (ts.isCallExpression(e)) {
+      if (this.isPackageCall(path, e, "createSafeActionClient")) return { middleware: [], methods: new Set() };
+      if (!ts.isPropertyAccessExpression(e.expression)) return undefined;
+      const base = this.chainOf(path, e.expression.expression, hop);
+      if (base === undefined || base === "other") return base;
+      const method = e.expression.name.text;
+      if (method !== "use") return { middleware: base.middleware, methods: new Set([...base.methods, method]) };
+      return { middleware: [...base.middleware, e.arguments[0] && this.functionAt(path, e.arguments[0], 0)], methods: base.methods };
+    }
+    const ref = this.reference(path, e, hop);
+    return ref && ts.isExpression(ref.node) ? this.chainOf(ref.path, ref.node, hop + 1) : undefined;
+  }
+
+  // The function `x` is: written in place, bound elsewhere in the tree, or wrapped in the library's
+  // `createMiddleware().define(fn)`.
+  private functionAt(path: string, x: ts.Expression, hop: number): Located<ts.SignatureDeclaration> | undefined {
+    if (hop > CLIENT_CHAIN_DEPTH) return undefined;
+    const e = unwrapExpr(x);
+    if (isFunctionNode(e)) return { path, node: e };
+    if (ts.isCallExpression(e)) {
+      const define = ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "define" ? unwrapExpr(e.expression.expression) : undefined;
+      return define && ts.isCallExpression(define) && this.isPackageCall(path, define, "createMiddleware") && e.arguments[0] ? this.functionAt(path, e.arguments[0], hop + 1) : undefined;
+    }
+    const ref = this.reference(path, e, hop);
+    if (!ref) return undefined;
+    if (isFunctionNode(ref.node)) return { path: ref.path, node: ref.node };
+    return ts.isExpression(ref.node) ? this.functionAt(ref.path, ref.node, hop + 1) : undefined;
+  }
+
+  private describe(path: string, callback: ts.SignatureDeclaration, chain: SafeActionChain): SafeAction {
+    const client = new Set<string>();
+    const ctx = new Set<string>();
+    const raw = { clientInput: false, bindArgsClientInputs: false };
+    let opaqueInput = false;
+    const [args, state] = callback.parameters;
+    if (args && ts.isIdentifier(args.name)) {
+      const param = args.name;
+      client.add(param.text);
+      for (const read of identifierReads(callback, param.text)) {
+        const member = ts.isPropertyAccessExpression(read.parent) && read.parent.expression === read ? read.parent.name.text : undefined;
+        if (member === undefined || !SAFE_ACTION_CLIENT_KEYS.has(member)) opaqueInput = true;
+        if (member === "clientInput" || member === "bindArgsClientInputs") raw[member] = true;
+      }
+    } else if (args && ts.isObjectBindingPattern(args.name)) {
+      for (const el of args.name.elements) {
+        const key = el.propertyName ?? el.name;
+        const name = el.dotDotDotToken || !(ts.isIdentifier(key) || ts.isStringLiteral(key)) ? undefined : key.text;
+        if (name === undefined) {
+          opaqueInput = true;
+          allBoundNames(el.name, client);
+        } else if (name === "ctx") allBoundNames(el.name, ctx);
+        else if (SAFE_ACTION_CLIENT_KEYS.has(name)) allBoundNames(el.name, client);
+        if (name === "clientInput" || name === "bindArgsClientInputs") raw[name] = true;
+      }
+    }
+    // `.stateAction` hands over the previous result, which the client sends back.
+    if (state) allBoundNames(state.name, client);
+    const readsInput = (m: Located | undefined) => m !== undefined && /clientInput|bindArgsClientInputs/.test(m.node.getText());
+    return {
+      middleware: this.verdict(path, callback, chain, ctx, opaqueInput),
+      middlewareCount: chain.middleware.length,
+      middlewareReadsInput: chain.middleware.some(readsInput),
+      clientNames: client,
+      ctxNames: ctx,
+      opaqueInput,
+      unvalidatedInput: (raw.clientInput && !chain.methods.has("inputSchema") && !chain.methods.has("schema")) || (raw.bindArgsClientInputs && !chain.methods.has("bindArgsSchemas")),
+      outputSchema: chain.methods.has("outputSchema"),
+      setAside: new Set(),
+    };
+  }
+
+  private verdict(path: string, callback: ts.SignatureDeclaration, chain: SafeActionChain, ctx: ReadonlySet<string>, opaqueInput: boolean): SafeAction["middleware"] {
+    const verdicts = chain.middleware.map((m) => (m ? this.middlewareVerdict(m) : "undecided"));
+    if (verdicts.includes("denies")) return "denies";
+    if (verdicts.includes("undecided") || [...chain.methods].some((m) => !SAFE_ACTION_BUILDERS.has(m))) return "undecided";
+    if (verdicts.length === 0) return "passes";
+    // No middleware can stop a caller, but one may hand the callback a session the callback tests.
+    if (opaqueInput || (ctx.size > 0 && verdicts.includes("reads"))) return "undecided";
+    const handed = new Set([...ctx, ...collectDerivedClientNames(callback, new Set(ctx))]);
+    return actsOnNames(callback, handed, deniesCallIn(this.gates, path)) ? "undecided" : "passes";
+  }
+
+  // "denies": every call of `next` runs only after a check that stops a caller with no session, placed as
+  // the purge check places it (runsBefore, readGuards). A read whose effect that placement only assumes
+  // (its call-position fallbacks) does not count here. "reads": it reads the session and can stop nobody.
+  private middlewareVerdict(m: Located<ts.SignatureDeclaration>): "denies" | "undecided" | "passes" | "reads" {
+    const fn = m.node;
+    const sf = this.sources.get(m.path)!;
+    const nexts = nextCallsOf(fn);
+    if (nexts === undefined) return "undecided";
+    const text = stripLiteralsAndComments(sf, fn);
+    const anyCheck = AUTH_PATTERN.test(text) || this.gates.gateIn(AUTH_PATTERN, m.path, fn) !== undefined;
+    const checks = anyCheck ? actionChecks(this.sources, sf, m.path, fn, this.gates, this.aliases) : [];
+    if (anyCheck && checks.length === 0) return "undecided";
+    const dc = deniesCallIn(this.gates, m.path);
+    const credits = (c: CheckSite, next: ts.Node): boolean => {
+      const inside = (d: ts.Node) => encloses(next, d) && unconditionalIn(d, next);
+      if (!c.reads) return checkGuards(c, next, fn, dc, inside);
+      if (!c.session) return false;
+      return settledAt(c, fn).some((at) => {
+        const known = (envelope: readonly string[]) => (readValues({ ...c, envelope }, at, fn) ?? []).filter((v) => !PROXY_VALUES.has(v));
+        return readGuards(c, known, next, fn, dc, inside, mainDenials(c, at, fn, dc));
+      });
+    };
+    if (nexts.every((next) => checks.some((c) => credits(c, next)))) return "denies";
+    if (this.gates.throwingCallee(m.path, fn) !== undefined || checks.some((c) => !c.reads) || mayStop(fn, sf, nexts, new Set(checks.map((c) => c.call)), dc)) return "undecided";
+    return checks.length > 0 ? "reads" : "passes";
+  }
+}
+
+// The calls of the middleware's `next`, or undefined when there is none or `next` goes anywhere else.
+function nextCallsOf(fn: ts.SignatureDeclaration): ts.CallExpression[] | undefined {
+  const param = fn.parameters[0]?.name;
+  if (!param) return undefined;
+  const calls: ts.CallExpression[] = [];
+  const take = (callee: ts.Node): boolean => {
+    if (!ts.isCallExpression(callee.parent) || callee.parent.expression !== callee) return false;
+    calls.push(callee.parent);
+    return true;
+  };
+  if (ts.isIdentifier(param)) {
+    for (const read of identifierReads(fn, param.text)) {
+      const p = read.parent;
+      if (!ts.isPropertyAccessExpression(p) || p.expression !== read || (p.name.text === "next" && !take(p))) return undefined;
+    }
+  } else {
+    const el = ts.isObjectBindingPattern(param) ? param.elements.find((x) => !x.dotDotDotToken && (x.propertyName ?? x.name).getText() === "next") : undefined;
+    if (!el || !ts.isIdentifier(el.name)) return undefined;
+    for (const read of identifierReads(fn, el.name.text)) if (!take(read)) return undefined;
+  }
+  return calls.length > 0 ? calls : undefined;
+}
+
+// Whether anything before the last `next` could stop a caller: a throw, a return that leaves `next`
+// uncalled, a denial or guard-shaped call, a call handed the session, an awaited call to a function the scan
+// did not load, or a `next` that does not run on every path.
+function mayStop(fn: ts.SignatureDeclaration, sf: ts.SourceFile, nexts: readonly ts.CallExpression[], reads: ReadonlySet<ts.Node>, dc: DeniesCall): boolean {
+  const last = Math.max(...nexts.map((n) => n.getEnd()));
+  const body = (fn as ts.FunctionLikeDeclaration).body;
+  if (!body || !nexts.some((n) => unconditionalIn(n, body))) return true;
+  const session = collectSessionBoundNames(fn, sf);
+  let found = false;
+  const visit = (n: ts.Node) => {
+    if (found || n.getStart(sf) >= last) return;
+    if (ts.isThrowStatement(n)) found = true;
+    else if (ts.isReturnStatement(n)) found = enclosingFunction(n, fn) === undefined && !nexts.some((c) => encloses(n, c));
+    else if (ts.isCallExpression(n) && !nexts.includes(n)) {
+      const name = calleeName(n);
+      // `await loadViewer()` in a module the scan did not load may redirect or throw on its own.
+      const unread = ts.isAwaitExpression(n.parent) && !dc.resolves?.(n) && !reads.has(n) && (ts.isExpressionStatement(n.parent.parent) || (ts.isIdentifier(n.expression) && !DYNAMIC_API_PATTERN.test(name)));
+      const handed = !/^console\./.test(n.expression.getText(sf)) && n.arguments.some((a) => mentionsAny(a, session) !== undefined);
+      found = DENIAL_CALL.test(name) || /^return(ValidationErrors|ServerError)$/.test(name) || KNOWN_ASSERTION.test(name) || CHECK_SHAPED.test(name) || dc(n) || unread || handed;
+    }
+    if (!found) ts.forEachChild(n, visit);
+  };
+  visit(body);
+  return found;
+}
+
+// Whether `fn` tests one of `names` in a condition or hands it to a call that can deny.
+function actsOnNames(fn: ts.Node, names: ReadonlySet<string>, dc: DeniesCall): boolean {
+  if (names.size === 0) return false;
+  let found = false;
+  const visit = (n: ts.Node) => {
+    if (found) return;
+    if (ts.isIdentifier(n) && names.has(n.text)) found = inCondition(n);
+    else if (ts.isCallExpression(n) && (CHECK_SHAPED.test(calleeName(n)) || KNOWN_ASSERTION.test(calleeName(n)) || dc(n))) found = n.arguments.some((a) => mentionsAny(a, names) !== undefined);
+    if (!found) ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return found;
+}
+
+// A function that is itself an endpoint and also a callback is judged once, as the endpoint no
+// middleware protects.
+function nextServerActions(path: string, sf: ts.SourceFile, safeActions: SafeActionReader): ServerAction[] {
+  const plain = collectServerActions(sf);
+  const nodes = new Set(plain.map((a) => a.node));
+  return [...plain, ...safeActions.actionsIn(path, sf).filter((a) => !nodes.has(a.node))];
+}
+
+const clientRootNames = (action: ServerAction): Set<string> => (action.safeAction ? new Set(action.safeAction.clientNames) : collectParamRootNames(action.node));
+
+function safeActionClause({ safeAction }: ServerAction): string {
+  if (!safeAction) return "";
+  const n = safeAction.middlewareCount;
+  const chain = n === 0 ? "its client adds no middleware" : `none of the ${n} middleware function${n === 1 ? "" : "s"} on its client can stop a caller`;
+  return ` It is built with next-safe-action, and ${chain}. (GitLab #2361.)`;
+}
+
+// Whether the owner-id check is done with this site: a comparison with a value the client's middleware or
+// the server supplied clears it, and a site whose id the middleware may authorize goes to the scope row,
+// since what the middleware hands the callback is not followed to the row.
+function safeActionOwnsSite(action: ServerAction, safe: SafeAction, sessionNames: ReadonlySet<string>, clientNames: Set<string>): boolean {
+  const ctx = safe.middlewareReadsInput ? [] : [...safe.ctxNames, ...collectDerivedClientNames(action.node, new Set(safe.ctxNames))];
+  if (!safe.opaqueInput && hasOwnershipComparison(action.node, new Set([...sessionNames, ...ctx, ...collectDbBoundNames(action.node)]), clientNames)) return true;
+  if (!safe.opaqueInput && !safe.middlewareReadsInput && (safe.middleware === "passes" || (safe.middleware === "denies" && sessionNames.size > 0))) return false;
+  safe.setAside.add(safe.opaqueInput ? "input" : "owner-id");
+  return true;
+}
+
+// Every next-safe-action action a check set aside, and every one that did not resolve, with where it is.
+function safeActionScopeNote(nextId: NextId, safeActions: SafeActionReader, sources: Map<string, ts.SourceFile>, scope: string): Finding[] {
+  const actions = [...sources].flatMap(([path, sf]) => nextServerActions(path, sf, safeActions).flatMap((a) => (a.safeAction ? [{ at: loc(path, sf, a.node), safe: a.safeAction }] : [])));
+  const where = (kind: SafeActionSetAside) => actions.filter((a) => a.safe.setAside.has(kind)).map((a) => a.at);
+  const classes: [string[], string][] = [
+    [where("authorization"), "with no deciding caller check in the action itself, whose client has middleware that may stop a caller in a way this pass cannot confirm: it does not resolve to a function in the scanned tree, stops callers on a condition not recognised as a session check, or hands the action a session that nothing in the middleware denies on"],
+    [where("owner-id"), "that pick the row they write by a value the client sent, where the middleware may already have authorized that value; what the middleware checks is not followed to the row"],
+    [where("input"), "that use their argument whole, so client input could not be told from what the middleware supplies"],
+    [where("output"), "that return a whole database row through an `.outputSchema(...)`, whose effect on the returned columns depends on the schema and the library version"],
+    [[...safeActions.unresolved], "exported as `.action(...)` or `.stateAction(...)` whose client or callback did not resolve in the scanned tree, so no Server Action check examined them"],
+  ];
+  const set = classes.filter(([at]) => at.length > 0);
+  if (set.length === 0) return [];
+  const listed = (at: string[]) => `${at.slice(0, 10).map((x) => `\`${x}\``).join(", ")}${at.length > 10 ? ` and ${at.length - 10} more` : ""}`;
+  const total = new Set(set.flatMap(([at]) => at)).size;
+  return [
+    {
+      id: `M1-SAFEACTION-SCOPE-${nextId().slice("M9-".length)}`,
+      // Each listed action has a check that was not decided for it, so M1 stays partial.
+      coverageClass: "core-not-run",
+      title: `M1 partially assessed — next-safe-action Server Actions (${total} of ${actions.length + safeActions.unresolved.size} set aside by at least one check)`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Security",
+      taxonomy: "M1 — next-safe-action Server Actions — scope",
+      location: scope,
+      status: "Open",
+      evidence: `Of ${actions.length + safeActions.unresolved.size} next-safe-action action(s) found in this scope, these were not judged by the check named: ${set.map(([at, why]) => `${at.length} ${why} (${listed(at)})`).join("; ")}. (GitLab #2361.)`,
+      impact: "Those actions were NOT judged safe: they were not judged. Each is a public POST endpoint. Recorded so the absence of a finding on them reads as 'not assessed', not 'assessed and clean'.",
+      fix: "Review the listed actions by hand: confirm that the client's middleware stops a caller with no session before it calls `next`, and that it, or the action, checks the caller's right to the row being written.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      precisionTier: "high",
+    },
+  ];
+}
+
 function detectServerActionAuthAndValidation(
   sources: Map<string, ts.SourceFile>,
   nextId: NextId,
@@ -3462,13 +3868,18 @@ function detectServerActionAuthAndValidation(
       // scope to mutating actions per the brief; #1681 subtracts the built-in-collection `.delete()`
       if (!((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node))) continue;
 
+      const safe = action.safeAction;
+      const checkedFirst = safe?.middleware === "denies";
       const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
       // GitLab #2201, #2281: a check counts only where it has decided before each of the action's
       // writes, on every path, placed as the purge check places it (checkGuards). An AUTH_PATTERN
       // mention that is no call has no position to order, so it keeps the earlier answer: no finding.
       const checks = anyCheck ? actionChecks(sources, sf, path, action.node, gates, aliases) : [];
       const lateWrite = checks.length > 0 ? unguardedWrite(action.node, checks, deniesCallIn(gates, path, bareStops)) : undefined;
-      if (lateWrite) {
+      const unchecked = lateWrite !== undefined || (!anyCheck && !subsumedNoAuthActions.has(action.node));
+      if (unchecked && safe?.middleware === "undecided") safe.setAside.add("authorization");
+      const reportsAuth = unchecked && !checkedFirst && safe?.middleware !== "undecided";
+      if (lateWrite && reportsAuth) {
         const text = writeFindingText(lateWrite, noun, action.name);
         findings.push(
           makeFinding(nextId, {
@@ -3478,7 +3889,7 @@ function detectServerActionAuthAndValidation(
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, lateWrite.write.call),
-            evidence: text.evidence,
+            evidence: text.evidence + safeActionClause(action),
             impact: text.impact,
             fix: "Run the caller check (`await requireUser()`, or the session read and the denial that acts on it) before every write, on every path that reaches it.",
             value: 5,
@@ -3491,7 +3902,7 @@ function detectServerActionAuthAndValidation(
       // The client-supplied-owner-id detector already fired on this no-auth action with a
       // strictly more specific finding (its evidence carries the no-auth fact) — one code
       // defect, one finding (#465).
-      if (!anyCheck && !subsumedNoAuthActions.has(action.node)) {
+      if (!lateWrite && reportsAuth) {
         findings.push(
           makeFinding(nextId, {
             title: `${noun} \`${action.name}\` mutates data with no visible auth check`,
@@ -3503,7 +3914,7 @@ function detectServerActionAuthAndValidation(
             // finding, the same class as the other three instances #221 catalogs.
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, action.node),
-            evidence: `\`${action.name}\` is a ${noun} that calls insert/update/upsert/delete/rpc with no session/authority check found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
+            evidence: `\`${action.name}\` is a ${noun} that calls insert/update/upsert/delete/rpc with no session/authority check found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).${safeActionClause(action)}`,
             impact: `${noun}s are public POST endpoints — invocable directly with a crafted request regardless of which page normally calls them. Anyone can trigger this mutation.`,
             fix: "Verify the caller's session/tenant before the DB call (e.g. `auth.getUser()` + a tenant-scoped `.eq(...)`, or a shared `requireUser()`/`assertPermission()` gate).",
             value: 5,
@@ -3513,6 +3924,9 @@ function detectServerActionAuthAndValidation(
         );
       }
 
+      // GitLab #2361: next-safe-action runs the callback only on input its schemas accepted, so only raw
+      // input no schema covers is unvalidated.
+      if (safe && !safe.unvalidatedInput) continue;
       if (!VALIDATION_PATTERN.test(text) && !gates.gateIn(VALIDATION_PATTERN, path, action.node)) {
         findings.push(
           makeFinding(nextId, {
@@ -3522,7 +3936,7 @@ function detectServerActionAuthAndValidation(
             category: "Security",
             taxonomy: `M9 — ${noun} missing input validation`,
             location: loc(path, sf, action.node),
-            evidence: `\`${action.name}\` reads its arguments/formData straight into a DB mutation with no Zod/valibot (or similar) \`.parse\`/\`.safeParse\` call found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a validator reached only through a package import stays invisible here).`,
+            evidence: `\`${action.name}\` reads its ${safe ? "raw client input, which no schema on its next-safe-action client covers," : "arguments/formData"} straight into a DB mutation with no Zod/valibot (or similar) \`.parse\`/\`.safeParse\` call found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a validator reached only through a package import stays invisible here).`,
             impact: "Unvalidated input is type-unsafe and injectable, and any id/tenant field on it is trusted from the client.",
             fix: "Parse the action's input through a schema (Zod/valibot) before using any field in the DB call.",
             value: 4,
@@ -5974,7 +6388,9 @@ export function appRouterPageLayoutFiles(files: readonly SourceInput[]): SourceI
 
 /** The modules detectNextReturnLeaks examines: Server Action modules and Pages Router props loaders. */
 export function appRouterReturnLeakFiles(files: readonly SourceInput[]): SourceInput[] {
-  return appRouterProductFiles(files).filter((file) => isReturnLeakModule(parse(file.path, file.text)));
+  const sources = parsedAppRouterProduct(files);
+  const safeActions = new SafeActionReader(sources, collectPathAliases([...files]));
+  return appRouterProductFiles(files).filter((file) => isReturnLeakModule(file.path, sources.get(file.path)!, safeActions));
 }
 
 export function appRouterResponseFiles(files: readonly SourceInput[]): SourceInput[] {
@@ -6175,7 +6591,8 @@ function runBoundaryPass(adapter: BoundaryAdapter, files: SourceInput[], nextId:
   const pagesRouterOnly = isPagesRouterOnly(files);
   const otherDataLayer = nonSupabaseDataLayer(orm, files);
   const S = adapter.supports;
-  const mutations = (path: string, sf: ts.SourceFile) => adapter.serverMutations(path, sf);
+  const safeActions = new SafeActionReader(sources, collectPathAliases(files));
+  const mutations = (path: string, sf: ts.SourceFile) => (adapter.framework === "next" ? nextServerActions(path, sf, safeActions) : adapter.serverMutations(path, sf));
 
   // Owner-id runs first: its subsumed-action set feeds the missing-auth dedupe (#465).
   const ownerId = S.has("client-owner-id")
@@ -6208,7 +6625,7 @@ function runBoundaryPass(adapter: BoundaryAdapter, files: SourceInput[], nextId:
     // Not ORM-gated like the data-layer checks above, on purpose: it reads Prisma/Drizzle row shapes
     // (`db.user.findUnique`), the data layers the gate above would turn into a not-assessed row. The
     // Remix/RR7/TanStack adapters read their own loader/server-function returns.
-    ...(S.has("server-client-leak") && adapter.framework === "next" ? detectNextReturnLeaks(sources, nextId) : []),
+    ...(S.has("server-client-leak") && adapter.framework === "next" ? detectNextReturnLeaks(sources, nextId, safeActions) : []),
     // Not ORM-gated with the three data-layer checks above: it keys on the auth + cache signals,
     // not on Supabase call shapes, so it stays live on a Prisma/Drizzle/raw-SQL target.
     ...(S.has("cache-bleed") ? detectCrossUserCacheBleed(sources, nextId) : []),
@@ -6219,6 +6636,8 @@ function runBoundaryPass(adapter: BoundaryAdapter, files: SourceInput[], nextId:
     ...(S.has("route-segment-config") ? detectRouteSegmentConfig(sources, nextId) : []),
     ...(S.has("missing-suspense") ? detectMissingSuspenseBoundary(sources, nextId) : []),
   ];
+
+  if (adapter.framework === "next") out.push(...safeActionScopeNote(nextId, safeActions, sources, scope));
 
   // Disclose every check this framework's adapter does not implement — partial coverage is stated,
   // never silently upgraded to full (the coverage guard).
