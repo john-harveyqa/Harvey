@@ -17,6 +17,7 @@ import { printedTreeName, type AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownPassName, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
+import { mkdtempRemovedOnExit } from "./capture-dir.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
 import { CAPACITY_PASS, capacityTierNote, capacityTierState } from "./capacity-findings.js";
 import { isRecordedAdvisorFinding } from "./perf-scan.js";
@@ -1102,7 +1103,7 @@ const populationGap = (receipt: SourcePopulationReceipt): string | undefined => 
 // The report quick-scan wrote to --out (#1593). Read through ctx so a retaining run, which relocates
 // output paths into its capture directory, resolves the relocated file. Absent or unparsable ⇒
 // undefined, which m1SourceAssessment reports as "no valid receipt" rather than as a clean scan.
-const readM1Report = (ctx: RunContext, path: string): unknown => {
+const readJsonReport = (ctx: RunContext, path: string): unknown => {
   try {
     if (ctx.readArtifact) return ctx.readArtifact(path);
     return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
@@ -1255,7 +1256,7 @@ const m1: ModuleRunner = {
       // GitLab #2909: the full audit is a paid engagement, so TruffleHog may test connection credentials too, once
       // the client has agreed to credential testing (GitLab #2898).
       run = await ctx.exec("pnpm", ["--silent", "quick-scan", "--dir", ctx.targetDir, "--engagement-tier", "paid", ...verifyArgs, "--json", "--out", reportPath, ...registryArgs, ...(outPath ? ["--findings-out", outPath] : [])]);
-      report = run.ok ? readM1Report(ctx, reportPath) : undefined;
+      report = run.ok ? readJsonReport(ctx, reportPath) : undefined;
     } finally {
       if (!ctx.captureDir) rmSync(reportDir, { recursive: true, force: true });
     }
@@ -1639,16 +1640,18 @@ const m3: ModuleRunner = {
   },
 };
 
-// quality-scan's two summary lines go to STDERR (stdout is reserved for the bare Finding[] a
-// non-capturing run prints), so these read ctx.exec's `stderr` — see the #1109 note on RunContext.
-const linesCompared = (stderr: string | undefined): number | undefined => {
-  const m = stderr?.match(/M4 duplication: [\d.]+% \(\d+\/(\d+) lines\)/);
-  return m ? Number(m[1]) : undefined;
+// What quality-scan examined is read from the file it writes for that (--counts-out), never from its log.
+// A count that is absent or malformed reads as not measured.
+const qualityScanCountsPath = (ctx: RunContext, module: "M4" | "M5"): string =>
+  join(ctx.captureDir ?? mkdtempRemovedOnExit("harvey-counts-"), `${module}-counts.json`);
+const readQualityScanCounts = (ctx: RunContext, path: string): { linesCompared?: number; noCodeCompared?: boolean; knipScopes?: number } => {
+  const raw = readJsonReport(ctx, path) as { linesCompared?: unknown; noCodeCompared?: unknown; knipScopes?: unknown } | null | undefined;
+  const count = (value: unknown): number | undefined => (Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined);
+  return { linesCompared: count(raw?.linesCompared), noCodeCompared: raw?.noCodeCompared === true, knipScopes: count(raw?.knipScopes) };
 };
-const scopesAnalysed = (stderr: string | undefined): number | undefined => {
-  const m = stderr?.match(/M5 dead code across (\d+) scope\(s\)/);
-  return m ? Number(m[1]) : undefined;
-};
+/** A shell command that exits 0 once a fresh run's counts file matches `pattern`. */
+const countsFalsifier = (command: string, pattern: string): string =>
+  `d=$(mktemp -d) && ${command} --counts-out "$d/counts.json" >/dev/null && grep -qE '${pattern}' "$d/counts.json"`;
 
 // M4 (jscpd) and M5 (knip) share one CLI, but they are two modules with two prereqs: jscpd reads
 // source alone, while knip cannot resolve config imports without the target's installed deps. One
@@ -1664,12 +1667,9 @@ const scopesAnalysed = (stderr: string | undefined): number | undefined => {
 // each app's duplication is a distinct row (with #505's per-app M4-99 timeout signal intact), not
 // folded into the first app's.
 //
-// #1109: migrated to the typed result. The recorded blocker — "quality-scan reports its jscpd line
-// total on STDERR, which ctx.exec discards on success" — was MEASURED and true of the code, and the
-// fix is to stop discarding it: ctx.exec now hands back the child's stderr alongside its stdout
-// (src/cli/run-audit.ts), so the line total jscpd actually compared is readable without changing
-// quality-scan's bare-Finding[] --out schema. No stderr ⇒ no unit ⇒ NotAssessed, because "jscpd
-// exited 0" without a line total is exactly the reassuring silence #1096 exists to remove.
+// #1109: migrated to the typed result. The unit is the line total jscpd compared, which quality-scan
+// writes to its counts file beside its bare-Finding[] --out. No total ⇒ NotAssessed, because "jscpd
+// exited 0" without one is exactly the reassuring silence #1096 exists to remove.
 // GitLab #2349, 373-R1-4: Harvey vouches for its own calibration target, so the conservation and render-fidelity gates
 // measure the full knip tier on a host with no sandbox (Linux CI) too. No other target is vouched for here.
 const HARVEY_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -1702,31 +1702,32 @@ const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M4");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
   // The literal "quality-scan" operand stays in this call: the effectiveness inventory reads the command edge from it.
-  const { ok, output, stderr, receipt, descendantEnd } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, "--timeout", "120", ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])], qualityScanDeadline(ctx));
+  const countsPath = qualityScanCountsPath(ctx, "M4");
+  const { ok, output, receipt, descendantEnd } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, "--timeout", "120", ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), "--counts-out", countsPath, ...(outPath ? ["--out", outPath] : [])], qualityScanDeadline(ctx));
   if (!ok) return { kind: "not-assessed", reason: qualityScanReason("M4", "duplication pass", `${command} ${childFailure(ctx, output, receipt)}`, receipt, descendantEnd), provenance: "MEASURED", falsifier: command };
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
   if (!findings) return { kind: "not-assessed", reason: `could not read quality-scan output to confirm jscpd ran: ${trimOut(ctx, output)}`, provenance: "MEASURED", falsifier: command };
-  const lines = linesCompared(stderr);
+  const { linesCompared: lines, noCodeCompared } = readQualityScanCounts(ctx, countsPath);
   if (!lines) {
     const sourceGap = (findings.find((finding) => finding.id === "M4-99") as { evidence?: unknown } | undefined)?.evidence;
     return {
       kind: "not-assessed",
-      reason: `quality-scan exited 0 but reported no jscpd line total (${lines === 0 ? "0 lines compared — nothing to duplicate-check" : 'no "M4 duplication: …%(d/t lines)" line on stderr'}) under ${ctx.targetDir} — an exit code alone is not evidence duplication was measured (GitLab #203, GitLab #648)`
+      reason: `quality-scan exited 0 but reported no jscpd line total (${lines === 0 ? "0 lines compared — nothing to duplicate-check" : 'quality-scan wrote no line count'}) under ${ctx.targetDir} — an exit code alone is not evidence duplication was measured (GitLab #203, GitLab #648)`
         + (typeof sourceGap === "string" && sourceGap.trim() ? ` Source coverage disclosure: ${sourceGap}` : ""),
       provenance: "MEASURED",
-      falsifier: `${command} 2>&1 >/dev/null | grep -E "^M4 duplication: [0-9.]+% \\([0-9]+/[1-9][0-9]* lines\\)"`,
+      falsifier: countsFalsifier(command, '"linesCompared":[1-9]'),
     };
   }
-  // GitLab#3199 (operator ruling 2026-12-20): jscpd compared lines, but of no file in a programming language. The CLI says so on
-  // the same stderr line as the total and in an M4-99 row, so the module reads not assessed as that row says. The module's own
+  // GitLab#3199 (operator ruling 2026-12-20): jscpd compared lines, but of no file in a programming language. The CLI says so in
+  // the same counts file as the total and in an M4-99 row, so the module reads not assessed as that row says. The module's own
   // rows go with it: the M4-99 row and the clones jscpd found in those files are delivered.
-  const noCode = findings.find((finding) => finding.id === "M4-99" && stderr?.includes("compared no file in a programming language"));
+  const noCode = findings.find((finding) => finding.id === "M4-99" && noCodeCompared);
   if (noCode) {
     return {
       kind: "not-assessed",
       reason: `quality-scan compared no file in a programming language under ${ctx.targetDir} (the ${lines} lines it counted are in the formats named in the M4-99 row), so no code was compared. Source coverage disclosure: ${(noCode as { evidence?: unknown }).evidence}`,
       provenance: "MEASURED",
-      falsifier: `${command} 2>&1 >/dev/null | grep -c "compared no file in a programming language" | grep -qx 0`,
+      falsifier: countsFalsifier(command, '"noCodeCompared":false'),
       findings: ownRows(findings, "M4"),
     };
   }
@@ -1762,17 +1763,17 @@ const m4: ModuleRunner = { module: "M4", typed: true, producers: [...forModule(Q
 // is review-tier, never confirmed.
 //
 // #1109: migrated alongside M4 — same CLI, same stderr fix (see m4Run). knip's unit is the SCOPE
-// count: it analyses one workspace scope at a time, and quality-scan now names the total on its
-// stderr summary line.
+// count: it analyses one workspace scope at a time, and quality-scan writes the total to its counts
+// file.
 //
 // #1137: the M5-00 gap disclosure has TWO shapes, and the probe must not collapse them. When knip
-// analysed NO scope (no "M5 dead code across N scope(s)" line), nothing was examined → NotAssessed,
+// analysed NO scope (a scope count of 0), nothing was examined → NotAssessed,
 // with the disclosure carried in the reason rather than as a dropped Finding. But when SOME scopes
 // completed and others failed, quality-scan emits M5-00 ALONGSIDE the completed scopes' real
 // dead-code findings — treating that as NotAssessed (as this probe used to) mislabels a partial run
 // as unassessed AND drops the completed findings the client is owed. That is a partial Examined that
 // carries `own` (the completed findings plus the M5-00 disclosure row), mirroring how m4Run carries
-// M4-99. The tell is scopesAnalysed: >0 means knip ran somewhere, so the M5-00 is a coverage gap,
+// M4-99. The tell is the scope count: >0 means knip ran somewhere, so the M5-00 is a coverage gap,
 // not an "it never ran".
 const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const staticOutPath = ctx.captureDir ? join(ctx.captureDir, "M5-static.json") : undefined;
@@ -1819,7 +1820,8 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M5");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
   // The literal "quality-scan" operand stays in this call: the effectiveness inventory reads the command edge from it.
-  const { ok, output, stderr, receipt, descendantEnd } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, "--timeout", "120", ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])], qualityScanDeadline(ctx));
+  const countsPath = qualityScanCountsPath(ctx, "M5");
+  const { ok, output, stderr, receipt, descendantEnd } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, "--timeout", "120", ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), "--counts-out", countsPath, ...(outPath ? ["--out", outPath] : [])], qualityScanDeadline(ctx));
   if (!ok) return withSourceTier({ kind: "not-assessed", reason: qualityScanReason("M5", "dead-code pass", `${command} ${childFailure(ctx, output, receipt)}`, receipt, descendantEnd), provenance: "MEASURED", falsifier: command });
   // The verdict array is read from the captured --out file when capturing (quality-scan writes a
   // bare Finding[] there and stays silent on stdout), else parsed from stdout (#312/#419).
@@ -1830,8 +1832,8 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   // the note is delivered beside that tier's rows. Every other M5-00 is a knip gap, as before.
   const knipNote = findings.find((f) => (f as { id?: string }).id === "M5-00" && (f as { coverageClass?: string }).coverageClass === "method-limit") as Finding | undefined;
   const emitted = (id: string): boolean => findings.some((f) => (f as { id?: string }).id === id && (id !== "M5-00" || f !== knipNote));
-  const scopeFalsifier = `${command} 2>&1 >/dev/null | grep -E "^M5 dead code across [1-9][0-9]* scope\\(s\\)"`;
-  const scopes = scopesAnalysed(stderr);
+  const scopeFalsifier = countsFalsifier(command, '"knipScopes":[1-9]');
+  const scopes = readQualityScanCounts(ctx, countsPath).knipScopes;
   if (knipNote && !scopes) {
     const noteRows = outPath ? declaredHiddenOutsideClientText([knipNote], ctx.targetDir) : [];
     if (!staticReceipt || identified === 0 || sourceExamined === 0) {
@@ -1874,7 +1876,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
         }
       : {
           kind: "not-assessed",
-          reason: `quality-scan exited 0 and emitted no M5-00, but reported no knip scope count on stderr — an exit code alone is not evidence dead code was analysed (GitLab #203, GitLab #648): ${trimOut(ctx, stderr ?? "")}`,
+          reason: `quality-scan exited 0 and emitted no M5-00, but wrote no knip scope count — an exit code alone is not evidence dead code was analysed (GitLab #203, GitLab #648): ${trimOut(ctx, stderr ?? "")}`,
           provenance: "MEASURED",
           falsifier: scopeFalsifier,
         });
@@ -2356,7 +2358,7 @@ const journeyTier = async (ctx: RunContext, testIntent: Finding[] | undefined): 
   let coverage: JourneyCoverageV1;
   try {
     const run = await ctx.exec("pnpm", argv);
-    const artifact = run.ok ? readM1Report(ctx, outPath) : undefined;
+    const artifact = run.ok ? readJsonReport(ctx, outPath) : undefined;
     const problems = run.ok ? validateJourneyCoverageV1(artifact) : [];
     if (!run.ok) coverage = journeyCoverageNotAssessed("journey-grader-failed", `The journey grader ${childFailure(ctx, run.output, run.receipt)}`, "MEASURED", command);
     else if (problems.length > 0 || (artifact as JourneyCoverageV1).state !== "graded") coverage = journeyCoverageNotAssessed("journey-grade-unreadable", `The journey grader exited 0 and left no valid grade to read: ${problems.slice(0, 3).join("; ") || "the record it wrote is not a grade"}`, "MEASURED", command);

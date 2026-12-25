@@ -445,7 +445,7 @@ let commandReceipts: CommandExecutionReceipt[] = [];
 const capturedPaths = new Map<string, string>();
 let retainedInvocation = 0;
 const capturedPath = (path: string): string => capturedPaths.get(resolve(path)) ?? path;
-const outputFlags = ["--out", "--findings-out", "--sarif-out", "--sbom-out", "--data-map-out"];
+const outputFlags = ["--out", "--counts-out", "--findings-out", "--sarif-out", "--sbom-out", "--data-map-out"];
 
 /**
  * A verbatim copy, or rewriteCapturedOutputPaths.
