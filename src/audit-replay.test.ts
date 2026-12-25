@@ -201,9 +201,9 @@ describe("bound audit replay", () => {
   // GitLab#3616: a scope's names are stored text. Two keys that hide to one marker must still be two scopes everywhere.
   it("prints a receipt's workspace, tier and surface redacted, and keeps scopes that differ only in a hidden part apart", async () => {
     const f = fixture();
-    const [one, two] = ["QZ7XPL3MNV9KWT2R", "HB4DYC8FJS6GQE5U"].map((tail) => ["AK", "IA", tail].join("")) as [string, string];
+    const [one, two, folder] = ["QZ7XPL3MNV9KWT2R", "HB4DYC8FJS6GQE5U", "MW2NVT5RKA9XJC7D"].map((tail) => ["AK", "IA", tail].join("")) as [string, string, string];
     const scope = (workspace: string, tier: string, surface: string): AuditEvidenceScope => ({ module: "M2", workspace, tier, surface, wholeModule: false });
-    f.scopes.splice(1, 1, scope(".", "source", `routes ${one}\u0007`), scope(".", "source", `routes ${two}\u0007`), scope(`apps/${one}`, `tier-${two}`, `gone ${one}`));
+    f.scopes.splice(1, 1, scope(".", "source", `routes ${one}\u0007`), scope(".", "source", `routes ${two}\u0007`), scope(`apps/${folder}`, `tier-${two}`, `gone ${one}`));
     const pass = f.passes[1]!;
     const examined = pass.result as Examined;
     const m8 = f.scopes.find((row) => row.module === "M8")!;
@@ -214,32 +214,22 @@ describe("bound audit replay", () => {
       { ...pass, scope: f.scopes[1]!, result: { ...examined, findings: [] }, generatedAt: new Date(f.now - 60_000).toISOString() },
       { ...pass, scope: f.scopes[1]! },
       { ...pass, scope: f.scopes[2]!, result: { ...examined, findings: [] } });
-    const [, , , app] = f.scopes;
-    f.passes.push({ ...pass, scope: { ...app!, surface: "kept" }, result: { ...examined, findings: [finding("M2-APP", "M2")] } });
-    f.scopes.push({ ...app!, surface: "kept" });
-    // A second app folder that hides to the same text stays its own row.
-    const other = { ...app!, workspace: `apps/${two}`, surface: "kept" };
-    f.passes.push({ ...pass, scope: other, result: { ...examined, findings: [finding("M2-APP", "M2")] } });
-    f.scopes.push(other);
     f.write();
     const out = (name: string) => join(f.root, name);
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: out("d.json"), coverageOut: out("d.coverage.json"), sarifOut: out("d.sarif"), htmlOut: out("d.html"), conservationOut: out("d.ledger.json") });
     for (const name of ["d.json", "d.coverage.json", "d.sarif", "d.html", "d.ledger.json"]) {
-      for (const hidden of [one, two, "\u0007", "\\u0007"]) expect(readFileSync(out(name), "utf8"), name).not.toContain(hidden);
+      // The --out coverage ledger keeps a row's raw app folder on purpose: audit-coverage matches rows by it (GitLab#3405).
+      for (const hidden of [one, two, ...(name === "d.coverage.json" ? [] : [folder]), "\u0007", "\\u0007"]) expect(readFileSync(out(name), "utf8"), name).not.toContain(hidden);
     }
     const doc = JSON.parse(readFileSync(out("d.json"), "utf8")) as FindingsDocument & { auditEvidence: { current: { scope: AuditEvidenceScope }[]; history: { receipt: { scope: AuditEvidenceScope } }[]; missing: AuditEvidenceScope[] } };
     const surfaces = doc.auditEvidence.current.map((receipt) => receipt.scope).filter((row) => row.module === "M2").map((row) => row.surface).sort();
-    expect(surfaces).toEqual(["kept", "kept", "routes [REDACTED]", "routes [REDACTED] (2)"]);
-    // The app folder names the coverage row and its findings' ids.
-    expect(doc.findings.map((row) => row.id)).toContain("M2-APP@apps/[REDACTED]");
-    expect(doc.findings.map((row) => row.id)).toContain("M2-APP@apps/[REDACTED] (2)");
-    expect(JSON.parse(readFileSync(out("d.coverage.json"), "utf8")).map((row: { instance?: string }) => row.instance)).toEqual(expect.arrayContaining(["apps/[REDACTED]", "apps/[REDACTED] (2)"]));
+    expect(surfaces).toEqual(["routes [REDACTED]", "routes [REDACTED] (2)"]);
     expect((doc.auditEvidence as unknown as { testQualityByScope: { scope: AuditEvidenceScope }[] }).testQualityByScope.map((row) => row.scope.surface)).toEqual(["mutation [REDACTED]"]);
     expect(doc.auditEvidence.history.map((row) => row.receipt.scope.surface)).toEqual([expect.stringMatching(/^routes \[REDACTED\]/)]);
-    expect(doc.auditEvidence.missing.find((row) => row.module === "M2")).toMatchObject({ workspace: "apps/[REDACTED] (2)", tier: "tier-[REDACTED]", surface: "gone [REDACTED]" });
-    expect(doc.auditContext!.assessedScope.filter((row) => row.startsWith('["M2"'))).toHaveLength(4);
+    expect(doc.auditEvidence.missing.find((row) => row.module === "M2")).toMatchObject({ workspace: "apps/[REDACTED]", tier: "tier-[REDACTED]", surface: "gone [REDACTED]" });
+    expect(doc.auditContext!.assessedScope.filter((row) => row.startsWith('["M2"'))).toHaveLength(2);
     expect(new Set(doc.auditContext!.assessedScope).size).toBe(doc.auditContext!.assessedScope.length);
-    expect(Object.keys(doc.auditContext!.producerAssignments!).filter((row) => row.startsWith('["M2"'))).toHaveLength(4);
+    expect(Object.keys(doc.auditContext!.producerAssignments!).filter((row) => row.startsWith('["M2"'))).toHaveLength(2);
     expect(readFileSync(out("d.html"), "utf8")).toContain("source / routes [REDACTED] (2)");
     expect(JSON.stringify(doc.coverage)).toContain("tier-[REDACTED]/gone [REDACTED]: no retained evidence");
     // The bundle itself keeps the raw names, which its identity and digests are computed from.

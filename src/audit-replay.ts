@@ -135,26 +135,13 @@ function shownScopeText(value: string): string {
 }
 const shownScope = (scope: AuditEvidenceScope): AuditEvidenceScope => ({ ...scope, workspace: shownScopeText(scope.workspace), tier: shownScopeText(scope.tier), surface: shownScopeText(scope.surface) });
 
-/**
- * `shownScope` over one run's scopes. A workspace names coverage rows and finding ids and a scope is a key in the audit
- * context, so names that differ only in what is hidden are numbered and stay apart. An unchanged name prints as stored.
- */
+/** `shownScope` over one run's scopes: a scope is a key in the audit context, so two that differ only in what is hidden are numbered. */
 function scopePrinter(scopes: readonly AuditEvidenceScope[]): (scope: AuditEvidenceScope) => AuditEvidenceScope {
-  const unique = (label: string, taken: Set<string>): string => {
-    let next = label;
-    for (let nth = 2; taken.has(next); nth++) next = `${label} (${nth})`;
-    taken.add(next);
-    return next;
-  };
-  const raw = [...new Set(scopes.map((scope) => scope.workspace))].sort();
-  // Unchanged names are claimed first, so a number never lands on a name the run really has.
-  const takenWorkspaces = new Set(raw.filter((name) => shownScopeText(name) === name));
-  const workspaces = new Map(raw.map((name) => [name, takenWorkspaces.has(name) ? name : unique(shownScopeText(name), takenWorkspaces)]));
   const shown = new Map<string, AuditEvidenceScope>();
   const taken = new Set<string>();
   // A missing scope is also a planned one, so the callers' list can name one scope twice.
   for (const scope of [...new Map(scopes.map((row) => [scopeKey(row), row])).values()].sort((a, b) => scopeKey(a).localeCompare(scopeKey(b)))) {
-    const base = { ...shownScope(scope), workspace: workspaces.get(scope.workspace)! };
+    const base = shownScope(scope);
     let next = base;
     for (let nth = 2; taken.has(scopeKey(next)); nth++) next = { ...base, surface: `${base.surface} (${nth})` };
     taken.add(scopeKey(next));
@@ -820,7 +807,8 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
         });
         const outcomes = selected.map((receipt) => ({ receipt, outcome: "kind" in receipt.result ? toOutcome(receipt.result) : receipt.result }));
         const shownWorkspace = printedScope(scopes.find((scope) => scope.workspace === workspace)!).workspace;
-        const instance = workspace !== "." ? { instance: shownWorkspace } : {};
+        // The instance stays raw: it names the coverage row and its finding ids, and the document prints it (GitLab#3369).
+        const instance = workspace !== "." ? { instance: workspace } : {};
         // An unchanged retained module assessment is already the authoritative typed result.
         // Preserve its examined units and reason byte-for-byte, including synthesized disclosures.
         if (selected.length === 1 && !absent.length && selected[0]!.scope.wholeModule && !selected[0]!.legacyReason && "kind" in selected[0]!.result) {
