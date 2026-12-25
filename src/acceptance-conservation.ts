@@ -736,7 +736,8 @@ const firstLine = (text: string): string => shownText(text).trim().split("\n")[0
  * heading after a label), or such a paragraph line that is a `Label:` (a bold line too, after a label or bold start),
  * in the start's layout container or outside it: a heading in a details block or table opened inside the section is
  * not taken to end it, so in doubt an item is asked for. Every later section that starts the same way is read too
- * (GitLab #3573, `acceptanceSections`). Its criteria are the non-empty items of the lists in it that
+ * (GitLab #3573, `acceptanceSections`), one that starts while another is open (a heading in a details block under a
+ * label) included: each ends by its own rule, so an earlier start never cuts a later one short (354-S1-1). Its criteria are the non-empty items of the lists in it that
  * are not quoted. With no section and no "acceptance" anywhere on the page, the checklist items at any depth, as main
  * reads a checklist.
  */
@@ -758,12 +759,15 @@ function pageAcceptanceItems(html: string): PageAcceptance {
   };
   const items: PageItem[] = [];
   let found = false;
-  let current: { level: number; layout: number } | undefined;
+  let open: { level: number; layout: number }[] = [];
   for (const b of blocks) {
-    if (current === undefined || ends(b, current)) {
-      current = startOf(b);
-      found ||= current !== undefined;
-    } else if (b.kind === "item" && b.nest === 1 && firstLine(b.text) !== "") items.push({ line: b.line, text: firstLine(b.text) });
+    open = open.filter((s) => !ends(b, s));
+    const start = startOf(b);
+    if (start !== undefined) {
+      found = true;
+      if (!open.some((s) => s.level === start.level && s.layout === start.layout)) open.push(start);
+    }
+    if (open.length > 0 && b.kind === "item" && b.nest === 1 && firstLine(b.text) !== "") items.push({ line: b.line, text: firstLine(b.text) });
   }
   if (found) return { items, section: true };
   if (/acceptance/i.test(text)) return { items: [], section: false };

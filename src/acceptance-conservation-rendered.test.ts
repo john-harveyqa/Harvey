@@ -413,7 +413,7 @@ const row = (name: string): PageRow => pageFixture.rows.find((r) => r.name.start
 const MISSED = [
   "A1", "A2", "A3", "A4", "A5", "A6", "A8", "A9", "A10", "A11", "A12", "A13", "A14", "A15", "A16", "A17", "A18", "A19", "A20",
   "B9", "N1", "N2", "N3", "N4", "N7", "N20", "N21", "N31", "N39", "N40", "N48", "C2", "C7", "R1", "R2", "R3",
-  "L1", "L2", "L3", "L5", "R4",
+  "L1", "L2", "L3", "L5", "R4", "L6", "L7", "L8", "L9", "L10",
 ];
 
 describe("with GitLab's rendered page, the reader lists every criterion main lists and every one the page shows (#2716)", () => {
@@ -496,6 +496,12 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
     ["L3", ["one", "two"]],
     ["L4", ["a"]],
     ["L5", ["one", "two"]],
+    // 354-S1-1: the heading in the block starts its own section while the label's or bold line's is open.
+    ["L6", ["one", "two", "three"]],
+    ["L7", ["one", "two", "three"]],
+    ["L8", ["one", "two", "three"]],
+    ["L9", ["one", "two", "three"]],
+    ["L10", ["two", "three"]],
   ] as const)("%s: a quoted heading or label neither starts nor ends the page's section; one in the author's layout does", (name, expected) => {
     const r = row(name);
     expect(withPage(r.body, r.html)).toEqual(expected);
@@ -508,6 +514,36 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
     const html = "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"3:1-3:5\" dir=\"auto\">\n<li data-sourcepos=\"3:1-3:5\">one</li>\n</ul>\n<h2 id=\"user-content-part-two\" data-sourcepos=\"5:1-5:11\" dir=\"auto\">Part two<a href=\"#part-two\" aria-label=\"Link to heading 'Part two'\" data-heading-content=\"Part two\" class=\"anchor\"></a></h2>\n<h3 dir=\"auto\">Acceptance</h3>\n<ul data-sourcepos=\"9:1-10:7\" dir=\"auto\">\n<li data-sourcepos=\"9:1-9:5\">two</li>\n<li data-sourcepos=\"10:1-10:7\">three</li>\n</ul>\n<h2 id=\"user-content-notes\" data-sourcepos=\"12:1-12:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"14:1-14:9\" dir=\"auto\">\n<li data-sourcepos=\"14:1-14:9\">outside</li>\n</ul>";
     expect(readerCriteria(body)).toEqual(["one"]);
     expect(withPage(body, html)).toEqual(["one", "two", "three"]);
+  });
+
+  // 354-S1-1: reading further sections must not lose an item of the one section the reader took before GitLab #3573,
+  // the first Acceptance heading's wherever it stands. The page oracle above still reads that one section, so its items
+  // are the floor, held over generated pages that mix label, bold and heading starts in and out of layout and quotes.
+  it("never lists fewer items than the first Acceptance heading's section, over generated pages", () => {
+    let seed = 3541;
+    const pick = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    const list = (k: number): string => `<ul><li>item ${k}</li></ul>`;
+    const starts = ["<p>Acceptance:</p>", "<p><strong>Acceptance</strong></p>", "<h2>Acceptance</h2>", "<h3>Acceptance</h3>", "<h4>Acceptance tests</h4>"];
+    const others = ["<h1>Top</h1>", "<h2>Notes</h2>", "<h3>Detail</h3>", "<h4>Small</h4>", "<p><strong>Detail</strong></p>", "<p>Notes:</p>", "<p>prose</p>"];
+    const wraps: [string, string][] = [["<details>", "</details>"], ["<table><tr><td>", "</td></tr></table>"], ["<blockquote>", "</blockquote>"]];
+    const lost: string[] = [];
+    let floors = 0;
+    for (let n = 0; n < 20000; n++) {
+      let k = 0;
+      const block = (): string => [starts, others][pick(2)]!.at(pick(5) - pick(3))! + (pick(3) > 0 ? list(++k) : "");
+      const page = Array.from({ length: 2 + pick(5) }, () => {
+        const wrap = wraps[pick(6)];
+        return wrap ? `${wrap[0]}${block()}${pick(2) ? block() : ""}${wrap[1]}` : block();
+      }).join("\n");
+      // With no Acceptance heading outside a quote the oracle's label rule is looser than the reader's (a bold line ends
+      // the reader's section), so only a heading gives a floor.
+      if (!/<h[1-6]>Acceptance/.test(page.replace(/<blockquote>.*?<\/blockquote>/g, ""))) continue;
+      const floor = pageCriteria(page);
+      if (floor.length > 0) floors++;
+      if (!isSubsequence(floor, withPage("", page))) lost.push(page);
+    }
+    expect(floors).toBeGreaterThan(5000);
+    expect(lost).toEqual([]);
   });
 
   // 19-R1-3: a page item main does not list follows main's criteria, so `#N.k` keeps pointing at the criterion the body
