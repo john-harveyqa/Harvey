@@ -144,15 +144,11 @@ const cleanOutput = (argv: string[]): string => {
   return "";
 };
 
-// #1109: quality-scan reports the jscpd line total and knip's scope count on STDERR (stdout carries
-// its Finding[]), so the clean-run double has to speak both streams.
-const cleanStderr = (argv: string[]): string => {
-  const cmd = argv.join(" ");
-  if (cmd.includes("quality-scan")) return "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 2 scope(s): 1 unused file(s)";
-  return "";
-};
-
-const cleanRun = (argv: string[]): { ok: true; output: string; stderr: string } => ({ ok: true, output: cleanOutput(argv), stderr: cleanStderr(argv) });
+// quality-scan writes the jscpd line total and knip's scope count to the file named by --counts-out; a double states them
+// as `counts`, which ctx() below serves as that file.
+type QualityCounts = { linesCompared?: number; noCodeCompared?: boolean; knipScopes?: number };
+const cleanRun = (argv: string[]): { ok: true; output: string; counts?: QualityCounts } =>
+  ({ ok: true, output: cleanOutput(argv), ...(argv.includes("quality-scan") ? { counts: { linesCompared: 5000, knipScopes: 2 } } : {}) });
 
 // #1593: the real quick-scan writes its JSON report to the file named by --out and leaves stdout
 // empty. The doubles here still describe that report as the tool's `output`; this moves it to where
@@ -164,7 +160,12 @@ const quickScanWritesReport = (context: RunContext): RunContext => {
   if (reportWriters.has(context.exec)) return context;
   const reports = new Map<string, string>();
   const exec: RunContext["exec"] = async (command, argv, opts) => {
-    const result = await context.exec(command, argv, opts);
+    const result: Awaited<ReturnType<RunContext["exec"]>> & { counts?: QualityCounts } = await context.exec(command, argv, opts);
+    const countsAt = argv.indexOf("--counts-out");
+    if (countsAt >= 0) {
+      reports.delete(argv[countsAt + 1]!);
+      if (result.counts) reports.set(argv[countsAt + 1]!, JSON.stringify(result.counts));
+    }
     const at = argv.indexOf("--out");
     // An empty stdout is a double that already wrote the file itself. grade-journeys writes its
     // grade to --out the same way (GitLab #1160), so its double is moved to the file too.
@@ -675,7 +676,7 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
     const noScope = ctx({
       exec: async (_c, argv) =>
         argv.includes("quality-scan")
-          ? { ok: true, output: JSON.stringify([{ id: "M5-00" }]), stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code: skipped (knip failed on every scope — see warnings above)" }
+          ? { ok: true, output: JSON.stringify([{ id: "M5-00" }]), counts: { linesCompared: 5000, knipScopes: 0 } }
           : cleanRun(argv),
     });
     const { recorded } = await runAudit(AUDIT_RUNNERS, noScope);
@@ -700,7 +701,7 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
         targetDir: target,
         exec: async (_c, argv) =>
           argv.includes("quality-scan")
-            ? { ok: true, output: JSON.stringify([{ id: "M5-00", evidence: `knip did not complete: (repo root): ${refusal}` }]), stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code: skipped (knip failed on every scope — see warnings above)" }
+            ? { ok: true, output: JSON.stringify([{ id: "M5-00", evidence: `knip did not complete: (repo root): ${refusal}` }]), counts: { linesCompared: 5000, knipScopes: 0 } }
             : cleanRun(argv),
       });
       const audit = await runAudit(AUDIT_RUNNERS, noScope);
@@ -720,7 +721,7 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
         targetDir: target,
         exec: async (_c, argv) =>
           argv.includes("quality-scan")
-            ? { ok: true, output: JSON.stringify([{ id: "M5-00", evidence: `knip did not complete: (repo root): ERROR: could not load ${homedir()}/other-client/knip.ts` }]), stderr: "M5 dead code: skipped (knip failed on every scope — see warnings above)" }
+            ? { ok: true, output: JSON.stringify([{ id: "M5-00", evidence: `knip did not complete: (repo root): ERROR: could not load ${homedir()}/other-client/knip.ts` }]), counts: { knipScopes: 0 } }
             : cleanRun(argv),
       });
       const audit = await runAudit(AUDIT_RUNNERS, noScope);
@@ -742,7 +743,7 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
       readFindings: (p) => (p.endsWith("M5.json") ? captured : []),
       exec: async (_c, argv) =>
         argv.includes("quality-scan")
-          ? { ok: true, output: "", stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 1 scope(s): 1 unused file(s), 0 file(s) with unused exports, 0 unused dependenc(ies) (#1050), 1/2 scope(s) incomplete (#505, see M5-00)" }
+          ? { ok: true, output: "", counts: { linesCompared: 5000, knipScopes: 1 } }
           : cleanRun(argv),
     });
     const { recorded, findings, findingsByModule } = await runAudit(AUDIT_RUNNERS, partial);
@@ -783,7 +784,7 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
       readFindings: (p) => captured[p.split("/").at(-1)!] ?? [],
       exec: async (_c, argv) =>
         argv.includes("quality-scan")
-          ? { ok: true, output: "", stderr: "M4 duplication: 39.71% (27/68 lines) — 1 clone cluster(s)\nM5 dead code: the target holds no JavaScript or TypeScript source for knip to read (GitLab#3179, see M5-00)" }
+          ? { ok: true, output: "", counts: { linesCompared: 68, knipScopes: 0 } }
           : argv.includes("detect-static")
             ? { ok: true, output: `loaded 0 source files from /target\nidentified 3 source files across the polyglot inventory\nHARVEY_SOURCE_POPULATION M5 ${python}\nHARVEY_SOURCE_POPULATION M6 ${python.replace('"M5"', '"M6"')}`, stderr: "" }
             : cleanRun(argv),
@@ -816,7 +817,7 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
         readFindings: (p) => (p.endsWith("M5.json") ? captured : []),
         exec: async (_c, argv) =>
           argv.includes("quality-scan")
-            ? { ok: true, output: "", stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 1 scope(s): 0 unused file(s), 1 file(s) with unused exports, 0 unused dependenc(ies) (#1050)" }
+            ? { ok: true, output: "", counts: { linesCompared: 5000, knipScopes: 1 } }
             : cleanRun(argv),
       });
       const { recorded, findings, findingsByModule } = await runAudit(AUDIT_RUNNERS, run);
@@ -849,7 +850,7 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
         readFindings: (p) => (p.endsWith("M5.json") ? captured : []),
         exec: async (_c, argv) =>
           argv.includes("quality-scan")
-            ? { ok: true, output: "", stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 1 scope(s): 0 unused file(s), 1 file(s) with unused exports, 1 unused dependenc(ies) (#1050)" }
+            ? { ok: true, output: "", counts: { linesCompared: 5000, knipScopes: 1 } }
             : cleanRun(argv),
       });
       const { findingsByModule } = await runAudit(AUDIT_RUNNERS, run);
@@ -1273,14 +1274,14 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     // quality-scan exits 0 by design (#223) so M4 keeps its findings; the M5-00 finding is the tell.
     // #1109: knip having run on NO scope is a not-assessed, not a partial — the typed result draws
     // the line the old `partial` blurred, because a partial with no unit count reads as coverage.
-    // #1137: "no scope" is the ABSENCE of the "M5 dead code across N scope(s)" stderr line — knip
-    // skipped every scope. (M5-00 WITH a scope count is the partial case, tested below.) The stderr
+    // #1137: "no scope" is a scope count of 0 — knip
+    // skipped every scope. (M5-00 WITH a scope count is the partial case, tested below.) The count
     // is overridden here so it does not contradict the M5-00 the output emits.
     const knipFailed = {
       exec: async (_c: string, argv: string[]) => ({
         ...cleanRun(argv),
         output: JSON.stringify([{ id: "M4-00" }, { id: "M5-00", title: "M5 dead-code scan (knip) did not run" }]),
-        ...(argv.includes("quality-scan") ? { stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code: skipped (knip failed on every scope — see warnings above)" } : {}),
+        ...(argv.includes("quality-scan") ? { counts: { linesCompared: 5000, knipScopes: 0 } } : {}),
       }),
     };
     const m5 = await status(AUDIT_RUNNERS, knipFailed, "M5");
@@ -1317,27 +1318,26 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
   });
 
   // GitLab#3199 (operator ruling 2026-12-20): lines of manifest, lockfile, configuration and data files are not code compared. The
-  // CLI says so with an M4-99 row and a marker on the line total's own stderr line; the module reads not assessed, not ran.
+  // CLI says so with an M4-99 row and a marker in its counts file; the module reads not assessed, not ran.
   it("M4 — jscpd compared lines but no file in a programming language is NOT recorded ran (GitLab#3199)", async () => {
     const row = { id: "M4-99", title: "M4 duplication scan (jscpd) compared no file in a programming language", coverageClass: "core-not-run", evidence: "It compared json 1 file, yaml 2 files." };
-    const quality = (stderr: string) => ({ exec: async (_c: string, argv: string[]) => argv.includes("quality-scan") ? { ok: true, output: JSON.stringify([row]), stderr } : cleanRun(argv) });
-    const line = "M4 duplication: 0% (0/17 lines) — 0 clone cluster(s)";
-    const noCode = await status(AUDIT_RUNNERS, quality(`${line}, compared no file in a programming language (see M4-99)`), "M4");
+    const quality = (noCodeCompared: boolean) => ({ exec: async (_c: string, argv: string[]) => argv.includes("quality-scan") ? { ok: true, output: JSON.stringify([row]), counts: { linesCompared: 17, noCodeCompared } } : cleanRun(argv) });
+    const noCode = await status(AUDIT_RUNNERS, quality(true), "M4");
     expect(noCode).toMatchObject({ status: "requires-live-run", reason: expect.stringContaining("compared no file in a programming language") });
     expect(noCode?.reason).toContain("It compared json 1 file, yaml 2 files.");
     expect(noCode?.detail).toBeUndefined();
     // 197-R1-1: the module's own rows travel with the not-assessed result, so the row and the clones found are delivered.
-    const delivered = await runAudit(AUDIT_RUNNERS, ctx({ exec: async (_c: string, argv: string[]) => argv.includes("quality-scan") ? { ok: true, output: JSON.stringify([row, { id: "M4-01", title: "clone" }, { id: "M5-01", title: "dead" }]), stderr: `${line}, compared no file in a programming language (see M4-99)` } : cleanRun(argv) }));
+    const delivered = await runAudit(AUDIT_RUNNERS, ctx({ exec: async (_c: string, argv: string[]) => argv.includes("quality-scan") ? { ok: true, output: JSON.stringify([row, { id: "M4-01", title: "clone" }, { id: "M5-01", title: "dead" }]), counts: { linesCompared: 17, noCodeCompared: true } } : cleanRun(argv) }));
     expect(delivered.findings.map((finding) => finding.id).filter((id) => id.startsWith("M4-"))).toEqual(["M4-99", "M4-01"]);
     // The same row without the marker is the existing partial: the marker is the measurement, not the row's id.
-    expect((await status(AUDIT_RUNNERS, quality(line), "M4"))?.status).toBe("partial");
+    expect((await status(AUDIT_RUNNERS, quality(false), "M4"))?.status).toBe("partial");
   });
 
   it("M4 — zero compared lines retain the excluded source-alias reason in the assessment", async () => {
     const sourceGap = "external-src points outside the selected target; its source population was excluded and not assessed";
     const qualityZero = {
       exec: async (_c: string, argv: string[]) => argv.includes("quality-scan")
-        ? { ok: true, output: JSON.stringify([{ id: "M4-99", evidence: sourceGap }]), stderr: "M4 duplication: 0% (0/0 lines) — 0 clone clusters" }
+        ? { ok: true, output: JSON.stringify([{ id: "M4-99", evidence: sourceGap }]), counts: { linesCompared: 0 } }
         : cleanRun(argv),
     };
     const m4 = await status(AUDIT_RUNNERS, qualityZero, "M4");
@@ -2172,12 +2172,12 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
   });
 
   it("M4 — quality-scan exiting 0 with no jscpd line total is not a duplication measurement", async () => {
-    const m4 = await status(AUDIT_RUNNERS, withTool("quality-scan", "[]", "jscpd: nothing to report"), "M4");
+    const m4 = await status(AUDIT_RUNNERS, withTool("quality-scan", "[]", "M4 duplication: 1.2% (60/5000 lines)\nM5 dead code across 2 scope(s)"), "M4");
     expect(m4?.status).toBe("requires-live-run");
     expect(m4?.reason).toMatch(/no jscpd line total/);
   });
 
-  it("M4/M5 — the counts quality-scan prints on STDERR reach the ledger row (the #1109 blocker)", async () => {
+  it("M4/M5 — the counts quality-scan writes to its counts file reach the ledger row (the #1109 blocker)", async () => {
     expect((await status(AUDIT_RUNNERS, {}, "M4"))?.detail).toContain("examined 5000 source lines compared by jscpd");
     expect((await status(AUDIT_RUNNERS, {}, "M5"))?.detail).toContain("examined 2 workspace scopes analysed by knip");
   });
@@ -4875,7 +4875,7 @@ describe("every issue the assembled run-audit document cites names its host (Git
     exec: async (_c: string, argv: string[]) => ({
       ...cleanRun(argv),
       output: JSON.stringify([{ id: "M4-00" }, { id: "M5-00", title: "M5 dead-code scan (knip) did not run" }]),
-      ...(argv.includes("quality-scan") ? { stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code: skipped (knip failed on every scope — see warnings above)" } : {}),
+      ...(argv.includes("quality-scan") ? { counts: { linesCompared: 5000, knipScopes: 0 } } : {}),
     }),
   };
   const shapes: [string, Partial<RunContext>][] = [

@@ -15,7 +15,7 @@
 //             node report-template/render.mjs engagement.json out
 //   The audit prints `JOURNEY LEDGER PASS` with produced/delivered per population, and
 //   out/report.html carries the Journey Coverage section the renderer reconciled before writing it.
-import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,7 +33,7 @@ import { journeyCoverageAssemblyLedger } from "./journey-coverage-delivery.js";
 import { parseJourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { sha256Text, validateJourneyRunArtifactV1 } from "./journey-run-schema.js";
-import { serializeJourneyInventoryV1 } from "./journey-schema.js";
+import { serializeJourneyInventoryV2 } from "./journey-schema.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CHILD_DEADLINE_MS = 20_000;
@@ -81,7 +81,7 @@ describe("journey grade — real runner to rendered report (GitLab #1160 criteri
 
     // The operator's grant and the client's confirmation both bind to the exact inventory bytes.
     const inventory = discoverJourneyInventory(target);
-    const inventoryText = serializeJourneyInventoryV1(inventory);
+    const inventoryText = serializeJourneyInventoryV2(inventory);
     const inventoryPath = join(work, "journeys.json");
     writeFileSync(inventoryPath, inventoryText);
     const failingTest = inventory.tests.find((test) => test.title === "fails on purpose")!;
@@ -160,5 +160,81 @@ describe("journey grade — real runner to rendered report (GitLab #1160 criteri
     expect(html).toContain("fails on purpose: Failing (client-confirmed)");
     expect(html).toContain("still passes: Passing (unconfirmed candidate)");
     expect(html).toContain("Error: expect(received).toBe(expected)");
+  });
+
+  // GitLab #1918, measured 2026-11-11 on this same fixture with a loop in its spec: discovery listed
+  // only the literal test, the run kept both generated tests as report-only rows, and the grade gave
+  // them a bare run state. Operator ruling 2026-11-18: one inventory row per parametrised source call.
+  it("parametrised spec: real Playwright results for generated titles are graded on the row of their source call and reach the report", async () => {
+    const target = materialize("failing");
+    const spec = "e2e/failing.spec.ts";
+    copyFileSync(join(REPO_ROOT, "src", "__fixtures__", "journey-parametrised", "playwright.spec.ts.txt"), join(target, spec));
+    const work = scratch("parametrised");
+    const runDir = join(work, "run");
+    const gradePath = join(work, "journey-grade.json");
+
+    const inventory = discoverJourneyInventory(target);
+    const inventoryText = serializeJourneyInventoryV2(inventory);
+    const inventoryPath = join(work, "journeys.json");
+    writeFileSync(inventoryPath, inventoryText);
+    const at = (line: number) => inventory.tests.find((test) => test.location.line === line)!;
+    expect(inventory.tests.map((test) => [test.location.line, test.titlePath.join(" › ")]).sort((a, b) => Number(a[0]) - Number(b[0]))).toEqual([
+      [3, "literal title"], [6, "adds ${n}"], [13, "as ${role} › opens the dashboard"], [22, "annotations are not tests › runs once"],
+    ]);
+    const authorizationPath = join(work, "authorization.json");
+    writeFileSync(authorizationPath, JSON.stringify({
+      schemaVersion: 1, inventorySha256: sha256Text(inventoryText),
+      taskAuthorizations: inventory.suites.map((suite) => ({ suiteId: suite.id, effect: "local-browser-run", source: "Harvey-owned fixture under src/__fixtures__/journey-run", reason: "browser-free fixture; loopback only", falsifier: "the fixture declares a non-loopback origin" })),
+      admittedOrigins: [], approvedEnvNames: [],
+    }));
+    const confirmationPath = join(work, "confirmation.json");
+    writeFileSync(confirmationPath, JSON.stringify({
+      schemaVersion: 1, kind: "harvey-journey-confirmation", inventorySha256: sha256Text(inventoryText), confirmedBy: "Dana Ortiz, Head of Product",
+      confirmedAt: "2026-11-09T15:00:00.000Z", source: "signed journey worksheet, engagement kickoff",
+      journeys: [{ id: "dashboard", title: "Open the dashboard", testIds: [at(13).id] }],
+    }));
+    // The test-intent tier's file as detect-static writes it: one weak-assertion finding inside the loop test's body.
+    const findingsPath = join(work, "findings.json");
+    writeFileSync(findingsPath, JSON.stringify([{ id: "M8-03", title: "Tautological assertion", severity: "Medium", confidence: "Likely", category: "Test quality", taxonomy: "M8 — Tautological assertion", location: `${spec}:7`, status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 4, safety: 5 }]));
+
+    // 1. Real runner. Playwright reports one result per generated title; each is bound to its source call.
+    const environment = { PATH: process.env.PATH, HOME: process.env.HOME };
+    await quietly(() => runJourneys(["node", "run-journeys", "--target", target, "--inventory", inventoryPath, "--out", runDir, "--authorization", authorizationPath, "--timeout-ms", String(CHILD_DEADLINE_MS)], environment));
+    const run = JSON.parse(readFileSync(join(runDir, "journey-run.json"), "utf8"));
+    expect(validateJourneyRunArtifactV1(run, inventory)).toEqual([]);
+    expect(run.summary.tasks.executed, "the suite really ran").toBe(1);
+    expect(run.reportOnlyTests, "no generated test is left as a report-only row").toEqual([]);
+    expect(run.conservation.tests).toEqual({ inventory: 4, rows: 4, bound: 4, notObserved: 0, reportOnly: 0 });
+    expect(run.summary.tests).toMatchObject({ passing: 3, failing: 1, flaky: 0 });
+    const ran = (line: number) => run.tests.find((row: { id: string }) => row.id === at(line).id);
+    expect(ran(6)).toMatchObject({ health: "passing", evidence: { denominator: 2, passed: 2 }, generatedCases: [{ titlePath: ["adds 1"], health: "passing" }, { titlePath: ["adds 2"], health: "passing" }] });
+    expect(ran(13)).toMatchObject({ health: "failing", evidence: { denominator: 2, passed: 1, failed: 1 }, generatedCases: [{ titlePath: ["as guest", "opens the dashboard"], health: "failing" }, { titlePath: ["as owner", "opens the dashboard"], health: "passing" }] });
+
+    // 2. Real grader, reading the target's source so a finding inside a parametrised body is attributed.
+    await quietly(() => gradeJourneysCli(["node", "grade-journeys", "--run", runDir, "--confirmation", confirmationPath, "--test-intent", findingsPath, "--out", gradePath], environment));
+    const grade = parseJourneyCoverageV1(JSON.parse(readFileSync(gradePath, "utf8"))) as JourneyGradeV1;
+    expect(grade.ledger).toMatchObject({ ok: true, tests: { input: 4, graded: 4 }, reportOnlyTests: { input: 0, graded: 0 } });
+    expect(grade.tier).toMatchObject({ execution: "complete", reasons: [] });
+    const graded = (line: number) => grade.tests.find((row) => row.id === at(line).id)!;
+    expect(graded(6)).toMatchObject({
+      status: "weakly-asserted", runHealth: "passing", parametrised: { form: "computed-title", generatedCases: [{ titlePath: ["adds 1"], runHealth: "passing" }, { titlePath: ["adds 2"], runHealth: "passing" }] },
+      quality: { assertions: { status: "examined", refs: [`M8-03 (M8 — Tautological assertion) at ${spec}:7`] }, retries: { status: "examined" }, artifacts: { status: "examined" } },
+    });
+    expect(graded(13)).toMatchObject({ status: "failing", criticality: "client-confirmed", journeyIds: ["dashboard"], parametrised: { form: "computed-title" } });
+    expect(graded(13).diagnostics[0]).toMatch(/^Error: expect\(received\)\.not\.toBe\(expected\)/);
+    expect(grade.journeys).toMatchObject([{ id: "dashboard", status: "failing" }]);
+    expect(grade.inputs.testIntent).toMatchObject({ state: "consumed", findings: 1, linked: 1 });
+
+    // 3. Assembly, admission, render and reconcile.
+    const recorded = [{ module: "M8" as const, status: "ran" as const, detail: "pnpm mutation-scan /target [examined 1 source file]" }];
+    const doc = assembleEngagementDocument(recorded, { connected: false, dynamic: false, llm: false }, [], meta, undefined, undefined, undefined, undefined, undefined, undefined, grade);
+    expect(validateFindings(doc).errors).toEqual([]);
+    expect(journeyCoverageAssemblyLedger(grade, doc.journeyCoverage)).toMatchObject({ ok: true, populations: { tests: { produced: 4, delivered: 4 }, reportOnlyTests: { produced: 0, delivered: 0 } } });
+    const html = buildHtml(doc);
+    expect(reconcileJourneyCoverageHtml(doc.journeyCoverage, doc.coverage, html).errors).toEqual([]);
+    expect(html).toContain("adds ${n} [parametrised: 2 generated test(s) in this run]: Weakly asserted (unconfirmed candidate)");
+    expect(html).toContain("as ${role} › opens the dashboard [parametrised: 2 generated test(s) in this run]: Failing (client-confirmed)");
+    expect(html).toContain("Open the dashboard: Failing (client-confirmed)");
+    for (const title of ["adds 1", "adds 2", "as guest", "as owner"]) expect(html).toContain(`>${title}</span>`);
   });
 });

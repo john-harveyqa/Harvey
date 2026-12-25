@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { main } from "./cli/run-journeys.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { sha256Text, validateJourneyRunArtifactV1, type JourneyRunArtifactV1 } from "./journey-run-schema.js";
-import { serializeJourneyInventoryV1 } from "./journey-schema.js";
+import { serializeJourneyInventoryV2 } from "./journey-schema.js";
 
 const temporary: string[] = [];
 afterEach(() => { for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -113,7 +113,7 @@ async function runStandIn(adapter: keyof typeof STAND_INS) {
   const out = mkdtempSync(join(tmpdir(), "harvey-journey-stand-in-out-"));
   temporary.push(out);
   const inventory = discoverJourneyInventory(target);
-  const inventoryText = serializeJourneyInventoryV1(inventory);
+  const inventoryText = serializeJourneyInventoryV2(inventory);
   const inventoryPath = join(out, "journeys.json");
   writeFileSync(inventoryPath, inventoryText);
   const authorizationPath = join(out, "authorization.json");

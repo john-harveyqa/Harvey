@@ -18,6 +18,8 @@
 //   node tools/sample-neutral-root.mjs run --build-environment -- <command> [args]
 //                                                                  the same, with the sample's fixed build placeholders in its environment
 //                                                                  (a command carrying --readiness-authorizations is refused without this, GitLab#3212)
+//                                                                  It first mounts the size-capped filesystem of the disposable copies, unless one
+//                                                                  is mounted: readiness runs no stage on a larger filesystem (GitLab#3245).
 //   node tools/sample-neutral-root.mjs get <path under work> <host directory>
 //
 // The capture, in that container (each line through `run --`; the commands are the header of src/cli/sample-report.ts with the paths of LAYOUT):
@@ -35,6 +37,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isCliEntryPoint } from "../src/cli-entry-point.ts";
+import { READINESS_DISK_LIMIT_BYTES } from "../src/readiness-disk-limit.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const IMAGE = "harvey-sample-neutral";
@@ -60,9 +63,27 @@ export function layout(root) {
     home: at("work", "user-home"),
     tmp: at("work", "scratch", "temporary"),
     disposable: at("work", "scratch", "readiness"),
+    disposableImage: at("work", "readiness.ext4"),
   };
 }
 export const LAYOUT = layout(JSON.parse(readFileSync(join(REPO, "report-template", "sample-manifest.json"), "utf8")).neutralRoot);
+
+/**
+ * Mounts an ext4 image of the readiness disk cap's size at the disposable temp parent, on the daemon's own host, so the capture container and the
+ * stage containers the daemon binds by path see it at the same path (GitLab#3245). The image is sparse and remade whenever it is not mounted (after
+ * a restart of that host): it holds only disposable copies. 1000 is the image's unprivileged `node` user, which the run is made as.
+ */
+export const disposableDiskScript = ({ work, disposable, disposableImage }) => [
+  "set -e",
+  `if mountpoint -q ${disposable}; then exit 0; fi`,
+  `mkdir -p ${disposable}`,
+  `chown 1000:1000 ${work} ${work}/scratch`,
+  `rm -f ${disposableImage}`,
+  `truncate -s ${READINESS_DISK_LIMIT_BYTES} ${disposableImage}`,
+  `mkfs.ext4 -q -F -m 0 ${disposableImage}`,
+  `mount -o loop,discard ${disposableImage} ${disposable}`,
+  `chown 1000:1000 ${disposable}`,
+].join("\n");
 
 /**
  * The environment the sample's build reads (`env` in targets/sample-app/next.config.js, which inlines both into the client bundle), as fixed
@@ -125,6 +146,9 @@ const imageId = () => sh("docker", ["image", "inspect", "--format", "{{.Id}}", I
 /** One container of the image: the work directory of the daemon's host at its own path, the daemon's socket, and the command. */
 const container = (command, input, environment = {}) => sh("docker", ["run", "--rm", ...(input ? ["-i"] : []), ...Object.entries(environment).flatMap(([name, value]) => ["-e", `${name}=${value}`]), "-v", `${LAYOUT.work}:${LAYOUT.work}`, "-v", "/var/run/docker.sock:/var/run/docker.sock", "-e", `HARVEY_SAMPLE_IMAGE=${imageId()}`, IMAGE, ...command], input ? { input, stdio: ["pipe", "inherit", "inherit"], maxBuffer: 1 << 30 } : {});
 
+/** Runs the script above in the mount namespace of the daemon host's first process, which takes a privileged container. */
+const mountDisposable = () => sh("docker", ["run", "--rm", "--privileged", "--pid=host", "--entrypoint", "nsenter", IMAGE, "--target", "1", "--mount", "--", "sh", "-c", disposableDiskScript(LAYOUT)]);
+
 async function main([command, ...args]) {
   const refusal = command === "run" ? refusedRun(args) : undefined;
   if (refusal) throw new Error(refusal);
@@ -141,7 +165,10 @@ async function main([command, ...args]) {
     return container(["bash", "-c", `mkdir -p ${LAYOUT.inputs}/${args[1]} && tar -x -C ${LAYOUT.inputs}/${args[1]}`], packed);
   }
   if (command === "run" && args[0] === "--" && args.length > 1) return container(args.slice(1));
-  if (command === "run" && args[0] === "--build-environment" && args[1] === "--" && args.length > 2) return container(args.slice(2), undefined, SAMPLE_BUILD_ENVIRONMENT);
+  if (command === "run" && args[0] === "--build-environment" && args[1] === "--" && args.length > 2) {
+    mountDisposable();
+    return container(args.slice(2), undefined, SAMPLE_BUILD_ENVIRONMENT);
+  }
   if (command === "get" && args.length === 2) {
     const packed = sh("docker", ["run", "--rm", "-v", `${LAYOUT.work}:${LAYOUT.work}`, "--entrypoint", "tar", IMAGE, "-c", "-C", LAYOUT.work, args[0]], { stdio: ["ignore", "pipe", "inherit"], maxBuffer: 1 << 30 }).stdout;
     return sh("tar", ["-x", "-C", resolve(args[1])], { input: packed, stdio: ["pipe", "inherit", "inherit"] });

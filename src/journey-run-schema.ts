@@ -1,6 +1,6 @@
 // M8 Journey Coverage — execution plan, admission and run-health artifact (GitLab #1159).
 //
-// The discovery child (#1163) freezes suite/project/test identities in JourneyInventoryV1. This
+// The discovery child (#1163) freezes suite/project/test identities in JourneyInventoryV2. This
 // schema binds an execution PLAN and a RUN artifact to those exact identities: every inventory
 // suite, project and test closes on exactly one health row, whether or not anything was spawned.
 // A row that could not be produced from evidence is `present-unrun` or `not-assessed` with the
@@ -12,7 +12,7 @@ import {
   JOURNEY_ADAPTER_IDS,
   type JourneyAdapterId,
   type JourneyCommandId,
-  type JourneyInventoryV1,
+  type JourneyInventoryV2,
   type JourneyProjectId,
   type JourneySuiteId,
   type JourneyTestId,
@@ -245,6 +245,14 @@ export interface JourneyTestHealthV1 {
   evidence: JourneyHealthEvidence;
   /** Framework-reported error excerpts, redacted and bounded. */
   diagnostics: string[];
+  /** Present exactly on a parametrised test (GitLab #1918): each generated test the run bound to this row, per project. */
+  generatedCases?: JourneyGeneratedCaseV1[];
+}
+
+export interface JourneyGeneratedCaseV1 {
+  titlePath: string[];
+  projectName: string;
+  health: JourneyHealthState;
 }
 
 export interface JourneyReportOnlyTestV1 {
@@ -273,7 +281,7 @@ export interface JourneyRunArtifactV1 {
   durationMs: number;
   controller: { node: string; platform: string; arch: string };
   target: { root: string; packageManager: PackageManager | null };
-  inventory: { sha256: string; summary: JourneyInventoryV1["summary"] };
+  inventory: { sha256: string; summary: JourneyInventoryV2["summary"] };
   authorization: JourneyRunAuthorizationStateV1;
   limits: JourneyRunLimitsV1;
   containment: JourneyRunContainmentV1;
@@ -365,7 +373,7 @@ function countHealth(states: readonly (JourneyHealthState | undefined)[]): Journ
  * identity authority: every suite/project/test id must close on exactly one health row, and the
  * conservation and summary blocks must be arithmetic over the rows, not restated claims.
  */
-export function validateJourneyRunArtifactV1(value: unknown, inventory: JourneyInventoryV1): string[] {
+export function validateJourneyRunArtifactV1(value: unknown, inventory: JourneyInventoryV2): string[] {
   const problems: string[] = [];
   if (!isObject(value)) return ["artifact: expected object"];
   const keys = ["schemaVersion", "kind", "startedAt", "endedAt", "durationMs", "controller", "target", "inventory", "authorization", "limits", "containment", "environment", "tasks", "suites", "projects", "tests", "reportOnlyTests", "conservation", "summary"];
@@ -427,12 +435,12 @@ export function validateJourneyRunArtifactV1(value: unknown, inventory: JourneyI
     }
   });
 
-  const closure = <T extends { id: string }>(rows: unknown, population: readonly T[], at: string, extra: readonly string[] = []): JourneyHealthState[] => {
+  const closure = <T extends { id: string }>(rows: unknown, population: readonly T[], at: string, extraOf: (id: unknown) => readonly string[] = () => []): JourneyHealthState[] => {
     if (!Array.isArray(rows)) { problems.push(`${at}: expected array`); return []; }
     const states: JourneyHealthState[] = [];
     const seen = new Set<string>();
     rows.forEach((row, index) => {
-      const state = checkHealthRow(row, `${at}[${index}]`, problems, extra);
+      const state = checkHealthRow(row, `${at}[${index}]`, problems, extraOf(isObject(row) ? row.id : undefined));
       if (state) states.push(state);
       if (isObject(row) && typeof row.id === "string") {
         if (seen.has(row.id)) problems.push(`${at}[${index}].id: duplicate ${row.id}`);
@@ -446,11 +454,26 @@ export function validateJourneyRunArtifactV1(value: unknown, inventory: JourneyI
     return states;
   };
   const suiteStates = closure(value.suites, inventory.suites, "artifact.suites");
-  const projectStates = closure(value.projects, inventory.projects, "artifact.projects", ["suiteId"]);
-  const testStates = closure(value.tests, inventory.tests, "artifact.tests", ["suiteId", "diagnostics"]);
+  const projectStates = closure(value.projects, inventory.projects, "artifact.projects", () => ["suiteId"]);
+  // A parametrised test carries the generated tests bound to it; a literal test has none to carry.
+  const parametrised = new Set<unknown>(inventory.tests.filter((row) => row.parametrised !== undefined).map((row) => row.id));
+  const testStates = closure(value.tests, inventory.tests, "artifact.tests", (id) => ["suiteId", "diagnostics", ...(parametrised.has(id) ? ["generatedCases"] : [])]);
   const tests = Array.isArray(value.tests) ? value.tests.filter(isObject) : [];
   for (const [index, row] of tests.entries()) {
     if (!Array.isArray(row.diagnostics) || !row.diagnostics.every((entry) => typeof entry === "string")) problems.push(`artifact.tests[${index}].diagnostics: expected string array`);
+    if (!parametrised.has(row.id) || !("generatedCases" in row)) continue;
+    const at = `artifact.tests[${index}].generatedCases`;
+    const cases = Array.isArray(row.generatedCases) ? row.generatedCases : [];
+    if (!Array.isArray(row.generatedCases)) problems.push(`${at}: expected array`);
+    for (const [caseIndex, entry] of cases.entries()) {
+      if (!isObject(entry)) { problems.push(`${at}[${caseIndex}]: expected object`); continue; }
+      exactKeys(entry, ["titlePath", "projectName", "health"], ["titlePath", "projectName", "health"], `${at}[${caseIndex}]`, problems);
+      if (!Array.isArray(entry.titlePath) || entry.titlePath.length === 0 || !entry.titlePath.every((title) => typeof title === "string")) problems.push(`${at}[${caseIndex}].titlePath: expected non-empty string array`);
+      if (typeof entry.projectName !== "string") problems.push(`${at}[${caseIndex}].projectName: expected string`);
+      if (!(JOURNEY_HEALTH_STATES as readonly string[]).includes(String(entry.health))) problems.push(`${at}[${caseIndex}].health: unsupported health state`);
+    }
+    // The row's verdict is the worst of its generated tests, so a verdict no generated test holds was not read from them.
+    if ((row.health === "passing" || row.health === "failing" || row.health === "flaky") && !cases.some((entry) => isObject(entry) && entry.health === row.health)) problems.push(`${at}: a ${String(row.health)} parametrised test requires a generated test in that state`);
   }
 
   const reportOnly = Array.isArray(value.reportOnlyTests) ? value.reportOnlyTests.filter(isObject) : [];
@@ -489,7 +512,7 @@ export function validateJourneyRunArtifactV1(value: unknown, inventory: JourneyI
   return problems;
 }
 
-export function serializeJourneyRunArtifactV1(artifact: JourneyRunArtifactV1, inventory: JourneyInventoryV1): string {
+export function serializeJourneyRunArtifactV1(artifact: JourneyRunArtifactV1, inventory: JourneyInventoryV2): string {
   const problems = validateJourneyRunArtifactV1(artifact, inventory);
   if (problems.length > 0) throw new Error(`JourneyRunArtifactV1 is invalid:\n${problems.join("\n")}`);
   return `${JSON.stringify(artifact, null, 2)}\n`;

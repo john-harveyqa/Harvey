@@ -577,6 +577,11 @@ export interface BaselineSummary {
     prior?: AuditContext;
     current?: AuditContext;
     migrations: IdentityMigration[];
+    /**
+     * GitLab #1471: pairs the superseded identity version joined and the current one does not. Candidates for a
+     * reviewed `identityMigrations` row (same content keys), never applied on their own. Absent when there is none.
+     */
+    supersededIdentityMatches?: { supersededVersion: 2; priorId: string; currentId: string; priorContentKey: string; currentContentKey: string }[];
     denominators: { prior: number; current: number; matched: number; comparablePrior: number; comparableCurrent: number; unresolvedPrior: number; unresolvedCurrent: number };
   };
 }
@@ -1289,6 +1294,9 @@ function validateBaseline(baseline: unknown, errors: string[], findings: unknown
     if (!isRecord(d) || ["prior", "current", "matched", "comparablePrior", "comparableCurrent", "unresolvedPrior", "unresolvedCurrent"].some((k) => typeof d[k] !== "number" || !Number.isInteger(d[k]) || d[k] < 0)) errors.push("baseline.comparison.denominators: expected nonnegative population counts");
     else if (!Array.isArray(findings) || !Array.isArray(baseline.resolved) || !Array.isArray(baseline.unresolved) || d.current !== findings.length || d.prior !== Number(d.matched) + baseline.resolved.length + baseline.unresolved.length || d.current !== Number(d.matched) + Number(d.unresolvedCurrent) + Number(c.new) || c.resolved !== baseline.resolved.length || c.persistent !== d.matched || d.unresolvedPrior !== baseline.unresolved.length || c.new !== findings.filter((f) => isRecord(f) && f.baselineStatus === "new").length) errors.push("baseline.comparison: populations do not reconcile");
     if (comparison.kind !== "source-change" && (c.new !== 0 || c.resolved !== 0)) errors.push("baseline.comparison: uncomparable evidence cannot claim new/resolved defects");
+    const superseded = comparison.supersededIdentityMatches;
+    if (superseded !== undefined && (!Array.isArray(superseded) || superseded.some((row) => !isRecord(row) || row.supersededVersion !== 2
+      || ["priorId", "currentId", "priorContentKey", "currentContentKey"].some((key) => typeof row[key] !== "string" || !row[key])))) errors.push("baseline.comparison.supersededIdentityMatches: each row needs supersededVersion 2, both ids and both content keys");
   }
 }
 

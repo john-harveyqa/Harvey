@@ -26,12 +26,12 @@ import {
   type JourneyRunTaskV1,
   type JourneyTaskExecution,
 } from "./journey-run-schema.js";
-import type { JourneyInventoryV1 } from "./journey-schema.js";
+import type { JourneyInventoryV2 } from "./journey-schema.js";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 
 interface JourneyRunOptions {
-  inventory: JourneyInventoryV1;
+  inventory: JourneyInventoryV2;
   /** The exact inventory bytes; the authorization binds to their sha256. */
   inventoryText: string;
   root: string;
