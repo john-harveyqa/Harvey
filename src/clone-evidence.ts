@@ -22,7 +22,7 @@
 // the file of another clone of the same text (quoteClones, below). When a file is not readable the copied text is
 // judged alone, as before.
 import ts from "typescript";
-import { isPair, isScalar, parseAllDocuments, visit } from "yaml";
+import { isPair, isScalar, Lexer, parseAllDocuments, visit } from "yaml";
 import { credentialName, credentialPathName, dotenvFileName } from "./credential-name.js";
 import { isStackOverflow } from "./json-nesting.js";
 import { redactSecrets } from "./secret-redact.js";
@@ -2724,7 +2724,7 @@ const FORMAT_OF_EXTENSION: ReadonlyMap<string, string> = new Map(
  * nothing above marks them. Each is read here from its start to its end and the hashes of each string (decoded and as
  * written, see literalHashes), number and comment in it is kept, in one set for every language: a value in one file is
  * copied into code of any language (a `.ts` secret in a `.py` file, a JSON value in either). A `.json` file's string
- * values are hashed decoded, as JSON.parse gives them, and its numbers by their source text (the reviver's
+ * values and (GitLab #2615) its keys are hashed decoded, as JSON.parse gives them, and its numbers by their source text (the reviver's
  * `source`), so a number past 2^53 or with trailing zeros is the text the code copy has. A clone that copies one of
  * them hides every literal, as it does for a file of its own whose path names a credential. A file that is not read
  * (over the limit, gone, not read through as source, not parsed, or past the cap) is `unread` and named in `readings`
@@ -2807,12 +2807,21 @@ function addFileLiteralHashes(name: string, text: string, into: Set<number>, met
   const owned = keep === undefined ? undefined : file.codedWhy();
   for (let t = 0; t < k.length; t++) {
     meter.steps++;
+    // GitLab #2615: a word in a JSON5 text is a key written without quote marks, or a constant.
+    if (script && k[t] === WORD) {
+      const key = decodeEscapes(file.src.slice(s[t], e[t]));
+      if (JSON5_CONSTANTS.has(key)) continue;
+      if (keep === undefined || keep(STR, JSON.stringify(key), !credentialName(key) && (owned!(file.stmtOf[t]!) & 1) !== 0)) addValueHashes(into, STR, key);
+      continue;
+    }
     if (k[t] === NL || file.segOf[t]! < 0) continue;
     if (keep !== undefined && !keep(k[t]!, file.src.slice(s[t], e[t]), (owned!(file.segOf[t]!) & 1) !== 0)) continue;
     for (const hash of literalHashes(k[t]!, file.src.slice(s[t], e[t]))) into.add(hash);
   }
   return true;
 }
+
+const JSON5_CONSTANTS: ReadonlySet<string> = new Set(["true", "false", "null", "Infinity", "NaN"]);
 
 /** A string value's hashes, decoded and (when given) as written between its quote marks; a number's, by its text, unsigned. */
 function addValueHashes(into: Set<number>, kind: number, value: string, written?: string): void {
@@ -2826,9 +2835,11 @@ function addValueHashes(into: Set<number>, kind: number, value: string, written?
 }
 
 /**
- * GitLab #2498: the values of a YAML file, every document of it: each string and number scalar that is not a key, the string
- * decoded and as written inside its quote marks, the number by its text. With `keep`, a value is owned when the key of the
- * pair it is in, or of a pair around it, names a credential. False when the text does not parse; an alias is not followed.
+ * GitLab #2498: the values of a YAML file, every document of it: each string and number scalar, the string decoded and as
+ * written inside its quote marks, the number by its text. GitLab #2615: a key is read as a value is, as a secret can be one,
+ * and each comment is read as written (addPlainLineHashes takes only one on a line of its own); with `keep` no comment counts.
+ * With `keep`, a value is owned when the key of the pair it is in, or of a pair around it, names a credential; a key, only
+ * when the key of a pair around its own does. False when the text does not parse; an alias is not followed.
  */
 function addYamlLiteralHashes(text: string, into: Set<number>, meter: { steps: number }, keep?: (kind: number, text: string, owned: boolean) => boolean): boolean {
   // A text nested deeper than the parser's or the visit's stack also ends here, as not parsed.
@@ -2842,9 +2853,9 @@ function addYamlLiteralHashes(text: string, into: Set<number>, meter: { steps: n
       visit(document, {
         Scalar(key, node, path) {
           meter.steps++;
-          if (key === "key") return;
           const written = node.range === undefined || node.range === null ? undefined : text.slice(node.range[0], node.range[1]);
-          const owned = keep !== undefined && path.some((at) => isPair(at) && isScalar(at.key) && credentialName(String(at.key.value)));
+          if (key === "key" && node.value === "") return;
+          const owned = keep !== undefined && (key === "key" ? path.slice(0, -1) : path).some((at) => isPair(at) && isScalar(at.key) && credentialName(String(at.key.value)));
           if (typeof node.value === "string") {
             if (keep !== undefined && !keep(STR, JSON.stringify(node.value), owned)) return;
             addValueHashes(into, STR, node.value, written !== undefined && (node.type === "QUOTE_DOUBLE" || node.type === "QUOTE_SINGLE") ? written.slice(1, -1) : undefined);
@@ -2863,11 +2874,23 @@ function addYamlLiteralHashes(text: string, into: Set<number>, meter: { steps: n
         },
       });
     }
+    if (keep === undefined) {
+      // The lexer gives a comment as one lexeme from its `#`, and marks a scalar that could start with one by the lexeme before it.
+      let before = "";
+      for (const lexeme of new Lexer().lex(text)) {
+        meter.steps++;
+        if (lexeme.startsWith("#") && before !== YAML_SCALAR_MARK) { into.add(hashOf(lexeme.toLowerCase())); into.add(hashOf(lexeme.trimEnd().toLowerCase())); }
+        before = lexeme;
+      }
+    }
   } catch {
     return false;
   }
   return true;
 }
+
+/** What yaml's Lexer gives before a plain or block scalar's text (its CST.SCALAR). */
+const YAML_SCALAR_MARK = "\u001f";
 
 // A dotenv assignment, `NAME=value` or `export NAME=value`, at the start of a line.
 const DOTENV_ASSIGNMENT = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*/gm;
@@ -2988,8 +3011,8 @@ function isIgnoredFileValue(kind: number, text: string, owned: boolean): boolean
 }
 
 /**
- * Adds the hashes of every string value (decoded, and as written) and number (source text, unsigned) in a JSON text, keys
- * left out; false when it does not parse. With `keep`, only the values it accepts (STR with the value as a JSON string, NUM
+ * Adds the hashes of every string value (decoded, and as written) and number (source text, unsigned) in a JSON text, and of
+ * its keys (addJsonKeyHashes); false when it does not parse. With `keep`, only the values it accepts (STR with the value as a JSON string, NUM
  * with the number's text), told whether the value's key or a key around it names a credential (GitLab #2493). The reviver
  * meets each value after everything inside it, so the keys around a value are known only once the parse is over: each
  * value is kept with its holder, each object and array with its own holder and key, and the keys are read afterwards,
@@ -3038,7 +3061,30 @@ function addJsonLiteralHashes(text: string, into: Set<number>, meter: { steps: n
     meter.steps++;
     if (credentialName(key) || namedAround(holder)) add(kind, value, written);
   }
+  addJsonKeyHashes(text, into, meter, keep);
   return true;
+}
+
+/**
+ * GitLab #2615: adds the hashes of every key of a JSON text that parses, decoded and as written, as a secret can be stored as
+ * one. Read from the text, not the reviver, which gives no key as written and only the last of a key that comes twice. With
+ * `keep`, a key is owned when a key around its object names a credential; its own name says what its value is, not that it is one.
+ */
+function addJsonKeyHashes(text: string, into: Set<number>, meter: { steps: number }, keep?: (kind: number, text: string, owned: boolean) => boolean): void {
+  const around: boolean[] = [];
+  let inside = false, named = false;
+  // Whole strings are taken, so a quote mark or bracket inside one is never read as structure.
+  for (const [token, written, colon] of text.matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"(\s*:)?|[{}[\],]/g)) {
+    meter.steps++;
+    if (token === "{" || token === "[") { around.push(inside); inside ||= named; named = false; }
+    else if (token === "}" || token === "]") { inside = around.pop()!; named = false; }
+    else if (token === ",") named = false;
+    else if (colon !== undefined) {
+      const key = JSON.parse(`"${written}"`) as string;
+      named = credentialName(key);
+      if (key !== "" && (keep === undefined || keep(STR, JSON.stringify(key), inside))) addValueHashes(into, STR, key, written);
+    }
+  }
 }
 
 // GitLab #2330, operator rulings 2026-11-29 on !383. A clone of code keeps a quoted preview with every credential-named
