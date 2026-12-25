@@ -76,6 +76,7 @@ import {
   type IstanbulCoverageSummary,
   type StrykerMutant,
   type StrykerReport,
+  projectPath,
 } from "./mutation-scan.js";
 
 // GitLab #2522, #2525: the record says whether the client's tests ran sandboxed and where --install put their runner, and
@@ -2239,11 +2240,11 @@ describe("script names and paths quoted by the command", () => {
     return dir;
   };
   // `--scope-out` is asked only of a tree with a test file or none found above or below it: its receipt takes no other.
-  const scan = (dir: string, mode: string, scoped = false) => {
+  const scan = (dir: string, mode: string | readonly string[], scoped = false, env: Record<string, string> = {}) => {
     const out = join(dir, "..", `${basename(dir)}.m8.json`);
     const scope = join(dir, "..", `${basename(dir)}.scope.json`);
     try {
-      const run = spawnSync(join(ROOT, "node_modules/.bin/tsx"), ["src/cli/mutation-scan.ts", dir, mode, "--out", out, ...(scoped ? ["--scope-out", scope] : [])], { cwd: ROOT, encoding: "utf8" });
+      const run = spawnSync(join(ROOT, "node_modules/.bin/tsx"), ["src/cli/mutation-scan.ts", dir, ...[mode].flat(), "--out", out, ...(scoped ? ["--scope-out", scope] : [])], { cwd: ROOT, encoding: "utf8", env: { ...process.env, ...env } });
       expect(run.status, run.stderr).toBe(0);
       type Row = { title: string; evidence: string };
       const record = JSON.parse(readFileSync(out, "utf8")) as { finding?: Row; findings?: Row[]; moduleRecord?: { note: string } };
@@ -2258,6 +2259,101 @@ describe("script names and paths quoted by the command", () => {
     for (const text of texts) for (const piece of ["\u001b", "\u0007", "\u202e", "\\u001b", "\\u202e", "title", SAMPLE]) expect(text).not.toContain(piece);
   };
   const monorepo = (script: string) => tree({ ".git/HEAD": "ref: refs/heads/main\n", "package.json": JSON.stringify({ workspaces: ["apps/*"], scripts: { [script]: "vitest run" } }), "apps/web/package.json": JSON.stringify({ name: "web" }), "apps/web/src/a.ts": "export const a = 1;\n" });
+
+  // GitLab #2433: the local Supabase default makes `postgres` a held value, and projects use the word in their names.
+  describe("with an ordinary word held as a credential", () => {
+    const env = { SUPABASE_DB_URL: "postgresql://postgres:postgres@127.0.0.1:54322/postgres" };
+
+    it("keeps a file named after the word in the report titles", () => {
+      const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+      const mutants = ["1", "2"].map((id) => ({ id, mutatorName: "ConditionalExpression", status: "NoCoverage", location, replacement: "true" }));
+      const dir = tree({ "package.json": "{}", "src/lib/postgres.ts": "export const a = 1;\n", "report.json": JSON.stringify({ schemaVersion: "1", files: { "src/lib/postgres.ts": { mutants } } }) });
+      try {
+        const run = scan(dir, ["--report", join(dir, "report.json")], false, env);
+        expect(run.titles).toContain("src/lib/postgres.ts");
+        for (const text of [run.titles, run.evidence, run.note]) expect(text).not.toContain("not printed");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps a workspace folder named after the word, and still withholds a value of another shape", () => {
+      const dir = tree({
+        "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+        "packages/postgres/package.json": JSON.stringify({ name: "a", scripts: { "test:postgres": "vitest run" } }),
+        [`packages/${SAMPLE}/package.json`]: JSON.stringify({ name: "b", scripts: { test: "vitest run" } }),
+      });
+      try {
+        const run = scan(dir, "--detect-only", false, env);
+        expect(run.evidence).toContain('packages/postgres (a "test:postgres" script)');
+        expect(run.evidence).toContain("[path not printed]");
+        for (const text of [run.stderr, run.evidence, run.note]) expect(text).not.toContain(SAMPLE);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it("reads a path with its terminal sequences kept as well as removed", () => {
+    const dir = tree({ "package.json": JSON.stringify({ scripts: { test: "vitest run" } }), [`test/a\u001b]0;${SAMPLE}\u0007.js`]: "it('x', () => { expect(true).toBe(true); });\n" });
+    try {
+      const run = scan(dir, "--detect-only", true);
+      expect(run.evidence).toContain("ONLY test file ([path not printed]) is a placeholder");
+      expectClean([run.stderr, run.evidence, run.note, run.scope]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // How a path that passed the checks is printed. A change to that choice changes these rows.
+  it.each([
+    ["src/a.ts", "src/a.ts"],
+    ["packages/postgres-client/test/x.test.ts", "packages/postgres-client/test/x.test.ts"],
+    ["src/app/[id]/page.tsx", "src/app/%5Bid%5D/page.tsx"],
+    ["packages/@acme/core", "packages/%40acme/core"],
+    ["docs/a b.md", "docs/a%20b.md"],
+    ["a\nb.ts", "a%0Ab.ts"],
+  ])("prints the path %j as %j", (path, printed) => {
+    expect(projectPath(path)).toBe(printed);
+  });
+
+  it("names the root script in the examined-scope record through the shared helper", () => {
+    const dir = tree({
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "package.json": JSON.stringify({ workspaces: ["apps/*"], scripts: { [`test:${SAMPLE}`]: "vitest run" } }),
+      "apps/web/package.json": JSON.stringify({ name: "web", scripts: { test: "vitest run" } }),
+      "apps/web/test/a.test.js": "it('x', () => { expect(true).toBe(true); });\n",
+    });
+    try {
+      const run = scan(join(dir, "apps/web"), "--detect-only", true);
+      expect(run.scope).toContain('"ancestorWorkspaceSuite": "a root test script;');
+      expectClean([run.scope]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a command for a node:test workspace only under its real, plain folder name", () => {
+    const member = (name: string) => JSON.stringify({ name, scripts: { test: "node --test" } });
+    const test = "require('node:test');\n";
+    const dir = tree({
+      "package.json": JSON.stringify({ workspaces: ["packages/*", "packages/@acme/*"] }),
+      "packages/@acme/core/package.json": member("core"),
+      "packages/@acme/core/src/a.js": "module.exports = 1;\n",
+      "packages/@acme/core/test/a.test.js": test,
+      "packages/b c/package.json": member("bc"),
+      "packages/b c/src/a.js": "module.exports = 1;\n",
+      "packages/b c/test/a.test.js": test,
+    });
+    try {
+      const run = scan(dir, []);
+      expect(run.evidence).toContain("its own folder (`mutation-scan packages/@acme/core`)");
+      expect(run.evidence).toContain("when the scan target is the folder this row's location is in, through");
+      expect(run.evidence.match(/`mutation-scan /g)).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("names a folder above the target by its distance, and an ordinary script as written", () => {
     const dir = monorepo("test:unit.ci");

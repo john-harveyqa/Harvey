@@ -18,7 +18,7 @@ import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { redactedPath } from "./scan/evidence-label.js";
 import { stripVTControlCharacters } from "node:util";
-import { heldCredentials, redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
+import { heldCredentials, isOrdinaryHeld, redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
 import { stripTerminalControls } from "./terminal-text.js";
 import ts from "typescript";
 import type { Finding, TestQuality, TestQualityRow } from "./findings.js";
@@ -885,9 +885,13 @@ function scriptNamesTestFiles(script: string): boolean {
 // Controls, direction and other format marks, unpaired surrogates, and line and paragraph separators.
 const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
 
+// GitLab #3641: an ordinary word held as a credential (a local default password) is also a name projects use.
+// GitLab #2433: the audit runner, which reads what this command wrote, decides where such a word stays.
+const withheldValues = (): string[] => heldCredentials().filter((value) => !isOrdinaryHeld(value));
+
 // GitLab #3641: the one way M8 quotes text the audited project chose. On one line with none of the above, and `undefined`
 // when the redactor would hide any of it or it is longer than `limit`: the caller then says so in its own words.
-function printable(text: string, limit: number, held = heldCredentials()): string | undefined {
+function printable(text: string, limit: number, held = withheldValues()): string | undefined {
   const line = stripTerminalControls(text).replace(UNPRINTABLE, "");
   // What is returned also went through the shared step for quoted text, which source-text discovery reads as its end.
   return line.length <= limit && redactSecrets(line, held) === line ? redactedPath(line) : undefined;
@@ -895,14 +899,28 @@ function printable(text: string, limit: number, held = heldCredentials()): strin
 
 export const projectText = (text: string, limit = 1000): string => printable(text, limit) ?? "[text not printed]";
 
-/** Paths the project chose, encoded for a sentence that prints them. */
+// An encoded path keeps what a terminal sequence carries, so a path is read twice: with the sequences removed, and with
+// only the unprintable characters removed.
+function passesAsPath(path: string, held: string[]): boolean {
+  const carried = path.replace(UNPRINTABLE, "");
+  return printable(path, 512, held) !== undefined && redactSecrets(carried, held) === carried;
+}
+
+// How a path that passed those checks is printed. This is the one choice between as written and percent-encoded.
+const printedPathForm = (path: string): string => encodedTargetPath(path.replace(/\p{Cs}/gu, "\ufffd"));
+
+/** Paths the project chose, as a sentence prints them. */
 export function projectPaths(paths: readonly string[]): string[] {
-  const held = heldCredentials();
-  // The redactor reads the path with its marks removed; the path is encoded as written, which keeps a mark as its escape.
-  // The encoded form goes through the shared step for quoted paths too, which source-text discovery reads as its end.
-  return paths.map((path) => (printable(path, 512, held) === undefined ? "[path not printed]" : redactedPath(encodedTargetPath(path.replace(/\p{Cs}/gu, "\ufffd")))));
+  const held = withheldValues();
+  // The printed form goes through the shared step for quoted paths too, which source-text discovery reads as its end.
+  return paths.map((path) => (passesAsPath(path, held) ? redactedPath(printedPathForm(path)) : "[path not printed]"));
 }
 export const projectPath = (path: string): string => projectPaths([path])[0]!;
+
+/** A folder as a command to copy names it: its real name, and `undefined` when that would need quoting or hiding. */
+export function commandFolder(directory: string): string | undefined {
+  return /^(?!-)[A-Za-z0-9/._@-]+$/.test(directory) ? printable(directory, 512) : undefined;
+}
 
 /** A workspace's id as a sentence prints it: the id holds its folder. */
 export function projectWorkspaceId(id: string): string {

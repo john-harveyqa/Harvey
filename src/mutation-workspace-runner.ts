@@ -12,7 +12,7 @@ import { readEntriesSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces, collectAncestorSignals, readPackageJsonAt } from "./mutation-workspace.js";
-import { detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, isCensusTestFile, isSuiteTestFile, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, projectPath, projectPaths, projectText, projectWorkspaceId, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
+import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, isCensusTestFile, isSuiteTestFile, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, projectPath, projectPaths, projectText, projectWorkspaceId, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
@@ -260,12 +260,18 @@ function specificStrykerState(artifact: Record<string, unknown> | undefined, out
   return undefined;
 }
 
+// The command a reader may copy to score one package, or words for it when its folder is not safe to copy.
+function ownFolderScan(directory: string): string {
+  const folder = commandFolder(directory);
+  return folder === undefined ? "the folder this row's location is in" : `its own folder (\`mutation-scan ${folder}\`)`;
+}
+
 /** The state the plan alone settles for a workspace, before anything runs; `undefined` when its tests are to be run. */
 function workspacePlanStop(workspace: MutationWorkspace): { state: State; reason: string } | undefined {
   if (workspace.gaps.length) return { state: "discovery-failed", reason: workspace.gaps.join("; ") };
   if (workspace.productionSources.length + workspace.configuredSources.length === 0) return { state: "no-production", reason: "No executable production sources assigned to this package" };
   if (workspace.selectedSources.length === 0) return { state: "not-selected", reason: "The bounded production selection omits this workspace; its complete population remains unassessed" };
-  if (workspace.runner === "node:test") return { state: "unsupported-runner", reason: `A run over several workspaces does not drive a node:test suite${workspace.directory === "." ? ", so the workspace root's own suite was not run against its sources" : `. M8 can score this package when the scan target is its own folder (\`mutation-scan ${projectPath(workspace.directory)}\`), through Stryker's command test runner`}; ${workspace.candidateTests.length} candidate test files remain unassessed` };
+  if (workspace.runner === "node:test") return { state: "unsupported-runner", reason: `A run over several workspaces does not drive a node:test suite${workspace.directory === "." ? ", so the workspace root's own suite was not run against its sources" : `. M8 can score this package when the scan target is ${ownFolderScan(workspace.directory)}, through Stryker's command test runner`}; ${workspace.candidateTests.length} candidate test files remain unassessed` };
   if (!["vitest", "jest", "mocha"].includes(workspace.runner)) return { state: "unsupported-runner", reason: `Runner ${projectText(workspace.runner, 64)} has no supported Stryker adapter${workspace.noRunnerReason ? `: ${workspace.noRunnerReason}` : ""}. Fallback: source test-intent review or an explicitly configured supported runner; ${workspace.candidateTests.length} candidate test files remain unassessed` };
   if (workspace.candidateTests.length === 0 && !workspace.runnerConfig) return { state: "no-tests", reason: "No candidate tests were discovered for the production population" };
   return undefined;
