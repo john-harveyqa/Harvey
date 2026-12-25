@@ -163,10 +163,13 @@ const callerGate: Gate = ({ taxonomy, file, sources, targetDir }) => {
 
 // GitLab #3434: an import of a declared package's subpath counts as that package, unless the check fires again with
 // it pointed at a file of the tree sitting at the same subpath.
-const lookalikeGate = (run: (sources: SourceInput[], targetDir: string) => readonly Finding[]): Gate => ({ taxonomy, file, sources, targetDir }) =>
-  importReader(sources, targetDir).lookalikes(sources).some((pointed) => firesAt(run(sources.map((s) => pointed.get(s.path) ?? s), targetDir), taxonomy, file))
-    ? [IMPORT_LOST]
-    : [];
+// `runIn` reads what the check needs from disk once: the rounds differ only in the sources held in memory.
+const lookalikeGate = (runIn: (targetDir: string) => (sources: SourceInput[]) => readonly Finding[]): Gate => ({ taxonomy, file, sources, targetDir }) => {
+  const rounds = importReader(sources, targetDir).lookalikes(sources);
+  if (rounds.length === 0) return [];
+  const run = runIn(targetDir);
+  return rounds.some((pointed) => firesAt(run(sources.map((s) => pointed.get(s.path) ?? s)), taxonomy, file)) ? [IMPORT_LOST] : [];
+};
 
 const SLOP_CHECKS: AstEngine["checks"] = {
   "M5 — Orphan TODO": OWN_SOURCE,
@@ -182,7 +185,7 @@ const SLOP_CHECKS: AstEngine["checks"] = {
   "M5 — Redundant JSDoc": OWN_SOURCE,
   "M5 — Unused parameter": OWN_SOURCE,
   "M5 — Unused import": OWN_SOURCE,
-  "M5 — Single-use helper": first(helperGate, lookalikeGate((sources) => detectSlopFindings(sources))),
+  "M5 — Single-use helper": first(helperGate, lookalikeGate(() => (sources) => detectSlopFindings(sources))),
   "M5 — Unreachable branch": OWN_SOURCE,
 };
 
@@ -261,7 +264,11 @@ function appRouterUnchecked({ taxonomy, file, emitted, sources, targetDir, deliv
   }));
 }
 
-const runAppRouter = (sources: SourceInput[], dir: string): Finding[] => detectAppRouterFindings(sources, detectTargetFramework(dir), nonNextWorkspaces(dir), detectOrm(dir));
+const appRouterIn = (dir: string): ((sources: SourceInput[]) => Finding[]) => {
+  const [framework, spaces, orm] = [detectTargetFramework(dir), nonNextWorkspaces(dir), detectOrm(dir)];
+  return (sources) => detectAppRouterFindings(sources, framework, spaces, orm);
+};
+const runAppRouter = (sources: SourceInput[], dir: string): Finding[] => appRouterIn(dir)(sources);
 
 // Each framework's adapter reads its own markers, so a move to another silences a check with the code unchanged.
 const ADAPTER_FRAMEWORKS: readonly TargetFramework[] = ["next", "remix", "tanstack-start"];
@@ -296,9 +303,9 @@ const serverOnlyGate: Gate = (input) => {
 // finding, so a lost import makes them report more, not less; the other checks without an import gate follow none.
 const APP_ROUTER_CHECKS: AstEngine["checks"] = {
   "M9 — SPA missing root error boundary": m9Gate(spaBoundaryGate),
-  "M9 — Missing server-only guard": m9Gate(first(serverOnlyGate, first(clientReachGate, lookalikeGate(runAppRouter)))),
-  "M9 — Server→client data leak": m9Gate(first(otherReading, first(leakGate, lookalikeGate(runAppRouter)))),
-  "M9 — SSR-only API misuse": m9Gate(first(otherReading, first(callerGate, lookalikeGate(runAppRouter)))),
+  "M9 — Missing server-only guard": m9Gate(first(serverOnlyGate, first(clientReachGate, lookalikeGate(appRouterIn)))),
+  "M9 — Server→client data leak": m9Gate(first(otherReading, first(leakGate, lookalikeGate(appRouterIn)))),
+  "M9 — SSR-only API misuse": m9Gate(first(otherReading, first(callerGate, lookalikeGate(appRouterIn)))),
   ...Object.fromEntries([
     "M9 — * missing input validation", "M9 — Unsafe/missing cache config", "M9 — Cross-user cache bleed",
     "M9 — Data-fetching waterfall", "M9 — Accidental dynamic rendering", "M9 — Unbounded/self-calling route or edge fn",

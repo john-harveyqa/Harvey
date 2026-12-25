@@ -37,11 +37,11 @@ function importedNames(literal: ts.StringLiteralLike): string[] | undefined {
 }
 
 /**
- * Whether the module itself defines one of the names taken from it (any name, when it is taken whole). A name it only
- * destructures from a call or passes on from a package defines nothing to read there.
+ * The names the module itself defines and exports; "any" when its statements do not list them (CommonJS, `export *`
+ * from the tree). A name it only destructures from a call or passes on from a package defines nothing to read there.
  */
-function defines(sf: ts.SourceFile, wanted: readonly string[] | undefined, inTree: (specifier: string) => boolean): boolean {
-  if (sf.text.includes("module.exports") || sf.text.includes("exports.")) return true;
+function definedNames(sf: ts.SourceFile, inTree: (specifier: string) => boolean): ReadonlySet<string> | "any" {
+  if (sf.text.includes("module.exports") || sf.text.includes("exports.")) return "any";
   const names = new Set<string>();
   for (const statement of sf.statements) {
     if (ts.isExportAssignment(statement)) names.add("default");
@@ -49,7 +49,7 @@ function defines(sf: ts.SourceFile, wanted: readonly string[] | undefined, inTre
       const from = statement.moduleSpecifier;
       if (from && ts.isStringLiteral(from) && !inTree(from.text)) continue;
       const clause = statement.exportClause;
-      if (!clause) return true;
+      if (!clause) return "any";
       for (const e of ts.isNamedExports(clause) ? clause.elements : [clause]) names.add(e.name.text);
     } else if (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
       if (ts.getModifiers(statement)!.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) names.add("default");
@@ -57,7 +57,7 @@ function defines(sf: ts.SourceFile, wanted: readonly string[] | undefined, inTre
       for (const name of declared) if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) names.add(name.text);
     }
   }
-  return wanted === undefined ? names.size > 0 : wanted.some((name) => names.has(name));
+  return names;
 }
 
 // The most files one subpath is read as, one re-run of the check each.
@@ -362,6 +362,18 @@ export function importReader(files: readonly SourceInput[], targetDir: string, r
     }
     return held;
   };
+  // Read once a file: every import of every finding's subpath asks about the same few.
+  const definitions = new Map<string, ReadonlySet<string> | "any">();
+  /** Whether the file at `path` defines one of the names taken from it (any name, when it is taken whole). */
+  const defines = (path: string, wanted: readonly string[] | undefined): boolean => {
+    let names = definitions.get(path);
+    if (!names) {
+      names = definedNames(parse(path, texts.get(path)!), (next) => resolve(path, next) !== undefined);
+      definitions.set(path, names);
+    }
+    if (names === "any") return true;
+    return wanted === undefined ? names.size > 0 : wanted.some((name) => names.has(name));
+  };
   // A declared package's subpath is also what a lost alias of the same first name looks like. These are the files of
   // the tree it could then have named.
   const candidates = (from: string, literal: ts.StringLiteralLike): string[] => {
@@ -376,7 +388,7 @@ export function importReader(files: readonly SourceInput[], targetDir: string, r
       return [];
     }
     const wanted = importedNames(literal);
-    return atSubpath(subpath).filter((path) => path !== from && defines(parse(path, texts.get(path)!), wanted, (next) => resolve(path, next) !== undefined));
+    return atSubpath(subpath).filter((path) => path !== from && defines(path, wanted));
   };
   return {
     resolve,

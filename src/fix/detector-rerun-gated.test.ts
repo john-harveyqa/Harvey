@@ -12,12 +12,18 @@ import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPerfCodeFindings, nextVersionSettled } from "../detectors/perf-code.js";
 import type { Finding } from "../findings.js";
-import type { TargetFramework } from "../scan/framework-detect.js";
+import { nonNextWorkspaces, type TargetFramework } from "../scan/framework-detect.js";
 import { MECHANICAL_DETECTORS } from "../scan/mechanical-detector-registry.js";
 import { ProducerReplay, rerunDetector } from "./detector-rerun.js";
 import { runGate, type GateStatus } from "./gate.js";
 import { importReader } from "./rerun-imports.js";
 import { AST_ENGINES, PRODUCER_GATES, rerunOwner } from "./rerun-engines.js";
+
+// Passed through, to count the disk reads one gate makes.
+vi.mock("../scan/framework-detect.js", async (original) => {
+  const real = await original<typeof import("../scan/framework-detect.js")>();
+  return { ...real, nonNextWorkspaces: vi.fn(real.nonNextWorkspaces) };
+});
 
 const created: string[] = [];
 afterEach(() => {
@@ -937,5 +943,32 @@ describe("a module moved where the check does not read it is not a fix (#3434)",
     expect(reader.lookalikes(loaded)).toEqual([]);
     expect(compared.mock.calls.length).toBeLessThan(loaded.length * 5);
     compared.mockRestore();
+  });
+
+  it("reads each file at a subpath once, however many imports ask", () => {
+    const files = (dir: string, count: number, text: string): Files => Object.fromEntries(Array.from({ length: count }, (_, i) => [`src/${dir}${i}/link.tsx`, text]));
+    const dir = tree({
+      "package.json": pkg({ next: "14.2.0" }),
+      ...files("at", 10, "export default function Link() { return null }\n"),
+      ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/use${i}.ts`, 'import Link from "next/link";\n'])),
+    });
+    const loaded = loadSources(dir);
+    const reader = importReader(loaded, dir);
+    const read = vi.spyOn(String.prototype, "includes");
+    expect(reader.lookalikes(loaded)).toHaveLength(8);
+    expect(read.mock.calls.filter(([text]) => text === "module.exports").length).toBeLessThanOrEqual(10);
+    read.mockRestore();
+  });
+
+  it("asks the disk for the workspaces no more often with four files at a subpath than with one", async () => {
+    const found = raisedOn(under(tilde, { "app/page.tsx": leakPage, "src/view.tsx": view }), LEAK);
+    const reads = async (count: number): Promise<number> => {
+      const links = Object.fromEntries(Array.from({ length: count }, (_, i) => [`src/at${i}/link.tsx`, "export default function Link() { return null }\n"]));
+      const fixed = tree(under(tilde, { "app/page.tsx": `import Link from "next/link";\n${projected}`, "src/view.tsx": view, ...links }));
+      vi.mocked(nonNextWorkspaces).mockClear();
+      expect((await runGate([found], fixed)).results[0]!.status).toBe("resolved");
+      return vi.mocked(nonNextWorkspaces).mock.calls.length;
+    };
+    expect(await reads(4)).toBe(await reads(1));
   });
 });
