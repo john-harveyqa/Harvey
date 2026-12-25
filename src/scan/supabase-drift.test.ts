@@ -232,6 +232,9 @@ describe("loadMigrations", () => {
 // #1280 — M2's scope statement can only say drift WAS observed on an engagement if something proves
 // it. The proof is the connected pass's own recorded artifact, not a flag: these assert the reader
 // distinguishes "compared", "recorded but did not compare", "rejected" and "never recorded".
+// A recorded finding has to fit the report's format (GitLab#3555).
+const triageRow = { ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }, id: "M1-SEM-01", evidence: "a semantic triage row" };
+
 describe("readDriftPassEvidence", () => {
   const NOW = Date.parse("2026-07-30T12:00:00.000Z");
   const dirs: string[] = [];
@@ -259,7 +262,7 @@ describe("readDriftPassEvidence", () => {
     const dir = artifactsWith(
       pass([
         ...checkMigrationDrift([table("quotes", false)], [], migration(PROTECTED)),
-        { id: "SB-RLS-01", evidence: "unrelated connected-tier row" },
+        { ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }, id: "SB-RLS-01", evidence: "unrelated connected-tier row" },
       ]),
     );
     const ev = readDriftPassEvidence(dir, "/repo", NOW);
@@ -311,14 +314,14 @@ describe("readDriftPassEvidence", () => {
       target: "/repo",
       pass: "semantic",
       generatedAt: "2026-07-30T11:30:00.000Z",
-      findings: [{ id: "M1-SEM-01", evidence: "a semantic triage row" }],
+      findings: [triageRow],
       priorPasses: [connected],
     });
     expect(readDriftPassEvidence(dir, "/repo", NOW)).toEqual({ observed: true, generatedAt: "2026-07-30T11:00:00.000Z", driftFindings: 2 });
   });
 
   it("is silent — not a rejection — for an M1 pass that is not a connected one, and for no artifact at all", () => {
-    const semantic = artifactsWith(pass([{ id: "M1-SEM-01", evidence: "a semantic triage row" }]));
+    const semantic = artifactsWith(pass([triageRow]));
     expect(readDriftPassEvidence(semantic, "/repo", NOW)).toBeUndefined();
     const empty = mkdtempSync(join(tmpdir(), "harvey-drift-pass-"));
     dirs.push(empty);
