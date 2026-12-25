@@ -40,7 +40,7 @@ import "./sync-stdio.js";
 // 1 a case could not run or produced no verdict, a work directory is still on disk when the run ends (the scores are still
 // written and printed, and the directories left behind are named), a reviewer process group still had members after the wait, a process
 // was found running under a case directory after the case, or --escapes found an escape with no case; 2 bad flags or an invalid case set.
-import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -48,7 +48,7 @@ import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
 import { readBugIssues, summarizeBugs } from "../escape-rate.js";
 import { GITHUB_REPO, githubApi } from "../github-read.js";
-import { blockingSleep, retryOnRateLimit } from "../rate-limit-retry.js";
+import { blockingSleep, glabJsonReader, PACE_SECONDS } from "../rate-limit-retry.js";
 import { describeHolders, holdersOf } from "../path-holders.js";
 import { signalOwnedGroup, waitForGroupGone } from "../process-group-signal.js";
 import { redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "../secret-redact.js";
@@ -93,12 +93,9 @@ function git(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): str
   return r.stdout.trim();
 }
 
-function glab(path: string): unknown {
-  return JSON.parse(execFileSync("glab", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
-}
 
-/** --escapes reads one notes page per bug issue, so a run over a few hundred issues meets HTTP 429 unless it backs off (GitLab #2004); the retry is shared with escape-rate.ts (GitLab #2249). */
-const glabWithBackoff = (path: string): unknown => retryOnRateLimit(() => glab(path), path, { sleep: blockingSleep, onRetry: (s) => console.error(`review-replay --escapes: GitLab answered 429 (rate limit); retrying in ${s} s`) });
+/** --escapes reads one notes page per bug issue from an account other sessions share, so it paces itself and waits out HTTP 429 (GitLab #2004, #3507). */
+const glab = glabJsonReader("review-replay --escapes", { paceSeconds: PACE_SECONDS, sleep: blockingSleep });
 
 /**
  * Evidence files are written owner-only, and the child's own kept ANTHROPIC_* values are redacted
@@ -292,7 +289,7 @@ if (process.argv.includes("--escapes")) {
   if (Number.isNaN(since.getTime())) { console.error(`--since: not a date: ${arg("--since")}`); process.exit(2); }
   let traced: { iid: number; mr: number | null; pr: number | null }[];
   try {
-    const { bugs, mrMerged, prMerged, mergedAt } = readBugIssues({ api: glabWithBackoff, github: { repo: GITHUB_REPO, api: githubApi } }, since, new Date());
+    const { bugs, mrMerged, prMerged, mergedAt } = readBugIssues({ api: glab, github: { repo: GITHUB_REPO, api: githubApi } }, since, new Date());
     traced = summarizeBugs(bugs, mrMerged, prMerged, mergedAt).tracedIssues;
   } catch (e) {
     console.error(`review-replay --escapes: could not read GitLab or GitHub, so nothing is reported: ${e instanceof Error ? e.message : String(e)}`);

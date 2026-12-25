@@ -16,13 +16,9 @@
 // Every failure but one stops the run: the only read that becomes "does not exist" is GitLab's exact
 // not-found for an issue, never the text 404 somewhere in an error (GitLab #2602).
 import { parseBody, type ClosingRef, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
-import { isRateLimited, retryOnRateLimit, retryOnRateLimitAsync, type RateLimitBudget, type RateLimitHooks } from "./rate-limit-retry.js";
+import { isRateLimited, retryOnRateLimit, retryOnRateLimitAsync, type RateLimitBudget, type RateLimitHooks, type GlabResult } from "./rate-limit-retry.js";
 
-export interface GlabResult {
-  status: number;
-  stdout: string;
-  stderr: string;
-}
+export type { GlabResult };
 
 /** One `glab api <path>` call. The CLI spawns it; tests serve fixtures. */
 export type GlabApi = (path: string) => GlabResult;

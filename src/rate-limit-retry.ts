@@ -5,6 +5,13 @@
 // the helper throws an error that names what was not fetched, so a caller that prints nothing on
 // failure never prints a partial figure as if it were complete.
 
+//
+// This module is also the one place Harvey reads its own GitLab tracker through `glab api` (GitLab #3507);
+// src/gitlab-read-sites.test.ts finds a read elsewhere. MEASURED 2026-12-24 with glab 1.122.0 against a local
+// stand-in: `glab api` ends on the first 429, prints the response headers (Retry-After among them) only with
+// `--include`, and sends a second request (`POST /api/v4/usage_data/track_event`) unless GLAB_SEND_TELEMETRY is false.
+import { execFileSync } from "node:child_process";
+
 export const RATE_LIMIT_WAITS_SECONDS: readonly number[] = [1, 2, 4, 8, 16, 32, 64];
 /** A Retry-After beyond this is not waited for: the run fails loudly instead of sitting for minutes. */
 export const MAX_RETRY_AFTER_SECONDS = 120;
@@ -40,11 +47,11 @@ function waitBeforeRetry(failure: unknown, attempt: number, waited: number, what
   if (!isRateLimited(failure)) throw failure;
   const backoff = RATE_LIMIT_WAITS_SECONDS[attempt];
   const asked = retryAfterSeconds(failure);
-  if (backoff === undefined) throw new Error(`GitLab still answered HTTP 429 after ${attempt} retries (${waited} s of waiting); ${what} and everything after it was not fetched`);
-  if (asked !== undefined && asked > MAX_RETRY_AFTER_SECONDS) throw new Error(`GitLab answered HTTP 429 with Retry-After ${asked} s, more than the ${MAX_RETRY_AFTER_SECONDS} s this run waits; ${what} and everything after it was not fetched`);
+  if (backoff === undefined) throw new Error(`GitLab rate limit: still answered HTTP 429 after ${attempt} retries (${waited} s of waiting); ${what} and everything after it was not fetched`);
+  if (asked !== undefined && asked > MAX_RETRY_AFTER_SECONDS) throw new Error(`GitLab rate limit: answered HTTP 429 with Retry-After ${asked} s, more than the ${MAX_RETRY_AFTER_SECONDS} s this run waits; ${what} and everything after it was not fetched`);
   const seconds = Math.max(backoff, asked ?? 0);
   if (budget !== undefined) {
-    if (budget.spentSeconds + seconds > budget.totalSeconds) throw new Error(`GitLab answered HTTP 429 and waiting ${seconds} s more would pass this run's ${budget.totalSeconds} s retry budget (${budget.spentSeconds} s already waited); ${what} and everything after it was not fetched`);
+    if (budget.spentSeconds + seconds > budget.totalSeconds) throw new Error(`GitLab rate limit: answered HTTP 429 and waiting ${seconds} s more would pass this run's ${budget.totalSeconds} s retry budget (${budget.spentSeconds} s already waited); ${what} and everything after it was not fetched`);
     budget.spentSeconds += seconds;
   }
   return seconds;
@@ -86,3 +93,69 @@ export async function retryOnRateLimitAsync<T>(read: () => Promise<T>, what: str
 
 /** A blocking sleep for the CLIs, which read GitLab synchronously. */
 export const blockingSleep = (seconds: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000); };
+
+/** One `glab api <path>` call as it ended: the body on stdout, without the response headers. */
+export interface GlabResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** The spacing of a paced reader: at most 60 requests a minute, which leaves 40 of the account's 100 to others. */
+export const PACE_SECONDS = 1;
+
+interface GlabReaderOptions {
+  /** The least time between the starts of two requests. Zero, the default, does not pace. */
+  paceSeconds?: number;
+  cwd?: string;
+  bin?: string;
+  sleep?: (seconds: number) => void;
+  now?: () => number;
+}
+
+/** `--include` puts the status line and headers above the body; a body with no status line is returned as it is. */
+export function splitResponse(out: string): { retryAfter?: string; body: string } {
+  const end = /^HTTP\/[\d.]+ \d{3}/.test(out) ? /\r?\n\r?\n/.exec(out) : null;
+  if (!end) return { body: out };
+  return { retryAfter: /^retry-after:[ \t]*(\d+)/im.exec(out.slice(0, end.index))?.[1], body: out.slice(end.index + end[0].length) };
+}
+
+/**
+ * One `glab api <path>` per call, without a retry. A failure is returned, with a `retry-after:` line after glab's
+ * stderr when GitLab sent that header, which is what retryAfterSeconds reads. A glab that could not be started throws.
+ */
+export function glabReader(options: GlabReaderOptions = {}): (path: string) => GlabResult {
+  const { paceSeconds = 0, cwd, bin = "glab", sleep = blockingSleep, now = () => Date.now() / 1000 } = options;
+  let lastStart = Number.NEGATIVE_INFINITY;
+  return (path) => {
+    const early = lastStart + paceSeconds - now();
+    // Capped: a wall clock set back mid-run would otherwise read as that long a wait.
+    if (early > 0) sleep(Math.min(early, paceSeconds));
+    lastStart = now();
+    try {
+      const out = execFileSync(bin, ["api", path, "--include"], { encoding: "utf8", cwd, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GLAB_SEND_TELEMETRY: "false" } });
+      return { status: 0, stdout: splitResponse(out).body, stderr: "" };
+    } catch (e) {
+      const failed = e as { status?: number | null; code?: string; stdout?: unknown; stderr?: unknown; message?: string };
+      if (typeof failed.code === "string") throw e;
+      const got = splitResponse(String(failed.stdout ?? ""));
+      const after = got.retryAfter === undefined ? "" : `\nretry-after: ${got.retryAfter}`;
+      return { status: failed.status ?? 1, stdout: got.body, stderr: `${String(failed.stderr || failed.message || "").trim()}${after}` };
+    }
+  };
+}
+
+/**
+ * glabReader, parsed, waiting out HTTP 429 with retryOnRateLimit. A failed read throws with the `status`, `stdout`
+ * and `stderr` isGitLabNotFound reads. `tool` names the caller on the line printed before each wait.
+ */
+export function glabJsonReader(tool: string, options: GlabReaderOptions = {}): (path: string) => unknown {
+  const { sleep = blockingSleep } = options;
+  const read = glabReader(options);
+  const hooks = { sleep, onRetry: (s: number) => console.error(`${tool}: GitLab answered 429 (rate limit); retrying in ${s} s`) };
+  return (path) => retryOnRateLimit(() => {
+    const r = read(path);
+    if (r.status !== 0) throw Object.assign(new Error(`Command failed: glab api ${path}\n${r.stderr}`), r);
+    return r.stdout.trim() === "" ? null : JSON.parse(r.stdout);
+  }, path, hooks);
+}
