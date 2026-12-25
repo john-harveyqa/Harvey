@@ -86,6 +86,7 @@ const widened: [string, string, string][] = [
   ["three double quotes", `db.passwd="""${V}"""`, `db.passwd="""${H}"""`],
   ["three single quotes around words", `a.b.pwd: '''${WORDS}'''`, `a.b.pwd: '''${H}'''`],
   ["three quotes that close on a later line", `db.passwd = """${V}\nkept`, `db.passwd = """${H}\nkept`],
+  ["three quotes around a value on its own line", `db.passwd = """\n${V}\n"""\nkept`, `db.passwd = """\n${H}\n"""\nkept`],
   ["three escaped quotes", `db.passwd=\\"\\"\\"${V}\\"\\"\\"`, `db.passwd=\\"\\"\\"${H}\\"\\"\\"`],
   ...["+", ",", ";", ")", "]", "}"].flatMap((lead): [string, string, string][] => [
     [`a double-quoted value that starts with ${lead}`, `db.passwd="${lead}${V}" kept`, `db.passwd="${H}" kept`],
@@ -130,6 +131,10 @@ describe("a value assigned to a dotted key that ends in passwd or pwd is hidden 
     expect(redactSecrets(text)).toBe(text);
     expect(redactedLines(text)!.join("\n")).toBe(text);
     expect(throughLines(createBoundedLineRedactor, text)).toBe(throughLines(mainLines, text));
+  });
+  // The line redactor hides the first line only, as it does after an undotted key.
+  it("hides each line of a triple-quoted value up to its close", () => {
+    expect(redactSecrets(`db.passwd="""${V}\n  ${WORDS}\n"""\nkept ${WORDS}`)).toBe(`db.passwd="""${H}\n  ${H}\n"""\nkept ${WORDS}`);
   });
   it("hides the value behind an invisible character in the key", () => {
     expect(redactSecrets(`db.pass\u200Bwd=${V}`)).toBe(`db.pass\u200Bwd=${H}`);

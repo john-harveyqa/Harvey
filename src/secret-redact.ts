@@ -2150,6 +2150,8 @@ const DOTTED_HEAD = /(?<![\w.-])(?=([\w.-]+))\1(?:\\*["'`]\]?)?[^\S\n]*(?::?=(?!
 const DOTTED_PASSWD_KEY = /\.(?!oldpwd$)[\w-]*(?:passwd|pwd)$/i;
 const VARIABLE_REFERENCE = /^(?:\$[A-Z_]+|\$\{[\w.]+\}|\$\([\w./-]*\)?|\{\{[\w.]+\}\}|<[A-Za-z_-]+>)[,;)\]}]*$/;
 const CODE_REFERENCE = /^(?:[$@][A-Za-z_]+|[A-Za-z_$]+(?=[[(.?:-]))(?:(?:\??\.|->|::)[A-Za-z_$]+|\[[\w$]*\]?)*(?:\([\w$.,&*[\]()>-]*)?$/;
+// The longest triple-quoted value read over several lines.
+const TRIPLE_QUOTED_MAX = 4_096;
 function dottedPasswdRanges(text: string): [number, number][] {
   const ranges: [number, number][] = [];
   if (!/passwd|pwd/i.test(text)) return ranges;
@@ -2184,6 +2186,15 @@ function dottedPasswdRanges(text: string): [number, number][] {
     if (text.startsWith("[REDACTED", start) || (/pwd$/i.test(key) && /[/~]/.test(text[start] ?? ""))) continue;
     const opener = /^\\{0,16}["']/.exec(text.slice(start, start + 17))?.[0];
     if (opener !== undefined) {
+      // A triple-quoted value can stand on the lines after its opener, up to its close; one with no close nearby is read on its first line.
+      const triple = opener.repeat(3);
+      const body = start + triple.length;
+      const close = text.startsWith(triple, start) ? text.slice(body, body + TRIPLE_QUOTED_MAX).indexOf(triple) : -1;
+      if (close >= 8 && text.slice(body, body + close).includes("\n")) {
+        for (const line of text.slice(body, body + close).matchAll(/[^\s][^\n]*/g)) ranges.push([body + line.index, body + line.index + line[0].trimEnd().length]);
+        DOTTED_HEAD.lastIndex = body + close + triple.length;
+        continue;
+      }
       const quoted = [tripled, plain, escaped].find((pattern) => {
         pattern.lastIndex = start;
         return pattern.test(text);
