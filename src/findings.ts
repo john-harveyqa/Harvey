@@ -1,7 +1,7 @@
 // Findings schema for the audit deliverable. report-template/render.mjs consumes
 // this shape; validate an engagement's findings.json here before rendering.
 
-import { maskSourceTokens, sourcePartTokenLike } from "./sbom.js";
+import { brokenSourceHoldsCredential, maskSourceTokens, sourcePartTokenLike, TOKEN_MASK } from "./sbom.js";
 import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
@@ -343,6 +343,8 @@ const WHOLE_SOURCE_SPEC = /^(?:(?:git\+|git:|git@|ssh:|https?:|file:|link:|porta
  * branch fragment, an scp-style address and a registry range print as before.
  */
 export function redactDependencyRange(range: string): string {
+  // GitLab#2971: asked before the URL is serialized, which deletes the tab or line break between a credential word and its value.
+  if (brokenSourceHoldsCredential(range)) return TOKEN_MASK;
   const redacted = redactCredentialsInDependencyRange(range);
   return WHOLE_SOURCE_SPEC.test(normalizeDependencyUrlInput(range)) ? maskSourceTokens(redacted) : redacted;
 }

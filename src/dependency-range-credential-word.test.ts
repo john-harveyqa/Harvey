@@ -221,7 +221,8 @@ describe("GitLab#2933 fix round 1: decoding never gives up, and a whitespace bod
   // Every source form times every whitespace character, the credential word and value in the owner or the path: the finding the scanner produces validates, and printing the printed text again changes nothing.
   const WHITESPACE: [string, string][] = [["space", " "], ["tab", "\t"], ["carriage return", "\r"], ["line feed", "\n"]];
   const FORMS: [string, (credential: string) => string][] = [
-    ["git url", (c) => `git+https://example.com/org/${c}/lib.git`], ["ssh", (c) => `git+ssh://git@example.com/org/${c}/lib.git`], ["file", (c) => `file:../${c}/lib`], ["tarball", (c) => `https://example.com/${c}/x/lib.tgz`],
+    ["git url", (c) => `git+https://example.com/org/${c}/lib.git`], ["ssh", (c) => `git+ssh://git@example.com/org/${c}/lib.git`], ["https with a user", (c) => `git+https://git@example.com/org/${c}/lib.git`], ["https with a query", (c) => `git+https://example.com/org/${c}/lib.git?ref=main`], ["https with a keyed fragment", (c) => `git+https://example.com/org/${c}/lib.git#path=a&b`],
+    ["file", (c) => `file:../${c}/lib`], ["tarball", (c) => `https://example.com/${c}/x/lib.tgz`],
     ...["github", "gitlab", "bitbucket"].flatMap((host): [string, (credential: string) => string][] => [[`${host} owner`, (c) => `${host}:${c}/lib`], [`${host} repo`, (c) => `${host}:acme/${c}`], [`${host} owner with a fragment`, (c) => `${host}:${c}/lib#main`]]),
   ];
 
@@ -235,8 +236,7 @@ describe("GitLab#2933 fix round 1: decoding never gives up, and a whitespace bod
       const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range }]);
       const label = `${formLabel} ${wsLabel} ${word}`;
       expect(finding, label).toBeDefined();
-      // refs GitLab#2971: with user info, a query or a keyed fragment the URL parser deletes a tab or line break before any segment is read (a pre-existing gap on main, outside this change), so only the stability rows judge that form.
-      if (!(formLabel === "ssh" && ws !== " ")) expect(JSON.stringify(finding), label).not.toContain(value);
+      expect(JSON.stringify(finding), label).not.toContain(value);
       expect(validateFindings({ ...example, findings: [finding] }).errors, label).toEqual([]);
       const once = redactDependencyRange(range);
       expect(redactDependencyRange(once), `twice ${label}`).toBe(once);
@@ -285,5 +285,92 @@ describe("GitLab#2933 fix round 1: decoding never gives up, and a whitespace bod
     }
     expect(rows).toBe(600);
     expect(unstable.slice(0, 5)).toEqual([]);
+  });
+});
+
+describe("GitLab#2971: a tab or line break the URL parser deletes never joins a credential word to its value in print", () => {
+  const TOKEN = ["to", "ken"].join("");
+  const WHITESPACE: [string, string][] = [["space", " "], ["tab", "\t"], ["carriage return", "\r"], ["line feed", "\n"], ["carriage return and line feed", "\r\n"]];
+  // Every form here is serialized from the parsed URL before a segment is judged.
+  const SERIALIZED: [string, (credential: string) => string][] = [
+    ["ssh with a user", (c) => `git+ssh://git@example.com/org/${c}/lib.git`], ["https with a query", (c) => `git+https://example.com/org/${c}/lib.git?ref=main`],
+    ["https with a user", (c) => `git+https://git@example.com/org/${c}/lib.git`], ["https with a keyed fragment", (c) => `git+https://example.com/org/${c}/lib.git#path=a&b`],
+    ["protocol-relative with a query", (c) => `//example.com/org/${c}/lib.git?ref=main`], ["an scp-style address", (c) => `git@example.com:org/${c}/lib.git`],
+    ["an organisation that holds a space", (c) => `git+https://git@example.com/my org/${c}/lib.git`],
+  ];
+  interface BrokenRow { label: string; range: string; value: string }
+  function brokenRows(seed: number, perShape: number): BrokenRow[] {
+    const next = randomness(seed);
+    return SERIALIZED.flatMap(([form, build]) => WHITESPACE.flatMap(([whitespace, ws]) => [TOKEN, ["Bear", "er"].join(""), ["pass", "word"].join("")].flatMap((word) => Array.from({ length: perShape }, (_, i) => {
+      const value = draw(next, 12 + i * 6, MIXED);
+      return { label: `${form}, ${whitespace}, ${word}`, range: build(`${word}${ws}${value}`), value };
+    }))));
+  }
+
+  it("hides distinct bodies in the finding, the HTML and the SARIF for every serialized form and whitespace character", () => {
+    const rows = brokenRows(2971, 3);
+    expect(rows).toHaveLength(SERIALIZED.length * WHITESPACE.length * 3 * 3);
+    expect(new Set(rows.map((row) => row.value)).size).toBe(rows.length);
+    const printed: string[] = [];
+    for (const { label, range, value } of rows) {
+      const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range }]);
+      expect(finding, label).toBeDefined();
+      for (const [where, text] of [["finding", JSON.stringify(finding)], ["SARIF", JSON.stringify(toSarif([finding!], { coverage: [] }))], ["HTML", buildHtml({ meta: {}, findings: [finding] } as never)]] as const) {
+        if (text.includes(value)) printed.push(`${where} ${label}`);
+      }
+      const once = redactDependencyRange(range);
+      expect(redactDependencyRange(once), `twice ${label}`).toBe(once);
+    }
+    expect(printed.slice(0, 5)).toEqual([]);
+  });
+
+  it("judges the rows in one run, in two orders, beside sources with a deleted character and no credential", () => {
+    const rows = brokenRows(29710, 1);
+    const mixed = rows.flatMap((row, i) => [row, { label: "ordinary", range: `git+ssh://git@example.com/org/ordinary${i}\t-name/lib.git`, value: "" }]);
+    for (const ordered of [mixed, [...mixed].reverse()]) {
+      const findings = checkNonRegistryDependencies(ordered.map((row, i) => ({ manifest: "package.json", name: `lib${i}`, range: row.range })));
+      const text = JSON.stringify(findings);
+      expect(ordered.filter((row) => row.value !== "" && text.includes(row.value)).map((row) => row.label).slice(0, 5)).toEqual([]);
+      for (let i = 0; i < rows.length; i++) expect(text).toContain(`/org/ordinary${i}-name/lib.git`);
+      expect(validateFindings({ ...example, findings }).errors).toEqual([]);
+    }
+  });
+
+  it("hides them from the lockfile helper, which prints the source's kind, and prints twice to the same text", () => {
+    const next = randomness(29711);
+    for (const [whitespace, ws] of WHITESPACE.slice(1)) for (const [form, build] of [...SERIALIZED.filter(([name]) => !name.startsWith("protocol-relative")), ["no user, organisation with a space", (c: string) => `git+https://example.com/my org/${c}/lib.git`] as const]) {
+      const value = draw(next, 20, MIXED);
+      const printed = lockfileSourceForReport(build(`${TOKEN}${ws}${value}`));
+      expect(printed, `${form} ${whitespace}`).toBe("a git source");
+      expect(lockfileSourceForReport(printed)).toBe(printed);
+    }
+  });
+
+  it("hides a value whose credential word the character itself splits", () => {
+    const next = randomness(29712);
+    for (const [whitespace, ws] of WHITESPACE.slice(1)) for (const build of [(c: string) => `git+https://example.com/org/${c}/lib.git`, (c: string) => `file:../${c}/lib`]) {
+      const value = draw(next, 20, MIXED);
+      const range = build(`${TOKEN.slice(0, 2)}${ws}${TOKEN.slice(2)}=${value}`);
+      for (const [helper, print] of HELPERS.filter(([name]) => name !== "mask")) expect(print(range), `${helper} ${whitespace}`).not.toContain(value);
+    }
+  });
+
+  it("judges the text before an at sign that is a file path, and reads a local address without the deleted character", () => {
+    const next = randomness(29713);
+    for (const [whitespace, ws] of WHITESPACE.slice(1)) {
+      const value = draw(next, 20, MIXED);
+      expect(redactDependencyRange(`file:///${TOKEN}${ws}${value}@example/lib?ref=main`), whitespace).not.toContain(value);
+      expect(lockfileSourceForReport(`link:${ws}//user:pw@example.com/lib`), whitespace).toBe("an absolute path outside the project");
+    }
+  });
+
+  it("prints a source with a deleted character and no credential as it printed before", () => {
+    for (const [, ws] of WHITESPACE.slice(1)) {
+      expect(redactDependencyRange(`git+ssh://git@example.com/org/${TOKEN}-buc${ws}ket/lib.git`)).toBe(`git+ssh://[redacted]@example.com/org/${TOKEN}-bucket/lib.git`);
+      expect(lockfileSourceForReport(`git+https://example.com/org/na${ws}me/lib.git`)).toBe("https://example.com/org/name/lib.git");
+      // A credential only in the parts the print drops leaves the host and path readable.
+      expect(redactDependencyRange(`git+https://${TOKEN}:value@example.com/org/na${ws}me/lib.git?${TOKEN}${ws}=value`)).toBe("git+https://[redacted]@example.com/org/name/lib.git?[redacted]");
+      expect(redactDependencyRange(`git+https://example.com/org/name/lib.git?ref=main${ws}`)).toBe("git+https://example.com/org/name/lib.git?[redacted]");
+    }
   });
 });

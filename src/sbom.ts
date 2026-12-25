@@ -155,7 +155,7 @@ const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
  * characters as a last segment and as a host label, none printed whole or in part by any helper; 0 of 382 public sources and
  * of 1105 source URLs of this repository hidden.
  */
-const TOKEN_MASK = "redacted";
+export const TOKEN_MASK = "redacted";
 const ARCHIVE_EXTENSION = /(?:\.tar\.gz|\.tar\.bz2|\.tar\.xz|\.tgz|\.tar|\.zip|\.whl|\.jar|\.gem|\.nupkg|\.crate|\.git)$/i;
 const MAX_NAME_CHARS = 128;
 const HEX_PREFIX_CHARS = 12;
@@ -315,6 +315,30 @@ function credentialInSegment(segment: string): boolean {
   return !settled || forms.some(credentialStarts);
 }
 
+// A marker an earlier strip wrote (`?[redacted]`) is no credential, so it is read in the redactor's own spelling.
+function textHoldsCredential(text: string): boolean {
+  const { forms, settled } = decodedForms(text.replace(/\[redacted\]/gi, "[REDACTED]"));
+  return !settled || forms.some(credentialStarts);
+}
+
+// User info after exactly two slashes, where every caller's URL parse drops it or refuses the source. After three it can be a `file:` path, which prints.
+const DROPPED_USER_INFO = /^((?:[a-z][a-z0-9+.\t\r\n-]*:[\t\r\n]*)?[/\\][\t\r\n]*[/\\])[^/?#\\]*@/i;
+
+/**
+ * GitLab#2971: whether a source written with a tab or line break inside it holds a credential. A URL parser deletes those characters, which glues a
+ * credential word to its value, so no check of the parsed text reads the two as an assignment. The source is judged as written, and with the
+ * characters taken out (one can also split the word itself), without the user info, query and keyed fragment, whose text is never printed. A source
+ * without such a character loses nothing to the parser and is not judged here.
+ */
+export function brokenSourceHoldsCredential(source: string): boolean {
+  const written = source.trim();
+  if (!/[\t\r\n]/.test(written)) return false;
+  const body = written.replace(DROPPED_USER_INFO, "$1").replace(/\?[^#]*/g, "");
+  const hash = body.indexOf("#");
+  const printable = hash !== -1 && /[=&]/.test(body.slice(hash)) ? body.slice(0, hash) : body;
+  return textHoldsCredential(printable) || textHoldsCredential(printable.replace(/[\t\r\n]/g, ""));
+}
+
 // The redactor's shortest fixed-prefix match is 15 characters (a five-character prefix and ten more: the chat bot and app tokens), read from its patterns in src/secret-redact.ts, so a shorter part is no key.
 const MIN_KEY_CHARS = 15;
 
@@ -437,10 +461,8 @@ export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "m
   const body = hash === -1 ? text : text.slice(0, hash);
   // GitLab#2933: prose has no segments to judge, so the shared redactor reads the whole body, where a credential word and its value stand together.
   if (/\s/.test(body)) {
-    // A marker an earlier strip wrote (`?[redacted]`) is no credential, so it is read in the redactor's own spelling.
     // Every decoded form is judged by the rule a middle segment gets (a match at a word start, or inside a word whose span is no name): a body that fails it in any form prints as one fixed mask, never as the redactor's partial output (that is no source when printed again); a body whose match sits inside an ordinary name prints as written.
-    const { forms, settled } = decodedForms(body.replace(/\[redacted\]/gi, "[REDACTED]"));
-    return settled && !forms.some(credentialStarts) ? text : `${TOKEN_MASK}${text.slice(body.length)}`;
+    return textHoldsCredential(body) ? `${TOKEN_MASK}${text.slice(body.length)}` : text;
   }
   const fragment = hash === -1 ? "" : maskFragment(text.slice(hash), nested);
   const url = /^((?:git\+)*(?:[a-z][a-z0-9+.-]*:)?)\/\/([^/?]*)([^?]*)(\?[\s\S]*)?$/i.exec(body);
@@ -475,7 +497,8 @@ const STRIP_PHRASES: ReadonlySet<string> = new Set(["no source recorded", "an ab
 function localSource(scheme: string, rest: string): string {
   const path = rest.replace(/[?#][\s\S]*$/, "");
   // `file:///abs/path` and `file://host/share` name a place outside the project, as does any rooted or home path.
-  return path.startsWith("//") || ABSOLUTE_PATH.test(path) ? "an absolute path outside the project" : `${scheme}:${path}`;
+  // The printed text loses a tab or line break, so the place is read without one (GitLab#2971).
+  return ABSOLUTE_PATH.test(path.replace(/[\t\r\n]/g, "")) ? "an absolute path outside the project" : `${scheme}:${path}`;
 }
 
 function sourceKind(raw: string): string {
@@ -497,6 +520,7 @@ function sourceKind(raw: string): string {
 export function lockfileSourceForReport(source: string | undefined): string {
   if (source === undefined || source.trim() === "") return "no source recorded";
   if (STRIP_PHRASES.has(source.trim())) return source.trim();
+  if (!ABSOLUTE_PATH.test(source.trim()) && brokenSourceHoldsCredential(source)) return sourceKind(source.trim());
   const stripped = structurallyStripped(source.trim());
   // The fragment is already known to be a commit hash or a semver range, which redactSecrets would read as a token.
   const hash = stripped.indexOf("#");
