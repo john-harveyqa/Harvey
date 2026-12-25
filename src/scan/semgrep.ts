@@ -74,6 +74,7 @@ import { finalStageCommands } from "./dockerfile-stages.js";
 import { canonicalizeSemgrepTime, SEMGREP_TIMEOUT_POLICY, SemgrepTimeoutTelemetryError, type SemgrepFixpointTimeout } from "./semgrep-time.js";
 import type { CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 import type { PathAlias } from "../detectors/app-router.js";
+import type { ProducedFinding } from "./source-excerpt.js";
 
 
 // The whole custom-rule directory is loaded as one --config; each security batch adds its own
@@ -437,7 +438,7 @@ export interface SemgrepResult {
   path: string;
   // GitLab #1708: Harvey-side evidence attached AFTER the scan by src/scan/semgrep-evidence.ts. Never part of
   // Semgrep's own envelope, so the strict raw-output boundary does not see it.
-  harvey?: { taintTrace?: TaintTrace; sourceSnippet?: SourceSnippet };
+  harvey?: { taintTrace?: TaintTrace; sourceSnippet?: SourceSnippet; credentialEndLine?: number };
   // col/offset (#1517): foldSubsumedResults keys on the matched span, not the line. offset is a
   // UTF-8 byte offset into the file.
   start?: { line?: number; col?: number; offset?: number };
@@ -897,10 +898,11 @@ export function parseSemgrepFindings(output: SemgrepOutput, graph?: ShippingGrap
       owasp: strList(meta?.owasp),
       references,
     });
-    const withEvidence: Finding = {
+    const withEvidence: ProducedFinding = {
       ...finding,
       ...(r.harvey?.taintTrace ? { taintTrace: r.harvey.taintTrace } : {}),
       ...(r.harvey?.sourceSnippet ? { sourceSnippet: r.harvey.sourceSnippet } : {}),
+      ...(r.harvey?.credentialEndLine ? { credentialEndLine: r.harvey.credentialEndLine } : {}),
     };
     return absorbedHere ? { ...withEvidence, absorbed: absorbedHere } : withEvidence;
   });

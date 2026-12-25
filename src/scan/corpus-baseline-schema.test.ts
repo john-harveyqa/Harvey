@@ -1,35 +1,20 @@
-// GitLab #1119. Two things are held here, and they fail in different directions.
+// GitLab #1119, #2078. Two things are held here, and they fail in different directions.
 //
-// (1) PARITY. The per-target baseline files must state exactly what the scorer's constants state,
-//     row for row, and score identically through the real scorers. This is the proof that has to
-//     stand before the constants can be removed; it fails the day one side is edited alone.
+// (1) ONE COPY. The corpus external-corpus.ts exports is built from the per-target baseline files
+//     and from nothing else: every row, note, target record, free-tier expectation and floor-claim
+//     disposition a scorer reads is the file's, and the registry source holds none of them.
 // (2) FAIL CLOSED. A baseline file that is empty, malformed, misnamed, stale against its pin, or
 //     carries a key, a module or a type the schema does not define must refuse to load. Each
 //     control writes a physical file and reads it through the production loader, because a
 //     baseline that quietly fails to load is a module that quietly stops being scored.
+//     external-corpus-load.test.ts holds the same refusals on the corpus's own import path.
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { M4_DIVERGED_TAXONOMY } from "../diverged-clones.js";
-import type { Finding, Severity } from "../findings.js";
-import type { QuickScanReport } from "../quick-scan.js";
-import {
-  EXTERNAL_CORPUS,
-  FLOOR_CLAIM_TRIAGE,
-  floorClaimingNotes,
-  fpFloorViolations,
-  FREE_TIER_EXPECTATIONS,
-  isMutationBaseline,
-  revalidateNotRunReasons,
-  scoreExternalBaseline,
-  scoreFreeTierExpectation,
-  scoreMutationBaseline,
-  type ExternalTarget,
-} from "./external-corpus.js";
-import { baselineFileFromConstants, corpusBaselineParity, serializeCorpusBaselineFile } from "./corpus-baseline-parity.js";
-import { CORPUS_BASELINE_DIR, CORPUS_MODULE_KEYS, loadCorpusBaselines, parseCorpusBaselineFile, renderCorpusBaselineTable, scorerModules, type CorpusBaselineFile } from "./corpus-baseline-schema.js";
+import { EXTERNAL_CORPUS, FLOOR_CLAIM_TRIAGE, floorClaimingNotes, fpFloorViolations, FREE_TIER_EXPECTATIONS } from "./external-corpus.js";
+import { CORPUS_MODULE_KEYS, loadCorpusBaselines, renderCorpusBaselineTable, scorerModules, type CorpusBaselineFile } from "./corpus-baseline-schema.js";
 
 // The real files are loaded with the future-date check on, as `corpus-baselines.ts check` loads
 // them: the latest date that has begun anywhere, so a row measured today in any timezone passes.
@@ -57,246 +42,82 @@ function firstRow<K extends Entry["kind"]>(from: ReadonlyMap<string, CorpusBasel
   }
   throw new Error(`the corpus holds no ${kind} row this test could edit`);
 }
-const constantRows = EXTERNAL_CORPUS.reduce((sum, target) => sum + Object.keys(target.modules).length, 0);
 
-describe("the baseline files state what the scorer's constants state", () => {
-  it("loads one file per registered target and every row the constants hold, with zero differences", () => {
-    const report = corpusBaselineParity(files);
-    expect(report.differences).toEqual([]);
-    expect(report.targets).toBe(EXTERNAL_CORPUS.length);
-    expect(report.rows).toBe(constantRows);
-    // More values than rows, or the comparison only looked at whether rows exist.
-    expect(report.values).toBeGreaterThan(constantRows * 3);
-    expect(constantRows).toBeGreaterThan(100);
+describe("the exported corpus is the baseline files and nothing else", () => {
+  it("gives every target the rows, notes and record of its file, in the schema's module order", () => {
+    let rows = 0;
+    for (const target of EXTERNAL_CORPUS) {
+      const file = fileOf(target.slug);
+      expect(target.modules, target.slug).toEqual(scorerModules(file));
+      expect(Object.keys(target.modules), target.slug).toEqual(CORPUS_MODULE_KEYS.filter((module) => file.modules[module]));
+      expect({ repo: target.repo, commit: target.commit }, target.slug).toEqual(file.pin);
+      const { license, provenance, provenanceNote, securityVerdict, disclosureIssue } = target;
+      expect(JSON.parse(JSON.stringify({ license, provenance, provenanceNote, securityVerdict, disclosureIssue })), target.slug).toEqual(file.target);
+      rows += Object.keys(target.modules).length;
+    }
+    expect(EXTERNAL_CORPUS.map((target) => target.slug)).toEqual([...files.keys()]);
+    expect(rows).toBeGreaterThan(100);
   });
 
-  it("lists the orderings that differ, which are the movements to read before the constants are removed", () => {
-    // Pinned on purpose: a third entry is a new movement nobody has read yet. Remove one only by
-    // making the two sides agree.
-    expect(corpusBaselineParity(files).reordered.map((line) => line.slice(0, line.indexOf(":")))).toEqual(["tanstack-com", "free-tier expectations"]);
-    expect(corpusBaselineParity(files).reordered[0]).toContain("the constants list M1-boundary, M4, M4-diverged, M5-knip, M5-slop, M6-indicator, M7, M8-intent, M8, M9, M10; the files list M1-boundary, M4, M4-diverged, M5-knip, M5-slop, M6-indicator, M7, M8, M8-intent, M9, M10");
-  });
-
-  it("names the row and the field when one number, one note, one flag or one reason differs", () => {
-    const edited = copies();
-    const count = firstRow(edited, "finding-count", (entry) => !entry.fpFloor);
-    count.entry.total += 1;
-    count.entry.note = `${count.entry.note} Edited.`;
-    const floor = firstRow(edited, "finding-count", (entry) => entry.fpFloor === true);
-    delete floor.entry.fpFloor;
-    const notRun = firstRow(edited, "not-assessed");
-    notRun.entry.falsifier = "true";
-    const relicensed = [...edited.values()][0]!;
-    relicensed.target.license = `${relicensed.target.license}, edited`;
-    // Exactly these five, each named by row and field, and nothing else.
-    expect(corpusBaselineParity(edited).differences.map((line) => line.slice(0, line.indexOf(": "))).sort()).toEqual([
-      `${count.slug}:${count.module}.total`,
-      `${count.slug}:${count.module}.note`,
-      `${floor.slug}:${floor.module}.fpFloor`,
-      `${notRun.slug}:${notRun.module}.falsifier`,
-      `${relicensed.slug} target.license`,
-    ].sort());
-  });
-
-  it("reports a row, a target, a free-tier expectation or a floor-claim disposition that only one side has", () => {
-    const edited = copies();
-    const row = firstRow(edited, "finding-count", (entry) => entry.floorClaimDisposition === undefined);
-    delete edited.get(row.slug)!.modules[row.module];
-    const withFreeTier = [...edited.values()].find((file) => file.freeTier)!;
-    delete withFreeTier.freeTier;
-    const claimed = firstRow(edited, "finding-count", (entry) => entry.floorClaimDisposition !== undefined);
-    delete claimed.entry.floorClaimDisposition;
-    const dropped = [...edited.keys()].find((slug) => ![row.slug, withFreeTier.slug, claimed.slug].includes(slug))!;
-    edited.delete(dropped);
-    edited.set("unlisted", copy([...files.values()][0]!));
-    const differences = corpusBaselineParity(edited).differences;
-    expect(differences.some((line) => line.startsWith(`${row.slug}:${row.module}.counted: `) && line.endsWith("data nothing"))).toBe(true);
-    expect(differences.some((line) => line.startsWith(`${withFreeTier.slug} freeTier.mustNotScoreF: `))).toBe(true);
-    expect(differences.some((line) => line.startsWith(`${claimed.slug}:${claimed.module} floor-claim disposition: `))).toBe(true);
-    expect(differences).toContain(`${dropped}: no baseline file`);
-    expect(differences).toContain("unlisted: a baseline file for a target the constants do not list");
-  });
-
-  it("carries every free-tier expectation and every floor-claim disposition, so neither can be left behind", () => {
-    const withFreeTier = [...files.values()].filter((file) => file.freeTier).map((file) => file.slug).sort();
-    expect(withFreeTier).toEqual(FREE_TIER_EXPECTATIONS.map((expectation) => expectation.slug).sort());
+  it("builds the free-tier expectations and the floor-claim dispositions from the files, in registry order", () => {
+    const withFreeTier = [...files.values()].filter((file) => file.freeTier);
+    expect(FREE_TIER_EXPECTATIONS).toEqual(withFreeTier.map((file) => ({ slug: file.slug, ...file.freeTier })));
+    expect(withFreeTier.length).toBeGreaterThan(0);
     const dispositions = [...files.values()].flatMap((file) => CORPUS_MODULE_KEYS.flatMap((module) => {
       const entry = file.modules[module];
-      return entry?.kind === "finding-count" && entry.floorClaimDisposition ? [`${file.slug}:${module}`] : [];
+      return entry?.kind === "finding-count" && entry.floorClaimDisposition ? [{ key: `${file.slug}:${module}`, disposition: entry.floorClaimDisposition }] : [];
     }));
-    expect(dispositions.sort()).toEqual(FLOOR_CLAIM_TRIAGE.map((triage) => triage.key).sort());
+    expect(FLOOR_CLAIM_TRIAGE).toEqual(dispositions);
     expect(dispositions.length).toBeGreaterThan(0);
   });
-});
 
-function finding(taxonomy: string, severity: Severity = "High"): Finding {
-  return { id: "X", title: "", severity, confidence: "Confirmed", category: "", taxonomy, location: "app/page.tsx:1", status: "Open", evidence: "", impact: "", fix: "", value: 3, ease: 3, safety: 3, mechanical: true };
-}
-
-// One finding per module, so every count baseline is scored against a real, non-zero observation.
-const ONE_PER_MODULE: Finding[] = [
-  "M1 — Server Action missing authorization check", "M4 — Duplication", M4_DIVERGED_TAXONOMY, "M5 — Slop / dead code", "M5 — Else after return",
-  "M6 — Indicator: cookie parsing", "M7 — Nested-loop join", "M8 — No automated test suite", "M8 — Call-count-only test", "M9 — Accidental dynamic rendering", "M10 — Data classification",
-].map((taxonomy) => finding(taxonomy));
-
-const fromData = (target: ExternalTarget): ExternalTarget => ({ ...target, modules: scorerModules(fileOf(target.slug)) });
-const byModule = <T extends { module: string }>(rows: T[]): T[] => [...rows].sort((a, b) => a.module.localeCompare(b.module));
-
-describe("the real scorers score the files exactly as they score the constants", () => {
-  it("scoreExternalBaseline and revalidateNotRunReasons produce the same rows for every target", () => {
-    let scored = 0;
-    let revalidated = 0;
-    for (const target of EXTERNAL_CORPUS) {
-      for (const findings of [[], ONE_PER_MODULE]) {
-        const constants = scoreExternalBaseline(target, findings);
-        expect(byModule(scoreExternalBaseline(fromData(target), findings))).toEqual(byModule(constants));
-        scored += constants.length;
-        const stale = revalidateNotRunReasons(target, findings);
-        expect(byModule(revalidateNotRunReasons(fromData(target), findings))).toEqual(byModule(stale));
-        revalidated += stale.length;
+  // The failing direction of "no second copy": paste one row's note, one licence or one free-tier
+  // reason back into the registry source and this names it. Only values long enough to be specific
+  // to one row are searched for (a licence such as "MIT" is a word any comment may use).
+  it("leaves no baseline value, note or target record in the registry source", () => {
+    const source = readFileSync(new URL("./external-corpus.ts", import.meta.url), "utf8");
+    const embedded: string[] = [];
+    let searched = 0;
+    const absent = (where: string, value: string | undefined): void => {
+      if (value === undefined || value.length < 30) return;
+      searched++;
+      // As a TypeScript string literal would hold it, and as JSON holds it.
+      if (source.includes(value.slice(0, 60)) || source.includes(JSON.stringify(value).slice(1, 61))) embedded.push(where);
+    };
+    for (const file of files.values()) {
+      absent(`${file.slug} license`, file.target.license);
+      absent(`${file.slug} provenanceNote`, file.target.provenanceNote);
+      absent(`${file.slug} securityVerdict`, file.target.securityVerdict);
+      absent(`${file.slug} freeTier.why`, file.freeTier?.why);
+      for (const module of CORPUS_MODULE_KEYS) {
+        const entry = file.modules[module];
+        if (!entry) continue;
+        if (entry.kind === "not-assessed") absent(`${file.slug}:${module} reason`, entry.reason);
+        else absent(`${file.slug}:${module} note`, entry.note);
+        if (entry.kind === "finding-count") absent(`${file.slug}:${module} floorClaimDisposition`, entry.floorClaimDisposition);
       }
     }
-    // Every count baseline was scored twice, and every not-run module was caught producing a finding once.
-    const counts = EXTERNAL_CORPUS.flatMap((target) => Object.values(target.modules)).filter((row) => "counted" in row).length;
-    expect(scored).toBe(counts * 2);
-    expect(revalidated).toBe(constantRows - counts - EXTERNAL_CORPUS.filter((target) => isMutationBaseline(target.modules.M8)).length);
-    expect(revalidated).toBeGreaterThan(0);
-  });
-
-  it("scoreMutationBaseline prints the same claim for a reproduced run and for a drifted one", () => {
-    let scored = 0;
-    for (const target of EXTERNAL_CORPUS) {
-      const constant = target.modules.M8;
-      if (!isMutationBaseline(constant)) continue;
-      const data = fromData(target).modules.M8;
-      if (!isMutationBaseline(data)) throw new Error(`${target.slug}: the file's M8 is not a mutation baseline`);
-      for (const actual of [constant, { ...constant, killed: constant.killed + 3 }]) {
-        expect(scoreMutationBaseline(target.slug, data, actual)).toEqual(scoreMutationBaseline(target.slug, constant, actual));
-        scored++;
-      }
+    expect(embedded).toEqual([]);
+    expect(searched).toBeGreaterThan(150);
+    // The shapes a baseline literal is written in: a `modules` property, a count or a score.
+    for (const shape of [/^\s*modules:\s*\{/m, /\bcounted:\s*\d/, /\bmutationScore:\s*\d/, /^\s*(license|provenance|provenanceNote|securityVerdict|disclosureIssue):\s/m]) {
+      expect(source, String(shape)).not.toMatch(shape);
     }
-    expect(scored).toBeGreaterThan(0);
   });
 
-  it("the floor policy reads the same floors, and none is saturated", () => {
-    const data = EXTERNAL_CORPUS.map(fromData);
+  it("the floor policy reads the loaded floors, and none is saturated", () => {
     const key = (claim: { slug: string; module: string; counted: number }): string => `${claim.slug}:${claim.module}=${claim.counted}`;
-    expect(floorClaimingNotes(data).map(key).sort()).toEqual(floorClaimingNotes().map(key).sort());
-    expect(floorClaimingNotes(data).length).toBeGreaterThan(0);
+    const claims = floorClaimingNotes();
+    expect(claims.length).toBeGreaterThan(0);
     // GitLab #1068's adjudication left no declared floor carrying a graded row. A saturated floor is
     // not a state the files may rest in: this is the check that would name it.
-    expect(fpFloorViolations(data)).toEqual([]);
-    const flagged = data.flatMap((target) => Object.values(target.modules)).filter((row) => "fpFloor" in row && row.fpFloor).length;
-    expect(flagged).toBe(EXTERNAL_CORPUS.flatMap((target) => Object.values(target.modules)).filter((row) => "fpFloor" in row && row.fpFloor).length);
-    expect(flagged).toBeGreaterThan(0);
-  });
-
-  it("scoreFreeTierExpectation scores the same rows from a file's expectation", () => {
-    const loudF = { grade: "F", score: 10, total: 1, findings: [finding("M1 — Broken access control")], indicators: [], informational: [] } as unknown as QuickScanReport;
-    const quietA = { grade: "A", score: 97, total: 0, findings: [], indicators: [], informational: [] } as unknown as QuickScanReport;
-    for (const expectation of FREE_TIER_EXPECTATIONS) {
-      const data = { slug: expectation.slug, ...fileOf(expectation.slug).freeTier! };
-      for (const report of [loudF, quietA]) expect(scoreFreeTierExpectation(data, report)).toEqual(scoreFreeTierExpectation(expectation, report));
-    }
-  });
-});
-
-describe("the files are exactly what the constants generate", () => {
-  it("regenerating every file from the constants reproduces its committed bytes", () => {
-    for (const target of EXTERNAL_CORPUS) {
-      const regenerated = serializeCorpusBaselineFile(baselineFileFromConstants(target, fileOf(target.slug), () => undefined));
-      expect(regenerated, target.slug).toBe(readFileSync(join(CORPUS_BASELINE_DIR, `${target.slug}.json`), "utf8"));
-    }
-  });
-
-  it("refuses to carry an old measurement date onto a number that moved", () => {
-    // The file on record says one number is different from what the constants now say: that row moved.
-    const previous = copies();
-    const moved = firstRow(previous, "finding-count");
-    moved.entry.total += 1;
-    const target = EXTERNAL_CORPUS.find((candidate) => candidate.slug === moved.slug)!;
-    expect(() => baselineFileFromConstants(target, previous.get(moved.slug), () => undefined)).toThrow(`${moved.slug}:${moved.module} (its numbers moved)`);
-    const dated = baselineFileFromConstants(target, previous.get(moved.slug), () => "2026-11-21").modules;
-    expect(dated[moved.module]).toMatchObject({ measuredOn: "2026-11-21" });
-    // Every row that did not move keeps the date it already had.
-    let kept = 0;
-    for (const module of CORPUS_MODULE_KEYS) {
-      const before = fileOf(moved.slug).modules[module];
-      if (module === moved.module || !before || before.kind === "not-assessed") continue;
-      expect(dated[module], module).toMatchObject({ measuredOn: before.measuredOn });
-      kept++;
-    }
-    expect(kept).toBeGreaterThan(0);
-  });
-});
-
-// GitLab #1119, MR 284 finding 284-R1-1: `sync` carried a row's old date whenever its numbers were
-// unchanged, whatever else about the row had changed. A date is the claim "the run on this day, against
-// this tree, produced this note": the pin and the note are part of that claim as much as the numbers are.
-describe("sync keeps a row's measurement date only while nothing the date vouches for has changed", () => {
-  const today = "2026-11-21";
-  const measuredOnDay = "2026-11-20";
-  const assessed = (file: CorpusBaselineFile): Module[] => CORPUS_MODULE_KEYS.filter((module) => file.modules[module] !== undefined && file.modules[module]!.kind !== "not-assessed");
-  // A row with a stated date other than the one these tests give, so a kept date and a given one differ.
-  const subject = firstRow(files, "finding-count", (entry) => typeof entry.measuredOn === "string" && entry.measuredOn !== measuredOnDay);
-  const target = EXTERNAL_CORPUS.find((candidate) => candidate.slug === subject.slug)!;
-  const previous = fileOf(subject.slug);
-  const withNote = (note: string): ExternalTarget => ({ ...target, modules: { ...target.modules, [subject.module]: { ...target.modules[subject.module], note } } }) as ExternalTarget;
-  const parsed = (file: CorpusBaselineFile): CorpusBaselineFile => parseCorpusBaselineFile(serializeCorpusBaselineFile(file), `${subject.slug}.json`, today);
-
-  it("refuses a pin bump with unchanged numbers when no date is given, and names every row", () => {
-    const bumped: ExternalTarget = { ...target, commit: "e".repeat(40) };
-    const rows = assessed(previous);
-    expect(rows.length).toBeGreaterThan(1);
-    let thrown = "";
-    try {
-      baselineFileFromConstants(bumped, previous, () => undefined);
-    } catch (error) {
-      thrown = (error as Error).message;
-    }
-    for (const module of rows) expect(thrown, module).toContain(`${subject.slug}:${module} (the target's pin changed)`);
-  });
-
-  it("stamps the given date on every row of a pin bump whose notes state it", () => {
-    const bumped = {
-      ...target,
-      commit: "e".repeat(40),
-      modules: Object.fromEntries(Object.entries(target.modules).map(([module, row]) => [module, "note" in row ? { ...row, note: `${row.note} Re-measured ${measuredOnDay} at the new pin.` } : row])),
-    } as ExternalTarget;
-    const dated = parsed(baselineFileFromConstants(bumped, previous, () => measuredOnDay));
-    for (const module of assessed(previous)) expect(dated.modules[module], module).toMatchObject({ measuredOn: measuredOnDay });
-    expect(dated.pin.commit).toBe("e".repeat(40));
-  });
-
-  it("takes the given date for a re-confirmed row whose note gains a new date, and asks for one", () => {
-    const reconfirmed = withNote(`${(target.modules[subject.module] as { note: string }).note} RE-MEASURED ${measuredOnDay}, unchanged.`);
-    expect(() => baselineFileFromConstants(reconfirmed, previous, () => undefined)).toThrow(`${subject.slug}:${subject.module} (its note changed)`);
-    expect(parsed(baselineFileFromConstants(reconfirmed, previous, () => measuredOnDay)).modules[subject.module]).toMatchObject({ measuredOn: measuredOnDay });
-  });
-
-  it("lets a given date replace an old one that a rewritten note no longer states", () => {
-    const rewritten = withNote(`RE-MEASURED ${measuredOnDay}, same value.`);
-    const out = baselineFileFromConstants(rewritten, previous, () => measuredOnDay);
-    expect(out.modules[subject.module]).toMatchObject({ measuredOn: measuredOnDay });
-    expect(parsed(out).modules[subject.module]).toMatchObject({ measuredOn: measuredOnDay });
-  });
-
-  it("keeps the date of every row whose pin, numbers and note are unchanged, and asks only about the one that changed", () => {
-    const asked: string[] = [];
-    const out = baselineFileFromConstants(withNote(`RE-MEASURED ${measuredOnDay}, same value.`), previous, (module) => {
-      asked.push(module);
-      return measuredOnDay;
-    });
-    expect(asked).toEqual([subject.module]);
-    let kept = 0;
-    for (const module of assessed(previous)) {
-      if (module === subject.module) continue;
-      expect(out.modules[module], module).toMatchObject({ measuredOn: (previous.modules[module] as { measuredOn: unknown }).measuredOn });
-      kept++;
-    }
-    expect(kept).toBeGreaterThan(0);
-    // Nothing touched: the whole file comes back with no date asked for at all.
-    expect(serializeCorpusBaselineFile(baselineFileFromConstants(target, previous, () => { throw new Error("no date should be asked for"); }))).toBe(readFileSync(join(CORPUS_BASELINE_DIR, `${subject.slug}.json`), "utf8"));
+    expect(fpFloorViolations()).toEqual([]);
+    const saturated = copies();
+    const floor = firstRow(saturated, "finding-count", (entry) => entry.fpFloor === true);
+    floor.entry.counted = 1;
+    floor.entry.total = Math.max(1, floor.entry.total);
+    const edited = EXTERNAL_CORPUS.map((target) => ({ ...target, modules: scorerModules(saturated.get(target.slug)!) }));
+    expect(fpFloorViolations(edited).map(key)).toEqual([`${floor.slug}:${floor.module}=1`]);
   });
 });
 
@@ -515,33 +336,5 @@ describe("a baseline file loads only when the schema and the registry both accep
     expect(() => acme((file) => { file.modules.M8 = { ...mutation(file), tolerance: 0 }; }, withM8)).toThrow("modules.M8.tolerance: expected a positive integer");
     expect(() => acme((file) => { file.modules.M8 = { ...mutation(file), coveredScope: [] }; }, withM8)).toThrow("modules.M8.coveredScope: expected a non-empty list of files");
     expect(() => acme((file) => { Object.assign(file.modules.M4, { counted: 0, fpFloor: true, floorClaimDisposition: "retired" }); })).toThrow("modules.M4.floorClaimDisposition: a flagged floor is not an unflagged floor claim");
-  });
-});
-
-// GitLab #2872: with every registered target carrying a row for every module (tanstack-com's M10 became a
-// not-assessed row under GitLab #2079), no real target reaches the branches below; only a constants set
-// with a hole or a stray entry does. The constants parameter is the production seam, and these rows give it those shapes.
-describe("the parity comparison and the file generator on constants that have a hole or a stray entry", () => {
-  it("skips a module the constants do not list, so the generated file carries no row for it", () => {
-    const subject = firstRow(files, "finding-count");
-    const target = EXTERNAL_CORPUS.find((candidate) => candidate.slug === subject.slug)!;
-    const rest = Object.fromEntries(Object.entries(target.modules).filter(([module]) => module !== subject.module));
-    const holed = { ...target, modules: rest } as ExternalTarget;
-    const generated = baselineFileFromConstants(holed, undefined, () => "2026-11-21");
-    expect(Object.keys(generated.modules)).not.toContain(subject.module);
-    expect(Object.keys(generated.modules)).toHaveLength(Object.keys(rest).length);
-    expect(Object.keys(baselineFileFromConstants(target, undefined, () => "2026-11-21").modules)).toContain(subject.module);
-  });
-
-  it("names a free-tier expectation with no file and a floor-claim disposition for a row the constants do not list", () => {
-    const constants = {
-      corpus: EXTERNAL_CORPUS,
-      freeTier: [...FREE_TIER_EXPECTATIONS, { ...FREE_TIER_EXPECTATIONS[0]!, slug: "no-such-target" }],
-      floorTriage: [...FLOOR_CLAIM_TRIAGE, { key: "no-such-target:M4", disposition: "kept" }],
-    };
-    const { differences } = corpusBaselineParity(files, constants);
-    expect(differences).toContain("no-such-target: a free-tier expectation with no baseline file to hold it");
-    expect(differences).toContain("no-such-target:M4: a floor-claim disposition for a row the constants do not list");
-    expect(corpusBaselineParity(files).differences).toEqual([]);
   });
 });

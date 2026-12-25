@@ -191,7 +191,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       // GitLab #1708: the snippet and taint trace are read from the target once per distinct result, so the
       // verify-mode second pass does not re-run Semgrep for the same matches.
       const annotated = new Map<string, ReturnType<typeof annotateSemgrepResults>[number]>();
-      const resultKey = (result: { check_id: string; path: string; start?: { line?: number; col?: number } }): string => [result.check_id, result.path, result.start?.line, result.start?.col].join("\0");
+      const resultKey = (result: { check_id: string; path: string; start?: { line?: number; col?: number }; end?: { line?: number; col?: number } }): string => [result.check_id, result.path, result.start?.line, result.start?.col, result.end?.line, result.end?.col].join("\0");
       const annotate = (results: Parameters<typeof annotateSemgrepResults>[1]): ReturnType<typeof annotateSemgrepResults> => {
         const missing = results.filter((result) => !annotated.has(resultKey(result)));
         annotateSemgrepResults(scanDir, missing, monolithicConfigs).forEach((result, index) => annotated.set(resultKey(missing[index]!), result));
