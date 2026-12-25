@@ -1113,7 +1113,7 @@ const jscpdGaps: ScanGap[] = [];
 const knipReports: KnipReport[] = [];
 const knipGaps: ScanGap[] = knipWorkspaceDiscoveryFailures.map((reason) => ({ scope: "(repo root)", reason }));
 for (const gap of sourceInventory.unresolvedConfigurations) {
-  const reason = `${gap.path}: ${gap.reason}`;
+  const reason = `${gap.label ?? gap.path}: ${gap.reason}`;
   jscpdGaps.push({ scope: "(whole repo product inventory)", reason });
 }
 const knipUncertainScopes: ScanGap[] = [];
@@ -1409,7 +1409,7 @@ const zeroSourceDisposition = eligibleFileCount === 0 ? {
   status: "not-assessed" as const,
   reason: [
     "quality-scan read no eligible JavaScript/TypeScript product sources; its source passes were not assessed.",
-    ...sourceInventory.unresolvedConfigurations.map((gap) => `${gap.path}: ${gap.reason}`),
+    ...sourceInventory.unresolvedConfigurations.map((gap) => `${gap.label ?? gap.path}: ${gap.reason}`),
   ].join(" "),
   provenance: "MEASURED: quality-scan completed its in-process product-source walk with 0 admitted files after applying the target source inventory.",
   falsifier: "Rerun quality-scan --scope-out after adding an admitted product source or repairing the disclosed source boundary; a nonempty observed path digest invalidates this zero-source disposition.",
@@ -1530,7 +1530,7 @@ const findings: Finding[] = [
   ...checkUnreadablePaths([...unreadablePaths], "M4-UNREAD-00", {
     evidenceLead: "quality-scan reads the target in place. These folders could not be listed or these files read (access was refused, or a path is longer than the system allows), so its source passes (M4 duplication, M5 dead code) did not read the files beneath them or the files named:",
     impact: "No product source beneath these folders, nor in these files, was compared for duplication or checked for dead code, so an absence of M4 or M5 findings in them is not assessed, not clean. quality-scan read every other folder it could list.",
-  }),
+  }, targetDir),
   ...(jscpdScopeDisclosure ? [jscpdScopeDisclosure] : []),
   ...(jscpdSettingsDisclosure ? [jscpdSettingsDisclosure] : []),
   ...(knipReport

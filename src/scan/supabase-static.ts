@@ -34,10 +34,11 @@ import { gateOnAuthMethod, type AuthMethods } from "./supabase-config.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
 import { blankBlockComments, squeezeBlanks } from "./sql-linear.js";
 import { bypassRlsRoles, executeGrantLookup, quoteIdentifier, storageBucketInserts } from "./supabase-sql-statements.js";
+import { withheldName } from "../withheld-names.js";
 
 // What the SQL checks read: a directory they list themselves (a direct caller with no scan context),
 // or a mechanical scan context's admitted files (GitLab #2116).
-type SqlTarget = string | AdmittedFiles;
+type SqlTarget = string | (AdmittedFiles & { readonly namingRoot?: string });
 
 // #611 — the schema qualifier is OPTIONAL. A no-code Table-Editor export (Lovable/Bolt/v0) emits
 // bare `create table workspaces` — public is the implicit default schema — so requiring the literal
@@ -1370,10 +1371,13 @@ export function checkUnreadSqlSurfaces(target: SqlTarget): Finding[] {
   }
   const supported = [...(byPlacement.get("supabase-migration") ?? []), ...(byPlacement.get("schema-snapshot") ?? [])];
   const policyParse = parseLivePolicies(supported.map((file) => ({ file, sql: readSql(file) })));
-  const failures = policyParse.unparsed.map((row) => `${row.file}:${row.line} (${row.reason})`);
+  // GitLab #3532: a file whose name reads as a credential is counted and placed, not named.
+  const root = typeof target === "string" ? target : target.namingRoot ?? "";
+  const shownName = (file: string): string => withheldName(root, file);
+  const failures = policyParse.unparsed.map((row) => `${shownName(row.file)}:${row.line} (${row.reason})`);
 
   const NAMED = 8;
-  const shown = unread.slice(0, NAMED).join(", ");
+    const shown = unread.slice(0, NAMED).map(shownName).join(", ");
   const rest = unread.length > NAMED ? `, and ${unread.length - NAMED} more` : "";
   return [
     {

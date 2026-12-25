@@ -232,15 +232,17 @@ describe("readRepoLayout withholds a refused or aliased name that looks like a c
     symlinkSync(outside, join(dir, SECRET));
     named(dir);
     const refused = readRepoLayout(dir).refusedSources!;
-    expect(refused.filter((text) => text.startsWith(`${WITHHELD} (present, a link`))).toHaveLength(2);
-    expect(refused.filter((text) => text.startsWith(`${WITHHELD}/ (present, a link`))).toHaveLength(1);
+    // GitLab #3515: three such names in one folder are numbered, so each row says which.
+    const numbered = (n: number): string => `${WITHHELD.slice(0, -1)}, number ${n} of 3 such names in its folder, in name order)`;
+    expect([1, 2, 3].filter((n) => refused.some((text) => text.startsWith(`${numbered(n)} (present, a link`) || text.startsWith(`${numbered(n)}/ (present, a link`)))).toEqual([1, 2, 3]);
+    expect(refused).toHaveLength(3);
   });
 
   it("a migration file that leaves the tree, and the folder it takes with it", () => {
     const { dir, outside } = tree();
     mkdirSync(join(dir, SECRET, "supabase", "migrations"), { recursive: true });
     symlinkSync(join(outside, "s.sql"), join(dir, SECRET, "supabase", "migrations", `${SECRET}.sql`));
-    expect(named(dir)).toContain(`${WITHHELD} (present, a link that leaves the audited tree, not read, so ${WITHHELD}/ was not applied`);
+    expect(named(dir)).toContain(`${WITHHELD}/supabase/migrations/${WITHHELD} (present, a link that leaves the audited tree, not read, so ${WITHHELD}/supabase/migrations/ was not applied`);
   });
 
   it("a second path to one project", () => {

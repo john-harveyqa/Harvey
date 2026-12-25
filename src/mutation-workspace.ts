@@ -6,6 +6,7 @@ import { productSourceInventoryForTarget, readStaticConfigObject } from "./sourc
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
 import { detectTestRunner, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope } from "./mutation-scan.js";
 import type { Finding } from "./findings.js";
+import { withheldName } from "./withheld-names.js";
 
 const sourcePattern = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 const testPattern = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:__tests__|test|tests)\/)/;
@@ -70,27 +71,28 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   const inventory = discoverWorkspaceInventory(root);
   const sourceInventory = productSourceInventoryForTarget(root);
   const gaps = inventory.observations.filter(row => row.kind !== "excluded").map(row => JSON.stringify(row));
-  gaps.push(...sourceInventory.unresolvedConfigurations.map(row => `${row.path}: ${row.reason}`));
+  gaps.push(...sourceInventory.unresolvedConfigurations.map(row => `${row.label ?? row.path}: ${row.reason}`));
   const files: MutationWorkspacePlan["files"] = [];
+  const named = (path: string): string => withheldName(root, posix(path));
   const visited = new Set<string>();
   const walk = (directory: string): void => {
     let physical: string;
-    try { physical = realpathSync.native(directory); } catch { gaps.push(`Unreadable source directory: ${posix(relative(root, directory))}`); return; }
-    if (!within(root, physical) || visited.has(physical)) { gaps.push(`Unresolved source directory alias: ${posix(relative(root, directory))}`); return; }
+    try { physical = realpathSync.native(directory); } catch { gaps.push(`Unreadable source directory: ${named(relative(root, directory))}`); return; }
+    if (!within(root, physical) || visited.has(physical)) { gaps.push(`Unresolved source directory alias: ${named(relative(root, directory))}`); return; }
     visited.add(physical);
     let entries: ReturnType<typeof readEntriesSafe>;
-    try { entries = readEntriesSafe(directory); } catch { gaps.push(`Unreadable source directory: ${posix(relative(root, directory))}`); return; }
-    gaps.push(...entries.dangling.map(name => `Unresolved source link: ${posix(relative(root, join(directory, name)))}`));
+    try { entries = readEntriesSafe(directory); } catch { gaps.push(`Unreadable source directory: ${named(relative(root, directory))}`); return; }
+    gaps.push(...entries.dangling.map(name => `Unresolved source link: ${named(relative(root, join(directory, name)))}`));
     for (const entry of entries.entries) {
       const path = posix(relative(root, entry.path));
       if (path.split("/").some(part => part === "node_modules" || part === ".git")) continue;
       if (entry.isDirectory) walk(entry.path);
       else {
         try {
-          if (!within(root, realpathSync.native(entry.path))) { gaps.push(`Source alias escapes target: ${path}`); continue; }
+          if (!within(root, realpathSync.native(entry.path))) { gaps.push(`Source alias escapes target: ${named(path)}`); continue; }
           const excluded = sourceInventory.exclusionsFor(path).map(row => row.reason).join("; ");
           files.push({ path, sha256: createHash("sha256").update(readFileSync(entry.path)).digest("hex"), ...(excluded ? { inventoryExcluded: excluded } : {}) });
-        } catch { gaps.push(`Unreadable source input: ${path}`); }
+        } catch { gaps.push(`Unreadable source input: ${named(path)}`); }
       }
     }
   };

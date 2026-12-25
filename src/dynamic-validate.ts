@@ -20,7 +20,8 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, type SafeDirEntry, statSafe, WalkedFolders } from "./fs-walk.js";
-import { checkedTargetName, operatorFileName, targetRelativeName } from "./pentest/target-links.js";
+import { checkedTargetName, operatorFileName } from "./pentest/target-links.js";
+import { redactorChanges, withheldName } from "./withheld-names.js";
 import { parseJsonObject } from "./workspaces.js";
 import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
 import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
@@ -103,6 +104,10 @@ const FOLDER = "present, a folder, not a file, not read";
 // GitLab #3489: a refused or aliased source's name is withheld when a redactor would change it as written, because the
 // percent-encoding hides a credential's shape from every later pass. No stand-up exists yet, so it holds no values.
 const sourceName = (tree: string, path: string): string => checkedTargetName(tree, path, heldNameMask([]));
+
+// A project's folder name, or its withheld spelling in the tree when the name reads as a credential (GitLab #3515).
+const projectName = (tree: string, dir: string, alsoMasks: (name: string) => string = heldNameMask([])): string =>
+  redactorChanges(basename(dir), alsoMasks) ? checkedTargetName(tree, dir, alsoMasks) : basename(dir);
 
 // Why the file at `path` is not read, or undefined when it is a regular file inside the tree. Nothing is opened here.
 function refusedFileCause(tree: string, path: string): string | undefined {
@@ -347,7 +352,7 @@ export function assessStandUpAbility(layout: RepoLayout, tree: string, alsoMasks
     limitations.push(`depends on external backend(s) we can't stand up locally (${layout.externalSeamDeps.join(", ")}) — cross-service seam probes are skipped`);
   }
   if (layout.migrationDirs.length > 1) {
-    limitations.push(`${layout.migrationDirs.length} separate Supabase projects discovered (${layout.migrationDirs.map((d) => basename(join(d, "..", ".."))).join(", ")}) — each is a distinct backend; stand up and probe each in turn`);
+    limitations.push(`${layout.migrationDirs.length} separate Supabase projects discovered (${layout.migrationDirs.map((d) => projectName(tree, join(d, "..", ".."), alsoMasks)).join(", ")}) — each is a distinct backend; stand up and probe each in turn`);
   }
   return {
     canStandUp: true,
@@ -724,7 +729,8 @@ function probeOneProject(opts: {
   tree?: string;
 }): ProbeResult {
   const { targetDir, appDir, layout, plan, runner, clientSuite, driftPass, tree } = opts;
-  const appName = targetRelativeName(tree ?? targetDir, appDir);
+  // Named when used: the stand-up's credential values are known only once it has read them.
+  const inTree = (path: string): string => checkedTargetName(tree ?? targetDir, path, heldNameMask(standUpCredentials(runner)));
   const scrub = (output: string): string => relativizeChildOutput(redactChildOutput(output, standUpCredentials(runner)), tree ?? targetDir);
 
   const root = tree ?? targetDir;
@@ -742,7 +748,7 @@ function probeOneProject(opts: {
       return { standUp: false, coverage: "none", reason: `Harvey's two-tenant seed failed to apply (a harness/seed issue, not a client migration defect): ${scrub(db.output)}`, limitations: verdict.limitations, notes: [], findings: [], producedEvidence: false };
     }
     if (db.migrationApplyFailed) {
-      const finding = migrationApplyFinding(appName, scrub(db.output));
+      const finding = migrationApplyFinding(inTree(appDir), scrub(db.output));
       return { standUp: false, coverage: "none", reason: `client migrations failed to apply (recorded as an M2 finding, not skipped): ${scrub(db.output)}`, limitations: verdict.limitations, notes: [], findings: [finding], producedEvidence: true, artifactSummary: "client migrations did not apply cleanly to a fresh local stack — recorded as an M2 finding" };
     }
     return { standUp: false, coverage: "none", reason: `stand-up failed for ${targetDir}: ${scrub(db.output)}`, limitations: verdict.limitations, notes: [], findings: [], producedEvidence: false };
@@ -796,10 +802,10 @@ function probeOneProject(opts: {
   if (pt.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(pt.producerExecutionReceipts);
 
   const findings = [...pt.findings];
-  if (appNotRun !== undefined) findings.push(appRouteNotRunFinding(appName, coverage, appNotRun, appRefused));
+  if (appNotRun !== undefined) findings.push(appRouteNotRunFinding(inTree(appDir), coverage, appNotRun, appRefused));
 
   if (prunedDeps.length) {
-    findings.push(prunedDepsFinding(targetRelativeName(tree ?? targetDir, join(appDir, "package.json")), prunedDeps));
+    findings.push(prunedDepsFinding(inTree(join(appDir, "package.json")), prunedDeps));
     limitations.push(
       `app install: ${prunedDeps.length} declared dependenc${prunedDeps.length === 1 ? "y was" : "ies were"} PRUNED from the manifest before \`npm install\` (${prunedDeps.map((d) => `${d.name}@${d.spec}`).join(", ")}) — the app probed is the target MINUS ${prunedDeps.length === 1 ? "it" : "them"} (M2-DEPPRUNE-00)`,
     );
@@ -841,7 +847,7 @@ function probeOneProject(opts: {
     if (!outcome.exercised) {
       limitations.push(`client's own security suite (${clientSuite.detail}) was present but did not exercise the DB — ${outcome.reason}; not counted as M2 evidence (Harvey's own pentest.ts is the mechanism)`);
     } else if (!res.ok) {
-      findings.push(clientSuiteFailureFinding(appName, scrub(res.output)));
+      findings.push(clientSuiteFailureFinding(inTree(appDir), scrub(res.output)));
       notes.push(`client's own security suite ran and FAILED — captured as an M2 finding (${outcome.reason})`);
     } else {
       notes.push(`client's own security suite ran and passed against the seeded stack (bonus signal: ${outcome.reason})`);
@@ -986,7 +992,7 @@ export function splitLayoutByProject(targetDir: string, layout: RepoLayout): Pro
     const appDir = join(dir, "..", ".."); // <app>/supabase/migrations → <app>
     return {
       // A project at the root of a monorepo is never labelled by the operator's folder name: the label reaches finding ids.
-      label: relative(targetDir, appDir) || "(repository root)",
+      label: withheldName(targetDir, relative(targetDir, appDir).split(sep).join("/"), heldNameMask([])) || "(repository root)",
       appDir,
       layout: { migrationDirs: [dir], schemaFiles: [], scripts: layout.scripts, externalSeamDeps: layout.externalSeamDeps, ...(layout.manifestNote ? { manifestNote: layout.manifestNote } : {}), ...(layout.refusedSources ? { refusedSources: layout.refusedSources } : {}), ...(layout.aliasedSources ? { aliasedSources: layout.aliasedSources } : {}) },
     };
@@ -1086,7 +1092,7 @@ export function runMultiProjectDynamicValidation(opts: {
     if (!r) throw new Error(`dynamic validation lifecycle for ${project.label} produced no result`);
     results.push(r);
     // Only tag/prefix in the multi-project case; a single-project repo keeps its findings verbatim.
-    const taggedFindings = r.findings.map((finding) => projects.length > 1 ? tagFindingWithProject(finding, project.label, targetRelativeName(tree, project.appDir)) : finding);
+    const taggedFindings = r.findings.map((finding) => projects.length > 1 ? tagFindingWithProject(finding, project.label, checkedTargetName(tree, project.appDir, heldNameMask(credentialValues))) : finding);
     for (const finding of taggedFindings) findings.push(finding);
     const findingIdMapping = Object.fromEntries(r.findings.map((finding, index) => [finding.id, taggedFindings[index]!.id]));
     producerExecutionReceipts.push(...(r.producerExecutionReceipts ?? []).map((receipt) => remapProducerExecutionReceiptFindingIds(receipt, findingIdMapping)));

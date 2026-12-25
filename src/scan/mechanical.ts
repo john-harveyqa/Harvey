@@ -199,7 +199,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
   let ownedContext: MechanicalScanContext | undefined;
   try {
     // GitLab#3276: searched in the audited folder, which the M1 coverage probe also searches; the copy leaves things out.
-    ownedContext = new MechanicalScanContext(scanDir, { unassessedAliases, unreadablePaths, wideDirectories, supabaseSigns: supabaseSigns(dir) });
+    ownedContext = new MechanicalScanContext(scanDir, { unassessedAliases, unreadablePaths, wideDirectories, supabaseSigns: supabaseSigns(dir), namingRoot: dir });
     const context = ownedContext;
     const population = (paths: readonly string[]) => {
       const canonical = [...new Set(paths.map((path) => path.split(sep).join("/")))].sort();

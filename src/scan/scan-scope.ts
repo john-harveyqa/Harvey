@@ -35,6 +35,7 @@ import {
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
+import { withheldName } from "../withheld-names.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
 const WORKTREE_DIR = /worktrees?$/i;
@@ -67,6 +68,8 @@ export interface WideDirectory {
 export interface UnassessedAlias {
   path: string;
   reason: string;
+  /** How client text names `path`, set only when a name in it reads as a credential (GitLab #3532). */
+  label?: string;
   /** A FIFO, socket or device (or a link to one), which M1-ALIAS-00 must not call a link (GitLab #2129, #2180). */
   readonly kind?: "special-file";
 }
@@ -123,7 +126,7 @@ export function resolveScanScope(
     tracked = state.workTree ? trackedFiles(dir) : undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
       && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, options.skipUnreadable ? (path) => unreadablePaths.push(path) : undefined,
-      (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),
+      (path, reason) => specialFiles.push({ path, reason, kind: "special-file", label: withheldName(dir, path) }),
       options.leaveOutWideDirectories ? (path, reason) => wideDirectories.push({ path, reason }) : undefined);
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
@@ -134,7 +137,7 @@ export function resolveScanScope(
   const unassessedAliases = inventory.unresolvedConfigurations
     // A member of a non-repository workspace inherits its root's gaps, remapped to `../../name`: not a link in this target.
     .filter((gap) => gap.kind === "source-alias" && isPathInTarget(gap.path) && (trackedPaths === undefined || trackedPaths.has(gap.path)))
-    .map(({ path, reason }): UnassessedAlias => ({ path, reason }))
+    .map(({ path, reason, label }): UnassessedAlias => ({ path, reason, ...(label === undefined ? {} : { label }) }))
     .concat(specialFiles)
     // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
     .filter((alias, index, all) => all.findIndex((other) => other.path === alias.path) === index);

@@ -75,6 +75,7 @@ import { toSarif } from "../sarif.js";
 import { loadValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import type { Finding } from "../findings.js";
 import type { DependencyAdvisoryRollup } from "../quick-scan-dependency-rollup.js";
+import { withheldName } from "../withheld-names.js";
 
 // What a quick-scan SARIF export does and does not cover. Stated in the export itself because a
 // SARIF file outlives the terminal session that produced it: an importer who sees only results has
@@ -833,14 +834,14 @@ async function main(): Promise<void> {
   const disclosedUnreadable: Disclosed = new Set([...withDirectories(named), ...entriesOfTooLongFolders(absDir, named)]);
   // The report passes' extra paths join the mechanical scan's in its one M1-UNREAD-00 row.
   const unreadablePaths = [...new Set([...mechanical.unreadablePaths, ...outsideScope])].sort();
-  const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths) : [];
+  const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths, undefined, undefined, absDir) : [];
   // GitLab #2254: the inventory also finds a link out of the target the scope copy never held (an untracked one in a Git
   // checkout), so M1-ALIAS-00 names those as well, in the one row, and the scorecard's rows say they were not read.
   const inventoryAliases = sourceInventory.unresolvedConfigurations
     .filter((gap) => gap.kind === "source-alias" && !gap.path.startsWith("../") && !mechanical.unassessedAliases.some((alias) => alias.path === gap.path))
-    .map((gap) => ({ path: gap.path, reason: gap.reason }));
+    .map((gap) => ({ path: gap.path, reason: gap.reason, ...(gap.label === undefined ? {} : { label: gap.label }) }));
   const unfollowed = [...mechanical.unassessedAliases, ...inventoryAliases];
-  const aliasRow = inventoryAliases.length > 0 ? checkUnassessedAliases(unfollowed) : [];
+  const aliasRow = inventoryAliases.length > 0 ? checkUnassessedAliases(unfollowed, undefined, absDir) : [];
   const rawFindings = [
     ...mechanical.findings.filter((f) => (unreadableRow.length === 0 || f.id !== "M1-UNREAD-00") && (aliasRow.length === 0 || f.id !== "M1-ALIAS-00")).map((f) => ({
       ...f,
@@ -857,7 +858,7 @@ async function main(): Promise<void> {
     ? size.excludedFiles > 0
       ? `All ${size.excludedFiles} discovered JS/TS source file(s) were excluded from product input by configuration-derived boundaries: ${
         (configuredExclusions.length ? configuredExclusions : sourceInventory.excludedDirectories)
-          .map((entry) => `${entry.path} (${entry.reason})`)
+          .map((entry) => `${withheldName(absDir, entry.path)} (${entry.reason})`)
           .join("; ")
       }. No JS/TS product source was inspected.`
       : "No JS/TS product source was available for this scan. The product-source inventory admitted zero application files in the selected target. Supply authored JS/TS source, or correct the target and configured source boundaries, then rerun."
@@ -879,7 +880,7 @@ async function main(): Promise<void> {
   const duplicationGaps = sourceInventory.unresolvedConfigurations.filter(stopsDuplication);
   const inventoryGap = duplicationGaps.length > 0
     ? duplicationGaps
-      .map((gap) => `${gap.path}: ${gap.reason}`)
+      .map((gap) => `${gap.label ?? gap.path}: ${gap.reason}`)
       .join("; ")
     : undefined;
 
@@ -945,6 +946,7 @@ async function main(): Promise<void> {
     ...(unreadablePaths.length > 0 ? { unreadablePaths } : {}),
     ...(unfollowed.length > 0 ? { unfollowedPaths: unfollowed.map((alias) => alias.path).sort() } : {}),
     ...(mechanical.unadmittedPaths.length > 0 ? { unadmittedPaths: [...mechanical.unadmittedPaths].sort() } : {}),
+    root: absDir,
   });
 
   writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap);
