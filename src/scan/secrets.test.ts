@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDirectorySafe } from "../fs-walk.js";
-import type { Finding } from "../findings.js";
+import type { Finding, ReportMeta } from "../findings.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // #950: trufflehog/gitleaks absent from PATH must degrade to a disclosed coverage gap, not an
@@ -62,11 +62,15 @@ import {
   type TruffleHogResult,
 } from "./secrets.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
-import { buildQuickScanReport } from "../quick-scan.js";
+import { buildQuickScanReport, selectGradedFindings } from "../quick-scan.js";
 import { connectToHostDetectors, freeScanCredentialTesting } from "./trufflehog-verification-policy.js";
 import { routeTreeFramework } from "./route-tree-evidence.js";
 import { egressSentences, egressSnapshot, resetEgress } from "./egress.js";
 import { render } from "../cli/quick-scan.js";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { AUDIT_MODULES } from "../audit-coverage.js";
+import { buildHealthScorecard } from "../health-scorecard.js";
+import { buildHtml } from "../../report-template/render.mjs";
 
 // Real `gitleaks 8.30.1` output against Harvey's OWN custom ruleset, captured from a planted-secret
 // corpus — NOT hand-written. See __fixtures__/gitleaks/PROVENANCE.md for the command, the builder,
@@ -75,6 +79,12 @@ import { render } from "../cli/quick-scan.js";
 const GITLEAKS_CORPUS: GitleaksResult[] = JSON.parse(
   readFileSync(new URL("./__fixtures__/gitleaks/gitleaks-8.30.1-corpus.json", import.meta.url), "utf8"),
 ) as GitleaksResult[];
+
+/** Whether an argv is the run over made-up credentials (GitLab#3519): the only one that asks for every result. */
+const isCanaryRun = (args: readonly string[]): boolean => args.includes("--results=verified,unverified,unknown");
+/** What TruffleHog prints for that run: one record per made-up credential, verified for the detectors named. */
+const canaryOutput = (accepts: readonly string[], reports: readonly string[] = ["Github", "Gitlab"], errors: readonly string[] = []): string =>
+  reports.map((DetectorName) => `${JSON.stringify({ DetectorName, Verified: accepts.includes(DetectorName), ...(errors.includes(DetectorName) ? { VerificationError: "unexpected HTTP response status 429" } : {}) })}\n`).join("");
 
 // Every captured record whose File basename matches — throws (never silently empty) if a re-capture
 // drops a file a test relies on.
@@ -600,7 +610,7 @@ describe("free-scan credential testing (GitLab #2909)", () => {
       resetEgress();
       vi.mocked(spawnSync).mockClear();
       scanSecrets(dir, dir, undefined, { verificationTier: "paid" });
-      expect(truffleHogCalls()).toEqual([["--no-update", "filesystem", "--only-verified", "--json", dir]]);
+      expect(truffleHogCalls().filter((args) => !isCanaryRun(args))).toEqual([["--no-update", "filesystem", "--only-verified", "--json", dir]]);
       expect(egressSnapshot()["credential-test"]).toEqual(["paid"]);
     });
   });
@@ -919,6 +929,157 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     withTree((dir) => {
       expect(scanSecrets(dir, dir, undefined, { verificationTier: "free" }).find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High" });
     }, (_dir, file) => [shaped(file, "JDBC", ["jdbc:postgresql", "://localhost:5432/app?user=app&password=", "x"].join(""))]);
+  });
+});
+
+// GitLab#3519 (operator ruling 2026-12-25): a machine whose network signs requests in makes TruffleHog call any string
+// live, so a run that tests credentials first tests made-up ones. The fake answers three kinds of TruffleHog run: the
+// made-up credentials, the verifying run over the client's tree, and the run that tests nothing.
+describe("credential testing is checked with made-up credentials before it is trusted (GitLab#3519)", () => {
+  const RAW: Record<string, string> = {
+    Gitlab: ["glpat", "Q7r2".repeat(5)].join("-"),
+    Github: ["ghp", "a1B2".repeat(9)].join("_"),
+    Stripe: ["sk", "live", "a1B2".repeat(6)].join("_"),
+  };
+  interface Setup { accepts: string[]; reports?: string[]; errors?: string[]; canaryStatus?: number; hits: [detector: string, file: string, raw?: string][]; tier?: "none" | "free" | "paid"; git?: boolean; bundle?: boolean }
+  interface Ran { findings: Finding[]; argvs: string[][]; canaries: Record<string, string>[]; dir: string; canaryDirs: string[] }
+
+  const scan = ({ accepts, reports, errors, canaryStatus = 0, hits, tier = "free", git = false, bundle = false }: Setup): Ran => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-canary-test-"));
+    const bundleDir = join(dir, "dist");
+    mkdirSync(bundleDir);
+    if (git) execFileSync("git", ["init", "-q", dir]);
+    const argvs: string[][] = [];
+    const canaries: Record<string, string>[] = [];
+    const canaryDirs: string[] = [];
+    const moduleFake = vi.mocked(spawnSync).getMockImplementation()!;
+    vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+      if (bin !== "trufflehog") return moduleFake(bin, args, opts as never);
+      argvs.push([...args]);
+      const reply = (stdout: string, status = 0) => ({ status, signal: null, stdout, stderr: "", pid: 1, output: [] });
+      if (isCanaryRun(args)) {
+        canaryDirs.push(args.at(-1)!);
+        canaries.push(Object.fromEntries(["Github", "Gitlab"].map((name) => [name, readFileSync(join(args.at(-1)!, `${name}.txt`), "utf8").trim().split(" = ")[1]!])));
+        return reply(canaryOutput(accepts, reports, errors), canaryStatus);
+      }
+      if (args.includes("--no-verification")) return reply("");
+      const root = args.at(-1)!;
+      return reply(hits.map(([DetectorName, file, Raw = RAW[DetectorName]], at) => {
+        const place = { file: args.includes("git") ? file : join(root, file), line: at + 1 };
+        return `${JSON.stringify({ DetectorName, Verified: true, Redacted: "", Raw, SourceMetadata: { Data: args.includes("git") ? { Git: { ...place, commit: "abc123" } } : { Filesystem: place } } })}\n`;
+      }).join(""));
+    }) as never);
+    try {
+      resetEgress();
+      const findings = scanSecrets(dir, dir, bundle ? bundleDir : undefined, { verificationTier: tier });
+      return { findings, argvs, canaries, canaryDirs, dir };
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleFake);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const row = (findings: Finding[]): Finding | undefined => findings.find((f) => f.id === "SEC-TH-CANARY-00");
+  const titles = (findings: Finding[]): string[] => findings.filter((f) => /^(Verified secret|Credential found, not tested):/.test(f.title)).map((f) => `${f.location.split("]")[0]!.slice(1)} ${f.title}`).sort();
+  const meta: ReportMeta = {
+    client: "C", subtitle: "s", date: "2026-12-25", commit: "x", auditor: "a", confidential: true, overallHealth: 7,
+    tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none",
+  };
+
+  it.each(["free", "paid"] as const)("%s: a machine that accepts a made-up credential delivers the hit as found, not tested, with the reason in both reports", (tier) => {
+    const { findings, canaries } = scan({ accepts: ["Gitlab"], hits: [["Gitlab", "app.js"]], tier });
+    expect(titles(findings)).toEqual(["source Credential found, not tested: Gitlab"]);
+    const hit = findings.find((f) => f.title.endsWith(": Gitlab"))!;
+    expect(hit).toMatchObject({ severity: "High", taxonomy: "Committed credential" });
+    expect(hit.evidence).toContain("the scanning machine's Gitlab test did not refuse a made-up credential");
+    expect(row(findings)?.evidence).toContain("1 match called working by a test that could not be trusted is reported as found, not tested, instead of verified.");
+    expect(row(findings)?.evidence).toContain("The made-up Github credential was refused, as expected.");
+    expect(egressSentences(egressSnapshot(), true)[0]).toContain("This run confirmed none as working.");
+
+    const report = buildQuickScanReport(findings);
+    const scorecard = buildHealthScorecard({ m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: 0, findings: selectGradedFindings(findings), coverageRows: findings.filter((f) => f.confidence === "N/A") }, sources: [], kloc: 0, handrolledClasses: 0, handrolledTotal: 0 });
+    const free = render(report, scorecard).replace(/\s+/g, " ");
+    expect(free).toContain("Credential found, not tested: Gitlab");
+    expect(free).toContain("Credential testing could not be trusted on the scanning machine for Gitlab");
+    const doc = assembleEngagementDocument(AUDIT_MODULES.map((module) => ({ module, status: "ran" as const, detail: `ran ${module}` })), { connected: false, dynamic: false, llm: false }, findings, meta);
+    expect(doc.coverage!.find((entry) => entry.module === "M1")).toMatchObject({ status: "partial" });
+    const paid = buildHtml(doc);
+    expect(paid).toContain("Credential found, not tested: Gitlab");
+    expect(paid).toContain("The scanning machine reported the made-up Gitlab credential as working.");
+    for (const text of [free, paid, JSON.stringify(findings)]) {
+      expect(text).not.toContain("Verified secret: Gitlab");
+      for (const value of [...Object.values(canaries[0]!), RAW.Gitlab!]) expect(text).not.toContain(value);
+    }
+  });
+
+  it("a machine that refuses every made-up credential reports what it reported before, with no added row", () => {
+    const { findings } = scan({ accepts: [], hits: [["Gitlab", "app.js"], ["Github", "b.js"], ["Stripe", "c.js"]] });
+    expect(titles(findings)).toEqual(["source Verified secret: Github", "source Verified secret: Gitlab", "source Verified secret: Stripe"]);
+    expect(findings.filter((f) => f.title.startsWith("Verified")).every((f) => f.severity === "Critical")).toBe(true);
+    expect(row(findings)).toBeUndefined();
+    expect(egressSentences(egressSnapshot(), true)[0]).toContain("This run confirmed 3 matches as working.");
+  });
+
+  it("with credential testing off, no made-up credential is sent", () => {
+    const { argvs, findings } = scan({ accepts: ["Gitlab", "Github"], hits: [], tier: "none" });
+    expect(argvs.length).toBeGreaterThan(0);
+    expect(argvs.every((args) => args.includes("--no-verification"))).toBe(true);
+    expect(row(findings)).toBeUndefined();
+    vi.mocked(spawnSync).mockClear();
+    const dir = mkdtempSync(join(tmpdir(), "harvey-canary-candidates-"));
+    try {
+      scanSecrets(dir, dir, undefined, { providerVerification: "deterministic-candidates", candidateIdentity: "id", verificationTier: "paid" });
+      expect(vi.mocked(spawnSync).mock.calls.some(([bin]) => bin === "trufflehog")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Several detectors and all three passes in one run, in both orders: only the affected detector's hits move, and every hit is delivered once.
+  it.each([["affected first", ["Gitlab", "Stripe", "Github", "Gitlab"]], ["affected last", ["Github", "Stripe", "Gitlab", "Gitlab"]]])("moves only the affected detector's hits across the source, history and bundle passes (%s)", (_label, order) => {
+    const { findings, argvs } = scan({ accepts: ["Gitlab"], hits: order.map((name, at) => [name, `f${at}.js`]), git: true, bundle: true });
+    const expected = ["bundle", "git-history", "source"].flatMap((scope) => [
+      ...Array<string>(2).fill(`${scope} Credential found, not tested: Gitlab`), `${scope} Verified secret: Github`, `${scope} Verified secret: Stripe`,
+    ]);
+    expect(titles(findings)).toEqual(expected.sort());
+    expect(findings.filter((f) => f.id === "SEC-TH-CANARY-00")).toHaveLength(1);
+    expect(row(findings)?.evidence).toContain("6 matches called working by a test that could not be trusted are reported as found, not tested");
+    expect(row(findings)?.evidence).toContain("Tests for every other service were not checked this way, including the ones behind the verified Stripe matches in this report.");
+    expect(argvs.filter(isCanaryRun)).toHaveLength(1);
+    expect(isCanaryRun(argvs[0]!)).toBe(true);
+  });
+
+  it("does not grade a keyword-only match whose answer was discarded, and still delivers one in a template file", () => {
+    const { findings } = scan({ accepts: ["Gitlab"], hits: [["Gitlab", "yarn.lock", "0123456789abcdef0123"], ["Gitlab", "deploy.template"]] });
+    const hits = findings.filter((f) => f.title === "Credential found, not tested: Gitlab");
+    expect(hits.map((f) => [f.severity, f.precisionTier]).sort()).toEqual([["Low", "high"], ["Medium", "review"]]);
+    expect(findings.some((f) => f.id === "SEC-GL-ALLOW-00")).toBe(false);
+  });
+
+  // MEASURED 2026-12-25 in a cloud session: GitLab answered the check with HTTP 429, then the scan's request with 200.
+  it.each([
+    ["the check run failed", { accepts: ["Gitlab"], canaryStatus: 1 }],
+    ["the provider answered the made-up credential with an error", { accepts: [], errors: ["Gitlab"] }],
+    ["TruffleHog did not report the made-up credential back", { accepts: [], reports: ["Github"] }],
+  ])("does not trust a verified answer when %s, and adds no row when nothing depended on it", (_label, setup) => {
+    const { findings } = scan({ ...setup, hits: [["Gitlab", "app.js"], ["Stripe", "b.js"]] });
+    expect(titles(findings)).toEqual(["source Credential found, not tested: Gitlab", "source Verified secret: Stripe"]);
+    expect(row(findings)?.title).toBe("Credential testing could not be trusted on the scanning machine for Gitlab");
+    expect(row(findings)?.evidence).toMatch(/The check did not finish for (Github and )?Gitlab/);
+    expect(row(findings)?.evidence).not.toContain("reported the made-up");
+    const clean = scan({ ...setup, hits: [["Stripe", "app.js"]] }).findings;
+    expect(titles(clean)).toEqual(["source Verified secret: Stripe"]);
+    expect(row(clean)).toBeUndefined();
+  });
+
+  it("makes new values each run, keeps them out of the argv, and removes them", () => {
+    const [a, b] = [scan({ accepts: [], hits: [] }), scan({ accepts: [], hits: [] })];
+    expect(a.canaries[0]!.Gitlab).toMatch(/^glpat-[A-Za-z0-9]{20}$/);
+    expect(a.canaries[0]!.Github).toMatch(/^ghp_[A-Za-z0-9]{36}$/);
+    for (const name of ["Gitlab", "Github"]) {
+      expect(a.canaries[0]![name]).not.toBe(b.canaries[0]![name]);
+      expect(JSON.stringify([a.argvs, a.findings])).not.toContain(a.canaries[0]![name]);
+    }
+    expect([...a.canaryDirs, ...b.canaryDirs].filter((dir) => isDirectorySafe(dir))).toEqual([]);
   });
 });
 
@@ -1610,9 +1771,11 @@ describe("an incomplete trufflehog run is never a complete secret report (#1754)
   const ndjson = capturedTruffleHog.map((r) => JSON.stringify({ ...r, Verified: true })).join("\n") + "\n";
   const err = (code: string): NodeJS.ErrnoException => Object.assign(new Error(`spawnSync trufflehog ${code}`), { code });
 
-  /** Runs scanSecrets against a throwaway (non-git) dir with trufflehog's FIRST pass faked. */
+  /** Runs scanSecrets against a throwaway (non-git) dir with trufflehog's FIRST pass over it faked. */
   const scanWith = async (result: Record<string, unknown>): Promise<Finding[]> => {
     const cp = await import("node:child_process");
+    // The run over made-up credentials comes first (GitLab#3519); here it finds nothing wrong with the machine.
+    vi.mocked(cp.spawnSync).mockImplementationOnce((() => ({ status: 0, signal: null, stdout: canaryOutput([]), stderr: "", pid: 1, output: [] })) as never);
     vi.mocked(cp.spawnSync).mockImplementationOnce(((bin: string) => {
       expect(bin).toBe("trufflehog");
       return { stderr: "", pid: 1, output: [], ...result };

@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { buildDryRunScorecard } from "./cli/dry-run-scorecard.js";
 import { admitStoredFindings, validateFindings, type Finding, type FindingsDocument, type ValidationResult } from "./findings.js";
 import type { DynamicScorecard } from "./pentest/scorecard.js";
+import { untrustedCredentialTesting } from "./scan/scanner-not-run.js";
 import { assertSemgrepRegistryProvenance, type SemgrepRegistryProvenance } from "./semgrep-registry-input.js";
 
 const ARTIFACT_FILES = ["findings.json", "pii-data-map.json", "scorecard.json", "findings-report.json"] as const;
@@ -229,6 +230,9 @@ export function validateDryRunFamily(outDir: string, { stored = false }: { store
 // gitlab.com and api.github.com, so TruffleHog reads a made-up token as live).
 function refuseUntrustedVerification(family: DryRunFamily): void {
   if (family["artifact-family.json"].source.target !== "targets/calibration") return;
+  const untrusted = untrustedCredentialTesting(family["findings.json"]);
+  if (untrusted) throw new Error(`Dry-run publication refused. ${untrusted} Previous artifacts were not updated. Regenerate on a host that reaches those providers directly.`);
+  // A detector the made-up credentials do not cover (CANARY_CREDENTIALS) still shows itself here.
   const verified = family["findings.json"].filter((f) => f.id.startsWith("SEC-TH-") && f.title.startsWith("Verified secret: "));
   if (verified.length === 0) return;
   throw new Error(`Dry-run publication refused: TruffleHog reported ${verified.length} verified secret(s) in the calibration target (${[...new Set(verified.map((f) => f.title.slice("Verified secret: ".length)))].sort().join(", ")}), which holds no live credential, so secret verification on this machine cannot be trusted (a proxy that attaches its own credential to outgoing requests does this). Previous artifacts were not updated. Regenerate on a host that reaches those providers directly.`);

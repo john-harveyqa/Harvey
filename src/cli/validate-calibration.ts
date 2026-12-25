@@ -45,7 +45,7 @@ import { runGitHistorySecretGate } from "../scan/git-history-secret-gate.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
 import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, committedManifestAdvisorySource } from "../scan/manifest-osv.js";
 import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource } from "../scan/registry-integrity.js";
-import { haltIfScannerDidNotRun } from "../scan/scanner-not-run.js";
+import { haltIfScannerDidNotRun, untrustedCredentialTesting } from "../scan/scanner-not-run.js";
 import { requirePinnedSemgrep } from "../scan/semgrep-pin.js";
 import { committedScanFindings, freeCountCoverage, freeCountOutsideUnits, harveySemgrepRules, pairUnits, ruleCorpusPairings, TWIN_BACKLOG, TWIN_BACKLOG_REASONS, UNSCORED_OUTSIDE_UNITS } from "../scan/rule-corpus-pairing.js";
 import { observeDependencyCorpusPairs } from "../scan/calibration/dependency-pairings.js";
@@ -143,6 +143,11 @@ const scanned = [...(await runMechanicalScan({ dir, manifestAdvisories, registry
 // Exit 2, not 1, same convention as the --seed-dark-review control below: the gate did not fail a
 // measurement, it could not measure.
 haltIfScannerDidNotRun(scanned, "validate-calibration");
+const untrustedTesting = untrustedCredentialTesting(scanned);
+if (untrustedTesting) {
+  console.error(`\n✗ ${untrustedTesting}\n  validate-calibration scored nothing. Re-run it on a host that reaches those providers directly.`);
+  process.exit(2);
+}
 
 // #1628's end-to-end negative control, the `--seed-unaccounted` shape (#1096): the in-run control
 // further down proves the VERDICT FUNCTION fires, and this proves the PROCESS exits 1 — the two are
