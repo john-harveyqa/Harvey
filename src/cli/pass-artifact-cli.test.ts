@@ -22,7 +22,7 @@ import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, ranFromPass, writeNotAssessedRecord } from "../audit-pass-artifact.js";
 import { resolveAuditedFolder } from "../scan/common.js";
 import { readNamesSafe } from "../fs-walk.js";
@@ -576,20 +576,25 @@ describe("a record for a target named through a link (GitLab#3423)", () => {
       expect(found.fresh, JSON.stringify(found)).toBe(true);
       expect(found.fresh && found.artifact.priorPasses?.map((p) => p.pass)).toEqual(["dynamic"]);
     }
-    expect(derives(out, "M2", audited(join(other, "app")))).toMatchObject({ fresh: false, reason: expect.stringContaining("not the audited target") });
+    expect(derives(out, "M2", audited(join(other, "app")))).toMatchObject({ fresh: false, reason: expect.stringContaining("covers a different folder from the audited one") });
   });
 
-  it("refuses a record that stored a link's spelling and says to record again, and accepts a not-assessed record written through a link", () => {
+  it("refuses a record that stored a link's spelling and tells the operator to record again, and accepts a not-assessed record written through a link", () => {
     const legacy = join(dir, "linked-legacy");
     mkdirSync(legacy, { recursive: true });
     const generatedAt = new Date().toISOString();
     writeFileSync(join(legacy, "M2.pass.json"), JSON.stringify({ module: "M2", target: join(link, "app"), pass: "dynamic", generatedAt }));
     writeFileSync(join(legacy, "M2.not-assessed.json"), JSON.stringify({ module: "M2", target: join(link, "app"), generatedAt, reason: "r", provenance: "MEASURED", falsifier: "f" }));
-    const refused = { fresh: false, reason: expect.stringContaining("record it again") };
+    // GitLab #3479: the instruction and the folders go to the operator's console, never into the reason a client reads.
+    const console_ = vi.spyOn(console, "error").mockImplementation(() => {});
+    const refused = { fresh: false, reason: expect.stringContaining("covers a different folder from the audited one") };
     for (const folder of [audited(join(real, "app")), audited(join(other, "app"))]) {
       expect(derives(legacy, "M2", folder)).toMatchObject(refused);
       expect(findFreshNotAssessed(context(folder, legacy), "M2")).toMatchObject(refused);
     }
+    expect(console_.mock.calls).toHaveLength(4);
+    for (const [line] of console_.mock.calls) expect(line).toContain("if this is that folder, record it again");
+    console_.mockRestore();
     writeNotAssessedRecord(legacy, { module: "M2", target: join(link, "app"), generatedAt, reason: "r", provenance: "MEASURED", falsifier: "f" });
     expect(findFreshNotAssessed(context(audited(join(link, "app")), legacy), "M2").fresh).toBe(true);
     expect(findFreshNotAssessed(context(audited(join(other, "app")), legacy), "M2").fresh).toBe(false);

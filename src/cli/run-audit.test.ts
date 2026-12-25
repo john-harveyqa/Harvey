@@ -981,7 +981,7 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     const findings = join(base, "linked.json");
     const result = await runCapturing([link, "--dynamic", "--artifacts-dir", artifacts, "--findings-out", findings]);
     expect(result.code, result.out).toBe(0);
-    expect(result.out).not.toContain("not the audited target");
+    expect(result.out).not.toContain("covers a different folder from the audited one");
     expect((JSON.parse(readFileSync(findings, "utf8")) as { findings: { title: string }[] }).findings.map((f) => f.title)).toContain("recorded through a link");
   }, CASE_TIMEOUT_MS);
 
