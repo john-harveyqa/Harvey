@@ -37,7 +37,7 @@ import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
-import { redactSecrets } from "./secret-redact.js";
+import { hideDottedPasswdAfter, redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
@@ -467,6 +467,10 @@ function maskFragment(fragment: string, nested = false): string {
  * nothing.
  */
 export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "multi", nested = false): string {
+  return hideDottedPasswdAfter(() => maskTokensOf(text, ellipsis, nested));
+}
+
+function maskTokensOf(text: string, ellipsis: "always" | "multi", nested: boolean): string {
   const hash = text.indexOf("#");
   const body = hash === -1 ? text : text.slice(0, hash);
   // GitLab#2933: prose has no segments to judge, so the shared redactor reads the whole body, where a credential word and its value stand together.
@@ -528,6 +532,20 @@ function sourceKind(raw: string): string {
  * helper fails closed. redactSecrets runs over the result as a second layer.
  */
 export function lockfileSourceForReport(source: string | undefined): string {
+  let stripped = "";
+  let printed = hideDottedPasswdAfter(() => (stripped = sourceForReport(source)));
+  // GitLab #2100: a value hidden at the end of a path can turn it into another kind of source, so it is printed again until it stays the same.
+  for (let round = 0; printed !== stripped; round++) {
+    if (round === MAX_SOURCE_ROUNDS) return "a source that is not a URL";
+    const again = printed;
+    printed = hideDottedPasswdAfter(() => (stripped = sourceForReport(again)));
+  }
+  return printed;
+}
+
+const MAX_SOURCE_ROUNDS = 5;
+
+function sourceForReport(source: string | undefined): string {
   if (source === undefined || source.trim() === "") return "no source recorded";
   if (STRIP_PHRASES.has(source.trim())) return source.trim();
   if (!ABSOLUTE_PATH.test(source.trim()) && brokenSourceHoldsCredential(source)) return sourceKind(source.trim());

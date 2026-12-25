@@ -1269,6 +1269,30 @@ function withoutQuotedPass<T>(run: () => T): T {
   }
 }
 
+// Whether wideValueRanges reads dotted keys (dottedPasswdRanges).
+const dottedPass = { read: true };
+/**
+ * GitLab #2100: for a caller that decides what else to hide from this module's output (the install-script and lockfile-source
+ * rows). `build` runs with the dotted-key reader off, so every check in it reads what it read before that reader, and the
+ * values of dotted keys are hidden in the text it returns. The result therefore never shows what the caller hid without the
+ * reader. A call inside another one leaves the reader to the outer call.
+ */
+export function hideDottedPasswdAfter(build: () => string): string {
+  if (!dottedPass.read || !quotedPass.read) return build();
+  dottedPass.read = false;
+  let shown: string;
+  try {
+    shown = build();
+  } finally {
+    dottedPass.read = true;
+  }
+  const direct = withExtraHidden(shown, shown, dottedPasswdRanges(shown), true);
+  const view = withoutInvisible(shown);
+  if (!view) return direct;
+  const seen = rangesOfStripped(view, withExtraHidden(view.text, view.text, dottedPasswdRanges(view.text), true));
+  return seen ? withExtraHidden(direct, shown, seen) : UNPLACED_WITHHELD;
+}
+
 // GitLab #2188 fix round 1 (342-R1-2, 342-S1-2): `carried` are values the after-pass would have collected from text the
 // caller does not pass (redactSecretsTail's text before its window). They join the same after-pass list, so they are
 // hidden wherever they occur and the cover decides on the union, as it would over the whole text.
@@ -2110,13 +2134,14 @@ function wideValueRanges(text: string): [number, number][] {
     const flag = match.index === 0 || /\s/.test(text[match.index - 1]!);
     if (mysql || (flag && passwordLike(token))) WIDE_SHORT_FLAG_HEAD.lastIndex = Math.max(match.index + 2, add(start, end));
   }
-  return ranges.concat(dottedPasswdRanges(text));
+  return dottedPass.read ? ranges.concat(dottedPasswdRanges(text)) : ranges;
 }
 // GitLab #2100: a bare value assigned to a dotted key that ends in `passwd` or `pwd` (`db.passwd=...`, `a.b.pwd: ...`,
 // `db[0].passwd=...`, `-Ddb.passwd=...`). credentialValueHidden does not take the word after a `.` or `/`, so a shell error
-// that names a file (`cat: /etc/passwd: Permission denied`) stays readable, and quoted values are read above, all but words
-// after a colon (`a.pwd: "correct horse battery"`), which are read here as the bare word reads them. The value is read as
-// that rule reads one: to the next blank or quote, 8 or more characters, with a digit or a symbol, and an
+// that names a file (`cat: /etc/passwd: Permission denied`) stays readable. A quoted value is read here too, to its closing
+// quote or the line's end: the pass above leaves words after a colon (`a.pwd: "correct horse battery"`), a triple-quoted
+// value and one that starts as the text after a closed string does (`+`, `,`, `)`). A bare value is read as that rule reads
+// one: to the next blank or quote, 8 or more characters, with a digit or a symbol, and an
 // absolute path after `pwd` is the working directory. Code assigns to such a key far more often than to a bare word, so a
 // reference to a variable (`${DB_PASSWD}`) and, after a blank, a property path or a call stay readable. The ranges join
 // wideValueRanges', so they only add to what the other rules hide. A key is read once, from its start, and a value holds
@@ -2129,7 +2154,26 @@ function dottedPasswdRanges(text: string): [number, number][] {
   const ranges: [number, number][] = [];
   if (!/passwd|pwd/i.test(text)) return ranges;
   const run = /[^\s"']{8,}/y;
-  const quoted = /\\*(["'])(?![^\S\n]*[,;)\]}+])((?:(?!\1)[^\n\\]){8,})/y;
+  const tripled = /(\\{0,16}["'])\1\1((?:(?!\1\1\1)[^\n]){8,})/y;
+  const plain = /(["'])((?:(?!\1)[^\n\\]|\\[^\n]){8,})/y;
+  const escaped = /(\\{1,16}["'])((?:(?!\1)[^\n]){8,})/y;
+  // Whether the quote at `at` closes a string opened before it on its line (`log('a.passwd:', x)`): an odd number of quotes of
+  // its kind, as deeply escaped, stand before it. An apostrophe inside a word is none. `at` never decreases, so each
+  // character is read once.
+  let scanned = 0;
+  let open = new Set<string>();
+  const closes = (at: number, kind: string): boolean => {
+    for (let slashes = 0; scanned < at; scanned++) {
+      const c = text[scanned]!;
+      if (c === "\n") open = new Set();
+      if (c === '"' || (c === "'" && !/^\w'\w$/.test(text.slice(Math.max(0, scanned - 1), scanned + 2)))) {
+        const mark = "\\".repeat(Math.min(slashes, 17)) + c;
+        if (!open.delete(mark)) open.add(mark);
+      }
+      slashes = c === "\\" ? slashes + 1 : 0;
+    }
+    return open.has(kind);
+  };
   DOTTED_HEAD.lastIndex = 0;
   for (let match = DOTTED_HEAD.exec(text); match; match = DOTTED_HEAD.exec(text)) {
     const [, key, gap] = match as unknown as [string, string, string];
@@ -2138,11 +2182,19 @@ function dottedPasswdRanges(text: string): [number, number][] {
     if (/^\.+[^.]*$/.test(key) && /^[\s/\\]?$/.test(text[match.index - 1] ?? "")) continue;
     const start = DOTTED_HEAD.lastIndex;
     if (text.startsWith("[REDACTED", start) || (/pwd$/i.test(key) && /[/~]/.test(text[start] ?? ""))) continue;
-    quoted.lastIndex = start;
-    const words = quoted.exec(text)?.[2];
-    if (words !== undefined) {
-      ranges.push([quoted.lastIndex - words.length, quoted.lastIndex]);
-      DOTTED_HEAD.lastIndex = quoted.lastIndex;
+    const opener = /^\\{0,16}["']/.exec(text.slice(start, start + 17))?.[0];
+    if (opener !== undefined) {
+      const quoted = [tripled, plain, escaped].find((pattern) => {
+        pattern.lastIndex = start;
+        return pattern.test(text);
+      });
+      if (quoted === undefined) continue;
+      const end = quoted.lastIndex;
+      const from = start + opener.length * (quoted === tripled ? 3 : 1);
+      const lead = /^[^\S\n]{0,8}[,;)\]}+](?:([\s"'`])|$)?/.exec(text.slice(from, from + 10));
+      if (quoted !== tripled && lead !== null && (lead[1] !== undefined || closes(start, opener))) continue;
+      ranges.push([from, end]);
+      DOTTED_HEAD.lastIndex = end;
       continue;
     }
     run.lastIndex = start;
@@ -2151,8 +2203,8 @@ function dottedPasswdRanges(text: string): [number, number][] {
     // After a blank the value can be the word of a sentence or a statement, with its punctuation.
     const word = gap === "" ? value : value.replace(/[.,;:)\]}]{1,8}$/, "");
     if (!/[^A-Za-z-]/.test(word) || VARIABLE_REFERENCE.test(value) || (gap !== "" && CODE_REFERENCE.test(word))) continue;
-    // On the next line, another key is not this one's value.
-    if (gap.includes("\n") && /^[\w.-]+[:=]/.test(value)) continue;
+    // On the next line, another key is not this one's value; a run that base64 padding ends is.
+    if (gap.includes("\n") && /^[\w.-]+[:=]/.test(value) && !(value.length % 4 === 0 && /^[\w-]+={1,2}$/.test(value))) continue;
     ranges.push([start, run.lastIndex]);
     DOTTED_HEAD.lastIndex = run.lastIndex;
   }

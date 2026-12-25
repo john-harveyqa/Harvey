@@ -12,7 +12,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeDependencyUrlInput, quotedDeclaration, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
-import { redactSecrets } from "../secret-redact.js";
+import { hideDottedPasswdAfter, redactSecrets } from "../secret-redact.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 import { recordEgress } from "./egress.js";
@@ -1042,7 +1042,7 @@ function cutAtWord(command: string): string {
 
 function installScriptForReport(command: string): string {
   const cut = command.length > SCRIPT_READ_MAX;
-  let masked = maskScript(cut ? cutAtWord(command) : command, 0);
+  let masked = hideDottedPasswdAfter(() => maskScript(cut ? cutAtWord(command) : command, 0));
   if (!cut && masked.length <= SCRIPT_PRINT_MAX) return masked;
   if (masked.length > SCRIPT_PRINT_MAX) {
     const space = Math.max(masked.lastIndexOf(" ", SCRIPT_PRINT_MAX), masked.lastIndexOf("\n", SCRIPT_PRINT_MAX));

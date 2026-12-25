@@ -20,5 +20,6 @@ export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   ["cookie header names with no cookie", (n) => fillTo("cookie:x; cookie: [", n)],
   // GitLab #2100: dotted keys that are each other's values: one the rule declines (a path after `pwd`), one it hides.
   ["dotted pwd keys that are each other's paths", (n) => fillTo("a.pwd=/", n)],
+  ["dotted passwd keys before quotes of every depth, each followed by a comma", (n) => fillTo("a.passwd=\", a.passwd=\\\", a.passwd=\\\\\", a.passwd=', ", n)],
   ["dotted passwd keys and open quotes", (n) => fillTo("a.passwd: \"b.passwd=${ c\\\n", n)],
 ];

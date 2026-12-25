@@ -83,6 +83,16 @@ const widened: [string, string, string][] = [
   ["several words in escaped quotes", `{\\"db.passwd\\":\\"${WORDS}\\",\\"k\\":1}`, `{\\"db.passwd\\":\\"${H}\\",\\"k\\":1}`],
   ["words with no closing quote", `db.passwd: "${WORDS}\nkept`, `db.passwd: "${H}\nkept`],
   ["a value on an indented next line", `db.passwd:\n  ${V}\nkept`, `db.passwd:\n  ${H}\nkept`],
+  ["three double quotes", `db.passwd="""${V}"""`, `db.passwd="""${H}"""`],
+  ["three single quotes around words", `a.b.pwd: '''${WORDS}'''`, `a.b.pwd: '''${H}'''`],
+  ["three quotes that close on a later line", `db.passwd = """${V}\nkept`, `db.passwd = """${H}\nkept`],
+  ["three escaped quotes", `db.passwd=\\"\\"\\"${V}\\"\\"\\"`, `db.passwd=\\"\\"\\"${H}\\"\\"\\"`],
+  ...["+", ",", ";", ")", "]", "}"].flatMap((lead): [string, string, string][] => [
+    [`a double-quoted value that starts with ${lead}`, `db.passwd="${lead}${V}" kept`, `db.passwd="${H}" kept`],
+    [`a single-quoted value that starts with ${lead}`, `a.b.pwd: '${lead}${V}'`, `a.b.pwd: '${H}'`],
+    [`an escaped JSON value that starts with ${lead}`, `"{\\"db.passwd\\":\\"${lead}${V}\\",\\"k\\":1}"`, `"{\\"db.passwd\\":\\"${H}\\",\\"k\\":1}"`],
+  ]),
+  ["a padded base64 value on an indented next line", "db.passwd:\n  Zq9wX7vB3nab12==\nkept", `db.passwd:\n  ${H}\nkept`],
   ["two keys on one line", `db.passwd=${V} and a.pwd=${V}`, `db.passwd=${H} and a.pwd=${H}`],
 ];
 // Quoted values main hides already, and this change leaves so.
@@ -95,7 +105,7 @@ const readable = [
   "process.env.PWD=/home/app/work_1", "env.OLDPWD=build_1/work_2", "shell.pwd: ~/src/app_1",
   "conn.pwd = process.env.DB_PWD;", "self.passwd = get_passwd(self.user_name)", "opts.pwd = argv[2];", "user.passwd = row.pw_hash,",
   "if (user.passwd == stored_hash_2) return;", "if (user.pwd === other.pwd_hash) return;", "db.passwd=${DB_PASSWD}", "db.passwd=$DB_PASSWD", "db.passwd={{vault_passwd}}", "db.passwd=<your-passwd>",
-  "log('a.passwd:', link.value_1)", 'say("form.passwd: " + first_name + " and so on")',
+  "log('a.passwd:', link.value_1)", "log('a.passwd:',link.value_1)", 'f("a.passwd=")+g("x_12345678")', 'say("form.passwd: " + first_name + " and so on")',
   "The db.passwd key is read at startup; set a.b.pwd only in tests.", `db.passwd=${LETTERS}`, "db.pwd=Ab1!",
 ];
 
@@ -116,6 +126,7 @@ describe("a value assigned to a dotted key that ends in passwd or pwd is hidden 
   // The line redactor holds a line that ends in `passwd:` and hides the next line's first word, as main's does.
   it("does not take another key on the next line for the value", () => {
     const text = "db.passwd:\n  min_length: 12";
+    for (const next of ["db.passwd:\n  other_key=", "db.passwd:\n  min_len=12"]) expect(redactSecrets(next)).toBe(next);
     expect(redactSecrets(text)).toBe(text);
     expect(redactedLines(text)!.join("\n")).toBe(text);
     expect(throughLines(createBoundedLineRedactor, text)).toBe(throughLines(mainLines, text));
