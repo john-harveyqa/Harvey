@@ -22,6 +22,8 @@ interface World {
   merged?: boolean;
   /** The connection drops on GitLab's read of this issue, during scoring. */
   dropIssue?: number;
+  /** GitLab answers 429 to this path `times` times, with this Retry-After, before it answers. */
+  limit?: { path: string; times: number; retryAfter: string };
 }
 let world: World = { body: "", issues: {} };
 /** The head tree the stub serves: what `met` evidence is checked against, not this checkout. */
@@ -39,6 +41,12 @@ beforeAll(async () => {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(typeof value === "string" ? value : JSON.stringify(value));
     };
+    if (world.limit && url.pathname === world.limit.path && world.limit.times > 0) {
+      world.limit.times--;
+      res.writeHead(429, { "content-type": "application/json", "retry-after": world.limit.retryAfter });
+      res.end('{"message":"429 Too Many Requests"}');
+      return;
+    }
     const three = { number: 3, body: world.body, head: { sha: world.head ?? HEAD }, merged_at: world.merged ? "2026-12-09T00:00:00Z" : null };
     if (url.pathname === "/gh/repos/acme/widgets/pulls/3") {
       if (world.githubStatus) return send(world.githubStatus, "{}");
@@ -216,6 +224,26 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
       expect(r.out).toContain("no acceptance verdict is available");
       expect(r.out, "no stack trace").not.toMatch(/\n\s+at /);
     }
+  });
+
+  it.each([
+    ["the project, before scoring", "/gl/projects/acme%2Fwidgets"],
+    ["an issue, during scoring", "/gl/projects/42/issues/5"],
+  ])("waits out an HTTP 429 on %s and then gives the verdict (GitLab #3441)", async (_name, path) => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, limit: { path, times: 1, retryAfter: "1" } };
+    const r = await run(ARGS);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("GitLab answered 429 (rate limit); retrying in 1 s");
+    expect(calls.filter((c) => c.startsWith(`${path} `))).toHaveLength(2);
+  });
+
+  it("exits 2 as unread, not as an acceptance failure or a pass, when GitLab asks for a longer wait than the gate gives (GitLab #3441)", async () => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, limit: { path: "/gl/projects/42/issues/5", times: 99, retryAfter: "121" } };
+    const r = await run(ARGS);
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain("the gate could not read GitLab, so there is no acceptance verdict (this is not an acceptance failure)");
+    expect(r.out).toContain("Retry-After 121 s");
+    expect(r.out).not.toMatch(/every acceptance criterion|acceptance conservation FAILED|\n\s+at /);
   });
 
   it("ends on the reason, not a stack trace, when every grammar line is refused and nothing was scored (522-R1-3)", async () => {

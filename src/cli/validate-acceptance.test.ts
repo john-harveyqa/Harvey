@@ -918,13 +918,21 @@ describe("validate-acceptance --forge gitlab (GitLab #1385)", () => {
   });
 
   it.each([
-    ["a rate limit on the issue", { "projects/42/issues/700": { $status: 1, $stdout: '{"message":"429 Too Many Requests"}', $stderr: "glab: 429 Too Many Requests (HTTP 429)" } }],
+    ["a rate limit on the issue", { "projects/42/issues/700": { $status: 1, $stdout: '{"message":"429 Too Many Requests"}', $stderr: "glab: 429 Too Many Requests (HTTP 429)\nretry-after: 121" } }],
     ["an empty answer for the MR", { "projects/42/merge_requests/7": { $status: 0, $stdout: "", $stderr: "" } }],
     ["a missing project", { "projects/:id": { $status: 1, $stdout: '{"message":"404 Project Not Found"}', $stderr: "glab: 404 Project Not Found (HTTP 404)" } }],
   ])("exits 2, could not run, on %s", async (_name, broken) => {
     const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`refs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700), ...broken });
     expect(r.code, r.out).toBe(2);
     expect(r.out).not.toContain("✓ every acceptance bullet");
+  });
+
+  it("says a rate limit that will not clear left GitLab unread, which is not an acceptance failure (GitLab #3441)", async () => {
+    const limited = { $status: 1, $stdout: '{"message":"429 Too Many Requests"}', $stderr: "glab: HTTP 429 (HTTP 429)\nretry-after: 121" };
+    const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`refs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700), "projects/42/issues/700": limited });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain("the gate could not read GitLab, so there is no acceptance verdict (this is not an acceptance failure)");
+    expect(r.out).toContain("`glab api projects/42/issues/700` and everything after it was not fetched");
   });
 
   it("fails a follow-up that is missing, closed or unrated, each by name", async () => {

@@ -63,26 +63,27 @@ export function gitLabReferencesOnGitHub(raw: string): HostedBody {
 }
 
 /** A GET that answers status and text. The CLI passes `httpGet`; tests serve fixtures. */
-export type HttpGet = (url: string, headers: Record<string, string>) => Promise<{ status: number; text: string }>;
+export type HttpGet = (url: string, headers: Record<string, string>) => Promise<{ status: number; text: string; retryAfter?: string }>;
 
 const TIMEOUT_MS = 30_000;
 
 /** The one network read of this module: Harvey's own GitHub pull requests and GitLab issues, never a target. */
 export const httpGet: HttpGet = async (url, headers) => {
   const response = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  return { status: response.status, text: await response.text() };
+  const retryAfter = response.headers.get("retry-after");
+  return { status: response.status, text: await response.text(), ...(retryAfter === null ? {} : { retryAfter }) };
 };
 
 /**
  * `glab api <path>` over HTTP, answering as glab does: exit 0 with the body, or exit 1 with the body and the
  * stderr line `glab: <message> (HTTP <status>)`, which is what isGitLabNotFound reads (glab 1.122.0, MEASURED
- * 2026-12-06 in src/acceptance-gitlab.ts). A transport failure throws GitLabReadError: the run stops.
+ * 2026-12-06 in src/acceptance-gitlab.ts), followed by a `retry-after:` line when GitLab sent that header. A transport failure throws GitLabReadError: the run stops.
  */
 export function gitLabHttp(get: HttpGet, base: string, token: string | undefined): (path: string) => Promise<GlabResult> {
   // Bearer, which GitLab accepts for a personal or project token and for the OAuth token glab's login stores (src/cli/test-deps.ts).
   const headers: Record<string, string> = { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
   return async (path) => {
-    let r: { status: number; text: string };
+    let r: Awaited<ReturnType<HttpGet>>;
     try {
       r = await get(`${base.replace(/\/+$/, "")}/${path}`, headers);
     } catch (e) {
@@ -94,7 +95,8 @@ export function gitLabHttp(get: HttpGet, base: string, token: string | undefined
       const m = (JSON.parse(r.text) as { message?: unknown }).message;
       if (typeof m === "string") message = m;
     } catch { /* a body that is not JSON keeps the status line */ }
-    return { status: 1, stdout: r.text, stderr: `glab: ${message} (HTTP ${r.status})` };
+    const retryAfter = r.retryAfter === undefined ? "" : `\nretry-after: ${r.retryAfter}`;
+    return { status: 1, stdout: r.text, stderr: `glab: ${message} (HTTP ${r.status})${retryAfter}` };
   };
 }
 
