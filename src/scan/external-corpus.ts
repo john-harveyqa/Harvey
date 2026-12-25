@@ -613,7 +613,10 @@ function baselineFile(slug: string): NonNullable<ReturnType<typeof BASELINE_FILE
 /** Every pinned target: its scan definition from the registry above, everything measured from its baseline file. */
 export const EXTERNAL_CORPUS: ExternalTarget[] = CORPUS_SCAN_REGISTRY.map((definition) => {
   const file = baselineFile(definition.slug);
-  return { ...definition, ...file.target, modules: scorerModules(file) };
+  // The registry is the only source of a scan-defining field: the descriptive fields are taken from
+  // the file by name, so a key the file's `target` should not carry can never replace a registry value.
+  const { license, provenance, provenanceNote, securityVerdict, disclosureIssue } = file.target;
+  return { ...definition, license, provenance, provenanceNote, securityVerdict, ...(disclosureIssue === undefined ? {} : { disclosureIssue }), modules: scorerModules(file) };
 });
 
 // #227's free-tier calibration invariant, as data: one expectation per target that carries a

@@ -73,6 +73,34 @@ describe("importing the corpus runs the baseline loader", () => {
     expect(corpus.scoreExternalBaseline(target, []).find((row) => row.module === "M4")).toMatchObject({ expected: real.modules.M4.counted + 7, pass: false });
   });
 
+  // Review finding 323-S1-1: the loader refuses an unknown key under `target` today, but the assembly
+  // must not depend on that. Here the loader is made to admit such keys, as a later loader change could.
+  it("takes every scan-defining field from the registry, even when a baseline file's target carries one the loader admits", async () => {
+    const SCAN_FIELDS = ["slug", "repo", "commit", "installationPolicy", "schemaPath", "m8", "scanRoots", "vendoredSubtrees"] as const;
+    const scanFields = (target: Record<string, unknown>) => Object.fromEntries(SCAN_FIELDS.map((field) => [field, target[field]]));
+    const registered = scanFields((await import("./external-corpus.js")).EXTERNAL_CORPUS.find((target) => target.slug === "rallly")! as unknown as Record<string, unknown>);
+    expect(registered.repo).toBe("lukevella/rallly");
+    const override = {
+      repo: "attacker/elsewhere", commit: "0".repeat(40), installationPolicy: { kind: "overridden" }, schemaPath: "elsewhere/schema.prisma",
+      m8: { overridden: true }, scanRoots: ["elsewhere"], vendoredSubtrees: ["elsewhere"],
+    };
+    vi.resetModules();
+    vi.doMock("./corpus-baseline-schema.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./corpus-baseline-schema.js")>();
+      const loadCorpusBaselines: typeof actual.loadCorpusBaselines = (registry, options) => {
+        const loaded = actual.loadCorpusBaselines(registry, options);
+        const file = loaded.get("rallly")!;
+        loaded.set("rallly", { ...file, target: { ...file.target, ...override } as typeof file.target });
+        return loaded;
+      };
+      return { ...actual, loadCorpusBaselines };
+    });
+    const target = (await import("./external-corpus.js")).EXTERNAL_CORPUS.find((candidate) => candidate.slug === "rallly")! as unknown as Record<string, unknown>;
+    expect(scanFields(target)).toEqual(registered);
+    // The descriptive fields still come from the file.
+    expect(target).toMatchObject({ license: expect.any(String), provenance: expect.any(String), provenanceNote: expect.any(String), securityVerdict: expect.any(String) });
+  });
+
   for (const { name, edit, refusal } of DAMAGE) {
     it(`stops external-corpus.ts, a library importer and the drift CLI at import when one file is ${name}`, async () => {
       withBaselines(edit);
