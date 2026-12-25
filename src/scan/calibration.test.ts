@@ -1479,7 +1479,7 @@ describe("mechanicalCorpus (#398 — a module-tagged entry must never go silentl
   // scored: in the tagged set the live gate reads, and in no other set, so a miss is fatal once and counted once.
   it("m11TaggedMechanicalCorpus holds the workflow rows, disjoint from the untagged and M1-tagged sets", () => {
     const tagged = m11TaggedMechanicalCorpus(CORPUS);
-    expect(tagged.map((e) => e.id).sort()).toEqual(["N-GHA-LEAST-PRIVILEGE", "N-GHA-OUTSIDER-CHAIN-MEMBERS-TWIN", "N-GHA-WRITE-ALL-NARROWED-TWIN", "P-GHA-JOB-WRITE-ALL", "P-GHA-NO-PERMISSIONS", "P-GHA-OUTSIDER-CHAIN", "P-GHA-WRITE-ALL"]);
+    expect(tagged.map((e) => e.id).sort()).toEqual(["N-GHA-LEAST-PRIVILEGE", "N-GHA-OUTSIDER-CHAIN-MEMBERS-TWIN", "N-GHA-WRITE-ALL-NARROWED-TWIN", "P-GHA-JOB-WRITE-ALL", "P-GHA-NO-PERMISSIONS", "P-GHA-OUTSIDER-CHAIN", "P-GHA-OUTSIDER-SECRETS", "P-GHA-WRITE-ALL"]);
     expect(tagged.every((e) => e.location.startsWith(".github/workflows/"))).toBe(true);
     const elsewhere = new Set([...mechanicalCorpus(CORPUS), ...m1TaggedMechanicalCorpus(CORPUS)].map((e) => e.id));
     expect(tagged.filter((e) => elsewhere.has(e.id))).toEqual([]);

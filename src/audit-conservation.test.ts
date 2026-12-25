@@ -89,8 +89,8 @@ describe("conservation gate — the M11 outsider-chain plant", () => {
   const m11 = (input: ReturnType<typeof healthy>) => checkConservation(input).rows.filter((row) => row.module === "M11").map(({ verdict }) => verdict);
   const without = (rows: Finding[]): Finding[] => rows.filter((finding) => finding.id !== "M11:outsider-chain-plant");
 
-  it("is the one row the real check writes for the calibration target, whose benign twin stays silent", () => {
-    expect(produced.map(({ id }) => id)).toEqual(["CI-GHA-OUTSIDER-CHAIN-outsider-comment-chain.yml-preview"]);
+  it("is a row the real check writes for the calibration target, whose benign twin stays silent", () => {
+    expect(produced.map(({ id }) => id)).toEqual(["CI-GHA-OUTSIDER-CHAIN-outsider-comment-chain.yml-preview", "CI-GHA-OUTSIDER-SECRETS-outsider-comment-secrets.yml-preview"]);
     expect(produced[0]!.taxonomy.startsWith(plant.taxonomy) && produced[0]!.location.includes(plant.location)).toBe(true);
   });
 
