@@ -283,9 +283,9 @@ if (parity.stale.length) console.log(`  STALE EXEMPTION: ${parity.stale.join(", 
 // #1167: the list used to read "M1/M7/M8 only" and decayed while M6, M9, M3, M4 and M10 gained
 // scorers in their own suites; the per-module, per-tier statement now lives in one place that does
 // not go stale the same way (src/effectiveness-result.ts: scored / scored-by-venue / not-assessed,
-// every cell), and this gate prints its own M1/M6/M7/M8 numbers below without claiming the rest.
+// every cell), and this gate prints its own M1/M5/M6/M7/M8 numbers below without claiming the rest.
 console.log(
-  "  scored detection metrics for M1 (mechanical matrix + tenant-scope heuristic), M6 (indicator block), M7 and M8 (heuristic corpus) are printed below; the census above is FIXTURE COUNTS, which say what the answer key covers and nothing about what fires. Every module's scored/not-assessed state per tier, with denominators: `tools/harvey-tsx src/cli/effectiveness-result.ts` (#1167).",
+  "  scored detection metrics for M1 (mechanical matrix + tenant-scope heuristic), M6 (indicator block), M5, M7 and M8 (heuristic corpus) are printed below; the census above is FIXTURE COUNTS, which say what the answer key covers and nothing about what fires. Every module's scored/not-assessed state per tier, with denominators: `tools/harvey-tsx src/cli/effectiveness-result.ts` (#1167).",
 );
 
 console.log(
@@ -317,8 +317,8 @@ console.log(`  ${formatMetrics(matrix.metrics)}`);
 console.log(
   "  Basis: a planted positive is a TP when a rule caught it; a benign negative is an FP when a FREE-COUNT (high-tier)\n" +
     "  finding lands on it — the same test this gate passes/fails on, so the metrics can never disagree with the verdict.\n" +
-    "  NOT a suite number and NOT a field number: it scores the M1 MECHANICAL corpus only (M7/M8 have their own metrics\n" +
-    "  below; the other seven modules have fixture counts above and no metric anywhere), and precision over a corpus is a\n" +
+    "  NOT a suite number and NOT a field number: it scores the M1 MECHANICAL corpus only (M5/M7/M8 have their own metrics\n" +
+    "  below; the other modules have fixture counts above and no metric here), and precision over a corpus is a\n" +
     "  property of the positive:negative ratio WE chose, not of how often each shape occurs in a real repo.",
 );
 // The roll-up used to call every `none` row "by design". It is two populations: settled boundaries
@@ -646,7 +646,7 @@ if (!gatePass) {
   if (negFps.length) console.log(`\nGATE FAIL — free-count false positives: ${negFps.map((r) => r.id).join(", ")}`);
   if (staleAlarms.length) console.log(`GATE FAIL — stale known-false-alarm record (GitLab #2002): ${staleAlarms.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
   if (negReviewDrift.length) console.log(`GATE FAIL — review-tier regression on planted negatives (#1344): ${negReviewDrift.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
-  if (!heuristic.ok) console.log(`GATE FAIL — M7/M8 heuristic precision corpus (#823): ${heuristic.rows.filter((r) => !r.pass).map((r) => r.id).join(", ")} — run tools/harvey-tsx src/cli/validate-precision.ts`);
+  if (!heuristic.ok) console.log(`GATE FAIL — M1/M5/M7/M8 heuristic precision corpus (#823): ${heuristic.rows.filter((r) => !r.pass).map((r) => r.id).join(", ")} — run tools/harvey-tsx src/cli/validate-precision.ts`);
   if (highMisses.length) console.log(`GATE FAIL — high-tier positives not caught: ${highMisses.map((r) => r.id).join(", ")}`);
   if (noRuleBroken.length) console.log(`GATE FAIL — a mechanical rule now fires on a by-design no-rule gap (re-tier it): ${noRuleBroken.map((r) => r.id).join(", ")}`);
   if (graduationBroken.length) console.log(`GATE FAIL — graduation guard (#1677): ${graduationBroken.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
