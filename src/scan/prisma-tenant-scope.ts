@@ -1143,7 +1143,7 @@ function lookupValue(call: ts.CallExpression, isObject: (e: ts.Expression) => bo
 // only whom BOTH sides deny, and `!` swaps the two. So `!member && flag` proves nothing: a non-member
 // without the flag passes. One conjunct is set aside, `!ctx.session.user.admin` (platformAdmin): it
 // lets through only an account the session itself marks as the platform's administrator, as Langfuse's
-// organization middleware does, and the caller cannot send it.
+// organization middleware does. The flag is session data, never the request's.
 function membershipProof(fn: ts.FunctionLikeDeclaration): Proof {
   return reader(fn, false).throwing();
 }
@@ -1942,9 +1942,9 @@ class ProcedureResolver {
     if (this.#helpers.has(memo)) return this.#helpers.get(memo);
     const found: (HelperRead | undefined)[] = [];
     const seen = new Set<string>();
-    const stack: [string | undefined, string][] = [[from, exported]];
+    const stack: { path: string | undefined; name: string }[] = [{ path: from, name: exported }];
     while (stack.length > 0) {
-      const [path, name] = stack.pop()!;
+      const { path, name } = stack.pop()!;
       if (path !== undefined && seen.has(`${path}\u0000${name}`)) continue;
       this.counters.steps += 1;
       const s = path === undefined ? undefined : this.#summary(path);
@@ -1955,9 +1955,9 @@ class ProcedureResolver {
       seen.add(`${path}\u0000${name}`);
       const local = s.exported.has(name) ? name : s.localExports.get(name);
       const next = local === undefined ? s.reExports.get(name) : s.imports.get(local);
-      if (next) stack.push([next.name === "*" || next.name === "default" ? undefined : this.#resolveImport(path, next.specifier), next.name]);
+      if (next) stack.push({ path: next.name === "*" || next.name === "default" ? undefined : this.#resolveImport(path, next.specifier), name: next.name });
       else if (local !== undefined) found.push(s.otherDecls.has(local) ? undefined : s.helpers.get(local));
-      else for (const target of this.#starTargets(path, s)) stack.push([target, name]);
+      else for (const target of this.#starTargets(path, s)) stack.push({ path: target, name });
     }
     const helper = found.length === 1 ? found[0] : undefined;
     this.#helpers.set(memo, helper);
