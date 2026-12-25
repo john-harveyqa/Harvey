@@ -21,6 +21,9 @@ import { INTROSPECTION_QUERY, type Introspection } from "./pentest/schema-intros
 import { toSarif } from "./sarif.js";
 import { renderReport } from "../report-template/render.mjs";
 
+// GitLab #3492 — set by the one case that runs the real pentest CLI for these modes, so the ids and sentences in the rows are
+// the ones the shipping suites write rather than a stand-in's. Their route-derived targets send no request.
+let realModes: readonly string[] = [];
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFileSync: vi.fn(),
@@ -78,7 +81,9 @@ const app = (prefix: string, scripts: Record<string, string>): Record<string, st
 // The whole of a probe's input file, quoted as the reason of one unanswered unit.
 const quotedBack = (input: string): { id: string; status: string; severity: string; reason: string }[] => [{ id: "QUOTED", status: "NotAssessed", severity: "Info", reason: readFileSync(input, "utf8") }];
 
-beforeEach(() => {
+beforeEach(async () => {
+  realModes = [];
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
   vi.mocked(spawn).mockImplementation((() => ({ pid: undefined, killed: false, stdout: null, stderr: null })) as unknown as typeof spawn);
   vi.mocked(execFileSync).mockImplementation(((cmd: string, args: string[], options?: { input?: string }) => {
@@ -104,6 +109,7 @@ beforeEach(() => {
     }
     if (cmd !== "pnpm") throw new Error(`unexpected mocked child command: ${cmd}`);
     const mode = args.find((arg) => arg.startsWith("--mode="))!.slice("--mode=".length);
+    if (realModes.includes(mode)) return actual.execFileSync("tools/harvey-tsx", args.slice(2), options as never);
     const value = (flag: string): string | undefined => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
     const out = value("--out")!;
     const inputs = value("--seeds") ?? value("--bizlogic") ?? value("--upload-targets");
@@ -192,6 +198,32 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
       expect(evidenceOf(findings, id)).toContain("app/api/coupon/redeem/route.ts (app route discovery");
     }
   });
+
+  // GitLab #3492 — a route folder named after a value the stand-up holds, or with a direction-changing character: neither
+  // the probe id nor the route sentence of a row carries it, and two withheld routes keep two different ids.
+  it("a route path is encoded or withheld in the race, business-logic and webhook rows", async () => {
+    realModes = ["race-toctou", "business-logic", "webhook-replay"];
+    const held = ["dummy-anon-key", "dummy-service-role-key"];
+    const route = "export async function POST() { return Response.json({}); }\n";
+    const tree = linkedTree({
+      "package.json": JSON.stringify({ scripts: SCRIPTS, dependencies: { next: "14.0.0" } }),
+      ...Object.fromEntries([...held.map((name) => `coupon/${name}`), "coupon/[id]", "coupon/x\u202Eexe"].map((name) => [`app/api/${name}/route.ts`, route])),
+      // A receiver is a route that reads a provider's signature header.
+      ...Object.fromEntries(held.map((name) => [`app/api/webhooks/${name}/route.ts`, 'export async function POST(request) { request.headers.get("stripe-signature"); return Response.json({}); }\n'])),
+      "supabase/schema.sql": SCHEMA,
+    });
+    const findings = await deliver(tree, false, [...held, ...held.map((name) => name.replaceAll("-", "_")), "\u202E"]);
+    for (const [id, prefix] of [["M2-RACE-TOCTOU-COVERAGE", "RACE-TOCTOU:"], ["M2-BIZLOGIC-COVERAGE", "BIZLOGIC-LIMIT:coupon:"], ["M2-WEBHOOK-REPLAY-COVERAGE", "WEBHOOK-REPLAY:"]] as const) {
+      const evidence = evidenceOf(findings, id);
+      const ids = [...evidence.matchAll(new RegExp(`${prefix}(withheld-route-\\d+)`, "g"))].map((match) => match[1]);
+      expect(new Set(ids).size).toBe(held.length);
+      expect(evidence).toMatch(/Route discovery found \S*\(withheld route \d+: its path reads as a credential\), but/);
+    }
+    for (const id of ["M2-RACE-TOCTOU-COVERAGE", "M2-BIZLOGIC-COVERAGE"]) {
+      expect(evidenceOf(findings, id)).toContain("Route discovery found /api/coupon/x%E2%80%AEexe, but");
+      expect(evidenceOf(findings, id)).toContain("Route discovery found /api/coupon/:id, but");
+    }
+  }, 120_000);
 
   it.each([["forward", false], ["reversed", true]])("a monorepo with a project at its root, %s: no label takes the folder's name", async (_order, reversed) => {
     const tree = linkedTree({ ...app("", SCRIPTS), ...app("apps/b/", SCRIPTS), "supabase/migrations/0001.sql": SCHEMA, "apps/b/supabase/migrations/0001.sql": SCHEMA });
