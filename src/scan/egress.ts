@@ -103,6 +103,8 @@ interface OtherSteps {
   passes: readonly { name: string; accepted: boolean; kind?: "semantic" | "verdict" }[];
   /** A recorded pass file was looked for, refused, and yielded no pass to name. */
   unreadablePassFile: boolean;
+  /** A pass file's path could not be examined, so whether one is there is not known (GitLab #3544). */
+  unknownPassFile: boolean;
   /** A file holds a record for another folder or module. Nothing it stores is printed: it can name another client. */
   foreignPassRecord: boolean;
   /** The automated code scan failed and returned no account of its own (SEC-EGRESS-00). */
@@ -136,6 +138,7 @@ export function otherStepsFinding(steps: OtherSteps): Finding | undefined {
     ...(given ? [`This run was given recorded results of work done outside it ${given}. This run did not record what that work sent, or to whom.`] : []),
     ...(unused ? [`This run was given recorded results it did not accept as evidence ${unused}. Not accepting them does not mean the work they record sent nothing; this run did not record what it sent, or to whom.`] : []),
     ...(steps.unreadablePassFile ? ["A recorded pass file this run looked for was not accepted and no pass was read out of it, so any work it records is not named here."] : []),
+    ...(steps.unknownPassFile ? ["This run could not tell whether a recorded pass file was there, so any work one records is not named here."] : []),
     ...(steps.foreignPassRecord ? ["A recorded pass file this run looked for holds a record that does not name this audit's folder and the module the file is for, so that record is not described here."] : []),
     ...(kinds.has("semantic") ? ["An AI review sends the source code it reads to the company that runs the AI model; this run did not record which company or which files."] : []),
     ...(kinds.has("verdict") ? ["A recorded maintainability verdict may have been made by a person or by an AI model; this run did not record which. An AI review sends the source code it reads to the company that runs the model."] : []),

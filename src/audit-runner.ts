@@ -26,7 +26,7 @@ import { findUndeclaredPackages, leftOutFolderNames } from "./workspaces.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
-import { findFreshPass, type PassArtifact, passSlotCensus, recordedFor, type RecordedPass, shownPassName } from "./audit-pass-artifact.js";
+import { findFreshPass, type PassArtifact, passSlotCensus, recordedFor, type RecordedPass, shownPassName, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
 import { otherStepsFinding } from "./scan/egress.js";
 import { pathSpellings, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 
@@ -649,9 +649,15 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
     if (module !== lastModule || ctx.retainedEvidence) return undefined;
     let unreadablePassFile = false;
     let foreignPassRecord = false;
+    let unknownPassFile = false;
     const passes = AUDIT_MODULES.flatMap((m) => {
       const lookup = findFreshPass(ctx, m);
       if (!lookup.fresh && !lookup.reason) return [];
+      // GitLab #3544: a path that could not be examined is not a file that was found.
+      if (!lookup.fresh && lookup.reason?.startsWith(UNKNOWN_RECORD)) {
+        unknownPassFile = true;
+        return [];
+      }
       // A file refused for age or damage still records work that was done, so its passes are named too (GitLab #3469).
       const { fresh, stale } = lookup.fresh ? passSlotCensus(lookup.artifact, ctx.now ?? Date.now()) : { fresh: [], stale: passesIn(ctx, m) };
       // A record the lookup would refuse as another folder's or module's can name another client (GitLab #3479), so
@@ -666,7 +672,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       }));
     });
     const scanAccounted = [...findings, ...own.flatMap((r) => r.findings ?? [])].some((f) => f.id.split("@")[0] === "SEC-EGRESS-00");
-    return otherStepsFinding({ commands, connected: ctx.env.connected, passes, unreadablePassFile, foreignPassRecord, scanUnaccounted: scanFailed && !scanAccounted });
+    return otherStepsFinding({ commands, connected: ctx.env.connected, passes, unreadablePassFile, unknownPassFile, foreignPassRecord, scanUnaccounted: scanFailed && !scanAccounted });
   };
 
   // Iterate AUDIT_MODULES, not `runners`: the ledger's shape is owned by the module enumeration,

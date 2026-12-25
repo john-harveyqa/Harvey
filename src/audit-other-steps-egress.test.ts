@@ -52,7 +52,7 @@ async function deliver(over: Partial<RunContext>): Promise<{ evidence: string | 
   });
   const doc = assembleEngagementDocument(run.recorded, env, run.findings, { client: "c" } as ReportMeta);
   // Everything the client is handed: the document (findings and coverage), its SARIF and its HTML.
-  const delivered = [JSON.stringify(doc), JSON.stringify(toSarif(doc.findings, { coverage: doc.coverage ?? [] })), buildHtml(doc)].join("\n");
+  const delivered = [JSON.stringify(doc), JSON.stringify(toSarif(doc.findings, { coverage: doc.coverage ?? [] })), buildHtml(doc)].join("\u0000");
   return { evidence: doc.findings.find((f) => f.id === "SEC-EGRESS-01")?.evidence, started, retained, delivered };
 }
 
@@ -129,6 +129,19 @@ describe("the paid document's account of the steps outside the automated code sc
     expect(evidence).not.toContain("recorded pass:");
     expect(evidence).not.toContain("AI review");
     expect(evidence).not.toContain("no pass was read out of it");
+  });
+
+  it("does not say a pass file was found when its path could not be examined", async () => {
+    // The artifacts folder named is a regular file, so no path under it can be examined, as root or not.
+    const notAFolder = join(scratch, "not-a-folder");
+    writeFileSync(notAFolder, "x");
+    const { evidence, delivered } = await deliver({ exec: async () => ({ ok: true, output: "" }), artifactsDir: notAFolder });
+    expect(evidence).not.toContain("A recorded pass file this run looked for");
+    const sentence = "This run could not tell whether a recorded pass file was there, so any work one records is not named here.";
+    expect(evidence).toContain(sentence);
+    // The findings document, its SARIF and its HTML each carry it.
+    expect(delivered.split("\u0000")).toHaveLength(3);
+    for (const channel of delivered.split("\u0000")) expect(channel).toContain(sentence);
   });
 
   it("adds no row when there is nothing to say", async () => {
