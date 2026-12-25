@@ -271,6 +271,13 @@ describe("terminal control characters in project-supplied text are removed from 
     for (const control of ["\x1b", "\x07"]) expect(stderr).not.toContain(control);
   });
 
+  it("redaction on operator log lines holds when the text contains terminal control characters: a long unbroken run", () => {
+    const { stderr, line } = knipLine(`${"Zq7".repeat(333)}\x07${KEY}${"Zq7".repeat(2700)}`);
+    expect(line).toContain("zqbefore");
+    expect(line).toContain("[the rest withheld: ");
+    for (const part of ["Zq7Zq7", "ZQMADEUPKEY"]) expect(stderr).not.toContain(part);
+  });
+
   it("prints an ordinary coloured message whole", () => {
     const { line } = knipLine("\x1b[31mzqred\x1b[0m zqplain\r\nzqsecond");
     expect(line).toContain("zqbefore zqred zqplain\\nzqsecond zqafter");
