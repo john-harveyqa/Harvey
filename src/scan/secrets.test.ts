@@ -506,6 +506,31 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     ]);
   });
 
+  // Review 313-S1-1: a publishable key inside a private value does not make the value public.
+  it.each([
+    ["as its user name", ["https", "://", "pk_live_" + "0".repeat(24), ":", "x".repeat(12), "@", "db.example.test/x"].join("")],
+    ["at the end of its password", ["postgres", "://", "app", ":", "x".repeat(8) + "-", "pk_live_" + "0".repeat(24), "@", "db.example.test:5432/app"].join("")],
+    ["beside a second part TruffleHog reports", "pk_live_" + "0".repeat(24)],
+  ])("without agreement a value that carries a publishable key %s is not called public", (shape, raw) => {
+    const hit = (file: string): TruffleHogResult => ({ ...postgresHit(file), DetectorName: "URI", Raw: raw, ...(shape.startsWith("beside") ? { RawV2: `${raw}:${"x".repeat(12)}` } : {}) });
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      const allow = findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
+      expect(allow).toContain("1 credential-shaped match(es) in sample/template files were NOT graded");
+      expect(allow).not.toContain("public-by-design");
+      expect(findings.filter((f) => f.id.startsWith("SEC-TH-UNTESTED-")).map((f) => f.location)).toEqual([`[source] ${join(dir, "server", "db.js")}:${URI_LINE}`]);
+    }, (dir, file) => [hit(join(dir, "config", "db.env.template")), hit(file)]);
+  });
+
+  it("without agreement a whole anonymous-role token is still counted as public", () => {
+    const part = (claims: object): string => Buffer.from(JSON.stringify(claims)).toString("base64url");
+    const token = [part({ alg: "ES256" }), part({ role: "anon" }), "x".repeat(43)].join(".");
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      expect(findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence).toContain("1 match(es) were recognized as public-by-design credentials");
+    }, (_dir, file) => [{ ...postgresHit(file), DetectorName: "JWT", Raw: token }]);
+  });
+
   // GitLab #2898, review 286-R1-1: a keyword-near-a-hash match is listed, not graded, and nothing calls it verified.
   it.each([
     ["a lockfile integrity hash", "Circle", "yarn.lock"],
@@ -659,7 +684,58 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     const allow = findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
     expect(allow).toContain("Slack webhook URLs written as placeholders");
     expect(allow).toContain(`db.js:${URI_LINE} (slack-webhook-url)`);
+    // GitLab #3540: the scope row's list of what was left ungraded names this exception.
+    expect(findings.find((f) => f.id === "SEC-SCOPE-00")?.evidence).toContain("a publishable key or anonymous-role token, a Slack webhook URL written as a placeholder, or in a sample/template file, which is counted in SEC-GL-ALLOW-00 instead");
     expect(JSON.stringify(findings)).not.toContain(raw);
+  });
+
+  // GitLab #3541: a git repository reports a match from the history pass (path from the repository root), the working
+  // tree pass (path in the scanned copy) and gitleaks. Several matches share the run, so no one of them can stand for all.
+  it("one match at one file and line is counted once, whichever scanners and passes report it", () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-3541-repo-"));
+    const copy = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    const hook = webhook("services", `T${zeros}`, `B${zeros}`, "X".repeat(24));
+    const publishable = ["pk", "live", "51Habcdefgh12345678"].join("_");
+    const local = url("http", "admin", "admin" + "secret", "127.0.0.1:8080");
+    // [file, line, detector, value, the gitleaks rule when gitleaks reports the line too]
+    const matches: [string, number, string, string, string?][] = [
+      ["hooks.env", 1, "SlackWebhook", hook, "slack-webhook-url"],
+      ["hooks.env", 2, "SlackWebhook", hook, "slack-webhook-url"],
+      ["keys.env.template", 1, "Stripe", publishable, "stripe-access-token"],
+      ["local.env", 1, "URI", local],
+    ];
+    const moduleSpawn = vi.mocked(spawnSync).getMockImplementation()!;
+    const moduleExec = vi.mocked(execFileSync).getMockImplementation()!;
+    try {
+      execFileSync("git", ["init", "-q", repo]);
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog") return moduleSpawn(bin, args, opts as never);
+        const stdout = matches.map(([file, line, DetectorName, Raw]) => {
+          const Data = args.includes("git") ? { Git: { file, line, commit: "abc123" } } : { Filesystem: { file: join(copy, file), line } };
+          return `${JSON.stringify({ DetectorName, Raw, SourceMetadata: { Data } })}\n`;
+        }).join("");
+        return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
+      }) as never);
+      vi.mocked(execFileSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "gitleaks") return moduleExec(bin, args, opts as never);
+        const report = matches.flatMap(([file, line, , raw, rule]): GitleaksResult[] => rule ? [{ RuleID: rule, Description: rule, File: join(copy, file), StartLine: line, Match: raw, Secret: raw }] : []);
+        writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(report));
+        return "";
+      }) as never);
+      const evidence = scanSecrets(copy, repo).find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
+      expect(evidence).toContain("2 match(es) are Slack webhook URLs written as placeholders");
+      expect(evidence).toContain("hooks.env:1 (slack-webhook-url), hooks.env:2 (slack-webhook-url).");
+      expect(evidence).toContain("1 match(es) were recognized as public-by-design credentials");
+      expect(evidence).toContain("keys.env.template:1 (stripe-access-token).");
+      expect(evidence).not.toContain("in sample/template files were NOT graded");
+      expect(evidence).toContain("1 connection credential(s) found and not tested name a local-only host");
+      expect(evidence).toContain("local.env:1 (TruffleHog URI, not tested).");
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleSpawn);
+      vi.mocked(execFileSync).mockImplementation(moduleExec);
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(copy, { recursive: true, force: true });
+    }
   });
 
   it("a Slack webhook with neither placeholder shape stays graded on both paths", () => {
@@ -668,6 +744,141 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     expect(findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High", taxonomy: "Committed credential" });
     expect(findings.some((f) => f.id === "SEC-GL-ALLOW-00")).toBe(false);
     expect(report.grade).toBe("F");
+  });
+
+  // Review 313-R1-1: the history pass reads values the working tree no longer holds, so file and line do not identify one.
+  it("values that differ at one file and line are each counted, and the history ones are listed as git history", () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-3541-history-"));
+    const copy = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    const dbUrl = (host: string): string => url("postgres", "app", "x".repeat(12), host);
+    const [now, before, older] = ["db.example.test", "old.example.test", "older.example.test"].map(dbUrl) as [string, string, string];
+    const hit = (Raw: string, Git?: { commit: string }, line = 1): string => {
+      const Data = Git ? { Git: { file: "db.env.template", line, ...Git } } : { Filesystem: { file: join(copy, "db.env.template"), line } };
+      return `${JSON.stringify({ DetectorName: "Postgres", Raw: `${Raw}:5432`, SourceMetadata: { Data } })}\n`;
+    };
+    const moduleSpawn = vi.mocked(spawnSync).getMockImplementation()!;
+    const moduleExec = vi.mocked(execFileSync).getMockImplementation()!;
+    try {
+      execFileSync("git", ["init", "-q", repo]);
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog") return moduleSpawn(bin, args, opts as never);
+        // Two commits hold `before`, one holds `older` and one `now`; line 4 held a value the tree has dropped.
+        const stdout = args.includes("git")
+          ? hit(before, { commit: "bbbb" }) + hit(older, { commit: "aaaa" }) + hit(now, { commit: "cccc" }) + hit(before, { commit: "dddd" }) + hit(older, { commit: "aaaa" }, 4)
+          : hit(now);
+        return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
+      }) as never);
+      vi.mocked(execFileSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "gitleaks") return moduleExec(bin, args, opts as never);
+        const report: GitleaksResult[] = [{ RuleID: "harvey-db-uri-credentials", Description: "Database URI", File: join(copy, "db.env.template"), StartLine: 1, Match: now, Secret: now }];
+        writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(report));
+        return "";
+      }) as never);
+      const findings = scanSecrets(copy, repo);
+      const evidence = findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
+      expect(evidence).toContain("4 credential-shaped match(es) in sample/template files");
+      expect(evidence).toContain("db.env.template:1 (TruffleHog Postgres, not tested, git history commit aaaa), db.env.template:1 (TruffleHog Postgres, not tested, git history commit bbbb), db.env.template:1 (harvey-db-uri-credentials), db.env.template:4 (TruffleHog Postgres, not tested, git history commit aaaa).");
+      for (const value of [now, before, older]) expect(JSON.stringify(findings)).not.toContain(value);
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleSpawn);
+      vi.mocked(execFileSync).mockImplementation(moduleExec);
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(copy, { recursive: true, force: true });
+    }
+  });
+
+  // Reviews 313-R2-1 and 313-R2-2. \`tree\` and \`history\` are what TruffleHog reports from each pass; \`gitleaks\` is the
+  // tree's match. Every file's line 1 is its own case, all in one run.
+  interface Case {
+    file: string;
+    tree: [string, string, string?][];
+    history: [string, string, string?][];
+    gitleaks?: [string, string];
+  }
+  const allowRow = (cases: Case[]): { evidence: string; findings: Finding[] } => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-3541-spelling-"));
+    const copy = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    const moduleSpawn = vi.mocked(spawnSync).getMockImplementation()!;
+    const moduleExec = vi.mocked(execFileSync).getMockImplementation()!;
+    try {
+      execFileSync("git", ["init", "-q", repo]);
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog") return moduleSpawn(bin, args, opts as never);
+        const git = args.includes("git");
+        const stdout = cases.flatMap((c) => (git ? c.history : c.tree).map(([DetectorName, Raw, RawV2]) => {
+          const Data = git ? { Git: { file: c.file, line: 1, commit: "abc123" } } : { Filesystem: { file: join(copy, c.file), line: 1 } };
+          return `${JSON.stringify({ DetectorName, Raw, RawV2, SourceMetadata: { Data } })}\n`;
+        })).join("");
+        return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
+      }) as never);
+      vi.mocked(execFileSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "gitleaks") return moduleExec(bin, args, opts as never);
+        const report = cases.flatMap((c): GitleaksResult[] => c.gitleaks ? [{ RuleID: c.gitleaks[0], Description: c.gitleaks[0], File: join(copy, c.file), StartLine: 1, Match: c.gitleaks[1], Secret: c.gitleaks[1] }] : []);
+        writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(report));
+        return "";
+      }) as never);
+      const findings = scanSecrets(copy, repo);
+      return { evidence: findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence ?? "", findings };
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleSpawn);
+      vi.mocked(execFileSync).mockImplementation(moduleExec);
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(copy, { recursive: true, force: true });
+    }
+  };
+
+  it("a replaced private half is listed from history although the public half stays on the line", () => {
+    const id = "AKIA" + "Q".repeat(16);
+    const pair = (half: string): [string, string, string] => ["AWS", id, `${id}:${half.repeat(40)}`];
+    const { evidence } = allowRow([
+      { file: "rotated.env.template", tree: [pair("b")], history: [pair("a"), pair("b")], gitleaks: ["aws-access-token", id] },
+      { file: "gone.env.template", tree: [], history: [pair("a")], gitleaks: ["aws-access-token", id] },
+      { file: "same.env.template", tree: [pair("b")], history: [pair("b")], gitleaks: ["aws-access-token", id] },
+    ]);
+    expect(evidence).toContain("5 credential-shaped match(es)");
+    for (const file of ["rotated", "gone"]) expect(evidence).toContain(`${file}.env.template:1 (TruffleHog AWS, not tested, git history commit abc123)`);
+    expect(evidence).not.toContain("same.env.template:1 (TruffleHog");
+  });
+
+  it("one credential the scanners spell differently is counted once", () => {
+    const body = ["M".repeat(64), "Q".repeat(64)];
+    const pemLines = ["-----BEGIN " + "PRIVATE KEY-----", ...body, "-----END " + "PRIVATE KEY-----"];
+    const [pem, crlf, written] = [pemLines.join("\n"), pemLines.join("\r\n"), pemLines.join("\\n")];
+    const secret = "x".repeat(12);
+    const db = url("postgresql", "app", secret, "db.example.test");
+    const short = url("postgresql", "app", "abcd", "db.example.test:5432");
+    const encoded = url("postgres", "app", "xxxx%40yyyyyyyy", "db.example.test");
+    const decoded = url("postgres", "app", "xxxx@yyyyyyyy", "db.example.test:5432");
+    const same = (detector: string, raw: string): Pick<Case, "tree" | "history"> => ({ tree: [[detector, raw]], history: [[detector, raw]] });
+    const cases: Case[] = [
+      { file: "key.pem.sample", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", pem] },
+      { file: "indented.yaml.sample", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", pemLines.join("\n  ")] },
+      { file: "crlf.pem.sample", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", crlf] },
+      { file: "oneline.env.template", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", written] },
+      { file: "jdbc.env.template", ...same("JDBC", `jdbc:${db}:5432/app`), gitleaks: ["harvey-db-uri-credentials", db] },
+      { file: "encoded.env.template", ...same("Postgres", decoded), gitleaks: ["harvey-db-uri-credentials", encoded] },
+      // No gitleaks match on a short password: the two TruffleHog detectors are compared with each other.
+      { file: "short.env.template", tree: [["JDBC", `jdbc:${short}/app`], ["Postgres", short]], history: [["JDBC", `jdbc:${short}/app`], ["Postgres", short]] },
+    ];
+    const { evidence, findings } = allowRow(cases);
+    expect(evidence).toContain("7 credential-shaped match(es)");
+    expect(evidence).not.toContain("git history");
+    expect(evidence).not.toContain("not tested), crlf");
+    for (const value of [body[0]!, secret, "xxxx"]) expect(JSON.stringify(findings)).not.toContain(value);
+  });
+
+  // These values reach Harvey as written. A scanner that decodes one first is not stood in for here (GitLab #3599).
+  it("values that reach Harvey differing by more than spelling stay two", () => {
+    const secret = "x".repeat(12);
+    const db = (user: string, password: string): string => url("postgres", user, password, "db.example.test");
+    const pemOf = (letter: string): string => ["-----BEGIN " + "PRIVATE KEY-----", letter.repeat(64), "-----END " + "PRIVATE KEY-----"].join("\n");
+    const { evidence } = allowRow([
+      // An encoded colon belongs to the user name in one and the colon after it starts the password in the other.
+      { file: "colon.env.template", tree: [["Postgres", db("app%3Ax", secret)]], history: [["Postgres", db("app", `x%3A${secret}`)]], gitleaks: ["harvey-db-uri-credentials", db("app%3Ax", secret)] },
+      { file: "percent.env.template", tree: [["Postgres", db("app", `${secret}%2540`)]], history: [["Postgres", db("app", `${secret}%40`)]], gitleaks: ["harvey-db-uri-credentials", db("app", `${secret}%2540`)] },
+      { file: "key.pem.sample", tree: [["PrivateKey", pemOf("M")]], history: [["PrivateKey", pemOf("Q")]], gitleaks: ["private-key", pemOf("M")] },
+    ]);
+    expect(evidence).toContain("6 credential-shaped match(es)");
   });
 
   it("free: a hit in a sample/template file is counted in SEC-GL-ALLOW-00, not graded", () => {
