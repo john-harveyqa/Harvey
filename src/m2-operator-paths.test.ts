@@ -234,7 +234,7 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
       expect(evidenceOf(findings, id)).toContain("Route discovery found /api/coupon/x%E2%80%AEexe, but");
       expect(evidenceOf(findings, id)).toContain("Route discovery found /api/coupon/:id, but");
     }
-  }, 120_000);
+  });
 
   // GitLab #3472 — a PostgREST stand-in on loopback answers every request of the real explore probe with a refusal that
   // names the audited folder, the way a server error can. The probe quotes it into its findings.
@@ -261,7 +261,7 @@ describe("no M2 finding or row of a delivered run holds a folder of the operator
     } finally {
       stop();
     }
-  }, 120_000);
+  });
 
   // GitLab #3472 — with HARVEY_DV_PROJECT set, the stand-up's own working folder still reads as Harvey's scratch folder.
   it("a stand-up failure naming the working folder of a run with a pinned project id", async () => {
