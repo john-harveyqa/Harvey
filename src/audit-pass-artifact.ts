@@ -11,7 +11,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { isAbsolute, join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import { type Finding, recordedFindingDefects, recordedTestQualityFits, type TestQuality } from "./findings.js";
-import { MAX_PASS_AGE_MS } from "./pass-freshness.js";
+import { MAX_PASS_AGE_MS } from "./audit-pass-freshness.js";
 import type { M2ScopeReceiptV1 } from "./m2-scope-receipt.js";
 import type { PacketOmissions } from "./simplify-scan.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
@@ -76,6 +76,8 @@ export interface PassArtifact extends RecordedPass {
   priorPasses?: RecordedPass[];
 }
 
+// A pass older than this describes a prior state of the target, so it cannot prove the module ran
+// for THIS audit. 30 days spans a normal engagement cycle; tighten per engagement if needed.
 export { MAX_PASS_AGE_MS };
 // Clocks can drift slightly across the machine producing a pass and the one consuming it. Five
 // minutes tolerates ordinary NTP skew without letting a far-future timestamp stay fresh forever.

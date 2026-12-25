@@ -23,7 +23,7 @@
 
 import type { Finding } from "../findings.js";
 import type { PassArtifact } from "../audit-pass-artifact.js";
-import { MAX_PASS_AGE_MS } from "../pass-freshness.js";
+import { MAX_PASS_AGE_MS } from "../audit-pass-freshness.js";
 
 export interface SemanticEntry {
   id: string;
