@@ -444,8 +444,9 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
     return { dirs: inside.map((dir) => resolve(root, dir)), ...(refusal ? { refusal } : {}) };
   } catch (err) {
     // GitLab #3452: whatever stopped the expansion, its matches were not judged, so the configuration is refused. The
-    // cause can quote the client's folder names, or an outer configuration's (367-S2-1): it goes to the operator's log.
-    console.error(`knip workspaces expansion failed (operator log only, not in the report): ${gapReason(err)}`);
+    // error's message and path can hold the client's text, and the audit runners read counts from this stream.
+    const { code, syscall } = err as NodeJS.ErrnoException;
+    console.error(`knip workspaces expansion failed (operator log only, not in the report): ${code ?? "no error code"} ${syscall ?? ""}`);
     knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed`);
     return { dirs: [], refusal: refusal ?? UNJUDGED_WORKSPACES_REFUSAL };
   }

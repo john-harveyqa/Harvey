@@ -1,11 +1,13 @@
 // GitLab #3452: a knip `workspaces` setting whose expansion fails, or whose matched folders are not all judged, is
 // refused. Driven through the CLI with real knip, and read back from the rendered report.
 
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { plantOverlongFolders } from "../__tests__/client-links.js";
 import { buildHtml } from "../../report-template/render.mjs";
 import type { Finding } from "../findings.js";
@@ -142,6 +144,26 @@ fs.realpathSync.native=fail(fs.realpathSync.native);fs.lstatSync=fail(fs.lstatSy
     write(made.repo, "apps/web/package.json", JSON.stringify({ name: "web", private: true }));
     write(made.repo, "apps/web/src/index.ts", "export const a = 1;\n");
     await expectRefused({ ...made, repo: join(made.repo, "apps", "web") });
+  });
+
+  // The M4 and M5 runners read what a run examined from its stderr, so the failure's own words stay off that stream.
+  it.each([
+    ["M5", "package.json/M5 dead code across 7 scope(s)"],
+    // The fixture's own two files give M4 no line to compare.
+    ["M4", "package.json/M4 duplication: 1% (1/7 lines)"],
+  ])("leaves the %s audit runner no count to read from a failed expansion's error", async (module, key) => {
+    const made = project([STORE, key]);
+    const output = join(made.fixture, "findings.json");
+    const scanned = spawnSync("tools/harvey-tsx", [CLI, made.repo, "--timeout", "60", "--trusted-checkout", "--out", output], { cwd: REPO_ROOT, env: UNSANDBOXED, encoding: "utf8", timeout: 25_000 });
+    expect(scanned.status).toBe(0);
+    const findings = JSON.parse(readFileSync(output, "utf8")) as Finding[];
+    const result = await AUDIT_RUNNERS.find((runner) => runner.module === module)!.run({
+      targetDir: made.repo, env: { connected: false, dynamic: false, llm: false }, captureDir: join(made.fixture, "capture"), exists: () => false,
+      exec: async (_command, args) => args.includes("quality-scan") ? { ok: true, output: "", stderr: scanned.stderr } : { ok: false, output: "" },
+      readFindings: () => findings,
+    });
+    expect(result).toMatchObject({ kind: "not-assessed" });
+    expect(scanned.stderr).toContain("knip workspaces expansion failed (operator log only, not in the report): ENOTDIR");
   });
 
   it("measures a project whose workspaces keys name missing folders", async () => {
