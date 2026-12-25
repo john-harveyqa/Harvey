@@ -16,6 +16,7 @@
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { redactedPath } from "./scan/evidence-label.js";
 import { stripVTControlCharacters } from "node:util";
 import { heldCredentials, redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
 import { stripTerminalControls } from "./terminal-text.js";
@@ -888,7 +889,8 @@ const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
 // when the redactor would hide any of it or it is longer than `limit`: the caller then says so in its own words.
 function printable(text: string, limit: number, held = heldCredentials()): string | undefined {
   const line = stripTerminalControls(text).replace(UNPRINTABLE, "");
-  return line.length <= limit && redactSecrets(line, held) === line ? line : undefined;
+  // What is returned also went through the shared step for quoted text, which source-text discovery reads as its end.
+  return line.length <= limit && redactSecrets(line, held) === line ? redactedPath(line) : undefined;
 }
 
 export const projectText = (text: string, limit = 1000): string => printable(text, limit) ?? "[text not printed]";
@@ -897,7 +899,8 @@ export const projectText = (text: string, limit = 1000): string => printable(tex
 export function projectPaths(paths: readonly string[]): string[] {
   const held = heldCredentials();
   // The redactor reads the path with its marks removed; the path is encoded as written, which keeps a mark as its escape.
-  return paths.map((path) => (printable(path, 512, held) === undefined ? "[path not printed]" : encodedTargetPath(path.replace(/\p{Cs}/gu, "\ufffd"))));
+  // The encoded form goes through the shared step for quoted paths too, which source-text discovery reads as its end.
+  return paths.map((path) => (printable(path, 512, held) === undefined ? "[path not printed]" : redactedPath(encodedTargetPath(path.replace(/\p{Cs}/gu, "\ufffd")))));
 }
 export const projectPath = (path: string): string => projectPaths([path])[0]!;
 
