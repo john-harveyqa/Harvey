@@ -299,13 +299,16 @@ export class ProducerReplay {
     const cached = this.#runs.get(producer.id);
     if (cached) return cached;
     const context = (this.#context ??= new MechanicalScanContext(this.#targetDir));
+    // GitLab #2117: a replayed producer runs inside the context's producer scope, as in a scan, so one that asks for
+    // the target root is refused here too.
+    const scoped = <T>(run: () => T): T => context.asProducer(producer.id, false, run);
     const run = context.withAstCache((): ProducerRun => {
-      const selected = producer.applicableFiles.select(context);
+      const selected = scoped(() => producer.applicableFiles.select(context));
       const followable = new Set(context.sourceFiles.map((f) => f.path));
       const reads = new Set(selected.map((f) => f.path).filter((path) => followable.has(path)));
       let findings: Finding[];
       try {
-        findings = producer.invoke(context, selected);
+        findings = scoped(() => producer.invoke(context, selected));
       } catch (error) {
         // GitLab !324 324-R1-1: a walk that overflowed the call stack costs this producer only. It judged
         // none of its files, so each is unexamined and no finding of it can be scored fixed.
@@ -325,7 +328,7 @@ export class ProducerReplay {
    */
   invoke(producer: MechanicalDetectorDefinition, files: readonly SourceInput[], rewritten?: ReadonlyMap<string, SourceInput>): Finding[] {
     const context = (this.#context ??= new MechanicalScanContext(this.#targetDir));
-    return context.withAstCache(() => {
+    return context.withAstCache(() => context.asProducer(producer.id, false, () => {
       if (rewritten === undefined) return producer.invoke(context, [...files]);
       const swap = (list: readonly SourceInput[]): SourceInput[] => list.map((f) => rewritten.get(f.path) ?? f);
       const view = Object.create(context, {
@@ -333,7 +336,7 @@ export class ProducerReplay {
         importGraph: { value: buildImportGraphFromSources(swap(context.envSourceFiles), [...context.pathAliases]) },
       }) as MechanicalScanContext;
       return producer.invoke(view, [...files]);
-    });
+    }));
   }
 
   dispose(): void {
