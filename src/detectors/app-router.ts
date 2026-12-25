@@ -3498,7 +3498,8 @@ function allBoundNames(name: ts.BindingName, into: Set<string> = new Set()): Set
   return into;
 }
 
-// The calls before `next` that are known not to stop a caller. Any other call the scan cannot read may.
+// The calls before `next` that let every caller through. A call outside this list and the scanned tree
+// is taken as a possible stop.
 const HARMLESS_BEFORE_NEXT = /^(String|Number|Boolean|Date\.now|performance\.now|JSON\.stringify|console\.\w+|Promise\.(all|allSettled|resolve))$/;
 const HARMLESS_NEW = /^(Date|Map|Set|Error)$/;
 const DB_READ_STEP = /^(from|select|selectDistinct|find|findMany|findFirst|findUnique|findOne|count|aggregate|groupBy|where|eq|neq|in|is|gt|gte|lt|lte|order|orderBy|limit|offset|range|single|maybeSingle|leftJoin|innerJoin)$/;
@@ -3537,7 +3538,7 @@ interface CallbackInput {
   client: Set<string>;
   ctx: Map<string, string>;
   raw: Set<string>;
-  // Client input cannot be told from `ctx`, for a name that holds both.
+  // One name holds both client input and `ctx`.
   opaque: boolean;
   // The argument goes where the keys read from it are not seen, so raw input may be read there.
   unread: boolean;
@@ -3820,8 +3821,8 @@ class SafeActionReader {
 
   // Whether anything in the middleware before its last `next`, or anywhere in a function it calls there
   // (no `nexts`), could stop a caller: a throw, a return that leaves `next` uncalled, a denial or
-  // guard-shaped call, a call handed the session, a call the scan cannot read, or a `next` that does not
-  // run on every path.
+  // guard-shaped call, a call handed the session, a call whose code is outside the scan, or a `next`
+  // that runs only on some paths.
   private mayStop({ path, node: fn }: Located<ts.SignatureDeclaration>, nexts: readonly ts.CallExpression[], seen: Set<ts.Node>): boolean {
     const sf = this.sources.get(path)!;
     const dc = deniesCallIn(this.gates, path);
@@ -3932,7 +3933,7 @@ class SafeActionReader {
 
   // The keys of `ctx` whose value the client's middleware takes from the caller's verified session, or from
   // a database row it reads by one. The library merges each middleware's `ctx` into the last, so a key any
-  // of them fills from elsewhere is never one of these, and one middleware this cannot follow leaves none.
+  // of them fills from elsewhere is never one of these, and one middleware outside the scan leaves none.
   private verifiedCtx(chain: SafeActionChain): ReadonlySet<string> {
     const verified = new Set<string>();
     const other = new Set<string>();
@@ -4005,7 +4006,7 @@ class SafeActionReader {
     const c = e.expression;
     if (ts.isPropertyAccessExpression(c)) {
       if (isDbReceiver(c.expression, new Set())) return this.rowIsVerified(sf, e, again);
-      // Supabase's `auth.getSession()` returns what the cookie says, unverified; `auth.getUser()` asks the server.
+      // Supabase's `auth.getSession()` returns what the cookie says; `auth.getUser()` asks the server.
       if (ts.isPropertyAccessExpression(c.expression)) return c.expression.name.text === "auth" && c.name.text === "getUser";
       if (!this.isSessionMember(sf, c)) return false;
     }
@@ -4127,8 +4128,8 @@ function safeActionClause({ safeAction }: ServerAction): string {
   return ` It is built with next-safe-action, and ${chain}. (GitLab #2361.)`;
 }
 
-// Which values from `ctx` the callback compares with a client value: any verified by the middleware, and any
-// this pass cannot trace to the caller's session (`unverified`).
+// Which values from `ctx` the callback compares with a client value: those the middleware took from the
+// caller's session, and those from anywhere else.
 function ctxComparisons(fn: ts.Node, safe: SafeAction, clientNames: ReadonlySet<string>): { verified: boolean; unverified: boolean } {
   const out = { verified: false, unverified: false };
   if (safe.ctxNames.size === 0) return out;
@@ -4148,7 +4149,7 @@ function ctxComparisons(fn: ts.Node, safe: SafeAction, clientNames: ReadonlySet<
     return key === WHOLE_CTX ? (first ?? WHOLE_CTX) : key;
   };
   const isVerifiedKey = (key: string | undefined) => key !== undefined && safe.verifiedCtx.has(key);
-  // Whether an argument of `call`'s chain takes a value from `ctx` that is not verified.
+  // Whether an argument of `call`'s chain takes a value from `ctx` that came from elsewhere than the session.
   const picksByUnverified = (call: ts.CallExpression): boolean => {
     let bad = false;
     const visit = (n: ts.Node) => {
