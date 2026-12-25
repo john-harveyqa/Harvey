@@ -1,7 +1,7 @@
 // Compare evidence only after recording source, producer and assessed-scope compatibility.
 import { lstatSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { assessmentFor, contentIdentity } from "../report-template/dispositions.mjs";
 import { assertsFinding } from "./coverage-presentation.mjs";
 import { isWithheldBaselineId, type AuditContext, type BaselineSummary, type Finding, type FindingsDocument, type IdentityMigration } from "./findings.js";
@@ -222,9 +222,20 @@ export const auditTargetId = (path: string): string => `target:${createHash("sha
 // A context written before the identity was a digest holds the absolute path; it names the same target as the digest of that path.
 const withTargetIdentity = (context: AuditContext): AuditContext => (isAbsolute(context.target?.id ?? "") ? { ...context, target: { ...context.target, id: auditTargetId(context.target.id) } } : context);
 
+/**
+ * GitLab #1471 (operator ruling 2026-11-18): the version of the finding identity. Version 2 read every backslash in
+ * a location as a path separator, so `src/a\b.ts` and `src/a/b.ts` were one finding. Version 3 reads a backslash as
+ * a separator only where the location or its root is Windows-shaped (a drive letter or a UNC prefix); anywhere else
+ * it is a filename character, as the target-path identity contract has it (src/scan/target-path-identity.ts).
+ * The two versions give the same identity for every location that holds no such backslash.
+ */
+export const FINDING_IDENTITY_VERSION = 3;
+
 export interface FindingIdentityOptions {
   /** Authoritative root that file locations are relative to. */
   root?: string;
+  /** 2 computes the superseded identity, for the migration map from it; the default is FINDING_IDENTITY_VERSION. */
+  identityVersion?: 2 | typeof FINDING_IDENTITY_VERSION;
   /** Override the root filesystem's case policy. Auto-detected when possible. */
   caseSensitive?: boolean;
   priorContext?: AuditContext;
@@ -289,11 +300,11 @@ function isOutside(relativePath: string): boolean {
   return relativePath === ".." || relativePath.startsWith("../") || isAbsolute(relativePath);
 }
 
-function pathUsesSymlink(root: string, candidate: string): boolean {
+function pathUsesSymlink(root: string, candidate: string, options: FindingIdentityOptions): boolean {
   const rel = relative(root, candidate);
   if (isOutside(rel)) return false;
   let cursor = root;
-  const parts = rel.split(/[\\/]/).filter(Boolean);
+  const parts = rel.split(options.identityVersion === 2 ? /[\\/]/ : sep).filter(Boolean);
   try {
     if (lstatSync(cursor).isSymbolicLink()) return true;
     for (const part of parts) {
@@ -323,7 +334,9 @@ function canonicalWindowsPath(path: string, options: FindingIdentityOptions): st
 }
 
 function canonicalPosixPath(path: string, options: FindingIdentityOptions): string {
-  const normalized = posix.normalize(path.replace(/\\/g, "/"));
+  // A `//server/share` root is a UNC root spelled with forward slashes (GitLab #1404), so a backslash under it separates.
+  const foldsBackslash = options.identityVersion === 2 || /^\/\/[^/]/.test(options.root ?? "");
+  const normalized = posix.normalize(foldsBackslash ? path.replace(/\\/g, "/") : path);
   if (!options.root) {
     if (normalized === ".." || normalized.startsWith("../") || normalized.startsWith("/")) {
       return `unbound:${normalized}`;
@@ -338,10 +351,12 @@ function canonicalPosixPath(path: string, options: FindingIdentityOptions): stri
   const observedReal = realpathIfPresent(candidateLexical);
   // A case-insensitive host can resolve a spelling that would be distinct under an explicit
   // case-sensitive policy. Keep the lexical spelling unless an actual symlink requires realpath.
-  const useObservedReal = options.caseSensitive !== true || pathUsesSymlink(rootLexical, candidateLexical);
+  const useObservedReal = options.caseSensitive !== true || pathUsesSymlink(rootLexical, candidateLexical, options);
   const candidate = (useObservedReal ? observedReal : undefined)
     ?? (isOutside(lexicalRel) ? candidateLexical : resolve(rootReal, lexicalRel));
-  const rel = relative(rootReal, candidate).replace(/\\/g, "/") || ".";
+  // Version 3 turns only the host's own separator into "/": on a POSIX host a backslash here is part of a name.
+  const relNative = relative(rootReal, candidate);
+  const rel = (foldsBackslash ? relNative.replace(/\\/g, "/") : relNative.split(sep).join("/")) || ".";
   const caseSensitive = options.caseSensitive ?? rootIsCaseSensitive(rootReal);
   const canonical = caseSensitive ? rel : rel.toLowerCase();
   return isOutside(rel) ? `external:${canonical}` : canonical;
@@ -399,6 +414,10 @@ export function legacyFindingIdentity(f: Finding, options: FindingIdentityOption
 export function findingIdentity(f: Finding, options: FindingIdentityOptions = {}): string {
   return `${normalizeTaxonomy(f)}::${normalizeLocation(f.location, options)}`;
 }
+
+type SupersededIdentityMatch = NonNullable<NonNullable<BaselineSummary["comparison"]>["supersededIdentityMatches"]>[number];
+
+const SUPERSEDED_IDENTITY_REASON = "A prior finding matches this one only under finding-identity version 2, which read a backslash in a file path as a folder separator. Version 3 reads it as part of the file name, so the two are the same finding only when a reviewed identity migration says so.";
 
 interface BaselineDiff {
   findings: Finding[];
@@ -511,7 +530,8 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
   const eligible = (f: Finding): boolean => assertsFinding({ ...f, assessment: assessmentFor(f) });
   const canClaim = compatibility.kind === "source-change";
   let matchCount = 0;
-  const findings = current.map((f, at): Finding => {
+  const unmatchedCurrent: number[] = [];
+  const mapped = current.map((f, at): Finding => {
     const key = semanticFindingIdentity(f, options);
     const migration = migrationsByCurrent.get(currentContentKeys[at]!);
     const specificLocation = looksLikeFileLocation(withoutLinePosition(f.location));
@@ -529,11 +549,39 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
       matched.add(index); matchCount++;
       return { ...f, baselineStatus: compatibility.kind === "same-run-checkpoint" ? "checkpoint" : "persistent", baselineReason: migration ? `Reviewed identity migration: ${migration.reason} (${migration.reviewedBy}).` : byIdentity ? "Matching taxonomy, normalized location and finding id; the prior finding's detail was withheld because it was written before the current printing of dependency sources." : "Matching semantic evidence and normalized location; producer display IDs are not identity." };
     }
+    unmatchedCurrent.push(at);
     const candidates = priorTaxonomy.get(normalizeTaxonomy(f)) ?? [];
     const sourceNew = canClaim && !builtClient(f) && eligible(f) && candidates.length === 0;
     const status = sourceNew ? "new" : compatibility.kind === "same-run-checkpoint" ? "checkpoint" : compatibility.kind === "tool-change" || compatibility.kind === "scope-change" || compatibility.kind === "incompatible" ? compatibility.kind : "unresolved";
     return { ...f, baselineStatus: status, baselineReason: sourceNew ? "Current actionable observation absent from the comparable prior scope." : candidates.length ? "Possible prior identity has changed evidence or location; explicit reviewed migration is required." : compatibility.limitations.join(" "), ...(candidates.length ? { lowConfidenceMatch: baseline[candidates[0]!]!.id } : {}) };
   });
+  // GitLab #1471: the migration map from identity version 2. A pair that version 2 joined and version 3 does not
+  // (one side spells a backslash that version 2 read as a separator) is named, never applied: whether `src\a.ts`
+  // was another spelling of `src/a.ts` or a different file is a reviewer's call, recorded in identityMigrations.
+  const supersededMatches: SupersededIdentityMatch[] = [];
+  const supersededPrior = new Set<number>();
+  const findings = [...mapped];
+  const backslash = (f: Finding): boolean => f.location.includes("\\");
+  const openPrior = baseline.flatMap((_, i) => (matched.has(i) || (withheld.has(i) && isWithheldBaselineId(baseline[i]!.id)) ? [] : [i]));
+  if ([...unmatchedCurrent.map((at) => current[at]!), ...openPrior.map((i) => baseline[i]!)].some(backslash)) {
+    const superseded = { ...options, identityVersion: 2 as const };
+    const priorSuperseded = new Map<string, number[]>();
+    for (const i of openPrior) {
+      const key = semanticFindingIdentity(baseline[i]!, superseded);
+      priorSuperseded.set(key, [...(priorSuperseded.get(key) ?? []), i]);
+    }
+    for (const at of unmatchedCurrent) {
+      const f = current[at]!;
+      if (!looksLikeFileLocation(withoutLinePosition(f.location))) continue;
+      const partners = (priorSuperseded.get(semanticFindingIdentity(f, superseded)) ?? []).filter((i) => backslash(f) || backslash(baseline[i]!));
+      if (partners.length === 0) continue;
+      for (const i of partners) {
+        supersededPrior.add(i);
+        supersededMatches.push({ supersededVersion: 2, priorId: baseline[i]!.id, currentId: f.id, priorContentKey: contentIdentity(baseline[i]!), currentContentKey: currentContentKeys[at]! });
+      }
+      findings[at] = { ...findings[at]!, baselineReason: SUPERSEDED_IDENTITY_REASON, lowConfidenceMatch: baseline[partners[0]!]!.id };
+    }
+  }
   // A later exact match may consume a candidate. Only still-unmatched prior evidence can resolve.
   const resolved: Finding[] = [];
   const unresolved: Finding[] = [];
@@ -542,7 +590,7 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
     const ambiguous = currentTaxonomy.has(normalizeTaxonomy(f));
     if (withheld.has(i) && isWithheldBaselineId(f.id)) unresolved.push({ ...f, baselineStatus: "unresolved", baselineReason: "The prior finding's detail and id were withheld because they were written before the current printing of dependency sources; it is not compared." });
     else if (canClaim && !builtClient(f) && eligible(f) && !ambiguous) resolved.push({ ...f, baselineStatus: "resolved", baselineReason: "Absent from the same complete scope with unchanged producer/schema versions at a later target revision." });
-    else unresolved.push({ ...f, baselineStatus: "unresolved", baselineReason: builtClient(f) ? bundleLimitation : ambiguous ? "Possible changed identity remains unresolved; absence is not a resolution." : compatibility.limitations.join(" ") });
+    else unresolved.push({ ...f, baselineStatus: "unresolved", baselineReason: builtClient(f) ? bundleLimitation : supersededPrior.has(i) ? SUPERSEDED_IDENTITY_REASON : ambiguous ? "Possible changed identity remains unresolved; absence is not a resolution." : compatibility.limitations.join(" ") });
   });
   const comparison: BaselineDiff["comparison"] = { ...compatibility,
     ...(options.priorContext ? { prior: options.priorContext } : {}), ...(options.currentContext ? { current: options.currentContext } : {}), migrations: validMigrations,
@@ -550,6 +598,10 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
       comparablePrior: canClaim ? baseline.filter((finding) => eligible(finding) && !builtClient(finding)).length : 0, comparableCurrent: canClaim ? current.filter((finding) => eligible(finding) && !builtClient(finding)).length : 0,
       unresolvedPrior: unresolved.length, unresolvedCurrent: findings.length - matchCount - findings.filter((f) => f.baselineStatus === "new").length },
   };
+  if (supersededMatches.length > 0) {
+    comparison.supersededIdentityMatches = supersededMatches;
+    comparison.limitations.push(`${supersededMatches.length} pair(s) of prior and current findings match only under finding-identity version 2, which read a backslash in a file path as a folder separator. They are listed as candidates and stay unresolved until a reviewed identity migration joins them.`);
+  }
   if (validMigrations.length !== migrationRows.length) comparison.limitations.push("Invalid or ambiguous migration mappings were not applied; mappings must bind one prior occurrence to one current occurrence with a reviewer and reason.");
   return { findings, resolved, unresolved, comparison, counts: { resolved: resolved.length, persistent: matchCount, new: findings.filter((f) => f.baselineStatus === "new").length } };
 }
