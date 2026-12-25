@@ -3596,7 +3596,7 @@ function callbackInput(callback: ts.SignatureDeclaration): CallbackInput {
     }
   };
   const [args, state] = callback.parameters;
-  if (callback.parameters.some((p) => p.dotDotDotToken) || (!ts.isArrowFunction(callback) && identifierReads(callback, "arguments").length > 0)) {
+  if (callback.parameters.some((p) => p.dotDotDotToken) || readsArguments(callback)) {
     for (const p of callback.parameters) allBoundNames(p.name, out.client);
     lose();
     return out;
@@ -3611,14 +3611,17 @@ function callbackInput(callback: ts.SignatureDeclaration): CallbackInput {
   return out;
 }
 
-// Where a raw value ends up: in an argument of a write, in code this pass did not follow, or in neither (it is
-// returned, logged or tested).
+// Where a raw value ends up: in a write, in code this pass did not follow, or in neither. "elsewhere" is a
+// closed list: the value is returned, logged, tested, put in a redirect, or dropped. Any use outside the uses
+// modelled below is "unfollowed".
 type RawEnd = "write" | "unfollowed" | "elsewhere";
 const worseEnd = (ends: readonly RawEnd[]): RawEnd => (ends.includes("write") ? "write" : ends.includes("unfollowed") ? "unfollowed" : "elsewhere");
 // Built-ins whose result still carries the value they are given.
 const CARRIES_VALUE = /^(String|Number|Boolean|(Number\.)?parse(Int|Float)|Math\.\w+|JSON\.(stringify|parse)|Object\.(keys|values|entries|fromEntries|assign|freeze)|Array\.(from|of|isArray)|structuredClone|encodeURIComponent|decodeURIComponent|Promise\.(all|allSettled|resolve))$/;
 const CARRIES_VALUE_NEW = /^(Date|Map|Set|URL|Error)$/;
-const NEXT_RESPONSE_CALL = /^(revalidatePath|revalidateTag|redirect|permanentRedirect)$/;
+const REDIRECT_CALL = /^(redirect|permanentRedirect)$/;
+// The built-in methods of a string, array, map or promise that callbacks and results are followed through.
+const DATA_METHOD = /^(then|catch|finally|find|findIndex|findLast|flatMap|flat|sort|reverse|replace|charAt|get|has|keys|values|entries|push|pop|shift|getTime)$/;
 
 const isAssignment = (n: ts.Node): n is ts.BinaryExpression => ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
 
@@ -3890,8 +3893,10 @@ class SafeActionReader {
   }
 
   // Where the values at `reads`, expressions in `fn`, end up.
-  private rawEnd(path: string, fn: ts.Node, reads: readonly ts.Node[], done: Map<ts.Node, RawEnd>, hop: number): RawEnd {
+  private rawEnd(path: string, fn: ts.Node, reads: readonly ts.Node[], frames: Map<ts.Node, Map<ts.Node, RawEnd>>, hop: number): RawEnd {
     if (hop > CLIENT_CHAIN_DEPTH) return "unfollowed";
+    const done = frames.get(fn) ?? new Map<ts.Node, RawEnd>();
+    frames.set(fn, done);
     const sf = this.sources.get(path)!;
     const txParams = transactionParams(fn);
     const locals = builtinCollectionLocals(sf);
@@ -3912,36 +3917,77 @@ class SafeActionReader {
       return ts.isCallExpression(up.parent) && up.parent.arguments.includes(up as ts.Expression) ? end(up.parent) : "unfollowed";
     };
     const isWrite = (call: ts.CallExpression) => chainOfCalls(call).some((c) => writeCall(c, sf, txParams, locals));
+    // Whether the name `x` starts from has its built-in meaning here, or the one it was imported with.
+    const unbound = (x: ts.Expression): boolean => {
+      let root = x;
+      while (ts.isPropertyAccessExpression(root)) root = root.expression;
+      return ts.isIdentifier(root) && bindingOf(root) === undefined;
+    };
+    const isGlobal = (x: ts.Expression): boolean => unbound(x) && importOf(sf, rootIdentifier(x)!) === undefined;
+    const carries = (x: ts.Expression): boolean => CARRIES_VALUE.test(x.getText(sf)) && isGlobal(x);
+    // A variable the callback declares itself is followed through its reads; any other may be read anywhere.
+    const localReads = (id: ts.Expression): RawEnd | undefined => {
+      const d = ts.isIdentifier(id) ? bindingOf(id) : undefined;
+      return d !== undefined && d !== "parameter" && ts.isVariableDeclaration(d) && encloses(fn, d) ? again(identifierReads(fn, (id as ts.Identifier).text)) : undefined;
+    };
+    // The value is stored in a member of `object`, or picks that member. Only an object made here and held by
+    // one constant has no other name to be read by.
+    const storedIn = (object: ts.Expression): RawEnd => {
+      const o = unwrapExpr(object);
+      if (ts.isObjectLiteralExpression(o)) return "elsewhere";
+      let root = o;
+      while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = unwrapExpr(root.expression);
+      const d = ts.isIdentifier(o) ? bindingOf(o) : undefined;
+      const init = d !== undefined && d !== "parameter" && ts.isVariableDeclaration(d) && isConst(d) && d.initializer ? unwrapExpr(d.initializer) : undefined;
+      const fresh = init !== undefined && (ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init) || ts.isNewExpression(init));
+      return worseEnd([localReads(root) ?? "unfollowed", fresh ? "elsewhere" : "unfollowed"]);
+    };
+    const assignedTo = (left: ts.Expression): RawEnd => {
+      const to = unwrapExpr(left);
+      return ts.isPropertyAccessExpression(to) || ts.isElementAccessExpression(to) ? storedIn(to.expression) : (localReads(to) ?? "unfollowed");
+    };
+    // The value is the key of `access`: it picks a column of an object that is written, or the model or
+    // method of a call. Undefined where the member is only read, so what is read carries the value on.
+    const pickedMember = (access: ts.ElementAccessExpression): RawEnd | undefined => {
+      let x: ts.Node = access;
+      while (isCast(x.parent) || ((ts.isPropertyAccessExpression(x.parent) || ts.isElementAccessExpression(x.parent)) && x.parent.expression === x)) x = x.parent;
+      const p = x.parent;
+      if (ts.isCallExpression(p) && p.expression === x) return isWrite(p) ? "write" : "unfollowed";
+      const changed = (isAssignment(p) && p.left === x) || ts.isDeleteExpression(p) || ts.isPostfixUnaryExpression(p) || (ts.isPrefixUnaryExpression(p) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken));
+      return changed ? assignedTo(x as ts.Expression) : undefined;
+    };
     const argument = (call: ts.CallExpression, arg: ts.Node): RawEnd => {
       const text = call.expression.getText(sf);
       if (isWrite(call)) return "write";
-      if (/^console\./.test(text) || (NEXT_RESPONSE_CALL.test(text) && importOf(sf, text)?.spec.startsWith("next/") === true)) return "elsewhere";
-      if (CARRIES_VALUE.test(text) || this.isDrizzleOperator(sf, call.expression)) {
-        const target = text === "Object.assign" && arg !== call.arguments[0] ? call.arguments[0] : undefined;
-        const root = target && rootIdentifier(unwrapExpr(target));
-        return worseEnd([end(call), ...(root ? [again(identifierReads(fn, root))] : [])]);
+      if ((/^console\./.test(text) && isGlobal(call.expression)) || (REDIRECT_CALL.test(text) && unbound(call.expression) && importOf(sf, text)?.spec.startsWith("next/") === true)) return "elsewhere";
+      if (carries(call.expression) || this.isDrizzleOperator(sf, call.expression)) {
+        return worseEnd([end(call), ...(text === "Object.assign" && arg !== call.arguments[0] ? [storedIn(call.arguments[0]!)] : [])]);
       }
       // The result was not read here, so a write that takes it is not known to take the value.
-      const result = (): RawEnd => (end(call) === "write" ? "unfollowed" : "elsewhere");
-      if (ts.isPropertyAccessExpression(call.expression) && isDbReceiver(call.expression.expression, txParams)) return result();
+      const result = (): RawEnd => (end(call) === "elsewhere" ? "elsewhere" : "unfollowed");
+      if (ts.isPropertyAccessExpression(call.expression) && isDbReceiver(call.expression.expression, txParams)) return chainOfCalls(call).every((c) => DB_READ_STEP.test(calleeName(c))) ? result() : "unfollowed";
       const target = this.calledInTree(path, call);
-      if (!target || target === "unread" || call.arguments.some((a) => ts.isSpreadElement(a))) return "unfollowed";
+      if (!target || target === "unread" || call.arguments.some((a) => ts.isSpreadElement(a)) || !callsDeclaration(call, target.node) || readsArguments(target.node)) return "unfollowed";
       const param = target.node.parameters[call.arguments.indexOf(arg as ts.Expression)];
       if (!param) return result();
       if (param.dotDotDotToken) return "unfollowed";
-      return worseEnd([this.rawEnd(target.path, target.node, [...allBoundNames(param.name)].flatMap((n) => identifierReads(target.node, n)), done, hop + 1), result()]);
+      return worseEnd([this.rawEnd(target.path, target.node, [...allBoundNames(param.name)].flatMap((n) => identifierReads(target.node, n)), frames, hop + 1), result()]);
     };
     const follow = (read: ts.Node): RawEnd => {
       for (let u = read, p = u.parent; ; u = p, p = u.parent) {
         if (isCast(p) || ts.isAwaitExpression(p) || ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p) || ts.isTypeOfExpression(p) || ts.isTemplateSpan(p) || ts.isTemplateExpression(p)) continue;
         if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isSpreadAssignment(p) || ts.isComputedPropertyName(p) || ts.isObjectLiteralExpression(p) || ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p)) continue;
+        if (ts.isElementAccessExpression(p) && p.argumentExpression === u) {
+          const picked = pickedMember(p);
+          if (picked) return picked;
+          continue;
+        }
         if (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) continue;
         if (ts.isTaggedTemplateExpression(p)) return ts.isPropertyAccessExpression(p.tag) && DB_WRITE_VERB.test(p.tag.name.text) && isDbReceiver(p.tag.expression, txParams) ? "write" : worseEnd([end(p), "unfollowed"]);
         if (ts.isBinaryExpression(p)) {
           if (!isAssignment(p)) continue;
           if (p.left === u) return "elsewhere";
-          const root = rootOf(p.left);
-          return root === undefined ? "unfollowed" : worseEnd([again(identifierReads(fn, root)), end(p)]);
+          return worseEnd([assignedTo(p.left), end(p)]);
         }
         if (ts.isConditionalExpression(p)) {
           if (p.condition === u) return "elsewhere";
@@ -3950,19 +3996,26 @@ class SafeActionReader {
         if (ts.isVariableDeclaration(p) || ts.isBindingElement(p) || ts.isParameter(p)) return named(p.name);
         if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return ts.isVariableDeclarationList(p.initializer) ? worseEnd(p.initializer.declarations.map((d) => named(d.name))) : "unfollowed";
         if (ts.isNewExpression(p)) {
-          if (!CARRIES_VALUE_NEW.test(p.expression.getText(sf))) return "unfollowed";
+          if (!(CARRIES_VALUE_NEW.test(p.expression.getText(sf)) && isGlobal(p.expression))) return "unfollowed";
           continue;
         }
         if (ts.isCallExpression(p)) {
           if (p.expression !== u) return argument(p, u);
-          // A method of the value itself: its callbacks are handed the value's parts.
-          const callbacks = p.arguments.map(unwrapExpr);
-          if (TAKES_CALLBACK.test(calleeName(p)) && callbacks.some((a) => (ts.isIdentifier(a) || ts.isPropertyAccessExpression(a)) && !CARRIES_VALUE.test(a.getText(sf)))) return "unfollowed";
-          return worseEnd([end(p), ...callbacks.flatMap((f) => (isFunctionNode(f) ? f.parameters.map((x) => named(x.name, f)) : []))]);
+          // A built-in method of the value: a callback written in place is handed the value's parts. One given
+          // by name, or a method of another name, was not read.
+          const callee = p.expression;
+          if (!ts.isPropertyAccessExpression(callee)) return "unfollowed";
+          const name = callee.name.text;
+          if (DB_READ_STEP.test(name) && isDbReceiver(callee.expression, txParams)) return end(p);
+          if (VALUE_METHOD.test(name) && !TAKES_CALLBACK.test(name)) return end(p);
+          if (!VALUE_METHOD.test(name) && !DATA_METHOD.test(name)) return "unfollowed";
+          const given = p.arguments.map(unwrapExpr);
+          if (given.some((a) => (isFunctionNode(a) ? readsArguments(a) : !ts.isStringLiteralLike(a) && !ts.isNumericLiteral(a) && !ts.isObjectLiteralExpression(a) && !ts.isArrayLiteralExpression(a) && a.kind !== ts.SyntaxKind.RegularExpressionLiteral && !carries(a)))) return "unfollowed";
+          return worseEnd([end(p), ...given.flatMap((f) => (isFunctionNode(f) ? f.parameters.map((x) => named(x.name, f)) : []))]);
         }
         if (ts.isReturnStatement(p)) return returned(enclosingFunction(p, fn) ?? fn);
         if (ts.isArrowFunction(p)) return returned(p);
-        return ts.isStatement(p) || ts.isCaseClause(p) || ts.isDeleteExpression(p) || ts.isVoidExpression(p) ? "elsewhere" : "unfollowed";
+        return isTestOrDrop(p) ? "elsewhere" : "unfollowed";
       }
     };
     return again(reads);
@@ -4183,6 +4236,19 @@ function chainOfCalls(call: ts.CallExpression): ts.CallExpression[] {
     else if (!ts.isPropertyAccessExpression(c)) return out;
     c = c.expression;
   }
+}
+
+// The value is a condition, or its result is dropped.
+const isTestOrDrop = (p: ts.Node): boolean => ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p) || ts.isForStatement(p) || ts.isSwitchStatement(p) || ts.isCaseClause(p) || ts.isExpressionStatement(p) || ts.isVoidExpression(p) || ts.isDeleteExpression(p);
+
+const readsArguments = (fn: ts.Node): boolean => !ts.isArrowFunction(fn) && identifierReads(fn, "arguments").length > 0;
+
+// Whether the name `call` uses is bound, where it stands, to the declaration it was resolved to by name.
+function callsDeclaration(call: ts.CallExpression, declaration: ts.Node): boolean {
+  const c = unwrapExpr(call.expression);
+  const b = ts.isIdentifier(c) ? bindingOf(c) : undefined;
+  if (b === undefined || b === declaration) return true;
+  return b !== "parameter" && ts.isVariableDeclaration(b) && isConst(b) && b.getSourceFile() === declaration.getSourceFile() && encloses(b, declaration);
 }
 
 const hasDefault = (name: ts.BindingName): boolean => !ts.isIdentifier(name) && name.elements.some((el) => ts.isBindingElement(el) && (el.initializer !== undefined || hasDefault(el.name)));
