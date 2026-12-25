@@ -26,6 +26,8 @@ import { findUndeclaredPackages, leftOutFolderNames } from "./workspaces.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
+import { findFreshPass, passSlotCensus, shownPassName } from "./audit-pass-artifact.js";
+import { otherStepsFinding } from "./scan/egress.js";
 import { pathSpellings, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 
 // What a probe reports about its OWN execution. It is deliberately not ModuleCoverage: a probe may
@@ -619,6 +621,26 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
   const checkoutPaths = [...(ctx.checkoutRoot === undefined ? [] : pathSpellings(ctx.checkoutRoot)), ...(ctx.recordedClientPaths?.checkout ?? [])];
   const clientText = (text: string): string => relativizeRunPaths(text, targetPaths, checkoutPaths);
   const folded = foldedPackagesOf(ctx);
+  // GitLab #3469: every command a module starts, so the last module can carry the run's account of them.
+  const commands: (readonly string[])[] = [];
+  let scanFailed = false;
+  const probeCtx: RunContext = { ...ctx, exec: async (command, args, opts) => {
+    commands.push(args);
+    const result = await ctx.exec(command, args, opts);
+    scanFailed ||= !result.ok && args.includes("quick-scan");
+    return result;
+  } };
+  const lastModule = AUDIT_MODULES[AUDIT_MODULES.length - 1];
+  // Retained evidence holds the row of the run that recorded it. The row rides on a report, so retention and replay carry it.
+  const otherSteps = (module: AuditModule, own: readonly ProbeReport[]): Finding | undefined => {
+    if (module !== lastModule || ctx.retainedEvidence) return undefined;
+    const recordedPasses = AUDIT_MODULES.flatMap((m) => {
+      const pass = findFreshPass(ctx, m);
+      return pass.fresh ? passSlotCensus(pass.artifact, ctx.now ?? Date.now()).fresh.map((p) => shownPassName(p.pass)) : [];
+    });
+    const scanAccounted = [...findings, ...own.flatMap((r) => r.findings ?? [])].some((f) => f.id.split("@")[0] === "SEC-EGRESS-00");
+    return otherStepsFinding({ commands, connected: ctx.env.connected, recordedPasses, scanUnaccounted: scanFailed && !scanAccounted });
+  };
 
   // Iterate AUDIT_MODULES, not `runners`: the ledger's shape is owned by the module enumeration,
   // so a registry can never shorten the audit by reordering or under-listing itself.
@@ -627,7 +649,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
     if (!runner) continue; // unreachable — assertRegistryComplete has already thrown.
     let outcomes: ProbeOutcome[];
     try {
-      const result = await runner.run(ctx);
+      const result = await runner.run(probeCtx);
       const reports = (Array.isArray(result) ? result : [result]).map((r) => discloseFoldedPackages(module, r, folded));
       // #1096: a runner that declares itself migrated and hands back a legacy outcome means a
       // helper somewhere laundered the typed result back into the untyped shape — the compile-time
@@ -640,6 +662,8 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
           );
         }
       }
+      const sentRow = otherSteps(module, reports);
+      if (sentRow && reports[0]) reports[0] = { ...reports[0], findings: [...(reports[0].findings ?? []), sentRow] };
       outcomes = reports.map((r) => (isTyped(r) ? toOutcome(r) : r));
       ctx.retainModuleResult?.(module, structuredClone(reports));
     } catch (err) {
@@ -654,6 +678,11 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       // library's text; before, the coverage row was only path-rewritten and the observation took the message as it was.
       const reason = clientText(redactSecrets(stripTerminalControls(`runner failed: ${message}`), heldCredentials()));
       recorded.push({ module, status: "requires-live-run", reason });
+      const sentRow = otherSteps(module, []);
+      if (sentRow) {
+        findings.push(sentRow);
+        findingsByModule[module] = [sentRow];
+      }
       try {
         ctx.retainModuleResult?.(module, [{ kind: "not-assessed", reason, provenance: "TRIED", falsifier: `repair the ${module} runner failure and retain a fresh audit` }]);
       } catch (retentionError) {
