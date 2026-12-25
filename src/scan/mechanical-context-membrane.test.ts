@@ -73,24 +73,23 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
     ]);
   });
 
-  // GitLab #2117: every configuration producer reads through the context's admitted files, so the
-  // configuration registry is held like the structural one: no grant there, declared or not.
-  it("fails when a configuration producer is handed the root, whatever the declared list says", () => {
+  // GitLab #2117: four configuration grants are gone. A producer that moved is held like any other: handing it the
+  // root again is an undeclared grant.
+  it("fails when a configuration producer that moved to admitted files is handed the root again", () => {
     const read = withSource(CONFIGURATION_REGISTRY_FILE, (text) => text.replace("checkUnanalysedLanguages(context)", "checkUnanalysedLanguages(context.legacyAdapterRoot())"));
-    const refused = `${CONFIGURATION_REGISTRY_FILE}#language-coverage->checkUnanalysedLanguages: a configuration producer consumes the context's admitted files and is never handed the target root`;
-    expect(validateContextMembrane(repoRoot, read)).toEqual([refused]);
-    const declared = [...LEGACY_ROOT_GRANTS, { registryFile: CONFIGURATION_REGISTRY_FILE, owner: "language-coverage", consumer: "checkUnanalysedLanguages" }];
-    expect(validateContextMembrane(repoRoot, read, declared)).toEqual([
-      refused,
-      `${CONFIGURATION_REGISTRY_FILE}#language-coverage->checkUnanalysedLanguages: a root grant is declared in a registry whose producers are never handed the target root; remove its row`,
+    expect(validateContextMembrane(repoRoot, read)).toEqual([
+      `${CONFIGURATION_REGISTRY_FILE}#language-coverage->checkUnanalysedLanguages: producer is handed the target root but is not a declared legacy adapter; consume a context-owned selection, or declare the grant in LEGACY_ROOT_GRANTS`,
     ]);
   });
 
-  it("declares no root grant for a configuration or structural producer, and says of each remaining row who reads the root", () => {
-    expect(LEGACY_ROOT_GRANTS.filter((grant) => [CONFIGURATION_REGISTRY_FILE, STRUCTURAL_REGISTRY_FILE].includes(grant.registryFile))).toEqual([]);
+  // The three that stay on the directory form put text they read into their findings, and the reviewed list of such
+  // reads (src/evidence-source-text-rows.json) names each read by the function that makes it (GitLab #3578).
+  it("declares exactly three configuration grants, one per producer still on the directory form, and none for a structural detector", () => {
+    const grants = (registryFile: string): string[] => LEGACY_ROOT_GRANTS.filter((grant) => grant.registryFile === registryFile).map((grant) => `${grant.owner}->${grant.consumer}`).sort();
+    expect(grants(CONFIGURATION_REGISTRY_FILE)).toEqual(["edge-function-jwt->checkEdgeFunctionVerifyJwt", "runtime-interpreter-version->checkRuntimeVersions", "web-extension-manifest->checkWebExtensionManifest"]);
+    expect(grants(STRUCTURAL_REGISTRY_FILE)).toEqual([]);
     const configuration = new Set(MECHANICAL_REGISTRY.filter((entry) => entry.phase === "configuration").map((entry) => entry.id));
-    expect(configuration.size).toBeGreaterThan(0);
-    expect([...LEGACY_ROOT_PRODUCERS].filter((producer) => configuration.has(producer))).toEqual([]);
+    expect([...LEGACY_ROOT_PRODUCERS].filter((producer) => configuration.has(producer)).sort()).toEqual(["edge-function-jwt", "runtime-interpreter-version", "web-extension-manifest"]);
   });
 
   it("fails when a phase input carries a root of its own again", () => {
@@ -142,8 +141,8 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
   it.each([
     ["src/scan/mechanical-detector-registry.ts", "context.asProducer(definition.id, false, run)", "context.asProducer(definition.id, true, run)", "a structural detector is always refused (`false`)"],
     ["src/scan/mechanical-detector-registry.ts", "context.asProducer(definition.id, false, run)", "context.asProducer(definition.id, LEGACY_ROOT_PRODUCERS.has(definition.id), run)", "a structural detector is always refused (`false`)"],
-    ["src/scan/mechanical-configuration-registry.ts", "context.asProducer(detector.id, false, run)", "context.asProducer(detector.id, true, run)", "a configuration producer is always refused (`false`)"],
-    ["src/scan/mechanical-configuration-registry.ts", "context.asProducer(detector.id, false, run)", "context.asProducer(detector.id, LEGACY_ROOT_PRODUCERS.has(detector.id), run)", "a configuration producer is always refused (`false`)"],
+    ["src/scan/mechanical-configuration-registry.ts", "LEGACY_ROOT_PRODUCERS.has(detector.id), run)", "true, run)", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
+    ["src/scan/mechanical-configuration-registry.ts", "LEGACY_ROOT_PRODUCERS.has(detector.id), run)", "false, run)", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
     ["src/scan/mechanical-dependency-registry.ts", "LEGACY_ROOT_PRODUCERS.has(detector.id), run)", "detector.id.length > 0, run)", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
     ["src/scan/mechanical-semgrep-registry.ts", "LEGACY_ROOT_PRODUCERS.has(engine.id), () =>", "true, () =>", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
     ["src/scan/mechanical-secrets-registry.ts", "LEGACY_ROOT_PRODUCERS.has(engine.id), () =>", "true, () =>", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
@@ -561,20 +560,22 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
 
   // GitLab #2116: the migration, workflow and infrastructure producers used to list their directories
   // themselves and opened the declined migration and workflow while M1-PATH-00 told the client those
-  // files were not assessed. They now select from the context's admitted files.
-  it("every file a producer opens inside the target is one the context admitted", async () => {
+  // files were not assessed. They now select from the context's admitted files, and so do the auth-method
+  // reader and the language and component counts (GitLab #2117). One escape is left and pinned exactly:
+  // the extension check still lists the tree itself (GitLab #3578).
+  it("every file a producer opens inside the target is one the context admitted, but for the declined extension manifest", async () => {
     const { context, opened } = await measured();
     const admitted = new Set(context.paths);
     const escapes = Object.fromEntries(Object.entries(opened)
       .map(([phase, paths]) => [phase, paths.filter((path) => !admitted.has(path)).sort()] as const)
       .filter(([, paths]) => paths.length > 0));
-    expect(escapes).toEqual({});
+    expect(escapes).toEqual({ configuration: [`extension/declined${DECLINED}/manifest.json`] });
   });
 
   // GitLab #2117: the language and single-file-component counts used to list the tree themselves and
-  // counted the declined worker and component, and the auth-method and manifest readers opened what
-  // they listed. Each now counts and reads the context's admitted files, so a declined file is in
-  // M1-PATH-00 and in no other row's count.
+  // counted the declined worker and component, and the auth-method reader opened what it listed.
+  // Each now counts and reads the context's admitted files, so a declined file is in M1-PATH-00 and
+  // in no other row's count.
   it("counts only admitted files in the language and single-file-component disclosures", async () => {
     const { configurationFindings, context } = await measured();
     expect(context.unadmittedPaths).toEqual(expect.arrayContaining([`worker/declined${DECLINED}.py`, `web/declined${DECLINED}.vue`]));
@@ -582,7 +583,7 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
     expect(configurationFindings.find((finding) => finding.id === "M1-SFC-00")?.evidence).toContain("Vue (1 file, e.g. web/Card.vue)");
   });
 
-  it("delivers the rows of the producers that moved off the root on the planted target", async () => {
+  it("delivers the rows of the producers that moved off the root, and of the three that did not, on the planted target", async () => {
     const { configurationFindings } = await measured();
     expect(configurationFindings.map((finding) => finding.id)).toEqual(expect.arrayContaining([
       "SB-EDGEFN-VERIFYJWT-hook", "SB-OPEN-SIGNUP", "WEBEXT-OVERBROAD-extension/manifest.json", "M1-LANG-00", "M1-SFC-00",
@@ -603,7 +604,9 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
     // Every declined file, not only those two: the infrastructure disclosure names an example path.
     const citing = configurationFindings.filter((finding) => finding.id !== "M1-PATH-00"
       && context.unadmittedPaths.some((path) => [path, encodedTargetPath(path), "declined_notes"].some((spelling) => `${finding.id} ${finding.location} ${finding.evidence}`.includes(spelling))));
-    expect(citing.map((finding) => `${finding.id} @ ${finding.location}`)).toEqual([]);
+    // GitLab #3578: the extension check is the one producer left that lists the tree itself, so it still locates a
+    // finding in the declined manifest.
+    expect(citing.map((finding) => `${finding.id} @ ${finding.location}`)).toEqual([`WEBEXT-OVERBROAD-extension/declined${DECLINED}/manifest.json @ extension/declined${DECLINED}/manifest.json`]);
     expect(configurationFindings.map((finding) => finding.id)).toEqual(expect.arrayContaining(["SB-RLS-STATIC-notes", "CI-GHA-WRITE-ALL-ci.yml"]));
   });
 });

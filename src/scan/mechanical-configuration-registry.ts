@@ -32,6 +32,7 @@ import {
 } from "./supabase-static.js";
 import { checkWebExtensionManifest } from "./webext-manifest.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
+import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { producerAssurance, type MechanicalEngineEvidence } from "./mechanical-registry-assurance.js";
 
 interface MechanicalEngineDefinition<Input> {
@@ -122,9 +123,9 @@ export const CONFIGURATION_DETECTORS: readonly MechanicalEngineDefinition<Config
   definition({ id: "migration-rls-initplan", order: 90, implementation: { file: "src/scan/supabase-static.ts", exportName: "checkMigrationRlsInitplanStatic" }, taxonomies: ["auth_rls_initplan (static)"], applicableFiles: migrations, enabled: supabaseSurface, invoke: ({ context }) => checkMigrationRlsInitplanStatic(context) }),
   definition({ id: "migration-storage-buckets", order: 100, implementation: { file: "src/scan/supabase-static.ts", exportName: "checkMigrationStorageBuckets" }, taxonomies: ["Public storage bucket declared in migration SQL (static)", "storage.objects read policy open to anon (static)"], applicableFiles: migrations, enabled: supabaseSurface, invoke: ({ context }) => checkMigrationStorageBuckets(context) }),
   definition({ id: "unread-sql-surfaces", order: 110, implementation: { file: "src/scan/supabase-static.ts", exportName: "checkUnreadSqlSurfaces" }, taxonomies: ["Coverage — SQL outside the schema surfaces M1 reads"], applicableFiles: surface("all SQL files classified as nested migrations, schema snapshots, seed/fixture/dump, or unrelated SQL with supported parse failures retained", ({ context }) => context.paths.filter((path) => path.endsWith(".sql"))), enabled: supabaseSurface, invoke: ({ context }) => checkUnreadSqlSurfaces(context) }),
-  definition({ id: "edge-function-jwt", order: 120, implementation: { file: "src/scan/supabase-static.ts", exportName: "checkEdgeFunctionVerifyJwt" }, taxonomies: ["Edge Function verify_jwt disabled"], applicableFiles: supabaseConfiguration, enabled: supabaseSurface, invoke: ({ context }) => checkEdgeFunctionVerifyJwt(context) }),
+  definition({ id: "edge-function-jwt", order: 120, implementation: { file: "src/scan/supabase-static.ts", exportName: "checkEdgeFunctionVerifyJwt" }, taxonomies: ["Edge Function verify_jwt disabled"], applicableFiles: supabaseConfiguration, enabled: supabaseSurface, invoke: ({ context }) => checkEdgeFunctionVerifyJwt(context.legacyAdapterRoot()) }),
   definition({ id: "open-signup-config", order: 130, implementation: { file: "src/scan/supabase-static.ts", exportName: "checkOpenSignupConfig" }, additionalImplementations: [{ file: "src/scan/supabase-static.ts", exportName: "inferAuthMethodsFromSource" }], taxonomies: ["Open signup enabled", "Email confirmation disabled"], applicableFiles: surface("Supabase auth configuration plus source auth-method signals", ({ context }) => [...context.paths.filter((path) => path === "supabase/config.toml"), ...context.sourceFiles]), enabled: supabaseSurface, invoke: ({ context }) => checkOpenSignupConfig(context, inferAuthMethodsFromSource(context)) }),
-  definition({ id: "web-extension-manifest", order: 140, implementation: { file: "src/scan/webext-manifest.ts", exportName: "checkWebExtensionManifest" }, taxonomies: ["Over-broad WebExtension permissions"], applicableFiles: surface("WebExtension manifest files", ({ context }) => context.paths.filter((path) => /(^|\/)manifest\.json$/.test(path))), invoke: ({ context }) => checkWebExtensionManifest(context) }),
+  definition({ id: "web-extension-manifest", order: 140, implementation: { file: "src/scan/webext-manifest.ts", exportName: "checkWebExtensionManifest" }, taxonomies: ["Over-broad WebExtension permissions"], applicableFiles: surface("WebExtension manifest files", ({ context }) => context.paths.filter((path) => /(^|\/)manifest\.json$/.test(path))), invoke: ({ context }) => checkWebExtensionManifest(context.legacyAdapterRoot()) }),
   definition({ id: "language-coverage", order: 150, implementation: { file: "src/scan/language-coverage.ts", exportName: "checkUnanalysedLanguages" }, taxonomies: ["Coverage — non-JS/TS source not analysed for tenant isolation"], applicableFiles: surface("source-like files outside the JavaScript/TypeScript analyzer", ({ context }) => context.paths.filter((path) => /\.(py|go|rb|rs|java|kt|php|cs)$/.test(path))), invoke: ({ context }) => checkUnanalysedLanguages(context) }),
   definition({ id: "sfc-coverage", order: 160, implementation: { file: "src/scan/sfc-coverage.ts", exportName: "checkUnassessedSfcFiles" }, taxonomies: ["Coverage — single-file-component (.svelte/.vue/.astro) source not analysed"], applicableFiles: surface("Svelte, Vue, and Astro single-file components", ({ context }) => context.paths.filter((path) => /\.(svelte|vue|astro)$/.test(path))), invoke: ({ context }) => checkUnassessedSfcFiles(context) }),
   // #1373: files admission declined under the target-path identity contract. Their identities are
@@ -138,7 +139,7 @@ export const CONFIGURATION_DETECTORS: readonly MechanicalEngineDefinition<Config
   // producer still emits RUNTIME-VERSION-00, which carries that gap to the client report.
   definition({ id: "runtime-interpreter-version", order: 190, implementation: { file: "src/scan/runtime-version.ts", exportName: "checkRuntimeVersions" }, additionalImplementations: [{ file: "src/scan/runtime-version.ts", exportName: "runtimePinCandidates" }], taxonomies: ["Known-vulnerable runtime interpreter", "EOL runtime interpreter", "Coverage — runtime interpreter version not assessed"],
     applicableFiles: surface("files that can pin a PHP/Node.js interpreter version (composer.json, package.json, .php-version, .nvmrc, .node-version, .tool-versions, Dockerfiles) and other-runtime version files", ({ context }) => runtimePinCandidates(context.paths)),
-    invoke: ({ context }) => checkRuntimeVersions(context, context.paths) }),
+    invoke: ({ context }) => checkRuntimeVersions(context.legacyAdapterRoot(), context.paths) }),
 ]);
 
 export function runRegisteredConfigurationDetectors(input: Omit<ConfigurationInput, "orm">): { findings: Finding[]; records: MechanicalProducerRecord[] } {
@@ -146,8 +147,7 @@ export function runRegisteredConfigurationDetectors(input: Omit<ConfigurationInp
   const findings: Finding[] = [];
   const records: MechanicalProducerRecord[] = [];
   for (const detector of CONFIGURATION_DETECTORS) {
-    // A configuration producer is never a root adapter (GitLab #2117): the context refuses it the target root.
-    const scoped = <T>(run: () => T): T => full.context.asProducer(detector.id, false, run);
+    const scoped = <T>(run: () => T): T => full.context.asProducer(detector.id, LEGACY_ROOT_PRODUCERS.has(detector.id), run);
     if (!scoped(() => detector.enabled?.(full) ?? true)) {
       records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 0, durationMs: 0, status: "not-applicable" }));
       continue;

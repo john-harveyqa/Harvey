@@ -18,6 +18,7 @@ export interface LegacyRootGrant {
   producer?: string;
 }
 
+const configuration = (owner: string, consumer: string): LegacyRootGrant => ({ registryFile: "src/scan/mechanical-configuration-registry.ts", owner, consumer });
 const dependency = (owner: string, consumer: string): LegacyRootGrant => ({ registryFile: "src/scan/mechanical-dependency-registry.ts", owner, consumer });
 
 /** Every place the root is handed on, MEASURED by the membrane's discovery on this tree. Shrink it as producers move to context-owned selections. */
@@ -39,6 +40,11 @@ export const LEGACY_ROOT_GRANTS: readonly LegacyRootGrant[] = Object.freeze([
   dependency("fn:runRegisteredDependencyDetectors", "inventoryOsvInputs"),
   { registryFile: "src/scan/mechanical-semgrep-registry.ts", owner: "fn:runSemgrepEngine", consumer: "binding:scanDir", producer: "semgrep-and-companion-config" },
   { registryFile: "src/scan/mechanical-semgrep-registry.ts", owner: "fn:runRegisteredSemgrepEngines", consumer: "examinedSemgrepPaths" },
+  // These three stay on the directory form (GitLab #3578): each puts text it reads into its findings, and the reviewed
+  // list src/evidence-source-text-rows.json names those reads by the function that makes them.
+  configuration("edge-function-jwt", "checkEdgeFunctionVerifyJwt"),
+  configuration("web-extension-manifest", "checkWebExtensionManifest"),
+  configuration("runtime-interpreter-version", "checkRuntimeVersions"),
 ]);
 
 /** The phase preparations the context hands the root to (`fn:` rows that run inside no producer); every other preparation is refused. */

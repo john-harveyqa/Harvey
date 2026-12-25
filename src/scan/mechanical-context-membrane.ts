@@ -7,8 +7,7 @@
 // At run time (mechanical-context.ts): each registry runs every producer callback inside
 // context.asProducer, and the context refuses the root, by the grant method or by identity.root and
 // by any spelling, from the registry or from an implementation file, to a producer that is not in
-// LEGACY_ROOT_PRODUCERS (mechanical-root-grants.ts). A structural detector and a configuration
-// producer are always refused. The
+// LEGACY_ROOT_PRODUCERS (mechanical-root-grants.ts). A structural detector is always refused. The
 // refusal is an error at scan time. The light suite sees it for the producers its planted-target
 // run exercises: mechanical-context-membrane.test.ts requires the producers that took the root
 // there to equal the declared ones exactly, less three it names that the run does not exercise.
@@ -17,7 +16,7 @@
 // files the root is asked for only as `<context>.legacyAdapterRoot()`; each such call is discovered
 // and held to LEGACY_ROOT_GRANTS in both directions; no `root` property is read and the method is
 // not aliased, destructured or reached by element access; every `.invoke(` sits inside
-// asProducer, whose grant decision is the declared list's (`false` for a structural detector and for a configuration producer); every text field an `*Input` or `*Options` interface declares directly, or one inline
+// asProducer, whose grant decision is the declared list's (`false` for a structural detector); every text field an `*Input` or `*Options` interface declares directly, or one inline
 // object level down, is listed in DECLARED_INPUT_STRINGS in both directions; the orchestrator
 // passes no `scanDir` or `dir` identifier to a phase; and no structural implementation file
 // imports a filesystem or process module.
@@ -48,11 +47,11 @@ import { DECLARED_INPUT_STRINGS, LEGACY_ROOT_GRANTS, type LegacyRootGrant } from
 const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
 const STRUCTURAL_REGISTRY_FILE = "src/scan/mechanical-detector-registry.ts";
 const CONFIGURATION_REGISTRY_FILE = "src/scan/mechanical-configuration-registry.ts";
-// The phases whose every producer consumes context-owned selections (GitLab #2117 for configuration): no producer
-// of theirs is handed the target root, a root grant declared there is a problem, and asProducer refuses with `false`.
+// The phases whose every producer consumes context-owned selections: no producer of theirs is handed the target
+// root, a root grant declared there is a problem, and asProducer refuses with `false`. The configuration phase
+// joins them when its last three producers leave the directory form (GitLab #3578).
 const ROOT_FREE_REGISTRIES: Readonly<Record<string, { producer: string; consumes: string }>> = Object.freeze({
   [STRUCTURAL_REGISTRY_FILE]: { producer: "a structural detector", consumes: "the context's selections" },
-  [CONFIGURATION_REGISTRY_FILE]: { producer: "a configuration producer", consumes: "the context's admitted files" },
 });
 export const PHASE_REGISTRY_FILES: readonly string[] = Object.freeze([
   "src/scan/mechanical-secrets-registry.ts",

@@ -4,16 +4,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
-import { readRecursiveSafe } from "../fs-walk.js";
 import { checkUnanalysedLanguages } from "./language-coverage.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
-import { checkRuntimeVersions } from "./runtime-version.js";
 import { checkUnassessedSfcFiles } from "./sfc-coverage.js";
-import { checkEdgeFunctionVerifyJwt, checkOpenSignupConfig, inferAuthMethodsFromSource } from "./supabase-static.js";
-import { checkWebExtensionManifest } from "./webext-manifest.js";
+import { checkOpenSignupConfig, inferAuthMethodsFromSource } from "./supabase-static.js";
 
-// GitLab #2117: six configuration producers used to be handed the target root and list the tree
-// themselves. In a scan they now read the context's admitted files. The directory form remains for
+// GitLab #2117: these configuration producers used to be handed the target root and list the tree
+// themselves. In a scan they now read the context's admitted files. The edge-function, extension and
+// runtime-version checks still take a directory (GitLab #3578). The directory form remains for
 // callers that hold no context, so the two forms must answer alike on a tree the context admits
 // whole, and differ only by a file the context declined.
 
@@ -30,7 +28,7 @@ function plant(files: Record<string, string>): string {
   return root;
 }
 
-// Every skip rule of the six walks has a file on each side of it, and one language has more files
+// Every skip rule of the walks has a file on each side of it, and one language has more files
 // than a method note names, so the order the paths are met in shows in the row.
 const ADMITTED_TREE: Record<string, string> = {
   "package.json": JSON.stringify({ name: "fixture", engines: { node: "14" } }),
@@ -57,13 +55,10 @@ const ADMITTED_TREE: Record<string, string> = {
 };
 
 const PRODUCERS: readonly [string, (target: string | MechanicalScanContext) => Finding[] | ReturnType<typeof inferAuthMethodsFromSource>][] = [
-  ["checkEdgeFunctionVerifyJwt", (target) => checkEdgeFunctionVerifyJwt(target)],
   ["inferAuthMethodsFromSource", (target) => inferAuthMethodsFromSource(target)],
   ["checkOpenSignupConfig", (target) => checkOpenSignupConfig(target, inferAuthMethodsFromSource(target))],
-  ["checkWebExtensionManifest", (target) => checkWebExtensionManifest(target)],
   ["checkUnanalysedLanguages", (target) => checkUnanalysedLanguages(target)],
   ["checkUnassessedSfcFiles", (target) => checkUnassessedSfcFiles(target)],
-  ["checkRuntimeVersions", (target) => checkRuntimeVersions(target, typeof target === "string" ? readRecursiveSafe(target) : target.paths)],
 ];
 
 describe("GitLab #2117: a configuration producer answers alike from a directory and from the context's admitted files", () => {
@@ -93,9 +88,8 @@ describe("GitLab #2117: a configuration producer answers alike from a directory 
     expect(Array.isArray(fromContext) ? fromContext.length : Object.values(fromContext).filter((value) => value !== undefined).length).toBeGreaterThan(0);
   });
 
-  it("the tree's rows are the ones the skip rules leave: two extensions, twelve Python files and one Go file, two components", () => {
+  it("the tree's rows are the ones the skip rules leave: twelve Python files and one Go file, two components", () => {
     const context = contextOf(planted(ADMITTED_TREE));
-    expect(checkWebExtensionManifest(context).map((finding) => finding.id).sort()).toEqual(["WEBEXT-OVERBROAD-apps/second/manifest.json", "WEBEXT-OVERBROAD-extension/manifest.json"]);
     const languages = checkUnanalysedLanguages(context)[0]!.evidence;
     expect(languages).toContain("Python (12 files, e.g. worker/job_");
     expect(languages).toContain("Go (1 file, e.g. service/main.go)");
@@ -104,8 +98,7 @@ describe("GitLab #2117: a configuration producer answers alike from a directory 
     expect(components).toMatch(/Svelte \(1 file, e\.g\. web\/Page\.svelte\)/);
     // build/ and a coverage/ folder are skipped, so the password call and the phone call are not evidence.
     expect(inferAuthMethodsFromSource(context)).toEqual({ email: false, phone: false });
-    expect(checkEdgeFunctionVerifyJwt(context).map((finding) => finding.id)).toEqual(["SB-EDGEFN-VERIFYJWT-hook"]);
-    expect(checkRuntimeVersions(context, context.paths).map((finding) => finding.location).some((location) => location.startsWith("vendor/"))).toBe(false);
+    expect(checkOpenSignupConfig(context, inferAuthMethodsFromSource(context)).map((finding) => finding.id).sort()).toEqual(["SB-EMAIL-CONFIRM-OFF", "SB-OPEN-SIGNUP"]);
   });
 
   const calibrationRoot = fileURLToPath(new URL("../../targets/calibration", import.meta.url));
@@ -134,24 +127,17 @@ describe("GitLab #2117: a configuration producer answers alike from a directory 
     const context = contextOf(root);
     expect(context.unadmittedPaths).toHaveLength(5);
 
-    expect(checkWebExtensionManifest(root)).toHaveLength(1);
-    expect(checkWebExtensionManifest(context)).toEqual([]);
     expect(inferAuthMethodsFromSource(root)).toEqual({ email: true, phone: false });
     expect(inferAuthMethodsFromSource(context)).toEqual({ email: undefined, phone: undefined });
     expect(checkUnanalysedLanguages(root)[0]!.evidence).toContain("Python (2 files");
     expect(checkUnanalysedLanguages(context)[0]!.evidence).toContain("Python (1 file, e.g. worker/app.py)");
     expect(checkUnassessedSfcFiles(root)[0]!.evidence).toContain("Vue (2 files");
     expect(checkUnassessedSfcFiles(context)[0]!.evidence).toContain("Vue (1 file, e.g. web/Card.vue)");
-    const everyPath = [...context.paths, ...context.unadmittedPaths];
-    expect(checkRuntimeVersions(root, everyPath).some((finding) => finding.taxonomy === "EOL runtime interpreter")).toBe(true);
-    expect(checkRuntimeVersions(context, everyPath).some((finding) => finding.taxonomy === "EOL runtime interpreter")).toBe(false);
   });
 
   it("answers nothing from a context whose target has no Supabase configuration", () => {
     const context = contextOf(planted({ "package.json": "{}" }));
-    expect(checkEdgeFunctionVerifyJwt(context)).toEqual([]);
     expect(checkOpenSignupConfig(context)).toEqual([]);
-    expect(checkWebExtensionManifest(context)).toEqual([]);
     expect(checkUnanalysedLanguages(context)).toEqual([]);
     expect(checkUnassessedSfcFiles(context)).toEqual([]);
   });

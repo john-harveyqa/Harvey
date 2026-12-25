@@ -1148,22 +1148,14 @@ const FUNCTIONS_HEADER = /^\s*\[functions\.([a-z0-9_-]+)\]/i;
 const VERIFY_JWT_FALSE = /^\s*verify_jwt\s*=\s*false\b/i;
 const TABLE_HEADER = /^\s*\[/;
 
-// supabase/config.toml, from a directory (a direct caller with no scan context) or through a mechanical
-// scan context's admitted files (GitLab #2117).
-function readSupabaseConfig(target: SqlTarget): string | undefined {
-  if (typeof target !== "string") return target.readAdmittedText("supabase/config.toml");
-  const configPath = join(target, "supabase", "config.toml");
-  return existsSync(configPath) ? readFileSync(configPath, "utf8") : undefined;
-}
-
 // Parse supabase/config.toml for [functions.X] tables that set verify_jwt = false.
-export function checkEdgeFunctionVerifyJwt(target: SqlTarget): Finding[] {
-  const config = readSupabaseConfig(target);
-  if (config === undefined) return [];
+export function checkEdgeFunctionVerifyJwt(dir: string): Finding[] {
+  const configPath = join(dir, "supabase", "config.toml");
+  if (!existsSync(configPath)) return [];
 
   const findings: Finding[] = [];
   let currentFn: string | undefined;
-  const lines = config.split("\n");
+  const lines = readFileSync(configPath, "utf8").split("\n");
   lines.forEach((line, i) => {
     const header = FUNCTIONS_HEADER.exec(line);
     if (header) {
@@ -1195,6 +1187,14 @@ export function checkEdgeFunctionVerifyJwt(target: SqlTarget): Finding[] {
 const AUTH_SECTION_HEADER = /^\s*\[(auth(?:\.[a-z0-9_]+)*)\]/i;
 const ENABLE_SIGNUP_TRUE = /^\s*enable_signup\s*=\s*true\b/i;
 const ENABLE_CONFIRMATIONS_FALSE = /^\s*enable_confirmations\s*=\s*false\b/i;
+
+// supabase/config.toml for the signup checks, from a directory (a direct caller with no scan context) or through a mechanical
+// scan context's admitted files (GitLab #2117).
+function readSupabaseConfig(target: SqlTarget): string | undefined {
+  if (typeof target !== "string") return target.readAdmittedText("supabase/config.toml");
+  const configPath = join(target, "supabase", "config.toml");
+  return existsSync(configPath) ? readFileSync(configPath, "utf8") : undefined;
+}
 
 // #588 — the source-tier counterpart of the connected-tier checkAuthConfig (mailer_autoconfirm) in
 // src/scan/supabase-config.ts. Reads supabase/config.toml for two open-registration weaknesses that
