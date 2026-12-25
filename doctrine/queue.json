@@ -5506,6 +5506,11 @@
     "provenance": "MEASURED 2026-12-25: FINDING_IDENTITY_VERSION = 3 in src/audit-diff.ts; src/sarif.ts builds the fingerprint keys from it",
     "reportedBy": "claude-code",
     "reportedAt": "2026-12-25",
-    "status": "proposed"
+    "status": "applied",
+    "approvedWording": "SARIF fingerprints use the version-3 semantic/occurrence identities.",
+    "approvedBy": "John (operator), 2026-12-25, relayed by the coordinating session",
+    "approvedAt": "2026-12-25",
+    "appliedAt": "2026-12-25",
+    "appliedHash": "a7d1f3f0af527147585716f5a18414535a5d8414f8d9a8d7e525daf5e3a922c4"
   }
 ]
