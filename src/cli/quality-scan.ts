@@ -254,7 +254,7 @@ const redactHeld = (text: string): string => redactSecrets(text, held);
 // Terminal controls in the project's text can split a value, or set one apart from the word beside it, so an excerpt
 // holding them is redacted with the controls removed first and again with them removed after a first pass. Where the two
 // results differ, only the start they share is printed, so a value either one hides stays hidden, cut back to whitespace
-// because redactedExcerpt cannot see an unfinished run behind the note. A held value is searched for as held and with its
+// so redactedExcerpt's end-of-window rule is not handed an unfinished run behind the note. A held value is searched for as held and with its
 // own controls removed.
 const heldSpellings = [...new Set([...held, ...held.map(stripTerminalControls)])].filter(Boolean);
 function redactWindow(window: string): string {
