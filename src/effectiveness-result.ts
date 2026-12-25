@@ -63,7 +63,7 @@ import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
 import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./m7-capacity-corpus.js";
 import { scoreM9Corpus } from "./scan/m9-corpus.js";
 import { scoreM8SuiteAbsenceCorpus } from "./m8-suite-absence-corpus.js";
-import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
+import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM3TrendCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
 import { SEMANTIC_CORPUS } from "./scan/semantic-corpus.js";
 import { describeCadence, jobExecutedLines, jobStartProblem, loadGateInputs, SCORED_GATES, type Cadence, type ScoredGate, plainCadence } from "./scored-gates.js";
@@ -454,7 +454,7 @@ function fromModuleScore(score: ModuleCorpusScore, module: AuditModule, tier: Pr
     observation,
     rows: score.matrix.rows,
     provenance: { producer: score.producer, tool: score.tool, inputs: score.inputs, command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json", cadence },
-    pairing: { pairs: [{ findings: score.findings, entries: score.entries }], ...(unpaired ? { unpaired } : {}) },
+    pairing: { pairs: score.pairs ?? [{ findings: score.findings, entries: score.entries }], ...(unpaired ? { unpaired } : {}) },
     doesNotEstablish,
     plain,
     extraProblems,
@@ -1102,14 +1102,22 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     limits: [CORPUS_NOT_FIELD_PLAIN, "It does not measure how well the ranking orders hotspots, only the three signals.", NOT_OTHER_TIERS_PLAIN],
   }));
 
+  observations.push(fromModuleScore(scoreM3TrendCorpus(corpus), "M3", "free", "the health-trend finding scored over two recorded second analyses of one seeded repository: one with a degrading file, one whose scores slip below vitals' degrading threshold", `${VERIFY_CADENCE} (src/hotspot-scan.test.ts scores the same rows)`, [CORPUS_NOT_FIELD, "vitals' own trend calculation — the recordings hold its answer, and only Harvey's reading of it is scored", NOT_OTHER_TIERS], {
+    measured: "Whether falling code health is reported, from two recorded repeat analyses: one where a file got worse and one where scores barely moved.",
+    source: `Recalculated from recorded repeat analyses. ${plainCadence({ kind: "verify" })}`,
+    change: DETECTOR_CHANGE,
+    standIns: [],
+    limits: [CORPUS_NOT_FIELD_PLAIN, "It does not measure how the outside analysis tool decides that a file got worse, only how its answer is reported.", NOT_OTHER_TIERS_PLAIN],
+  }));
+
   // --- M4 ---
   const m4 = scoreM4DivergedCorpus(corpus);
-  observations.push(fromModuleScore(m4, "M4", "free", `the #360/#809 diverged-clone passes run over targets/calibration/dup (${m4.entries.filter((e) => e.kind === "positive").length} planted diverged families, every M4 negative)`, `${VERIFY_CADENCE} (src/quality-scan.test.ts scores the same rows beside jscpd)`, [CORPUS_NOT_FIELD, "jscpd exact-match clone recall — those rows need a live jscpd child and are reported under M4/free/jscpd-live-venue", NOT_OTHER_TIERS], {
-    measured: "Planted near-copies of code that have drifted apart, and harmless lookalikes, run through the detector.",
+  observations.push(fromModuleScore(m4, "M4", "free", `the #360/#809 diverged-clone passes run over targets/calibration/dup (${m4.entries.filter((e) => e.kind === "positive").length} planted positives, drifted copies and copies differing only in data, and the diverged passes' own negatives)`, `${VERIFY_CADENCE} (src/quality-scan.test.ts scores the same rows beside jscpd)`, [CORPUS_NOT_FIELD, "jscpd exact-match clone recall — those rows need a live jscpd child and are reported under M4/free/jscpd-live-venue", NOT_OTHER_TIERS], {
+    measured: "Planted copies of code that have drifted apart or that differ only in their texts and links, and harmless lookalikes, run through the detector.",
     source: `Calculated by running the detector over fixed code examples. ${plainCadence({ kind: "verify" })}`,
     change: DETECTOR_CHANGE,
     standIns: [],
-    limits: [CORPUS_NOT_FIELD_PLAIN, "Exact copies are not covered here; they have their own row.", NOT_OTHER_TIERS_PLAIN],
+    limits: [CORPUS_NOT_FIELD_PLAIN, "Copies found by the copy detector are not covered here; they have their own row.", NOT_OTHER_TIERS_PLAIN],
   }));
   const jscpdRows = m4JscpdRows(corpus);
   observations.push({

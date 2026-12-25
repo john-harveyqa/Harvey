@@ -188,6 +188,14 @@ export function checkVitalsContract(report: VitalsReport & { _gitScopeSanity?: G
       }
     }
   }
+  const trends = report.trends;
+  if (trends) {
+    if (!isNum(trends.previous_overall) || !isNum(trends.overall_delta) || !isNum(trends.days_since)) v.push("trends is missing previous_overall/overall_delta/days_since(number), which the health-trend finding prints");
+    if (!Array.isArray(trends.degrading)) v.push("trends.degrading is not an array, and it decides whether the health-trend finding fires");
+    else for (const [i, f] of trends.degrading.entries()) {
+      if (!isStr(f.file_path) || !isNum(f.previous) || !isNum(f.current) || !isNum(f.delta)) v.push(`trends.degrading[${i}] is missing file_path(string)/previous/current/delta(number)`);
+    }
+  }
   return v;
 }
 
@@ -346,7 +354,7 @@ export function renderDriftVerdict(tool: string, installedVersion: string, verdi
  * runner. Splitting it out is what makes the notRunIf registration reachable at all (#1416.4).
  */
 export const VITALS_DRIFT_CONTRACT = {
-  fixturePaths: ["src/__fixtures__/vitals-report.json"],
+  fixturePaths: ["src/__fixtures__/vitals-report.json", "src/__fixtures__/vitals-report-trend-degrading.json", "src/__fixtures__/vitals-report-trend-steady.json"],
   parse: (raw: string): VitalsReport & { _gitScopeSanity?: GitScopeSanity } => {
     const parsed = JSON.parse(raw) as VitalsReport & { _note?: string; _gitScopeSanity?: GitScopeSanity };
     delete parsed._note;
