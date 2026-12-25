@@ -1184,26 +1184,25 @@ const readQuotedFor = (context: string, from: number, to: number): [number, numb
  * GitLab #2495 (461-S2-1's rule): `shape` (a length cut, an excerpt) applied to main's redaction of `text`, so where the
  * text is cut is decided as main decides it, and the quoted values the result holds hidden on top of it. For a caller
  * that cuts redacted text: a cut made on this tree's redaction, shorter or longer than main's, let in text main's cut left
- * out. The cookie values are those of `text` itself (cookiesThrough).
+ * out. The cookie values are those of `text` itself (hideQuotedValuesThrough).
  */
 export function redactSecretsThen(text: string, configuredSecrets: readonly string[], shape: (redacted: string) => string): string {
-  const { shaped, hide } = cookiesThrough(text, redactSecretsWithoutQuotedValues(text, configuredSecrets), shape);
-  return hide(shaped);
+  return hideQuotedValuesThrough(text, redactSecretsWithoutQuotedValues(text, configuredSecrets), shape);
 }
 
 /**
- * GitLab #2554: `shape` applied to `rendered` (main's redaction of `text`), and `hide`, which hides on a redaction of the
- * result the quoted values it holds and the cookie values of `text`. A cookie header is read in `text`, before the cut: a
+ * GitLab #2554: `shape` applied to `rendered` (main's redaction of `text`), then `again` (a second redaction of the result,
+ * where a caller has one), with the quoted values that holds and the cookie values of `text` hidden on top. A cookie header is read in `text`, before the cut: a
  * cut can drop the header's name, join the lines that end it (childOutputExcerpt) or, with a redaction before it, lose the
  * quote that closes it. `shape` runs a second time with each cookie value's characters replaced one for one, and where they
  * come out is what is hidden. A shape that treats the two differently (it rewrote a path inside a value) has its result
  * read for headers as a child's joined output instead.
  */
-export function cookiesThrough(text: string, rendered: string, shape: (redacted: string) => string): { shaped: string; hide: (shown: string) => string } {
+export function hideQuotedValuesThrough(text: string, rendered: string, shape: (redacted: string) => string, again = (shaped: string): string => shaped): string {
   const shaped = shape(rendered);
+  const shown = again(shaped);
   const cookies = quotedPass.read ? cookiesCarried(text, rendered, shaped, shape) : [];
-  if (cookies === undefined) return { shaped, hide: hideQuotedValuesJoined };
-  return { shaped, hide: (shown) => withExtraHidden(hideQuotedAnd([], shown, shown), shaped, cookies) };
+  return cookies === undefined ? hideQuotedValuesJoined(shown) : withExtraHidden(hideQuotedAnd([], shown, shown), shaped, cookies);
 }
 function cookiesCarried(text: string, rendered: string, shaped: string, shape: (redacted: string) => string): [number, number][] | undefined {
   const { ranges } = cookieHeaderRanges(text);

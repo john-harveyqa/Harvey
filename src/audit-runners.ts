@@ -51,7 +51,7 @@ import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, childOutputText, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
-import { cookiesThrough, environmentCredentialValues, heldCredentials, hideQuotedValuesJoined, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames, withMainRedaction } from "./secret-redact.js";
+import { environmentCredentialValues, heldCredentials, hideQuotedValuesJoined, hideQuotedValuesThrough, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames, withMainRedaction } from "./secret-redact.js";
 
 // The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
 // excerpts here; run-audit and its tests set them through this module, as before, and run-audit names them to its
@@ -706,10 +706,10 @@ function keepingNamesMarkedAsMain(text: string, targetDir: string): string | und
 // excerpt holds are hidden on top of it, and the cookie values are read before the lines are joined (GitLab #2554).
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => {
   const text = stripTerminalControls(output);
-  const redacted = withMainRedaction(() => redactHeldKeepingNames(text, ctx.targetDir));
+  const asMain = withMainRedaction(() => redactHeldKeepingNames(text, ctx.targetDir));
   // Paths are written first: one rewritten inside a cookie's value would move what the cut keeps.
-  const { shaped, hide } = cookiesThrough(childOutputText(text, ctx.targetDir), childOutputText(redacted, ctx.targetDir), (whole) => childOutputExcerpt(whole, limit, ctx.targetDir));
-  return hide(withMainRedaction(() => keepingNamesMarkedAsMain(shaped, ctx.targetDir) ?? redactSecrets(shaped, heldCredentials())));
+  return hideQuotedValuesThrough(childOutputText(text, ctx.targetDir), childOutputText(asMain, ctx.targetDir), (whole) => childOutputExcerpt(whole, limit, ctx.targetDir),
+    (excerpt) => withMainRedaction(() => keepingNamesMarkedAsMain(excerpt, ctx.targetDir) ?? redactSecrets(excerpt, heldCredentials())));
 };
 
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
