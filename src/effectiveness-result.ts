@@ -1237,8 +1237,9 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
       pairing: { pairs: suite.pairs },
       doesNotEstablish: [
         "field precision or recall: each planted tree is one case, not every catalogued false-alarm shape of this check has a lookalike here, and the rates are properties of the answer key's positive:negative ratio",
-        `${tier === "free" ? "a runner configuration naming its own test files is planted only as a workspace member, and tests in a test/ or tests/ folder without a .test or .spec suffix are not planted here" : "tests in a test/ or tests/ folder without a .test or .spec suffix are planted only as a workspace member, and a runner configuration naming its own test files is not planted here"}; as a single package either layout is wrongly reported as having no test suite (a known defect)`,
-        "the root-workspace and child-workspace guards of src/cli/mutation-scan.ts and its census walk, which are not run here, so neither the guards nor that a full run reaches the decision is tried",
+        "a single project whose only tests are a test.js at its top, or sit in a spec/ folder without a .test or .spec suffix, with no runner configuration or test script pointing at them, which is still reported as having no test suite (a known defect)",
+        `${tier === "free" ? "a tests/ folder and package.json runner settings are planted as single projects only at the connected tier" : "a test/ folder and a runner configuration file are planted as single projects only at the free tier, as is the guard for a suite at the repository root"}`,
+        "the guard for suites in child workspaces and the census walk of src/cli/mutation-scan.ts, which are not run here, so neither that guard nor that a full run reaches the decision is tried",
         "a target with a Stryker configuration — no planted tree holds one",
         NOT_OTHER_TIERS,
       ],
@@ -1249,8 +1250,12 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
       standIns: [],
       limits: [
         "It is not a rate for real repositories: the example projects include harmless lookalikes for only some of the known false-alarm shapes, so these rates reflect how the examples were built.",
-        `${tier === "free" ? "A project whose tests are named only by the test tool's settings is tried here only as one package of a larger repository, and one whose tests sit in a folder named test or tests, in files without the usual test or spec name ending, is not tried here." : "A project whose tests sit in a folder named test or tests, in files without the usual test or spec name ending, is tried here only as one package of a larger repository, and one whose tests are named only by the test tool's settings is not tried here."} As a single project, either layout is still wrongly reported as having no test suite. This is a known defect, to be fixed separately.`,
-        "The checks for tests kept at the top of a repository of several packages, or in the packages under it, are not tried here, and no whole scan is run.",
+        tier === "free"
+          ? "Tried here are a single project with tests in a folder named test, without the usual test or spec name ending, one whose test tool's settings file names its own test files, and a package scanned alone whose tests are kept at the top of its repository."
+          : "Tried here are a single project with tests in a folder named tests, without the usual test or spec name ending, and one whose package settings name its own test files. A package scanned alone whose tests are kept at the top of its repository is not tried here.",
+        "A tested project can still be reported as having no test suite. Two cases we know of, where neither the test command nor a settings file points to the tests: the only tests are in a file called test.js at the top of the project, or they are in a folder named spec, without the usual test or spec name ending. This is a known defect.",
+        "When a single project has no file recognised as a test, but has settings for a test tool that Harvey recognises, or a test command that points to particular files or settings elsewhere, its test suite is reported as not assessed instead of missing. That is also what a project with no tests at all gets if it has these.",
+        "The check for tests kept in the packages under a repository is not tried here, and no whole scan is run.",
         "No example project holds the settings file of a mutation testing tool.",
         NOT_OTHER_TIERS_PLAIN,
       ],

@@ -1,0 +1,14 @@
+{
+  "name": "ledger-api",
+  "scripts": {
+    "test": "jest"
+  },
+  "devDependencies": {
+    "jest": "^30.0.0"
+  },
+  "jest": {
+    "testMatch": [
+      "**/checks/**/*.js"
+    ]
+  }
+}

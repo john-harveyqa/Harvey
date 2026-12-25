@@ -119,7 +119,7 @@ import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SAN
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { clientPathExcerpt, relativizeRunPaths } from "../terminal-text.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
-import { planMutationWorkspaces } from "../mutation-workspace.js";
+import { collectAncestorSignals, planMutationWorkspaces, readPackageJsonAt } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
@@ -158,6 +158,9 @@ import {
   invalidManifestFinding,
   invalidManifestModuleRecord,
   isSuiteTestFile,
+  testSelection,
+  testSelectionGapModuleRecord,
+  testSelectionGapReason,
   testCensusGapModuleRecord,
   isIncompatibleTypeScript7,
   mutationNotRunModuleRecord,
@@ -527,16 +530,6 @@ function resolveReportPath(cfgPath: string | undefined, cwd: string, searchRoot:
     throw new Error(`Mutation report is stale or outside the invocation time window: ${expected}`);
   }
   return expected;
-}
-
-function readPackageJsonAt(dir: string): PackageJsonForTestDetection | undefined {
-  const pkgPath = join(dir, "package.json");
-  if (!existsSync(pkgPath)) return undefined;
-  try {
-    return parseJsonObject(readFileSync(pkgPath, "utf8")) as PackageJsonForTestDetection | undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 // GitLab #1681: why a package.json that exists could not be read as a manifest, for the M8 output.
@@ -1054,58 +1047,6 @@ function collectEnvSourceFiles(root: string): { path: string; text: string }[] {
   return [...runnerConfigs, ...pkgScripts, ...workflows];
 }
 
-// #623: a per-app invocation whose package.json has no test suite might still be an app in a
-// workspace monorepo whose tests live at the ROOT (vitest workspace/projects, root test:* scripts).
-// Walk the target's ancestors (bounded at the repo root) so detectRootWorkspaceTestSuite can tell
-// "this app has no tests" from "this app's tests are run from the workspace root".
-const VITEST_WORKSPACE_FILES = ["vitest.workspace.ts", "vitest.workspace.js", "vitest.workspace.mjs", "vitest.workspace.cjs", "vitest.workspace.json"];
-const VITEST_CONFIG_FILES = ["vitest.config.ts", "vitest.config.js", "vitest.config.mjs", "vitest.config.cjs", "vite.config.ts", "vite.config.js", "vite.config.mjs"];
-const VITEST_PROJECTS_KEY = /\b(?:projects|workspace)\s*:/;
-
-function hasVitestWorkspaceConfig(dir: string): boolean {
-  if (VITEST_WORKSPACE_FILES.some((f) => existsSync(join(dir, f)))) return true;
-  for (const f of VITEST_CONFIG_FILES) {
-    const p = join(dir, f);
-    if (existsSync(p)) {
-      try {
-        if (VITEST_PROJECTS_KEY.test(readFileSync(p, "utf8"))) return true;
-      } catch {
-        /* unreadable config — no signal from it */
-      }
-    }
-  }
-  return false;
-}
-
-function collectAncestorSignals(dir: string): AncestorTestSignals[] {
-  const out: AncestorTestSignals[] = [];
-  let cur = resolve(dir);
-  for (let i = 0; i < 12; i++) {
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-    const pkgPath = join(cur, "package.json");
-    let pkg: PackageJsonForTestDetection | undefined;
-    if (existsSync(pkgPath)) {
-      try {
-        pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as PackageJsonForTestDetection;
-      } catch {
-        /* unparseable ancestor package.json — no signal from it */
-      }
-    }
-    const hasGit = existsSync(join(cur, ".git"));
-    out.push({
-      dir: cur,
-      pkg,
-      hasPnpmWorkspaceYaml: existsSync(join(cur, "pnpm-workspace.yaml")) || existsSync(join(cur, "pnpm-workspace.yml")),
-      hasVitestWorkspaceConfig: hasVitestWorkspaceConfig(cur),
-      hasGit,
-    });
-    if (hasGit) break;
-  }
-  return out;
-}
-
 // #932: the inverse of collectAncestorSignals — a monorepo ROOT invoked directly whose own
 // package.json has no test script/runner dep, while its own workspace CHILDREN carry the actual
 // suites. discoverTargets' app enumeration already reads pnpm-workspace.yaml / package.json
@@ -1473,6 +1414,22 @@ if (!reportPath) {
         process.exit(0);
       }
     }
+  }
+  const selectionGap = missing && !reportPath
+    ? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: /(?:config|conf|rc|workspace|jasmine)[.\w-]*$/.test(path) && (!path.includes("/") || path === "spec/support/jasmine.json") ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles)
+    : undefined;
+  if (selectionGap) {
+    console.error(`✗ ${targetDir}: ${selectionGap} — measurement gap, not 'no test suite' (#3612).`);
+    const { falsifier, ...moduleRecord } = testSelectionGapModuleRecord(selectionGap, detectOnlyTestFiles.length);
+    const json = JSON.stringify(withUnreadable({ moduleRecord }), null, 2);
+    if (outPath) {
+      writeResultFile(outPath, json + "\n");
+      console.error(`wrote M8 finding to ${outPath}`);
+    } else {
+      console.log(json);
+    }
+    if (detectOnly) emitDetectOnlyScope({ status: "not-assessed", reason: selectionGap, provenance: "MEASURED by mutation-scan's test census and the project's test configuration", falsifier });
+    process.exit(0);
   }
   if (missing && !reportPath) {
     const why = reason ?? "no automated test suite detected";

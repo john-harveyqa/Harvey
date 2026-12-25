@@ -6,9 +6,9 @@
 // implementation the clean run uses, so a ratchet softened in production turns a control red.
 
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
@@ -338,33 +338,38 @@ describe("effectiveness result — the clean build (#1167)", () => {
 });
 
 describe("the planted missing-suite rows say what their lookalikes do not cover", () => {
-  // The workspace members of two harmless twins, scanned as the single projects the rows do not plant.
-  const flaggedAsSingleProject = (member: string, rename?: readonly [string, string]): boolean => {
+  const flagged = (files: Record<string, string>): boolean => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-suite-single-"));
     try {
-      cpSync(fileURLToPath(new URL(`./scan/__fixtures__/m8-suite-absence/${member}`, import.meta.url)), dir, { recursive: true });
-      if (rename) renameSync(join(dir, rename[0]), join(dir, rename[1]));
-      return suiteAbsenceFindings(dir).length > 0;
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      }
+      return suiteAbsenceFindings(dir, dir).length > 0;
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   };
+  const project = (runner: string, files: Record<string, string>): Record<string, string> => ({
+    "package.json": JSON.stringify({ name: "p", scripts: { test: runner }, devDependencies: { [runner]: "1.0.0" } }),
+    "src/pay.js": "module.exports = 1;\n",
+    ...files,
+  });
+  const SPEC = "it('adds', () => { expect(add(1, 2)).toBe(3); });\n";
+  const limits = (tier: string): string => scored(clean, `M8/${tier}/m8-suite-absence`).plain!.limits.join("\n");
 
-  it("limits the tests-folder false alarm to files without the .test or .spec ending, as the rows say", () => {
-    const member = "connected/workspace-tests-folder/packages/ledger";
-    expect(flaggedAsSingleProject(member, ["tests/pay.js", "tests/pay.test.js"])).toBe(false);
-    for (const tier of ["free", "connected"] as const) {
-      expect(scored(clean, `M8/${tier}/m8-suite-absence`).plain!.limits.join("\n"), tier).toContain("without the usual test or spec name ending");
+  it("discloses the remaining false alarms for exactly as long as they happen, and claims no complete set of lookalikes", () => {
+    const happens = [flagged(project("ava", { "test.js": SPEC })), flagged(project("jasmine", { "spec/pay_spec.js": SPEC }))];
+    for (const tier of ["free", "connected"]) {
+      expect(limits(tier).includes("can still be reported as having no test suite"), tier).toBe(happens.every(Boolean));
+      expect(limits(tier), tier).not.toContain("each known false-alarm shape");
     }
   });
 
-  it("discloses the single-project false alarm for exactly as long as it happens, and claims no complete set of lookalikes", () => {
-    const happens = ["free/workspace-custom-runner-globs/packages/billing", "connected/workspace-tests-folder/packages/ledger"].map((member) => flaggedAsSingleProject(member));
-    for (const tier of ["free", "connected"] as const) {
-      const limits = scored(clean, `M8/${tier}/m8-suite-absence`).plain!.limits.join("\n");
-      expect(limits.includes("still wrongly reported as having no test suite"), tier).toBe(happens.every(Boolean));
-      expect(limits, tier).not.toContain("each known false-alarm shape");
-    }
+  it("says an untested project with test settings is not assessed only while it is", () => {
+    expect(flagged(project("vitest", {}))).toBe(true);
+    const gap = !flagged(project("vitest", { "vitest.config.js": "export default {};\n" }));
+    for (const tier of ["free", "connected"]) expect(limits(tier).includes("is also what a project with no tests at all gets"), tier).toBe(gap);
   });
 });
 

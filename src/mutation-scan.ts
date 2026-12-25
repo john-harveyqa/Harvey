@@ -732,6 +732,7 @@ export interface PackageJsonForTestDetection {
 const KNOWN_TEST_RUNNER_DEPS = ["vitest", "jest", "mocha", "ava", "tape", "jasmine", "karma", "cypress", "@japa/runner", "uvu", "tap"];
 // npm/pnpm init's default placeholder — present but not a real test suite.
 const PLACEHOLDER_TEST_SCRIPT = /Error: no test specified/;
+const TEST_SCRIPT_KEY = /^test(:|$)/;
 
 // #252: the boundary between "has a test suite" and "has a harness but no suite". A configured
 // runner with zero test files, or with a single spec that is itself a placeholder (no test cases,
@@ -772,11 +773,94 @@ export function isPlaceholderSpec(text: string): { placeholder: boolean; why?: s
   return { placeholder: false };
 }
 
-const TEST_FILE = /(\.(test|spec)\.[cm]?[jt]sx?$)/;
+const TEST_SUFFIX = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const TEST_LOCATION = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:__tests__|test|tests)\/)/;
 
-/** A file the test census counts: *.test.*, *.spec.*, or a script under __tests__/. */
+/** Named or placed as a test: the workspace planner keeps every such path out of its production sources. */
+export function inTestLocation(relPath: string): boolean {
+  return TEST_LOCATION.test(relPath);
+}
+
+/**
+ * The one definition of a test file (GitLab #3612), for the single-package census and the workspace planner: a script
+ * named *.test.* or *.spec.*, or one under __tests__/, test/ or tests/ (mocha's default layout needs no suffix).
+ */
 export function isSuiteTestFile(relPath: string): boolean {
-  return TEST_FILE.test(relPath.split("/").at(-1)!) || (/(^|\/)__tests__\//.test(relPath) && /\.[cm]?[jt]sx?$/.test(relPath));
+  return inTestLocation(relPath) && /\.[cm]?[jt]sx?$/.test(relPath) && !/\.d\.[cm]?ts$/.test(relPath);
+}
+
+// A file counted for its folder alone can be a plain assertion script with no it()/test() call, which is not a placeholder.
+function isPlainAssertionScript(file: { path: string; text: string }): boolean {
+  return !TEST_SUFFIX.test(file.path) && !/(^|\/)__tests__\//.test(file.path) && assertionArgs(file.text).some((a) => !CONSTANT_ASSERTION_ARG.test(a));
+}
+
+const RUNNER_CONFIG_NAME = /^(?:(?:vitest|jest)\.(?:config|workspace)(?:\.[\w-]+)?\.(?:[cm]?[jt]s|json)|(?:ava|playwright|cypress)\.config\.[cm]?[jt]s|karma\.conf\.[cm]?[jt]s|\.mocharc(?:\.(?:[cm]?js|jsonc?|ya?ml))?)$/;
+const VITE_CONFIG_NAME = /^vite\.config\.[cm]?[jt]s$/;
+// A vite config is a test runner's configuration only when it says something about tests.
+const VITE_TEST_BLOCK = /vitest|\btest\s*[:,}]/;
+const FILE_SELECTION_KEY = /\b(?:include|testMatch|testRegex|spec|spec_files|specPattern|testDir|roots|projects|files|workspace)\b/;
+const MANIFEST_RUNNER_KEYS = ["jest", "mocha", "ava"] as const;
+const TEST_PROGRAMS: ReadonlySet<string> = new Set(["vitest", "jest", "mocha", "ava", "jasmine", "tap", "tape", "uvu", "karma", "node", "tsx", "ts-node"]);
+const FILE_SELECTION_FLAG = /^(?:--config|-c|--dir|--root|--rootDir|--roots|--spec|--testMatch|--testRegex|--testPathPatterns?)(?:=|$)/;
+
+// Whether a test script points its runner at a configuration, or at files outside the places the census reads.
+function scriptNamesTestFiles(script: string): boolean {
+  return script.split(/&&|\|\||[;|]/).some((segment) => {
+    const words = segment.trim().split(/\s+/).map((word) => word.replace(/^["']+|["']+$/g, ""));
+    const program = words.findIndex((word) => TEST_PROGRAMS.has(word.split("/").at(-1)!));
+    if (program < 0) return false;
+    return words.slice(program + 1).some((word, i, rest) => {
+      if (FILE_SELECTION_FLAG.test(word)) return true;
+      const optionValue = NODE_OPTIONS_WITH_VALUE.has(rest[i - 1] ?? "") || ["--reporter", "-R"].includes(rest[i - 1] ?? "");
+      return !optionValue && !word.startsWith("-") && /[*/]|\.[cm]?[jt]sx?$/.test(word) && !inTestLocation(word);
+    });
+  });
+}
+
+/** What, beside the file names the census reads, may tell a test runner which files are tests (GitLab #3612). */
+export interface TestSelection {
+  namedBy: string[];
+  choosesFiles: boolean;
+}
+
+// `rootFiles` are the files of the scanned folder; `text` is undefined for one that could not be read.
+export function testSelection(pkg: PackageJsonForTestDetection | undefined, rootFiles: readonly { path: string; text?: string }[]): TestSelection {
+  const namedBy: string[] = [];
+  let choosesFiles = false;
+  for (const { path, text } of rootFiles) {
+    const jasmine = path === "spec/support/jasmine.json";
+    if (!jasmine && (path.includes("/") || !(RUNNER_CONFIG_NAME.test(path) || (VITE_CONFIG_NAME.test(path) && (text === undefined || VITE_TEST_BLOCK.test(text)))))) continue;
+    namedBy.push(path);
+    choosesFiles ||= text === undefined || FILE_SELECTION_KEY.test(text);
+  }
+  for (const key of MANIFEST_RUNNER_KEYS) {
+    const value = (pkg as Record<string, unknown> | undefined)?.[key];
+    if (value === undefined) continue;
+    namedBy.push(`the "${key}" settings in package.json`);
+    choosesFiles ||= FILE_SELECTION_KEY.test(JSON.stringify(value));
+  }
+  for (const [name, script] of Object.entries(pkg?.scripts ?? {})) {
+    if (!TEST_SCRIPT_KEY.test(name) || typeof script !== "string" || !scriptNamesTestFiles(script)) continue;
+    namedBy.push(`the "${name}" script in package.json`);
+    choosesFiles = true;
+  }
+  return { namedBy, choosesFiles };
+}
+
+/**
+ * GitLab #3612: why a "no automated test suite" verdict cannot be given. With nothing counted, any runner configuration
+ * may collect files the census does not name as tests; with only a placeholder counted, one that chooses files may.
+ */
+export function testSelectionGapReason(selection: TestSelection, testFiles: readonly { path: string; text: string }[]): string | undefined {
+  const lonePlaceholder = testFiles.length === 1 && isPlaceholderSpec(testFiles[0]!.text).placeholder;
+  if (!selection.namedBy.length || (testFiles.length > 0 && !(lonePlaceholder && selection.choosesFiles))) return undefined;
+  const counted = testFiles.length === 0 ? "no file Harvey recognises as a test" : `only one placeholder test file (${testFiles[0]!.path})`;
+  return `${selection.namedBy.join(", ")} may tell the test runner to run files that Harvey does not recognise as tests by their name or folder, and Harvey found ${counted}, so whether this project has an automated test suite is not assessed, not absent`;
+}
+
+export function testSelectionGapModuleRecord(reason: string, counted: number): { status: "partial"; note: string; falsifier: string } {
+  const falsifier = `test "$(find . \\( -name node_modules -o -name .git \\) -prune -o -type f -print | grep -cE '(\\.(test|spec)\\.[cm]?[jt]sx?|(^|/)(__tests__|test|tests)/.*\\.[cm]?[jt]sx?)$')" -gt ${counted}`;
+  return { status: "partial", note: `Not assessed, not absent: ${reason}. No "no automated test suite" finding is raised. [MEASURED by the mutation scan's count of test files; falsifier, run in the scanned folder: ${falsifier}]`, falsifier };
 }
 
 // `testFiles` is the census of the target's actual test files (isSuiteTestFile). Omit it to get the pre-#252 harness-only detection (used by unit
@@ -822,7 +906,7 @@ export function detectNoTestSuite(
     if (testFiles.length === 1) {
       const only = testFiles[0]!;
       const verdict = isPlaceholderSpec(only.text);
-      if (verdict.placeholder) {
+      if (verdict.placeholder && !isPlainAssertionScript(only)) {
         if (censusGap) return { missing: false, censusIncomplete: true, reason: censusGapReason(unreadableTestPaths.length) };
         return { missing: true, reason: `the harness's ONLY test file (${only.path}) is a placeholder/smoke spec: ${verdict.why} — a single placeholder counts as suite absent (#252)` };
       }
@@ -921,8 +1005,6 @@ interface RootWorkspaceTestSuite {
   root: string;
   reason: string;
 }
-
-const TEST_SCRIPT_KEY = /^test(:|$)/;
 
 function ancestorTestSuite(a: AncestorTestSignals): string | undefined {
   if (a.hasVitestWorkspaceConfig) return "a vitest workspace/projects config";
