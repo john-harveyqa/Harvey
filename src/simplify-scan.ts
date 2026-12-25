@@ -20,7 +20,8 @@ import { recordedFor } from "./audit-pass-artifact.js";
 import type { Finding } from "./findings.js";
 import { readFileInside } from "./fs-walk.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
-import { listedName } from "./withheld-names.js";
+import { redactorChanges } from "./withheld-names.js";
+import { withheldPath } from "./scan/evidence-label.js";
 
 // The brief's M6 section only — the file also carries M5/M8 sections that would dilute the pass.
 // Delimited by the "## " headings in briefs/quality-extras.txt.
@@ -145,11 +146,15 @@ export function parseUnreadableSidecar(value: unknown): PacketOmissions | undefi
     : undefined;
 }
 
+// GitLab #3532: each name percent-encoded, or withheld where it reads as a credential; `root` is the scanned folder.
+const shownPaths = (root: string, paths: readonly string[]): string[] =>
+  paths.map(encodedTargetPath).map((shown, at) => (redactorChanges(paths[at]!) ? withheldPath(root, paths[at]!) : shown));
+
 // The M6 row for files that are not regular files. A sibling of the unreadable-path row `M6-UNREAD-00` (which says a
 // permission was refused): this one says what the file is and that it was not opened, and gives no permission advice.
 export function notRegularFileFinding(paths: readonly string[], root = ""): Finding[] {
   if (paths.length === 0) return [];
-  const shown = [...paths].sort().slice(0, 10).map((path) => listedName(root, path)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = shownPaths(root, [...paths].sort().slice(0, 10)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-UNREAD-01",
     // A named pipe, device or link to one holds no reviewable source and the audit never opens it by design: left out of the packet, listed (GitLab #3046).
@@ -176,7 +181,7 @@ export function notRegularFileFinding(paths: readonly string[], root = ""): Find
 export function outsideTargetLinkFinding(paths: readonly string[], root = ""): Finding[] {
   if (paths.length === 0) return [];
   const many = paths.length !== 1;
-  const shown = [...paths].sort().slice(0, 10).map((path) => listedName(root, path)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = shownPaths(root, [...paths].sort().slice(0, 10)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-ALIAS-00",
     // A link whose real path leaves the target points outside the audited tree, which the audit never follows: scope left out, listed (GitLab #3046).
@@ -203,7 +208,7 @@ export function outsideTargetLinkFinding(paths: readonly string[], root = ""): F
 export function unresolvedLinkFinding(paths: readonly string[], root = ""): Finding[] {
   if (paths.length === 0) return [];
   const many = paths.length !== 1;
-  const shown = [...paths].sort().slice(0, 10).map((path) => listedName(root, path)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = shownPaths(root, [...paths].sort().slice(0, 10)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-ALIAS-01",
     title: many ? `${paths.length} symbolic links that could not be resolved not assessed` : "1 symbolic link that could not be resolved not assessed",
