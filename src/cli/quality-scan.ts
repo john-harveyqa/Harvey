@@ -1436,6 +1436,7 @@ const zeroSourceDisposition = eligibleFileCount === 0 ? {
 } : undefined;
 const knipIncompleteScopeLabels = [...new Set(knipGaps.map((gap) => gap.scope))].sort();
 const knipReducedScopeLabels = [...new Set(knipReducedScopes.map((scope) => scope.scope))].sort();
+const knipCompletedScopeLabels = knipReceiptLabels.filter((scope) => !knipIncompleteScopeLabels.includes(scope));
 const knipPopulations = knipReceiptLabels.map((scope) => {
   const paths = sourcePathsByScope.get(scope) ?? [];
   const gaps = knipGaps.filter((gap) => gap.scope === scope);
@@ -1626,7 +1627,9 @@ if (knipReport) {
 }
 
 // #1109: M4's and M5's units of examination, which the audit runners read from this file (src/audit-runners.ts).
-if (countsOutPath) writeFileSync(countsOutPath, JSON.stringify({ linesCompared: dup.totalLines, noCodeCompared: comparedNoCode, knipScopes: knipReport ? scopes.length : 0 }) + "\n");
+// GitLab#3595: M5's unit is a scope knip completed over product source. `knipReported` says knip returned a report, so
+// the runner keeps its rows when no scope counts.
+if (countsOutPath) writeFileSync(countsOutPath, JSON.stringify({ linesCompared: dup.totalLines, noCodeCompared: comparedNoCode, knipScopes: eligibleFileCount === 0 ? 0 : knipCompletedScopeLabels.length, knipReported: knipReport !== undefined }) + "\n");
 
 const json = JSON.stringify(findings, null, 2);
 if (outPath) {
@@ -1644,7 +1647,7 @@ writeCorpusScannerScope(scopeOutPath, "quality-scan", {
     jscpd: { status: jscpdGaps.length > 0 ? "incomplete" : "completed", comparedLines: dup.totalLines },
     knip: {
       discovered: knipReceiptLabels,
-      completed: knipReceiptLabels.filter((scope) => !knipIncompleteScopeLabels.includes(scope)),
+      completed: knipCompletedScopeLabels,
       reduced: knipReducedScopeLabels.filter((scope) => !knipIncompleteScopeLabels.includes(scope)),
       incomplete: knipIncompleteScopeLabels,
       populations: knipPopulations,

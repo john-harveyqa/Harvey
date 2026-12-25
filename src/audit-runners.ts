@@ -1644,10 +1644,10 @@ const m3: ModuleRunner = {
 // A count that is absent or malformed reads as not measured.
 const qualityScanCountsPath = (ctx: RunContext, module: "M4" | "M5"): string =>
   join(ctx.captureDir ?? mkdtempRemovedOnExit("harvey-counts-"), `${module}-counts.json`);
-const readQualityScanCounts = (ctx: RunContext, path: string): { linesCompared?: number; noCodeCompared?: boolean; knipScopes?: number } => {
-  const raw = readJsonReport(ctx, path) as { linesCompared?: unknown; noCodeCompared?: unknown; knipScopes?: unknown } | null | undefined;
+const readQualityScanCounts = (ctx: RunContext, path: string): { linesCompared?: number; noCodeCompared?: boolean; knipScopes?: number; knipReported?: boolean } => {
+  const raw = readJsonReport(ctx, path) as { linesCompared?: unknown; noCodeCompared?: unknown; knipScopes?: unknown; knipReported?: unknown } | null | undefined;
   const count = (value: unknown): number | undefined => (Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined);
-  return { linesCompared: count(raw?.linesCompared), noCodeCompared: raw?.noCodeCompared === true, knipScopes: count(raw?.knipScopes) };
+  return { linesCompared: count(raw?.linesCompared), noCodeCompared: raw?.noCodeCompared === true, knipScopes: count(raw?.knipScopes), knipReported: raw?.knipReported === true };
 };
 /** A shell command that exits 0 once a fresh run's counts file matches `pattern`. */
 const countsFalsifier = (command: string, pattern: string): string =>
@@ -1763,12 +1763,12 @@ const m4: ModuleRunner = { module: "M4", typed: true, producers: [...forModule(Q
 // is review-tier, never confirmed.
 //
 // #1109: migrated alongside M4 — same CLI, same stderr fix (see m4Run). knip's unit is the SCOPE
-// count: it analyses one workspace scope at a time, and quality-scan writes the total to its counts
-// file.
+// count: it analyses one workspace scope at a time, and quality-scan writes to its counts file how
+// many it completed over product source (GitLab#3595).
 //
-// #1137: the M5-00 gap disclosure has TWO shapes, and the probe must not collapse them. When knip
-// analysed NO scope (a scope count of 0), nothing was examined → NotAssessed,
-// with the disclosure carried in the reason rather than as a dropped Finding. But when SOME scopes
+// #1137: the M5-00 gap disclosure has TWO shapes, and the probe must not collapse them. When no
+// scope counts (a scope count of 0), nothing is claimed as examined → NotAssessed,
+// with the disclosure carried in the reason. But when SOME scopes
 // completed and others failed, quality-scan emits M5-00 ALONGSIDE the completed scopes' real
 // dead-code findings — treating that as NotAssessed (as this probe used to) mislabels a partial run
 // as unassessed AND drops the completed findings the client is owed. That is a partial Examined that
@@ -1805,7 +1805,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
         detail: `${staticCommand} (source tier; knip tier not assessed)`,
         unitsExamined: sourceExamined,
         scope: `identified product source files (${identified} identified; exact per-language receipt emitted)`,
-        findings: staticFindings,
+        findings: [...(base.findings ?? []), ...staticFindings],
         reason: [`${base.reason} [${base.provenance}; falsifier: ${base.falsifier}]`, sourceGap].filter(Boolean).join(" "),
       };
     }
@@ -1833,9 +1833,15 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const knipNote = findings.find((f) => (f as { id?: string }).id === "M5-00" && (f as { coverageClass?: string }).coverageClass === "method-limit") as Finding | undefined;
   const emitted = (id: string): boolean => findings.some((f) => (f as { id?: string }).id === id && (id !== "M5-00" || f !== knipNote));
   const scopeFalsifier = countsFalsifier(command, '"knipScopes":[1-9]');
-  const scopes = readQualityScanCounts(ctx, countsPath).knipScopes;
+  const { knipScopes: scopes, knipReported } = readQualityScanCounts(ctx, countsPath);
+  // GitLab #2371: the client's configuration ran inside knip and can write the report these rows come from, and it can read
+  // other programs' command lines. quality-scan inherits this environment and redacted its held values there, leaving
+  // the project's own names as written (396-R1-2). The credentials this run was given on top of that
+  // (setDeclaredCredentials) are redacted here, by the same rule: not where the row's own file holds them.
+  const own = declaredHiddenOutsideClientText(ownRows(findings, "M5"), ctx.targetDir);
   if (knipNote && !scopes) {
-    const noteRows = outPath ? declaredHiddenOutsideClientText([knipNote], ctx.targetDir) : [];
+    // GitLab#3595: a manifest with no source still gets a knip report, whose rows (an unused dependency) are delivered.
+    const noteRows = !outPath ? [] : knipReported ? own : declaredHiddenOutsideClientText([knipNote], ctx.targetDir);
     if (!staticReceipt || identified === 0 || sourceExamined === 0) {
       return {
         kind: "not-assessed",
@@ -1855,7 +1861,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
     };
   }
   if (!scopes) {
-    // knip analysed no scope this pass. Either it emitted the M5-00 "did not run" disclosure, or it
+    // No scope counts this pass. Either it emitted the M5-00 "did not run" disclosure, or it
     // exited 0 with no scope summary at all — both are NotAssessed (nothing examined), and the M5-00
     // shape rides the reason rather than a Finding no channel would deliver (#1137). GitLab #2324 (!367 367-R1-3): the
     // reason carries M5-00's own evidence, so the client reads which scope failed and why (a refused knip setting names
@@ -1866,10 +1872,15 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
     const gapText = typeof gapEvidence === "string" && gapEvidence.trim()
       ? renderClientText([recordedReason(ctx, gapEvidence.trim())], reportFrame(ctx.targetDir))
       : undefined;
+    // GitLab#3595: knip can return a report while no scope counts (it read no product source, or each scope it reported on
+    // is incomplete). Nothing is claimed as examined, and the rows it produced are still delivered.
     return withSourceTier(emitted("M5-00")
       ? {
           kind: "not-assessed",
-          reason: "knip did not run on any scope — quality-scan emitted the M5-00 disclosure finding, so no dead code was analysed this pass (M4 duplication still ran) (GitLab #113, GitLab #203, GitLab #657)"
+          ...(knipReported && outPath ? { findings: own } : {}),
+          reason: (knipReported
+            ? "no knip scope is counted as examined — quality-scan emitted the M5-00 disclosure finding: it read no product source, or no scope completed, so any dead-code row delivered beside this is from an incomplete pass (GitLab #113, GitLab #657)"
+            : "knip did not run on any scope — quality-scan emitted the M5-00 disclosure finding, so no dead code was analysed this pass (M4 duplication still ran) (GitLab #113, GitLab #203, GitLab #657)")
             + (gapText ? ` M5-00: ${gapText}` : ""),
           provenance: "MEASURED",
           falsifier: scopeFalsifier,
@@ -1881,11 +1892,6 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
           falsifier: scopeFalsifier,
         });
   }
-  // GitLab #2371: the client's configuration ran inside knip and can write the report these rows come from, and it can read
-  // other programs' command lines. quality-scan inherits this environment and redacted its held values there, leaving
-  // the project's own names as written (396-R1-2). The credentials this run was given on top of that
-  // (setDeclaredCredentials) are redacted here, by the same rule: not where the row's own file holds them.
-  const own = declaredHiddenOutsideClientText(ownRows(findings, "M5"), ctx.targetDir);
   const analysed = { unitsExamined: scopes, scope: "workspace scopes analysed by knip", findings: outPath ? own : [] } as const;
   if (emitted("M5-00")) {
     // Partial: knip ran on `scopes` workspace(s) but failed on others. The completed findings AND the
