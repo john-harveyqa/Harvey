@@ -3327,17 +3327,17 @@ const namespacePath = (b: ImportedBinding | undefined): string | undefined => (b
 
 function collectExports(sf: ts.SourceFile, path: string, allPaths: Set<string>, aliases: PathAlias[]): ModuleExports {
   const out: ModuleExports = { named: new Map(), consts: new Map(), stars: starReExportTargets(sf, path, allPaths, aliases) };
+  const reExports = collectReExports(sf, path, allPaths, aliases);
   for (const s of sf.statements) {
     if (ts.isExportAssignment(s) && !s.isExportEquals) out.named.set("default", { value: s.expression });
     else if (ts.isFunctionDeclaration(s) && s.body && (ts.getCombinedModifierFlags(s) & ts.ModifierFlags.Default) !== 0) out.named.set("default", { value: s });
     else if (ts.isVariableStatement(s) && (s.declarationList.flags & ts.NodeFlags.Const) !== 0) {
       for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) out.consts.set(d.name.text, d.initializer);
     } else if (ts.isExportDeclaration(s) && !s.isTypeOnly && s.exportClause && ts.isNamedExports(s.exportClause)) {
-      const module = s.moduleSpecifier && ts.isStringLiteral(s.moduleSpecifier) ? resolveImport(path, s.moduleSpecifier.text, allPaths, aliases) : undefined;
+      // An entry whose module the scan does not hold stays, unresolved, so no `export *` answers for its name.
       for (const el of s.exportClause.elements) {
-        const from = el.propertyName ?? el.name;
-        // A name given as a string (`export { "a-b" as check } from …`) is not followed; the entry stays, so no `export *` answers for it.
-        if (!el.isTypeOnly) out.named.set(el.name.text, !ts.isIdentifier(from) ? { from: undefined } : s.moduleSpecifier === undefined ? { local: from.text } : { from: module === undefined ? undefined : { path: module, name: from.text } });
+        const local = el.propertyName ?? el.name;
+        if (!el.isTypeOnly) out.named.set(el.name.text, s.moduleSpecifier === undefined && ts.isIdentifier(local) ? { local: local.text } : { from: reExports.get(el.name.text) });
       }
     }
   }

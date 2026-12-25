@@ -85,8 +85,9 @@ function returned(fn: ts.Node): ts.Expression[] {
   return out;
 }
 
-// The JWT library and its verify function that `c` names through this file's imports.
-function libraryVerify(sf: ts.SourceFile, c: ts.Expression): { module: string; name: string } | undefined {
+// The JWT library's verify function that `c` names through this file's imports, and which of the two libraries
+// that differ from the rest it comes from.
+function libraryVerify(sf: ts.SourceFile, c: ts.Expression): { name: string; jsonwebtoken: boolean; tsndr: boolean } | undefined {
   const root = ts.isPropertyAccessExpression(c) ? c.expression : c;
   if (!ts.isIdentifier(root)) return undefined;
   for (const s of sf.statements) {
@@ -95,7 +96,7 @@ function libraryVerify(sf: ts.SourceFile, c: ts.Expression): { module: string; n
     const whole = s.importClause?.name?.text === root.text || (bindings && ts.isNamespaceImport(bindings) && bindings.name.text === root.text);
     const named = bindings && ts.isNamedImports(bindings) ? bindings.elements.find((el) => el.name.text === root.text) : undefined;
     const name = ts.isPropertyAccessExpression(c) ? (whole ? c.name.text : undefined) : named && (named.propertyName ?? named.name).text;
-    if (name !== undefined && LIBRARY_VERIFY.test(name)) return { module: s.moduleSpecifier.text, name };
+    if (name !== undefined && LIBRARY_VERIFY.test(name)) return { name, jsonwebtoken: s.moduleSpecifier.text.startsWith("jsonwebtoken"), tsndr: s.moduleSpecifier.text.startsWith("@tsndr/") };
   }
   return undefined;
 }
@@ -133,11 +134,11 @@ function mayBeEmpty(e: ts.Node, depth = 0): boolean {
 function provesToken(sf: ts.SourceFile, call: ts.CallExpression): { async: boolean } | undefined {
   const lib = libraryVerify(sf, call.expression);
   const root = ts.isPropertyAccessExpression(call.expression) ? call.expression.expression : call.expression;
-  if (lib === undefined || lib.module.startsWith("@tsndr/") || declarationOf(root as ts.Identifier)?.kind !== "import") return undefined;
+  if (lib === undefined || lib.tsndr || declarationOf(root as ts.Identifier)?.kind !== "import") return undefined;
   const [token, key, options, ...more] = call.arguments;
   if (token === undefined || key === undefined || more.length > 0 || [token, key, options].some((a) => a && ts.isSpreadElement(a)) || mayBeEmpty(key) || (options !== undefined && mayBeEmpty(options))) return undefined;
-  const sync = lib.module.startsWith("jsonwebtoken") || lib.name === "verifySync";
-  if (lib.module.startsWith("jsonwebtoken") && options !== undefined && !ts.isObjectLiteralExpression(options)) return undefined;
+  const sync = lib.jsonwebtoken || lib.name === "verifySync";
+  if (lib.jsonwebtoken && options !== undefined && !ts.isObjectLiteralExpression(options)) return undefined;
   return { async: !sync };
 }
 
