@@ -146,8 +146,8 @@ describe("a refused M2 not-assessed record is named on the M2 row (GitLab #3486)
   });
 });
 
-// GitLab #3527: a record that cannot be read, or is not JSON, used to take its module's row down with the parser's or the
-// filesystem's own words, which quote the file and its folder.
+// GitLab #3527: a record file that fails to open or to parse is refused on its row. Before, the module failed with the
+// parser's or the filesystem's own words, which quote the file and its folder.
 describe("a record file that cannot be read or parsed is refused like any other (GitLab #3527)", () => {
   // The parser quotes what it choked on, so the marker is what it chokes on.
   const unparsable = `{"t": ${MARKER}}`;
