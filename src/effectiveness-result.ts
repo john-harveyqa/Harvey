@@ -62,7 +62,7 @@ import { HEURISTIC_CORPUS, measureHeuristicPrecision } from "./scan/heuristic-pr
 import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
 import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./m7-capacity-corpus.js";
 import { scoreM9Corpus } from "./scan/m9-corpus.js";
-import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
+import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM8SuiteAbsenceCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
 import { SEMANTIC_CORPUS } from "./scan/semantic-corpus.js";
 import { describeCadence, jobExecutedLines, jobStartProblem, loadGateInputs, SCORED_GATES, type Cadence, type ScoredGate, plainCadence } from "./scored-gates.js";
@@ -1224,6 +1224,26 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     standIns: [],
     limits: ["It is a recording of a mutation-testing run, not a live run on your code.", "These findings carry no precision level of their own, so one was assigned from the confidence of each so it could be scored.", "It does not measure whether deleting code goes unnoticed; that has its own row.", NOT_OTHER_TIERS_PLAIN],
   }));
+  for (const tier of ["free", "connected"] as const) {
+    const suite = scoreM8SuiteAbsenceCorpus(tier, corpus);
+    observations.push(observe({
+      id: `M8/${tier}/${suite.id}`,
+      module: "M8",
+      tier,
+      observation: `planted project trees under src/scan/__fixtures__/m8-suite-absence/${tier} run through the suite-absence decision of a single package and of a workspace member`,
+      rows: suite.rows,
+      provenance: { producer: suite.producer, tool: suite.tool, inputs: suite.inputs, command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json", cadence: VERIFY_CADENCE },
+      pairing: { pairs: suite.pairs },
+      doesNotEstablish: [CORPUS_NOT_FIELD, "that a full run reaches the decision: the root-workspace and child-workspace guards of src/cli/mutation-scan.ts and its census walk are not run here", "a target with a Stryker configuration — no planted tree holds one", NOT_OTHER_TIERS],
+      plain: {
+      measured: "Planted projects with no automated tests, and harmless lookalikes that have them, run through Harvey's check for a missing test suite.",
+      source: `Calculated by running the check over fixed example projects. ${plainCadence({ kind: "verify" })}`,
+      change: DETECTOR_CHANGE,
+      standIns: [],
+      limits: [CORPUS_NOT_FIELD_PLAIN, "It does not run a whole scan, so it does not show that a full audit reaches this check.", "No example project holds the settings file of a mutation testing tool.", NOT_OTHER_TIERS_PLAIN],
+      },
+    }));
+  }
   const stubRows = m8StubCheckRows(corpus);
   observations.push({
     state: "scored-by-venue",

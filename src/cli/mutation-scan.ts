@@ -157,6 +157,7 @@ import {
   stagedDryRunModuleRecord,
   invalidManifestFinding,
   invalidManifestModuleRecord,
+  isSuiteTestFile,
   testCensusGapModuleRecord,
   isIncompatibleTypeScript7,
   mutationNotRunModuleRecord,
@@ -581,10 +582,6 @@ function readStrykerTypeScriptVersion(dir: string): string | undefined {
   }
 }
 
-// #252: the census behind the suite-absent threshold — every test file in the tree
-// (*.test.*/*.spec.* or under __tests__/), with text, so detectNoTestSuite can tell a harness
-// with a meaningful suite from one with zero test files or a single placeholder spec.
-const TEST_FILE = /(\.(test|spec)\.[cm]?[jt]sx?$)/;
 // One tree walk shared by every census below (test files, env sources, source paths) — they only
 // differ in which relative paths they keep.
 //
@@ -1031,12 +1028,15 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
 // would have counted as one.
 function couldHoldTests(path: string): boolean {
   if (path.endsWith("/")) return true;
-  return TEST_FILE.test(path.split("/").at(-1)!) || (/(^|\/)__tests__\//.test(path) && /\.[cm]?[jt]sx?$/.test(path));
+  return isSuiteTestFile(path);
 }
 
+// #252: the census behind the suite-absent threshold — every test file in the tree, with text, so
+// detectNoTestSuite can tell a harness with a meaningful suite from one with zero test files or a
+// single placeholder spec.
 function collectTestFiles(root: string): { path: string; text: string }[] {
   return walkRelPaths(root)
-    .filter((p) => TEST_FILE.test(p.split("/").at(-1)!) || (/(^|\/)__tests__\//.test(p) && /\.[cm]?[jt]sx?$/.test(p)))
+    .filter(isSuiteTestFile)
     .flatMap((rel) => readRel(root, rel) ?? []);
 }
 

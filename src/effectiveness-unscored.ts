@@ -669,36 +669,21 @@ export const UNSCORED_PRODUCERS: readonly UnscoredProducer[] = Object.freeze([
   },
   // M8.
   {
-    producerId: "mutation:no-coverage", kind: "empirical", issue: 3445,
+    producerId: "mutation:no-coverage", kind: "empirical", issue: 3586,
     name: "Code that no test reaches during mutation testing",
     why: "In the two recorded mutation tests that are scored, tests reach most of the code in every file. This detector reports a file where they do not.",
-    claim: "noCoverageFindings reports a file of five or more mutants at least half of which no test covers; the most uncovered file of the two scored captures has 2 of 15, and targets/sample-app's run, which holds one, is outside every scorer",
-    provenance: "MEASURED 2026-12-24 — src/scan/__fixtures__/stryker: discount.ts has 2 uncovered of 15, vacuous.ts 2 of 12, authz.ts none; the thresholds are NO_COVERAGE_MIN_MUTANTS and NO_COVERAGE_RATIO_THRESHOLD in src/mutation-scan.ts",
+    claim: "noCoverageFindings reports a file of five or more mutants at least half of which no test covers; the most uncovered file of the two scored captures has 2 of 12; targets/sample-app's run, which holds one, is outside every scorer",
+    provenance: "MEASURED 2026-12-25 — src/scan/__fixtures__/stryker: discount.ts has 2 uncovered of 15, vacuous.ts 2 of 12, authz.ts none; the thresholds are NO_COVERAGE_MIN_MUTANTS and NO_COVERAGE_RATIO_THRESHOLD in src/mutation-scan.ts",
     facts: [
       some("targets/sample-app's run, which holds one", SAMPLE, { in: "scan", match: "\tM8 — Module has no mutation test coverage" }),
     ],
   },
   {
-    producerId: "mutation:no-test-suite", kind: "empirical", issue: 3445,
-    name: "No automated tests at all",
-    why: "The application behind the scored mutation tests has tests. Other practice applications have none, but no scored check reads them for this.",
-    claim: "noTestSuiteFinding needs a target with no suite; targets/calibration has one, and the targets without one (targets/vuln-seam-app among them) are in no M8 scorer",
-    provenance: "MEASURED 2026-12-24 — targets/calibration/test-quality holds a suite; no test file under targets/vuln-seam-app; src/mutation-scan.test.ts calls the finding directly",
-    facts: [
-      some("The application behind the scored mutation tests has tests.", CALIBRATION, { in: "files", path: "\\.(test|spec)\\.|(^|/)__tests__/" }),
-      none("Other practice applications have none", ["vuln-seam-app", "monorepo-service-app"], { in: "files", path: "\\.(test|spec)\\.|(^|/)__tests__/" }),
-      some("noTestSuiteFinding needs a target with no suite", SCORED, { in: "files", path: "^app/" }),
-      none("noTestSuiteFinding needs a target with no suite", SCORED, { in: "files", path: "\\.(test|spec)\\.|(^|/)__tests__/" }),
-      some("targets/calibration has one", CALIBRATION, { in: "files", path: "^test-quality/.*\\.test\\.ts$" }),
-      none("the targets without one (targets/vuln-seam-app among them)", SCORED, { in: "files", path: "\\.(test|spec)\\.|(^|/)__tests__/" }),
-    ],
-  },
-  {
-    producerId: "mutation:dry-run-failure", kind: "empirical", issue: 3445,
+    producerId: "mutation:dry-run-failure", kind: "empirical", issue: 3586,
     name: "A test suite that already fails before any change is made",
     why: "Both recorded mutation tests that are scored start from a passing test suite, so no failing start is on record to score.",
     claim: "dryRunFailureFinding needs the output of a failed initial run and both scored captures completed",
-    provenance: "MEASURED 2026-12-24 — src/scan/__fixtures__/stryker/PROVENANCE.md; src/audit-runner.test.ts and src/mutation-scan.test.ts pass it written output",
+    provenance: "MEASURED 2026-12-25 — src/scan/__fixtures__/stryker/PROVENANCE.md records no failed run; src/audit-runner.test.ts and src/mutation-scan.test.ts pass it written output",
   },
   // M10.
   {

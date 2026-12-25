@@ -25,6 +25,7 @@ import type { Finding } from "../findings.js";
 import { readEntriesSafe } from "../fs-walk.js";
 import { toFactFindings, type VitalsReport } from "../hotspot-scan.js";
 import { summarizeMutationReport, survivingMutantFindings, vacuousTestFindings, type StrykerReport } from "../mutation-scan.js";
+import { suiteAbsenceFindings } from "../mutation-workspace-runner.js";
 import { touchesSecurityPath, touchesTenantSupabasePath } from "../quality-scan.js";
 import { classifyColumn, classifyMigrationSql, dataMapToFindings } from "../../tools/pii-classify.mjs";
 import { buildCoverageMatrix, CORPUS, type CorpusEntry, type CoverageMatrix } from "./calibration.js";
@@ -236,6 +237,29 @@ export function scoreM8CaptureCorpus(corpus: readonly CorpusEntry[] = CORPUS): M
     inputs: [digestFile(STRYKER_CAPTURES.calibration), digestFile(STRYKER_CAPTURES.vacuous)],
     producer: "src/mutation-scan.ts#survivingMutantFindings + vacuousTestFindings",
     tool: "StrykerJS 9.6.1 (recorded captures) read by Harvey's mutation-report summarizer at this revision",
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// M8 — suite absence over planted project trees. Each tree is scored against its own row alone, so
+// an entry's location is read relative to its tree and no finding is relabelled.
+// ---------------------------------------------------------------------------------------------
+const SUITE_ABSENCE_ROOT = "src/scan/__fixtures__/m8-suite-absence";
+
+export function scoreM8SuiteAbsenceCorpus(tier: "free" | "connected", corpus: readonly CorpusEntry[] = CORPUS) {
+  const prefix = `m8-suite-absence/${tier}/`;
+  const root = `${SUITE_ABSENCE_ROOT}/${tier}`;
+  const pairs = moduleRows(corpus, "M8").filter((e) => e.location.startsWith(prefix)).map((e) => {
+    const [tree, ...inTree] = e.location.slice(prefix.length).split("/");
+    return { findings: tierFromConfidence(suiteAbsenceFindings(join(REPO_ROOT, root, tree!))), entries: [{ ...e, location: inTree.join("/") }] };
+  });
+  return {
+    id: "m8-suite-absence",
+    rows: pairs.flatMap((pair) => buildCoverageMatrix(pair.findings, pair.entries).rows),
+    pairs,
+    inputs: [digestTree(root)],
+    producer: "src/mutation-workspace-runner.ts#suiteAbsenceFindings over src/mutation-scan.ts#noTestSuiteFinding",
+    tool: "Harvey's suite-absence check at this revision (no test is run)",
   };
 }
 
