@@ -145,7 +145,7 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
     symlinkSync(join(outside, "knip.json"), join(linked, "knip.json"));
     symlinkSync(join(outside, "stryker.config.json"), join(linked, "server", "stryker.config.json"));
     const [plain, withLinks] = [await rows(makeTarget(SINGLE)), await rows(linked)];
-    expect(withLinks.modules).toBe(11);
+    expect(withLinks.modules).toBe(AUDIT_MODULES.length);
     expect([textOf(withLinks.m5), textOf(withLinks.m8)]).toEqual([textOf(plain.m5), textOf(plain.m8)]);
     expect(textOf(plain.m5)).toContain(SEEN);
   });
@@ -169,11 +169,11 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
 
   it("records every module when an app declares a glob no expander accepts", async () => {
     const { recorded, row } = await audit({ "package.json": pkg("mono", { workspaces: ["apps/*"] }), "apps/web/package.json": pkg("web", { workspaces: BAD_GLOB }), "apps/web/a/x": "", "apps/api/package.json": pkg("api"), ...owned("tool") });
-    expect(new Set(recorded.map((r) => r.module)).size).toBe(11);
+    expect(new Set(recorded.map((r) => r.module))).toEqual(new Set(AUDIT_MODULES));
     expect(textOf(row("M5", "apps/web"))).toContain("`tool/`");
   });
 
-  it("says the search did not finish, and records all ten modules, when the search itself throws", async () => {
+  it("says the search did not finish, and records every module, when the search itself throws", async () => {
     const targetDir = makeTarget({ "package.json": pkg("client"), ...owned("server") });
     refused.throws = true;
     const { recorded } = await runAudit(runners, { targetDir, env: ENV, apps: [], exec: async () => ({ ok: true, output: "" }), exists: () => false });
@@ -311,7 +311,7 @@ describe("a workspace pattern that is not expanded is disclosed, and the audit g
   ])("%s", async (_name, glob, shown, reason) => {
     const { apps, recorded, row, html } = await audit({ "package.json": pkg("mono", { workspaces: ["apps/*", glob] }), "apps/web/package.json": pkg("web") });
     expect(apps.map((a) => a.name)).toEqual(["apps/web"]);
-    expect(new Set(recorded.map((r) => r.module)).size).toBe(10);
+    expect(new Set(recorded.map((r) => r.module))).toEqual(new Set(AUDIT_MODULES));
     const said = `A workspace pattern declared at the audited root was not expanded (\`${shown}\`: ${reason}), so the packages enumerated may differ from the ones the declaration names.`;
     for (const module of ["M2", "M4", "M5", "M8", "M9", "M10"]) expect(row(module)).toMatchObject({ status: "partial", reason: said });
     expect(html).toContain(shown);

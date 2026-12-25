@@ -122,6 +122,7 @@
       "testFile": "src/cli/quick-scan-inventory.test.ts",
       "weightSeconds": 633,
       "paths": [
+        "src/audit-coverage.ts",
         "src/cli/quick-scan.ts",
         "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
@@ -170,6 +171,7 @@
       "testFile": "src/cli/quick-scan-inventory-boundary.test.ts",
       "weightSeconds": 640,
       "paths": [
+        "src/audit-coverage.ts",
         "src/cli/quick-scan.ts",
         "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
