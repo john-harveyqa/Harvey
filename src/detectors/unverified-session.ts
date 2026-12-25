@@ -12,7 +12,7 @@
 import ts from "typescript";
 import { BindingReader, calleeLabel } from "../scan/mw-sole-authz.js";
 import { GateResolver, stripLiteralsAndComments, type PathAlias } from "./app-router.js";
-import { loc, parse, type SourceInput } from "./common.js";
+import { parse, type SourceInput } from "./common.js";
 import { SOURCE_FILE } from "./load-sources.js";
 
 const HELPER_HOPS = 4;
@@ -126,7 +126,7 @@ export class UnverifiedSessionReads {
     const visit = (n: ts.Node): void => {
       if (found !== undefined) return;
       if (ts.isCallExpression(n)) {
-        if (this.isRead(path, n.expression)) found = `\`${calleeLabel(n.expression).slice(0, 80)}()\` at ${loc(sf.fileName, sf, n)}`;
+        if (this.isRead(path, n.expression)) found = `\`${calleeLabel(n.expression).slice(0, 80)}()\` at ${sf.fileName}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
         calls.push(n);
       }
       ts.forEachChild(n, visit);
