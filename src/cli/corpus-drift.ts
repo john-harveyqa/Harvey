@@ -3,7 +3,7 @@
 // free-tier calibration invariant (#261). Layer 1 (src/scan/external-corpus.test.ts) proves the
 // scorers in `pnpm verify` with no network; this is the pass that actually re-measures real repos.
 //
-//   pnpm corpus-drift [--target <slug>] [--keep] [--json <path>] [--baseline-findings <path>] [--advisory-observation <path>] [--install] [--m8]
+//   pnpm corpus-drift [--target <slug>] [--keep] [--json <path>] [--baseline-findings <path>] [--advisory-observation <path>] [--install] [--m8] [--scheduled]
 //   pnpm corpus-drift --diagnostic-replay <path>
 //
 // --install (#251) installs each clone's own dependency tree before the scanners — with the package
@@ -12,6 +12,11 @@
 // the target's runner plugin and scores the mutation baseline of every target carrying an `m8`
 // config. Both are opt-in and both are minutes per target — the GitHub-era scheduled jobs passed
 // them (corpus-drift.yml --install; corpus-m8.yml --install --m8; both removed in #1480, no GitLab replacement), a local run stays fast by default.
+//
+// --scheduled (GitLab #1769) also scores the baselines of SCHEDULED_ONLY_MODULES, from the mechanical
+// scan this run makes anyway. Operator ruling: those are scored on a scheduled run and never block a
+// change, so the flag is refused under any CI event but a schedule, and a run without it says it did
+// not score them. It is for the local schedule GitLab #2729 owns; nothing starts it yet.
 //
 // NOT part of `pnpm verify`: it clones every pinned repo over the network and shells out to
 // jscpd/knip and the mechanical binaries. It ran on a daily schedule AND on every pull request
@@ -93,6 +98,7 @@ import {
   type ExternalTarget,
 } from "../scan/external-corpus.js";
 import { loadCorpusRegistryIntegrity } from "../corpus-registry-integrity.js";
+import { SCHEDULED_ONLY_MODULES } from "../scan/corpus-module-classification.js";
 import { corpusDriftExitCode, m8DriftRow } from "../scan/m8-drift-row.js";
 import { mutationRunFromArtifact } from "../mutation-scan.js";
 import { assertCorpusScannerCacheVerification, inspectCorpusScannerSeed, type CorpusScannerRecord } from "../corpus-scanner-cache.js";
@@ -154,6 +160,21 @@ if (args.includes("--diagnostic-replay")) {
 const install = args.includes("--install");
 const m8 = args.includes("--m8");
 const forceColdCache = args.includes("--force-cold-cache");
+const scheduled = args.includes("--scheduled");
+const scheduledOnly = Object.keys(SCHEDULED_ONLY_MODULES);
+if (scheduled) {
+  const ciEvent = [process.env.GITHUB_EVENT_NAME, process.env.CI_PIPELINE_SOURCE].find((event) => event && event !== "schedule");
+  if (ciEvent) {
+    console.error(`--scheduled scores ${scheduledOnly.join(" and ")}, which never gate a change (GitLab #1769); this is a ${ciEvent} run, not a schedule`);
+    process.exit(2);
+  }
+  if (m8 || process.env.HARVEY_CORPUS_CACHE_JOB_ID) {
+    console.error("--scheduled needs the mechanical scan that --m8 skips, and its rows are not part of the scorecard a cache producer publishes");
+    process.exit(2);
+  }
+} else if (!m8) {
+  console.error(`NOT SCORED in this run: ${scheduledOnly.join(", ")} — scheduled-only baselines, scored with --scheduled (GitLab #1769)`);
+}
 // Resolve once while cwd is Harvey. Package managers later run with cwd set to each disposable
 // target checkout; passing their --store-dir a relative path would otherwise put the cache inside
 // the target, where M4/quality-scan can mistake cached package sources for client code.
@@ -613,7 +634,7 @@ function parseDiagnosticReplay(value: unknown): DiagnosticReplayInput {
   }
   const failedRow = exactRecord(root.failedRow, ["slug", "check", "module", "detail"], "diagnostic replay.failedRow");
   const module = nonEmptyString(failedRow.module, "diagnostic replay.failedRow.module");
-  if (!/^M(?:[1-9]|10)(?:-[a-z0-9]+)?$/.test(module)) {
+  if (!/^M(?:[1-9]|10)(?:-[a-z0-9]+)*$/.test(module)) {
     throw new Error("diagnostic replay.failedRow.module must be an M1-M10 module identifier");
   }
   const priorSnapshot = root.priorSnapshot === null
@@ -1010,7 +1031,13 @@ for (const target of targets) {
 
     findingsBySlug[target.slug] = findings;
 
-    for (const row of scoreExternalBaseline(target, findings)) {
+    const scored = scoreExternalBaseline(target, findings);
+    if (scheduled) {
+      const { findings: mechanical, detectors } = mechanicalRun!;
+      scored.push(...scoreExternalBaseline(target, mechanical, { detectors }));
+      findingsBySlug[target.slug] = [...findings, ...mechanical.filter((f) => scheduledOnly.some((module) => moduleMatches(f.taxonomy, module)))];
+    }
+    for (const row of scored) {
       rows.push({ slug: row.slug, check: `${row.module} baseline`, pass: row.pass, detail: row.detail, module: row.module });
     }
 
