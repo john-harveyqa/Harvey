@@ -745,7 +745,9 @@ export function attachSourceExcerpts(findings: readonly Finding[], read: (path: 
     const sourceSnippet = snippet && masked ? { ...snippet, lines: snippet.lines.map((entry, i) => maskOf(snippet.startLine + i) ?? entry) } : snippet;
     // A step quotes every line of its expression, from step.line down.
     const hide = (step: TaintTraceStep): TaintTraceStep => {
-      const mark = step.text.split("\n").map((_entry, i) => maskOf(step.line + i)).find((entry) => entry !== undefined);
+      const rows = step.text.split("\n").length;
+      let mark: string | undefined;
+      for (let i = 0; i < rows && mark === undefined; i += 1) mark = maskOf(step.line + i);
       return mark === undefined ? step : { line: step.line, text: mark };
     };
     const trace = finding.taintTrace;
