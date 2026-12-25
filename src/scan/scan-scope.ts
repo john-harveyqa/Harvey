@@ -21,10 +21,10 @@
 // real, clonable repo) must keep operating on the ORIGINAL directory — callers pass both.
 
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, type BigIntStats } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runClientGit } from "../client-git.js";
 import { runGuardCommand, type GuardCommandResult } from "../guard-mutation-process.js";
@@ -32,6 +32,8 @@ import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
+import { findEntriesNamed, isUnreadablePathError } from "../fs-walk.js";
+import { linkedWorkspaceMembers } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
@@ -99,6 +101,39 @@ function isPathInTarget(path: string): boolean {
   return !path.startsWith("/") && !path.split("/").includes("..");
 }
 
+// GitLab #3669: the copy holds nothing under node_modules, so a workspace member linked into it lost its manifest and the
+// dependency checks never read it. That one manifest is copied to the path the declaration reaches the member by, which is
+// the path a lockfile records it under. Every folder of the copy that could declare members is asked, nested roots too.
+function stageLinkedMemberManifests(
+  target: string, scratch: string, inScope: (member: string) => boolean,
+  onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[],
+): void {
+  const root = realpathSync.native(target);
+  const declarations = findEntriesNamed(scratch, ["package.json", "pnpm-workspace.yaml"], { skipFolders: ["node_modules", ".git"], keepGoing: true }).found;
+  for (const declarer of new Set([".", ...declarations.map((path) => posix.dirname(path))])) {
+    for (const member of linkedWorkspaceMembers(join(root, declarer))) {
+      const at = posix.join(declarer, member);
+      if (!inScope(at)) continue;
+      const manifest = `${at}/package.json`;
+      try {
+        const real = realpathSync.native(join(root, manifest));
+        const rel = relative(root, real);
+        if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+          refused.push({ path: manifest, reason: `Source alias ${manifest} resolves outside the selected source tree; its external population is not assessed` });
+        } else if (!lstatSync(real).isFile()) {
+          refused.push({ path: manifest, reason: "not a regular file (a FIFO, socket or device)", kind: "special-file" });
+        } else if (!existsSync(join(scratch, manifest))) {
+          mkdirSync(join(scratch, at), { recursive: true });
+          copyFileSync(real, join(scratch, manifest));
+        }
+      } catch (error) {
+        if (!onUnreadable || !isUnreadablePathError(error)) throw error;
+        onUnreadable(manifest);
+      }
+    }
+  }
+}
+
 // Builds the scratch copy and returns it plus a cleanup callback. Callers MUST call cleanup()
 // (e.g. in a finally block) once scanning is done. An unreadable file aborts the copy unless the caller passes
 // `skipUnreadable`: only a caller that carries `unreadablePaths` to a client-visible row may turn it on (#1800),
@@ -121,10 +156,15 @@ export function resolveScanScope(
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
     tracked = state.workTree ? trackedFiles(dir) : undefined;
+    const onUnreadable = options.skipUnreadable ? (path: string) => { unreadablePaths.push(path); } : undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
-      && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, options.skipUnreadable ? (path) => unreadablePaths.push(path) : undefined,
+      && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, onUnreadable,
       (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),
       options.leaveOutWideDirectories ? (path, reason) => wideDirectories.push({ path, reason }) : undefined);
+    const inRepository = tracked && new Set(tracked);
+    // The inventory leaves the link itself out for where it points, so its parent folder says whether it is in scope.
+    stageLinkedMemberManifests(dir, scratch, (member) => (inRepository?.has(member) ?? true)
+      && !inventory.excludedDirectoryFor(posix.dirname(member)), onUnreadable, specialFiles);
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;
