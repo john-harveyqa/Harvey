@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
+import { policyMergeBinding } from "../review-policy-merge.js";
 import { batched, commitAnswer, commitReader, owedReviews, trustedBaseGit, type Checkout } from "../review-scope-rating.js";
 import { importClosure, launchConfigChain, parseUnifiedDiff, reviewBinding, securityDecidingPaths, securityGuardPaths, securityInstalledDirectories, securityNamedFiles, securityRedactionInputs, type Binding, type Git, type Review, type Tier } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
@@ -57,12 +58,15 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     operator's sign-off is required, and `operatorSignoffReasons` which paths require it. Each --verdict
 //     is a reviewer's JSON (`pass`, `reviewed_head_sha`); the operator's sign-off is recorded the same way, as
 //     `{"pass": "operator", "reviewed_head_sha": "<sha>", "sign_off": "<their words>"}`. Prints the
-//     tier, the reviews it requires, each verdict's binding to --head (`exact`, `rebase-identical` or
+//     tier, the reviews it requires, each verdict's binding to --head (`exact`, `rebase-identical`, `policy-merge` or
 //     `stale`) and the reviews still missing. Exit 0 when every required review has a verdict bound to
 //     --head, 1 when not (the JSON still prints, so a refusal can be recorded). It checks presence and
-//     binding, not the verdicts' content. --main (default origin/main) is the base a rebase moved, and the
-//     base whose rule code the running code is compared with, as in tier mode: with --main-sha, a gate run whose two rule
-//     sets agree says so in `ruleCode`, and one whose rule sets differ exits 1 naming what each adds (GitLab #2833).
+//     binding, not the verdicts' content, except that a `policy-merge` verdict that says `block` is listed in `blocking`
+//     and exits 1. `policy-merge` (GitLab #3495, src/review-policy-merge.ts) is a verdict carried from an earlier head
+//     across merges of main in which no file but the spawn policy was resolved by hand; its `carried` names that head and each
+//     merge crossed. The merged commits must be on the first-parent history of --main-sha; without that flag none is carried.
+//     --main (default origin/main) is the base a rebase moved, and the base whose rule code the running code is
+//     compared with, as in tier mode: with --main-sha, a gate run whose two rule sets agree says so in `ruleCode`, and one whose rule sets differ exits 1 naming what each adds (GitLab #2833).
 //
 //   tools/harvey-tsx src/cli/review-scope.ts history [--merges <n>] [--main <ref>]
 //     The tier and security trigger of each of the last n (default 30) first-parent merges of --main,
@@ -554,6 +558,13 @@ async function gate() {
   // Operator ruling on GitLab #1921: the acceptance verifier runs on every MR that closes an issue, whatever its tier
   // (owedReviews, in the rating module, so that a base's mapping is compared too: GitLab #2837).
   const { answer: result, ruleCode } = await ratedAnswer(diff, { gitFn: repoGit, root }, base, head, code, closes, mainShaArg());
+  // GitLab #3495: every verdict, the operator's too, is carried by the one rule, computed once per reviewed head.
+  const bindings = new Map<string, Binding>();
+  const bindingOf = (sha: string): Binding => {
+    const known = bindings.get(sha) ?? reviewBinding(sha, head, main, repoGit, () => policyMergeBinding(sha, head, mainShaArg(), root, repoGit));
+    bindings.set(sha, known);
+    return known;
+  };
   const reviews = verdictValues().map((file) => {
     const verdict = JSON.parse(readFileSync(file, "utf8")) as { pass?: unknown; reviewed_head_sha?: unknown; verdict?: unknown };
     const pass = typeof verdict.pass === "string" ? verdict.pass : "";
@@ -562,13 +573,16 @@ async function gate() {
       ? { binding: "stale", detail: `"pass" is ${JSON.stringify(verdict.pass)}, not one of ${REVIEWS.join(", ")}` }
       : !SHA.test(sha)
         ? { binding: "stale", detail: "no 40-character reviewed_head_sha" }
-        : reviewBinding(sha, head, main, repoGit);
+        : bindingOf(sha);
     return { pass, file, reviewed_head_sha: sha, ...bound, ...(typeof verdict.verdict === "string" ? { verdict: verdict.verdict } : {}) };
   });
   const required = owedReviews(result.reviews, closes);
   const missing = required.filter((review) => !reviews.some((r) => r.pass === review && r.binding !== "stale"));
-  console.log(JSON.stringify({ head_sha: head, closes, tier: result.tier, reviews_required: required, operatorSignoff: result.operatorSignoff, operatorSignoffReasons: result.operatorSignoffReasons, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches, ruleData: result.ruleData, ruleCode }, null, 2));
-  if (missing.length > 0) process.exitCode = 1;
+  // GitLab #3495: only merges of main lie between a carried `block` and the head, so nothing has answered its findings.
+  const blocking = reviews.filter((r) => r.binding === "policy-merge" && r.verdict === "block").map((r) => r.pass);
+  const ok = missing.length === 0 && blocking.length === 0;
+  console.log(JSON.stringify({ head_sha: head, closes, tier: result.tier, reviews_required: required, operatorSignoff: result.operatorSignoff, operatorSignoffReasons: result.operatorSignoffReasons, reviews, missing, blocking, ok, paths: result.paths, securityPass: result.securityPass, matches: result.matches, ruleData: result.ruleData, ruleCode }, null, 2));
+  if (!ok) process.exitCode = 1;
 }
 
 function history() {

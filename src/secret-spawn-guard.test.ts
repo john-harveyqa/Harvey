@@ -4,17 +4,17 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { readEntriesLstatSafe } from "./fs-walk.js";
+import { FINGERPRINT_VERSION, parsedSource, SOURCE_EXTENSIONS, sourceFingerprint } from "./spawn-policy-fingerprint.js";
 
 const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const POLICY_PATH = "src/secret-spawn-policy.json";
 const PRIMITIVES = ["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"] as const;
 type Primitive = typeof PRIMITIVES[number];
-const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 const TEST_FILE = /\.(?:test|spec|test-d|spec-d)\.[cm]?[jt]sx?$/;
 const DECLARATION_FILE = /\.d\.[cm]?ts$/;
 const OMIT_DIRECTORIES = new Set(["node_modules", "__tests__", "tests", "__fixtures__", "fixtures", "test-fixtures"]);
@@ -98,45 +98,6 @@ function productionPaths(root: string): string[] {
   }
   walk(join(root, "src"));
   return paths.sort();
-}
-
-function parsedSource(path: string, text: string): { source: ts.SourceFile; checker: ts.TypeChecker; syntaxErrors: readonly ts.Diagnostic[] } {
-  // An embedded template key (`file.ts#template:NAME`) has no source extension; parse it as CommonJS.
-  const filename = resolve("/spawn-policy-source", SOURCE_EXTENSIONS.has(extname(path)) ? path : `${path}.cjs`);
-  // Node files have a module scope, including CommonJS. Script-mode globalThis has a
-  // synthetic TS symbol that otherwise hides a real top-level lexical shadow.
-  const options: ts.CompilerOptions = { target: ts.ScriptTarget.Latest, module: ts.ModuleKind.ESNext, moduleDetection: ts.ModuleDetectionKind.Force, allowJs: true, noLib: true, noResolve: true, types: [] };
-  const host = ts.createCompilerHost(options);
-  host.fileExists = (name) => name === filename;
-  host.readFile = (name) => name === filename ? text : undefined;
-  const program = ts.createProgram([filename], options, host);
-  const source = program.getSourceFile(filename)!;
-  return { source, checker: program.getTypeChecker(), syntaxErrors: program.getSyntacticDiagnostics(source) };
-}
-
-// Fingerprint version 2 (GitLab #1895): a source anchor binds the SHA-256 of its AST printed with
-// comments removed, by the printer call keys already use. A comment edit, or a whitespace edit that
-// keeps each block on one line or several, leaves the audit valid; any token change, a shebang
-// included, still makes the row stale. A `//` inside a string is a token, not a comment. A non-source
-// anchor (SQL, JSON) or a source the parser rejects binds its raw bytes, as version 1 did for every
-// anchor. Not covered: a spawn whose argv embeds a function's own text (`fn.toString()`) would see a
-// comment edit that this fingerprint ignores, so such an input must be bound some other way.
-const FINGERPRINT_VERSION = 2;
-const fingerprints = new Map<string, string>();
-function sourceFingerprint(path: string, text: string, parsed?: { source: ts.SourceFile; syntaxErrors: readonly ts.Diagnostic[] }): string {
-  if (!SOURCE_EXTENSIONS.has(extname(path))) return sha256(text);
-  const key = `${path}\0${sha256(text)}`;
-  let fingerprint = fingerprints.get(key);
-  if (fingerprint === undefined) {
-    // The printer keeps a literal's source spelling ('a' vs "a", 0x10 vs 16) only for a node with a
-    // parent pointer, and parsedSource's program.getTypeChecker() call is what binds those pointers.
-    // Parse without it and the printer normalises literals, so a large share of the policy's anchors go
-    // stale at once (GitLab #1899); keep the checker call or set parent nodes some other way.
-    const { source, syntaxErrors } = parsed ?? parsedSource(path, text);
-    fingerprint =syntaxErrors.length > 0 ? sha256(text) : sha256(ts.createPrinter({ removeComments: true }).printFile(source));
-    fingerprints.set(key, fingerprint);
-  }
-  return fingerprint;
 }
 
 function unwrap(node: ts.Expression): ts.Expression {
@@ -974,7 +935,7 @@ function validatePolicy(census: SpawnCensus, policy: unknown, readSource: (path:
   };
   // A row's fingerprints are only comparable under the function that made them (GitLab #1895).
   const fingerprintVersion = (row: Record<string, unknown>, at: string): void => {
-    if (row.fingerprintVersion !== FINGERPRINT_VERSION) errors.push(`${at}.fingerprintVersion: expected ${FINGERPRINT_VERSION}, found ${JSON.stringify(row.fingerprintVersion)}; re-derive this row's fingerprints with the version ${FINGERPRINT_VERSION} function (sourceFingerprint in src/secret-spawn-guard.test.ts): this row's "stale source fingerprint" errors and its "reviewedSourceSha256: does not match discovered source" error print the version ${FINGERPRINT_VERSION} values to re-stamp from`);
+    if (row.fingerprintVersion !== FINGERPRINT_VERSION) errors.push(`${at}.fingerprintVersion: expected ${FINGERPRINT_VERSION}, found ${JSON.stringify(row.fingerprintVersion)}; re-derive this row's fingerprints with the version ${FINGERPRINT_VERSION} function (sourceFingerprint in src/spawn-policy-fingerprint.ts): this row's "stale source fingerprint" errors and its "reviewedSourceSha256: does not match discovered source" error print the version ${FINGERPRINT_VERSION} values to re-stamp from`);
   };
   function anchor(value: unknown, at: string): { path: string; text: string } | undefined {
     if (!record(value) || !sourcePath(value.path) || typeof value.sourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.sourceSha256)) { errors.push(`${at}: expected repository path and SHA-256 source anchor`); return; }
@@ -1461,7 +1422,7 @@ describe("spawn policy fingerprint version 2 (GitLab #1895)", () => {
       (policy.entries[0] as unknown as Record<string, unknown>).fingerprintVersion = version;
       const message = validatePolicy(census, policy, read).join("\n");
       expect(message).toContain(`entries[0].fingerprintVersion: expected 2, found ${JSON.stringify(version)}`);
-      expect(message).toContain("(sourceFingerprint in src/secret-spawn-guard.test.ts): this row's \"stale source fingerprint\" errors");
+      expect(message).toContain("(sourceFingerprint in src/spawn-policy-fingerprint.ts): this row's \"stale source fingerprint\" errors");
     }
   });
 });
