@@ -3317,7 +3317,8 @@ type ExportReach = "declared" | "every";
 interface Resolved { path: string; node: ts.Node; /** Reached only through a form `declared` does not follow. */ beyond?: boolean }
 
 interface ModuleExports {
-  named: Map<string, { local: string } | { value: ts.Node } | { from: ImportedBinding | undefined }>;
+  /** `re-export`: named from another module, which `reExportsIn` gives when the scan holds it. */
+  named: Map<string, { local: string } | { value: ts.Node } | "re-export">;
   /** Module-level consts holding something other than a function written in place. */
   consts: Map<string, ts.Expression>;
   stars: string[];
@@ -3327,17 +3328,15 @@ const namespacePath = (b: ImportedBinding | undefined): string | undefined => (b
 
 function collectExports(sf: ts.SourceFile, path: string, allPaths: Set<string>, aliases: PathAlias[]): ModuleExports {
   const out: ModuleExports = { named: new Map(), consts: new Map(), stars: starReExportTargets(sf, path, allPaths, aliases) };
-  const reExports = collectReExports(sf, path, allPaths, aliases);
   for (const s of sf.statements) {
     if (ts.isExportAssignment(s) && !s.isExportEquals) out.named.set("default", { value: s.expression });
     else if (ts.isFunctionDeclaration(s) && s.body && (ts.getCombinedModifierFlags(s) & ts.ModifierFlags.Default) !== 0) out.named.set("default", { value: s });
     else if (ts.isVariableStatement(s) && (s.declarationList.flags & ts.NodeFlags.Const) !== 0) {
       for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) out.consts.set(d.name.text, d.initializer);
     } else if (ts.isExportDeclaration(s) && !s.isTypeOnly && s.exportClause && ts.isNamedExports(s.exportClause)) {
-      // An entry whose module the scan does not hold stays, unresolved, so no `export *` answers for its name.
       for (const el of s.exportClause.elements) {
         const local = el.propertyName ?? el.name;
-        if (!el.isTypeOnly) out.named.set(el.name.text, s.moduleSpecifier === undefined && ts.isIdentifier(local) ? { local: local.text } : { from: reExports.get(el.name.text) });
+        if (!el.isTypeOnly) out.named.set(el.name.text, s.moduleSpecifier === undefined && ts.isIdentifier(local) ? { local: local.text } : "re-export");
       }
     }
   }
@@ -3460,7 +3459,12 @@ export class GateResolver {
     seen.add(key);
     const { named, consts, stars } = this.exportsIn(path);
     const own = named.get(name);
-    if (own !== undefined) return "local" in own ? this.valueNamed(path, own.local, seen) : "value" in own ? this.functionIn(path, own.value, seen) : own.from && this.exportNamed(own.from.path, own.from.name, seen);
+    if (own === "re-export") {
+      // One from a module the scan does not hold stays unresolved: no `export *` answers for its name.
+      const from = this.reExportsIn(path).get(name);
+      return from && this.exportNamed(from.path, from.name, seen);
+    }
+    if (own !== undefined) return "local" in own ? this.valueNamed(path, own.local, seen) : this.functionIn(path, own.value, seen);
     if (name === "default") return undefined;
     if (this.declaredIn(path).has(name) || consts.has(name)) return this.valueNamed(path, name, seen);
     const found = new Map(stars.map((star) => this.exportNamed(star, name, seen)).flatMap((r) => (r ? [[r.node, r] as const] : [])));
