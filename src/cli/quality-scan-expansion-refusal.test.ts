@@ -17,7 +17,7 @@ const CLI = join(REPO_ROOT, "src", "cli", "quality-scan.ts");
 const SENTENCE = "the knip setting workspaces could not be checked for every folder it matches, so the dead-code pass was not run; correct or remove the key in the project's knip configuration";
 const UNSANDBOXED: NodeJS.ProcessEnv = { ...process.env, HARVEY_KNIP_SANDBOX: "unavailable" };
 
-const harness = createQualityScanTestHarness({ timeoutMs: 120_000 });
+const harness = createQualityScanTestHarness({ timeoutMs: 25_000 });
 const unlocked: string[] = [];
 const removals: (() => void)[] = [];
 afterEach(async () => {
@@ -104,13 +104,13 @@ describe("quality-scan CLI: a workspaces setting that is not fully expanded is r
     const made = project(keys);
     symlinkSync("zqclientloop", join(made.repo, "zqclientloop"));
     await expectRefused(made);
-  }, 180_000);
+  });
 
   it.skipIf(process.getuid?.() === 0)("refuses a pattern over a folder that may not be listed", async () => {
     const made = project([STORE, "zqclientlocked/**"]);
     lockedFolder(made);
     await expectRefused(made, {}, true);
-  }, 180_000);
+  });
 
   // macOS only: Linux allows a longer path.
   it.skipIf(process.platform !== "darwin")("refuses a project holding both an over-long folder and a key below a file", async () => {
@@ -118,7 +118,7 @@ describe("quality-scan CLI: a workspaces setting that is not fully expanded is r
     mkdirSync(join(made.repo, "deep"));
     removals.push(plantOverlongFolders(join(made.repo, "deep")));
     await expectRefused(made, {}, true);
-  }, 180_000);
+  });
 
   // The matched folder expands, and then the system takes no answer for it: made to fail, so it runs on either system.
   it("refuses a matched folder that was not judged, with no link out of the project", async () => {
@@ -129,11 +129,11 @@ describe("quality-scan CLI: a workspaces setting that is not fully expanded is r
 const fail=(original)=>Object.assign(function(path,...rest){if(String(path).endsWith("/zqclientpkgs/a"))throw Object.assign(new Error("made to fail"),{code:"ENAMETOOLONG"});return original.call(this,path,...rest);},original);
 fs.realpathSync.native=fail(fs.realpathSync.native);fs.lstatSync=fail(fs.lstatSync);syncBuiltinESMExports();`);
     await expectRefused(made, { preload }, true);
-  }, 180_000);
+  });
 
   it.runIf(detectKnipSandbox().kind === "seatbelt")("names the refusal in a sandboxed run", async () => {
     await expectRefused(project([STORE, "package.json/zqclient"]), { env: process.env, flags: [] });
-  }, 180_000);
+  });
 
   it("refuses for a member folder that the repository's own configuration governs", async () => {
     const made = project([STORE, "package.json/zqclient"]);
@@ -142,12 +142,12 @@ fs.realpathSync.native=fail(fs.realpathSync.native);fs.lstatSync=fail(fs.lstatSy
     write(made.repo, "apps/web/package.json", JSON.stringify({ name: "web", private: true }));
     write(made.repo, "apps/web/src/index.ts", "export const a = 1;\n");
     await expectRefused({ ...made, repo: join(made.repo, "apps", "web") });
-  }, 180_000);
+  });
 
   it("measures a project whose workspaces keys name missing folders", async () => {
     const made = project(["zqclientmissing", "zqclientgone/*"]);
     const { findings, row } = await scan(made);
     expect(row).toBe("");
     expect(findings.some((finding) => finding.title === "Unused file: src/orphan.ts")).toBe(true);
-  }, 180_000);
+  });
 });
