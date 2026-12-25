@@ -35,7 +35,7 @@ import { join } from "node:path";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { parseLivePolicies, parseLiveRlsEnabled, parseLiveTableNames, parseMentionedTableNames, parseRlsToggles } from "../migration-sql-parse.js";
-import { findFreshPass, passSlotCensus } from "../audit-pass-artifact.js";
+import { findFreshPass, passSlotCensus, shownTimestamp } from "../audit-pass-artifact.js";
 
 // One live table as the drift queries return it. `extensionOwned` marks a table pg_depend attributes
 // to an installed extension (postgis' spatial_ref_sys, pg_cron's job tables when they land in
@@ -359,12 +359,12 @@ export function readDriftPassEvidence(artifactsDir: string, targetDir: string, n
   if (!driftScopeCompared(scope)) {
     return {
       observed: false,
-      reason: `a connected pass was recorded for this engagement (${connected.generatedAt}) but its drift comparison did not run — see SB-DRIFT-00 for the reason`,
+      reason: `a connected pass was recorded for this engagement (${shownTimestamp(connected.generatedAt)}) but its drift comparison did not run — see SB-DRIFT-00 for the reason`,
     };
   }
   return {
     observed: true,
-    generatedAt: connected.generatedAt,
+    generatedAt: shownTimestamp(connected.generatedAt),
     // GitLab #1346: SB-DRIFT-COLUMNS-00 is the column comparison's scope row, not a drift finding.
     driftFindings: findings.filter((f) => f.id.startsWith("SB-DRIFT-") && !/^SB-DRIFT-(?:[A-Z]+-)?00$/.test(f.id)).length,
   };

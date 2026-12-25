@@ -127,6 +127,10 @@ function refused(kind: string, path: string, reason: string, operatorDetail = ""
   return { fresh: false, reason };
 }
 
+// GitLab #3527: the read or parse error can quote the artifacts folder or the file's own text, so it goes to the console too.
+const unread = (kind: string, path: string, reason: string, error: unknown): { fresh: false; reason: string } =>
+  refused(kind, path, reason, ` ${error instanceof Error ? error.message : String(error)}`);
+
 const otherFolder = (kind: string, path: string, module: AuditModule, stored: unknown, named: string): { reason: string; operatorDetail: string } => ({
   reason: typeof stored === "string" ? `${kind} for ${module} covers a different folder from the audited one` : `${kind} for ${module} names no folder it was made for`,
   operatorDetail: ` It was made for ${typeof stored === "string" ? stored : "<none>"}; the audited folder is ${named}; ${RE_RECORD}.`,
@@ -139,7 +143,12 @@ export function findFreshPass(ctx: PassArtifactSource, module: AuditModule): Pas
   const path = join(ctx.artifactsDir, passArtifactName(module));
   if (!ctx.exists(path)) return { fresh: false };
 
-  const raw = ctx.readArtifact(path) as Partial<PassArtifact> | undefined;
+  let raw: Partial<PassArtifact> | undefined;
+  try {
+    raw = ctx.readArtifact(path) as Partial<PassArtifact> | undefined;
+  } catch (error) {
+    return unread("pass artifact", path, `pass artifact for ${module} could not be read or is not valid JSON — cannot derive ${module} ran`, error);
+  }
   if (!raw || raw.module !== module) {
     return refused("pass artifact", path, `pass artifact for ${module} is missing or names a different module — cannot derive ${module} ran`);
   }
@@ -199,7 +208,12 @@ export function findFreshNotAssessed(ctx: PassArtifactSource, module: AuditModul
   if (!ctx.artifactsDir || !ctx.readArtifact) return { fresh: false };
   const path = join(ctx.artifactsDir, notAssessedName(module));
   if (!ctx.exists(path)) return { fresh: false };
-  const raw = ctx.readArtifact(path) as Partial<NotAssessedRecord> | undefined;
+  let raw: Partial<NotAssessedRecord> | undefined;
+  try {
+    raw = ctx.readArtifact(path) as Partial<NotAssessedRecord> | undefined;
+  } catch (error) {
+    return unread("not-assessed record", path, `not-assessed record for ${module} could not be read or is not valid JSON`, error);
+  }
   if (!raw || raw.module !== module || typeof raw.reason !== "string" || !raw.reason.trim()) {
     return refused("not-assessed record", path, `not-assessed record for ${module} is malformed or names a different module`);
   }
@@ -227,7 +241,13 @@ export function passSlotCensus(artifact: PassArtifact, now: number): { fresh: Re
   };
 }
 
-export const passLabel = (pass: RecordedPass): string => `${pass.pass} pass (${pass.generatedAt}${pass.summary ? `: ${pass.summary}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
+// GitLab #2139: Date.parse accepts text and control characters beside a date, so a stored timestamp is never printed as written.
+export const shownTimestamp = (generatedAt: string): string => {
+  const timestamp = Date.parse(generatedAt);
+  return Number.isNaN(timestamp) ? "no valid timestamp" : new Date(timestamp).toISOString();
+};
+
+export const passLabel = (pass: RecordedPass): string => `${pass.pass} pass (${shownTimestamp(pass.generatedAt)}${pass.summary ? `: ${pass.summary}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
 export const rejectedPassLabel = (pass: RecordedPass, now: number): string => {
   const timestamp = Date.parse(pass.generatedAt);
   if (Number.isNaN(timestamp)) return `${passLabel(pass)} [invalid timestamp]`;

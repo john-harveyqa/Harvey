@@ -273,6 +273,22 @@ describe("readDriftPassEvidence", () => {
     expect((ev as { reason: string }).reason).toMatch(/drift comparison did not run/);
   });
 
+  // GitLab #2139: both values go into M2's scope statement, and Date.parse accepts text beside a date.
+  it("gives the recorded time normalised, whether or not the pass compared", () => {
+    const generatedAt = "30 July 2026 11:00:00 GMT (/srv/other-client)";
+    const compared = artifactsWith(pass(checkMigrationDrift([table("quotes", false)], [], migration(PROTECTED)), { generatedAt }));
+    expect(readDriftPassEvidence(compared, "/repo", NOW)).toMatchObject({ generatedAt: "2026-07-30T11:00:00.000Z" });
+    const not = readDriftPassEvidence(artifactsWith(pass(checkMigrationDrift([], [], []), { generatedAt })), "/repo", NOW) as { reason: string };
+    expect(not.reason).toContain("(2026-07-30T11:00:00.000Z)");
+    expect(not.reason).not.toContain("other-client");
+  });
+
+  it("refuses an unparsable record with a fixed reason", () => {
+    const dir = artifactsWith({});
+    writeFileSync(join(dir, "M1.pass.json"), "{");
+    expect(readDriftPassEvidence(dir, "/repo", NOW)).toEqual({ observed: false, reason: "pass artifact for M1 could not be read or is not valid JSON — cannot derive M1 ran" });
+  });
+
   it("carries the rejection reason rather than dropping a wrong-target artifact", () => {
     const dir = artifactsWith(pass(checkMigrationDrift([table("quotes", false)], [], migration(PROTECTED)), { target: "/some-other-repo" }));
     const ev = readDriftPassEvidence(dir, "/repo", NOW);
