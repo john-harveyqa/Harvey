@@ -760,23 +760,54 @@ function holdsWhole(text: string | undefined, raw: string): boolean {
 // working tree both read, the same user, password and host is the same credential.
 const CONNECTION_URI_RULES = new Set(["harvey-db-uri-credentials", "harvey-uri-credentials"]);
 
-function extendsRuleMatch(raw: string, g: GitleaksResult): boolean {
-  return CONNECTION_URI_RULES.has(g.RuleID) && !!g.Match && raw.startsWith(g.Match) && /^(?:[:/?#]|$)/.test(raw.slice(g.Match.length));
+function extendsRuleMatch(raw: string, g: { rule: string; match: string }): boolean {
+  return CONNECTION_URI_RULES.has(g.rule) && !!g.match && raw.startsWith(g.match) && /^(?:[:/?#]|$)/.test(raw.slice(g.match.length));
 }
 
+// The scanners spell one credential differently (MEASURED gitleaks 8.30.1, TruffleHog 3.97.0), so both sides are
+// respelled before they are compared. Each rule changes spelling alone: white space around a value is no part of it; a
+// `jdbc:` prefix names the driver, not another login; carriage returns, written-out line breaks and the indentation
+// around a line break are respelled only in a private key, whose base64 holds no backslash or white space; and a URL's
+// user and password are decoded once and encoded again each on its own, so an encoded colon never moves the boundary
+// between them.
+const JDBC_PREFIX_RE = /\bjdbc:(?=[a-z0-9+]+:\/\/)/gi;
+const URL_USERINFO_RE = /:\/\/([^\s/?#"'`:]*):([^\s/?#"'`]*)@/g;
+
+function sameSpelling(text: string): string {
+  let spelled = text.replace(JDBC_PREFIX_RE, "");
+  if (spelled.includes("PRIVATE KEY")) spelled = spelled.replace(/\\r|\r/g, "").replace(/\\n/g, "\n").replace(/[ \t]*\n[ \t]*/g, "\n");
+  return spelled.replace(URL_USERINFO_RE, (written, user: string, password: string) => {
+    try {
+      return `://${encodeURIComponent(decodeURIComponent(user))}:${encodeURIComponent(decodeURIComponent(password))}@`;
+    } catch {
+      return written;
+    }
+  }).trim();
+}
+
+// TruffleHog's Postgres detector drops the database name its JDBC detector keeps, so on one line the shorter is no
+// second credential.
+const DATABASE_URL_RE = /^(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\//i;
+
 function ungradedOnce(gitleaks: { s: GitleaksSuppression; key: string; result: GitleaksResult }[], held: HeldHit[]): GitleaksSuppression[] {
-  const tree = held.filter((h) => !h.history);
+  const spelled = held.map((h) => ({ ...h, raw: h.raw && sameSpelling(h.raw), value: h.value && sameSpelling(h.value) }));
+  const matched = gitleaks.map((g) => ({ key: g.key, rule: g.result.RuleID, match: sameSpelling(g.result.Match ?? ""), secret: sameSpelling(g.result.Secret ?? "") }));
+  const tree = spelled.filter((h) => !h.history);
   // Sorted so that one value found in two commits is always listed under the same one.
-  const history = held.filter((h) => h.history).sort((a, b) => a.s.rule.localeCompare(b.s.rule));
+  const history = spelled.filter((h) => h.history).sort((a, b) => a.s.rule.localeCompare(b.s.rule));
   const kept = new Map<string, GitleaksSuppression>();
   [...tree, ...history].forEach((h, at) => {
-    const { raw } = h;
-    const counted = !!raw && (
-      gitleaks.some((g) => g.key === h.key && (holdsWhole(g.result.Match, raw) || holdsWhole(g.result.Secret, raw) || (!h.history && extendsRuleMatch(raw, g.result))))
-      || (h.history && tree.some((t) => t.key === h.key && t.value === h.value))
+    const { value } = h;
+    // A history hit is held to its fullest value: a two-part credential's Raw is often only the public half, which stays
+    // on the line when the private half is replaced.
+    const compared = h.history ? value : h.raw;
+    const counted = !!compared && (
+      matched.some((g) => g.key === h.key && (holdsWhole(g.match, compared) || holdsWhole(g.secret, compared) || (!h.history && extendsRuleMatch(compared, g))))
+      || (h.history && tree.some((t) => t.key === h.key && t.value === value))
+      || (!!value && DATABASE_URL_RE.test(value) && spelled.some((t) => t.history === h.history && t.key === h.key && !!t.value?.startsWith(`${value}/`)))
     );
     if (counted) return;
-    const identity = h.value ? `${h.key}\0${h.value}` : `${h.key}\0\0${at}`;
+    const identity = value ? `${h.key}\0${value}` : `${h.key}\0\0${at}`;
     if (!kept.has(identity)) kept.set(identity, h.s);
   });
   return [...gitleaks.map((g) => g.s), ...kept.values()];
