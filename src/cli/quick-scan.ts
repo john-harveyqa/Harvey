@@ -97,9 +97,10 @@ function emittedModule(finding: Pick<Finding, "id" | "category">): string | unde
   return /^(M(?:1[01]|[1-9]))(?:\s|$|[—:-])/.exec(finding.id)?.[1];
 }
 
+const PARTIAL_SCOPE = " (partial: a core step did not run or did not reach part of its population)";
 function scorecardDescription(dimension: HealthDimension): string {
-  if (dimension.status === "graded") return `graded ${dimension.module}${dimension.partial ? " (partial: a core step did not run or did not reach part of its population)" : ""}`;
-  if (dimension.status === "indicator-only") return `produced indicators for ${dimension.module}`;
+  if (dimension.status === "graded") return `graded ${dimension.module}${dimension.partial ? PARTIAL_SCOPE : ""}`;
+  if (dimension.status === "indicator-only") return `produced indicators for ${dimension.module}${dimension.partial ? PARTIAL_SCOPE : ""}`;
   return `produced a ${dimension.band} data-exposure rating for ${dimension.module}`;
 }
 
@@ -524,7 +525,7 @@ export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] 
         : d.status === "risk-band"
           ? `${d.band} data-exposure risk (not a letter grade)`
           : d.status === "indicator-only"
-            ? "indicators only — not graded"
+            ? `indicators only — not graded${d.partial ? " (partial)" : ""}`
             : "NOT ASSESSED by this scan";
     lines.push(`    ${d.module.padEnd(4)} ${d.label} — ${head}`);
     if (d.measure) lines.push(`         ${d.measure}`);
@@ -868,7 +869,7 @@ async function main(): Promise<void> {
     : undefined;
   const m1SourcePopulation = mechanical.sourcePopulation;
   // GitLab #3499: the workflow files this scan read, from the workflow producer's own receipt; no receipt when it did not run.
-  const m11WorkflowPopulation = "phases" in mechanical ? pipelineWorkflowPopulation(mechanical.phases.flatMap((phase) => phase.producers ?? [])) : undefined;
+  const m11WorkflowPopulation = "phases" in mechanical ? pipelineWorkflowPopulation(mechanical) : undefined;
   const m1AssessmentGap = m1SourcePopulation.productJsTs.files === 0
     ? [
         unstaged?.reason ?? sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${size.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
@@ -941,7 +942,7 @@ async function main(): Promise<void> {
     ...(unstaged ? { mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs } } : {}),
     testRunnerDeclared: declaresTestScript(absDir),
     ...(sourcePopulationGap ? { sourcePopulationGap } : {}),
-    ...(m11WorkflowPopulation ? { pipeline: { workflowFiles: m11WorkflowPopulation.workflowFiles.files, findings: rawFindings.filter(isPipelineFinding) } } : {}),
+    ...(m11WorkflowPopulation ? { pipeline: { workflowFiles: m11WorkflowPopulation.workflowFiles.files, semgrepGap: m11WorkflowPopulation.semgrepGap, findings: rawFindings.filter(isPipelineFinding) } } : {}),
     m1SourcePopulation,
     ...(m1AssessmentGap ? { m1AssessmentGap } : {}),
     ...(m5SourceAssessment ? { m5SourceAssessment } : {}),

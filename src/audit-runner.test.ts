@@ -105,7 +105,7 @@ const quickScanOutput = (files = 400): string => {
       provenance: "Measured mechanical context input fixture", falsifier: "Admit authored product source and rerun quick-scan.",
     },
     // GitLab #3499: the clean baseline read three workflow files, so M11 is examined here as M1 is.
-    m11WorkflowPopulation: { schema: 1, workflowFiles: { files: 3, pathsSha256: "c".repeat(64) } },
+    m11WorkflowPopulation: { schema: 1, workflowFiles: { files: 3, pathsSha256: "c".repeat(64) }, semgrepGap: null },
   });
 };
 

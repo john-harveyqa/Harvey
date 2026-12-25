@@ -75,7 +75,7 @@ export interface HealthDimension {
   needs?: string; // how the unassessed scope can be answered
   notAssessedRows?: number; // in-dimension coverage rows that state what was not read or run (core-not-run, optional-scope): the count "could not read" is true of
   coverageNotes?: string[]; // the other in-dimension coverage rows (method notes, not-applicable, undeclared), worded by src/coverage-presentation.mjs, never under reason
-  partial?: true; // graded rows only: a core step of this dimension did not run or did not reach part of its population (a core-not-run coverage row), so the letter and score cover only what was read. Absent otherwise; never set by an optional-scope, method-note or not-applicable row
+  partial?: true; // graded rows, and M11's indicator-only row: a core step of this dimension did not run or did not reach part of its population (a core-not-run coverage row), so the letter and score cover only what was read. Absent otherwise; never set by an optional-scope, method-note or not-applicable row
   partialReasons?: string[]; // the core-not-run rows behind `partial`, worded like `reason`
   band?: RiskBand; // risk-band rows only
   bandDerivation?: string; // risk-band rows only: the inputs and the rule that produced the band
@@ -506,8 +506,9 @@ export interface ScorecardInput {
   /**
    * M11 (GitLab #3499): the workflow files the mechanical scan read and the delivery-pipeline rows it produced. Absent
    * when the scan carried no workflow receipt (it did not run), and the row then says so instead of reading as clean.
+   * `semgrepGap` is what Semgrep's workflow rules left unread (pipelineSemgrepGap), null when nothing; it marks the row partial.
    */
-  pipeline?: { workflowFiles: number; findings: readonly Finding[] };
+  pipeline?: { workflowFiles: number; semgrepGap: string | null; findings: readonly Finding[] };
   /** Measured absence of admitted JS/TS product source, including configuration exclusions. */
   sourcePopulationGap?: string;
   /** M1's own mechanically admitted population may differ from independent module inputs. */
@@ -844,14 +845,16 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       scope: "No workflow file was found to read. Absence of a result here is not evidence that the delivery pipeline is safe.",
     });
   } else {
+    const { semgrepGap } = input.pipeline;
     dimensions.push({
       ...spec("M11"),
       status: "indicator-only",
       count: input.pipeline.findings.length,
-      measure: `${input.pipeline.findings.length} finding(s) across ${input.pipeline.workflowFiles} GitHub Actions workflow file(s) read`,
+      measure: `${input.pipeline.findings.length} finding(s) across ${input.pipeline.workflowFiles} GitHub Actions workflow file(s) read${semgrepGap ? ", not every one by every check" : ""}`,
       scope: `${PIPELINE_SCOPE} ${PIPELINE_UNGRADED_REASON}`,
-      reason: PIPELINE_SETTINGS_NOT_READ,
-      needs: "a read-only check of the repository's GitHub settings",
+      reason: [semgrepGap, PIPELINE_SETTINGS_NOT_READ].filter(Boolean).join(" "),
+      needs: `${semgrepGap ? "a rerun in which Semgrep's workflow rules complete on every workflow file, and " : ""}a read-only check of the repository's GitHub settings`,
+      ...partialFields(semgrepGap ? [semgrepGap] : []),
       evidence: rollupExamples([...input.pipeline.findings]),
     });
   }

@@ -48,7 +48,7 @@ import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
-import { isPipelineFinding, PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON, readPipelineWorkflowPopulation, SEMGREP_NOT_RUN_ID } from "./pipeline-security.js";
+import { isPipelineFinding, PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON, readPipelineWorkflowPopulation } from "./pipeline-security.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
@@ -2886,8 +2886,7 @@ const m11: ModuleRunner = {
     const { command, outPath, run, report } = await mechanicalScan(ctx);
     const settings: ProbeResult[] = ctx.env.connected ? [{ kind: "not-assessed", ...PIPELINE_SETTINGS_NOT_ASSESSED }] : [];
     if (!run.ok) return [{ kind: "not-assessed", reason: `the mechanical scan that reads workflow files did not complete: pnpm quick-scan ${childFailure(ctx, run.output, run.receipt)}`, provenance: "MEASURED", falsifier: command }, ...settings];
-    const captured = readCaptured(ctx, outPath);
-    const findings = captured.filter(isPipelineFinding);
+    const findings = readCaptured(ctx, outPath).filter(isPipelineFinding);
     const population = readPipelineWorkflowPopulation(report);
     if (!population) {
       return [{
@@ -2901,17 +2900,15 @@ const m11: ModuleRunner = {
     if (population.workflowFiles.files === 0) {
       return [{ kind: "not-assessed", reason: PIPELINE_NO_WORKFLOWS, provenance: "MEASURED", falsifier: `${command} — a report whose m11WorkflowPopulation receipt counts at least one workflow file makes this reason false`, findings }, ...settings];
     }
-    // SEM-00 is the scan's own statement that its Semgrep pass did not run. It is an M1 row, and it is as true of the
-    // workflow files: only the token-permission pass read them, so the module is partial and says which half is missing.
-    const semgrepNotRun = captured.some((f) => f.id === SEMGREP_NOT_RUN_ID);
-    const reason = !outPath
-      ? "This run captured no findings (coverage-only, no --findings-out/--sarif-out), so the delivery pipeline rows are not collected here — absence is not-collected, not clean."
-      : semgrepNotRun
-        ? `The Semgrep rules that read workflow files did not run in this scan (${SEMGREP_NOT_RUN_ID} states why), so only the token-permission pass read them. An absence of the Semgrep workflow classes here is not assessed, not clean.`
-        : undefined;
+    // What Semgrep left unread is disclosed in full by the scan's M1 rows; the receipt says which of it is a workflow file,
+    // and the reason names the row it is listed in.
+    const reason = [
+      !outPath && "This run captured no findings (coverage-only, no --findings-out/--sarif-out), so the delivery pipeline rows are not collected here — absence is not-collected, not clean.",
+      population.semgrepGap,
+    ].filter(Boolean).join(" ");
     return [{
       kind: "examined",
-      detail: "pnpm quick-scan (mechanical tier: workflow token-permission pass and Semgrep workflow rules)",
+      detail: `pnpm quick-scan (mechanical tier: workflow token-permission pass and Semgrep workflow rules${population.semgrepGap ? ", the latter only as far as the reason states" : ""})`,
       unitsExamined: population.workflowFiles.files,
       scope: "GitHub Actions workflow files",
       findings,

@@ -10,8 +10,11 @@
 // Scope (operator rulings 2026-12-24): the pipeline only, GitHub Actions only. Dependency checks stay under M1.
 
 import { createHash } from "node:crypto";
+import { printedTreeName } from "./audit-coverage.js";
 import type { Finding } from "./findings.js";
 import { CI_PIPELINE_CATEGORY } from "./scan/semgrep.js";
+import type { SemgrepDiagnosticEvidence, SemgrepExecutionOutcomeReceipt } from "./scan/semgrep-family-cache.js";
+import { heldCredentials } from "./secret-redact.js";
 
 /**
  * Whether a finding is M11's. Both producers route by this category: the token-permission pass
@@ -26,13 +29,23 @@ const WORKFLOW_FILE = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
 /** The id of the row the Semgrep adapter emits when its pass did not run (semgrepUnavailableFinding, src/scan/semgrep.ts). */
 export const SEMGREP_NOT_RUN_ID = "SEM-00";
 
+/** The row that counts the files Semgrep errored on or skipped (semgrepErrorFinding), and the ids of a rule family's unresolved-run row. */
+const SEMGREP_ERROR_ID = "SEM-ERR-00";
+const FAMILY_UNRESOLVED_PREFIX = "SEM-APPLICABILITY-UNRESOLVED-";
+const SEMGREP_GAP_MEANING = "An absence of the Semgrep workflow classes there is not assessed, not clean.";
+
 /** The mechanical configuration producer that reads workflow files (src/scan/mechanical-configuration-registry.ts). */
 export const WORKFLOW_PRODUCER = "workflow-permissions";
 
-/** The workflow files one scan read, counted from that scan's own producer receipt and never from a second walk. */
+/**
+ * The workflow files one scan read, counted from that scan's own producer receipt and never from a second walk, and what
+ * its Semgrep half left unread. `semgrepGap` is null when that half has no gap and is never left out, so a receipt that
+ * does not say reads as malformed rather than as complete.
+ */
 export interface PipelineWorkflowPopulation {
   schema: 1;
   workflowFiles: { files: number; pathsSha256: string };
+  semgrepGap: string | null;
 }
 
 interface ProducerUnits {
@@ -40,12 +53,74 @@ interface ProducerUnits {
   examinedUnitIdentities: readonly { identity: string }[];
 }
 
+/** What M11 reads of one mechanical scan (MechanicalScanResult, src/scan/mechanical.ts). */
+interface PipelineScan {
+  phases: readonly { producers?: readonly ProducerUnits[] }[];
+  findings: readonly Pick<Finding, "id" | "coverageClass">[];
+  semgrepDiagnostics: Pick<SemgrepDiagnosticEvidence, "errors" | "skipped">;
+  semgrepOutcome?: Pick<SemgrepExecutionOutcomeReceipt, "families">;
+}
+
+/**
+ * A path whose Semgrep rows are M11's (the adapter's own category test, src/scan/semgrep.ts), or a folder that holds one:
+ * the target root, `.github` and `.github/workflows`, which a skip record can name in place of the files.
+ */
+const PIPELINE_PATH = /(?:^|\/)\.github(?:\/workflows(?:\/.*)?)?\/?$/s;
+const coversWorkflows = (path: string): boolean => path === "" || PIPELINE_PATH.test(path);
+
+const NAMED_PATHS = 25;
+const namedPaths = (paths: readonly string[]): string => {
+  const held = heldCredentials();
+  return paths.slice(0, NAMED_PATHS).map((path) => (path === "" ? "the whole target" : printedTreeName(path, held))).join(", ")
+    + (paths.length > NAMED_PATHS ? `, and ${paths.length - NAMED_PATHS} more` : "");
+};
+
+/**
+ * The one answer to "did Semgrep's workflow rules read every workflow file?", for the M11 probe and the free scorecard
+ * alike: null when nothing says otherwise. The file names come from the scan's own diagnostic records and never from the
+ * SEM-ERR-00 row, whose text stops at 25 identities, so a workflow file past that point is still named here.
+ *
+ * A family that ran with a language selector Harvey's table does not resolve is a method note (coverageClass
+ * `method-limit`), and two registry packs carry one on every scan, so it is no gap here, as it is none on M1.
+ */
+export function pipelineSemgrepGap(scan: Omit<PipelineScan, "phases">): string | null {
+  if (scan.findings.some((finding) => finding.id === SEMGREP_NOT_RUN_ID)) {
+    return `The Semgrep rules that read workflow files did not run in this scan (${SEMGREP_NOT_RUN_ID}, listed under M1, states why), so only the token-permission pass read them. ${SEMGREP_GAP_MEANING}`;
+  }
+  const gaps: string[] = [];
+  const relative = (path: string): string => path.replace(/^<SEMGREP_TARGET_ROOT>\/?/, "");
+  const records = [...scan.semgrepDiagnostics.errors, ...scan.semgrepDiagnostics.skipped];
+  const unread = [...new Set(records.flatMap((row) => (row.path ? [relative(row.path)] : [])).filter(coversWorkflows))].sort();
+  if (unread.length > 0) {
+    gaps.push(`Semgrep reported an error on or skipped ${unread.length} path(s) that are or hold workflow files, so its workflow rules did not fully read them: ${namedPaths(unread)}. ${SEMGREP_ERROR_ID}, listed under M1, gives the counts for the whole scan.`);
+  }
+  const unnamed = records.filter((row) => !row.path).length;
+  if (unnamed > 0) gaps.push(`${unnamed} Semgrep error or skip record(s) name no file, so a workflow file may be among those not fully read (${SEMGREP_ERROR_ID}, listed under M1).`);
+
+  for (const family of scan.semgrepOutcome?.families ?? []) {
+    if (family.status === "succeeded" && family.taintCoverage === "not-assessed") {
+      const timedOut = [...new Set(family.attempts.flatMap((attempt) => attempt.diagnosticCensus.fixpointTimeoutPaths).map(relative).filter(coversWorkflows))].sort();
+      if (timedOut.length > 0) gaps.push(`A data-flow rule of Semgrep rule family ${family.id} did not finish on ${namedPaths(timedOut)} (SEM-TAINT-NA-${family.id}, listed under M1).`);
+    }
+    if (family.status !== "not-assessed") continue;
+    const { candidatePaths, unresolvedLanguages } = family.applicability.population;
+    const covers = candidatePaths.some(coversWorkflows);
+    if (!covers && unresolvedLanguages.length === 0) continue;
+    // The row's id ends with this digest of the family's id (semgrepApplicabilityFindings); a family with no row is a gap.
+    const digest = createHash("sha256").update(family.id).digest("hex").slice(0, 8).toUpperCase();
+    const row = scan.findings.find((finding) => finding.id.startsWith(FAMILY_UNRESOLVED_PREFIX) && finding.id.endsWith(`-${digest}`));
+    if (row?.coverageClass === "method-limit") continue;
+    gaps.push(`Semgrep rule family ${family.id}, ${covers ? "whose rules apply to workflow files," : `whose rules may apply to workflow files (language selector(s) ${unresolvedLanguages.join(", ")} are not resolved),`} has no completed run in this scan (${row?.id ?? FAMILY_UNRESOLVED_PREFIX}, listed under M1).`);
+  }
+  return gaps.length > 0 ? `${gaps.join(" ")} ${SEMGREP_GAP_MEANING}` : null;
+}
+
 /** Absent when the scan carries no receipt for the workflow producer: the caller then reports not assessed, not zero. */
-export function pipelineWorkflowPopulation(producers: readonly ProducerUnits[]): PipelineWorkflowPopulation | undefined {
-  const record = producers.find((producer) => producer.detector === WORKFLOW_PRODUCER);
+export function pipelineWorkflowPopulation(scan: PipelineScan): PipelineWorkflowPopulation | undefined {
+  const record = scan.phases.flatMap((phase) => phase.producers ?? []).find((producer) => producer.detector === WORKFLOW_PRODUCER);
   if (!record) return undefined;
   const paths = [...new Set(record.examinedUnitIdentities.map((unit) => unit.identity).filter((path) => WORKFLOW_FILE.test(path)))].sort();
-  return { schema: 1, workflowFiles: { files: paths.length, pathsSha256: createHash("sha256").update(JSON.stringify(paths)).digest("hex") } };
+  return { schema: 1, workflowFiles: { files: paths.length, pathsSha256: createHash("sha256").update(JSON.stringify(paths)).digest("hex") }, semgrepGap: pipelineSemgrepGap(scan) };
 }
 
 /** Reads the receipt back from quick-scan's JSON report; anything malformed is no receipt. */
@@ -54,7 +129,9 @@ export function readPipelineWorkflowPopulation(report: unknown): PipelineWorkflo
   const population = (report as { m11WorkflowPopulation?: Partial<PipelineWorkflowPopulation> }).m11WorkflowPopulation;
   const files = population?.workflowFiles;
   if (!population || population.schema !== 1 || !files || !Number.isSafeInteger(files.files) || files.files < 0 || typeof files.pathsSha256 !== "string" || !/^[a-f0-9]{64}$/.test(files.pathsSha256)) return undefined;
-  return { schema: 1, workflowFiles: { files: files.files, pathsSha256: files.pathsSha256 } };
+  const semgrepGap = population.semgrepGap;
+  if (semgrepGap !== null && (typeof semgrepGap !== "string" || semgrepGap === "")) return undefined;
+  return { schema: 1, workflowFiles: { files: files.files, pathsSha256: files.pathsSha256 }, semgrepGap };
 }
 
 // The sentences a client reads. They cite no tracker number: the grading rule and the settings check are separate work.

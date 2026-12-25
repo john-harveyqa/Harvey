@@ -15,12 +15,15 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import type { Finding, ReportMeta } from "./findings.js";
+import { buildHealthScorecard } from "./health-scorecard.js";
 import {
   isPipelineFinding, PIPELINE_NO_WORKFLOWS, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON,
-  pipelineWorkflowPopulation, readPipelineWorkflowPopulation, SEMGREP_NOT_RUN_ID, WORKFLOW_PRODUCER,
+  pipelineSemgrepGap, pipelineWorkflowPopulation, readPipelineWorkflowPopulation, SEMGREP_NOT_RUN_ID, WORKFLOW_PRODUCER,
 } from "./pipeline-security.js";
 import { checkWorkflowPermissions } from "./scan/gha-permissions.js";
-import { CI_PIPELINE_CATEGORY, semgrepUnavailableFinding } from "./scan/semgrep.js";
+import { CI_PIPELINE_CATEGORY, parseSemgrepFindings, semgrepApplicabilityFindings, semgrepErrorFinding, type SemgrepOutput, semgrepUnavailableFinding } from "./scan/semgrep.js";
+import { mergeSemgrepFamilyOutputs, semgrepDiagnosticEvidence } from "./scan/semgrep-family-cache.js";
+import { renderScorecard } from "./cli/quick-scan.js";
 
 const meta: ReportMeta = {
   client: "Example Co", subtitle: "Codebase audit", date: "2026-12-24", commit: "0".repeat(40), auditor: "Harvey", confidential: true,
@@ -47,20 +50,20 @@ const tenantRow = { id: "ISO-1", title: "Tenant filter missing", severity: "High
 
 const sourceFiles = Array.from({ length: 40 }, (_, index) => `src/file-${index}.ts`);
 const population = { files: sourceFiles.length, pathsSha256: digest(sourceFiles) };
-const quickScanReport = (workflowFiles: number | undefined): Record<string, unknown> => ({
+const quickScanReport = (workflowFiles: number | undefined, semgrepGap: string | null = null): Record<string, unknown> => ({
   size: { files: 46, loc: 4778 },
   m1SourcePopulation: {
     schema: 1, namespace: "mechanical-context/target-relative-posix-paths/v1", admitted: population, productJsTs: population,
     provenance: "Measured mechanical context input fixture", falsifier: "Admit authored product source and rerun quick-scan.",
   },
-  ...(workflowFiles === undefined ? {} : { m11WorkflowPopulation: { schema: 1, workflowFiles: { files: workflowFiles, pathsSha256: digest(WORKFLOWS.slice(0, workflowFiles).map((w) => w.path)) } } }),
+  ...(workflowFiles === undefined ? {} : { m11WorkflowPopulation: { schema: 1, workflowFiles: { files: workflowFiles, pathsSha256: digest(WORKFLOWS.slice(0, workflowFiles).map((w) => w.path)) }, semgrepGap } }),
 });
 
-interface Scan { workflowFiles?: number; rows?: Finding[]; ok?: boolean; connected?: boolean; capture?: boolean }
+interface Scan { workflowFiles?: number; rows?: Finding[]; semgrepGap?: string | null; ok?: boolean; connected?: boolean; capture?: boolean }
 
 // One mechanical scan, doubled where the real one starts its child: the report is what quick-scan writes to --out and
 // the rows are what it writes to --findings-out. `calls` counts the children started, which is how a second scan shows.
-const scanContext = ({ workflowFiles = WORKFLOWS.length, rows = [tenantRow, ...pipelineRows()], ok = true, connected = false, capture = true }: Scan = {}, noWorkflowReceipt = false) => {
+const scanContext = ({ workflowFiles = WORKFLOWS.length, rows = [tenantRow, ...pipelineRows()], semgrepGap = null, ok = true, connected = false, capture = true }: Scan = {}, noWorkflowReceipt = false) => {
   const calls: string[][] = [];
   const context: RunContext = {
     targetDir: "/target",
@@ -75,7 +78,7 @@ const scanContext = ({ workflowFiles = WORKFLOWS.length, rows = [tenantRow, ...p
     mayHoldSupabase: () => true,
     ...(capture ? { captureDir: "/capture" } : {}),
     readFindings: (path) => (path.endsWith("M1.json") ? rows : []),
-    readArtifact: (path) => (path.endsWith("M1.quick-scan-report.json") ? quickScanReport(noWorkflowReceipt ? undefined : workflowFiles) : undefined),
+    readArtifact: (path) => (path.endsWith("M1.quick-scan-report.json") ? quickScanReport(noWorkflowReceipt ? undefined : workflowFiles, semgrepGap) : undefined),
   };
   return { context, calls };
 };
@@ -120,15 +123,16 @@ describe("which rows are M11's", () => {
       { identity: ".github/workflows/release.yml" }, { identity: ".github/workflows/test.yaml" }, { identity: ".github/workflows/release.yml" },
       { identity: ".github/workflows/nested/ignored.yml" }, { identity: ".github/dependabot.yml" },
     ] }];
-    expect(pipelineWorkflowPopulation(receipt)).toEqual({ schema: 1, workflowFiles: { files: 2, pathsSha256: digest([".github/workflows/release.yml", ".github/workflows/test.yaml"]) } });
-    expect(pipelineWorkflowPopulation([{ detector: WORKFLOW_PRODUCER, examinedUnitIdentities: [] }])?.workflowFiles.files).toBe(0);
+    const scanOf = (producers: typeof receipt) => ({ phases: [{}, { producers }], findings: [], semgrepDiagnostics: { errors: [], skipped: [] } });
+    expect(pipelineWorkflowPopulation(scanOf(receipt))).toEqual({ schema: 1, semgrepGap: null, workflowFiles: { files: 2, pathsSha256: digest([".github/workflows/release.yml", ".github/workflows/test.yaml"]) } });
+    expect(pipelineWorkflowPopulation(scanOf([{ detector: WORKFLOW_PRODUCER, examinedUnitIdentities: [] }]))?.workflowFiles.files).toBe(0);
     // No receipt is not a count of zero: the probe reports that it does not know.
-    expect(pipelineWorkflowPopulation([{ detector: "another-producer", examinedUnitIdentities: [{ identity: ".github/workflows/release.yml" }] }])).toBeUndefined();
+    expect(pipelineWorkflowPopulation(scanOf([{ detector: "another-producer", examinedUnitIdentities: [{ identity: ".github/workflows/release.yml" }] }]))).toBeUndefined();
   });
 
   it("reads the receipt back from a report, and treats a malformed one as no receipt", () => {
     expect(readPipelineWorkflowPopulation(quickScanReport(2))?.workflowFiles.files).toBe(2);
-    for (const malformed of [undefined, {}, { m11WorkflowPopulation: { schema: 2, workflowFiles: { files: 2, pathsSha256: "a".repeat(64) } } }, { m11WorkflowPopulation: { schema: 1, workflowFiles: { files: -1, pathsSha256: "a".repeat(64) } } }, { m11WorkflowPopulation: { schema: 1, workflowFiles: { files: 2, pathsSha256: "short" } } }]) {
+    for (const malformed of [undefined, {}, { m11WorkflowPopulation: { schema: 2, workflowFiles: { files: 2, pathsSha256: "a".repeat(64) } } }, { m11WorkflowPopulation: { schema: 1, workflowFiles: { files: -1, pathsSha256: "a".repeat(64) } } }, { m11WorkflowPopulation: { schema: 1, workflowFiles: { files: 2, pathsSha256: "short" } } }, { m11WorkflowPopulation: { schema: 1, workflowFiles: { files: 2, pathsSha256: "a".repeat(64) } } }, { m11WorkflowPopulation: { schema: 1, workflowFiles: { files: 2, pathsSha256: "a".repeat(64) }, semgrepGap: "" } }]) {
       expect(readPipelineWorkflowPopulation(malformed), JSON.stringify(malformed)).toBeUndefined();
     }
   });
@@ -231,19 +235,6 @@ describe("the M11 probe", () => {
     expect(m11.reason).toMatch(/mechanical scan that reads workflow files did not complete/);
   });
 
-  // SEM-00 is the scan saying its Semgrep pass did not run. Half of M11's rows come from that pass.
-  it("is partial, and says which pass is missing, when the Semgrep pass did not run", async () => {
-    const notRun = semgrepUnavailableFinding("semgrep is not installed");
-    expect(notRun.id).toBe(SEMGREP_NOT_RUN_ID);
-    const { context } = scanContext({ rows: [tenantRow, notRun, ...pipelineRows()] });
-    const { recorded, findingsByModule } = await runAudit(registry(), context);
-    const m11 = recorded.find((row) => row.module === "M11")!;
-    expect(m11.status).toBe("partial");
-    expect(m11.reason).toMatch(/Semgrep rules that read workflow files did not run/);
-    expectM1Share(findingsByModule.M1);
-    expect(ids(findingsByModule.M1)).toContain(SEMGREP_NOT_RUN_ID);
-  });
-
   it("is partial on a coverage-only run, which collects no rows", async () => {
     const { context } = scanContext({ capture: false });
     const m11 = (await runAudit(registry(), context)).recorded.find((row) => row.module === "M11")!;
@@ -264,6 +255,138 @@ describe("the M11 probe", () => {
     const m11 = (await runAudit(registry(), scanContext({ connected: true }).context)).recorded.filter((row) => row.module === "M11");
     expect(m11.map((row) => row.status)).toContain("requires-live-run");
     expect(m11.map((row) => row.reason ?? "").join(" ")).toContain(PIPELINE_SETTINGS_NOT_READ);
+  });
+});
+
+// Half of M11's rows come from Semgrep's workflow rules, and what that pass left unread is disclosed by rows of M1. Each
+// shape goes through the scan's own producers to the two outputs a client reads: the probe's row in the rendered full
+// report, and the free scan's scorecard row.
+describe("what Semgrep left unread in the workflow files reaches M11 at both outputs (GitLab #3499, #3542)", () => {
+  const TARGET = "/scan/copy";
+  const at = (path: string): string => `${TARGET}/${path}`;
+  const RELEASE = ".github/workflows/release.yml";
+  const syntaxError = (path?: string) => ({ type: "Syntax error", message: "m", ...(path === undefined ? {} : { path: at(path) }) });
+  const appErrors = (count: number) => Array.from({ length: count }, (_, index) => syntaxError(`.app/file-${String(index).padStart(3, "0")}.ts`));
+  type Diagnostics = { errors?: NonNullable<SemgrepOutput["errors"]>; skipped?: { path: string; reason: string }[] };
+  type Family = Record<string, unknown>;
+  const family = (id: string, over: { candidatePaths?: string[]; unresolvedLanguages?: string[]; loaded?: boolean } = {}): Family => ({
+    id, status: "not-assessed", verification: "single", loadedRuleIds: over.loaded ? ["r1"] : [], attempts: [], taintCoverage: "no-timeout-observed",
+    applicability: { status: "not-assessed", evidence: over.loaded ? "selection-semantics-unresolved" : "owned-rules-not-loaded", reason: "r", falsifier: "f", provenance: ["p"],
+      population: { candidatePaths: over.candidatePaths ?? [], unresolvedLanguages: over.unresolvedLanguages ?? [], ownedRuleIds: ["r1"], policy: "p", sha256: "0".repeat(64), configSha256: "1".repeat(64) } },
+  });
+  const taintTimeout = (path: string): Family => ({ id: "local-auth", status: "succeeded", taintCoverage: "not-assessed", loadedTaintRuleIds: ["r1"],
+    attempts: [{ attempt: 1, scanned: [], diagnosticCensus: { fixpointTimeoutRecords: [{}], fixpointTimeoutPaths: [`<SEMGREP_TARGET_ROOT>/${path}`] } }] });
+  // One scan as quick-scan holds it: the merged Semgrep output, the M1 rows made from it, and the structured evidence.
+  const semgrepScan = ({ errors = [], skipped = [], families = [], notRun = false }: Diagnostics & { families?: Family[]; notRun?: boolean }) => {
+    const output = mergeSemgrepFamilyOutputs([{ family: "a", cache: "miss", key: "a", unitsExamined: 1, output: { results: [], errors, paths: { scanned: [at(RELEASE), at("app/a.ts")], skipped }, time: { rules: ["r1"], fixpoint_timeouts: [] } } }], TARGET);
+    const outcome = { families } as unknown as NonNullable<Parameters<typeof pipelineSemgrepGap>[0]["semgrepOutcome"]>;
+    return {
+      findings: [...(notRun ? [semgrepUnavailableFinding("semgrep is not installed")] : semgrepErrorFinding(TARGET, output)), ...semgrepApplicabilityFindings({ families: families.filter((row) => row.status !== "succeeded") } as never, 120)],
+      semgrepDiagnostics: semgrepDiagnosticEvidence(output, TARGET),
+      semgrepOutcome: outcome,
+    };
+  };
+  const outputs = async (scan: ReturnType<typeof semgrepScan>) => {
+    const rows = [tenantRow, ...scan.findings, ...pipelineRows()];
+    // What quick-scan writes to its JSON report, and the scorecard it builds from the same receipt.
+    const receipt = pipelineWorkflowPopulation({ ...scan, phases: [{ producers: [{ detector: WORKFLOW_PRODUCER, examinedUnitIdentities: WORKFLOWS.map((w) => ({ identity: w.path })) }] }] })!;
+    const { context } = scanContext({ rows, semgrepGap: receipt.semgrepGap });
+    const run = await runAudit(registry(), context);
+    const document = assembleEngagementDocument(run.recorded, context.env, run.findings, meta);
+    const scorecard = buildHealthScorecard({
+      m1: { grade: "B", score: 80, gradedCount: 0, indicatorCount: 0 }, sources: [{ path: "src/a.ts", text: "export const a = 1;\n" }], kloc: 1, handrolledClasses: 0, handrolledTotal: 0,
+      pipeline: { workflowFiles: receipt.workflowFiles.files, semgrepGap: receipt.semgrepGap, findings: rows.filter(isPipelineFinding) },
+    });
+    const card = scorecard.dimensions.find((row) => row.module === "M11")!;
+    return {
+      probe: document.coverage!.find((row) => row.module === "M11")!, run, html: buildHtml(document), card,
+      text: renderScorecard({ ...scorecard, dimensions: [card] }).join("\n").replace(/\s+/g, " "),
+    };
+  };
+
+  // Each row: what the scan met, the words M11 says of it, and the M1 row it points at.
+  const GAPS: [string, Parameters<typeof semgrepScan>[0], string[], string][] = [
+    ["the pass did not run", { notRun: true }, ["Semgrep rules that read workflow files did not run"], SEMGREP_NOT_RUN_ID],
+    ["an error on a workflow file", { errors: [syntaxError(RELEASE), syntaxError("app/a.ts")] }, ["1 path(s) that are or hold workflow files", RELEASE], "SEM-ERR-00"],
+    ["a skipped workflow file", { skipped: [{ path: at(".github/workflows/test.yml"), reason: "too_big" }] }, [".github/workflows/test.yml"], "SEM-ERR-00"],
+    ["a skipped .github folder", { skipped: [{ path: at(".github"), reason: "excluded" }] }, ["1 path(s) that are or hold workflow files", ".github."], "SEM-ERR-00"],
+    ["a workflow file past the 25 identities SEM-ERR-00 prints", { errors: [...appErrors(30), syntaxError(RELEASE)] }, ["1 path(s) that are or hold workflow files", RELEASE], "SEM-ERR-00"],
+    ["an error record that names no file", { errors: [syntaxError()] }, ["1 Semgrep error or skip record(s) name no file, so a workflow file may be among"], "SEM-ERR-00"],
+    ["a rule family for workflow files that did not load", { families: [family("registry-5-p-security-audit", { candidatePaths: ["app/a.ts", RELEASE] })] }, ["family registry-5-p-security-audit, whose rules apply to workflow files, has no completed run"], "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-5-P-SECURITY-AUDIT-"],
+    ["a family that did not run and whose languages are not resolved", { families: [family("local-x", { unresolvedLanguages: ["hcl"] })] }, ["whose rules may apply to workflow files (language selector(s) hcl are not resolved)"], "SEM-APPLICABILITY-UNRESOLVED-LOCAL-X-"],
+    ["a data-flow rule that did not finish on a workflow file", { families: [taintTimeout(RELEASE)] }, ["family local-auth did not finish on .github/workflows/release.yml"], "SEM-TAINT-NA-local-auth"],
+  ];
+
+  it.each(GAPS)("full audit: %s makes M11 partial, says which files, and points at the M1 row", async (_label, scan, words, m1Row) => {
+    const { probe, html } = await outputs(semgrepScan(scan));
+    expect(probe.status).toBe("partial");
+    for (const said of [...words, m1Row, "listed under M1", "is not assessed, not clean"]) expect(probe.reason).toContain(said);
+    expect(probe.detail).toContain("only as far as the reason states");
+    expect(html).toContain(words[0]!);
+  });
+
+  it.each(GAPS)("free scan: %s marks the M11 row partial, says which files, and points at the M1 row", async (_label, scan, words, m1Row) => {
+    const { card, text } = await outputs(semgrepScan(scan));
+    expect(card).toMatchObject({ status: "indicator-only", partial: true, count: 2, measure: "2 finding(s) across 2 GitHub Actions workflow file(s) read, not every one by every check" });
+    for (const said of [...words, m1Row, "listed under M1", PIPELINE_SETTINGS_NOT_READ]) expect(card.reason).toContain(said);
+    expect(text).toContain("indicators only — not graded (partial)");
+    expect(text).toContain(words[0]!);
+  });
+
+  it("does not depend on the truncated SEM-ERR-00 text: that row leaves the workflow file out", () => {
+    const scan = semgrepScan({ errors: [...appErrors(30), syntaxError(RELEASE)] });
+    expect(scan.findings.find((row) => row.id === "SEM-ERR-00")!.evidence).toContain("and 6 more identities");
+    expect(scan.findings.find((row) => row.id === "SEM-ERR-00")!.evidence).not.toContain(RELEASE);
+  });
+
+  it("says how many files are left when more than 25 workflow files were not read", () => {
+    const gap = pipelineSemgrepGap(semgrepScan({ errors: Array.from({ length: 27 }, (_, index) => syntaxError(`.github/workflows/w${10 + index}.yml`)) }))!;
+    expect(gap).toContain("27 path(s)");
+    expect(gap).toContain(".github/workflows/w34.yml, and 2 more.");
+  });
+
+  // Several gaps in one scan, in both orders: each is stated once.
+  it.each([false, true])("states every gap of one scan, whatever their order (reversed: %s)", async (reversed) => {
+    const order = <T>(rows: T[]): T[] => (reversed ? [...rows].reverse() : rows);
+    const { probe, card } = await outputs(semgrepScan({
+      errors: order([syntaxError("app/a.ts"), syntaxError(RELEASE), syntaxError()]), skipped: [{ path: at(".github/workflows/test.yml"), reason: "too_big" }],
+      families: order([family("ran", { candidatePaths: [RELEASE], unresolvedLanguages: ["hcl"], loaded: true }), family("lost", { candidatePaths: [RELEASE] }), taintTimeout(RELEASE)]),
+    }));
+    for (const reason of [probe.reason!, card.reason!]) {
+      for (const said of ["2 path(s)", `${RELEASE}, .github/workflows/test.yml.`, "record(s) name no file", "family lost, whose", "family local-auth did not finish"]) expect(reason.split(said), said).toHaveLength(2);
+      expect(reason).not.toContain("family ran");
+    }
+  });
+
+  // The other direction: a gap that touches no workflow file, or a method note, leaves M11 as it was.
+  const CLEAN: [string, Parameters<typeof semgrepScan>[0]][] = [
+    ["a scan with no gap", {}],
+    ["errors and skips on other files alone, past the printed limit", { errors: appErrors(30), skipped: [{ path: at(".github/dependabot.yml"), reason: "too_big" }] }],
+    ["a family that ran with an unresolved language selector, which every scan has", { families: [family("registry-3-p-owasp-top-ten", { candidatePaths: [RELEASE], unresolvedLanguages: ["hcl"], loaded: true })] }],
+    ["a family that did not run and has no workflow file among its candidates", { families: [family("local-ts", { candidatePaths: ["app/a.ts"] })] }],
+    ["a data-flow rule that did not finish on another file", { families: [taintTimeout("app/a.ts")] }],
+  ];
+  it.each(CLEAN)("%s leaves both M11 rows complete", async (_label, scan) => {
+    const { probe, card, text } = await outputs(semgrepScan(scan));
+    expect(probe.status).toBe("ran");
+    expect(probe.reason).toBeUndefined();
+    expect(card).toMatchObject({ measure: "2 finding(s) across 2 GitHub Actions workflow file(s) read", reason: PIPELINE_SETTINGS_NOT_READ });
+    expect(card.partial).toBeUndefined();
+    expect(text).not.toContain("(partial)");
+  });
+
+  it("delivers the M1 row once, under M1, and gives M11 the reference to it only", async () => {
+    const { run } = await outputs(semgrepScan({ errors: [syntaxError(RELEASE)] }));
+    expect(run.findings.filter((row) => row.id === "SEM-ERR-00")).toHaveLength(1);
+    expect(ids(run.findingsByModule.M1)).toContain("SEM-ERR-00");
+    expect(ids(run.findingsByModule.M11)).toEqual(PIPELINE_IDS);
+  });
+
+  // M11 owns a Semgrep row by its path, so a file whose match would be M11's is a file whose loss must be stated.
+  it.each([[RELEASE, true], ["packages/web/.github/workflows/ci.yml", true], [".github/workflows/nested/a.yml", true], [".github/dependabot.yml", false], ["docs/.github-workflows/a.yml", false]])("states a loss on %s exactly when a Semgrep match there is a pipeline row (%s)", (path, owned) => {
+    const [row] = parseSemgrepFindings({ results: [{ check_id: "yaml.github-actions.security.run-shell-injection.run-shell-injection", path, start: { line: 1, col: 1 }, end: { line: 1, col: 2 }, extra: { severity: "ERROR", message: "m", metadata: {} } }] } as never);
+    expect(isPipelineFinding(row!)).toBe(owned);
+    expect(pipelineSemgrepGap(semgrepScan({ errors: [syntaxError(path)] })) !== null).toBe(owned);
   });
 });
 

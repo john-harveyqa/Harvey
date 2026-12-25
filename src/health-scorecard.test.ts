@@ -42,7 +42,7 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
     const m11 = (over: Partial<ScorecardInput>) => buildHealthScorecard(input(over)).dimensions.find((row) => row.module === "M11")!;
 
     it("counts its findings over the workflow files read, ungraded, with the reason on the row", () => {
-      const row = m11({ pipeline: { workflowFiles: 4, findings: [pipelineFinding] } });
+      const row = m11({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [pipelineFinding] } });
       expect(row).toMatchObject({ label: "Delivery pipeline security", status: "indicator-only", count: 1, measure: "1 finding(s) across 4 GitHub Actions workflow file(s) read" });
       expect(row.grade).toBeUndefined();
       expect(row.scope).toContain(PIPELINE_UNGRADED_REASON);
@@ -52,13 +52,13 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
 
     it("leaves every graded row as it was: a pipeline finding moves no grade", () => {
       const graded = (scorecard: ReturnType<typeof buildHealthScorecard>) => scorecard.dimensions.filter((row) => row.module !== "M11");
-      const without = buildHealthScorecard(input({ pipeline: { workflowFiles: 4, findings: [] } }));
-      const withFinding = buildHealthScorecard(input({ pipeline: { workflowFiles: 4, findings: [pipelineFinding] } }));
+      const without = buildHealthScorecard(input({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [] } }));
+      const withFinding = buildHealthScorecard(input({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [pipelineFinding] } }));
       expect(graded(withFinding)).toEqual(graded(without));
     });
 
     it("states a repository with no workflow file as not assessed, not as zero findings", () => {
-      const row = m11({ pipeline: { workflowFiles: 0, findings: [] } });
+      const row = m11({ pipeline: { workflowFiles: 0, semgrepGap: null, findings: [] } });
       expect(row.status).toBe("not-assessed");
       expect(row.reason).toBe(PIPELINE_NO_WORKFLOWS);
       expect(row.count).toBeUndefined();
@@ -69,7 +69,7 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
     });
 
     it("names M11 in the sentence that lists the ungraded modules", () => {
-      const sentence = buildHealthScorecard(input({ pipeline: { workflowFiles: 4, findings: [pipelineFinding] } })).scopeSentence;
+      const sentence = buildHealthScorecard(input({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [pipelineFinding] } })).scopeSentence;
       expect(sentence).toContain(`of the ${AUDIT_MODULES.length} audit modules`);
       expect(sentence).toMatch(/\([^)]*M11[^)]*\) produced indicators that are deliberately not graded/);
     });
