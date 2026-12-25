@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AUDIT_MODULES, moduleOfFinding, printedTreeName, type AuditModule } from "./audit-coverage.js";
+import { shownTimestamp } from "./audit-pass-artifact.js";
 import { createAuditReplayBinding, effectivenessCarrierSha256, readAuditReplayBundle, supersededHistory, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope, type AuditReplayBuiltBundleInputV1, type AuditReplayReadinessInput, type OriginalBundleProvenanceV1 } from "./audit-replay.js";
 import { type Examined } from "./audit-runner.js";
 import type { FindingsDocument } from "./findings.js";
@@ -133,7 +134,7 @@ export function importLegacyAuditEvidence(options: {
   const generatedAt = validation.validated_at ?? validation.generatedAt ?? snapshot.captured_at ?? snapshot.capturedAt;
   if (!generatedAt) throw new Error("Historical evidence lacks an execution/acceptance timestamp");
   const origin = { target: snapshot.target.path, revision: snapshot.target.head, ...(snapshot.target.tree ? { tree: snapshot.target.tree } : {}), engine: snapshot.engine.head, configProvenance: "Retained command receipts identify attempted tiers; they do not bind every effective configuration and producer dependency version to all raw outputs at execution time." };
-  const legacyReason = `Historical acceptance at ${generatedAt} covers ${origin.target}@${origin.revision} using engine ${origin.engine}. ${origin.configProvenance} Digests taken during import prove retained-byte integrity only, not a new run or current target state [MEASURED from snapshot and validation receipts; falsifier: retain a new bound audit on the intended target/configuration].`;
+  const legacyReason = `Historical acceptance at ${shownTimestamp(generatedAt)} covers ${origin.target}@${origin.revision} using engine ${origin.engine}. ${origin.configProvenance} Digests taken during import prove retained-byte integrity only, not a new run or current target state [MEASURED from snapshot and validation receipts; falsifier: retain a new bound audit on the intended target/configuration].`;
   // The replay target is a receipt-only archive, explicitly distinct from the original source.
   // No original target files are touched or read, and no legacy bytes are re-signed as execution.
   const target = resolve(`${options.out}-historical-receipts`);
