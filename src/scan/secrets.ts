@@ -708,9 +708,10 @@ function untestedSuppression(r: TruffleHogResult, tier: SecretVerificationTier):
   if (!at?.file) return undefined;
   const named = tier === "none" ? TRUFFLEHOG_DETECTOR_LIST.detectorTypes : connectToHostDetectors();
   const rule = `TruffleHog ${named.find((name) => name === r.DetectorName) ?? "connection-credential"}, not tested`;
+  // Public-key is asked first, as gitleaksSuppression asks it, so one key in a template file gets one reason from both.
+  if (tier === "none" && (PUBLISHABLE_KEY_RE.test(r.Raw ?? "") || isPublicAnonJwt(r.Raw ?? ""))) return { file: at.file, line: at.line, rule, reason: "public-key" };
   if (SAMPLE_PATH_RE.test(at.file)) return { file: at.file, line: at.line, rule, reason: "sample-path" };
   if (r.DetectorName === "SlackWebhook" && isPlaceholderSlackWebhook(r.Raw ?? "")) return { file: at.file, line: at.line, rule, reason: "placeholder-webhook" };
-  if (tier === "none" && (PUBLISHABLE_KEY_RE.test(r.Raw ?? "") || isPublicAnonJwt(r.Raw ?? ""))) return { file: at.file, line: at.line, rule, reason: "public-key" };
   const uri = SIMPLE_URI_RE.exec(r.Raw ?? "");
   if (!uri) return undefined;
   if (LOOPBACK_AUTHORITY_RE.test(uri[3]!) && !HOST_PARAMETER_RE.test(uri[4]!)) return { file: at.file, line: at.line, rule, reason: "loopback-host" };
@@ -1090,7 +1091,7 @@ function untestedScopeFinding(): Finding {
     coverageClass: "method-limit",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Credential testing was not switched on for this run (it needs your agreement), so TruffleHog ran with --no-verification on all three passes (source tree, git history, built bundle): no credential it found was sent to any service. Each one is reported as "found, not tested" (one whose pattern alone does not prove a credential is listed and not graded), except one on a local-only host (localhost or 127.0.0.1), with a password under 6 characters, a publishable key or anonymous-role token, or in a sample/template file, which is counted in SEC-GL-ALLOW-00 instead. A match is not proof that the value is a real or working credential. gitleaks runs alongside with --no-git, so its pattern pass covers the WORKING TREE only and never walks git history.`,
+    evidence: `Credential testing was not switched on for this run (it needs your agreement), so TruffleHog ran with --no-verification on all three passes (source tree, git history, built bundle): no credential it found was sent to any service. Each one is reported as "found, not tested" (one whose pattern alone does not prove a credential is listed and not graded), except one on a local-only host (localhost or 127.0.0.1), with a password under 6 characters, a publishable key or anonymous-role token, a Slack webhook URL written as a placeholder, or in a sample/template file, which is counted in SEC-GL-ALLOW-00 instead. A match is not proof that the value is a real or working credential. gitleaks runs alongside with --no-git, so its pattern pass covers the WORKING TREE only and never walks git history.`,
     impact: "Which of the found credentials still work is not known. A credential that exists only in git history is covered only where TruffleHog has a detector for it.",
     fix: "To have found credentials tested against the services they belong to, agree to credential testing and re-run the scan with `--verify-credentials`.",
     value: 1,
@@ -1467,13 +1468,17 @@ export function scanSecrets(
       if (s) suppressed.push(place ? { ...s, shown: place(s.file) } : s);
     }
   };
-  // A found-not-tested hit of a shape main does not grade is counted with the gitleaks drops; one gitleaks already
-  // counted on the same line for the same reason is the same string, so it is not counted twice.
+  // A found-not-tested hit of a shape main does not grade is counted with the gitleaks drops. One match is one reason at
+  // one file and line, whichever scanner and pass report it (GitLab #3541): the history pass names a file from the
+  // repository root and the other passes under the folder scanned, and gitleaks may run after the hit is held back.
+  const heldBack = new Map<string, GitleaksSuppression>();
+  const matchKey = (s: GitleaksSuppression, fromHistory: boolean): string => `${s.reason}\0${fromHistory ? s.file : relative(sourceDir, s.file)}:${s.line ?? 0}`;
   const holdBackUntested = (results: TruffleHogResult[], place?: BundleFilePlace): TruffleHogResult[] => results.filter((r) => {
     const found = untestedSuppression(r, tier);
     const s = found && place ? { ...found, shown: place(found.file) } : found;
     if (s === undefined) return true;
-    if (!suppressed.some((other) => other.reason === s.reason && hitKey(other.file, other.line) === hitKey(s.file, s.line))) suppressed.push(s);
+    const key = matchKey(s, r.SourceMetadata?.Data?.Git !== undefined);
+    if (!heldBack.has(key)) heldBack.set(key, s);
     return false;
   });
 
@@ -1539,7 +1544,8 @@ export function scanSecrets(
     findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedBundle, place), "bundle", bundleUriLines, undefined, place, tier));
   }
 
-  const allowlistRow = gitleaksAllowlistDisclosure(suppressed);
+  const byGitleaks = new Set(suppressed.map((s) => matchKey(s, false)));
+  const allowlistRow = gitleaksAllowlistDisclosure([...suppressed, ...[...heldBack].filter(([key]) => !byGitleaks.has(key)).map(([, s]) => s)]);
   if (allowlistRow) findings.push(allowlistRow);
   findings.push(liveProviderVerification
     ? secretScanScopeFinding(tier)

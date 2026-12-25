@@ -659,7 +659,58 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     const allow = findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
     expect(allow).toContain("Slack webhook URLs written as placeholders");
     expect(allow).toContain(`db.js:${URI_LINE} (slack-webhook-url)`);
+    // GitLab #3540: the scope row's list of what was left ungraded names this exception.
+    expect(findings.find((f) => f.id === "SEC-SCOPE-00")?.evidence).toContain("a publishable key or anonymous-role token, a Slack webhook URL written as a placeholder, or in a sample/template file, which is counted in SEC-GL-ALLOW-00 instead");
     expect(JSON.stringify(findings)).not.toContain(raw);
+  });
+
+  // GitLab #3541: a git repository reports a match from the history pass (path from the repository root), the working
+  // tree pass (path in the scanned copy) and gitleaks. Several matches share the run, so no one of them can stand for all.
+  it("one match at one file and line is counted once, whichever scanners and passes report it", () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-3541-repo-"));
+    const copy = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    const hook = webhook("services", `T${zeros}`, `B${zeros}`, "X".repeat(24));
+    const publishable = ["pk", "live", "51Habcdefgh12345678"].join("_");
+    const local = url("http", "admin", "admin" + "secret", "127.0.0.1:8080");
+    // [file, line, detector, value, the gitleaks rule when gitleaks reports the line too]
+    const matches: [string, number, string, string, string?][] = [
+      ["hooks.env", 1, "SlackWebhook", hook, "slack-webhook-url"],
+      ["hooks.env", 2, "SlackWebhook", hook, "slack-webhook-url"],
+      ["keys.env.template", 1, "Stripe", publishable, "stripe-access-token"],
+      ["local.env", 1, "URI", local],
+    ];
+    const moduleSpawn = vi.mocked(spawnSync).getMockImplementation()!;
+    const moduleExec = vi.mocked(execFileSync).getMockImplementation()!;
+    try {
+      execFileSync("git", ["init", "-q", repo]);
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog") return moduleSpawn(bin, args, opts as never);
+        const stdout = matches.map(([file, line, DetectorName, Raw]) => {
+          const Data = args.includes("git") ? { Git: { file, line, commit: "abc123" } } : { Filesystem: { file: join(copy, file), line } };
+          return `${JSON.stringify({ DetectorName, Raw, SourceMetadata: { Data } })}\n`;
+        }).join("");
+        return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
+      }) as never);
+      vi.mocked(execFileSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "gitleaks") return moduleExec(bin, args, opts as never);
+        const report = matches.flatMap(([file, line, , raw, rule]): GitleaksResult[] => rule ? [{ RuleID: rule, Description: rule, File: join(copy, file), StartLine: line, Match: raw, Secret: raw }] : []);
+        writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(report));
+        return "";
+      }) as never);
+      const evidence = scanSecrets(copy, repo).find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
+      expect(evidence).toContain("2 match(es) are Slack webhook URLs written as placeholders");
+      expect(evidence).toContain("hooks.env:1 (slack-webhook-url), hooks.env:2 (slack-webhook-url).");
+      expect(evidence).toContain("1 match(es) were recognized as public-by-design credentials");
+      expect(evidence).toContain("keys.env.template:1 (stripe-access-token).");
+      expect(evidence).not.toContain("in sample/template files were NOT graded");
+      expect(evidence).toContain("1 connection credential(s) found and not tested name a local-only host");
+      expect(evidence).toContain("local.env:1 (TruffleHog URI, not tested).");
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleSpawn);
+      vi.mocked(execFileSync).mockImplementation(moduleExec);
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(copy, { recursive: true, force: true });
+    }
   });
 
   it("a Slack webhook with neither placeholder shape stays graded on both paths", () => {
