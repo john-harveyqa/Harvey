@@ -210,3 +210,20 @@ describe("discovery", () => {
     for (const f of files) expect((await loadRows(f)).length).toBeGreaterThan(0);
   });
 });
+
+describe("header comments are read where the parser says they are (GitLab #2162)", () => {
+  const texts = (source: string, path?: string) => commentLines(source, path).map((c) => [c.line, c.text]);
+
+  it.each([
+    ["a regular expression holding a backtick", undefined, "const r = /[`]/g;\n// after", 2],
+    ["JSX text holding an apostrophe", "a.tsx", "const p = <p>We've sent it</p>; // after", 1],
+    ["a template literal with a substitution", undefined, "const t = `v ${x}`;\n// after", 2],
+  ])("reads the comment after %s", (_name, path, source, line) => {
+    expect(texts(source, path)).toEqual([[line, "// after"]]);
+  });
+
+  it("does not read a claim written inside a template or JSX text", () => {
+    expect(texts('const t = `${x} // every row is "review"`;')).toEqual([]);
+    expect(texts('const p = <p>// every row is "review"</p>;', "a.tsx")).toEqual([]);
+  });
+});

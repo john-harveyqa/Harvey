@@ -23,6 +23,7 @@ import { collectPathAliases, resolveImport } from "./app-router.js";
 import { parse, type NextId, type SourceInput } from "./common.js";
 import { ownLiterals, redactedSourceText } from "../scan/evidence-label.js";
 import { SOURCE_FILE } from "./load-sources.js";
+import { sourceComments } from "./source-comments.js";
 
 function makeFinding(
   nextId: NextId,
@@ -50,21 +51,7 @@ interface Comment {
 }
 
 function collectComments(sf: ts.SourceFile): Comment[] {
-  const full = sf.getFullText();
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, /* skipTrivia */ false, sf.languageVariant, full);
-  const out: Comment[] = [];
-  let token = scanner.scan();
-  while (token !== ts.SyntaxKind.EndOfFileToken) {
-    if (token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia) {
-      out.push({
-        text: scanner.getTokenText(),
-        line: sf.getLineAndCharacterOfPosition(scanner.getTokenStart()).line + 1,
-        single: token === ts.SyntaxKind.SingleLineCommentTrivia,
-      });
-    }
-    token = scanner.scan();
-  }
-  return out;
+  return sourceComments(sf).map((c) => ({ text: c.text, line: lineAt(sf, c.pos), single: c.single }));
 }
 
 function lineOf(sf: ts.SourceFile, node: ts.Node): number {

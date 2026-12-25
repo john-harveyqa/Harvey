@@ -3,6 +3,7 @@ import type { Finding } from "../findings.js";
 import { redactedSourceText } from "../scan/evidence-label.js";
 import { loc, parse, type SourceInput } from "./common.js";
 import { inWalkOrder, SOURCE_FILE } from "./load-sources.js";
+import { sourceComments } from "./source-comments.js";
 
 type ExceptionKind = "empty-catch" | "log-only-fallthrough" | "ambiguous-success";
 
@@ -42,13 +43,17 @@ function directChildren(node: ts.Node, visit: (node: ts.Node) => void): void {
 }
 
 function hasIntentionalIgnoreRationale(block: ts.Block, sf: ts.SourceFile): boolean {
-  const text = sf.text.slice(block.getStart(sf), block.end);
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
-  let token = scanner.scan();
-  while (token !== ts.SyntaxKind.EndOfFileToken) {
-    if ((token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia)
-      && INTENTIONAL_IGNORE.test(scanner.getTokenText())) return true;
-    token = scanner.scan();
+  const comments = sourceComments(sf);
+  const start = block.getStart(sf);
+  // Binary search: a file with many catches would otherwise walk every comment once per catch.
+  let first = 0;
+  for (let past = comments.length; first < past;) {
+    const middle = (first + past) >> 1;
+    if (comments[middle]!.pos < start) first = middle + 1;
+    else past = middle;
+  }
+  for (let i = first; i < comments.length && comments[i]!.pos < block.end; i++) {
+    if (INTENTIONAL_IGNORE.test(comments[i]!.text)) return true;
   }
   return false;
 }
