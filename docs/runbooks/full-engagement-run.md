@@ -417,7 +417,7 @@ schema version and assessed scope/completeness. Assembly derives target, produce
 receipts. Engagement identity and kind use retained metadata. Optional `identityMigrations` bind
 one unique prior content key to one unique current content key with `reviewedBy` and `reason`.
 Ambiguous mappings stay unresolved. Display IDs and line-number churn alone do not establish
-new or resolved findings; SARIF fingerprints use the version-2 semantic/occurrence identities.
+new or resolved findings; SARIF fingerprints use the version-3 semantic/occurrence identities.
 
 The delivered JSON/SARIF and rendered report keep review, inventory and historical populations
 separate from current actions. Raw occurrence accounting and reasons for non-delivery travel

@@ -31,7 +31,7 @@ when the receipt proves that the mechanism is not invoked there or is structural
 applicable, and records the provenance and a falsifier for that claim. A shared resolver can
 therefore select the entire corpus; that is a measured result, not a blanket policy.
 
-While `src/scan/external-corpus.ts` still holds the baseline constants (GitLab #2078), a baseline edited there is followed by `tools/harvey-tsx src/cli/corpus-baselines.ts sync --measured-on <date of the run>`, which rewrites the per-target file in `src/scan/corpus-baselines/`. The light suite fails on any difference between the two. `tools/harvey-tsx src/cli/corpus-baselines.ts table` prints the current baselines.
+A baseline is held only in its target's file under `src/scan/corpus-baselines/` (GitLab #2078): edit the row there, with the date of the run in `measuredOn` and in the note. `tools/harvey-tsx src/cli/corpus-baselines.ts table` prints the current baselines.
 
 ## Executable ownership and target selection
 
