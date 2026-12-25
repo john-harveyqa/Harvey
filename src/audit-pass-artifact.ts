@@ -7,7 +7,7 @@
 // to passes that outlive the orchestrator process: a tier flag is intent, an artifact is evidence
 // (#311/#356/#351 each refused to bank `ran` off a flag for exactly this reason).
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import type { Finding, TestQuality } from "./findings.js";
@@ -140,12 +140,12 @@ const unread = (kind: string, path: string, reason: string, error: unknown): { f
 // A refusal that starts with this word says it is not known whether a record is there, so no caller may say one was found.
 export const UNKNOWN_RECORD = "Whether ";
 
-// GitLab #3544: existsSync also answers false for a link that leads nowhere and for a path that cannot be searched.
+// GitLab #3544: existsSync also answers false for a dangling or looping link and for a denied lookup.
 function unexaminable(kind: string, path: string, module: AuditModule): { fresh: false; reason?: string } {
   let link = false;
   try {
     link = lstatSync(path).isSymbolicLink();
-    statSync(path);
+    realpathSync.native(path);
     return { fresh: false };
   } catch (error) {
     if (!link && (error as NodeJS.ErrnoException).code === "ENOENT") return { fresh: false };

@@ -299,7 +299,7 @@ describe("a record whose lists are the wrong shape is refused on its row (GitLab
   });
 });
 
-// GitLab #3544: a record that is there but cannot be followed or searched is not the same as no record.
+// GitLab #3544: a record behind a broken link or a denied lookup is named, unlike a missing one.
 describe("a record path that cannot be examined is named on its row (GitLab #3544)", () => {
   const link = "is a link that could not be followed to a file";
 
@@ -337,7 +337,8 @@ describe("a record path that cannot be examined is named on its row (GitLab #354
 });
 
 describe("a fresh pass a row does not use is named there with why (GitLab #3544)", () => {
-  const TITLE = "Recorded semantic defect";
+  // The title carries the marker, so `deliver` also checks that no document holds the finding the row calls absent.
+  const TITLE = `${MARKER} recorded semantic defect`;
   const finding: Finding = { id: "SEM-REC-1", title: TITLE, severity: "High", confidence: "Likely", category: "Auth", taxonomy: "M1 — Test", location: "app/page.tsx:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 };
   const semantic = (artifacts: string, target: string): void => {
     writePassArtifact(artifacts, buildPassArtifact({ module: "M1", target, pass: "semantic", generatedAt: AT, findings: [finding] }));
