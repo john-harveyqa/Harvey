@@ -4528,7 +4528,7 @@ type PairDependency = "dataflow" | "guard-diverts" | "guard-aborts-over-write";
 
 interface PairVerdict {
   reason: PairDependency | undefined;
-  // #1484: an aborting guard was seen and excused ONLY because both statements are reads (#1441's
+  // GitHub #1484 (GitLab #883): an aborting guard was seen and excused ONLY because both statements are reads (GitHub #1441's
   // relaxation) — true even though the pair still fires as independent. Lets the caller disclose
   // the error-PRECEDENCE change the relaxation makes: sequentially the guard's own throw always
   // wins (the second query never runs); under Promise.all a rejection from the second query can
@@ -4629,12 +4629,26 @@ function detectDataFetchingWaterfalls(
             independentPairs.length > 1
               ? ` (first of ${independentPairs.length} such pairs in this function; the rest: ${extraPairs.join(", ")}${overflow})`
               : "";
-          // #1484: the FIRST pair's own status decides whether the error-precedence caveat is owed
-          // — it is the pair this finding's own location/evidence names, so a caveat about the OTHER
-          // pairs in countNote would be citing evidence not present in the finding's own text.
-          const errorPrecedenceCaveat = first.abortRelaxedForReads
-            ? " An error-only guard between them was excused here because both statements read (#1441) — sequentially that guard's own error always surfaces first; under `Promise.all` a rejection from the second query can surface instead, which matters on a data layer that REJECTS on error (Prisma, a raw driver) rather than returning an error object (Supabase's `.error`)."
-            : "";
+          // An aborting guard between two reads does not stop the pair being reported (the relaxation
+          // above), and that changes which error the caller sees once the client follows the fix.
+          //
+          // REASON: The waterfall check keeps reporting two reads separated by an error-only guard, and names the error-precedence change in the finding's own evidence and fix; it is not limited to data layers that return an error object, and the fix is not steered to all-settled handling alone.
+          // KIND: decisional
+          // PROVENANCE: MEASURED 2026-12-25 (operator ruling on GitLab #883, option A of three; on the two pinned corpus targets read that day, 4 of the 10 such pairs sit on Prisma, which rejects, and 6 on Supabase chains, which return an error object)
+          // OWNER: operator (John)
+          // DECISION: GitLab #883
+          //
+          // The fix covers every pair in the function, so the caveat is owed when ANY reported pair
+          // was excused this way, not only the first; it names those pairs, so it never speaks for a
+          // pair that had no guard. Until GitLab #883 it read the first pair alone, and a function
+          // whose second or later pair was the guarded one told the client to parallelise with no warning.
+          const relaxedPairs = independentPairs.filter((p) => p.abortRelaxedForReads);
+          const relaxedShown = relaxedPairs.slice(0, 1 + MAX_EXTRA_PAIRS_SHOWN).map((p) => `\`${p.cur.displayName}\`/\`${p.next.displayName}\` (${loc(path, sf, p.next.node)})`);
+          const relaxedOverflow = relaxedPairs.length > relaxedShown.length ? `, +${relaxedPairs.length - relaxedShown.length} more` : "";
+          const errorPrecedenceCaveat =
+            relaxedPairs.length > 0
+              ? ` Error precedence: an error-only guard (one that only throws) sits between ${relaxedShown.join(", ")}${relaxedOverflow} and was excused because both statements only read. Run one after the other, that guard's error always surfaces first, because the second query never runs. Under \`Promise.all\` a rejection from the second query can surface before the guard's error, so a user can see a different error than today. That is live on a data layer that rejects on error (Prisma, a raw driver) and inert on one that returns an error object (Supabase's \`.error\`).`
+              : "";
           findings.push(
             makeFinding(nextId, {
               title: `Sequential DB queries with no visible dependency could run in parallel`,
@@ -4651,9 +4665,10 @@ function detectDataFetchingWaterfalls(
               // recommending a reorder that would break the code if the assertion is wrong.
               evidence: `\`${first.cur.displayName}\` (${loc(path, sf, first.cur.node)}) and \`${first.next.displayName}\` (${loc(path, sf, first.next.node)}) are awaited one after the other, and no dataflow from the first into the second was found — the second's query does not read the first's binding or anything derived from it in this block, and no guard between them exits on the first's result. A dependency carried outside this block (through shared mutable state, a side effect, or a helper call) would not be visible to this check.${countNote}${errorPrecedenceCaveat}`,
               impact: "Each await that does not need the previous result serializes a network round-trip that could run concurrently, adding latency (and, compounded across requests, DB load) on every render.",
-              fix: first.abortRelaxedForReads
-                ? `Confirm the two are order-independent, then combine into \`Promise.all([...])\` (or a single joined query/RPC) so the round-trips overlap. On a rejecting data layer, also confirm the guard's own error is still what the caller sees — e.g. use \`Promise.allSettled\` and surface the guard's error explicitly rather than whichever promise rejects first.`
-                : `Confirm the two are order-independent, then combine into \`Promise.all([...])\` (or a single joined query/RPC) so the round-trips overlap.`,
+              fix:
+                relaxedPairs.length > 0
+                  ? `Confirm the two are order-independent, then combine into \`Promise.all([...])\` (or a single joined query/RPC) so the round-trips overlap. This changes error precedence where a guard that only throws sits between the two: on a data layer that rejects on error, a failed second query can replace the guard's error in what the user sees. To keep today's error, use \`Promise.allSettled\` and throw the guard's error before any rejection from the second query.`
+                  : `Confirm the two are order-independent, then combine into \`Promise.all([...])\` (or a single joined query/RPC) so the round-trips overlap.`,
               value: 3,
               ease: 4,
               safety: 4,

@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { buildImportGraph, collectPathAliases, detectAppRouterFindings, resolveImport, type SourceInput } from "./app-router.js";
 import { parse } from "./common.js";
+import { buildHtml } from "../../report-template/render.mjs";
 import type { WorkspaceFramework } from "../scan/framework-detect.js";
 
 const FIXTURES_ROOT = fileURLToPath(new URL("./__fixtures__/", import.meta.url));
@@ -802,25 +803,104 @@ describe("waterfall: aborting guards, and the scope row that counts what is set 
     expect(taxonomies(findings)).toContain(WATERFALL_TAX);
   });
 
-  // #1484: the abort relaxation changes which ERROR surfaces, not just control flow — sequentially
-  // the guard's own throw always wins; under Promise.all a rejection from the second query can
-  // surface instead, which matters on a data layer that REJECTS (Prisma, a raw driver) rather than
-  // returning an error object (Supabase's `.error`). The finding must say so, and only when this
-  // relaxation is actually why the pair fired — not on an ordinary independent pair with no guard.
+  // GitLab #883 (GitHub #1484): the abort relaxation changes which ERROR surfaces, not just control
+  // flow. Run in order, the guard's own throw always wins; under Promise.all a rejection from the
+  // second query can surface first, which is live on a data layer that REJECTS (Prisma, a raw
+  // driver) and inert on one that returns an error object (Supabase's `.error`). The operator ruled on
+  // 2026-12-25 that the pair keeps firing and the finding says so. The client acts on the fix for the
+  // whole function, so the warning is owed for a guarded pair wherever it sits among the pairs, and
+  // for no pair that has no guard.
+  const PRECEDENCE = "Under `Promise.all` a rejection from the second query can surface before the guard's error, so a user can see a different error than today.";
+  const FIX_PRECEDENCE = "a failed second query can replace the guard's error in what the user sees";
+  const ORDINARY = `  const { data: teams } = await supabase.from("teams").select("id");\n  const { data: projects } = await supabase.from("projects").select("id");\n`;
+  const GUARDED = `  const { data: price } = await supabase.from("prices").select("id").single();\n  if (!price) throw new Error("no price");\n  const { data: sub } = await supabase.from("subscriptions").select("id").eq("user_id", userId).maybeSingle();\n`;
+  const fn = (name: string, body: string): string => `export async function ${name}() {\n${body}  return null;\n}\n`;
+  const waterfalls = (sources: SourceInput[]) => detectAppRouterFindings(sources).filter((f) => f.taxonomy === WATERFALL_TAX);
+
   it("names the error-precedence change in the finding's own text when the abort relaxation is why the pair fired", () => {
-    const findings = detectAppRouterFindings([{ path: PAGE, text: READ_THEN_READ }]);
-    const wf = findings.find((f) => f.taxonomy === WATERFALL_TAX);
-    expect(wf?.evidence).toContain("error-only guard between them was excused");
+    const [wf] = waterfalls([{ path: PAGE, text: READ_THEN_READ }]);
+    expect(wf?.evidence).toContain("an error-only guard (one that only throws) sits between `price`/`sub` (app/dashboard/page.tsx:4)");
+    expect(wf?.evidence).toContain(PRECEDENCE);
     expect(wf?.evidence).toContain("Prisma");
-    expect(wf?.fix).toContain("rejecting data layer");
+    expect(wf?.fix).toContain(FIX_PRECEDENCE);
+    expect(wf?.fix).toContain("Promise.allSettled");
+  });
+
+  it("gives the same warning on a rejecting data layer, where the changed error is live (Prisma reads under a thrown user-facing error)", () => {
+    const text = `export async function createOrganization() {\n  const existingMembership = await prisma.member.findFirst({ where: { emailAccountId } });\n  if (existingMembership) throw new SafeError("You are already a member of an organization.");\n  const existingOrganization = await prisma.organization.findUnique({ where: { slug } });\n  return existingOrganization;\n}\n`;
+    const hits = waterfalls([{ path: "utils/actions/organization.ts", text }]);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.evidence).toContain("sits between `existingMembership`/`existingOrganization` (utils/actions/organization.ts:4)");
+    expect(hits[0]?.evidence).toContain(PRECEDENCE);
+    expect(hits[0]?.fix).toContain(FIX_PRECEDENCE);
   });
 
   it("does not add the error-precedence caveat to an ordinary independent pair with no guard at all", () => {
-    const text = `export default async function Page() {\n  const { data: teams } = await supabase.from("teams").select("id");\n  const { data: projects } = await supabase.from("projects").select("id");\n  return { teams, projects };\n}\n`;
-    const findings = detectAppRouterFindings([{ path: PAGE, text }]);
-    const wf = findings.find((f) => f.taxonomy === WATERFALL_TAX);
-    expect(wf?.evidence).not.toContain("error-only guard between them was excused");
-    expect(wf?.fix).not.toContain("rejecting data layer");
+    const [wf] = waterfalls([{ path: PAGE, text: fn("Page", ORDINARY) }]);
+    expect(wf).toBeDefined();
+    expect(wf?.evidence).not.toContain("Error precedence");
+    expect(wf?.fix).not.toContain("error precedence");
+    expect(wf?.fix).not.toContain("Promise.allSettled");
+  });
+
+  // One finding stands for every pair of its function. Before GitLab #883 only the FIRST pair was
+  // asked whether it was guarded, so the first row here carried a fix for both pairs and no warning.
+  it.each([
+    ["the guarded pair comes after an ordinary one", ORDINARY + GUARDED, 3, "`price`/`sub` (app/dashboard/page.tsx:6)"],
+    ["the guarded pair comes first", GUARDED + ORDINARY, 3, "`price`/`sub` (app/dashboard/page.tsx:4)"],
+  ])("warns for the guarded pair of a function that holds several pairs, when %s", (_name, body, pairs, guarded) => {
+    const hits = waterfalls([{ path: PAGE, text: fn("Page", body) }]);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.evidence).toContain(`first of ${pairs} such pairs in this function`);
+    expect(hits[0]?.evidence).toContain(`an error-only guard (one that only throws) sits between ${guarded} and was excused`);
+    expect(hits[0]?.evidence).toContain(PRECEDENCE);
+    expect(hits[0]?.fix).toContain(FIX_PRECEDENCE);
+  });
+
+  it("names every guarded pair of one function and no unguarded one", () => {
+    const second = `  const { data: plan } = await supabase.from("plans").select("id").single();\n  if (!plan) throw new Error("no plan");\n  const { data: seat } = await supabase.from("seats").select("id").maybeSingle();\n`;
+    const [wf] = waterfalls([{ path: PAGE, text: fn("Page", GUARDED + ORDINARY + second) }]);
+    const caveat = wf?.evidence.slice(wf.evidence.indexOf("Error precedence")) ?? "";
+    expect(caveat).toContain("sits between `price`/`sub` (app/dashboard/page.tsx:4), `plan`/`seat` (app/dashboard/page.tsx:9) and was excused");
+    expect(caveat).not.toContain("teams");
+    expect(caveat).not.toContain("projects");
+  });
+
+  // Several functions and files in ONE run, in both orders: the warning belongs to the function that
+  // holds the guard, whichever was analysed first.
+  it.each([
+    ["guarded function first", ["guarded", "ordinary"]],
+    ["ordinary function first", ["ordinary", "guarded"]],
+  ] as const)("keeps the warning on the guarded function when one run holds both, %s", (_name, order) => {
+    const bodies = { guarded: GUARDED, ordinary: ORDINARY };
+    const oneFile = waterfalls([{ path: PAGE, text: order.map((k) => fn(k, bodies[k])).join("\n") }]);
+    const twoFiles = waterfalls(order.map((k) => ({ path: `app/${k}/page.tsx`, text: fn(k, bodies[k]) })));
+    for (const hits of [oneFile, twoFiles]) {
+      expect(hits).toHaveLength(2);
+      const warned = hits.filter((f) => f.evidence.includes(PRECEDENCE));
+      expect(warned).toHaveLength(1);
+      expect(warned[0]?.evidence).toContain("`price`");
+      expect(warned[0]?.fix).toContain(FIX_PRECEDENCE);
+      expect(hits.find((f) => f !== warned[0])?.fix).not.toContain("error precedence");
+    }
+  });
+
+  // A client reads this text, so it carries no issue number: a bare one names nothing the client can open.
+  it("cites no issue number in the warning a client reads", () => {
+    const [wf] = waterfalls([{ path: PAGE, text: READ_THEN_READ }]);
+    expect(`${wf?.evidence} ${wf?.fix}`).not.toMatch(/#\d/);
+  });
+
+  // Accounted for is not delivered: the committed corpus positive, through the detector, into the
+  // assembled report a client opens.
+  it("delivers the warning, with the pair it is about, in the rendered report", () => {
+    const findings = detectAppRouterFindings(loadFixtureDir("waterfall-abort/positive"));
+    expect(findings.filter((f) => f.taxonomy === WATERFALL_TAX)).toHaveLength(1);
+    const meta = { client: "Acme", subtitle: "q", date: "2026-12-25", commit: "abc1234", auditor: "Harvey", confidential: true, overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o" };
+    const report = buildHtml({ meta, findings }).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&#x2F;/g, "/").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+    expect(report).toContain("an error-only guard (one that only throws) sits between `price`/`sub` (app/dashboard/page.tsx:15) and was excused");
+    expect(report).toContain(PRECEDENCE);
+    expect(report).toContain(FIX_PRECEDENCE);
   });
 
   it("treats `throw redirect(...)` the same way — it aborts the request, it does not skip the query", () => {

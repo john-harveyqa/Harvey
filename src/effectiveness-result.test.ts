@@ -6,7 +6,7 @@
 // implementation the clean run uses, so a ratchet softened in production turns a control red.
 
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { M2_DYNAMIC_CAPTURE, M2_DYNAMIC_REPLAY } from "./effectiveness-m2-dynamic.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
+import { suiteAbsenceFindings } from "./mutation-workspace-runner.js";
 import { PRODUCER_TIERS } from "./effectiveness-schema.js";
 import {
   buildEffectivenessResult,
@@ -204,7 +205,7 @@ describe("effectiveness result — the clean build (#1167)", () => {
     expect(clean.observations.filter((o) => o.state === "scored" && o.pairing.masking.state === "checked").map((o) => o.id).sort()).toEqual([
       "M1/free/mechanical-corpus-committed-artifact", "M1/free/module-tagged-rows-committed-artifact", "M2/dynamic/vuln-seam-app-recorded-probe-run", "M3/free/m3-boolean-facts", "M4/free/m4-diverged-clones",
       "M5/free/static-detectors-committed-artifact", "M6/free/source-coverage-disclosure-committed-artifact", "M7/free/m7-owasp-blocking-loop",
-      "M8/connected/m8-stryker-captures", "M8/free/vacuous-assertion-committed-artifact", "M9/free/app-router-corpus", "M10/free/m10-column-classifier",
+      "M8/connected/m8-stryker-captures", "M8/connected/m8-suite-absence", "M8/free/m8-suite-absence", "M8/free/vacuous-assertion-committed-artifact", "M9/free/app-router-corpus", "M10/free/m10-column-classifier",
     ].sort());
   });
 
@@ -333,6 +334,37 @@ describe("effectiveness result — the clean build (#1167)", () => {
   it("serializes deterministically for the same inputs", () => {
     const again = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW });
     expect(createHash("sha256").update(serializeEffectivenessResult(again)).digest("hex")).toBe(createHash("sha256").update(serializeEffectivenessResult(clean)).digest("hex"));
+  });
+});
+
+describe("the planted missing-suite rows say what their lookalikes do not cover", () => {
+  // The workspace members of two harmless twins, scanned as the single projects the rows do not plant.
+  const flaggedAsSingleProject = (member: string, rename?: readonly [string, string]): boolean => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-suite-single-"));
+    try {
+      cpSync(fileURLToPath(new URL(`./scan/__fixtures__/m8-suite-absence/${member}`, import.meta.url)), dir, { recursive: true });
+      if (rename) renameSync(join(dir, rename[0]), join(dir, rename[1]));
+      return suiteAbsenceFindings(dir).length > 0;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("limits the tests-folder false alarm to files without the .test or .spec ending, as the rows say", () => {
+    const member = "connected/workspace-tests-folder/packages/ledger";
+    expect(flaggedAsSingleProject(member, ["tests/pay.js", "tests/pay.test.js"])).toBe(false);
+    for (const tier of ["free", "connected"] as const) {
+      expect(scored(clean, `M8/${tier}/m8-suite-absence`).plain!.limits.join("\n"), tier).toContain("without the usual test or spec name ending");
+    }
+  });
+
+  it("discloses the single-project false alarm for exactly as long as it happens, and claims no complete set of lookalikes", () => {
+    const happens = ["free/workspace-custom-runner-globs/packages/billing", "connected/workspace-tests-folder/packages/ledger"].map((member) => flaggedAsSingleProject(member));
+    for (const tier of ["free", "connected"] as const) {
+      const limits = scored(clean, `M8/${tier}/m8-suite-absence`).plain!.limits.join("\n");
+      expect(limits.includes("still wrongly reported as having no test suite"), tier).toBe(happens.every(Boolean));
+      expect(limits, tier).not.toContain("each known false-alarm shape");
+    }
   });
 });
 

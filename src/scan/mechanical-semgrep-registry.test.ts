@@ -8,6 +8,7 @@ import { buildQuickScanReport } from "../quick-scan.js";
 import { MECHANICAL_PHASES, type MechanicalPhaseCacheOptions } from "./mechanical-phase-cache.js";
 import { REGISTRY_PACKS } from "./semgrep.js";
 import { toSarif } from "../sarif.js";
+import { diffAgainstBaseline } from "../audit-diff.js";
 
 const binary = vi.hoisted(() => ({ unavailable: false, calls: 0, tracked: undefined as string[] | undefined, respond: undefined as ((args: string[]) => string | undefined) | undefined }));
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -166,11 +167,25 @@ describe("zero-source mechanical phase delivery (#2241)", () => {
     expect(disclosure).toHaveLength(1);
     expect(disclosure[0]!.evidence).toContain("src/bad%0Aname.ts (contains a control character)");
 
-    const sarif = toSarif(scan.findings, { coverage: [] }, { baseUri: root }) as { runs: { results: { locations?: { physicalLocation: { artifactLocation: { uri: string } } }[] }[] }[] };
+    const sarif = toSarif(scan.findings, { coverage: [] }, { baseUri: root }) as { runs: { results: { ruleId: string; partialFingerprints: Record<string, string>; locations?: { physicalLocation: { artifactLocation: { uri: string } } }[] }[] }[] };
     const uris = new Set(sarif.runs[0]!.results.flatMap((result) => result.locations ?? []).map((location) => location.physicalLocation.artifactLocation.uri));
     expect(uris).toContain("src/literal%5Cname.ts");
     expect(uris).toContain("src/literal/name.ts");
     expect(uris).toContain("src/nested/ok.ts");
+
+    // GitLab #1471: the same finding in the two files is two identities in the export (version 2 gave them one).
+    const at = (uri: string) => sarif.runs[0]!.results.filter((result) => result.locations?.[0]?.physicalLocation.artifactLocation.uri === uri);
+    const literalResults = at("src/literal%5Cname.ts");
+    expect(literalResults.length).toBeGreaterThan(0);
+    for (const literal of literalResults) {
+      const twins = at("src/literal/name.ts").filter((result) => result.ruleId === literal.ruleId);
+      expect(twins.length, literal.ruleId).toBeGreaterThan(0);
+      for (const twin of twins) expect(twin.partialFingerprints["harveySemanticIdentity/v3"], literal.ruleId).not.toBe(literal.partialFingerprints["harveySemanticIdentity/v3"]);
+    }
+    const literalFinding = scan.findings.find((finding) => finding.location.startsWith(`${backslash}:`))!;
+    const lookalikeFinding = scan.findings.find((finding) => finding.location.startsWith(`${lookalike}:`) && finding.taxonomy === literalFinding.taxonomy)!;
+    const compared = diffAgainstBaseline([lookalikeFinding], [literalFinding], { root });
+    expect(compared.counts.persistent).toBe(0);
   });
 
   it.each([false, true])("retains exact zero work through every phase when Semgrep unavailable=%s", async (unavailable) => {

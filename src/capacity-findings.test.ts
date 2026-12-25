@@ -163,8 +163,8 @@ describe("the capacity evidence reader accepts one schema version and refuses th
 
 describe("every verdict row and not-assessed record has exactly one place in the report", () => {
   const converted = () => {
-    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
-    return { document, evidenceSha256, ...capacityEvidenceFindings(document, evidenceSha256) };
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    return { document, evidenceSha256, ...capacityEvidenceFindings(document, evidenceSha256, secrets) };
   };
 
   // GitLab #2127: the route in a verdict subject reaches the title, location, evidence and scope rows. A credential in
@@ -205,9 +205,9 @@ describe("every verdict row and not-assessed record has exactly one place in the
     ["/verifyEmail/sent", "/verifyEmail/sent", undefined],
     ["/acceptInvite/12345678", "/acceptInvite/12345678", undefined],
   ])("shows route %s in every finding as %s (GitLab #2127)", (route, shown, secret) => {
-    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
     const routed = { ...document, verdicts: document.verdicts.map((row) => ({ ...row, subject: row.subject.replace("GET /orders", `GET ${route}`) })) };
-    const { findings } = capacityEvidenceFindings(routed, evidenceSha256);
+    const { findings } = capacityEvidenceFindings(routed, evidenceSha256, secrets);
     const text = JSON.stringify(findings);
     expect(findings.find((finding) => finding.id === "M7CAP-01")!.title).toBe(`GET ${shown} (measure): database queries per request over the contract's budget`);
     expect(text).toContain(`GET ${shown} (measure): p50 response time`);
@@ -270,9 +270,9 @@ describe("every verdict row and not-assessed record has exactly one place in the
   });
 
   it("gives each over-budget finding the value of its own overage", () => {
-    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
     const index = document.verdicts.findIndex((row) => row.verdict === "over-budget");
-    const at = (observed: number) => capacityEvidenceFindings({ ...document, verdicts: document.verdicts.map((row, i) => (i === index ? { ...row, observed } : row)) }, evidenceSha256).findings.find((finding) => finding.id === "M7CAP-01")!.value;
+    const at = (observed: number) => capacityEvidenceFindings({ ...document, verdicts: document.verdicts.map((row, i) => (i === index ? { ...row, observed } : row)) }, evidenceSha256, secrets).findings.find((finding) => finding.id === "M7CAP-01")!.value;
     expect([at(3.75), at(6), at(7)]).toEqual([3, 4, 5]);
   });
 
@@ -355,6 +355,51 @@ describe("a capacity tier that was asked for and measured nothing is recorded wi
     expect(pass.artifact.summary).toBe(`evidence ${pass.artifact.findings![0]!.intake!.batch.slice(0, 12)} measured ${MEASURED_AT}: 20 measurement(s), 1 over budget, 11 within budget, 8 not assessed`);
     expect(pass.artifact.findings).toHaveLength(6);
     expect(pass.artifact.findings!.every((finding) => finding.evidence.includes(`measured ${MEASURED_AT}`))).toBe(true);
+  });
+
+  // GitLab#3551: Date.parse accepts a bracketed remark and control characters beside a date; neither may reach a client.
+  it("prints only the parsed measurement time, never the text stored beside it", () => {
+    const stored = `${new Date(MEASURED_AT).toUTCString()} (/srv/clients/zq-private\u0007)`;
+    const iso = new Date(Date.parse(stored)).toISOString();
+    const dir = copyOfAccepted((document) => void (document.generatedAt = stored));
+
+    const pass = capacityPassFromEvidence(dir, "/audited", NOW);
+    expect(pass.measured).toBe(true);
+    expect(pass.artifact.findings).toHaveLength(6);
+    for (const finding of pass.artifact.findings!) expect(finding.evidence).toContain(`measured ${iso} against`);
+    expect(pass.artifact.summary).toContain(`measured ${iso}:`);
+    const late = capacityPassFromEvidence(dir, "/audited", new Date(Date.parse(iso) + 31 * DAY));
+    expect(late.artifact.findings![0]!.evidence).toContain(`evidence.json was measured ${iso}, 31 days before`);
+    const early = capacityPassFromEvidence(dir, "/audited", new Date(Date.parse(iso) - 6 * 60 * 1000));
+    expect(early.artifact.findings![0]!.evidence).toContain(`evidence.json is dated ${iso}, later than`);
+    for (const delivered of [pass, late, early]) {
+      const text = `${JSON.stringify(delivered.artifact)}${capacityTierNote([delivered.artifact])}`;
+      expect(text).not.toContain("zq-private");
+      expect(text).not.toContain("\\u0007");
+    }
+  });
+
+  // 333-S1-1: a credential written in a part of the file the reader rewrites or drops is still hidden where it stands bare.
+  it.each<[string, (document: Record<string, unknown>, url: string) => void]>([
+    ["beside the measurement time", (document, url) => void (document.generatedAt = `${new Date(MEASURED_AT).toUTCString()} (${url} )`)],
+    ["in a routes entry the reader does not keep", (document, url) => void ((document.routes as { path: string }[])[0]!.path = url)],
+  ])("hides a value that stands bare in a subject and in a URL %s", (_where, place) => {
+    // Built from parts, with no shape the redactor knows on its own.
+    const value = ["made", "up", "Zq7", "bare", "value"].join("");
+    const bare = (document: Record<string, unknown>) => {
+      for (const row of document.verdicts as { subject: string }[]) row.subject = `${row.subject} ${value}`;
+    };
+    const control = capacityPassFromEvidence(copyOfAccepted(bare), "/audited", NOW);
+    expect(JSON.stringify(control.artifact)).toContain(value);
+    const dir = copyOfAccepted((document) => {
+      bare(document);
+      place(document, `https://example.invalid/orders?access_token=${value}`);
+    });
+    const pass = capacityPassFromEvidence(dir, "/audited", NOW);
+    expect(pass.measured).toBe(true);
+    expect(pass.artifact.findings).toHaveLength(6);
+    expect(JSON.stringify(pass.artifact)).not.toContain(value);
+    expect(pass.artifact.findings![0]!.title).toContain("[REDACTED]");
   });
 
   it("refuses evidence already past the freshness window, or dated after it was recorded", () => {
