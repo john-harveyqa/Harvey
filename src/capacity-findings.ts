@@ -304,7 +304,17 @@ const padded = (index: number): string => String(index + 1).padStart(2, "0");
 // which hides a token in the path (`/reset/<token>`, `/u:<password>@x/`) and keeps an ordinary query (`?page=2`)
 // readable. An absolute URL whose authority can hold a credential (an @, or a colon that is not a port) is also read
 // whole by credentialSecretsFromUrl, which follows a password past the authority.
-const CLOSING_TAIL = /[)\]}>][)\]}>.,;:!?'"]*$/;
+/** The word without its trailing run of punctuation from that run's first closing bracket on; read from the end, so linear. */
+function withoutClosingTail(word: string): string {
+  let cut = word.length;
+  for (let at = word.length - 1; at >= 0 && ")]}>.,;:!?'\"".includes(word[at]!); at--) if (")]}>".includes(word[at]!)) cut = at;
+  return word.slice(0, cut);
+}
+
+// 337-R1-1: redactSecrets blanks a value wherever it stands, so a short bare word ("(ticket #2)" is read as a fragment) is
+// not collected: it would cut that digit out of every measurement. A short value is kept when it carries the pair, path or
+// userinfo mark that anchors it. 8 is secret-redact.ts's MIN_BARE_SECRET.
+const matchableBare = (secret: string): boolean => secret.length >= 8 || /[=/@]/.test(secret);
 
 function urlSecrets(value: unknown): string[] {
   const found = new Set<string>();
@@ -313,7 +323,7 @@ function urlSecrets(value: unknown): string[] {
     const next = pending.pop();
     if (typeof next === "string") {
       // GitLab#3616: a closing bracket set against an address is read both ways, as part of its last value and not.
-      for (const token of next.split(/\s+/).flatMap((word) => [...new Set([word, word.replace(CLOSING_TAIL, "")])])) {
+      for (const token of next.split(/\s+/).flatMap((word) => [...new Set([word, withoutClosingTail(word)])])) {
         const authority = /^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)|^[^/?#]*/i.exec(token)!;
         if (authority[0].length === token.length && !token.includes("@")) continue;
         if (/@|:(?!\d+$)/.test(authority[1] ?? "")) for (const secret of credentialSecretsFromUrl(token)) found.add(secret);
@@ -325,7 +335,7 @@ function urlSecrets(value: unknown): string[] {
       for (const entry of Object.values(next)) pending.push(entry);
     }
   }
-  return [...found];
+  return [...found].filter(matchableBare);
 }
 
 function redactFinding(finding: Finding, secrets: readonly string[]): Finding {

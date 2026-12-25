@@ -174,6 +174,7 @@ describe("every verdict row and not-assessed record has exactly one place in the
     ["/reset/MadeUpPathTok0012", "/reset/[REDACTED]", "MadeUpPathTok0012"],
     ["/invite/Zq9inviteCode77/accept", "/invite/[REDACTED]/accept", "Zq9inviteCode77"],
     ["/u:MadeUpUserPass11@x/orders", "/[REDACTED]@x/orders", "MadeUpUserPass11"],
+    ["/u:Pw12@x/orders", "/[REDACTED]x/orders", "u:Pw12@"],
     ["/orders?page=2", "/orders?page=2", undefined],
     ["/orders?sort=asc&q=shoes", "/orders?sort=asc&q=shoes", undefined],
     // The narrowing #2127 asks for: a plain number under a name that names no credential prints.
@@ -411,6 +412,14 @@ describe("a capacity tier that was asked for and measured nothing is recorded wi
     const pass = capacityPassFromEvidence(dir, "/audited", NOW);
     expect(pass.measured).toBe(true);
     expect(JSON.stringify(pass.artifact)).not.toContain(value);
+  });
+
+  // 337-R1-1: a short word in prose read as an address's fragment blanked that digit in every measurement.
+  it.each(["capacity-fixture (ticket #2)", "capacity-fixture ticket #2"])("leaves the measurements as they are when the owner reads %s", (owner) => {
+    const read = (change?: (document: Record<string, unknown>) => unknown) => JSON.stringify(capacityPassFromEvidence(copyOfAccepted(change), "/audited", NOW).artifact.findings);
+    const changed = read((document) => void ((document.contract as { testData: { owner: string } }).testData.owner = owner));
+    expect(changed).toContain("2000 ms");
+    expect(changed.split("[REDACTED]")).toHaveLength(read().split("[REDACTED]").length);
   });
 
   it("refuses evidence already past the freshness window, or dated after it was recorded", () => {
