@@ -3,7 +3,7 @@
 // A title is literal (`it("signs in", ...)`), computed (`test(`adds ${n}`, ...)` in a loop, a helper or
 // from a variable) or the template of a table call (`it.each(rows)("adds %i", ...)`). Discovery reads
 // it here to make one inventory row per source call, and the grader reads the same call again here to
-// tell that the file has not changed since, so the two cannot disagree about what a call is.
+// tell that the file has not changed since: one reader, so both take the same view of a call.
 import ts from "typescript";
 
 export interface JourneyCallTitle {
@@ -44,7 +44,7 @@ function dottedName(expression: ts.Expression): string | undefined {
 
 /**
  * The registrar a call is made on. `it.each(rows)(title, fn)` and the tagged form are calls on a
- * call, which a plain callee name cannot say, so the inner call is looked through here.
+ * call: the registrar's name is on the inner call, so that one is looked through here.
  */
 export function journeyCalleeShape(call: ts.CallExpression): CalleeShape | undefined {
   const callee = unwrap(call.expression);
