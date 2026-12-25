@@ -252,17 +252,20 @@ function isTimeout(err: unknown): boolean {
 const held = heldCredentials();
 const redactHeld = (text: string): string => redactSecrets(text, held);
 // Terminal controls in the project's text can split a value, or set one apart from the word beside it, so an excerpt
-// holding them is redacted with the controls removed first and again with them removed after a first pass, and the result
-// that shows less is printed. A held value is searched for as held and with its own controls removed.
+// holding them is redacted with the controls removed first and again with them removed after a first pass. Where the two
+// results differ, only the start they share is printed, so a value either one hides stays hidden. A held value is searched
+// for as held and with its own controls removed.
 const heldSpellings = [...new Set([...held, ...held.map(stripTerminalControls)])].filter(Boolean);
-const shownLength = (redacted: string): number => redacted.replace(/\[REDACTED[^\]]*\]/g, "").length;
 function redactWindow(window: string): string {
   const redact = (text: string): string => redactSecrets(text, heldSpellings);
   const stripped = stripTerminalControls(window);
   if (stripped === window) return redact(window);
   const stripFirst = redact(stripped);
   const redactFirst = redact(stripTerminalControls(redact(window)));
-  return shownLength(stripFirst) < shownLength(redactFirst) ? stripFirst : redactFirst;
+  if (stripFirst === redactFirst) return redactFirst;
+  let shared = 0;
+  while (shared < redactFirst.length && stripFirst[shared] === redactFirst[shared]) shared += 1;
+  return `${redactFirst.slice(0, shared)}[the rest withheld: terminal controls beside a redacted value]`;
 }
 const excerpt = (text: string, keep: number): string => redactedExcerpt(text, keep, redactWindow, heldSpellings);
 // A line of the operator's log that quotes the project's text stays one line.

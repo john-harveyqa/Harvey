@@ -246,8 +246,34 @@ describe("terminal control characters in project-supplied text are removed from 
     const stderr = stderrOf(made, { ...UNSANDBOXED, ZQ_MADE_UP_API_TOKEN: HELD });
     const line = stderr.split("\n").find((printed) => printed.startsWith("knip output for"));
     expect(line).toContain("zqbefore");
-    expect(line).toContain("[REDACTED]");
+    expect(line).toMatch(/\[REDACTED\]|\[the rest withheld: /);
     for (const part of parts) expect(stderr).not.toContain(part);
     for (const control of ["\x1b", "\x07", "\r"]) expect(stderr).not.toContain(control);
+  });
+
+  const OTHER = ["ghp", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"].join("_");
+  const SPLIT = `${OTHER.slice(0, 20)}\x1b[31m${OTHER.slice(20)}`;
+  const knipLine = (text: string): { stderr: string; line: string } => {
+    const made = project(["zqclientmissing"]);
+    write(made.repo, "knip.json", JSON.stringify({ [`zqbefore ${text} zqafter`]: 1 }));
+    const stderr = stderrOf(made);
+    return { stderr, line: stderr.split("\n").find((printed) => printed.startsWith("knip output for")) ?? "" };
+  };
+
+  it.each([
+    ["several split values beside a joined one", `zqword\x07${KEY} then ${SPLIT} and ${SPLIT}`],
+    ["text shaped like an unclosed marker beside a joined value", `[REDACTED zqword\x07${KEY} zzzz]`],
+  ])("redaction on operator log lines holds when the text contains terminal control characters: %s", (_name, text) => {
+    const { stderr, line } = knipLine(text);
+    expect(line).toContain("zqbefore");
+    expect(line).toContain("[the rest withheld: terminal controls beside a redacted value]");
+    for (const part of ["ZQMADEUPKEY", OTHER.slice(4, 20), OTHER.slice(20)]) expect(stderr).not.toContain(part);
+    for (const control of ["\x1b", "\x07"]) expect(stderr).not.toContain(control);
+  });
+
+  it("prints an ordinary coloured message whole", () => {
+    const { line } = knipLine("\x1b[31mzqred\x1b[0m zqplain\r\nzqsecond");
+    expect(line).toContain("zqbefore zqred zqplain\\nzqsecond zqafter");
+    expect(line).not.toContain("withheld");
   });
 });
