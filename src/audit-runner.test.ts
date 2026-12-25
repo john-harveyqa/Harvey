@@ -3850,6 +3850,14 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     expect((await status(AUDIT_RUNNERS, withRecord({ target: "/elsewhere" }), "M2"))?.reason).not.toContain("RECORDED-1583");
   });
 
+  it("GitLab #2139: a generatedAt with 5,000 characters and a control character after the date reaches the M2 row as the normalised ISO string", async () => {
+    const long = `16 July 2026 12:00:00 GMT (${"x".repeat(5000)}\u0007)`;
+    const m2 = await status(AUDIT_RUNNERS, withPass("M2", { pass: "dynamic", generatedAt: long }), "M2");
+    expect(m2?.detail).toContain("dynamic pass (2026-07-16T12:00:00.000Z)");
+    expect(JSON.stringify(m2)).not.toContain("xxxxx");
+    expect(JSON.stringify(m2)).not.toContain("u0007");
+  });
+
   // GitLab #1753: an older pass must not outrank a newer measured failure in the same artifacts dir.
   it("a fresh M2 pass older than a fresh not-assessed record is not delivered as the current run, and the row names both timestamps (#1753)", async () => {
     const both = (passAge: number, recordAge: number) => ctx({
