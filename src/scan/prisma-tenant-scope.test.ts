@@ -690,6 +690,200 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
     });
   });
 
+  // Fix round 1 (346-S1-1): an unset flag, a bare return and an optional chain all give undefined.
+  it("never takes a value that can be undefined for a strict false or null (GitLab #2214)", () => {
+    const FLAG = "ctx.session.user.isAdmin";
+    const HELD = "ctx.session.user.projectIds?.includes(input.projectId)";
+    const AT = "ctx.session.user.projectIds?.indexOf(input.projectId)";
+    const ASK = "await isMember(ctx.session.user.id, input.projectId)";
+    const BARE = `async function isMember(userId, projectId) { const m = await prisma.member.findFirst(${WHERE}); if (!m) return; return true; }`;
+    const BARE_ROW = BARE.replace("return true", "return m");
+    both({
+      "flag === false": gate(deny(`!${MEMBER} && ${FLAG} === false`)),
+      "flag === false through a const": gate(deny("denied", `const denied = !${MEMBER} && ${FLAG} === false;`)),
+      "flag == false": gate(deny("denied", `const denied = !${MEMBER} && ${FLAG} == false;`)),
+      "!(flag !== false)": gate(deny(`!${MEMBER} && !(${FLAG} !== false)`)),
+      "allowed = member || flag !== false": gate(deny("!allowed", `const allowed = ${MEMBER} || ${FLAG} !== false;`)),
+      "a bare return === false": gate(deny(`(${ASK}) === false`), BARE),
+      "a bare return === false through a const": gate(deny("denied", `const ok = ${ASK}; const denied = ok === false || input.z;`), BARE),
+      "a bare return === null": gate(deny(`(${ASK}) === null`), BARE_ROW),
+      "a bare return in a loop === false": gate(deny(`(${ASK}) === false`), `async function isMember(userId, projectId) { for (const k of kinds) { const m = await prisma.member.findFirst(${WHERE}); if (!m) return; } return false; }`),
+      "a helper that runs off the end === false": gate(deny(`(${ASK}) === false`), BARE.replace("if (!m) return; return true;", "if (m) return true;")),
+      "?.includes === false": gate(deny(`${HELD} === false`)),
+      "?.includes === false through a const": gate(deny("denied", `const denied = ${HELD} === false || input.z;`)),
+      "?.includes == false": gate(deny(`${HELD} == false`)),
+      "?.indexOf === -1": gate(deny(`${AT} === -1`)),
+      "?.filter().length === 0": gate(deny("ctx.session.user.projects?.filter((p) => p.id === input.projectId).length === 0")),
+      "?.every, true only for a list": gate(deny("ctx.session.user.projects?.every((p) => p.id !== input.projectId)")),
+    }, {
+      "flag !== true": gate(deny("denied", `const denied = !${MEMBER} && ${FLAG} !== true;`)),
+      "flag != true": gate(deny(`!${MEMBER} && ${FLAG} != true`)),
+      "!!flag === false": gate(deny(`!${MEMBER} && !!${FLAG} === false`)),
+      "a coerced const === false": gate(deny(`!${MEMBER} && isAdmin === false`, `const isAdmin = !!${FLAG};`)),
+      "!helper with a bare return": gate(deny(`!(${ASK})`), BARE),
+      "a bare return !== true": gate(deny("denied", `const ok = ${ASK}; const denied = ok !== true || input.z;`), BARE),
+      "a bare return == null": gate(deny(`(${ASK}) == null`), BARE_ROW),
+      "a try/catch that always returns === false": gate(deny(`(${ASK}) === false`), `async function isMember(userId, projectId) { try { return !!(await prisma.member.findFirst(${WHERE})); } catch { return false; } }`),
+      "!?.includes": gate(deny(`!${HELD}`)),
+      "?.includes !== true": gate(deny("denied", `const denied = ${HELD} !== true || input.z;`)),
+      "(?.includes ?? false) === false": gate(deny(`(${HELD} ?? false) === false`)),
+      "!(?.indexOf >= 0)": gate(deny(`!(${AT} >= 0)`)),
+    });
+  });
+
+  // Fix round 1 (346-S1-2): only the middleware's own parameter holds the server's context.
+  it("takes no flag or membership list from a ctx the request sends (GitLab #2214)", () => {
+    const own = (body: string) => gate(`async (opts) => { ${body} return opts.next(); }`);
+    both({
+      "a flag under input.ctx": gate(deny(`!${MEMBER} && !input.ctx.user.admin`)),
+      "a flag under input.ctx.session, through a const": gate(deny("denied", `const denied = !${MEMBER} && !input.ctx.session.user.admin;`)),
+      "a flag under a const from the input": gate(deny(`!${MEMBER} && !body.ctx.user.admin`, "const body = input.body;")),
+      "a list under input.ctx": gate(deny("!input.ctx.session.user.projectIds.includes(input.projectId)")),
+      "a ctx destructured from the input": gate(`async ({ input, next }) => { const { ctx } = input; if (!${MEMBER}) ${T3}; ${E3}`),
+      "a const ctx that is the input's": gate(`async ({ input, next }) => { const ctx = input.ctx; if (!${MEMBER}) ${T3}; ${E3}`),
+      "a const ctx parsed from the input": gate(`async ({ input, next }) => { const ctx = schema.parse(input).ctx; if (!${MEMBER}) ${T3}; ${E3}`),
+      "the input renamed ctx": gate(`async ({ input: ctx, input, next }) => { if (!${MEMBER}) ${T3}; ${E3}`),
+    }, {
+      "opts.ctx": own(`if (!opts.ctx.session.user.projectIds.includes(opts.input.projectId) && !opts.ctx.session.user.admin) ${T3};`),
+      "a ctx destructured from opts": own(`const { ctx, input } = opts; if (!${MEMBER}) ${T3};`),
+      "a const ctx from opts": own(`const ctx = opts.ctx; if (!ctx.session.user.projectIds.includes(opts.input.projectId)) ${T3};`),
+      "a const ctx built from opts.ctx": own(`const ctx = { ...opts.ctx, db }; if (!ctx.session.user.projectIds.includes(opts.input.projectId)) ${T3};`),
+      "rest.ctx": gate(`async ({ input, next, ...rest }) => { if (!rest.ctx.session.user.projectIds.includes(input.projectId)) ${T3}; ${E3}`),
+    });
+  });
+
+  // Fix round 1 (346-R1-1): the steps an ORM puts after a lookup, and its other call forms. Each form
+  // that clears has a twin beside it that lets a non-member through.
+  const IDS = "{ projectId: input.projectId, userId: ctx.session.user.id }";
+  const FIND = `ctx.prisma.member.findFirst({ where: ${IDS} })`;
+  const ROWS = "db.select().from(member).where(and(eq(member.projectId, input.projectId), eq(member.userId, ctx.session.user.id)))";
+  const got = (read: string, condition = "!m") => gate(deny(condition, `const m = await ${read};`));
+  it("reads a lookup through a promise step, a transaction and an ORM's other forms (GitLab #2214)", () => {
+    const QB = `repo.createQueryBuilder("m").where("m.userId = :userId", { userId: ctx.session.user.id }).andWhere("m.projectId = :projectId", { projectId: input.projectId })`;
+    both({
+      "a catch that answers true": got(`${FIND}.catch(() => true)`),
+      "a catch that answers a row": got(`${FIND}.catch(() => ({ role: "x" }))`),
+      "a catch that may answer true": got(`${FIND}.catch((e) => { if (e.code) return true; return null; })`),
+      "a catch that answers undefined, === null": got(`${FIND}.catch(() => undefined)`, "m === null"),
+      "a then that negates": got(`${FIND}.then((r) => !r)`),
+      "a then that ignores the row": got(`${FIND}.then(() => true)`),
+      "a then not awaited": gate(deny("!m", `const m = ${FIND}.then(Boolean);`)),
+      "a then with two callbacks": got(`${FIND}.then((r) => r, () => true)`),
+      "a list through then": got(`${ROWS}.then((r) => r)`),
+      "a transaction that answers true": got("ctx.prisma.$transaction(async (tx) => { await tx.member.findFirst({ where: " + IDS + " }); return true; })"),
+      "a transaction not awaited": gate(deny("!m", `const m = ctx.prisma.$transaction((tx) => tx.member.findFirst({ where: ${IDS} }));`)),
+      "lean on another tenant's row": got("Member.findOne({ projectId: input.projectId }).lean()"),
+      "lean with the caller only in an OR": got("Member.findOne({ projectId: input.projectId, $or: [{ userId: ctx.session.user.id }, { open: true }] }).lean()"),
+      "catch null on an or()": got("db.query.member.findFirst({ where: or(eq(member.projectId, input.projectId), eq(member.userId, ctx.session.user.id)) }).catch(() => null)"),
+      "exec not awaited": gate(deny("!m", `const m = Member.findOne(${IDS}).exec();`)),
+      "a Mongoose list": got(`Member.find(${IDS}).lean()`),
+      "exists({ where }) === null": got(`repo.exists({ where: ${IDS} })`, "m === null"),
+      "the second row": got(ROWS, "!m[1]"),
+      "the first row of a count": got(ROWS.replace("select()", "select({ n: count() })"), "!m[0]"),
+      "the first row of an or()": got(ROWS.replace("and(", "or("), "!m[0]"),
+      "the first row of a ne()": got(ROWS.replace("eq(member.projectId", "ne(member.projectId"), "!m[0]"),
+      "the first row of a left join's condition": got("db.select().from(project).leftJoin(member, and(eq(member.projectId, input.projectId), eq(member.userId, ctx.session.user.id)))", "!m[0]"),
+      "the first row without the caller": got("db.select().from(member).where(eq(member.projectId, input.projectId)).limit(1)", "!m[0]"),
+      "getOne with orWhere": got(`${QB.replace("andWhere", "orWhere")}.getOne()`),
+      "getOne with OR in its text": got(`repo.createQueryBuilder("m").where("m.userId = :userId OR m.projectId = :projectId", ${IDS}).getOne()`),
+      "getOne with a !=": got(`${QB.replace("m.projectId =", "m.projectId !=")}.getOne()`),
+      "getOne whose where is replaced": got(`${QB.replace("andWhere", "where")}.getOne()`),
+      "getCount the wrong way round": got(`${QB}.getCount()`, "m > 0"),
+      "existsBy with Not()": got("repo.existsBy({ projectId: Not(input.projectId), userId: ctx.session.user.id })"),
+      "existsBy a list of alternatives": got("repo.existsBy([{ projectId: input.projectId }, { userId: ctx.session.user.id }])"),
+      "an entity-first lookup by the key alone": got("em.findOne(Member, { where: { projectId: input.projectId } })"),
+      "an entity-first lookup, overwritten by a spread": got(`em.findOne(Member, { where: { ...${IDS}, ...input.filters } })`),
+      "$count of an or()": got("db.$count(member, or(eq(member.projectId, input.projectId), eq(member.userId, ctx.session.user.id)))", "m === 0"),
+    }, {
+      "catch null": got(`${FIND}.catch(() => null)`),
+      "catch null === null": got(`${FIND}.catch(() => null)`, "m === null"),
+      "catch, log, null": got(`${FIND}.catch((e) => { console.error(e); return null; })`),
+      "catch null, Drizzle's callback filter": got("db.query.member.findFirst({ where: (m, { and, eq }) => and(eq(m.projectId, input.projectId), eq(m.userId, ctx.session.user.id)) }).catch(() => null)"),
+      "catch and throw": got(`${FIND}.catch((e) => { throw new Error("db"); })`),
+      "then Boolean": got(`${FIND}.then(Boolean)`),
+      "then Boolean === false": got(`${FIND}.then(Boolean)`, "m === false"),
+      "then a double negation": got(`${FIND}.then((r) => !!r)`),
+      "then a negation, thrown on": got(`${FIND}.then((r) => !r)`, "m"),
+      "then Boolean, catch false": got(`${FIND}.then(Boolean).catch(() => false)`, "m === false"),
+      "a transaction callback": got(`ctx.prisma.$transaction((tx) => tx.member.findFirst({ where: ${IDS} }))`),
+      "a transaction callback with a const": got(`ctx.prisma.$transaction(async (tx) => { const row = await tx.member.findFirst({ where: ${IDS} }); return row; })`),
+      "Drizzle then the first": got(`${ROWS}.then((r) => r[0])`),
+      "Drizzle limit, then the first": got(`${ROWS}.limit(1).then((r) => r[0] ?? null)`),
+      "Drizzle then the destructured first": got(`${ROWS}.limit(1).then(([r]) => r)`),
+      "Drizzle's first row": gate(deny("!row", `const [row] = await ${ROWS}.limit(1);`)),
+      "Drizzle's first row === undefined": got(ROWS, "m[0] === undefined"),
+      "Drizzle $count": got("db.$count(member, and(eq(member.projectId, input.projectId), eq(member.userId, ctx.session.user.id)))", "m === 0"),
+      "Mongoose lean": got(`Member.findOne(${IDS}).lean()`),
+      "Mongoose exec": got(`Member.findOne(${IDS}).lean().exec()`),
+      "Mongoose exists === null": got(`Member.exists(${IDS})`, "m === null"),
+      "Mongoose exists": got(`Member.exists(${IDS})`),
+      "a Mongoose list's length": got(`Member.find(${IDS}).lean()`, "m.length === 0"),
+      "TypeORM getOne": got(`${QB}.getOne()`),
+      "TypeORM getOne, one text": got(`repo.createQueryBuilder("m").where("m.userId = :userId AND m.projectId = :projectId", ${IDS}).getOne()`),
+      "TypeORM getOne, an object": got(`repo.createQueryBuilder("m").where(${IDS}).getOne()`),
+      "TypeORM getCount": got(`${QB}.getCount()`, "m === 0"),
+      "TypeORM existsBy": got(`repo.existsBy(${IDS})`),
+      "TypeORM entity-first findOne": got(`em.findOne(Member, { where: ${IDS} })`),
+    });
+  });
+
+  // Fix round 1 (346-R1-2): ordinary result shapes of a one-hop helper, each beside a twin that lets a
+  // non-member through.
+  it("reads a one-hop helper's ordinary result shapes (GitLab #2214)", () => {
+    const helper = (body: string, condition = CALL, pre = "") => gate(deny(condition), `${pre}\nasync function isMember(userId, projectId) { ${body} }`);
+    const LIST = "const ms = await prisma.member.findMany({ where: { userId } });";
+    const ONE = `const m = await prisma.member.findFirst(${WHERE});`;
+    const SELECT = "await db.select().from(member).where(and(eq(member.userId, userId), eq(member.projectId, projectId)))";
+    const cached = (wrap: string, line: string, body = `prisma.member.findFirst(${WHERE})`) => gate(deny(CALL), `${line}\nconst isMember = ${wrap}(async (userId, projectId) => ${body});`);
+    both({
+      "findMany of everyone, then some": helper("const ms = await prisma.member.findMany({ take: 9 }); return ms.some((m) => m.projectId === projectId);"),
+      "findMany by the caller under not": helper("const ms = await prisma.member.findMany({ where: { userId: { not: userId } } }); return ms.some((m) => m.projectId === projectId);"),
+      "findMany by the caller under OR": helper("const ms = await prisma.member.findMany({ where: { OR: [{ userId }, { open: true }] } }); return ms.some((m) => m.projectId === projectId);"),
+      "findMany, some of another key": helper(`${LIST} return ms.some((m) => m.active === true);`),
+      "findMany, some that differs": helper(`${LIST} return ms.some((m) => m.projectId !== projectId);`),
+      "findMany, then a map that holds the key": helper(`${LIST} return ms.map(() => projectId).includes(projectId);`),
+      "findMany, the list itself": helper(`${LIST} return ms;`),
+      "findMany, catch a full list": helper("const ms = await prisma.member.findMany({ where: { userId } }).catch(() => [{ projectId }]); return ms.some((m) => m.projectId === projectId);"),
+      "a ternary the wrong way round": helper(`${ONE} return m ? false : true;`),
+      "a ternary that is always true": helper(`${ONE} return m ? true : flags.open;`),
+      "?? true": helper(`return (await prisma.member.findFirst(${WHERE})) ?? true;`),
+      "a role ?? a default role": helper(`${ONE} return m?.role ?? "guest";`),
+      "a second row": helper(`const [, row] = ${SELECT}; return !!row;`),
+      "a defaulted first row": helper(`const [row = {}] = ${SELECT}; return row;`),
+      "a first row of the caller alone": helper("const [row] = await db.select().from(member).where(eq(member.userId, userId)); return !!row;"),
+      "a first row the helper re-assigns": helper(`let [row] = ${SELECT}; row = await seed(); return !!row;`),
+      "a count that is not one": helper(`const n = await prisma.member.count(${WHERE}); return n !== 1;`),
+      "a count of zero": helper(`const n = await prisma.member.count(${WHERE}); return n === 0;`),
+      "catch true": helper(`return prisma.member.findFirst(${WHERE}).catch(() => true);`),
+      "then that negates": helper(`return prisma.member.findFirst(${WHERE}).then((m) => !m);`),
+      "catch true at the call": helper(`${ONE} return !!m;`, "!(await isMember(ctx.session.user.id, input.projectId).catch(() => true))"),
+      "a cache of another package": cached("cache", `import { cache } from "./cache";`),
+      "a cached helper that checks nothing": cached("cache", `import { cache } from "react";`, "true"),
+    }, {
+      "findMany then some": helper(`${LIST} return ms.some((m) => m.projectId === projectId);`),
+      "findMany, map, includes": helper(`${LIST} return ms.map((m) => m.projectId).includes(projectId);`),
+      "findMany, find": helper(`${LIST} return ms.find((m) => m.projectId === projectId);`),
+      "findMany by the key, then some caller": helper("const ms = await prisma.member.findMany({ where: { projectId } }); return ms.some((m) => m.userId === userId);"),
+      "findMany, catch []": helper("const ms = await prisma.member.findMany({ where: { userId } }).catch(() => []); return ms.some((m) => m.projectId === projectId);"),
+      "Drizzle's list then some": helper("const ms = await db.select().from(member).where(eq(member.userId, userId)); return ms.some((m) => m.projectId === projectId);"),
+      "the user's own relation": helper("const user = await prisma.member.findFirst({ where: { userId }, include: { projects: true } }); return user?.projects?.some((p) => p.id === projectId) ?? false;"),
+      "a ternary": helper(`${ONE} return m ? true : false;`),
+      "a ternary === false": helper(`${ONE} return m ? true : false;`, "(await isMember(ctx.session.user.id, input.projectId)) === false"),
+      "a role ?? null": helper(`${ONE} return m?.role ?? null;`),
+      "an optional role": helper(`${ONE} return m?.role;`),
+      "a lookup ?? null": helper(`return (await prisma.member.findFirst(${WHERE})) ?? null;`),
+      "a destructured first row": helper(`const [row] = ${SELECT}.limit(1); return !!row;`),
+      "the first element": helper(`const rows = ${SELECT}; return rows[0];`),
+      "the first element's role": helper(`const rows = ${SELECT}; return rows[0]?.role ?? null;`),
+      "a count of one": helper(`const n = await prisma.member.count(${WHERE}); return n === 1;`),
+      "catch null": helper(`return prisma.member.findFirst(${WHERE}).catch(() => null);`),
+      "then a double negation": helper(`return prisma.member.findFirst(${WHERE}).then((m) => !!m);`),
+      "catch false at the call": helper(`${ONE} return !!m;`, "!(await isMember(ctx.session.user.id, input.projectId).catch(() => false))"),
+      "React's cache": cached("cache", `import { cache } from "react";`),
+      "React.cache": cached("React.cache", `import * as React from "react";`),
+    });
+  });
+
   it("reads a helper through its import, a rename and a barrel, and at the call site's own .use (GitLab #2214)", () => {
     const HELPER = `export async function isMember(userId, projectId) { return prisma.member.findFirst(${WHERE}); }\n`;
     const via = (line: string, more: Record<string, string>) => gate(deny(CALL), line, more);
