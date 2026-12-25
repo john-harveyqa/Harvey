@@ -28,7 +28,7 @@ import { summarizeMutationReport, survivingMutantFindings, vacuousTestFindings, 
 import { touchesSecurityPath, touchesTenantSupabasePath } from "../quality-scan.js";
 import { classifyColumn, classifyMigrationSql, dataMapToFindings } from "../../tools/pii-classify.mjs";
 import { buildCoverageMatrix, CORPUS, type CorpusEntry, type CoverageMatrix } from "./calibration.js";
-import { M3_TREND_RECORDINGS, m3TrendEntries } from "./calibration/m3.entries.js";
+import { M3_TREND_RECORDINGS, m3TrendEntries } from "./calibration/m3-trend.entries.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const CALIBRATION_ROOT = join(REPO_ROOT, "targets", "calibration");
