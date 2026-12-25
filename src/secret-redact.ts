@@ -1130,6 +1130,10 @@ export function redactSecretsWithoutQuotedValues(text: string, configuredSecrets
  * before `text` starts).
  */
 export function hideQuotedValues(rendered: string, text: string, context = text, at = 0): string {
+  return hideQuotedAnd(quotedPass.read ? cookieRangesOf(context, at, at + text.length) : [], rendered, text, context, at);
+}
+// `cookies` are ranges of `context`.
+function hideQuotedAnd(cookies: readonly [number, number][], rendered: string, text: string, context = text, at = 0): string {
   // GitLab #2744: the assignment-like shapes never cross a line, so they are read on the lines `text` covers, not on the
   // whole context again for each line a caller asks about (a source excerpt asks once per line of a file).
   const first = at > 0 ? context.lastIndexOf("\n", at - 1) + 1 : 0;
@@ -1141,13 +1145,14 @@ export function hideQuotedValues(rendered: string, text: string, context = text,
   const wide = quotedPass.read ? wideRangesOf(context, at, at + text.length) : [];
   // GitLab #2861: the quoted values are read once per context too, and only those that reach this line are carried to it.
   const quoted = readQuotedFor(context, at, at + text.length);
-  return withExtraHidden(rendered, text, [...quoted, ...assigned, ...wide].map(([from, to]) => [from - at, to - at]));
+  return withExtraHidden(rendered, text, [...quoted, ...assigned, ...wide, ...cookies].map(([from, to]) => [from - at, to - at]));
 }
 // The context's ranges, joined where they meet and in order, read once per context; for each line a caller asks about,
 // only those that reach it (a heredoc body is a range per line).
 interface RangesRead { context?: string; ranges?: [number, number][] }
 const wideRangesRead: RangesRead = {};
 const quotedRangesRead: RangesRead = {};
+const cookieRangesRead: RangesRead = {};
 function reachingRanges(cache: RangesRead, context: string, read: (context: string) => [number, number][], from: number, to: number): [number, number][] {
   if (cache.context !== context || cache.ranges === undefined) {
     const joined: [number, number][] = [];
@@ -1172,17 +1177,84 @@ function reachingRanges(cache: RangesRead, context: string, read: (context: stri
   return reaching;
 }
 const wideRangesOf = (context: string, from: number, to: number): [number, number][] => reachingRanges(wideRangesRead, context, wideValueRanges, from, to);
+const cookieRangesOf = (context: string, from: number, to: number): [number, number][] => reachingRanges(cookieRangesRead, context, (whole) => cookieHeaderRanges(whole).ranges, from, to);
 const readQuotedFor = (context: string, from: number, to: number): [number, number][] => reachingRanges(quotedRangesRead, context, readQuotedOnly, from, to);
 
 /**
  * GitLab #2495 (461-S2-1's rule): `shape` (a length cut, an excerpt) applied to main's redaction of `text`, so where the
  * text is cut is decided as main decides it, and the quoted values the result holds hidden on top of it. For a caller
  * that cuts redacted text: a cut made on this tree's redaction, shorter or longer than main's, let in text main's cut left
- * out.
+ * out. The cookie values are those of `text` itself (hideQuotedValuesThrough).
  */
 export function redactSecretsThen(text: string, configuredSecrets: readonly string[], shape: (redacted: string) => string): string {
-  const shown = shape(redactSecretsWithoutQuotedValues(text, configuredSecrets));
-  return hideQuotedValues(shown, shown);
+  return hideQuotedValuesThrough(text, redactSecretsWithoutQuotedValues(text, configuredSecrets), shape);
+}
+
+/**
+ * GitLab #2554: `shape` applied to `rendered` (main's redaction of `text`), then `again` (a second redaction of the result,
+ * where a caller has one), with the quoted values that holds and the cookie values of `text` hidden on top. A cookie header
+ * is read in `text`, before the cut: a cut can drop the header's name, join the lines that end it (childOutputExcerpt) or,
+ * with a redaction before it, lose the quote that closes it. `shape` runs a second time with each cookie value's characters
+ * replaced one for one, and where they come out is what is hidden. The blanks between its words stay blanks: as one long word
+ * the value would cost a pattern that reads unbroken runs far more than its words do (332-S2-2). A shape that treats the two
+ * differently (it rewrote a path inside a value) has its result read for headers as a child's joined output instead.
+ */
+export function hideQuotedValuesThrough(text: string, rendered: string, shape: (redacted: string) => string, again = (shaped: string): string => shaped): string {
+  const shaped = shape(rendered);
+  const shown = again(shaped);
+  const cookies = quotedPass.read ? cookiesCarried(text, rendered, shaped, shape) : [];
+  return cookies === undefined ? hideQuotedValuesJoined(shown) : withExtraHidden(hideQuotedAnd([], shown, shown), shaped, cookies);
+}
+function cookiesCarried(text: string, rendered: string, shaped: string, shape: (redacted: string) => string): [number, number][] | undefined {
+  const { ranges } = cookieHeaderRanges(text);
+  const view = withoutInvisible(text);
+  if (view) for (const [from, to] of cookieHeaderRanges(view.text).ranges) ranges.push([view.kept[from]!, to < view.text.length ? view.kept[to]! : text.length]);
+  if (ranges.length === 0) return ranges;
+  const span = piecesIn(text, rendered);
+  const stand = ["\uE000", "\uE001", "\uE002"].find((char) => !rendered.includes(char));
+  if (!span || stand === undefined) return undefined;
+  const hidden = new Int32Array(text.length + 1);
+  for (const [from, to] of ranges) {
+    hidden[from]!++;
+    hidden[to]!--;
+  }
+  for (let i = 0, open = 0, count = 0; i <= text.length; i++) {
+    open += hidden[i]!;
+    hidden[i] = count;
+    if (open > 0) count++;
+  }
+  // A piece that can lie in more than one place is hidden where any of them is.
+  const masked = span.pieces.map((piece, i) => {
+    const hides = (k: number): boolean => piece[k] !== "\n" && hidden[span.right[i]! + k + 1]! > hidden[span.left[i]! + k]!;
+    let out = "";
+    for (let k = 0; k < piece.length;) {
+      const from = k;
+      const hide = hides(k);
+      while (k < piece.length && hides(k) === hide) k++;
+      const run = piece.slice(from, k);
+      // Blanks at the run's ends (beside a marker) are replaced too, so they come out as hidden.
+      out += hide ? run.replace(/\S+|\s+/g, (part, at: number) => (at > 0 && at + part.length < run.length && /\s/.test(part[0]!) ? part : stand.repeat(part.length))) : run;
+    }
+    return out;
+  }).join(MARKER);
+  if (masked === rendered) return [];
+  const out = shape(masked);
+  if (out.length !== shaped.length) return undefined;
+  const carried: [number, number][] = [];
+  // Blanks between two hidden words are the value's own: two values always have a `;`, a name or a line between them.
+  for (let i = 0, after = -1; i < out.length; i++) {
+    if (out[i] === stand) {
+      carried.push([after < 0 ? i : after, i + 1]);
+      after = i + 1;
+    } else if (out[i] !== shaped[i]) return undefined;
+    else if (/\S|\n/.test(out[i]!)) after = -1;
+  }
+  return carried;
+}
+
+/** hideQuotedValues for a child's output already joined into one line (childOutputExcerpt): a header ends where its line did. */
+export function hideQuotedValuesJoined(shown: string): string {
+  return hideQuotedAnd(quotedPass.read ? cookieHeaderRanges(shown.replaceAll(" | ", "  \n")).ranges : [], shown, shown);
 }
 
 // `run` with quotedValueRanges off, the switch put back to the value it had.
@@ -2040,10 +2112,242 @@ function wideValueRanges(text: string): [number, number][] {
   }
   return ranges;
 }
+const withCookies = (text: string): [number, number][] => wideValueRanges(text).concat(cookieHeaderRanges(text).ranges);
+
+// GitLab #2554: the cookie values of a `Cookie:` or `Set-Cookie:` header, whatever the cookies are named (`session`, `sid`,
+// `connect.sid`): every rule above needs a credential word in the name. A header is read as a line (`Cookie: a=b; c=d`), in
+// a string (`-H "Cookie: a=b"`, a request quoted with `\r\n`) and as a key with a quoted value or a list of them
+// (`"set-cookie": ["a=b; Path=/", "c=d"]`, `"Set-Cookie" => "a=b"`), and only where a `name=value` pair follows, so prose
+// that names a cookie and code such as `cookie: string` stay readable. A cookie's name stays readable, and so does an
+// attribute after the first pair whose value has that attribute's own shape; anything else up to the next `;` is hidden,
+// spaces and commas included, because clients send values the grammar does not allow. The ranges join wideValueRanges',
+// so they are hidden on top of what every other rule hides and no rule reads text they changed. They cover no line break.
+// Text already redacted is read as the earlier pass left it: a value that is the marker ends there, and the words after it
+// up to the next `name=` are what that pass showed (it can have taken the header's closing quote with the value).
+//
+// `resume` is a short header that reads the next line as this text would, set when the text ends inside a header (an open
+// list, a line that can fold): the line redactor puts it in front of the next line, so it keeps no earlier text.
+const COOKIE_HEAD = /(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))(?:set-)?cookie2?(\\*["'])?[^\S\n]*(?::|=>)[^\S\n]*/gi;
+const COOKIE_OPENER = /[bBuU]?(\\*)(["'`])/y;
+// The first cookie of a header: opaque text up to a `;` can stand before it. A bare header has no blank before the `=`,
+// which a type annotation with a default (`cookie: string = x`) has.
+const COOKIE_START = /(?:[\w.~%+/-]*;[^\S\n]*)*(?:[^\s=;,"'`\\<>(){}/?:]+|[^\s=;,"'`\\<>(){}/?]{1,256})=(?!>)/y;
+const COOKIE_START_QUOTED = /(?:[\w.~%+/-]*;[^\S\n]*)*(?:[^\s=;,"'`\\<>(){}/?:]+|[^\s=;,"'`\\<>(){}/?]{1,256})[^\S\n]*=/y;
+const COOKIE_PAIR = /(?:[^\s=;,"'`\\<>(){}/?:]+|[^\s=;,"'`\\<>(){}/?]{1,256})[^\S\n]*=[^\S\n]*/y;
+// A flag or a fixed word ends where the word does (`HttpOnly.`, `Secure**`, `SameSite=Lax</code>`). A value of the cookie's own
+// choosing also needs punctuation to stand at the end of the words (`Domain=a.example.`), since a cookie can have that name.
+const COOKIE_ATTRIBUTE = /(?:(?:secure|httponly|partitioned|samesite(?:[^\S\n]*=[^\S\n]*(?:lax|strict|none))?|priority[^\S\n]*=[^\S\n]*(?:low|medium|high))(?![\w-]|[^\S\n]*=)|(?:max-age[^\S\n]*=[^\S\n]*-?\d{1,20}|domain[^\S\n]*=[^\S\n]*(?:localhost|\.?[a-z0-9-]+(?:\.[a-z0-9-]+)+)|path[^\S\n]*=[^\S\n]*\/[^\s;,"'`\\]*|expires[^\S\n]*=[^\S\n]*(?:0|-1|[a-z]{3,9}, \d{1,2}[ -][a-z]{3}[ -]\d{2,4} \d\d:\d\d:\d\d gmt))(?=[.:!|*/]{0,8}(?:[\s;,"'`\\)\]}<]|$)))/iy;
+const COOKIE_ATTRIBUTES = new RegExp(`(?<![\\w-])${COOKIE_ATTRIBUTE.source}`, "gi");
+const COOKIE_VALUE_STOP = /[;`]{1,2}(?=[\s"']|$)|\\{1,8}(?=["'])/y;
+// 332-R2-1: punctuation after the marker belongs to a value only when more of one follows it: "[REDACTED]. Nothing was probed"
+// is a hidden value and the sentence Harvey wrote after it, "[REDACTED].rest" is not.
+const COOKIE_MARKER = /(?:(\\{0,8}["'])\[REDACTED\]\1|\[REDACTED\])(?![%+/~.-]*[\w=])/y;
+// What a line folded after a value ending in one `=` starts with, when that `=` is where the value was cut and not its last character.
+const COOKIE_FOLDED_PIECE = /[^\s;"'`]+[^\S\n]*(?:[;"'`\n]|$)/y;
+// A line break written as an escape, where another header, the header block's end or the string's end follows it.
+const ESCAPED_LINE_BREAK = /(?:\\+r)?\\+n(?=[A-Za-z0-9-]+:|\\|["'`]|\s*$)/y;
+const FOLDED_HEADER = /[^\S\n]+[\w-]+:\s/y;
+const COOKIE_QUOTE_DEPTH = 8;
+interface CookieClose { quote: string; depth: number }
+type CookieRead = "value" | "attribute" | "marker";
+function cookieHeaderRanges(text: string): { ranges: [number, number][]; resume?: string } {
+  const ranges: [number, number][] = [];
+  let resume: string | undefined;
+  if (!/cookie/i.test(text)) return { ranges };
+  const next = forwardSearch(text);
+  const matchAt = (pattern: RegExp, at: number): RegExpExecArray | null => {
+    pattern.lastIndex = at;
+    return pattern.exec(text);
+  };
+  const blank = (at: number): boolean => at < text.length && /[^\S\n]/.test(text[at]!);
+  // Where the quote `close` names (behind at most its own number of backslashes) next stands, or the end of the line.
+  const closeFrom = (from: number, end: number, close: CookieClose | undefined, breaks: boolean): number => {
+    let at = from;
+    while (at < end && text[at] !== "\n") {
+      let run = at;
+      while (text[run] === "\\") run++;
+      if (close !== undefined && text[run] === close.quote && run - at <= close.depth) return at;
+      if (run > at && breaks && matchAt(ESCAPED_LINE_BREAK, at)) return at;
+      at = run > at && text[run] === "\n" ? run : run + 1;
+    }
+    return Math.min(at, end);
+  };
+  // Where a header read from `from` ends, found once for all the headers it holds (one can stop early and the next follow it).
+  const ends = new Map<string, { from: number; at: number }>();
+  const headerEnd = (from: number, close: CookieClose | undefined): number => {
+    const key = close ? `${close.depth}${close.quote}` : "";
+    const last = ends.get(key);
+    if (last !== undefined && from >= last.from && from <= last.at) return last.at;
+    const at = closeFrom(from, text.length, close, true);
+    ends.set(key, { from, at });
+    return at;
+  };
+  // Where a value's hidden text starts and ends, and where the text after it is read: a value written whole in quotes keeps them.
+  const valueAt = (from: number, end: number): { from: number; to: number; resume: number } => {
+    const opener = matchAt(COOKIE_OPENER, from);
+    const depth = opener?.[1]!.length ?? 0;
+    const inside = COOKIE_OPENER.lastIndex;
+    const inner = opener !== null && opener[2] !== "`" && depth <= COOKIE_QUOTE_DEPTH ? closeFrom(inside, end, { quote: opener[2]!, depth }, false) : end;
+    let to = Math.min(end, next(";", inner < end ? inner : from));
+    const resume = to;
+    while (to > from && /\s/.test(text[to - 1]!)) to--;
+    return inner < end && /^\\*["']$/.test(text.slice(inner, Math.min(to, inner + COOKIE_QUOTE_DEPTH + 2))) ? { from: inside, to: inner, resume } : { from, to, resume };
+  };
+  // Hides the cookies between `from` and `end`, one line of a header, and says what was read last. The header ends early, at
+  // `stopped`, where a child's joined output goes on after cookies an earlier pass hid (childOutputExcerpt's ` | `).
+  let stopped = -1;
+  // Whether the last pair read has nothing after its `=`.
+  let emptyValue = false;
+  const read = (from: number, end: number, first: boolean, before: CookieRead): CookieRead => {
+    let at = from;
+    let last = before;
+    let start = first;
+    let redacted = before === "marker";
+    emptyValue = false;
+    while (at < end) {
+      if (redacted && text.startsWith(" | ", at)) { stopped = at; return last; }
+      if (/[\s;,]/.test(text[at]!)) { at++; continue; }
+      if (!start && matchAt(COOKIE_ATTRIBUTE, at) && COOKIE_ATTRIBUTE.lastIndex <= end) {
+        at = COOKIE_ATTRIBUTE.lastIndex;
+        last = "attribute";
+        continue;
+      }
+      if (matchAt(COOKIE_PAIR, at) !== null && COOKIE_PAIR.lastIndex <= end) {
+        const name = at;
+        start = false;
+        redacted = matchAt(COOKIE_MARKER, COOKIE_PAIR.lastIndex) !== null;
+        if (redacted) {
+          at = COOKIE_MARKER.lastIndex;
+          last = "marker";
+          continue;
+        }
+        const value = valueAt(COOKIE_PAIR.lastIndex, end);
+        last = "value";
+        at = Math.max(at + 1, value.resume);
+        emptyValue = value.to <= value.from;
+        // 332-S2-1: only `=` after the first `=` is the padding of a value written with no name, so the whole run is the value.
+        if (/^=+(?!\S)/.test(text.slice(value.from, value.to))) {
+          ranges.push([name, value.to]);
+          continue;
+        }
+        if (value.to <= value.from || /^\$\{[^}"'`]*\}$/.test(text.slice(value.from, value.to))) continue;
+        // Main's credential-word rule takes a `;`, a closing backtick or an escaped quote's backslashes with a value; taken here too for such a
+        // name, a second pass finds nothing more to take.
+        const extra = value.to === value.resume ? matchAt(COOKIE_VALUE_STOP, value.to)?.[0].length ?? 0 : 0;
+        const taken = extra > 0 && mainCredentialRanges(`${text.slice(name, COOKIE_PAIR.lastIndex)}[REDACTED];`).length > 0;
+        ranges.push([value.from, value.to + (taken ? extra : 0)]);
+        continue;
+      }
+      if (last === "marker") {
+        while (at < end && !/\s/.test(text[at]!)) at++;
+        continue;
+      }
+      let to = Math.min(end, next(";", at));
+      const resumeAt = to;
+      // Words after an attribute (`HttpOnly. Add SameSite=Lax`) are prose unless another `name=value` is among them; with no attribute before them they are the rest of a value.
+      const shown = (start && to < end) || (last === "attribute" && !text.slice(at, to).replace(COOKIE_ATTRIBUTES, "").includes("="));
+      while (to > at && /\s/.test(text[to - 1]!)) to--;
+      if (!shown) ranges.push([at, to]);
+      at = Math.max(at + 1, resumeAt);
+    }
+    return last;
+  };
+  const lastLineEnd = (at: number): boolean => at >= text.length || (text[at] === "\n" && at === text.length - 1);
+  // A header's text from `from`, and the lines folded under it: an indented line that starts with `;`, or one that starts with
+  // a cookie or an attribute after a line that ends in `;`, `,` or `=`, or one after a line cut right after its `=`, unless it
+  // is a header of its own. Any other indented line (a statement under a comment, a stack frame) is not the header's (332-R2-2).
+  const readFolded = (from: number, close: CookieClose | undefined): number => {
+    let at = from;
+    let first = true;
+    let state: CookieRead = "value";
+    for (;;) {
+      const end = headerEnd(at, close);
+      stopped = -1;
+      state = read(at, end, first, state);
+      if (stopped >= 0) return stopped;
+      if (end < text.length && text[end] !== "\n") return end;
+      let tail = end;
+      while (tail > at && /\s/.test(text[tail - 1]!)) tail--;
+      const last = text[tail - 1]!;
+      const open = /[;,=]/.test(last);
+      const cut = last === "=" && state === "value";
+      const padded = cut && !emptyValue && text[tail - 2] === "=";
+      if (lastLineEnd(end)) {
+        resume = `${close ? "\\".repeat(close.depth) + close.quote : ""}Set-Cookie: x=${cut && emptyValue ? "" : `${state === "marker" ? "[REDACTED]" : "y"}${state === "attribute" ? "; Secure" : ""}${padded ? "==" : cut ? "=" : open ? last.replace("=", ",") : ""}`}`;
+        return end;
+      }
+      let line = end + 1;
+      if (!blank(line) || matchAt(FOLDED_HEADER, line)) return end;
+      while (blank(line)) line++;
+      const valueGoesOn = cut && !padded && (emptyValue || matchAt(COOKIE_FOLDED_PIECE, line) !== null);
+      if (!valueGoesOn && text[line] !== ";" && !(open && (matchAt(close ? COOKIE_START_QUOTED : COOKIE_START, line) || matchAt(COOKIE_ATTRIBUTE, line)))) return end;
+      // A value cut right after its `=` goes on with the folded line's first piece.
+      if (valueGoesOn && matchAt(COOKIE_MARKER, line)) {
+        line = COOKIE_MARKER.lastIndex;
+        state = "marker";
+      } else if (valueGoesOn) {
+        const value = valueAt(line, headerEnd(line, close));
+        if (value.to > value.from) ranges.push([value.from, value.to]);
+        line = value.resume;
+      }
+      first = false;
+      at = line;
+    }
+  };
+  // Whether `at` is inside a double-quoted string of its line; `at` never decreases between calls.
+  let seen = 0;
+  let inside = false;
+  const insideString = (at: number): boolean => {
+    for (; seen < at; seen++) {
+      if (text[seen] === "\n") inside = false;
+      else if (text[seen] === "\\" && text[seen + 1] !== "\n") seen++;
+      else if (text[seen] === '"') inside = !inside;
+    }
+    return inside;
+  };
+  COOKIE_HEAD.lastIndex = 0;
+  for (let head = COOKIE_HEAD.exec(text); head; head = COOKIE_HEAD.exec(text)) {
+    let at = COOKIE_HEAD.lastIndex;
+    const past = (to: number): void => { COOKIE_HEAD.lastIndex = Math.max(COOKIE_HEAD.lastIndex, to); };
+    const list = text[at] === "[";
+    if (list) at++;
+    // The value can start on the next line: a list written one item a line, a long string, a folded header.
+    if (list) while (at < text.length && /\s/.test(text[at]!)) at++;
+    else if (text[at] === "\n" && blank(at + 1)) { at++; while (blank(at)) at++; }
+    if (lastLineEnd(at)) { resume = list ? "Set-Cookie: [" : "Set-Cookie:"; continue; }
+    let opener = matchAt(COOKIE_OPENER, at);
+    if (opener !== null) {
+      while (opener !== null) {
+        const from = COOKIE_OPENER.lastIndex;
+        const close = { quote: opener[2]!, depth: opener[1]!.length };
+        const end = matchAt(COOKIE_START_QUOTED, from) ? readFolded(from, close) : headerEnd(from, close);
+        past(end);
+        opener = null;
+        if (!list || end >= text.length || text[end] === "\n") break;
+        at = end;
+        while (text[at] === "\\") at++;
+        at++;
+        while (at < text.length && /[\s,]/.test(text[at]!)) at++;
+        if (at >= text.length) resume = "Set-Cookie: [";
+        else opener = matchAt(COOKIE_OPENER, at);
+      }
+      continue;
+    }
+    if (!matchAt(COOKIE_START, at)) continue;
+    // A header written whole in quotes ends at that quote; one further into a double-quoted string, at the string's.
+    const quote = head[1] === undefined ? /["'`]/.exec(text[head.index - 1] ?? "")?.[0] : undefined;
+    let depth = 0;
+    if (quote !== undefined) while (text[head.index - 2 - depth] === "\\") depth++;
+    const close = quote !== undefined ? { quote, depth } : insideString(at) ? { quote: '"', depth: 0 } : undefined;
+    past(readFolded(at, close));
+  }
+  return { ranges, resume };
+}
+
 // GitLab #2756, 31-S1-1: this change's ranges, read on the original text and hidden once on top of an output the rules
 // before it rendered from that same text, never handed to a pass that reads text (a run a pass hides by value must still
 // occur in the text it reads). Off where the quoted pass is off, as main's rules run there.
-const wideRangesOn = (text: string): [number, number][] => (quotedPass.read ? wideValueRanges(text) : []);
+const wideRangesOn = (text: string): [number, number][] => (quotedPass.read ? withCookies(text) : []);
 const withWideHidden = (rendered: string, text: string): string => withExtraHidden(rendered, text, wideRangesOn(text), true);
 
 // Whether a credential word's value is hidden. `before` is the character in front of the word, `first` the value's
@@ -2669,7 +2973,11 @@ export function redactSecretsTail(text: string, lines: number, configuredSecrets
   const view = withoutInvisible(window);
   const stripped = view ? rangesOfStripped(view, withExtraHidden(redactCarrying(view.text, withStrippedHeld(configuredSecrets), carried), view.text, wideRangesOn(view.text))) : [];
   if (!stripped) return UNPLACED_TAIL_WITHHELD;
-  return lastLines(withExtraHidden(shown, window, [...wideRangesOn(window), ...stripped].map(([from, to]): [number, number] => [Math.max(from, replay.length), to]), true));
+  // GitLab #2554: the window can start inside a cookie header, so the headers are read from the lines before it too.
+  const cookiesFrom = text.lastIndexOf("\n", Math.max(0, lineStart - TAIL_LOOKBACK)) + 1;
+  const cookies = quotedPass.read ? cookieHeaderRanges(text.slice(cookiesFrom)).ranges
+    .map(([from, to]): [number, number] => [from + cookiesFrom - start + replay.length, to + cookiesFrom - start + replay.length]) : [];
+  return lastLines(withExtraHidden(shown, window, [...wideRangesOn(window), ...cookies, ...stripped].map(([from, to]): [number, number] => [Math.max(from, replay.length), to]), true));
 }
 
 // The distinct after-pass values of `prefix`; "cover" once their length passes COVER_BUDGET (the cover would hide the
@@ -2939,14 +3247,20 @@ export function createBoundedLineRedactor(options: {
   // line redactor reads a heredoc body as main does. Read on the physical line alone, which ends `raw` (a held label can put
   // earlier lines before it), so no range crosses a line break (31-R1-2).
   let wideLineBefore = "";
+  // GitLab #2554: the header that reads this line, when the line before it ended inside a cookie header.
+  let cookieLineBefore = "";
   const wideLineRanges = (raw: string, line: string): [number, number][] => {
     const offset = raw.length - line.length;
     const content = line.endsWith("\n") ? line.slice(0, -1) : line;
-    const before = wideLineBefore;
-    wideLineBefore = `${content}\n`;
-    return wideValueRanges(before + content)
+    const onLine = (before: string, ranges: readonly [number, number][]): [number, number][] => ranges
       .map(([from, to]): [number, number] => [offset + Math.max(0, from - before.length), offset + Math.min(content.length, to - before.length)])
       .filter(([from, to]) => to > from);
+    const before = wideLineBefore;
+    wideLineBefore = `${content}\n`;
+    const cookieBefore = cookieLineBefore;
+    const cookies = cookieHeaderRanges(`${cookieBefore}${content}\n`);
+    cookieLineBefore = cookies.resume === undefined ? "" : `${cookies.resume}\n`;
+    return [...onLine(before, withCookies(before + content)), ...onLine(cookieBefore, cookies.ranges)];
   };
   let mayCarry = false;
   let mayCarryKeep = "";
