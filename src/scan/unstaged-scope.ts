@@ -122,7 +122,7 @@ function unstagedMechanicalScan(links: readonly string[], overBudget: { logical:
     notAssessed: {
       reason,
       needs: "remove the directory-link loop M1-LOOP-00 names (delete one of its links, or point it outside the loop), then rerun the scan",
-      m5Note: `In this run only the graded dead-code checks read these files, in place. The checks for lower-confidence findings (exception flow, type escapes, hard-coded deployment values, unused CSS and other languages) did not run, because the main scan did not run: ${count} in the target form a loop; ${all}. Listing no such finding does not mean there is none.`,
+      m5Note: `In this run only the graded dead-code checks read these files, in place. The checks for lower-confidence findings (exception flow, type escapes, hard-coded deployment values, unused CSS and other languages) did not run, because the main scan did not run (${count} in the target form a loop; ${all}). Listing no such finding does not mean there is none.`,
       m6Reason: `The M6 indicators run inside the mechanical scan, which did not run: ${count} in the target form a loop (${shown}). ${all}.`,
       ...(inPlace ? { inPlace } : {}),
     },
