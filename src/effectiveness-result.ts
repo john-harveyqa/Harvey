@@ -62,7 +62,8 @@ import { HEURISTIC_CORPUS, measureHeuristicPrecision } from "./scan/heuristic-pr
 import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
 import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./m7-capacity-corpus.js";
 import { scoreM9Corpus } from "./scan/m9-corpus.js";
-import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM8SuiteAbsenceCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
+import { scoreM8SuiteAbsenceCorpus } from "./m8-suite-absence-corpus.js";
+import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
 import { SEMANTIC_CORPUS } from "./scan/semantic-corpus.js";
 import { describeCadence, jobExecutedLines, jobStartProblem, loadGateInputs, SCORED_GATES, type Cadence, type ScoredGate, plainCadence } from "./scored-gates.js";
