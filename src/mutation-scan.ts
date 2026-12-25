@@ -818,7 +818,7 @@ function scriptNamesTestFiles(script: string): boolean {
 }
 
 /** What, beside the file names the census reads, may tell a test runner which files are tests (GitLab #3612). */
-export interface TestSelection {
+interface TestSelection {
   namedBy: string[];
   choosesFiles: boolean;
 }
@@ -848,8 +848,8 @@ export function testSelection(pkg: PackageJsonForTestDetection | undefined, root
 }
 
 /**
- * GitLab #3612: why a "no automated test suite" verdict cannot be given. With nothing counted, any runner configuration
- * may collect files the census does not name as tests; with only a placeholder counted, one that chooses files may.
+ * GitLab #3612: the reason to report a gap in place of "no automated test suite". With nothing counted, any runner
+ * configuration may collect files the census does not name as tests; with a lone placeholder, one that chooses files may.
  */
 export function testSelectionGapReason(selection: TestSelection, testFiles: readonly { path: string; text: string }[]): string | undefined {
   const lonePlaceholder = testFiles.length === 1 && isPlaceholderSpec(testFiles[0]!.text).placeholder;
