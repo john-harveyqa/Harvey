@@ -4489,6 +4489,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
   const reviewedTables = (text: string): string[] =>
     [...text.matchAll(TABLE_DECLARATION)].flatMap(([, name, type = ""]) => (name!.startsWith("REVIEWED") ? [name!] : /\b(?:reason|why|runs)\s*:/.test(type) && CHILD_PRIMITIVE.test(text) ? [name!] : []));
   const NOT_AN_EXEMPTION: Record<string, string> = {
+    "src/gitlab-read-sites.test.ts": "LISTED names the src lines that mention glab or a GitLab REST root and need no retry of their own: a rate-limit availability check; every child process is held by src/secret-spawn-guard.test.ts",
     "src/acceptance-workflow-contract.test.ts": "pins the workflow files; every workflow it pins is High by path (.github/**), and its REVIEWED tables only describe them",
     "src/pnpm-lockfile-readers.test.ts": "REVIEWED excuses named YAML parses from the check that a pnpm lockfile is parsed through the shared document splitter: a parsing check, whose rows approve no quote of source text and no child process, git, psql, scanner, package-manager or Python call",
     "src/scan/curated-range-gaps.test.ts": "REVIEWED_EXCEPTIONS names published releases a curated advisory range is excused from matching: a detection check, with no spawn, launch or redaction guard involved",

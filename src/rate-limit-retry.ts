@@ -11,7 +11,6 @@
 // stand-in: `glab api` ends on the first 429, prints the response headers (Retry-After among them) only with
 // `--include`, and sends a second request (`POST /api/v4/usage_data/track_event`) unless GLAB_SEND_TELEMETRY is false.
 import { execFileSync } from "node:child_process";
-import type { GlabResult } from "./acceptance-gitlab.js";
 
 export const RATE_LIMIT_WAITS_SECONDS: readonly number[] = [1, 2, 4, 8, 16, 32, 64];
 /** A Retry-After beyond this is not waited for: the run fails loudly instead of sitting for minutes. */
@@ -95,10 +94,17 @@ export async function retryOnRateLimitAsync<T>(read: () => Promise<T>, what: str
 /** A blocking sleep for the CLIs, which read GitLab synchronously. */
 export const blockingSleep = (seconds: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000); };
 
+/** One `glab api <path>` call as it ended: the body on stdout, without the response headers. */
+export interface GlabResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
 /** The spacing of a paced reader: at most 60 requests a minute, which leaves 40 of the account's 100 to others. */
 export const PACE_SECONDS = 1;
 
-export interface GlabReaderOptions {
+interface GlabReaderOptions {
   /** The least time between the starts of two requests. Zero, the default, does not pace. */
   paceSeconds?: number;
   cwd?: string;
