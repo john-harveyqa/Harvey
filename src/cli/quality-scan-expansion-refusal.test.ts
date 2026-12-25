@@ -262,14 +262,14 @@ describe("the M5 examined count is the scopes knip completed over product source
     expect(got.documentRow.status).toBe("partial");
     expect(got.row.detail).toContain("examined 1 workspace scopes analysed by knip");
     expect(got.titles).toContain("Unused file: apps/a/src/orphan.ts");
-  }, 60_000);
+  });
 
   it("reads M5 not assessed on a manifest and no source, in the assembled document too", async () => {
     const got = await assessed({ "package.json": manifest("m5-3595") });
     expect([got.row.status, got.documentRow.status]).toEqual(["requires-live-run", "requires-live-run"]);
     expect(got.documentRow.reason).toContain("no JavaScript or TypeScript source for knip");
     expect(got.documentRow.reason).toContain("[MEASURED; falsifier: pnpm detect-static");
-  }, 60_000);
+  });
 
   // quality-scan reads no file here and the source tier reads the generated one, so M5 is that tier alone.
   it("reads M5 as its source tier on a manifest and only a generated source file", async () => {
@@ -279,7 +279,7 @@ describe("the M5 examined count is the scopes knip completed over product source
     expect(got.row.detail).not.toContain("workspace scopes analysed");
     expect(got.documentRow.reason).toContain("no eligible JavaScript/TypeScript product sources");
     expect(got.documentRow.reason).toMatch(/\[MEASURED; falsifier: .*--counts-out.*knipScopes/);
-  }, 60_000);
+  });
 
   // A scope knip reported on without completing is not counted, and its dead-code rows are still delivered.
   it.skipIf(process.getuid?.() === 0)("keeps the dead-code rows of a single package whose one scope did not complete", async () => {
@@ -289,7 +289,7 @@ describe("the M5 examined count is the scopes knip completed over product source
     expect(got.row.reason).toContain("no knip scope is counted as examined");
     expect(got.row.reason).toContain("the audit could not read this file");
     expect(got.titles).toContain("Unused file: src/orphan.ts");
-  }, 60_000);
+  });
 
   it.each([
     ["a complete monorepo", MONOREPO, 2],
@@ -298,7 +298,7 @@ describe("the M5 examined count is the scopes knip completed over product source
     const got = await assessed(tree);
     expect(got.row.detail).toContain(`examined ${scopes} workspace scopes analysed by knip`);
     expect(got.titles.filter((title) => title.startsWith("Unused file"))).toHaveLength(scopes);
-  }, 60_000);
+  });
 });
 
 describe("terminal control characters in project-supplied text are removed from operator log lines", () => {
