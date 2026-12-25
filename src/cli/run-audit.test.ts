@@ -1091,14 +1091,16 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(alone.code, alone.out).toBe(2);
     expect(alone.out).toContain("--test-cmd requires --stub-check");
     expect(existsSync(calls)).toBe(false);
-    // The retained receipt of the child keeps its arguments: a credential typed into the test command is not among them.
+    // The retained receipt of the child keeps its arguments: a credential typed into the test command is not among them,
+    // and neither is a value the run holds that no pattern recognises.
     const key = ["made", "up", "key", "4417"].join("");
+    const held = ["marigold", "lantern"].join("");
     const bundle = join(base, "stub-check-bundle");
-    const retained = await runCapturing([dir, "--stub-check", "--test-cmd", `env API_KEY=${key} npm test`, "--findings-out", join(base, "stub-check-findings.json"), "--retain-artifacts", bundle], env);
+    const retained = await runCapturing([dir, "--stub-check", "--test-cmd", `env API_KEY=${key} FOO=${held} npm test`, "--findings-out", join(base, "stub-check-findings.json"), "--retain-artifacts", bundle], { ...env, ACME_DB_PASSWORD: held });
     expect(retained.code, retained.out).not.toBe(2);
     const kept = readRecursiveSafe(bundle).map((path) => join(bundle, path)).filter((path) => statSafe(path)?.isFile()).map((path) => readFileSync(path, "utf8"));
     expect(kept.filter((text) => text.includes("--stub-check")).length).toBeGreaterThan(0);
-    expect(kept.filter((text) => text.includes(key))).toEqual([]);
+    expect(kept.filter((text) => text.includes(key) || text.includes(held))).toEqual([]);
   }, CASE_TIMEOUT_MS * 2);
 
   // GitLab #1910 criterion 3: a graded run and a grant to start a new one contradict each other.

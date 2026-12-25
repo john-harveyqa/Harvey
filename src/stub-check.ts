@@ -172,10 +172,9 @@ interface SourceIndex {
 function indexOf(sf: ts.SourceFile): SourceIndex {
   const index: SourceIndex = { names: new Map(), exportsRoots: [], thisWrites: [], moduleHandedOn: false };
   const compares = new Set([ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]);
-  const thisWrites: ts.PropertyAccessExpression[] = [];
   walk(sf, (node) => {
     if (isExportsRoot(node)) index.exportsRoots.push(node);
-    if (ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword && isAssigned(node) && !ts.findAncestor(node, ts.isClassLike)) thisWrites.push(node);
+    if (ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword && isAssigned(node) && !ts.findAncestor(node, ts.isClassLike)) index.thisWrites.push(node.name.text);
     if (!ts.isIdentifier(node)) return;
     const uses = index.names.get(node.text);
     if (uses) uses.push(node);
@@ -185,7 +184,6 @@ function indexOf(sf: ts.SourceFile): SourceIndex {
     const named = (ts.isPropertyAccessExpression(parent) && (parent.expression === node || parent.name === node)) || (ts.isPropertyAssignment(parent) && parent.name === node);
     index.moduleHandedOn ||= !named && !ts.isTypeOfExpression(parent) && !(ts.isBinaryExpression(parent) && compares.has(parent.operatorToken.kind));
   });
-  index.thisWrites = thisWrites.filter((write) => !inConstructor(write, index.names)).map((write) => write.name.text);
   return index;
 }
 
@@ -208,15 +206,6 @@ function topBindingTest(sf: ts.SourceFile): (use: ts.Identifier) => boolean {
     const symbol = ts.isShorthandPropertyAssignment(use.parent) ? checker.getShorthandAssignmentValueSymbol(use.parent) : checker.getSymbolAtLocation(use);
     return symbol?.declarations?.some(topLevel) ?? true;
   };
-}
-
-// Whether `this` in this place belongs to a function the file constructs, so it is not the exports object.
-function inConstructor(node: ts.Node, names: Map<string, ts.Identifier[]>): boolean {
-  const fn = ts.findAncestor(node, (up) => ts.isFunctionLike(up) && !ts.isArrowFunction(up));
-  if (!fn || !(ts.isFunctionDeclaration(fn) || ts.isFunctionExpression(fn))) return false;
-  const name = fn.name?.text ?? (ts.isVariableDeclaration(fn.parent) && ts.isIdentifier(fn.parent.name) ? fn.parent.name.text : undefined);
-  if (name === undefined) return false;
-  return /^\p{Lu}/u.test(name) || (names.get(name) ?? []).some((use) => (ts.isNewExpression(use.parent) && use.parent.expression === use) || (ts.isPropertyAccessExpression(use.parent) && use.parent.expression === use && use.parent.name.text === "prototype"));
 }
 
 // How often each name is declared by a top-level function or variable.

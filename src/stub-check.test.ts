@@ -517,8 +517,6 @@ describe("covered files the stub check does not read in full", () => {
     ["a local of the export's name written inside it", "export function total(items) { let total = 0; for (const i of items) total += i; return total; }"],
     ["a local of the export's name written in another function", "export const ok = () => 1;\nfunction other() { let ok; ok = 2; return ok; }"],
     ["a parameter of the export's name written in a callback", "function ok() {}\n[1].map((ok) => (ok = 2)); module.exports = { ok }"],
-    ["a property of the export's name set by a constructor", "function Box() { this.size = 0; }\nexports.size = () => 1; new Box()"],
-    ["a property of the export's name set by a function the file constructs", "function box() { this.size = 0; }\nexports.size = () => 1; new box()"],
     ["a function export also handed to a caller", "function ok() {}\nregister(ok); module.exports = ok"],
   ])("reads %s in full", async (_shape, source) => {
     const { runs, unchecked } = await check(source);
@@ -533,6 +531,12 @@ describe("covered files the stub check does not read in full", () => {
     );
     expect(runs.map((r) => `${r.file} ${r.exportName}`)).toEqual(["src/s0.js run", "src/s0.js stop", "src/s1.js module.exports"]);
     expect(unchecked).toEqual([]);
+  });
+
+  it("does not stub a method that a capitalised sibling replaces through this", async () => {
+    const { runs, unchecked } = await check("const api = { run() { return 1; }, Init };\nfunction Init() { this.run = function () { return 2; }; }\nmodule.exports = api;");
+    expect(runs.map((r) => r.exportName)).toEqual(["Init"]);
+    expect(unchecked).toEqual([{ file: "src/s0.js", stubbed: 1 }]);
   });
 
   it("reads a very long expression, and checks the other files", async () => {

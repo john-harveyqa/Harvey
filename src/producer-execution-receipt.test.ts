@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import {
   assertCommandExecutionReceipt,
@@ -97,6 +97,28 @@ describe("ProducerExecutionReceipt", () => {
 });
 
 describe("CommandExecutionReceipt", () => {
+  it("redacts a value the run holds that no pattern recognises, in the argv it keeps (GitLab#3459)", () => {
+    const held = ["marigold", "lantern"].join("");
+    vi.stubEnv("ACME_DB_PASSWORD", held);
+    const receipt = createCommandExecutionReceipt({
+      invocationId: "test-command",
+      command: { executable: process.execPath, argv: ["mutation-scan", "--test-cmd", `env FOO=${held} vitest run`], cwd: process.cwd() },
+      target: { identity: "fixture", value: "fixture" },
+      toolchain: [{ name: "node", version: process.version }],
+      configuration: { identity: "fixture", value: "fixture" },
+      startedAt: "2026-09-25T00:00:00.000Z",
+      finishedAt: "2026-09-25T00:00:01.000Z",
+      outcome: { state: "exited", exitCode: 0, signal: null },
+      timeoutPolicy: { timeoutMs: null, killSignal: "SIGTERM" },
+      cancellationPolicy: "pre-start-only",
+      stdout: "",
+      stderr: "",
+    });
+    vi.unstubAllEnvs();
+    expect(receipt.command.argv[2]).not.toContain(held);
+    expect(receipt.command.argv[2]).toContain("vitest run");
+  });
+
   it("redacts a credential inside an argument that is a whole command line, in the argv it keeps (GitLab#3459)", () => {
     const key = ["made", "up", "key", "4417"].join("");
     const receipt = createCommandExecutionReceipt({
