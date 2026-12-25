@@ -134,7 +134,7 @@ describe("runGate — a fix is not closed until the re-audit stops detecting it"
     const prior = await runGate([priorFinding], dir, {
       rerun: () => cleanRun(), sources: [], caseSensitive: true,
     });
-    const equivalent = ["src\\.\\a.ts:19", join(dir, "src", "a.ts") + ":23", "alias.ts#L42"];
+    const equivalent = ["./src/./a.ts:19", join(dir, "src", "a.ts") + ":23", "alias.ts#L42"];
     for (const location of equivalent) {
       const next = await runGate([finding({ id: "F-new", location })], dir, {
         prior, rerun: () => firedRun(), sources: [], caseSensitive: true,
@@ -143,6 +143,15 @@ describe("runGate — a fix is not closed until the re-audit stops detecting it"
       expect(next.results[0]?.identity).toBe(prior.results[0]?.identity);
       expect(next.results[0]?.marker).toBe(prior.results[0]?.marker);
     }
+
+    // GitLab #1471: a backslash is part of a file name, so this is another file with no history of its own.
+    const literalName = await runGate([finding({ id: "F-new", location: "src\\a.ts:19" })], dir, {
+      prior, rerun: () => firedRun(), sources: [], caseSensitive: true,
+    });
+    expect(literalName.results[0]?.identity).not.toBe(prior.results[0]?.identity);
+    expect(literalName.results[0]?.marker).not.toBe(prior.results[0]?.marker);
+    expect(literalName.results[0]).toMatchObject({ status: "persistent" });
+    expect(literalName.results[0]?.previousStatus).toBeUndefined();
 
     const distinctCase = await runGate([finding({ location: "src/A.ts" })], dir, {
       prior: await runGate([finding({ location: "src/a.ts" })], dir, {

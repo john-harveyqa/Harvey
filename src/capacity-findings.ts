@@ -23,7 +23,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { CAPACITY_EVIDENCE_SCHEMA, capacityBudgetDirection, type CapacityNotAssessedRecord, type CapacityVerdict, type CapacityVerdictRow } from "./capacity-artifact.js";
 import { CapacityAdmissionError, CapacityContractError, admitCapacityContract, parseCapacityContract } from "./capacity-contract.js";
-import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, buildPassArtifact, passLabel, type PassArtifact, type RecordedPass } from "./audit-pass-artifact.js";
+import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, buildPassArtifact, passLabel, type PassArtifact, type RecordedPass, shownTimestamp } from "./audit-pass-artifact.js";
 import type { AbsorbedResult, Finding } from "./findings.js";
 import { credentialSecretsFromUrl, redactSecrets, routeCredentialSecrets } from "./secret-redact.js";
 import { stripTerminalControls } from "./terminal-text.js";
@@ -173,7 +173,8 @@ export function parseCapacityEvidence(value: unknown): CapacityEvidenceDocument 
 
   return {
     schema: CAPACITY_EVIDENCE_SCHEMA,
-    generatedAt,
+    // GitLab#3551: every text built from this document carries the parsed time, never the stored string.
+    generatedAt: shownTimestamp(generatedAt),
     target: { origin: text(root.contract.target.origin, "contract.target.origin"), environment: text(root.contract.target.environment, "contract.target.environment") },
     contractVersion: count(root.contract.version, "contract.version"),
     attempted: count(root.scheduler.attempted, "scheduler.attempted"),
@@ -222,7 +223,7 @@ function readBounded(path: string, name: string): Buffer {
  * raw file it names, byte for byte the one whose digest it records. A raw file that was replaced or
  * cut short after the run is a different run's evidence beside this one's verdicts, so it is refused.
  */
-export function readCapacityEvidenceDirectory(dir: string): { readonly document: CapacityEvidenceDocument; readonly evidenceSha256: string } {
+export function readCapacityEvidenceDirectory(dir: string): { readonly document: CapacityEvidenceDocument; readonly evidenceSha256: string; readonly secrets: readonly string[] } {
   const bytes = readBounded(join(dir, "evidence.json"), "evidence.json");
   let parsed: unknown;
   try {
@@ -244,7 +245,9 @@ export function readCapacityEvidenceDirectory(dir: string): { readonly document:
       return reject(`${artifact.name} is not the file evidence.json records (its size or SHA-256 digest differs), so the verdicts are not bound to the raw evidence beside them`);
     }
   }
-  return { document, evidenceSha256: createHash("sha256").update(bytes).digest("hex") };
+  // GitLab#3551 (333-S1-1): the values to hide are read from the file as written. The document drops or rewrites text
+  // (the time, a route's own fields), and a credential written there can stand bare in a text that is delivered.
+  return { document, evidenceSha256: createHash("sha256").update(bytes).digest("hex"), secrets: urlSecrets(parsed) };
 }
 
 interface MetricText {
@@ -401,7 +404,7 @@ interface CapacityConversionCounts {
  *   a within-budget row is listed on the scope row (M7CAP-SCOPE-00) and declared there with the
  *     `within-budget` disposition, which the report's raw occurrence accounting names as such.
  */
-export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evidenceSha256: string): { readonly findings: Finding[]; readonly counts: CapacityConversionCounts } {
+export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evidenceSha256: string, sourceSecrets: readonly string[]): { readonly findings: Finding[]; readonly counts: CapacityConversionCounts } {
   const received = document.verdicts.length + document.notAssessed.length;
   const intake = (fromResult: boolean): Finding["intake"] => ({ producer: INTAKE_PRODUCER, batch: evidenceSha256, received, fromResult });
   const origin = clean(document.target.origin);
@@ -513,7 +516,7 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
   // The same recount the conservation ledger makes at assembly, made here so a converter that loses a row fails where it lost it.
   const carried = findings.reduce((sum, finding) => sum + (finding.intake?.fromResult ? 1 : 0) + (finding.absorbed?.length ?? 0), 0);
   if (carried !== received) throw new Error(`capacity conversion accounts for ${carried} of ${received} verdict rows and not-assessed records`);
-  const secrets = urlSecrets(document);
+  const secrets = [...new Set([...sourceSecrets, ...urlSecrets(document)])];
   return {
     findings: findings.map((finding) => redactFinding(finding, secrets)),
     counts: { received, verdictRows: document.verdicts.length, notAssessedRecords: document.notAssessed.length, overBudget: over.length, withinBudget: within.length, notAssessedRows: unassessed.length, disclosures: disclosures.length },
@@ -576,9 +579,9 @@ function refuseOutOfWindow(measuredAt: string, now: Date): void {
  */
 export function capacityPassFromEvidence(dir: string, target: string, now: Date): CapacityPass {
   try {
-    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(dir);
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(dir);
     refuseOutOfWindow(document.generatedAt, now);
-    const { findings, counts } = capacityEvidenceFindings(document, evidenceSha256);
+    const { findings, counts } = capacityEvidenceFindings(document, evidenceSha256, secrets);
     const summary = `evidence ${evidenceSha256.slice(0, 12)} measured ${document.generatedAt}: ${counts.verdictRows} measurement(s), ${counts.overBudget} over budget, ${counts.withinBudget} within budget, ${counts.notAssessedRows} not assessed`;
     return { artifact: buildPassArtifact({ module: "M7", target, pass: CAPACITY_PASS, generatedAt: now.toISOString(), summary, findings }), measured: true, counts };
   } catch (error) {

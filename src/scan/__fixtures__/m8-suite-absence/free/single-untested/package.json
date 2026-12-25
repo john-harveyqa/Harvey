@@ -1,0 +1,9 @@
+{
+  "name": "orders-api",
+  "scripts": {
+    "start": "node src/pay.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}

@@ -175,6 +175,36 @@ describe("bound audit replay", () => {
     expect(() => duplicate.write()).toThrow(/repeats command invocation same-id/);
   });
 
+  // GitLab#3545: Date.parse accepts a bracketed remark and control characters beside a date; neither may reach a client.
+  it("delivers only the parsed time of a stored receipt, never the text beside it", async () => {
+    const f = fixture();
+    const stored = (at: number) => `${new Date(at).toUTCString()} (/srv/clients/zq-private\u0007)`;
+    const iso = (at: number) => new Date(Date.parse(stored(at))).toISOString();
+    for (const pass of f.passes) pass.generatedAt = stored(f.now - 2000);
+    const older = { ...f.passes[0]!, generatedAt: stored(f.now - 60_000) };
+    f.passes[0]!.supersedes = [{ producer: older.producer.name, generatedAt: older.generatedAt }];
+    f.passes.push(older);
+    // A single-surface receipt is rebuilt into a row that names the receipt and its time.
+    f.scopes[1]!.wholeModule = false;
+    f.write();
+    const out = (name: string) => join(f.root, name);
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: out("d.json"), sarifOut: out("d.sarif"), htmlOut: out("d.html"), conservationOut: out("d.ledger.json") });
+    for (const name of ["d.json", "d.sarif", "d.html", "d.ledger.json"]) expect(readFileSync(out(name), "utf8"), name).not.toContain("zq-private");
+    const doc = JSON.parse(readFileSync(out("d.json"), "utf8"));
+    expect(JSON.stringify(doc.coverage)).toContain(`producer M2@test-v1; ${iso(f.now - 2000)}]`);
+    expect(doc.auditEvidence.current[0].generatedAt).toBe(iso(f.now - 2000));
+    expect(doc.auditEvidence.current[0].supersedes).toEqual([{ producer: "M1", generatedAt: iso(f.now - 60_000) }]);
+    expect(doc.auditEvidence.history[0].receipt.generatedAt).toBe(iso(f.now - 60_000));
+    expect(readFileSync(out("d.html"), "utf8")).toContain(`${iso(f.now - 2000)}<br>M2@test-v1`);
+  });
+
+  it("names only the parsed time when a stored receipt time is out of the freshness window", () => {
+    const f = fixture();
+    const stored = `${new Date(f.now - 31 * 24 * 60 * 60 * 1000).toUTCString()} (/srv/clients/zq-private)`;
+    f.passes[0]!.generatedAt = stored;
+    expect(f.write).toThrow(`Stale or invalid evidence timestamp ${new Date(Date.parse(stored)).toISOString()}; record a fresh pass`);
+  });
+
   it("conserves fresh producer findings and explicit scopes without invoking any runner", async () => {
     const f = fixture();
     const env = { connected: false, dynamic: false, llm: false };

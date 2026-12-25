@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Ajv } from "ajv";
 import { afterEach, describe, expect, it } from "vitest";
@@ -104,7 +104,7 @@ describe("result mapping", () => {
     const a = finding({ id: "collision", evidence: "A" });
     const b = finding({ id: "collision", evidence: "B" });
     const rows = [a, b, { ...a, id: "duplicate" }];
-    const exportKeys = (rows: Finding[]) => run(toSarif(rows, { coverage: RAN })).results.map((x: { partialFingerprints: Record<string, string> }) => x.partialFingerprints["harveyOccurrence/v2"]).sort();
+    const exportKeys = (rows: Finding[]) => run(toSarif(rows, { coverage: RAN })).results.map((x: { partialFingerprints: Record<string, string> }) => x.partialFingerprints["harveyOccurrence/v3"]).sort();
     expect(new Set(exportKeys(rows)).size).toBe(3);
     expect(exportKeys(rows)).toEqual(exportKeys(rows.reverse().map((f, i) => ({ ...f, id: `new-${i}` }))));
   });
@@ -152,7 +152,7 @@ describe("result mapping", () => {
         { baseUri: root, caseSensitive },
       )).results[0].partialFingerprints;
       const equivalent = [
-        "src/a.ts:7", "./src//a.ts:19", "src\\.\\a.ts#L42",
+        "src/a.ts:7", "./src//a.ts:19",
         join(root, "src", "a.ts") + ":88", "alias.ts:3",
       ];
       expect(new Set(equivalent.map((location) => JSON.stringify(fingerprint(location)))).size).toBe(1);
@@ -161,6 +161,62 @@ describe("result mapping", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  // GitLab #1471: version 2 read a backslash as a separator, so these two files shared one fingerprint and differed
+  // only in the occurrence counter. Each row holds both files in one export, in one of the two orders.
+  it.each([
+    ["literal first", ["src/a\\b.ts:1", "src/a/b.ts:2"]],
+    ["nested first", ["src/a/b.ts:2", "src/a\\b.ts:1"]],
+  ])("fingerprints a literal backslash filename apart from the nested path, and maps the version-2 values (%s)", (_name, locations) => {
+    const log = toSarif(locations.map((location) => finding({ location })), { coverage: RAN }, { baseUri: "/target", caseSensitive: true });
+    expect(validateSarif210(JSON.parse(JSON.stringify(log)))).toMatchObject({ valid: true, errors: [] });
+    const r = run(log);
+    const prints = r.results.map((x: { partialFingerprints: Record<string, string> }) => x.partialFingerprints);
+    for (const print of prints) expect(Object.keys(print).sort()).toEqual(["harveyOccurrence/v3", "harveySemanticIdentity/v3"]);
+    expect(prints[0]["harveySemanticIdentity/v3"]).not.toBe(prints[1]["harveySemanticIdentity/v3"]);
+    expect(prints.map((print: Record<string, string>) => print["harveyOccurrence/v3"]!.split(":")[1])).toEqual(["1", "1"]);
+    expect(r.properties.harveyIdentitySchema).toBe("semantic-occurrence/v3");
+
+    const map = r.properties.harveyIdentityMigrationMap;
+    expect(map).toMatchObject({ from: "semantic-occurrence/v2", to: "semantic-occurrence/v3" });
+    const literal = map.changed.find((row: { location: string }) => row.location.includes("\\"));
+    const nestedAt = locations.findIndex((location) => !location.includes("\\"));
+    // The literal name's version-2 value is the nested path's value, which version 3 keeps for the nested path.
+    expect(literal["harveySemanticIdentity/v2"]).toBe(prints[nestedAt]["harveySemanticIdentity/v3"]);
+    expect(literal["harveySemanticIdentity/v3"]).toBe(prints[1 - nestedAt]["harveySemanticIdentity/v3"]);
+    expect(literal["harveyOccurrence/v3"]).toBe(prints[1 - nestedAt]["harveyOccurrence/v3"]);
+    // Version 2 numbered the two as occurrences 1 and 2 of one identity, in export order.
+    const supersededOccurrence = (at: number): string => (map.changed.find((row: { location: string }) => row.location === locations[at])?.["harveyOccurrence/v2"] ?? prints[at]["harveyOccurrence/v3"]);
+    expect([0, 1].map(supersededOccurrence)).toEqual([1, 2].map((n) => `${prints[nestedAt]["harveySemanticIdentity/v3"]}:${n}`));
+  });
+
+  // The location text holds no backslash; the file the link resolves to does, and version 2 folded the resolved name.
+  it.skipIf(sep !== "/").each([true, undefined])("maps the version-2 values of a result whose link resolves to a backslash-named file (caseSensitive=%s)", (caseSensitive) => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-sarif-identity-"));
+    try {
+      mkdirSync(join(root, "src"), { recursive: true });
+      writeFileSync(join(root, "src", "a\\b.ts"), "export {}\n");
+      symlinkSync("src/a\\b.ts", join(root, "alias.ts"));
+      const locations = ["alias.ts:1", "src/a\\b.ts:1", "src/a/b.ts:1"];
+      const r = run(toSarif(locations.map((location) => finding({ location })), { coverage: RAN }, { baseUri: root, caseSensitive }));
+      const prints = r.results.map((x: { partialFingerprints: Record<string, string> }) => x.partialFingerprints);
+      // The link and the literal name are one file under version 3; the nested path is another.
+      expect(prints[0]["harveySemanticIdentity/v3"]).toBe(prints[1]["harveySemanticIdentity/v3"]);
+      expect(prints[0]["harveySemanticIdentity/v3"]).not.toBe(prints[2]["harveySemanticIdentity/v3"]);
+      const changed = r.properties.harveyIdentityMigrationMap.changed;
+      expect(changed.map((row: { location: string }) => row.location)).toEqual(locations);
+      // Version 2 gave all three the nested path's value, numbered in export order.
+      expect(changed.map((row: Record<string, string>) => row["harveyOccurrence/v2"])).toEqual([1, 2, 3].map((n) => `${prints[2]["harveySemanticIdentity/v3"]}:${n}`));
+      expect(changed.map((row: Record<string, string>) => row["harveyOccurrence/v3"])).toEqual(prints.map((print: Record<string, string>) => print["harveyOccurrence/v3"]));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("lists no changed fingerprint when no location holds a backslash", () => {
+    const r = run(toSarif([finding(), finding({ id: "F-02", location: "src/other.ts:3" }), finding({ id: "F-03", location: "(repo-wide)" })], { coverage: RAN }));
+    expect(r.properties.harveyIdentityMigrationMap.changed).toEqual([]);
   });
 
   it("ranks alerts for code scanning by carrying security-severity per rule", () => {
