@@ -25,7 +25,7 @@ import { GROWTH_SHAPES } from "./cli/secret-redact-growth-shapes-test-support.js
 // read 30 to 900 ms), which no ceiling 50 times above the readings can separate, so that class is charged in the counted rows
 // instead (string copies by length, src/secret-redact-work-growth.test.ts).
 const SIZE = 100_000;
-const CEILINGS_MS = [1_000, 1_000, 3_000, 8_000, 4_000, 4_000];
+const CEILINGS_MS = [1_000, 1_000, 3_000, 8_000, 4_000, 4_000, 4_000, 4_000, 4_000];
 
 describe("a 100 kB text of each growth shape is read within a coarse CPU-time ceiling (GitLab #2394)", () => {
   it("has a ceiling for each shape", () => {
