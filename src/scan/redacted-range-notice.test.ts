@@ -8,7 +8,8 @@ import { checkNonRegistryDependencies, checkUnpinnedDependencies } from "./suppl
 
 // The operator accepted that some real camel-case branch names print as `redacted`. The finding's own evidence says why, so the
 // findings document, the HTML and SARIF carry it.
-const NOTICE = "could not rule out that it is a credential";
+const NOTICE = 'A part shown as "redacted" is withheld because the audit could not rule out that it is a credential, so a harmless name can be hidden too.';
+const NOTICE_IN_JSON = JSON.stringify(NOTICE).slice(1, -1);
 const meta: ReportMeta = {
   client: "Acme", subtitle: "Dependency review", date: "2026-12-14", commit: "abc1234", auditor: "Harvey", confidential: false,
   overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
@@ -19,12 +20,12 @@ const source = (branch: string) => `git+https://github.com/example-org/left-pad.
 const deps = (branch: string) => [{ manifest: "package.json", name: "left-pad", range: source(branch) }];
 
 describe("the report says why a source part prints as redacted", () => {
-  it("adds one sentence to the finding when a range is redacted, naming what stays visible", () => {
+  it("adds one sentence to the finding when a range is redacted, saying why", () => {
     const [finding] = checkNonRegistryDependencies(deps(hiddenBranch));
     expect(finding!.dependencyRangeEvidence!.edges[0]).toMatchObject({ redacted: true });
     expect(finding!.evidence).toContain("#redacted");
     expect(finding!.evidence.split(NOTICE)).toHaveLength(2);
-    expect(finding!.evidence).toContain("withheld");
+    expect(finding!.evidence.endsWith(` ${NOTICE}`)).toBe(true);
     expect(finding!.evidence).toContain("left-pad@git+https://github.com/example-org/left-pad.git#redacted");
     expect(finding!.location).toBe("package.json");
     expect(finding!.evidence).not.toMatch(/GitLab|#\d/);
@@ -45,11 +46,11 @@ describe("the report says why a source part prints as redacted", () => {
       const findings = checkNonRegistryDependencies(deps(branch));
       const document = assembleEngagementDocument([{ module: "M5", status: "ran", detail: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
       expect(validateFindings(document).errors).toEqual([]);
-      expect(JSON.stringify(document.findings).includes(NOTICE)).toBe(expected);
+      expect(JSON.stringify(document.findings).includes(NOTICE_IN_JSON)).toBe(expected);
       expect(buildHtml(document).includes(esc(findings[0]!.evidence))).toBe(true);
-      expect(buildHtml(document).includes(NOTICE)).toBe(expected);
+      expect(buildHtml(document).includes(esc(NOTICE))).toBe(expected);
       const sarif = JSON.stringify(toSarif(document.findings, { coverage: [{ module: "M5", name: "Dependencies", status: "ran" }] }));
-      expect(sarif.includes(NOTICE)).toBe(expected);
+      expect(sarif.includes(NOTICE_IN_JSON)).toBe(expected);
     }
   });
 });
