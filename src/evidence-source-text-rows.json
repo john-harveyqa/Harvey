@@ -9122,9 +9122,7 @@
     ["src/scan/supply-chain.ts#metadataAssessmentFinding <- supabaseHits: node.text: col.text", "name"]
   ],
   "src/scan/corpus-baseline-schema.ts": [
-    ["src/scan/corpus-baseline-schema.ts#scorerModules <- loadCorpusBaselines: file.read: readFileSync(join(dir, name), \"utf8\") [wider walk]", "unread"],
-    ["src/scan/corpus-module-classification.ts#floorClaimingNotes <- loadCorpusBaselines: file.read: readFileSync(join(dir, name), \"utf8\") [wider walk]", "unread"],
-    ["src/scan/corpus-module-classification.ts#fpFloorViolations <- loadCorpusBaselines: file.read: readFileSync(join(dir, name), \"utf8\") [wider walk]", "unread"]
+    ["src/scan/corpus-baseline-schema.ts#scorerModules <- loadCorpusBaselines: file.read: readFileSync(join(dir, name), \"utf8\") [wider walk]", "unread"]
   ],
   "src/scan/counter-race.ts": [
     ["src/scan/common.ts#mechanicalFinding <- tableOf: node.text: arg.text", "name"],
