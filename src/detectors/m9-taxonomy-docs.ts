@@ -146,6 +146,18 @@ function literalValues(node: ts.Expression): string[] | undefined {
   return undefined;
 }
 
+/**
+ * `taxonomy: input.taxonomy` in a function whose parameter is `input` (scan/common.ts's mechanicalFinding):
+ * a copy of a taxonomy the caller wrote, not one of its own. The caller's literal is a site of its own when
+ * the caller is in the closure; the same read of anything but a parameter stays unclassified.
+ */
+function copiesParameterTaxonomy(node: ts.Expression): boolean {
+  if (!ts.isPropertyAccessExpression(node) || node.name.text !== "taxonomy" || !ts.isIdentifier(node.expression)) return false;
+  const name = node.expression.text;
+  const owner = ts.findAncestor(node, ts.isFunctionLike);
+  return owner?.parameters.some((parameter) => ts.isIdentifier(parameter.name) && parameter.name.text === name) ?? false;
+}
+
 function dynamicTaxonomy(
   path: string,
   sf: ts.SourceFile,
@@ -243,6 +255,8 @@ function buildM9TaxonomyRegistry(sources: readonly SourceText[]): M9TaxonomyRegi
         const literals = literalValues(node.initializer);
         if (literals) {
           for (const value of literals) addLiteral(value, at, emittedM9, routed, exclusions, unreadTaxonomySites);
+        } else if (copiesParameterTaxonomy(node.initializer)) {
+          // Counted where the caller wrote it.
         } else if (!ts.isTemplateExpression(node.initializer) || !dynamicTaxonomy(path, sf, node.initializer, [...mutationNouns], emittedM9, routed, exclusions)) {
           unreadTaxonomySites.push(at);
         }

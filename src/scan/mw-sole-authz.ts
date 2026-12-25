@@ -1137,7 +1137,9 @@ const printedSpec = (spec: unknown): string => typeof spec === "string" ? JSON.s
 // as it is, and anything else is stripped. The result is a fixed point of the function.
 const sharedVersionStrip = (raw: string): string => reportVersions([{ name: "next", raw, where: "package-lock.json" }])("next", raw);
 // The wordings the strip emits in place of a source's text, found by running it, not listed by hand.
-const STRIP_WORDINGS: ReadonlySet<string> = new Set(["", "ftp://example.com/x", "git@example.com:org/repo.git", "file:/abs/x", "words with spaces"].map(sharedVersionStrip));
+// Both wordings are built when first asked for: detectors/app-router.ts loads this module (GitLab #2355), and nothing here may run while it loads.
+let stripWordings: ReadonlySet<string> | undefined;
+const isStripWording = (value: string): boolean => (stripWordings ??= new Set(["", "ftp://example.com/x", "git@example.com:org/repo.git", "file:/abs/x", "words with spaces"].map(sharedVersionStrip))).has(value);
 // The one identifier rule: each pre-release and build identifier is under 20 characters, so a whole token written there
 // is never kept. Every form this function keeps (a plain release, a cut form, a value the strip helpers return) passes it.
 const PRE_RELEASE = String.raw`(?:-[\w-]{1,19}(?:\.[\w-]{1,19})*)`;
@@ -1148,12 +1150,12 @@ const CUT_NEXT_VERSION = new RegExp(`^${RELEASE_NUMBERS}(?:\\.\\d{1,9})*${PRE_RE
 // A value that reads as a release or a cut release, whatever its identifiers hold.
 const RELEASE_SHAPED = /^v?\d[\d.]*(?:[-+]\S*)?…?$/;
 const NEXT_DIST_TAGS: ReadonlySet<string> = new Set(["latest", "next", "canary", "beta", "alpha", "rc", "stable", "experimental", "nightly", "dev"]);
-const GENERIC_WORDING = lockfileSourceForReport("words with spaces");
+const genericWording = (): string => lockfileSourceForReport("words with spaces");
 const keptForm = (value: string): boolean => PLAIN_NEXT_VERSION.test(value) || CUT_NEXT_VERSION.test(value);
 // What a strip helper returned is printed only when it is not release-shaped, or is a kept form.
-const afterStrip = (value: string): string => (RELEASE_SHAPED.test(value) && !keptForm(value) ? GENERIC_WORDING : value);
+const afterStrip = (value: string): string => (RELEASE_SHAPED.test(value) && !keptForm(value) ? genericWording() : value);
 function printedNextVersion(version: string): string {
-  if (keptForm(version) || NEXT_DIST_TAGS.has(version) || STRIP_WORDINGS.has(version)) return version;
+  if (keptForm(version) || NEXT_DIST_TAGS.has(version) || isStripWording(version)) return version;
   const stripped = sharedVersionStrip(version);
   // A value the shared step keeps whole but that is not provably plain (a short word, a token after `+`) is not printed.
   return afterStrip(stripped === version ? lockfileSourceForReport(version) : stripped);

@@ -95,6 +95,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep-family-cache.ts", exportName: "canonicalizeSemgrepOutput" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "semgrepDiagnosticEvidence" },
     { file: "src/scan/auth-guard-discovery.ts", exportName: "discoverAuthGuards" },
+    { file: "src/detectors/unverified-session.ts", exportName: "supabaseSessionReads" },
     { file: "src/scan/semgrep.ts", exportName: "parseSemgrepFindings" },
     { file: "src/scan/semgrep.ts", exportName: "partitionGuardTokenSuppressed" },
     { file: "src/scan/semgrep.ts", exportName: "partitionMarkerSuppressed" },
