@@ -1,0 +1,148 @@
+// GitLab #3661: a multi-project run labels each project by its folder, so a folder named after a value a stand-up holds was
+// printed in the coverage text, finding locations and every "Project apps/<folder>" line. These run the orchestrator the CLI
+// calls with stand-ins for the live stand-up, then read what a client gets: run-audit's M2 row, the findings, SARIF and HTML.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { AUDIT_MODULES } from "./audit-coverage.js";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { readRepoLayout, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
+import type { Finding, ReportMeta } from "./findings.js";
+import { toSarif } from "./sarif.js";
+import { renderReport } from "../report-template/render.mjs";
+
+const NOW = Date.parse("2026-12-25T12:00:00.000Z");
+const meta: ReportMeta = {
+  client: "C", subtitle: "s", date: "2026-12-25", commit: "abc", auditor: "a", confidential: true,
+  overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none",
+};
+
+const dirs: string[] = [];
+const scratch = (): string => { const d = mkdtempSync(join(tmpdir(), "harvey-3661-")); dirs.push(d); return d; };
+afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
+function monorepo(projects: readonly string[]): string {
+  const target = scratch();
+  for (const project of projects) {
+    mkdirSync(join(target, project, "supabase", "migrations"), { recursive: true });
+    writeFileSync(join(target, project, "supabase", "migrations", "0001.sql"), "create table tenants(id uuid primary key);\ncreate table docs(id uuid primary key, tenant_id uuid not null);\n");
+  }
+  writeFileSync(join(target, "package.json"), JSON.stringify({ scripts: { build: "next build", start: "next start" } }));
+  return target;
+}
+
+const finding = (project: string): Finding => ({
+  id: "M2-STUB", title: `a probe of ${project}`, module: "M2", severity: "High", confidence: "Confirmed", category: "access-control",
+  location: `${project}/app/api/docs/route.ts`, status: "Verified",
+  taxonomy: "ASVS V4.2", value: 3, ease: 3, safety: 3, evidence: `read ${project}/app/api/docs/route.ts`, impact: "i", fix: "f",
+});
+
+interface Delivered { documents: Record<string, string>; findings: Finding[]; record: string }
+
+// `holds` names, per project, the values that project's stand-up holds; `fails` are projects whose migrations do not apply.
+async function deliver(projects: readonly string[], holds: Readonly<Record<string, readonly string[]>>, options: { reversed?: boolean; fails?: readonly string[]; down?: boolean } = {}): Promise<Delivered> {
+  const target = monorepo(projects);
+  const artifacts = scratch();
+  const read = readRepoLayout(target);
+  const layout = options.reversed ? { ...read, migrationDirs: [...read.migrationDirs].reverse() } : read;
+  const result = runMultiProjectDynamicValidation({
+    targetDir: target,
+    layout,
+    artifactsDir: artifacts,
+    now: () => new Date(NOW).toISOString(),
+    makeProject: (project) => {
+      const name = projects.find((p) => project.appDir === join(target, p))!;
+      const runner: StandUpRunner = {
+        credentialEnvironment: () => Object.fromEntries((holds[name] ?? []).map((value, i) => [`HARVEY_SERVICE_CREDENTIAL_HELD_${i + 1}`, value])),
+        standUpDb: () => options.down ? { ok: false, output: `no stack for ${join(project.appDir, "supabase")}` } : options.fails?.includes(name) ? { ok: false, migrationApplyFailed: true, output: `error in ${name}/supabase/migrations/0001.sql` } : { ok: true, output: "" },
+        runApp: () => ({ ok: true, output: "" }),
+        pentest: () => ({ ok: true, findings: [finding(name)], output: "" }),
+      };
+      return { runner, stop: () => {} };
+    },
+  });
+  if (options.down) {
+    const record = readFileSync(result.notAssessedPath!, "utf8");
+    return { documents: { record, reason: result.reason, limitations: JSON.stringify(result.limitations) }, findings: result.findings, record };
+  }
+  const ctx: RunContext = {
+    targetDir: target,
+    env: { connected: false, dynamic: true, llm: false },
+    exec: async () => ({ ok: true, output: "" }),
+    exists: (path) => { try { readFileSync(path); return true; } catch { return false; } },
+    now: NOW,
+    artifactsDir: artifacts,
+    readArtifact: (path) => JSON.parse(readFileSync(path, "utf8")),
+  };
+  const others = AUDIT_MODULES.filter((m) => m !== "M2").map((module): ModuleRunner => ({ module, producers: [], run: () => ({ status: "ran" as const, detail: `ran ${module}` }) }));
+  const audit = await runAudit([...others, AUDIT_RUNNERS.find((r) => r.module === "M2")!], ctx);
+  const document = assembleEngagementDocument(audit.recorded, ctx.env, audit.findings, meta);
+  const htmlPath = join(scratch(), "report.html");
+  await renderReport(document, { htmlPath });
+  return {
+    documents: {
+      coverage: JSON.stringify(document.coverage),
+      findings: JSON.stringify(document.findings),
+      sarif: JSON.stringify(toSarif(document.findings, { coverage: document.coverage! })),
+      html: readFileSync(htmlPath, "utf8"),
+      limitations: JSON.stringify(result.limitations),
+    },
+    findings: document.findings,
+    record: "",
+  };
+}
+
+function expectAbsent(delivered: Delivered, names: readonly string[]): void {
+  for (const [where, text] of Object.entries(delivered.documents)) {
+    for (const name of names) {
+      const at = text.indexOf(name);
+      expect(at < 0 ? undefined : `${where}: …${text.slice(Math.max(0, at - 120), at + 80)}…`).toBeUndefined();
+    }
+  }
+}
+
+const ids = (delivered: Delivered): string[] => delivered.findings.filter((f) => f.id.startsWith("M2-STUB")).map((f) => f.id).sort();
+
+// Made-up values: a long one, and a short one that the by-value pass over findings (16 characters or more) does not reach.
+const LONG = "made-up-held-folder-name";
+const SHORT = "Held-3661x";
+
+describe("a project folder named after a value a stand-up holds is withheld (GitLab #3661)", () => {
+  it.each([["long", LONG], ["short", SHORT]])("a %s value: coverage, findings, SARIF and HTML print no folder name", async (_size, value) => {
+    const held = `apps/${value}`;
+    const delivered = await deliver([held, "apps/web"], { [held]: [value] });
+    expectAbsent(delivered, [value]);
+    expect(delivered.documents.coverage).toContain("Project apps/(name-withheld):");
+    expect(delivered.documents.coverage).toContain("Project apps/web:");
+    expect(delivered.documents.html).toContain("Project apps/(name-withheld):");
+    expect(ids(delivered)).toEqual(["M2-STUB-apps-[REDACTED]", "M2-STUB-apps-web"]);
+    expect(delivered.findings.find((f) => f.id === "M2-STUB-apps-[REDACTED]")!.location).toBe("apps/(name-withheld): apps/(name-withheld)/app/api/docs/route.ts");
+  });
+
+  // The value is held by the second project's stand-up and names the first project's folder.
+  it.each([["forward", false], ["reversed", true]])("two held names, %s: numbered in name order, whichever stand-up holds them", async (_order, reversed) => {
+    const [first, second] = [`apps/a-${LONG}`, `apps/b-${LONG}`];
+    const delivered = await deliver([first, second], { [second]: [`a-${LONG}`, `b-${LONG}`] }, { reversed, fails: [first] });
+    expectAbsent(delivered, [LONG]);
+    expect(delivered.documents.coverage).toContain("Project apps/(name-withheld-1):");
+    expect(delivered.documents.coverage).toContain("Project apps/(name-withheld-2):");
+    expect(ids(delivered)).toEqual(["M2-STUB-apps-[REDACTED]-2"]);
+    expect(delivered.findings.some((f) => f.id.endsWith("-apps-[REDACTED]-1") && f.location.startsWith("apps/(name-withheld-1): "))).toBe(true);
+  });
+
+  it("a run that stands nothing up writes no folder name into its not-assessed record", async () => {
+    const held = `apps/${SHORT}`;
+    const delivered = await deliver([held, "apps/web"], { [held]: [SHORT] }, { down: true });
+    expectAbsent(delivered, [SHORT]);
+    expect(delivered.record).toContain("apps/(name-withheld): stand-up failed for <target>/apps/(name-withheld)");
+  });
+
+  it("keeps a folder name that holds a word-shaped value inside a longer name, and prints other names as before", async () => {
+    const delivered = await deliver(["apps/postgres-admin", "apps/web"], { "apps/web": ["postgres"] });
+    expect(delivered.documents.coverage).toContain("Project apps/postgres-admin:");
+    expect(ids(delivered)).toEqual(["M2-STUB-apps-postgres-admin", "M2-STUB-apps-web"]);
+  });
+});

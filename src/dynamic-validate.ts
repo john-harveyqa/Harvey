@@ -21,6 +21,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, type SafeDirEntry, statSafe, WalkedFolders } from "./fs-walk.js";
 import { checkedTargetName, operatorFileName, targetRelativeName } from "./pentest/target-links.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { parseJsonObject } from "./workspaces.js";
 import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
 import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
@@ -28,7 +29,7 @@ import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, 
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { childOutputExcerpt, relativizeChildOutput, stripTerminalControls } from "./terminal-text.js";
-import { environmentCredentialValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import { environmentCredentialValues, redactSecretsKeepingNames, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { redactArtifact } from "./pentest/report.js";
 import { settleOutcomes } from "./pentest/surface-outcomes.js";
@@ -993,11 +994,68 @@ export function splitLayoutByProject(targetDir: string, layout: RepoLayout): Pro
   });
 }
 
-// Prefix a rolled-up finding with its DB label so two projects that emit the same finding id (e.g. each
+const slugify = (text: string): string => text.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+// Prefix a rolled-up finding with its DB's slug so two projects that emit the same finding id (e.g. each
 // failing to provision → M2-PROVISION-MIGRATE) stay distinct and the location names which DB.
-function tagFindingWithProject(f: Finding, label: string, folder: string): Finding {
-  const slug = label.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "db";
+function tagFindingWithProject(f: Finding, slug: string, folder: string): Finding {
   return { ...f, id: `${f.id}-${slug}`, location: `${folder}: ${f.location}` };
+}
+
+// How one project of a multi-project run is printed: its label, its folder below the audited tree, and its ids' suffix.
+interface PrintedProject {
+  label: string;
+  folder: string;
+  slug: string;
+}
+
+// GitLab #3661: a project's folder name can be a value a stand-up holds, and labels, prefixes, locations and quoted paths
+// printed it. Decided once every project's stand-up has run, because one project's value can be another's folder. A
+// name that holds a word-shaped value inside a longer name is kept (GitLab #2416). `hide` rewrites the paths to a
+// withheld folder inside text a project's own run wrote.
+function printedProjects(tree: string, projects: readonly ProjectLayout[], credentialValues: readonly string[]): { printed: PrintedProject[]; hide: (text: string) => string } {
+  const held = [...credentialValues, ...environmentCredentialValues(process.env)];
+  const isHeld = (name: string): boolean => {
+    const written = stripTerminalControls(name);
+    return redactSecretsKeepingNames(written, held, () => true) !== written || redactArtifact(written) !== written;
+  };
+  const inTree = projects.map((p) => targetRelativeName(tree, p.appDir).split("/").map(decodeURIComponent));
+  const parent = (segments: readonly string[], at: number): string => segments.slice(0, at).join("/");
+  // Withheld names that share a folder are numbered in name order, so two projects never share a label or an id.
+  const siblings = (folder: string): string[] => [...new Set(inTree.flatMap((segments) => segments.flatMap((name, at) => (parent(segments, at) === folder && isHeld(name) ? [name] : []))))].sort();
+  const paths = new Map<string, string>();
+  const printed = projects.map((project, i): PrintedProject => {
+    const segments = inTree[i]!;
+    const shown = segments.map((name, at) => {
+      if (!isHeld(name)) return { name, withheld: false, id: slugify(name) };
+      const alike = siblings(parent(segments, at));
+      const number = alike.length > 1 ? `-${alike.indexOf(name) + 1}` : "";
+      return { name: `(name-withheld${number})`, withheld: true, id: `[REDACTED]${number}` };
+    });
+    const own = shown.slice(shown.length - project.label.split("/").length);
+    const folder = shown.map((s) => (s.withheld ? s.name : encodedTargetPath(s.name))).join("/");
+    const label = own.some((s) => s.withheld) ? own.map((s) => s.name).join("/") : project.label;
+    const slug = own.some((s) => s.withheld) ? own.map((s) => s.id).filter(Boolean).join("-") : slugify(project.label) || "db";
+    if (shown.some((s) => s.withheld)) {
+      paths.set(segments.join("/"), shown.map((s) => s.name).join("/"));
+      paths.set(encodedTargetPath(segments.join("/")), folder);
+      if (label !== project.label) paths.set(project.label, label).set(encodedTargetPath(project.label), encodedTargetPath(label));
+    }
+    return { label, folder, slug };
+  });
+  const rules = [...paths].sort(([a], [b]) => b.length - a.length)
+    .map(([path, shown]) => [new RegExp(`(?<![A-Za-z0-9_-])${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`, "g"), shown] as const);
+  return { printed, hide: (text) => rules.reduce((out, [rule, shown]) => out.replace(rule, () => shown), text) };
+}
+
+// A finding's own text with each path to a withheld folder rewritten; its id is Harvey's and stays.
+function hideInFinding(finding: Finding, hide: (text: string) => string): Finding {
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return hide(v);
+    if (Array.isArray(v)) return v.map(walk);
+    return v !== null && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, inner]) => [k, walk(inner)])) : v;
+  };
+  return { ...(walk(finding) as Finding), id: finding.id };
 }
 
 // Overall coverage across the per-DB rows: full only when EVERY project stood up at full coverage,
@@ -1068,11 +1126,16 @@ export function runMultiProjectDynamicValidation(opts: {
     try {
       made = makeProject(project, plan);
       r = probeOneProject({ targetDir: project.appDir, appDir: project.appDir, layout: project.layout, plan, runner: made.runner, clientSuite: made.clientSuite, driftPass, tree });
-      credentialValues.push(...standUpCredentials(made.runner));
     } catch (error) {
       primaryFailure = error;
     }
     if (made) {
+      // Read whether or not the probe finished: a value the stand-up holds can be a project folder's name.
+      try {
+        credentialValues.push(...standUpCredentials(made.runner));
+      } catch (error) {
+        primaryFailure ??= error;
+      }
       try {
         made.stop(); // exactly once, and before the next project binds its ports
       } catch (error) {
@@ -1085,8 +1148,15 @@ export function runMultiProjectDynamicValidation(opts: {
     }
     if (!r) throw new Error(`dynamic validation lifecycle for ${project.label} produced no result`);
     results.push(r);
+  }
+
+  const { printed, hide } = printedProjects(tree, projects, credentialValues);
+  for (const [i, project] of printed.entries()) {
+    const probed = results[i]!;
+    const r = { ...probed, reason: hide(probed.reason), limitations: probed.limitations.map(hide), notes: probed.notes.map(hide), findings: probed.findings.map((finding) => hideInFinding(finding, hide)) };
+    results[i] = r;
     // Only tag/prefix in the multi-project case; a single-project repo keeps its findings verbatim.
-    const taggedFindings = r.findings.map((finding) => projects.length > 1 ? tagFindingWithProject(finding, project.label, targetRelativeName(tree, project.appDir)) : finding);
+    const taggedFindings = r.findings.map((finding) => projects.length > 1 ? tagFindingWithProject(finding, project.slug, project.folder) : finding);
     for (const finding of taggedFindings) findings.push(finding);
     const findingIdMapping = Object.fromEntries(r.findings.map((finding, index) => [finding.id, taggedFindings[index]!.id]));
     producerExecutionReceipts.push(...(r.producerExecutionReceipts ?? []).map((receipt) => remapProducerExecutionReceiptFindingIds(receipt, findingIdMapping)));
@@ -1096,7 +1166,8 @@ export function runMultiProjectDynamicValidation(opts: {
     for (const n of r.notes) notes.push(`${prefix}${n}`);
   }
 
-  const refusedNote = sourcesNote(layout);
+  const sources = sourcesNote(layout);
+  const refusedNote = sources === undefined ? undefined : hide(sources);
   if (refusedNote) limitations.push(refusedNote);
   const producedEvidence = results.some((r) => r.producedEvidence);
   const coverage = rollUpCoverage(results);
@@ -1105,7 +1176,7 @@ export function runMultiProjectDynamicValidation(opts: {
   let artifactPath: string | null = null;
   if (producedEvidence) {
     findings.splice(0, findings.length, ...redactFindingsByValue(findings, credentialValues));
-    const perDb = projects.map((p, i) => `${p.label}=${results[i]!.coverage}`).join(", ");
+    const perDb = printed.map((p, i) => `${p.label}=${results[i]!.coverage}`).join(", ");
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
       summary: withRefusedNote(projects.length > 1
@@ -1113,7 +1184,7 @@ export function runMultiProjectDynamicValidation(opts: {
         : `dynamic validation (${coverage} coverage); ${findings.length} finding(s)`, refusedNote),
       findings,
       producerExecutionReceipts,
-      m2Scope: { version: 1, projects: projects.map((p, i) => buildM2ScopeProject(p.label, results[i]!.coverage, results[i]!.scopeRows ?? [], results[i]!.surfaceOutcomes ?? [])) },
+      m2Scope: { version: 1, projects: printed.map((p, i) => buildM2ScopeProject(p.label, results[i]!.coverage, results[i]!.scopeRows ?? [], results[i]!.surfaceOutcomes ?? [])) },
     });
     artifactPath = writeArtifact(artifactsDir, artifact);
     if (artifact.producerExecutionReceipts?.length) {
@@ -1126,8 +1197,8 @@ export function runMultiProjectDynamicValidation(opts: {
   }
 
   const reason = projects.length > 1
-    ? `dynamic validation across ${projects.length} Supabase project(s): ${projects.map((p, i) => `${p.label} (${results[i]!.coverage})`).join(", ")}`
+    ? `dynamic validation across ${projects.length} Supabase project(s): ${printed.map((p, i) => `${p.label} (${results[i]!.coverage})`).join(", ")}`
     : results[0]!.reason;
-  const notAssessedPath = artifactPath ? undefined : recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: withRefusedNote(projects.map((p, i) => `${p.label}: ${results[i]!.reason}`).join("; "), refusedNote), credentialValues });
+  const notAssessedPath = artifactPath ? undefined : recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: withRefusedNote(printed.map((p, i) => `${p.label}: ${results[i]!.reason}`).join("; "), refusedNote), credentialValues });
   return { target: targetDir, standUp, coverage, reason, limitations, notes, artifactPath, ...(notAssessedPath ? { notAssessedPath } : {}), findings, producerExecutionReceipts };
 }
