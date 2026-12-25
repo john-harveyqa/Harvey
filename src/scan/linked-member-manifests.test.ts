@@ -132,6 +132,14 @@ describe("a workspace member linked into node_modules (GitLab #3669)", () => {
     });
   }
 
+  it("reads the members below a linked folder of members", async () => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+    put("node_modules/group/linked/package.json", member);
+    link("apps", "node_modules/group");
+    const { manifests } = await dependencyRun();
+    expect(manifests).toEqual(["package.json", DECLARED]);
+  });
+
   it("reads a member that a nested root declares", async () => {
     put("package.json", { name: "outer", private: true });
     put("sub/package.json", { name: "sub", private: true, workspaces: ["apps/*"] });

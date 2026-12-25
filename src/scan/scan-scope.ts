@@ -33,7 +33,7 @@ import {
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
 import { findEntriesNamed, isUnreadablePathError } from "../fs-walk.js";
-import { linkedWorkspaceMembers } from "../workspaces.js";
+import { linkedWorkspaceMembers, resolvesIntoDependencyFolder } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
@@ -104,16 +104,22 @@ function isPathInTarget(path: string): boolean {
 // GitLab #3669: the copy holds nothing under node_modules, so a workspace member linked into it lost its manifest and the
 // dependency checks never read it. That one manifest is copied to the path the declaration reaches the member by, which is
 // the path a lockfile records it under. Every folder of the copy that could declare members is asked, nested roots too.
+// The paths a row can print come from folder listings; the declarations only say which of them are members.
 function stageLinkedMemberManifests(
-  target: string, scratch: string, inScope: (member: string) => boolean,
+  target: string, scratch: string, inScope: (link: string) => boolean,
   onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[],
 ): void {
   const root = realpathSync.native(target);
-  const declarations = findEntriesNamed(scratch, ["package.json", "pnpm-workspace.yaml"], { skipFolders: ["node_modules", ".git"], keepGoing: true }).found;
-  for (const declarer of new Set([".", ...declarations.map((path) => posix.dirname(path))])) {
-    for (const member of linkedWorkspaceMembers(join(root, declarer))) {
-      const at = posix.join(declarer, member);
-      if (!inScope(at)) continue;
+  const walk = (dir: string, names: string[]) => findEntriesNamed(dir, names, { skipFolders: ["node_modules", ".git"], keepGoing: true });
+  const links = walk(root, []).links.filter((link) => inScope(link) && resolvesIntoDependencyFolder(root, link));
+  if (links.length === 0) return;
+  const declarers = new Set([".", ...walk(scratch, ["package.json", "pnpm-workspace.yaml"]).found.map((path) => posix.dirname(path))]);
+  const members = new Set([...declarers].flatMap((declarer) => linkedWorkspaceMembers(join(root, declarer)).map((member) => posix.join(declarer, member))));
+  // The member is the linked folder itself, or one below it when a folder of members is the link.
+  for (const link of links) {
+    for (const found of walk(join(root, link), ["package.json"]).found) {
+      const at = posix.join(link, posix.dirname(found));
+      if (!members.has(at)) continue;
       const manifest = `${at}/package.json`;
       try {
         const real = realpathSync.native(join(root, manifest));
@@ -163,8 +169,8 @@ export function resolveScanScope(
       options.leaveOutWideDirectories ? (path, reason) => wideDirectories.push({ path, reason }) : undefined);
     const inRepository = tracked && new Set(tracked);
     // The inventory leaves the link itself out for where it points, so its parent folder says whether it is in scope.
-    stageLinkedMemberManifests(dir, scratch, (member) => (inRepository?.has(member) ?? true)
-      && !inventory.excludedDirectoryFor(posix.dirname(member)), onUnreadable, specialFiles);
+    stageLinkedMemberManifests(dir, scratch, (link) => (inRepository?.has(link) ?? true)
+      && !inventory.excludedDirectoryFor(posix.dirname(link)), onUnreadable, specialFiles);
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;

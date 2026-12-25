@@ -425,6 +425,11 @@ interface UndeclaredPackages {
   searchGaps?: SearchGaps;
 }
 
+/** Whether the link at `path`, relative to the root, names a place under `node_modules` inside the repository. */
+export function resolvesIntoDependencyFolder(repoRoot: string, path: string): boolean {
+  return canonicalWorkspaceDir(repoRoot, join(repoRoot, path))?.split("/").includes("node_modules") === true;
+}
+
 // GitLab#3554: the targets of an unread declaration, with the packages a link in the source tree names inside a
 // dependency folder.
 function searchPackageTree(repoRoot: string): { dirs: string[]; gaps: SearchGaps } {
@@ -433,8 +438,7 @@ function searchPackageTree(repoRoot: string): { dirs: string[]; gaps: SearchGaps
   const walks = everywhere.stopped ? [everywhere, search(NEVER_SEARCHED_DIRS.concat(leftOutFolderNames()))] : [everywhere];
   const dirs = new Set(walks.flatMap((walk) => walk.found).map((path) => posix.dirname(path)));
   for (const link of walks.flatMap((walk) => walk.links)) {
-    const dir = canonicalWorkspaceDir(repoRoot, join(repoRoot, link));
-    if (dir?.split("/").includes("node_modules")) dirs.add(link);
+    if (resolvesIntoDependencyFolder(repoRoot, link)) dirs.add(link);
   }
   const skipped = new Set(walks.flatMap((walk) => walk.skipped));
   // A folder that lists but is not entered still shows its package.json by name.
