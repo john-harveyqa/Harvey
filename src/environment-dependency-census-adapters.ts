@@ -53,12 +53,29 @@ function variableValue(file: CensusFile, name: string): unknown {
   return value;
 }
 
+/**
+ * The elements of a module-level `const NAME = [{ … }, …]`, read as written. Stricter than it looks:
+ * every element must be an object literal with no spread, so a registry assembled any other way is
+ * refused instead of read short.
+ */
+function registryLiteral(file: CensusFile, name: string): { file: CensusFile; node: ts.ObjectLiteralExpression; value: Fields }[] {
+  const unwrap = (node: ts.Expression | undefined): ts.Expression | undefined => node && (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isParenthesizedExpression(node)) ? unwrap(node.expression) : node;
+  const declarations = [...(file.source?.statements ?? [])].filter(ts.isVariableStatement).flatMap((statement) => statement.declarationList.flags & ts.NodeFlags.Const ? [...statement.declarationList.declarations] : []).filter((declaration) => declaration.name.getText() === name);
+  const array = unwrap(declarations[0]?.initializer);
+  if (declarations.length !== 1 || !array || !ts.isArrayLiteralExpression(array) || array.elements.length === 0) throw new Error(`environment census: ${file.path}#${name} is not one module-level constant holding a nonempty array literal`);
+  return array.elements.map((element) => {
+    if (!ts.isObjectLiteralExpression(element) || element.properties.some((property) => !ts.isPropertyAssignment(property))) throw new Error(`environment census: ${file.path}#${name} holds an element that is not a plain object literal`);
+    return { file, node: element, value: object(literal(element)) };
+  });
+}
+
 interface AdapterContext {
   snapshot: CensusSnapshot; venues: EvidenceVenue[]; rows: EnvironmentDependencyRow[]; reconciliations: CensusReconciliation[];
   files: Map<string, CensusFile>;
 }
 
 const M8_DRIFT_ROW = "src/scan/m8-drift-row.ts";
+const CORPUS_SCORING = "src/scan/corpus-scoring.ts";
 
 function reference(ctx: AdapterContext, path: string, anchor: string, needle = anchor): EvidenceLocation {
   const file = ctx.files.get(path);
@@ -409,24 +426,43 @@ function corpusRows(ctx: AdapterContext): void {
   const external = ctx.files.get("src/scan/external-corpus.ts");
   if (external) {
     const members: CensusReconciliation["members"] = [];
-    for (const { file, node, value } of sourceRecords(ctx, external, "EXTERNAL_CORPUS")) {
-      if (!string(value.slug) || !value.modules) throw new Error("environment census: unresolved EXTERNAL_CORPUS target");
+    // GitLab #2078: the registry holds each target's scan definition and its baselines are the rows of
+    // src/scan/corpus-baselines/<slug>.json, so a baseline row is anchored on the file that states it.
+    // This adapter also generates the census of an older base revision, where EXTERNAL_CORPUS is an array
+    // literal that carries every target's `modules`; that shape is still read, anchored where it was.
+    //
+    // The registry is read as the literal it is, not through the registry grammar (sourceRecords): this
+    // module now reads files while it loads, which that grammar refuses by design, for it admits only
+    // data construction across the whole import graph. The read stays checked two ways: registryLiteral
+    // refuses anything but plain object literals, and the population contract of `validate:env-census`
+    // holds the members found here equal to the EXTERNAL_CORPUS the running code exports.
+    const fromFiles = /^const CORPUS_SCAN_REGISTRY\b/m.test(external.text ?? "");
+    const scoring = ctx.files.has(CORPUS_SCORING) ? CORPUS_SCORING : external.path;
+    for (const { file, node, value } of fromFiles ? registryLiteral(external, "CORPUS_SCAN_REGISTRY") : sourceRecords(ctx, external, "EXTERNAL_CORPUS")) {
+      if (!string(value.slug) || (!fromFiles && !value.modules)) throw new Error("environment census: unresolved EXTERNAL_CORPUS target");
       const slug = string(value.slug)!;
       const commit = string(value.commit);
       const evidence = censusLocation(file, `EXTERNAL_CORPUS/${slug}`, node.getText(file.source));
-      for (const [module, baseline] of Object.entries(object(value.modules))) {
+      const baselineFile = fromFiles ? ctx.files.get(`src/scan/corpus-baselines/${slug}.json`) : undefined;
+      if (fromFiles && !baselineFile?.text) throw new Error(`environment census: corpus target ${slug} has no readable baseline file`);
+      const modules = object(baselineFile ? object(JSON.parse(baselineFile.text!)).modules : value.modules);
+      if (Object.keys(modules).length === 0) throw new Error(`environment census: corpus target ${slug} lists no module`);
+      const rowFile = baselineFile ?? file;
+      for (const [module, baseline] of Object.entries(modules)) {
         const b = object(baseline);
+        const rowKey = baselineFile ? `modules/${module}` : `${evidence.anchor}/${module}`;
+        const rowEvidence = baselineFile ? censusLocation(baselineFile, rowKey, `"${module}": {`) : { ...evidence, anchor: rowKey };
         if (Object.hasOwn(b, "reason") && Object.hasOwn(b, "mutationScore")) throw new Error(`environment census: ambiguous external baseline ${slug}:${module}`);
         const scorerName = Object.hasOwn(b, "reason") ? "revalidateNotRunReasons" : Object.hasOwn(b, "mutationScore") ? "scoreMutationBaseline" : "scoreExternalBaseline";
         const scoreMutationBaseline = scorerName === "scoreMutationBaseline";
-        const scorer = reference(ctx, external.path, scorerName);
+        const scorer = reference(ctx, scorerName === "scoreExternalBaseline" ? external.path : scoring, scorerName);
         // Bind the scorer call; its nested mutation invocation may yield asynchronously. The --m8 call lives in
         // m8DriftRow so a stubbed run can test it (GitLab #1568); a revision from before that has it in corpus-drift,
         // and the census of a branch also generates its base revision with this adapter.
         const assertionNeedle = scorerName === "scoreMutationBaseline" ? "scoreMutationBaseline(target.slug, baseline," : `${scorerName}(target, findings)`;
         const note = string(b.note) ?? string(b.reason) ?? "";
-        const source = row(ctx, file, `${evidence.anchor}/${module}`, "source-revision", `${slug}@${module}`, {
-          evidence: { ...evidence, anchor: `${evidence.anchor}/${module}` }, consumer: consumer(scorer, `The ${scorerName} consumer owns this specific baseline shape. Finding counts, mutation scores and not-run reasons have separate consumers; #1853 owns schema extraction.`),
+        const source = row(ctx, rowFile, rowKey, "source-revision", `${slug}@${module}`, {
+          evidence: rowEvidence, consumer: consumer(scorer, `The ${scorerName} consumer owns this specific baseline shape. Finding counts, mutation scores and not-run reasons have separate consumers; #1853 owns schema extraction.`),
           observedIdentity: commit, identitySource: commit ? evidence : null,
           pinSource: commit ? { location: evidence, identity: commit, scope: "environment-behavior" } : null,
           assertionVenue: { location: reference(ctx, scoreMutationBaseline && ctx.files.has(M8_DRIFT_ROW) ? M8_DRIFT_ROW : "src/cli/corpus-drift.ts", `${scorerName}-call`, assertionNeedle), scope: "environment-behavior", claim: scorerName === "scoreMutationBaseline" ? "The --m8 path scores the Stryker killed/valid baseline only when this target has mutation configuration and dependency preparation. The ordinary source pass defers this tier." : scorerName === "revalidateNotRunReasons" ? "The source path revalidates this not-run reason when real module findings appear. Silence preserves the reason and is not proof of successful or complete module execution." : "The source path scores this finding-count baseline at the declared target pin. This offline census does not rerun it." },
@@ -440,9 +476,10 @@ function corpusRows(ctx: AdapterContext): void {
         if (module === "M5-knip") dependencies.push(["tool", "knip"], ["package-manager", "target-installation"]);
         if (module === "M8") dependencies.push(["tool", "stryker"], ["package-manager", "target-test-installation"]);
         if (module === "M10") dependencies.push(["database", "schema-dialect"]);
-        const related = dependencies.map(([kind, name]) => row(ctx, file, `${evidence.anchor}/${module}`, kind, name, { evidence: source.evidence, consumer: source.consumer, owner: source.owner, freshness: source.freshness, links: [source.id, "#1853", "#1909"], reason: "This inline baseline has no uniform measured toolchain reference. A current package lock or workflow pin is not assigned retroactively to its historical measurement." }).id);
+        const related = dependencies.map(([kind, name]) => row(ctx, rowFile, rowKey, kind, name, { evidence: source.evidence, consumer: source.consumer, owner: source.owner, freshness: source.freshness, links: [source.id, "#1853", "#1909"], reason: "This inline baseline has no uniform measured toolchain reference. A current package lock or workflow pin is not assigned retroactively to its historical measurement." }).id);
         members.push({ key: `${slug}:${module}`, evidence: source.evidence, rowIds: [source.id, ...related], reason: source.reason });
       }
+      if (baselineFile) authoritative(ctx, baselineFile, "#1853 external-corpus baselines");
     }
     authoritative(ctx, external, "#1853 external-corpus baselines");
     // GitLab #1119: the per-target files exist from the revision that added them. The same adapter
@@ -450,7 +487,9 @@ function corpusRows(ctx: AdapterContext): void {
     const baselineFiles = [...ctx.files.keys()].some((path) => /^src\/scan\/corpus-baselines\/[^/]+\.json$/.test(path));
     ctx.reconciliations.push({
       registry: "#1853 external-corpus schema", owner: "#1853", state: baselineFiles ? "present" : "not-present-at-base", members,
-      reason: baselineFiles
+      reason: fromFiles
+        ? "The schema-versioned per-target files under src/scan/corpus-baselines/ are the only copy of a baseline (GitLab #2078): src/scan/external-corpus.ts builds EXTERNAL_CORPUS from them through src/scan/corpus-baseline-schema.ts when it loads, and each row is anchored on the file that states it. The registry in src/scan/external-corpus.ts still holds every target's pin. #1909 owns shared stability records."
+        : baselineFiles
         ? "The schema-versioned per-target files are present under src/scan/corpus-baselines/ and are loaded by src/scan/corpus-baseline-schema.ts. The scorers still read EXTERNAL_CORPUS, so these rows stay anchored on src/scan/external-corpus.ts; src/scan/corpus-baseline-parity.ts holds the two equal value for value until the constants are removed (GitLab #2078). #1909 owns shared stability records."
         : "At this immutable source the authoritative registry is EXTERNAL_CORPUS and its typed ModuleBaseline/MutationBaseline/ModuleNotRun shapes in src/scan/external-corpus.ts. A schema-versioned per-target loader is not present here; these rows reconcile the real target/module population without fabricating the future schema. #1853 owns migration and #1909 owns shared stability records.",
     });

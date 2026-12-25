@@ -8,10 +8,16 @@
 // audits them where they are. Keeping the two apart is the point: while they share a file, every
 // re-measured number makes each audited row that names the file stale.
 //
-// STAGE 1 OF 2. The scorer still reads the constants in external-corpus.ts. These files are held
-// equal to them, value for value, by corpus-baseline-parity.ts (`corpus-baselines.ts check` and the
-// light suite), which is the proof that has to exist BEFORE the constants are removed. Removal is
-// GitLab #2078.
+// THE ONLY COPY (GitLab #2078). external-corpus.ts builds EXTERNAL_CORPUS, FREE_TIER_EXPECTATIONS and
+// FLOOR_CLAIM_TRIAGE from these files when it loads, through loadCorpusBaselines and scorerModules
+// below, so every importer of the corpus stops at start on a missing, malformed or wrong-pin file.
+// The constants the files were first held equal to are gone, and so is the parity module that
+// compared the two.
+//
+// What "stale" means to this loader: a file measured against a pin the registry no longer names, a
+// measurement dated after today (where the caller passes today), and a date the row's note does
+// not state. An OLD date is not refused: a baseline holds for its pin until a run moves it, and the
+// date says when that was last confirmed. Re-measurement cadence belongs to the drift job.
 //
 // Shape decisions, each with the alternative it was chosen over:
 //   - One file per target, discovered from the directory. Not one corpus-wide file (every
@@ -22,8 +28,9 @@
 //   - The pin is BOUND here, not moved here. A file records the tree its numbers were measured
 //     against and the loader refuses a file whose pin is not the registry's, so a pin bump does
 //     not carry the old tree's baselines along.
-//   - `kind` names the row's shape. The constants tell a count from a mutation score from a not-run
-//     by which fields happen to be present, which accepts a row carrying the fields of two.
+//   - `kind` names the row's shape. The scorers' record types tell a count from a mutation score
+//     from a not-run by which fields happen to be present, which accepts a row carrying the fields
+//     of two; the file says which it is.
 //   - `measuredOn` and `toolchain` are required, and each may be a REASONED absence instead of a
 //     blank. `toolchain` has no recorded form yet: the record it would name is GitLab #1165's to
 //     define, and the three scanner revisions the notes state in full are GitHub-era branch
@@ -41,7 +48,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "../fs-walk.js";
-import type { ExternalTarget, FreeTierExpectation, ModuleBaseline, ModuleNotRun, MutationBaseline, Provenance } from "./external-corpus.js";
+import type { ExternalTarget, FreeTierExpectation, ModuleBaseline, ModuleNotRun, MutationBaseline, Provenance } from "./corpus-records.js";
 
 export const CORPUS_BASELINE_DIR = resolve(import.meta.dirname, "corpus-baselines");
 const KIND = "harvey-external-corpus-baselines";
@@ -75,7 +82,7 @@ type FindingCountEntry = Measurement & {
   counted: number;
   total: number;
   fpFloor?: true;
-  /** Why this row is NOT a flagged floor although its note uses floor vocabulary (the FLOOR_CLAIM_TRIAGE entry). */
+  /** Why this row is NOT a flagged floor although its note uses floor vocabulary. external-corpus.ts lists these as FLOOR_CLAIM_TRIAGE. */
   floorClaimDisposition?: string;
   note: string;
 };
@@ -135,7 +142,7 @@ function keyProblem(text: string): string | undefined {
  * typo can never load as "no baseline". `today`, when given, also refuses a measurement dated after it.
  * It is a parameter and not a clock read so that importing the corpus never depends on the clock.
  */
-export function parseCorpusBaselineFile(text: string, file: string, today?: string): CorpusBaselineFile {
+function parseCorpusBaselineFile(text: string, file: string, today?: string): CorpusBaselineFile {
   const bad: (where: string, problem: string) => never = (where, problem) => {
     throw new Error(`corpus baseline ${file}: ${where ? `${where}: ` : ""}${problem}`);
   };
