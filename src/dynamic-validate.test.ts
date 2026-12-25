@@ -324,7 +324,7 @@ describe("buildProvisioningPlan (#514 — own stack, client migrations, generic 
   });
 });
 
-const FINDING = { id: "M2-IDOR-1", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f" } as unknown as Finding;
+const FINDING = { id: "M2-IDOR-1", severity: "High", confidence: "Confirmed", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 } as unknown as Finding;
 
 // A fake runner: each step's success is configurable, so the orchestration's decisions are tested
 // without Docker/supabase.
@@ -981,8 +981,8 @@ describe("the connected drift pass reaches M2's scope statement (#1280)", () => 
         pass: "connected",
         generatedAt: "2026-07-17T09:00:00.000Z",
         findings: [
-          { id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 3 committed migration files." },
-          { id: "SB-DRIFT-RLS-public-quotes", evidence: "rls off live" },
+          { ...FINDING, id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 3 committed migration files." },
+          { ...FINDING, id: "SB-DRIFT-RLS-public-quotes", evidence: "rls off live" },
         ],
       }),
     );
@@ -1019,8 +1019,8 @@ describe("the connected drift pass reaches M2's scope statement (#1280)", () => 
         pass: "connected",
         generatedAt: "2026-07-17T09:00:00.000Z",
         findings: [
-          { id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 1 committed migration file." },
-          { id: "SB-DRIFT-RLS-public-docs", evidence: "rls off live" },
+          { ...FINDING, id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 1 committed migration file." },
+          { ...FINDING, id: "SB-DRIFT-RLS-public-docs", evidence: "rls off live" },
         ],
       }),
     );

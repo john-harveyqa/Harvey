@@ -303,7 +303,7 @@ describe("runPrismaDynamicValidation", () => {
   });
 
   it("proven app-route findings flow into the artifact", () => {
-    const finding = { id: "M2-APP-IDOR-OBJECT", title: "x", severity: "High" } as unknown as Finding;
+    const finding = { ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }, id: "M2-APP-IDOR-OBJECT", title: "x", severity: "High" } as unknown as Finding;
     const r = run(fakeRunner({ pentest: () => ({ ok: true, findings: [finding], output: "1 proven" }) }));
     expect(r.findings.map((f) => f.id)).toContain("M2-APP-IDOR-OBJECT");
     expect(r.artifactPath).not.toBeNull();
@@ -356,7 +356,7 @@ describe("runPrismaDynamicValidation", () => {
       join(artifacts, "M1.pass.json"),
       JSON.stringify({
         module: "M1", target: dir, pass: "connected", generatedAt: "2026-07-22T00:00:00.000Z",
-        findings: [{ id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 2 committed migration files." }],
+        findings: [{ ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }, id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 2 committed migration files." }],
       }),
     );
     const r = run(fakeRunner());

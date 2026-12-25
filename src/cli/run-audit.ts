@@ -104,6 +104,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
+import { isDirectorySafe } from "../fs-walk.js";
 import { basename, delimiter, join, resolve } from "node:path";
 import { assembleEngagementDocument, coverageLedger, deriveCoverage, modulesRanInReport, printedCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
 import { applyCoverageClasses } from "../coverage-notices.js";
@@ -382,6 +383,12 @@ if (journeyRun && journeyAuthorization) {
 }
 if (retainDir && artifactsDir) {
   console.error("--retain-artifacts cannot ingest --artifacts-dir: legacy pass files lack original target tree/configuration/engine bindings. Retain a fresh run without legacy passes, or use pass-artifact-bundle --legacy-document with original snapshot and acceptance receipts for an explicitly partial historical delivery.");
+  process.exit(2);
+}
+
+// GitLab#3563: a folder that is not there used to read as no recorded passes, and the run dropped every one unsaid.
+if (args.includes("--artifacts-dir") && !(artifactsDir && isDirectorySafe(resolve(artifactsDir)))) {
+  console.error(`--artifacts-dir is not an existing folder: ${artifactsDir ?? "(no value given)"}. Nothing was run. Correct the path, or leave the flag out if no pass was recorded.`);
   process.exit(2);
 }
 

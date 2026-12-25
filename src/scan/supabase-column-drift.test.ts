@@ -128,7 +128,7 @@ describe("SB-DRIFT-COLUMNS-00", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-column-scope-"));
     try {
       const findings = [{ id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 1 committed migration file." }, { id: "SB-DRIFT-COLUMNS-00", evidence: "compared" }, { id: "SB-DRIFT-COLUMN-MISSING-public.t-a", evidence: "x" }];
-      writePassArtifact(dir, buildPassArtifact({ module: "M1", target: "/t", pass: "connected", generatedAt: "2026-10-31T00:00:00.000Z", findings: findings as never }));
+      writePassArtifact(dir, buildPassArtifact({ module: "M1", target: "/t", pass: "connected", generatedAt: "2026-10-31T00:00:00.000Z", findings: findings.map((finding) => ({ ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }, ...finding })) as never }));
       const evidence = readDriftPassEvidence(dir, "/t", Date.parse("2026-10-31T01:00:00.000Z"));
       expect(evidence).toMatchObject({ observed: true, driftFindings: 1 });
     } finally { rmSync(dir, { recursive: true, force: true }); }
