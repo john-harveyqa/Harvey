@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runEntry } from "./cli/run-entry-test-support.js";
 import { privacyCounts, privacyDrift, privacyHits, type PrivacyCounts, type PrivacyRule } from "./review-replay-privacy.js";
+import { publishable } from "./review-threads-github.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const hex = (length: number, seed = "3f9a1c7e"): string => seed.repeat(Math.ceil(length / seed.length)).slice(0, length);
@@ -31,6 +32,7 @@ const REFUSED: [PrivacyRule, string, number][] = [
   ["local-path", "log at ~/.cache/some-tool/run.log", 1],
   ["local-path", "scratch files in /private/tmp/session/x and /tmp/probe-1/y", 2],
   ["local-path", "at C:\\Users\\somebody\\run", 1],
+  ["local-path", "quoted as \\/Users\\/somebody\\/work\\/run.log", 1],
   ["mail-address", "reported by first.last@somecompany.io yesterday", 1],
   ["product-measurement", "on real working trees (ATC fresh clone 7013582 of 8861047)", 1],
   ["product-measurement", "AoP: 9300418 changed on both sides", 1],
@@ -81,6 +83,32 @@ describe("privacyHits", () => {
   });
   it.each(HARMLESS)("passes %j", (text) => {
     expect(privacyHits(text, OWN)).toEqual({});
+  });
+});
+
+// GitLab #3576: the local-path rule is a second copy of the one a public post is rewritten with, so both are asked
+// about the same made-up paths.
+describe("the local-path rule reads what the public-post rule replaces", () => {
+  const roots = [["Users"], ["home"], ["Volumes"], ["root"], ["private", "tmp"], ["private", "var"], ["var", "folders"], ["var", "tmp"], ["tmp"]];
+  const slashes = ["/", "\\/", "\\\\/", `${"\\".repeat(8)}/`];
+  // What may stand before the path: nothing, punctuation, a written-out escape, a terminal colour raw and written out.
+  const openings = ["", "in ", '"', "a\\n", "a\\x0a", "a\\u000a", "\u001b[0;31m", "a\\u001b[38:5:1m"];
+  const shared = (text: string): boolean => publishable([{ id: "row", body: text }], []).rewritten.length > 0;
+
+  it.each(slashes)("with %j before each slash, both rules match every root and opening", (slash) => {
+    const rows = openings.flatMap((open) => [
+      ...roots.map((root) => `${open}${slash}${[...root, "somebody", "run.log"].join(slash)}`),
+      `${open}~${slash}somebody${slash}run.log`,
+      `${open}${slash}home${slash}ém-some${slash}run.log`,
+    ]);
+    expect(rows).toHaveLength(openings.length * (roots.length + 2));
+    expect(rows.filter((text) => !shared(text)), "not replaced by the public-post rule").toEqual([]);
+    expect(rows.filter((text) => privacyHits(text)["local-path"] !== 1), "not counted once by the privacy rule").toEqual([]);
+  });
+
+  it.each(["a/tmp/x", "~somebody", "/opt\\/tool\\/bin"])("neither rule matches %j", (text) => {
+    expect(shared(text)).toBe(false);
+    expect(privacyHits(text)["local-path"]).toBeUndefined();
   });
 });
 

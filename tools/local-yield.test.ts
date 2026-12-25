@@ -544,6 +544,17 @@ describe("local-yield as launched (GitLab #2375)", () => {
     expect(light.status, light.stderr).toBe(0);
   });
 
+  it("waits out an HTTP 429 on the job read instead of letting the run start beside hosted CI (GitLab #3582)", () => {
+    const bin = fakeGlab([
+      `if [ ! -e "$0.asked" ]; then : > "$0.asked"; echo 'glab: 429 Too Many Requests (HTTP 429)' >&2; exit 1; fi`,
+      `echo '[{"id":9,"name":"light:verify","status":"running","ref":"main","pipeline":{"id":4}}]'`,
+    ].join("\n"));
+    const result = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], { PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" });
+    expect(result.status, result.stderr).toBe(75);
+    expect(result.stderr).toMatch(/GitLab answered 429 \(rate limit\); retrying in 1 s/);
+    expect(result.stderr).not.toMatch(/WARNING|Too Many Requests/);
+  });
+
   it("fails open, printing only glab's exit status, when glab fails", () => {
     const bin = fakeGlab(`echo 'secret-looking glab output' >&2; echo 'not json'; exit 4`);
     const result = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], { PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" });

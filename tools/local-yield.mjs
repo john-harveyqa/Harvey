@@ -72,6 +72,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import { clearTimeout, setTimeout } from "node:timers";
 import { isCliEntryPoint } from "../src/cli-entry-point.ts";
+import { isRateLimited, retryOnRateLimitAsync } from "../src/rate-limit-retry.ts";
 
 const PROJECT_ID = "87481294";
 /** Statuses in which a job holds, or is about to take, a runner slot. `created` is resolved per pipeline. */
@@ -190,19 +191,21 @@ export async function runnerBackedJobs(jobs, isWatched, listRunners, log, answer
   return kept;
 }
 
-/** `glab api <path>` parsed as a JSON array, or the reason it could not be. Exit status only, never output. */
-function glabList(path, expectArray = true) {
+/** One `glab api <path>`. Its output is never printed; stderr is read only to tell an HTTP 429 apart. */
+function glabOnce(path, expectArray) {
   return new Promise((done) => {
     let stdout = "";
+    let stderr = "";
     let child;
     try {
-      child = spawn("glab", ["api", path], { stdio: ["ignore", "pipe", "ignore"] });
+      child = spawn("glab", ["api", path], { stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       done({ error: `glab could not start (${error.code ?? "error"})` });
       return;
     }
     const timer = setTimeout(() => child.kill("SIGTERM"), GLAB_TIMEOUT_MS);
     child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", (error) => {
       clearTimeout(timer);
       done({ error: `glab could not start (${error.code ?? "error"})` });
@@ -210,7 +213,7 @@ function glabList(path, expectArray = true) {
     child.on("close", (code, signal) => {
       clearTimeout(timer);
       if (signal) return done({ error: `glab api did not answer within ${GLAB_TIMEOUT_MS / 1000}s` });
-      if (code !== 0) return done({ error: `glab api exited ${code}` });
+      if (code !== 0) return done({ error: `glab api exited ${code}`, rateLimited: isRateLimited(stderr) });
       try {
         const jobs = JSON.parse(stdout);
         done(Array.isArray(jobs) || !expectArray ? { jobs } : { error: "glab api returned something other than a job list" });
@@ -219,6 +222,25 @@ function glabList(path, expectArray = true) {
       }
     });
   });
+}
+
+/**
+ * `glab api <path>` parsed as a JSON array, or the reason it could not be. An HTTP 429 is waited out first
+ * (GitLab #3582): without that, the first job read of a busy minute let the gate start beside hosted CI.
+ */
+function glabList(path, expectArray = true) {
+  return retryOnRateLimitAsync(
+    async () => {
+      const read = await glabOnce(path, expectArray);
+      if (read.rateLimited) throw new Error("HTTP 429");
+      return read;
+    },
+    path,
+    {
+      sleep: (seconds) => new Promise((done) => setTimeout(done, seconds * 1000)),
+      onRetry: (seconds) => process.stderr.write(`local-yield: GitLab answered 429 (rate limit); retrying in ${seconds} s\n`),
+    },
+  ).catch((error) => ({ error: error.message }));
 }
 
 /**
