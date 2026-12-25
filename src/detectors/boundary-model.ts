@@ -68,11 +68,16 @@ export interface SafeAction {
   // A middleware reads the raw client input, so it may authorize the ids in it.
   middlewareReadsInput: boolean;
   clientNames: ReadonlySet<string>;
-  ctxNames: ReadonlySet<string>;
+  // The names bound from `ctx`, each with the key of `ctx` it holds.
+  ctxNames: ReadonlyMap<string, string>;
+  // The keys of `ctx` the middleware fills from the caller's verified session.
+  verifiedCtx: ReadonlySet<string>;
   // The parameter is used in a way that does not tell client input from the client's `ctx`.
   opaqueInput: boolean;
   // The callback reads raw input no schema on the chain covers.
   unvalidatedInput: boolean;
+  // The callback passes its argument on whole, and no schema covers all the raw input in it.
+  unreadInput: boolean;
   // An `.outputSchema(...)` replaces or checks what the callback returns, depending on the version.
   outputSchema: boolean;
   // The checks that set this action aside instead of judging it, for the scope row.

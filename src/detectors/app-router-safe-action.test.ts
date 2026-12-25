@@ -193,3 +193,158 @@ describe("the other Server Action checks read the callback's keys (GitLab #2361)
     expect(appRouterReturnLeakFiles(Object.entries(app("")).map(([path, text]) => ({ path, text }))).map((f) => f.path)).toEqual(["app/a.ts"]);
   });
 });
+
+describe("a `ctx` value counts as server-verified only where the middleware took it from the session (GitLab #2361)", () => {
+  const SESSION = "const s = await getServerSession(); if (!s) throw new Error('no'); ";
+  const COMPARE = "if (ctx.orgId !== parsedInput.orgId) throw new Error('no'); ";
+  const byOrg = (body: string, params = "{ parsedInput, ctx }") => act(`async (${params}) => { ${body}await supabase.from("projects").update({ a: 1 }).eq("org_id", parsedInput.orgId); }`);
+  const hands = (value: string, before = "") => `.use(async ({ next, ctx }) => { ${SESSION}${before}return next({ ctx: { orgId: ${value} } }); })`;
+  const setAside = (files: Record<string, string>) => {
+    expect(judged(files)).toEqual([]);
+    const rows = scopeOf(files);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain("1 that pick the row they write by a value the client sent");
+  };
+
+  it.each([
+    ["a cookie", hands("(await cookies()).get('org').value"), COMPARE],
+    ["a cookie a second middleware reads", `${DENIES}.use(async ({ next }) => { const org = (await cookies()).get('org'); return next({ ctx: { orgId: org.value } }); })`, COMPARE],
+    ["a cookie, with the session check in the callback", ".use(async ({ next }) => next({ ctx: { orgId: (await cookies()).get('org').value } }))", SESSION + COMPARE],
+    ["a header", hands("(await headers()).get('x-org')"), COMPARE],
+    ["a header, with the session check in the callback", ".use(async ({ next }) => next({ ctx: { orgId: (await headers()).get('x-org') } }))", SESSION + COMPARE],
+    ["an unresolved middleware", ".use(elsewhere)", SESSION + COMPARE],
+    ["the session or else a cookie", hands("s.orgId ?? (await cookies()).get('org').value"), COMPARE],
+    ["a default beside the session's value", hands("orgId", "const { orgId = (await cookies()).get('org').value } = s; "), COMPARE],
+    ["a session a cookie was written into", hands("s.orgId", "s.orgId = (await cookies()).get('org').value; "), COMPARE],
+    ["a row looked up by a cookie", hands("row.id", "const row = await db.org.findUnique({ where: { id: (await cookies()).get('org').value } }); "), COMPARE],
+    ["the session, then a cookie in a later middleware", hands("s.orgId") + ".use(async ({ next }) => next({ ctx: { orgId: (await cookies()).get('org').value } }))", COMPARE],
+    ["a cookie, then the session in a later middleware", ".use(async ({ next }) => next({ ctx: { orgId: (await cookies()).get('org').value } }))" + hands("s.orgId"), COMPARE],
+    ["the unverified Supabase session", ".use(async ({ next }) => { const { data: { session } } = await supabase.auth.getSession(); if (!session) throw new Error('no'); return next({ ctx: { orgId: session.user.id } }); })", COMPARE],
+    ["a cookie, copied to a constant first", hands("(await cookies()).get('org').value"), "const mine = ctx.orgId; if (mine !== parsedInput.orgId) throw new Error('no'); "],
+    ["a cookie that picks the row the callback compares", hands("(await cookies()).get('org').value"), 'const { data: row } = await supabase.from("orgs").select().eq("id", ctx.orgId).single(); if (row.id !== parsedInput.orgId) throw new Error(\'no\'); '],
+    ["a cookie, beside a verified value compared for another id", `${DENIES}${hands("(await cookies()).get('org').value")}`, `if (ctx.user.id !== parsedInput.userId) throw new Error('no'); ${COMPARE}`],
+  ])("sets the action aside where the compared value comes from %s", (_name, chain, body) => {
+    setAside(app(chain, byOrg(body)));
+  });
+
+  it.each([
+    ["the session", hands("s.user.orgId"), COMPARE],
+    ["a Supabase user", ".use(async ({ next }) => { const { data: { user } } = await supabase.auth.getUser(); if (!user) throw new Error('no'); return next({ ctx: { orgId: user.id, supabase } }); })", COMPARE],
+    ["a row looked up by the session's user", hands("row.orgId", "const row = await db.member.findFirst({ where: { userId: s.user.id } }); "), COMPARE],
+    ["a row looked up by what an earlier middleware verified", `${DENIES}.use(async ({ next, ctx }) => { const row = await db.member.findFirst({ where: { userId: ctx.user.id } }); return next({ ctx: { ...ctx, orgId: row.orgId } }); })`, COMPARE],
+    ["the session, read off a constant", hands("s.user.orgId"), "const mine = ctx.orgId; if (mine !== parsedInput.orgId) throw new Error('no'); "],
+  ])("clears the action where the compared value comes from %s", (_name, chain, body) => {
+    expect(scan(app(chain, byOrg(body)))).toEqual([]);
+  });
+
+  it("reads a session helper in the tree instead of trusting its name", () => {
+    const files = (returned: string) => ({
+      "lib/session.ts": `import { getServerSession } from "next-auth";\nexport const getCurrentUser = cache(async () => { const s = await getServerSession(); if (!s) return null; return ${returned}; });\n`,
+      "lib/c.ts": `${NSA}import { getCurrentUser } from "./session";\nexport const c = createSafeActionClient().use(async ({ next }) => { const u = await getCurrentUser(); if (!u) throw new Error('no'); return next({ ctx: { orgId: u.orgId } }); });\n`,
+      "app/a.ts": byOrg(COMPARE),
+    });
+    expect(scan(files("s.user"))).toEqual([]);
+    setAside(files("{ orgId: (await cookies()).get('org').value }"));
+  });
+
+  it("gives actions that share clients in one run their own verdict, in either order", () => {
+    const lib = `${NSA}export const good = createSafeActionClient()${hands("s.user.orgId")};\nexport const bad = createSafeActionClient()${hands("(await cookies()).get('org').value")};\n`;
+    const line = (name: string, on: string) => byOrg(COMPARE).split("\n")[2]!.replace("go = c", `${name} = ${on}`);
+    const lines = [line("a1", "good"), line("a2", "bad"), line("a3", "good")];
+    for (const order of [lines, [...lines].reverse()]) {
+      const files = { "lib/c.ts": lib, "app/a.ts": `"use server";\nimport { good, bad } from "@/lib/c";\n${order.join("\n")}\n` };
+      setAside(files);
+      expect(scopeOf(files)[0]!.title).toContain("(1 of 3 set aside");
+    }
+  });
+});
+
+describe("a middleware call the scan cannot read may stop a caller, whatever its syntax (GitLab #2361)", () => {
+  const two = `${HEAD}export const a1 = c.action(${WRITE});\nexport const a2 = c.action(${WRITE});\n`;
+  const before = (stmts: string) => `.use(async ({ next }) => { ${stmts} return next({ ctx: {} }); })`;
+  const SERVICE = "async load() { const s = await getServerSession(); if (!s) throw new Error('no'); return s.user; }";
+
+  it.each([
+    ["a bound awaited `auth.protect()`", before("const { userId } = await auth.protect();"), ""],
+    ["an unawaited `auth().protect()`", before("auth().protect();"), ""],
+    ["a bound `auth().protect()`", before("const u = auth().protect();"), ""],
+    ["a bound `(await auth()).protect()`", before("const { userId } = (await auth()).protect();"), ""],
+    ["a bound method of an in-tree object", before("const u = await svc.load();"), `const svc = { ${SERVICE} };\n`],
+    ["a bound method of an in-tree class instance", before("const u = await svc.load();"), `class Svc { ${SERVICE} }\nconst svc = new Svc();\n`],
+    ["a bound static method of an in-tree class", before("const u = await Svc.load();"), `class Svc { static ${SERVICE} }\n`],
+    ["a bound package method", before("const u = await guard.load();"), 'import { guard } from "some-package";\n'],
+    ["an unawaited package call", before("load();"), 'import { load } from "some-package";\n'],
+    ["a constructor of a package class", before("const g = new Gate();"), 'import { Gate } from "some-package";\n'],
+    ["an in-tree helper that makes such a call", before("const u = await load();"), "const load = async () => { const { userId } = await auth.protect(); return userId; };\n"],
+    ["a cached in-tree session reader that throws", before("const u = await getCurrentUser();"), `const getCurrentUser = cache(async () => { const s = await getServerSession(); if (!s) throw new Error('no'); return s.user; });\n`],
+    ["a read that throws when it finds nothing", before("const u = await db.user.findUniqueOrThrow({ where: { id: 1 } });"), ""],
+  ])("sets every action on the client aside for %s", (_name, chain, decl) => {
+    const files = { "lib/c.ts": `${NSA}${decl}export const c = createSafeActionClient()${chain};\n`, "app/a.ts": two };
+    expect(judged(files)).toEqual([]);
+    expect(scopeOf(files).map((f) => f.title)).toEqual([expect.stringContaining("(2 of 2 set aside")]);
+  });
+
+  it.each([
+    ["logs through an in-tree object's method", before("audit.log('x');"), "const audit = { log(m) { console.log(m); } };\n"],
+    ["logs through an in-tree class's method", before("audit.log('x');"), "class Audit { log(m) { console.log(m); } }\nconst audit = new Audit();\n"],
+    ["logs through an in-tree function", before("await log('x');"), "const log = async (m) => { console.log(m); };\n"],
+    ["reads a cookie and a header", before("const store = await cookies(); const org = store.get('org'); const h = (await headers()).get('x-org');"), ""],
+    ["reads a row", before("const flags = await db.flag.findMany({ where: { on: true } });"), ""],
+    ["reads the session and swallows its failure", before("const s = await getServerSession().catch(() => null);"), ""],
+  ])("still reports every action where the middleware only %s", (_name, chain, decl) => {
+    const files = { "lib/c.ts": `${NSA}${decl}export const c = createSafeActionClient()${chain};\n`, "app/a.ts": two };
+    expect(judged(files)).toEqual([`${AUTH} @ app/a.ts:3`, `${AUTH} @ app/a.ts:4`]);
+    expect(scopeOf(files)).toEqual([]);
+  });
+
+  it("still credits a bound in-tree function that reads the session and throws", () => {
+    const files = { "lib/c.ts": `${NSA}const load = async () => { const s = await getServerSession(); if (!s) throw new Error('no'); return s.user; };\nexport const c = createSafeActionClient()${before("const u = await load();")};\n`, "app/a.ts": two };
+    expect(scan(files)).toEqual([]);
+  });
+});
+
+describe("raw client input is found however the callback takes its argument (GitLab #2361)", () => {
+  const raw = (cb: string, chain = "", method = "action") => app(DENIES, `${HEAD}export const go = c${chain}.${method}(${cb});\n`);
+  const SAVE = "await db.post.create({ data: v });";
+
+  it.each([
+    ["destructured in the body", `async (args) => { const { clientInput: v } = args; ${SAVE} }`],
+    ["taken through a cast", `async (args) => { const { clientInput: v } = args as any; ${SAVE} }`],
+    ["read off a rest element", "async ({ ctx, ...rest }) => { await db.post.create({ data: rest.clientInput }); }"],
+    ["destructured from a rest element", `async ({ ...rest }) => { const { clientInput: v } = rest; ${SAVE} }`],
+    ["read off an alias of the argument", "async (args) => { const input = args; await db.post.create({ data: input.clientInput }); }"],
+    ["read by a quoted key", 'async (args) => { await db.post.create({ data: args["clientInput"] }); }'],
+    ["the bind arguments destructured in the body", `async (args) => { const { bindArgsClientInputs: [v] } = args; ${SAVE} }`, ".inputSchema(S)"],
+    ["the previous result of `.stateAction`", "async ({ parsedInput }, { prevResult }) => { await db.post.create({ data: prevResult.data }); }", ".inputSchema(S)", "stateAction"],
+    ["the previous result read off the second argument", "async ({ parsedInput }, state) => { await db.post.create({ data: state.prevResult.data }); }", ".inputSchema(S)", "stateAction"],
+  ])("reports it where it is %s", (_name, cb, chain?: string, method?: string) => {
+    expect(judged(raw(cb, chain, method))).toEqual([`${VALIDATION} @ app/a.ts:3`]);
+  });
+
+  it.each([
+    ["handed whole to a function", "async (args) => { await db.post.create({ data: shape(args) }); }"],
+    ["spread", `async (args) => { const v = { ...args }; ${SAVE} }`],
+    ["read by a computed key", "async (args) => { await db.post.create({ data: args[KEY] }); }"],
+    ["taken as `arguments`", "async function () { await db.post.create({ data: arguments[0].clientInput }); }"],
+    ["taken as a rest parameter", "async (...all) => { await db.post.create({ data: all[0].clientInput }); }"],
+  ])("sets the action aside where the argument is %s", (_name, cb) => {
+    const files = raw(cb);
+    expect(judged(files)).toEqual([]);
+    expect(scopeOf(files).map((f) => f.evidence)).toEqual([expect.stringContaining("1 that use their argument whole")]);
+    expect(scan(raw(cb, ".inputSchema(S).bindArgsSchemas([S])"))).toEqual([]);
+  });
+
+  it("stays silent on parsed input taken the same ways, and on raw input a schema covers", () => {
+    for (const cb of ["async (args) => { const { parsedInput: v } = args; await db.post.create({ data: v }); }", "async ({ ctx, ...rest }) => { await db.post.create({ data: rest.parsedInput }); }", "async ({ parsedInput: v }, { prevResult }) => { await db.post.create({ data: v }); }"]) expect(scan(raw(cb))).toEqual([]);
+    expect(scan(raw(`async (args) => { const { clientInput: v } = args; ${SAVE} }`, ".inputSchema(S)"))).toEqual([]);
+  });
+
+  it("treats the previous result as client input in the owner-id and purge checks too, and `ctx` taken in the body as not", () => {
+    const own = "const s = await getServerSession(); if (!s) throw new Error('no'); ";
+    expect(judged(app("", act(`async ({ ctx }, { prevResult }) => { ${own}await supabase.from("profiles").update({ a: 1 }).eq("user_id", prevResult.userId); }`)))).toContain(`${OWNER} @ app/a.ts:3`);
+    const purge = (cb: string) => app("", `"use server";\nimport { revalidateTag } from "next/cache";\nimport { c } from "@/lib/c";\nexport const go = c.inputSchema(S).stateAction(${cb});\n`);
+    expect(judged(purge("async (args, { prevResult }) => { revalidateTag(prevResult.tag); }"))).toEqual([`${AUTH} @ app/a.ts:4`]);
+    expect(scan(purge("async (args) => { const { ctx } = args; revalidateTag(ctx.tag); }"))).toEqual([]);
+    expect(judged(purge("async (args) => { const { parsedInput } = args; revalidateTag(parsedInput.tag); }"))).toEqual([`${AUTH} @ app/a.ts:4`]);
+  });
+});
