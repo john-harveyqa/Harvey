@@ -506,6 +506,31 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     ]);
   });
 
+  // Review 313-S1-1: a publishable key inside a private value does not make the value public.
+  it.each([
+    ["as its user name", ["https", "://", "pk_live_" + "0".repeat(24), ":", "x".repeat(12), "@", "db.example.test/x"].join("")],
+    ["at the end of its password", ["postgres", "://", "app", ":", "x".repeat(8) + "-", "pk_live_" + "0".repeat(24), "@", "db.example.test:5432/app"].join("")],
+    ["beside a second part TruffleHog reports", "pk_live_" + "0".repeat(24)],
+  ])("without agreement a value that carries a publishable key %s is not called public", (shape, raw) => {
+    const hit = (file: string): TruffleHogResult => ({ ...postgresHit(file), DetectorName: "URI", Raw: raw, ...(shape.startsWith("beside") ? { RawV2: `${raw}:${"x".repeat(12)}` } : {}) });
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      const allow = findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
+      expect(allow).toContain("1 credential-shaped match(es) in sample/template files were NOT graded");
+      expect(allow).not.toContain("public-by-design");
+      expect(findings.filter((f) => f.id.startsWith("SEC-TH-UNTESTED-")).map((f) => f.location)).toEqual([`[source] ${join(dir, "server", "db.js")}:${URI_LINE}`]);
+    }, (dir, file) => [hit(join(dir, "config", "db.env.template")), hit(file)]);
+  });
+
+  it("without agreement a whole anonymous-role token is still counted as public", () => {
+    const part = (claims: object): string => Buffer.from(JSON.stringify(claims)).toString("base64url");
+    const token = [part({ alg: "ES256" }), part({ role: "anon" }), "x".repeat(43)].join(".");
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      expect(findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence).toContain("1 match(es) were recognized as public-by-design credentials");
+    }, (_dir, file) => [{ ...postgresHit(file), DetectorName: "JWT", Raw: token }]);
+  });
+
   // GitLab #2898, review 286-R1-1: a keyword-near-a-hash match is listed, not graded, and nothing calls it verified.
   it.each([
     ["a lockfile integrity hash", "Circle", "yarn.lock"],
@@ -842,7 +867,8 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     for (const value of [body[0]!, secret, "xxxx"]) expect(JSON.stringify(findings)).not.toContain(value);
   });
 
-  it("respelling never joins two different credentials", () => {
+  // These values reach Harvey as written. A scanner that decodes one first is not stood in for here (GitLab #3599).
+  it("values that reach Harvey differing by more than spelling stay two", () => {
     const secret = "x".repeat(12);
     const db = (user: string, password: string): string => url("postgres", user, password, "db.example.test");
     const pemOf = (letter: string): string => ["-----BEGIN " + "PRIVATE KEY-----", letter.repeat(64), "-----END " + "PRIVATE KEY-----"].join("\n");

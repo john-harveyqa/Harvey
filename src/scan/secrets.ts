@@ -705,6 +705,17 @@ const LOOPBACK_AUTHORITY_RE = /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
 const HOST_PARAMETER_RE = /[?&;]host(?:addr)?=/i;
 const URI_MIN_SECRET_LENGTH = 6;
 
+// Review 313-S1-1: a publishable key can be one part of a private value, such as an address's user name, so TruffleHog's
+// hit is public-by-design only when its whole value is the key or token and RawV2 adds nothing.
+const WHOLE_PUBLISHABLE_KEY_RE = /^pk_(?:live|test)_[A-Za-z0-9]{8,}$/;
+const WHOLE_JWT_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/;
+
+function isWhollyPublic(r: TruffleHogResult): boolean {
+  const whole = r.Raw?.trim() ?? "";
+  if (r.RawV2 && r.RawV2.trim() !== whole) return false;
+  return WHOLE_PUBLISHABLE_KEY_RE.test(whole) || (WHOLE_JWT_RE.test(whole) && isPublicAnonJwt(whole));
+}
+
 function untestedSuppression(r: TruffleHogResult, tier: SecretVerificationTier): GitleaksSuppression | undefined {
   const at = r.SourceMetadata?.Data?.Filesystem ?? r.SourceMetadata?.Data?.Git;
   if (!at?.file) return undefined;
@@ -712,7 +723,7 @@ function untestedSuppression(r: TruffleHogResult, tier: SecretVerificationTier):
   const rule = `TruffleHog ${named.find((name) => name === r.DetectorName) ?? "connection-credential"}, not tested`;
   // Public-key is asked first, as gitleaksSuppression asks it, so with testing off one key in a template file gets one
   // reason from both scanners. The free tier does not ask it here, so there such a key reads sample-path from TruffleHog.
-  if (tier === "none" && (PUBLISHABLE_KEY_RE.test(r.Raw ?? "") || isPublicAnonJwt(r.Raw ?? ""))) return { file: at.file, line: at.line, rule, reason: "public-key" };
+  if (tier === "none" && isWhollyPublic(r)) return { file: at.file, line: at.line, rule, reason: "public-key" };
   if (SAMPLE_PATH_RE.test(at.file)) return { file: at.file, line: at.line, rule, reason: "sample-path" };
   if (r.DetectorName === "SlackWebhook" && isPlaceholderSlackWebhook(r.Raw ?? "")) return { file: at.file, line: at.line, rule, reason: "placeholder-webhook" };
   const uri = SIMPLE_URI_RE.exec(r.Raw ?? "");
@@ -765,11 +776,11 @@ function extendsRuleMatch(raw: string, g: { rule: string; match: string }): bool
 }
 
 // The scanners spell one credential differently (MEASURED gitleaks 8.30.1, TruffleHog 3.97.0), so both sides are
-// respelled before they are compared. Each rule changes spelling alone: white space around a value is no part of it; a
-// `jdbc:` prefix names the driver, not another login; carriage returns, written-out line breaks and the indentation
-// around a line break are respelled only in a private key, whose base64 holds no backslash or white space; and a URL's
-// user and password are decoded once and encoded again each on its own, so an encoded colon never moves the boundary
-// between them.
+// respelled before they are compared: white space around a value is dropped, as is a `jdbc:` driver prefix; carriage
+// returns, written-out line breaks and the indentation around a line break are respelled in a private key alone; and a
+// URL's user and password are decoded once and encoded again each on its own. TruffleHog's Postgres value arrives
+// already decoded, so in a real run two passwords that differ only by an encoded separator or one level of encoding are
+// still counted as one (GitLab #3599).
 const JDBC_PREFIX_RE = /\bjdbc:(?=[a-z0-9+]+:\/\/)/gi;
 const URL_USERINFO_RE = /:\/\/([^\s/?#"'`:]*):([^\s/?#"'`]*)@/g;
 
