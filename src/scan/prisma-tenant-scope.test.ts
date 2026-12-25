@@ -609,6 +609,13 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
     const flagged = `!${MEMBER} && !${FLAG}`;
     const told = (files: Record<string, string>) => run(files).filter((f) => f.id === ADMIN_ROW).map((f) => [f.title.match(/^\d+/)?.[0], f.evidence.match(/(\d+) Prisma quer/)?.[1]].join(" checks, ") + " queries");
     const second = `import { protectedProjectProcedure } from "../trpc";\nexport const s = protectedProjectProcedure.input(schema).mutation(({ ctx, input }) => ctx.prisma.project.delete({ where: { id: input.projectId } }));\n`;
+    const mw1 = deny(flagged);
+    const mw2 = deny(`!ctx.session.user.guestIds.includes(input.projectId) && !${FLAG}`);
+    const chain = (uses: string, base = "t.procedure") => ({ ...gate(mw1), "src/server/trpc.ts": `${TRPC}const mw = t.middleware(${mw1});\nconst other = t.middleware(${mw2});\nconst open = t.middleware(${P3} ${E3});\nconst base = ${base};\nexport const protectedProjectProcedure = base${uses};\n` });
+    const callSite = (procedure: string, uses: string) => ({
+      "src/server/trpc.ts": `${gate(mw1)["src/server/trpc.ts"]!}export const protectedOpenProjectProcedure = t.procedure.use(t.middleware(${P3} ${E3}));\n`,
+      "src/server/routers/docs.ts": second.replaceAll("protectedProjectProcedure", procedure).replace(".input(schema)", `.input(schema)${uses}`),
+    });
     const PLAIN = `const plain = t.middleware(${deny(`!${MEMBER}`)});\n`;
     const twoSteps = { ...gate(deny(flagged)) };
     twoSteps["src/server/trpc.ts"] = twoSteps["src/server/trpc.ts"]!.replace("export const protectedProject", `${PLAIN}export const protectedProject`).replace(".use(mw)", ".use(mw).use(plain)");
@@ -618,6 +625,12 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "allowed = member || admin": [gate(deny("!allowed", `const allowed = ${MEMBER} || ${FLAG};`)), "1 checks, 1 queries"],
       "one check, two queries": [gate(deny(flagged), "", { "src/server/routers/second.ts": second }), "1 checks, 2 queries"],
       "two checks on one procedure": [gate(`${P3} if (${flagged}) ${T3}; if (!${MEMBER} && ${FLAG} !== true) ${T3}; ${E3}`), "2 checks, 1 queries"],
+      "two flagged middlewares on one chain": [chain(".use(mw).use(other)"), "2 checks, 1 queries"],
+      "a flagged base and a flagged derived procedure": [chain(".use(mw)", "t.procedure.use(other)"), "2 checks, 1 queries"],
+      "two inline flagged uses": [callSite("protectedOpenProjectProcedure", `.use(${mw1}).use(${mw2})`), "2 checks, 1 queries"],
+      "a flagged chain and a flagged call-site use": [callSite("protectedProjectProcedure", `.use(${mw2})`), "2 checks, 1 queries"],
+      "the same flagged middleware twice": [chain(".use(mw).use(mw)"), "1 checks, 1 queries"],
+      "a flagged middleware and one that checks nothing": [chain(".use(mw).use(open)"), "1 checks, 1 queries"],
       "one of two queries needs no exception": [gate(deny(flagged), "", { "src/server/routers/second.ts": second.replace("Procedure.input(schema)", "Procedure.input(schema).use(plain)").replace("export const s", `${PLAIN}export const s`) }), "1 checks, 1 queries"],
       "a part that needs no exception": [gate(deny(`(!${MEMBER} || (${flagged})) && (!${MEMBER} && ${FLAG} !== true)`)), "1 checks, 1 queries"],
       "beside a check of another key": [gate(`${P3} if (!ctx.session.user.orgIds.includes(input.orgId)) ${T3}; if (${flagged}) ${T3}; ${E3}`), "1 checks, 1 queries"],
@@ -646,7 +659,7 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
     expect(rest).toEqual([]);
     expect(row).toMatchObject({ id: ADMIN_ROW, severity: "Info", confidence: "N/A", coverageClass: "method-limit", location: "(repo-wide)" });
     expect(row!.title).toBe("1 membership check credited although a platform-administrator flag lets a caller through");
-    expect(row!.evidence).toBe("1 membership check was credited although it lets a caller who is not a member through when a platform-administrator flag is set on the signed-in user's own session record. On that basis 1 Prisma query that filters by `id` alone is not reported as a finding. Confirm that the flag marks an administrator of the whole platform and not an administrator of one tenant: this check cannot tell the two apart.");
+    expect(row!.evidence).toBe("1 membership check was credited although it lets a caller who is not a member through when a platform-administrator flag is set on the signed-in user's own session record. On that basis 1 Prisma query that filters by `id` alone is not reported as a finding. Confirm that the flag marks an administrator of the whole platform and not an administrator of one tenant: this check cannot tell the two apart. Only a flag joined to the membership check in the same condition is counted here: look also for an administrator bypass written as a separate return or as an enclosing condition.");
     for (const name of ["isSuperAdmin", "projectId", "src/", "protectedProjectProcedure"]) expect(JSON.stringify(row)).not.toContain(name);
     // A target the wrapper gate withholds still says it: the withheld count leaves the credited queries out.
     const gated = run({ ...files, "package.json": JSON.stringify({ dependencies: { zenstack: "^2.0.0" } }) });
@@ -803,6 +816,53 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "a const ctx built from opts.ctx": own(`const ctx = { ...opts.ctx, db }; if (!ctx.session.user.projectIds.includes(opts.input.projectId)) ${T3};`),
       "rest.ctx": gate(`async ({ input, next, ...rest }) => { if (!rest.ctx.session.user.projectIds.includes(input.projectId)) ${T3}; ${E3}`),
     });
+  });
+
+  // Fix round 2 (346-S2-1): the exception trusts only the middleware's own ctx, whatever another object
+  // under that name is taken from. Each route inline, through a const and as member-or-flag.
+  it("gives a ctx the request sends or the middleware builds no administrator exception (GitLab #2214)", () => {
+    const listed = `!${MEMBER}`;
+    const FLAG = "ctx.session.user.isAdmin";
+    const routes: Record<string, [string, string]> = {
+      "a nested parameter pattern": ["async ({ input: { ctx }, input, next }) => {", ""],
+      "a nested parameter pattern, renamed": ["async ({ input: { context: ctx }, input, next }) => {", ""],
+      "a nested const pattern": ["async ({ input, next }) => {", "const { body: { ctx } } = input;"],
+      "an array const pattern": ["async ({ input, next }) => {", "const [ctx] = input.list;"],
+      "a re-assigned parameter": [P3, "ctx = input.ctx;"],
+      "a parameter re-assigned by a pattern": [P3, "({ ctx } = input);"],
+      "a parameter re-assigned by a loop": [P3, "for (ctx of input.list) break;"],
+      "a let that first held opts.ctx": ["async (opts) => { const { input, next } = opts;", "let ctx = opts.ctx; ctx = input.ctx;"],
+      "a let given the input's by a pattern": ["async (opts) => { const { input, next } = opts;", "let ctx = opts.ctx; ({ ctx } = input);"],
+      "opts.ctx written over": ["async (opts) => { const { input, next } = opts;", "opts.ctx = input.ctx; const ctx = opts.ctx;"],
+      "opts[\"ctx\"] written over": ["async (opts) => { const { input, next } = opts;", `opts["ctx"] = input.ctx; const ctx = opts.ctx;`],
+      "a request header": ["async ({ input, next }) => {", `const ctx = JSON.parse(headers().get("x-ctx"));`],
+      "a parsed raw body": ["async (opts) => { const { input, next } = opts;", "const raw = await opts.req.json(); const ctx = schema.parse(raw);"],
+      "a user loaded by an input value": ["async ({ input, next }) => {", "const user = await db.user.findUnique({ where: { email: input.email } }); const ctx = { session: { user } };"],
+      "a ctx built from opts.ctx": ["async (opts) => { const { input, next } = opts;", "const ctx = { ...opts.ctx, ...input.extra };"],
+      "a ctx of an outer function": ["async ({ input, next }) => {", ""],
+      "the whole parameter": ["async (ctx) => { const { input, next } = ctx;", ""],
+    };
+    const spelled = (head: string, pre: string): Record<string, string> => ({
+      inline: `${head} ${pre} if (${listed} && !${FLAG}) ${T3}; ${E3}`,
+      "through a const": `${head} ${pre} const denied = ${listed} && !${FLAG}; if (denied) ${T3}; ${E3}`,
+      "member-or-flag": `${head} ${pre} const allowed = ${MEMBER} || ${FLAG}; if (!allowed) ${T3}; ${E3}`,
+      "a flag const": `${head} ${pre} const { user } = ctx.session; const { isAdmin } = user; if (${listed} && !isAdmin) ${T3}; ${E3}`,
+    });
+    const rows = (all: Record<string, [string, string]>) => Object.fromEntries(Object.entries(all).flatMap(([name, [head, pre]]) => Object.entries(spelled(head, pre)).map(([how, mw]) => [`${name}, ${how}`, gate(mw)])));
+    const reports = {
+      ...rows(routes),
+      "a user written over by a pattern": gate(deny(`${listed} && !user.isAdmin`, "let { user } = ctx.session; ({ user } = input);")),
+      "a flag written over by a pattern": gate(deny(`${listed} && !isAdmin`, "let { isAdmin } = ctx.session.user; ({ isAdmin } = input);")),
+      "a ctx declared again in a block": gate(`${P3} { const { body: { ctx } } = input; if (${listed} && !${FLAG}) ${T3}; } ${E3}`),
+    };
+    both(reports, rows({
+      "the parameter's own ctx": [P3, ""],
+      "a const of opts.ctx": ["async (opts) => { const { input, next } = opts;", "const ctx = opts.ctx;"],
+      "a ctx destructured from opts": ["async (opts) => {", "const { ctx, input, next } = opts;"],
+      "a write to another object's ctx": [P3, "log.ctx = input.note; seen[input.projectId] = true;"],
+      "a const of rest.ctx": ["async ({ input, next, ...rest }) => {", "const ctx = rest.ctx;"],
+    }));
+    for (const [name, files] of Object.entries(reports)) expect.soft(run(files).filter((f) => f.id === ADMIN_ROW), name).toEqual([]);
   });
 
   // Fix round 1 (346-R1-1): the steps an ORM puts after a lookup, and its other call forms. Each form

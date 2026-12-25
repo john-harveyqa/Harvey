@@ -1247,6 +1247,39 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     inits.set(name, null);
     firsts.set(name, null);
   }
+  // Each name the body declares, counted, and the names (and whether its parameter's `.ctx`) it writes to, a
+  // destructuring assignment and a loop included. Read for the administrator exception only (346-S2-1).
+  const declared = new Map<string, number>();
+  const rewritten = new Set<string>();
+  let ctxRewritten = false;
+  const declare = (b: ts.BindingName): void => {
+    if (ts.isIdentifier(b)) declared.set(b.text, (declared.get(b.text) ?? 0) + 1);
+    else for (const el of b.elements) if (!ts.isOmittedExpression(el)) {
+      declare(el.name);
+      if (el.propertyName && !ts.isIdentifier(el.propertyName) && ts.isIdentifier(el.name)) rewritten.add(el.name.text);
+    }
+  };
+  const rewrite = (target: ts.Expression): void => {
+    const x = unwrap(target);
+    if (ts.isIdentifier(x)) rewritten.add(x.text);
+    else if (ts.isPropertyAccessExpression(x)) ctxRewritten ||= whole.has(unwrap(x.expression).getText()) && x.name.text === "ctx";
+    else if (ts.isElementAccessExpression(x)) ctxRewritten ||= whole.has(unwrap(x.expression).getText()) && (!ts.isStringLiteralLike(x.argumentExpression) || x.argumentExpression.text === "ctx");
+    else if (ts.isBinaryExpression(x)) rewrite(x.left);
+    else if (ts.isSpreadElement(x)) rewrite(x.expression);
+    else if (ts.isArrayLiteralExpression(x)) x.elements.forEach(rewrite);
+    else if (ts.isObjectLiteralExpression(x)) for (const p of x.properties) {
+      if (ts.isPropertyAssignment(p)) rewrite(p.initializer);
+      else if (ts.isShorthandPropertyAssignment(p)) rewrite(p.name);
+      else if (ts.isSpreadAssignment(p)) rewrite(p.expression);
+    }
+  };
+  const visitWrites = (n: ts.Node): void => {
+    if (ts.isVariableDeclaration(n)) declare(n.name);
+    if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) && n.name) declare(n.name);
+    if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind)) rewrite(n.left);
+    if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) rewrite(n.initializer);
+    ts.forEachChild(n, visitWrites);
+  };
   // The names the middleware function's own parameter list binds: a parameter, or a `{ name }` of it.
   // `whole`: those that hold the parameter itself (`opts`, or `...rest` of it), not a member of it.
   const params = new Set<string>();
@@ -1260,6 +1293,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
       if (el.propertyName) renamed.add(el.name.text);
     }
   }
+  if (!helper) visitWrites(body);
   // A helper's parameters as slots: `0`, or `0.userId` for a `{ userId }` of the first.
   const slots = new Map<string, string>();
   if (helper) fn.parameters.forEach((p, i) => {
@@ -1792,12 +1826,32 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     }
     return (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) || booleanArgument(e) !== undefined;
   };
+  // The one binding of a name the body declares once and never writes to again.
+  const onlyBinding = (e: ts.Expression): { init: ts.Expression; prop?: string } | undefined => (ts.isIdentifier(e) && !shadowed(e) && declared.get(e.text) === 1 && !rewritten.has(e.text) ? (inits.get(e.text) ?? undefined) : undefined);
+  // The server's context where the administrator exception trusts it (346-S2-1), stricter than isCtx: an
+  // un-renamed `{ ctx }` of the middleware's own parameter, `opts.ctx`, or a const of that. Never a ctx
+  // the body builds, takes out of another object or writes to.
+  const ctxElement = fn.parameters.some((p) => ts.isObjectBindingPattern(p.name) && p.name.elements.some((el) => !el.propertyName && !el.dotDotDotToken && ts.isIdentifier(el.name) && el.name.text === "ctx"));
+  const isServerCtx = (e0: ts.Expression, depth = 0): boolean => {
+    const e = unwrap(e0);
+    if (ctxRewritten || depth > 6) return false;
+    if (ts.isPropertyAccessExpression(e)) return isCtx(e) && !rewritten.has((unwrap(e.expression) as ts.Identifier).text) && !declared.has((unwrap(e.expression) as ts.Identifier).text);
+    if (!ts.isIdentifier(e) || shadowed(e)) return false;
+    if (!declared.has(e.text)) return e.text === "ctx" && ctxElement && !rewritten.has("ctx");
+    const b = onlyBinding(e);
+    return b !== undefined && isCtx(e) && (b.prop !== undefined || isServerCtx(b.init, depth + 1));
+  };
   const isCallerUser = (e0: ts.Expression, depth = 0): boolean => {
     const e = unwrap(e0);
-    if (ts.isPropertyAccessExpression(e)) return /^(?:user|currentUser)$/.test(e.name.text) && (isCtx(e.expression) || isIdentity(unwrap(e.expression)));
-    const b = ts.isIdentifier(e) && depth < 6 && !shadowed(e) ? inits.get(e.text) : undefined;
-    if (!b) return false;
-    return b.prop === undefined ? isCallerUser(b.init, depth + 1) : /^(?:user|currentUser)$/.test(b.prop) && (isCtx(b.init) || isIdentity(unwrap(b.init)));
+    const user = (name: string, of: ts.Expression): boolean => /^(?:user|currentUser)$/.test(name) && (isServerCtx(of) || isServerIdentity(unwrap(of)));
+    if (ts.isPropertyAccessExpression(e)) return user(e.name.text, e.expression);
+    const b = depth < 6 ? onlyBinding(e) : undefined;
+    return b !== undefined && (b.prop === undefined ? isCallerUser(b.init, depth + 1) : user(b.prop, b.init));
+  };
+  const isServerIdentity = (e: ts.Expression): boolean => {
+    if (ts.isPropertyAccessExpression(e)) return IDENTITY_MEMBER.test(e.name.text) && isServerCtx(e.expression);
+    const b = onlyBinding(e);
+    return b?.prop !== undefined && IDENTITY_MEMBER.test(b.prop) && isServerCtx(b.init);
   };
   // `e` (with `negated`, `!e`) is false only for a caller whose own session marks it as the platform's
   // administrator. A flag only: `role !== "ADMIN"` is as often the administrator of one tenant. The flag
@@ -1811,7 +1865,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
       return truth !== 0 && (literal(e.right) === "true" || isCoerced(e.left)) && platformAdmin(e.left, truth === 1 ? negated : !negated, depth + 1);
     }
     if (ts.isPropertyAccessExpression(e)) return negated && PLATFORM_ADMIN.test(e.name.text) && isCallerUser(e.expression);
-    const b = ts.isIdentifier(e) && !shadowed(e) ? inits.get(e.text) : undefined;
+    const b = onlyBinding(e);
     if (!b) return false;
     return b.prop === undefined ? platformAdmin(b.init, negated, depth + 1) : negated && PLATFORM_ADMIN.test(b.prop) && isCallerUser(b.init);
   };
@@ -2247,6 +2301,8 @@ class ProcedureResolver {
     // where the ones that counted stand.
     readonly exception = true,
     readonly exceptions = new Set<string>(),
+    // Whether a chain is read to its end, not to the first step that verifies: to count its checks.
+    readonly everyStep = false,
     summaries = new Map<string, ModuleSummary | undefined>(),
   ) {
     this.#summaries = summaries;
@@ -2254,8 +2310,8 @@ class ProcedureResolver {
   }
 
   // A resolver over the same modules that has answered nothing yet.
-  fresh(exception: boolean): ProcedureResolver {
-    return new ProcedureResolver(this.files, this.aliasSource, this.parseFile, this.counters, exception, new Set(), this.#summaries);
+  fresh(exception: boolean, everyStep = false): ProcedureResolver {
+    return new ProcedureResolver(this.files, this.aliasSource, this.parseFile, this.counters, exception, new Set(), everyStep, this.#summaries);
   }
 
   remember(path: string, summary: ModuleSummary | undefined): void {
@@ -2378,10 +2434,13 @@ class ProcedureResolver {
       if (def.kind === "procedure") return this.#local(path, def.base, hops + 1, walk) === "trpc-init" ? "bare" : "unknown";
       if (def.kind === "middleware") return this.proves(path, def.proof, walk.key) ? "mw-verifies" : "mw-other";
       if (def.kind === "chain") {
+        let verified = false;
         for (const use of def.uses) {
-          if ("proof" in use ? this.proves(path, use.proof, walk.key) : this.#local(path, use.name, hops + 1, walk) === "mw-verifies") return "verified";
+          if (!("proof" in use ? this.proves(path, use.proof, walk.key) : this.#local(path, use.name, hops + 1, walk) === "mw-verifies")) continue;
+          if (!this.everyStep) return "verified";
+          verified = true;
         }
-        return def.base !== undefined && this.#local(path, def.base, hops + 1, walk) === "verified" ? "verified" : "unknown";
+        return (def.base !== undefined && this.#local(path, def.base, hops + 1, walk) === "verified") || verified ? "verified" : "unknown";
       }
       return "unknown";
     }
@@ -2804,7 +2863,7 @@ function administratorFlagDisclosure(checks: number, queries: number): Finding[]
       coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `${s(checks, "membership check was", "membership checks were")} credited although ${checks === 1 ? "it lets" : "they let"} a caller who is not a member through when a platform-administrator flag is set on the signed-in user's own session record. On that basis ${s(queries, "Prisma query that filters", "Prisma queries that filter")} by \`id\` alone ${queries === 1 ? "is" : "are"} not reported as a finding. Confirm that the flag marks an administrator of the whole platform and not an administrator of one tenant: this check cannot tell the two apart.`,
+      evidence: `${s(checks, "membership check was", "membership checks were")} credited although ${checks === 1 ? "it lets" : "they let"} a caller who is not a member through when a platform-administrator flag is set on the signed-in user's own session record. On that basis ${s(queries, "Prisma query that filters", "Prisma queries that filter")} by \`id\` alone ${queries === 1 ? "is" : "are"} not reported as a finding. Confirm that the flag marks an administrator of the whole platform and not an administrator of one tenant: this check cannot tell the two apart. Only a flag joined to the membership check in the same condition is counted here: look also for an administrator bypass written as a separate return or as an enclosing condition.`,
       impact: "If the flag marks an administrator of one tenant, that account can pass the membership check for every other tenant and read or change its rows through these queries.",
       fix: "Confirm who can set the flag and what it grants. If it is given to an administrator of one tenant, remove it from the membership check, or compare the tenant it applies to with the tenant the request names.",
       value: 1,
@@ -2842,8 +2901,9 @@ export function detectPrismaTenantScopeFindings(
       resolver.remember(f.path, summary);
       return detectFile(f.path, sf, counters);
     });
+  const verifies = (p: NonNullable<Candidate["procedure"]>, u: Use, by: ProcedureResolver): boolean => ("proof" in u ? by.proves(p.path, u.proof, p.key) : !p.local && by.middleware(p.path, u.name, p.key));
   const resolution = (p: NonNullable<Candidate["procedure"]>, by: ProcedureResolver): Resolution => {
-    if (p.uses.some((u) => ("proof" in u ? by.proves(p.path, u.proof, p.key) : !p.local && by.middleware(p.path, u.name, p.key)))) return "verified";
+    if (p.uses.some((u) => verifies(p, u, by))) return "verified";
     return p.local ? "unknown" : by.procedure(p.path, p.name, p.key);
   };
   const cleared: NonNullable<Candidate["procedure"]>[] = [];
@@ -2857,12 +2917,16 @@ export function detectPrismaTenantScopeFindings(
     }
     return [{ ...c.finding, evidence: `${c.finding.evidence}${procedureNote(p, r === "bare" && p.uses.length === 0 && !p.other)}` }];
   });
-  // The queries only the administrator exception cleared, and then the checks it did so by: a check of
-  // that kind beside one that needs no exception is not counted.
+  // The queries only the administrator exception cleared, and then every check it credited on them: each
+  // `.use` of the call site, each step of the procedure's chain and its base (346-R2-1). A check of that
+  // kind beside one that needs no exception is not counted.
   const plain = resolver.exceptions.size > 0 ? resolver.fresh(false) : undefined;
   const excepted = plain ? cleared.filter((p) => resolution(p, plain) !== "verified") : [];
-  const counting = resolver.fresh(true);
-  for (const p of excepted) resolution(p, counting);
+  const counting = resolver.fresh(true, true);
+  for (const p of excepted) {
+    for (const u of p.uses) verifies(p, u, counting);
+    if (!p.local) counting.procedure(p.path, p.name, p.key);
+  }
   const disclosed = administratorFlagDisclosure(counting.exceptions.size, excepted.length);
   const signals = tenantScopingWrapperSignals(files);
   return [...(signals.length > 0 ? [wrapperDisclosure(signals, matches)] : matches), ...disclosed];
