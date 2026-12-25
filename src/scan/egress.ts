@@ -94,7 +94,7 @@ export function egressFinding(sentences: readonly string[]): Finding {
 // GitLab #3469: what an audit run knows about its steps outside the automated code scan. Their requests are made in
 // child processes, or outside the run, and nothing counts them, so the row says which steps the run started and which
 // recorded results it was given, never how much was sent and never that nothing was.
-export interface OtherSteps {
+interface OtherSteps {
   /** The argv of every command the run started. */
   commands: readonly (readonly string[])[];
   /** A live database was in scope, so the data classification step connects to it unless it was handed a schema file. */

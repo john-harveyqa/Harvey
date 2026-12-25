@@ -924,11 +924,12 @@ describe("client-code children outside src/ get a built environment (GitLab #239
   });
 
   // The probes live in src/audit-runners.ts. A file that takes a RunContext elsewhere could run a step this census never
-  // reads, so each one is reviewed here and only the probes file may call a context's exec.
+  // reads, so each one is reviewed here and only the probes file may start a step through a context's exec. The one other
+  // call hands the probes' own command, arguments and options on unchanged, to note which steps started (GitLab #3469).
   it("reads steps only where run-audit's probes live, and reviews every other file that takes a RunContext", () => {
     const RUN_CONTEXT_FILES: Record<string, string> = {
       "src/audit-runners.ts": "the probes: every step is read by stepCalls",
-      "src/audit-runner.ts": "declares RunContext and runs the registry",
+      "src/audit-runner.ts": "declares RunContext, runs the registry and forwards the probes' exec calls",
       "src/cli/run-audit.ts": "builds run-audit's context; its exec is probeExec with the run's receipt",
       "src/cli/validate-conservation.ts": "builds the calibration gate's context with probeExec",
       "src/audit-pass-artifact.ts": "reads a context's pass-artifact fields, never its exec",
@@ -940,7 +941,7 @@ describe("client-code children outside src/ get a built environment (GitLab #239
       .filter((path) => readFileSync(join(ROOT, path), "utf8").includes("RunContext"));
     expect(found.sort()).toEqual(Object.keys(RUN_CONTEXT_FILES).sort());
     const elsewhere = found.filter((path) => path !== "src/audit-runners.ts").flatMap((path) => stepCalls(path).calls.map((call) => `${path}: ${call.getText().slice(0, 60)}`));
-    expect(elsewhere).toEqual([]);
+    expect(elsewhere).toEqual(["src/audit-runner.ts: ctx.exec(command, args, opts)"]);
   });
 });
 
