@@ -36,7 +36,7 @@ import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { lazyFetchRefusal } from "../client-git.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
-import { readEntriesSafe, statSafe } from "../fs-walk.js";
+import { readEntriesSafe, readRegularFileText, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { auditedFolderPlace, auditedFolderSpellings, mechanicalFinding } from "./common.js";
 import { gitHistoryInput, gitRepoRootStatus, type GitHistoryInput } from "./git-probe.js";
@@ -127,7 +127,8 @@ function matchedLine(r: GitleaksResult, lines: Map<string, string[] | undefined>
   if (!lines.has(r.File)) {
     let text: string | undefined;
     try {
-      text = readFileSync(r.File, "utf8");
+      // GitLab #3428: a hit can be in a settings file, so an over-bound one is not split into lines here either.
+      text = readRegularFileText(r.File);
     } catch {
       text = undefined;
     }
@@ -150,6 +151,8 @@ function matchedLine(r: GitleaksResult, lines: Map<string, string[] | undefined>
 // hit's directory up to the scan root, each directory read once per parse.
 interface PatchManifest {
   declared: Set<string>;
+  /** GitLab #3428: its pnpm-workspace.yaml is there but was not read or does not parse, so what it declares is unknown. */
+  unread?: true;
   patchPackageDir?: string;
 }
 
@@ -157,7 +160,7 @@ const PATCH_FILE = /\.(?:patch|diff)$/i;
 
 function readText(path: string): string | undefined {
   try {
-    return readFileSync(path, "utf8");
+    return readRegularFileText(path);
   } catch {
     return undefined;
   }
@@ -197,32 +200,36 @@ function patchManifest(root: string, dir: string): PatchManifest {
       patchPackageDir = at(/--patch-dir[= ]\s*['"]?([^\s'"]+)/.exec(script ?? "")?.[1] ?? "patches");
     }
   }
-  const workspace = readText(join(root, dir, "pnpm-workspace.yaml"));
+  const workspacePath = join(root, dir, "pnpm-workspace.yaml");
+  const workspace = readText(workspacePath);
+  let unread: true | undefined = workspace === undefined && existsSync(workspacePath) ? true : undefined;
   if (workspace !== undefined) {
     try {
       addMap(jsonRecord(parseYaml(workspace)).patchedDependencies);
     } catch {
-      // A workspace file that does not parse declares nothing; the patch keeps the non-shipping answer.
+      unread = true;
     }
   }
-  return { declared, patchPackageDir };
+  return { declared, patchPackageDir, unread };
 }
 
-function installTimePatchResolver(root: string): (relPath: string) => boolean {
+function installTimePatchResolver(root: string): (relPath: string) => "declared" | "unknown" | undefined {
   const manifests = new Map<string, PatchManifest>();
-  return (relPath: string): boolean => {
-    if (!PATCH_FILE.test(relPath)) return false;
+  return (relPath) => {
+    if (!PATCH_FILE.test(relPath)) return undefined;
     const file = posix.normalize(relPath.split("\\").join("/"));
-    if (file.startsWith("../") || file.startsWith("/")) return false;
+    if (file.startsWith("../") || file.startsWith("/")) return undefined;
+    let answer: "unknown" | undefined;
     for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
       const key = dir === "." ? "" : dir;
       if (key === "" || !isNonShippingPath(`${key}/`)) {
         if (!manifests.has(key)) manifests.set(key, patchManifest(root, key));
         const m = manifests.get(key)!;
-        if (m.declared.has(file)) return true;
-        if (m.patchPackageDir !== undefined && file.startsWith(`${m.patchPackageDir}/`) && /\.patch$/i.test(file)) return true;
+        if (m.declared.has(file)) return "declared";
+        if (m.patchPackageDir !== undefined && file.startsWith(`${m.patchPackageDir}/`) && /\.patch$/i.test(file)) return "declared";
+        if (m.unread) answer = "unknown";
       }
-      if (key === "") return false;
+      if (key === "") return answer;
     }
   };
 }
@@ -810,7 +817,7 @@ export function reportedUriCredentialLines(results: GitleaksResult[]): Set<strin
 export function parseGitleaksFindings(results: GitleaksResult[], scope: string, root?: string, routeTrees?: RouteTreeFramework, untested?: ReadonlySet<string>, place: BundleFilePlace = (file) => file, tier: SecretVerificationTier = "free"): Finding[] {
   const testIdpFiles = new Set(results.filter((r) => r.RuleID === "harvey-test-idp-marker").map((r) => r.File));
   const lines = new Map<string, string[] | undefined>();
-  const installTimePatch = root !== undefined ? installTimePatchResolver(root) : (): boolean => false;
+  const installTimePatch = root !== undefined ? installTimePatchResolver(root) : (): undefined => undefined;
 
   return reportedGitleaksResults(results)
     .map((r, i) => {
@@ -830,8 +837,10 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
       // #1715: a built bundle ships by definition, so only the source tree is classified.
       const relPath = root !== undefined ? relative(root, r.File) : relativizeScanScope(r.File);
       // Docs and examples stay under #934 at every tier (its review-tier rows keep their taxonomy).
-      const patchApplied = scope !== "bundle" && installTimePatch(relPath);
-      const nonShipping = scope !== "bundle" && !generatedPrivateKeyFixture && !docExample && downgradesAsNonShipping(relPath, patchApplied, routeTrees);
+      const patch = scope !== "bundle" ? installTimePatch(relPath) : undefined;
+      const patchApplied = patch === "declared";
+      // A patch that may be applied on install is not lowered; no sentence says that it is applied.
+      const nonShipping = scope !== "bundle" && patch !== "unknown" && !generatedPrivateKeyFixture && !docExample && downgradesAsNonShipping(relPath, patchApplied, routeTrees);
       // GitLab #1871: the folder reads as test or tooling, but the file is served, run by CI, or
       // applied on install, so the row keeps its severity and says why.
       const keptReason = scope !== "bundle" && !generatedPrivateKeyFixture && !docExample && !nonShipping ? shippingDespitePath(relPath, patchApplied, routeTrees) : undefined;

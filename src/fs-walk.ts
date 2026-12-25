@@ -32,7 +32,7 @@
 // 2026-10-20 on 8243a389; GitLab #1418).
 
 import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
   name: string;
@@ -213,11 +213,20 @@ export function realPathUnanswered(error: unknown, path: string): boolean {
   return !["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "") && !pathIsTooLong(path);
 }
 
+// GitLab #3428: the client settings files Harvey reads whole and then splits or parses. Splitting a very large one aborts
+// the process, which no catch handles, so every reader here refuses these names above the bound.
+export const SETTINGS_FILE_BYTE_LIMIT = 1024 * 1024;
+const SETTINGS_FILES: ReadonlySet<string> = new Set([".npmrc", "pnpm-workspace.yaml"]);
+
+export const isSettingsFile = (path: string): boolean => SETTINGS_FILES.has(basename(path).toLowerCase());
+
+const settingsBound = (path: string): number | undefined => (isSettingsFile(path) ? SETTINGS_FILE_BYTE_LIMIT : undefined);
+
 /**
  * readFileInside's bytes, for a caller that hashes them. GitLab #3324: `native`, the system's own resolution, because on a
  * link pair such as `hop -> ../x/y`, `k -> hop/../k` in the client's tree Node's resolver never returns.
  */
-export function readBytesInside(root: string, path: string, maxBytes?: number): Buffer {
+export function readBytesInside(root: string, path: string, maxBytes = settingsBound(path)): Buffer {
   const realRoot = realpathSync.native(root);
   const outside = (): RefusedTargetFileError => new RefusedTargetFileError("not read: it resolves outside the scanned target");
   let real: string;
@@ -243,7 +252,7 @@ export function readRegularFileText(path: string): string {
 
 /** readRegularFileText's bytes, for a caller that decodes them itself. */
 export function readRegularFileBytes(path: string): Buffer {
-  return readOpenedRegularFile(path, 0);
+  return readOpenedRegularFile(path, 0, settingsBound(path));
 }
 
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
