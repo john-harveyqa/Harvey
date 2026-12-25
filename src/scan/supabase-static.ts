@@ -1148,14 +1148,22 @@ const FUNCTIONS_HEADER = /^\s*\[functions\.([a-z0-9_-]+)\]/i;
 const VERIFY_JWT_FALSE = /^\s*verify_jwt\s*=\s*false\b/i;
 const TABLE_HEADER = /^\s*\[/;
 
+// supabase/config.toml, from a directory (a direct caller with no scan context) or through a mechanical
+// scan context's admitted files (GitLab #2117).
+function readSupabaseConfig(target: SqlTarget): string | undefined {
+  if (typeof target !== "string") return target.readAdmittedText("supabase/config.toml");
+  const configPath = join(target, "supabase", "config.toml");
+  return existsSync(configPath) ? readFileSync(configPath, "utf8") : undefined;
+}
+
 // Parse supabase/config.toml for [functions.X] tables that set verify_jwt = false.
-export function checkEdgeFunctionVerifyJwt(dir: string): Finding[] {
-  const configPath = join(dir, "supabase", "config.toml");
-  if (!existsSync(configPath)) return [];
+export function checkEdgeFunctionVerifyJwt(target: SqlTarget): Finding[] {
+  const config = readSupabaseConfig(target);
+  if (config === undefined) return [];
 
   const findings: Finding[] = [];
   let currentFn: string | undefined;
-  const lines = readFileSync(configPath, "utf8").split("\n");
+  const lines = config.split("\n");
   lines.forEach((line, i) => {
     const header = FUNCTIONS_HEADER.exec(line);
     if (header) {
@@ -1198,13 +1206,13 @@ const ENABLE_CONFIRMATIONS_FALSE = /^\s*enable_confirmations\s*=\s*false\b/i;
 // only under [auth.email], so the [auth.sms]/[auth.mfa] siblings (where these keys are normal and
 // carry different meaning) are not flagged. Review tier: whether open signup / no-confirm is a defect
 // depends on product intent (a deliberately frictionless-signup product is legitimate) — confirm.
-export function checkOpenSignupConfig(dir: string, authMethods?: AuthMethods): Finding[] {
-  const configPath = join(dir, "supabase", "config.toml");
-  if (!existsSync(configPath)) return [];
+export function checkOpenSignupConfig(target: SqlTarget, authMethods?: AuthMethods): Finding[] {
+  const config = readSupabaseConfig(target);
+  if (config === undefined) return [];
 
   const findings: Finding[] = [];
   let section: string | undefined;
-  const lines = readFileSync(configPath, "utf8").split("\n");
+  const lines = config.split("\n");
   lines.forEach((line, i) => {
     const header = AUTH_SECTION_HEADER.exec(line);
     if (header) {
@@ -1265,31 +1273,39 @@ const EMAIL_CALL = /\bsignInWithPassword\b|\bresetPasswordForEmail\b|\bsignUp\s*
 const PHONE_CALL = /\bsignInWithOtp\s*\(\s*\{[^}]*\bphone\b|\bverifyOtp\s*\([^)]*\bphone\b/i;
 const OAUTH_CALL = /\bsignInWithOAuth\b|\bsignInWithIdToken\b|\bsignInWithSSO\b/i;
 
-function scanSourceAuthSignals(dir: string): { email: boolean; phone: boolean; oauth: boolean } {
+function scanSourceAuthSignals(target: SqlTarget): { email: boolean; phone: boolean; oauth: boolean } {
   const signals = { email: false, phone: false, oauth: false };
+  const read = (c: string): void => {
+    if (!signals.email) signals.email = EMAIL_CALL.test(c);
+    if (!signals.phone) signals.phone = PHONE_CALL.test(c);
+    if (!signals.oauth) signals.oauth = OAUTH_CALL.test(c);
+  };
+  if (typeof target !== "string") {
+    for (const path of target.paths) {
+      if (!AUTH_SOURCE_EXT.test(path) || path.split("/").some((segment) => AUTH_SKIP_DIRS.has(segment))) continue;
+      const text = target.admittedFileSize(path) === undefined ? undefined : target.readAdmittedText(path);
+      if (text !== undefined) read(text);
+    }
+    return signals;
+  }
+  const dir = target;
   const walked = new WalkedFolders(dir);
   const walk = (d: string): void => {
     for (const entry of readEntriesSafe(d).entries) {
       if (AUTH_SKIP_DIRS.has(entry.name)) continue;
       const full = join(d, entry.name);
       if (entry.isDirectory) { if (walked.enter(entry)) walk(full); }
-      else if (AUTH_SOURCE_EXT.test(entry.name)) {
-        const c = readFileSync(full, "utf8");
-        if (!signals.email) signals.email = EMAIL_CALL.test(c);
-        if (!signals.phone) signals.phone = PHONE_CALL.test(c);
-        if (!signals.oauth) signals.oauth = OAUTH_CALL.test(c);
-      }
+      else if (AUTH_SOURCE_EXT.test(entry.name)) read(readFileSync(full, "utf8"));
     }
   };
   if (existsSync(dir)) walk(dir);
   return signals;
 }
 
-export function inferAuthMethodsFromSource(dir: string): AuthMethods {
-  const src = scanSourceAuthSignals(dir);
+export function inferAuthMethodsFromSource(target: SqlTarget): AuthMethods {
+  const src = scanSourceAuthSignals(target);
 
-  const configPath = join(dir, "supabase", "config.toml");
-  const toml = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+  const toml = readSupabaseConfig(target) ?? "";
   const emailConfig = /\[auth\.email\][\s\S]*?enable_signup\s*=\s*true/i.test(toml);
   const phoneConfig = /\[auth\.sms\][\s\S]*?enable_signup\s*=\s*true/i.test(toml);
   const oauthConfig = /\[auth\.external\.[a-z0-9_]+\][\s\S]*?enabled\s*=\s*true/i.test(toml);

@@ -395,7 +395,9 @@ export class MechanicalScanContext {
     // GitLab #2115: the target's own inventory, never one climbed to from its ancestors. A scan copy
     // has no .git, and productSourceInventoryForTarget would read package.json in every directory
     // above it up to the filesystem root, which is not the target.
-    this.#sourceScope = Object.freeze({ root, inventory: productSourceInventory(root), disclosedUnreadable: new Set(this.unreadablePaths) });
+    // GitLab #2117: the framework and data-layer detection load the tree's sources themselves; they leave a declined
+    // file unopened, as every producer does.
+    this.#sourceScope = Object.freeze({ root, inventory: productSourceInventory(root), disclosedUnreadable: new Set(this.unreadablePaths), declinedPaths: new Set(this.unadmittedPaths) });
     this.framework = detectTargetFramework(root, this.#sourceScope);
     this.pathAliases = immutable(collectPathAliases([...this.loadedSources]));
     const orderedMigrations = inventory

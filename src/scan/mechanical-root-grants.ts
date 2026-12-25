@@ -18,7 +18,6 @@ export interface LegacyRootGrant {
   producer?: string;
 }
 
-const configuration = (owner: string, consumer: string): LegacyRootGrant => ({ registryFile: "src/scan/mechanical-configuration-registry.ts", owner, consumer });
 const dependency = (owner: string, consumer: string): LegacyRootGrant => ({ registryFile: "src/scan/mechanical-dependency-registry.ts", owner, consumer });
 
 /** Every place the root is handed on, MEASURED by the membrane's discovery on this tree. Shrink it as producers move to context-owned selections. */
@@ -40,13 +39,6 @@ export const LEGACY_ROOT_GRANTS: readonly LegacyRootGrant[] = Object.freeze([
   dependency("fn:runRegisteredDependencyDetectors", "inventoryOsvInputs"),
   { registryFile: "src/scan/mechanical-semgrep-registry.ts", owner: "fn:runSemgrepEngine", consumer: "binding:scanDir", producer: "semgrep-and-companion-config" },
   { registryFile: "src/scan/mechanical-semgrep-registry.ts", owner: "fn:runRegisteredSemgrepEngines", consumer: "examinedSemgrepPaths" },
-  configuration("edge-function-jwt", "checkEdgeFunctionVerifyJwt"),
-  configuration("open-signup-config", "checkOpenSignupConfig"),
-  configuration("open-signup-config", "inferAuthMethodsFromSource"),
-  configuration("web-extension-manifest", "checkWebExtensionManifest"),
-  configuration("language-coverage", "checkUnanalysedLanguages"),
-  configuration("sfc-coverage", "checkUnassessedSfcFiles"),
-  configuration("runtime-interpreter-version", "checkRuntimeVersions"),
 ]);
 
 /** The producers the context hands the root to while they run; every other producer is refused. */

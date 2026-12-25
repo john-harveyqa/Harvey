@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,13 +23,15 @@ import { runRegisteredDependencyDetectors } from "./mechanical-dependency-regist
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
 import { MECHANICAL_REGISTRY, validateMechanicalEngineRegistry } from "./mechanical-engine-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
-import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
+import { LEGACY_ROOT_GRANTS, LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { encodedTargetPath } from "./target-path-identity.js";
 import type { Finding } from "../findings.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
 const STRUCTURAL_REGISTRY_FILE = "src/scan/mechanical-detector-registry.ts";
+const CONFIGURATION_REGISTRY_FILE = "src/scan/mechanical-configuration-registry.ts";
+const DEPENDENCY_REGISTRY_FILE = "src/scan/mechanical-dependency-registry.ts";
 const source = (file: string): string => readFileSync(join(repoRoot, file), "utf8");
 const withSource = (file: string, edit: (text: string) => string) => (candidate: string): string => {
   if (candidate !== file) return source(candidate);
@@ -58,17 +60,37 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
   });
 
   it("fails when a producer is handed the root without being declared", () => {
-    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("invoke: ({ orm, context }) => architectureFindings(orm, context.supabaseSigns)", "invoke: ({ orm, context }) => architectureFindings(detectOrm(context.legacyAdapterRoot()) ?? orm)"));
+    const read = withSource(DEPENDENCY_REGISTRY_FILE, (text) => text.replace("invoke: ({ lockfileSync }) => checkLockfileSync(lockfileSync)", "invoke: ({ lockfileSync, context }) => checkLockfileSync(lockfileSync, context.legacyAdapterRoot())"));
     expect(validateContextMembrane(repoRoot, read)).toEqual([
-      "src/scan/mechanical-configuration-registry.ts#architecture-router->detectOrm: producer is handed the target root but is not a declared legacy adapter; consume a context-owned selection, or declare the grant in LEGACY_ROOT_GRANTS",
+      `${DEPENDENCY_REGISTRY_FILE}#lockfile-sync->checkLockfileSync: producer is handed the target root but is not a declared legacy adapter; consume a context-owned selection, or declare the grant in LEGACY_ROOT_GRANTS`,
     ]);
   });
 
   it("fails when a declared grant has gone, so the list only shrinks with the code", () => {
-    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("checkUnanalysedLanguages(context.legacyAdapterRoot())", "checkUnanalysedLanguages(String(context.paths.length))"));
+    const read = withSource(DEPENDENCY_REGISTRY_FILE, (text) => text.replace("checkLockfilePresence(context.legacyAdapterRoot(), context.legacyAdapterRoot(), ", "checkLockfilePresence(String(context.paths.length), String(context.paths.length), "));
     expect(validateContextMembrane(repoRoot, read)).toEqual([
-      "src/scan/mechanical-configuration-registry.ts#language-coverage->checkUnanalysedLanguages: declared legacy root grant no longer exists; remove its row",
+      `${DEPENDENCY_REGISTRY_FILE}#lockfile-presence->checkLockfilePresence: declared legacy root grant no longer exists; remove its row`,
     ]);
+  });
+
+  // GitLab #2117: every configuration producer reads through the context's admitted files, so the
+  // configuration registry is held like the structural one: no grant there, declared or not.
+  it("fails when a configuration producer is handed the root, whatever the declared list says", () => {
+    const read = withSource(CONFIGURATION_REGISTRY_FILE, (text) => text.replace("checkUnanalysedLanguages(context)", "checkUnanalysedLanguages(context.legacyAdapterRoot())"));
+    const refused = `${CONFIGURATION_REGISTRY_FILE}#language-coverage->checkUnanalysedLanguages: a configuration producer consumes the context's admitted files and is never handed the target root`;
+    expect(validateContextMembrane(repoRoot, read)).toEqual([refused]);
+    const declared = [...LEGACY_ROOT_GRANTS, { registryFile: CONFIGURATION_REGISTRY_FILE, owner: "language-coverage", consumer: "checkUnanalysedLanguages" }];
+    expect(validateContextMembrane(repoRoot, read, declared)).toEqual([
+      refused,
+      `${CONFIGURATION_REGISTRY_FILE}#language-coverage->checkUnanalysedLanguages: a root grant is declared in a registry whose producers are never handed the target root; remove its row`,
+    ]);
+  });
+
+  it("declares no root grant for a configuration or structural producer, and says of each remaining row who reads the root", () => {
+    expect(LEGACY_ROOT_GRANTS.filter((grant) => [CONFIGURATION_REGISTRY_FILE, STRUCTURAL_REGISTRY_FILE].includes(grant.registryFile))).toEqual([]);
+    const configuration = new Set(MECHANICAL_REGISTRY.filter((entry) => entry.phase === "configuration").map((entry) => entry.id));
+    expect(configuration.size).toBeGreaterThan(0);
+    expect([...LEGACY_ROOT_PRODUCERS].filter((producer) => configuration.has(producer))).toEqual([]);
   });
 
   it("fails when a phase input carries a root of its own again", () => {
@@ -120,7 +142,8 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
   it.each([
     ["src/scan/mechanical-detector-registry.ts", "context.asProducer(definition.id, false, run)", "context.asProducer(definition.id, true, run)", "a structural detector is always refused (`false`)"],
     ["src/scan/mechanical-detector-registry.ts", "context.asProducer(definition.id, false, run)", "context.asProducer(definition.id, LEGACY_ROOT_PRODUCERS.has(definition.id), run)", "a structural detector is always refused (`false`)"],
-    ["src/scan/mechanical-configuration-registry.ts", "LEGACY_ROOT_PRODUCERS.has(detector.id), run)", "true, run)", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
+    ["src/scan/mechanical-configuration-registry.ts", "context.asProducer(detector.id, false, run)", "context.asProducer(detector.id, true, run)", "a configuration producer is always refused (`false`)"],
+    ["src/scan/mechanical-configuration-registry.ts", "context.asProducer(detector.id, false, run)", "context.asProducer(detector.id, LEGACY_ROOT_PRODUCERS.has(detector.id), run)", "a configuration producer is always refused (`false`)"],
     ["src/scan/mechanical-dependency-registry.ts", "LEGACY_ROOT_PRODUCERS.has(detector.id), run)", "detector.id.length > 0, run)", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
     ["src/scan/mechanical-semgrep-registry.ts", "LEGACY_ROOT_PRODUCERS.has(engine.id), () =>", "true, () =>", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
     ["src/scan/mechanical-secrets-registry.ts", "LEGACY_ROOT_PRODUCERS.has(engine.id), () =>", "true, () =>", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
@@ -252,9 +275,9 @@ describe("GitLab #1143: the context refuses the target root to a producer that i
 
   it.each(asks)("hands a declared adapter the root and records who asked: %s", (_name, ask, access) => {
     withContext((context, root) => {
-      expect(JSON.stringify(context.asProducer("language-coverage", true, () => ask(context)))).toContain(root);
-      expect(context.rootAccesses()).toEqual([`language-coverage|${access}`]);
-      expect(context.producerScopes()).toEqual(["language-coverage"]);
+      expect(JSON.stringify(context.asProducer("lockfile-presence", true, () => ask(context)))).toContain(root);
+      expect(context.rootAccesses()).toEqual([`lockfile-presence|${access}`]);
+      expect(context.producerScopes()).toEqual(["lockfile-presence"]);
     });
   });
 
@@ -316,6 +339,10 @@ function plantTarget(): string {
   write("web/Card.vue", "<template><div class=\"card\"/></template>\n");
   write(`web/declined${DECLINED}.vue`, "<template><div/></template>\n");
   write("composer.json", JSON.stringify({ require: { php: "^7.4" } }));
+  // GitLab #2117: a declined file on the surface of each producer that used to open what it listed itself.
+  write(`src/declined${DECLINED}.ts`, "export const reset = (client: { auth: { resetPasswordForEmail(email: string): unknown } }) => client.auth.resetPasswordForEmail('a@b.c');\n");
+  write(`extension/declined${DECLINED}/manifest.json`, JSON.stringify({ manifest_version: 3, name: "declined", version: "1", permissions: ["<all_urls>", "cookies"] }));
+  write(`ops/declined${DECLINED}/Dockerfile`, "FROM node:14\n");
   return root;
 }
 
@@ -335,8 +362,15 @@ interface MembraneRun {
   producerScopes: readonly string[];
 }
 
-async function runInProcessPhases(): Promise<MembraneRun> {
-  const root = plantTarget();
+// The calibration target as a scan sees it: a copy outside this repository, so a read that climbs
+// out of the target is not hidden among the repository's own files.
+function copyCalibrationTarget(): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-membrane-calibration-")));
+  cpSync(join(repoRoot, "targets", "calibration"), root, { recursive: true, verbatimSymlinks: true });
+  return root;
+}
+
+async function runInProcessPhases(root: string): Promise<MembraneRun> {
   const opened: Record<string, string[]> = {};
   const foreign: Record<string, string[]> = {};
   const producers: MembraneRun["producers"] = {};
@@ -380,7 +414,7 @@ async function runInProcessPhases(): Promise<MembraneRun> {
 
 describe("GitLab #1143: what the in-process producers open, measured on a planted target", () => {
   let run: MembraneRun | undefined;
-  const measured = async (): Promise<MembraneRun> => run ??= await runInProcessPhases();
+  const measured = async (): Promise<MembraneRun> => run ??= await runInProcessPhases(plantTarget());
   afterAll(() => {
     run?.context.dispose();
     if (run) rmSync(run.root, { recursive: true, force: true });
@@ -388,7 +422,7 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
 
   it("plants files the context declines, and surfaces the producers do run on", async () => {
     const { context, producers } = await measured();
-    expect(context.unadmittedPaths).toHaveLength(6);
+    expect(context.unadmittedPaths).toHaveLength(9);
     for (const id of ["migration-rls-static", "unread-sql-surfaces", "edge-function-jwt", "open-signup-config", "web-extension-manifest", "language-coverage", "sfc-coverage", "infrastructure-scope", "workflow-permissions", "runtime-interpreter-version", "lockfile-presence", "dependency-pinning", "dependency-reachability-and-cwe"]) {
       expect(producers[id], id).toMatchObject({ status: "ran" });
     }
@@ -451,6 +485,25 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
     expect(escapes).toEqual({});
   });
 
+  // GitLab #2117: the language and single-file-component counts used to list the tree themselves and
+  // counted the declined worker and component, and the auth-method and manifest readers opened what
+  // they listed. Each now counts and reads the context's admitted files, so a declined file is in
+  // M1-PATH-00 and in no other row's count.
+  it("counts only admitted files in the language and single-file-component disclosures", async () => {
+    const { configurationFindings, context } = await measured();
+    expect(context.unadmittedPaths).toEqual(expect.arrayContaining([`worker/declined${DECLINED}.py`, `web/declined${DECLINED}.vue`]));
+    expect(configurationFindings.find((finding) => finding.id === "M1-LANG-00")?.evidence).toContain("Python (1 file, e.g. worker/app.py)");
+    expect(configurationFindings.find((finding) => finding.id === "M1-SFC-00")?.evidence).toContain("Vue (1 file, e.g. web/Card.vue)");
+  });
+
+  it("delivers the rows of the producers that moved off the root on the planted target", async () => {
+    const { configurationFindings } = await measured();
+    expect(configurationFindings.map((finding) => finding.id)).toEqual(expect.arrayContaining([
+      "SB-EDGEFN-VERIFYJWT-hook", "SB-OPEN-SIGNUP", "WEBEXT-OVERBROAD-extension/manifest.json", "M1-LANG-00", "M1-SFC-00",
+    ]));
+    expect(configurationFindings.some((finding) => finding.taxonomy === "EOL runtime interpreter")).toBe(true);
+  });
+
   // The client-visible half of GitLab #2116: one report, one answer. Before the fix the declined
   // migration drew SB-RLS-STATIC-declined_notes and the declined workflow CI-GHA-NO-PERMISSIONS,
   // each located in a file M1-PATH-00 named as not assessed.
@@ -466,5 +519,48 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
       && context.unadmittedPaths.some((path) => [path, encodedTargetPath(path), "declined_notes"].some((spelling) => `${finding.id} ${finding.location} ${finding.evidence}`.includes(spelling))));
     expect(citing.map((finding) => `${finding.id} @ ${finding.location}`)).toEqual([]);
     expect(configurationFindings.map((finding) => finding.id)).toEqual(expect.arrayContaining(["SB-RLS-STATIC-notes", "CI-GHA-WRITE-ALL-ci.yml"]));
+  });
+});
+
+// GitLab #2117: the same measurement on the calibration target, which holds the shapes the planted
+// target does not (workspaces, nested lockfiles, prebuilt bundles, vendored trees).
+describe("GitLab #2117: what the in-process producers open, measured on the calibration target", () => {
+  let run: MembraneRun | undefined;
+  const measured = async (): Promise<MembraneRun> => run ??= await runInProcessPhases(copyCalibrationTarget());
+  afterAll(() => {
+    run?.context.dispose();
+    if (run) rmSync(run.root, { recursive: true, force: true });
+  });
+
+  it("runs the producers on real surfaces: every phase but the structural one opens target files", async () => {
+    const { opened, producers } = await measured();
+    for (const phase of ["context", "configuration", "dependency-advisory", "dependency-advisory:supply"]) expect(opened[phase]?.length, phase).toBeGreaterThan(0);
+    for (const id of ["migration-rls-static", "edge-function-jwt", "open-signup-config", "language-coverage", "sfc-coverage", "workflow-permissions", "runtime-interpreter-version", "lockfile-presence"]) {
+      expect(producers[id], id).toMatchObject({ status: "ran" });
+    }
+  });
+
+  it("opens no file outside the target", async () => {
+    expect((await measured()).foreign).toEqual({});
+  });
+
+  it("opens no file the context did not admit", async () => {
+    const { context, opened } = await measured();
+    const admitted = new Set(context.paths);
+    const escapes = Object.fromEntries(Object.entries(opened)
+      .map(([phase, paths]) => [phase, paths.filter((path) => !admitted.has(path)).sort()] as const)
+      .filter(([, paths]) => paths.length > 0));
+    expect(escapes).toEqual({});
+  });
+
+  it("the structural detectors open no file", async () => {
+    expect((await measured()).opened["structural-ast"]).toEqual([]);
+  });
+
+  it("hands the root to the declared adapters and to no other producer", async () => {
+    const { rootAccesses } = await measured();
+    const declared = new Set(["(outside a producer)", ...LEGACY_ROOT_PRODUCERS]);
+    expect(rootAccesses.map((access) => access.split("|")[0]).filter((who) => !declared.has(who!))).toEqual([]);
+    expect(rootAccesses).toContain("lockfile-presence|legacyAdapterRoot");
   });
 });

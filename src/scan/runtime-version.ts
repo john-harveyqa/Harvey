@@ -20,6 +20,7 @@ import { statSafe } from "../fs-walk.js";
 import { lineRest, stripTrailingComment } from "../line-rest.js";
 import type { Finding, Severity } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
+import type { AdmittedFiles } from "./mechanical-context.js";
 
 export type Runtime = "php" | "node";
 type Version = readonly [number, number, number];
@@ -488,8 +489,14 @@ function classify(table: RuntimeTable, intervals: readonly Interval[]): Classifi
   return result;
 }
 
-function readSmall(scanDir: string, path: string): string | undefined {
-  const full = join(scanDir, path);
+// A pin file is read from a directory (a direct caller with no scan context) or through a mechanical
+// scan context's admitted files (GitLab #2117).
+function readSmall(target: string | AdmittedFiles, path: string): string | undefined {
+  if (typeof target !== "string") {
+    const size = target.admittedFileSize(path);
+    return size === undefined || size > MAX_PIN_FILE_BYTES ? undefined : target.readAdmittedText(path);
+  }
+  const full = join(target, path);
   const stat = statSafe(full);
   if (!stat?.isFile() || stat.size > MAX_PIN_FILE_BYTES) return undefined;
   return readFileSync(full, "utf8");
@@ -546,13 +553,13 @@ function expandArgs(text: string, defaults: ReadonlyMap<string, string>): string
   });
 }
 
-function discoverPins(scanDir: string, files: readonly string[]): Discovery {
+function discoverPins(target: string | AdmittedFiles, files: readonly string[]): Discovery {
   const found: Discovery = { pins: [], unassessed: [], others: [] };
   const pin = (runtime: Runtime, file: string, key: string, spec: string): void => {
     found.pins.push({ runtime, file, key, spec: spec.trim() });
   };
   for (const file of files) {
-    const text = readSmall(scanDir, file);
+    const text = readSmall(target, file);
     if (text === undefined) continue;
     const name = basename(file);
     if (name === "composer.json") {
@@ -714,8 +721,8 @@ function notAssessedFinding(noPin: boolean, unassessed: readonly UnassessedPin[]
   };
 }
 
-export function checkRuntimeVersions(scanDir: string, paths: readonly string[]): Finding[] {
-  const { pins, unassessed, others } = discoverPins(scanDir, runtimePinCandidates(paths));
+export function checkRuntimeVersions(target: string | AdmittedFiles, paths: readonly string[]): Finding[] {
+  const { pins, unassessed, others } = discoverPins(target, runtimePinCandidates(paths));
   const findings: Finding[] = [];
   const unassessable = [...unassessed];
   for (const p of pins) {

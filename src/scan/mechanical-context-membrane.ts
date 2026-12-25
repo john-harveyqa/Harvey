@@ -7,7 +7,8 @@
 // At run time (mechanical-context.ts): each registry runs every producer callback inside
 // context.asProducer, and the context refuses the root, by the grant method or by identity.root and
 // by any spelling, from the registry or from an implementation file, to a producer that is not in
-// LEGACY_ROOT_PRODUCERS (mechanical-root-grants.ts). A structural detector is always refused. The
+// LEGACY_ROOT_PRODUCERS (mechanical-root-grants.ts). A structural detector and a configuration
+// producer are always refused. The
 // refusal is an error at scan time. The light suite sees it for the producers its planted-target
 // run exercises: mechanical-context-membrane.test.ts requires the producers that took the root
 // there to equal the declared ones exactly, less three it names that the run does not exercise.
@@ -16,7 +17,7 @@
 // files the root is asked for only as `<context>.legacyAdapterRoot()`; each such call is discovered
 // and held to LEGACY_ROOT_GRANTS in both directions; no `root` property is read and the method is
 // not aliased, destructured or reached by element access; every `.invoke(` sits inside
-// asProducer, whose grant decision is the declared list's (`false` for a structural detector); every text field an `*Input` or `*Options` interface declares directly, or one inline
+// asProducer, whose grant decision is the declared list's (`false` for a structural detector and for a configuration producer); every text field an `*Input` or `*Options` interface declares directly, or one inline
 // object level down, is listed in DECLARED_INPUT_STRINGS in both directions; the orchestrator
 // passes no `scanDir` or `dir` identifier to a phase; and no structural implementation file
 // imports a filesystem or process module.
@@ -40,11 +41,18 @@ import { DECLARED_INPUT_STRINGS, LEGACY_ROOT_GRANTS, type LegacyRootGrant } from
 
 const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
 const STRUCTURAL_REGISTRY_FILE = "src/scan/mechanical-detector-registry.ts";
+const CONFIGURATION_REGISTRY_FILE = "src/scan/mechanical-configuration-registry.ts";
+// The phases whose every producer consumes context-owned selections (GitLab #2117 for configuration): no producer
+// of theirs is handed the target root, a root grant there cannot be declared, and asProducer refuses with `false`.
+const ROOT_FREE_REGISTRIES: Readonly<Record<string, { producer: string; consumes: string }>> = Object.freeze({
+  [STRUCTURAL_REGISTRY_FILE]: { producer: "a structural detector", consumes: "the context's selections" },
+  [CONFIGURATION_REGISTRY_FILE]: { producer: "a configuration producer", consumes: "the context's admitted files" },
+});
 export const PHASE_REGISTRY_FILES: readonly string[] = Object.freeze([
   "src/scan/mechanical-secrets-registry.ts",
   "src/scan/mechanical-dependency-registry.ts",
   "src/scan/mechanical-semgrep-registry.ts",
-  "src/scan/mechanical-configuration-registry.ts",
+  CONFIGURATION_REGISTRY_FILE,
   STRUCTURAL_REGISTRY_FILE,
   "src/scan/mechanical-normalization-registry.ts",
 ]);
@@ -166,12 +174,13 @@ function inputProblems(registryFile: string, source: ts.SourceFile, seenInputStr
         problems.push(`${registryFile}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}: a producer is invoked outside context.asProducer, so the context has no say in whether it is handed the target root`);
       }
     }
-    // Who may be handed the root is the declared list's decision and nothing else's: never, for a structural detector.
+    // Who may be handed the root is the declared list's decision and nothing else's: never, in a root-free registry.
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "asProducer") {
       const decision = node.arguments[1]?.getText(source).replace(/\s+/g, "") ?? "(none)";
-      const expected = registryFile === STRUCTURAL_REGISTRY_FILE ? /^false$/ : /^LEGACY_ROOT_PRODUCERS\.has\(\w+\.id\)$/;
+      const rootFree = ROOT_FREE_REGISTRIES[registryFile];
+      const expected = rootFree ? /^false$/ : /^LEGACY_ROOT_PRODUCERS\.has\(\w+\.id\)$/;
       if (!expected.test(decision)) {
-        problems.push(`${registryFile}:${line()}: asProducer decides the root grant with \`${decision}\`; ${registryFile === STRUCTURAL_REGISTRY_FILE ? "a structural detector is always refused (`false`)" : "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"}`);
+        problems.push(`${registryFile}:${line()}: asProducer decides the root grant with \`${decision}\`; ${rootFree ? `${rootFree.producer} is always refused (\`false\`)` : "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"}`);
       }
     }
     ts.forEachChild(node, visit);
@@ -216,10 +225,9 @@ function filesystemImports(file: string, text: string): string[] {
  * no phase input or orchestrator call carries a root of its own beyond the declared second roots,
  * every root grant is declared, no declaration is stale, and no structural detector is granted the
  * root or imports a filesystem or process module directly (a module it imports may still; that is
- * not followed here). `read` replaces the source of a repository file, for controls.
+ * not followed here). `read` replaces the source of a repository file, and `declared` the declared list, for controls.
  */
-export function validateContextMembrane(repoRoot: string, read: (file: string) => string = (file) => readFileSync(join(repoRoot, file), "utf8")): string[] {
-  const declared = LEGACY_ROOT_GRANTS;
+export function validateContextMembrane(repoRoot: string, read: (file: string) => string = (file) => readFileSync(join(repoRoot, file), "utf8"), declared: readonly LegacyRootGrant[] = LEGACY_ROOT_GRANTS): string[] {
   const problems: string[] = [];
   const seenInputStrings = new Set<string>();
   for (const registryFile of PHASE_REGISTRY_FILES) problems.push(...inputProblems(registryFile, parse(registryFile, read(registryFile)), seenInputStrings));
@@ -229,13 +237,15 @@ export function validateContextMembrane(repoRoot: string, read: (file: string) =
   const discoveredKeys = new Set(discovered.map(grantKey));
   const declaredKeys = new Set(declared.map(grantKey));
   for (const grant of discovered) {
-    if (grant.registryFile === STRUCTURAL_REGISTRY_FILE || grant.registryFile === MECHANICAL_ORCHESTRATOR_FILE) {
-      problems.push(`${grantKey(grant)}: ${grant.registryFile === STRUCTURAL_REGISTRY_FILE ? "a structural detector consumes the context's selections and is never handed the target root" : "the orchestrator hands out no target root; a phase registry asks the context for it"}`);
+    const rootFree = ROOT_FREE_REGISTRIES[grant.registryFile];
+    if (rootFree || grant.registryFile === MECHANICAL_ORCHESTRATOR_FILE) {
+      problems.push(`${grantKey(grant)}: ${rootFree ? `${rootFree.producer} consumes ${rootFree.consumes} and is never handed the target root` : "the orchestrator hands out no target root; a phase registry asks the context for it"}`);
     } else if (!declaredKeys.has(grantKey(grant))) {
       problems.push(`${grantKey(grant)}: producer is handed the target root but is not a declared legacy adapter; consume a context-owned selection, or declare the grant in LEGACY_ROOT_GRANTS`);
     }
   }
   for (const key of declaredKeys) if (!discoveredKeys.has(key)) problems.push(`${key}: declared legacy root grant no longer exists; remove its row`);
+  for (const grant of declared) if (ROOT_FREE_REGISTRIES[grant.registryFile]) problems.push(`${grantKey(grant)}: a root grant is declared in a registry whose producers are never handed the target root; remove its row`);
   for (const file of [...new Set(MECHANICAL_DETECTORS.map((definition) => definition.implementation.file))].sort()) {
     for (const module of filesystemImports(file, read(file))) problems.push(`${file}: structural detector implementation imports ${module}; it reads the target only through the context's selections`);
   }

@@ -14,6 +14,7 @@ import { relative } from "node:path";
 import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
+import type { AdmittedFiles } from "./mechanical-context.js";
 
 // A host match pattern that covers effectively every site. Manifest V2 mixes host patterns into the
 // `permissions` array; V3 splits them into `host_permissions`. content_scripts[].matches uses the
@@ -37,23 +38,38 @@ interface WebExtManifest {
   content_scripts?: { matches?: string[] }[];
 }
 
+const SKIPPED_DIR = /^(node_modules|\.next|\.git|dist)$/;
+
 function findManifests(dir: string, out: string[] = [], walked: WalkedFolders = new WalkedFolders(dir)): string[] {
   for (const item of readEntriesSafe(dir).entries) {
     const { name, path: p, isDirectory } = item;
-    if (name === "node_modules" || name === ".next" || name === ".git" || name === "dist") continue;
+    if (SKIPPED_DIR.test(name)) continue;
     if (isDirectory) { if (walked.enter(item)) findManifests(p, out, walked); }
     else if (name === "manifest.json") out.push(p);
   }
   return out;
 }
 
-export function checkWebExtensionManifest(dir: string): Finding[] {
-  if (!existsSync(dir)) return [];
+// What the check reads: a directory it lists itself (a direct caller with no scan context), or a
+// mechanical scan context's admitted files (GitLab #2117), which come in the order findManifests lists them.
+function manifests(target: string | AdmittedFiles): { rel: string; read: () => string | undefined }[] {
+  if (typeof target !== "string") {
+    return target.paths
+      .filter((path) => /(^|\/)manifest\.json$/.test(path) && !path.split("/").slice(0, -1).some((segment) => SKIPPED_DIR.test(segment)) && target.admittedFileSize(path) !== undefined)
+      .map((rel) => ({ rel, read: () => target.readAdmittedText(rel) }));
+  }
+  if (!existsSync(target)) return [];
+  return findManifests(target).map((file) => ({ rel: relative(target, file), read: () => readFileSync(file, "utf8") }));
+}
+
+export function checkWebExtensionManifest(target: string | AdmittedFiles): Finding[] {
   const findings: Finding[] = [];
-  for (const file of findManifests(dir)) {
+  for (const { rel, read } of manifests(target)) {
     let m: WebExtManifest;
     try {
-      m = JSON.parse(readFileSync(file, "utf8")) as WebExtManifest;
+      const text = read();
+      if (text === undefined) continue;
+      m = JSON.parse(text) as WebExtManifest;
     } catch {
       continue; // not JSON we can read — not a WebExtension manifest
     }
@@ -71,12 +87,12 @@ export function checkWebExtensionManifest(dir: string): Finding[] {
 
     findings.push(
       mechanicalFinding({
-        id: `WEBEXT-OVERBROAD-${relative(dir, file)}`,
-        title: `Browser extension ${m.name ?? relative(dir, file)} requests broad host access with a sensitive capability`,
+        id: `WEBEXT-OVERBROAD-${rel}`,
+        title: `Browser extension ${m.name ?? rel} requests broad host access with a sensitive capability`,
         severity: "High",
         category: "Multi-tenant security",
         taxonomy: "Over-broad WebExtension permissions",
-        location: relative(dir, file),
+        location: rel,
         evidence: `manifest.json (v${m.manifest_version}) declares broad host access (${broadHosts.join(", ")}) together with the sensitive capability(ies) ${sensitiveCaps.join(", ")}. With a broad host + cookies, the extension can read auth/session cookies on EVERY site the user visits, not only the origin it needs.`,
         impact: "A broad host pattern plus cookies/webRequest/tabs lets the extension read session tokens, intercept requests, or enumerate tabs/history across all of the user's browsing — far beyond the single origin it operates on. If the extension (or an update) is compromised, every site's session is exposed.",
         fix: "Scope host_permissions/content_scripts.matches to the specific origin(s) the extension needs (e.g. https://app.example.com/*), and request only the capabilities that origin requires. Use activeTab / optional_permissions requested at runtime instead of a broad standing grant.",

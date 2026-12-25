@@ -24,6 +24,7 @@ import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import { SOURCE_FILE as ANALYSED_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { proportionateGap } from "./common.js";
+import type { AdmittedFiles } from "./mechanical-context.js";
 
 // Extension → display name. Anything else (including the JS/TS-family extensions load-sources.ts
 // DOES load) is ignored here.
@@ -47,9 +48,34 @@ interface SfcHits {
   paths: string[];
 }
 
-function scan(dir: string): { sfc: Map<string, SfcHits>; analysedCount: number } {
+// What the count reads: a directory it lists itself (a direct caller with no scan context), or a
+// mechanical scan context's admitted files (GitLab #2117), which come in the order this walk lists them.
+function scan(target: string | AdmittedFiles): { sfc: Map<string, SfcHits>; analysedCount: number } {
   const sfc = new Map<string, SfcHits>();
   let analysedCount = 0;
+  const count = (entry: string, relPath: string): void => {
+    const language = SFC_LANGUAGES[extname(entry)];
+    if (language) {
+      const hit = sfc.get(language);
+      if (hit) {
+        hit.files += 1;
+        if (hit.paths.length < NAMED_PATH_LIMIT) hit.paths.push(relPath);
+      } else sfc.set(language, { files: 1, example: relPath, paths: [relPath] });
+    } else if (ANALYSED_FILE.test(entry)) {
+      analysedCount += 1;
+    }
+  };
+  if (typeof target !== "string") {
+    for (const path of target.paths) {
+      const segments = path.split("/");
+      const entry = segments.pop()!;
+      if (!SFC_LANGUAGES[extname(entry)] && !ANALYSED_FILE.test(entry)) continue;
+      if (segments.some((segment) => EXCLUDED_DIR.test(segment)) || target.admittedFileSize(path) === undefined) continue;
+      count(entry, path);
+    }
+    return { sfc, analysedCount };
+  }
+  const dir = target;
   const walked = new WalkedFolders(dir);
   const walk = (current: string): void => {
     for (const item of readEntriesSafe(current).entries) {
@@ -58,25 +84,15 @@ function scan(dir: string): { sfc: Map<string, SfcHits>; analysedCount: number }
         if (!EXCLUDED_DIR.test(entry) && walked.enter(item)) walk(full);
         continue;
       }
-      const language = SFC_LANGUAGES[extname(entry)];
-      if (language) {
-        const hit = sfc.get(language);
-        const relPath = relative(dir, full).split(sep).join("/");
-        if (hit) {
-          hit.files += 1;
-          if (hit.paths.length < NAMED_PATH_LIMIT) hit.paths.push(relPath);
-        } else sfc.set(language, { files: 1, example: relPath, paths: [relPath] });
-      } else if (ANALYSED_FILE.test(entry)) {
-        analysedCount += 1;
-      }
+      count(entry, relative(dir, full).split(sep).join("/"));
     }
   };
   walk(dir);
   return { sfc, analysedCount };
 }
 
-export function checkUnassessedSfcFiles(dir: string): Finding[] {
-  const { sfc, analysedCount } = scan(dir);
+export function checkUnassessedSfcFiles(target: string | AdmittedFiles): Finding[] {
+  const { sfc, analysedCount } = scan(target);
   if (sfc.size === 0) return [];
 
   const ranked = [...sfc.entries()].sort((a, b) => b[1].files - a[1].files);
