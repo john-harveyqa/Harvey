@@ -39,7 +39,7 @@ export const TENANT_SCOPING_STEPS = Object.freeze([
   step("structural-ast:unwalkable-source-disclosure", "names source the tenant-scoping detectors did not walk", ["MECH-DEEP-NESTING-00", "MECH-DEEP-NESTING-STATIC-00"]),
   // local-auth holds harvey-idor-param; local-injection holds harvey-path-traversal, whose storage object keys cross tenants.
   step("semgrep:semgrep-and-companion-config", "holds the rules for a missing owner or tenant predicate and for a storage key that leaves its tenant", [
-    "SEM-00", "SEM-SCOPE-00", "SEM-ERR-00", "SEM-TAINT-NA-local-auth", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-*",
+    "SEM-00", "SEM-SCOPE-00", "SEM-SCOPE-02", "SEM-ERR-00", "SEM-TAINT-NA-local-auth", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-*",
     "SEM-TAINT-NA-local-injection", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-INJECTION-*",
   ]),
   step("detector:app-router", "names the client-supplied owner id writes it set aside without judging them", ["M1-OWNERID-SCOPE-*", "M1-SAFEACTION-SCOPE-*"]),

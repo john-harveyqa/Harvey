@@ -35,6 +35,7 @@ import {
   semgrepApplicabilityFindings,
   semgrepErrorFinding,
   semgrepPinnedRuleExclusionFindings,
+  semgrepUndecodableNameFinding,
   semgrepScopeFinding,
   semgrepSuppressionFinding,
   semgrepTaintNotAssessedFindings,
@@ -104,6 +105,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "semgrepApplicabilityFindings" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepTaintNotAssessedFindings" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepPinnedRuleExclusionFindings" },
+    { file: "src/scan/semgrep.ts", exportName: "semgrepUndecodableNameFinding" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepUnavailableFinding" },
     { file: "src/scan/semgrep.ts", exportName: "checkMissingCsp" },
     { file: "src/scan/hosting-headers.ts", exportName: "checkHostingConfigHeaders" },
@@ -235,6 +237,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
         ...(semgrep.executionPlan ? semgrepApplicabilityFindings(semgrep.executionPlan, "monolithicScanned" in semgrep ? semgrep.monolithicScanned : undefined) : []),
         ...(semgrep.executionPlan ? semgrepTaintNotAssessedFindings(semgrep.executionPlan) : []),
         ...semgrepPinnedRuleExclusionFindings(semgrep.pinnedExclusions ?? []),
+        ...semgrepUndecodableNameFinding(scanDir),
       ];
       findings.push(...partitionedFindings);
       if (phaseCache?.semgrepFamilies?.mode === "verify") {
