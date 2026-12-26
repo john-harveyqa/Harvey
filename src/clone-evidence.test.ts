@@ -2742,3 +2742,71 @@ describe("(z) a try or do chain that names a credential in its block hides its c
     expect(evidence).not.toContain(V);
   });
 });
+
+describe("(u) a credential file's value inside a longer literal (GitLab #3601)", () => {
+  /** quoteClones over one two-file clone per copy, with the values in a gitignored `.env`: which quotes are hidden, and the steps. */
+  const hiddenWith = (values: readonly string[], copies: readonly string[]): { hidden: boolean[]; steps: number } => {
+    const files = new Map([[".env", values.map((value, i) => `V${i}='${value}'`).join("\n")]]);
+    const clones = copies.map((copy, i) => {
+      const placed = cloneIn("typescript", "ts", `const one${i} = "${copy}";`, [""], [""], undefined, [`c${i}/a.ts`, `c${i}/b.ts`]);
+      for (const [name, text] of placed.files) files.set(name, text);
+      return placed.duplicate;
+    });
+    const meter = { steps: 0 };
+    const quotes = quoteClones(clones, reading(files), meter, [], [".env"]);
+    return { hidden: quotes.map((quote) => quote!.text!.includes("[REDACTED]")), steps: meter.steps };
+  };
+
+  // The search takes one candidate a place from the sorted values, so the rows are values that start with, hold and overlap each other,
+  // several copies in one run, checked against looking for every value in every copy.
+  it("finds a value wherever a plain search of every value finds one, with values that start with or overlap each other", () => {
+    let seed = 3601;
+    const pick = (below: number): number => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >> 8) % below; };
+    const word = (length: number): string => Array.from({ length }, () => "abC-"[pick(4)]).join("");
+    let hits = 0, misses = 0;
+    for (let round = 0; round < 60; round++) {
+      const values = Array.from({ length: 1 + pick(30) }, () => word(8 + pick(3)));
+      values.push(...values.slice(0, 3).map((value) => `${value}${word(3)}`), ...values.slice(0, 2).map((value) => `${value}${word(80)}`));
+      const copies = Array.from({ length: 10 }, (_, i) => i % 3 === 0 ? `${word(pick(9))}${values[pick(values.length)]}${word(pick(9))}` : word(20 + pick(60)));
+      const expected = copies.map((copy) => values.some((value) => copy.toLowerCase().includes(value.toLowerCase())));
+      expect(hiddenWith(values, copies).hidden).toEqual(expected);
+      for (const one of expected) if (one) hits++; else misses++;
+    }
+    expect(Math.min(hits, misses)).toBeGreaterThan(100);
+  });
+
+  it("finds a value over 64 characters by its first 64", () => {
+    const value = `${"k7".repeat(40)}END`;
+    expect(hiddenWith([value], [`a ${value} b`, `a ${value.slice(0, 64)}`, `a ${value.slice(0, 63)}`]).hidden).toEqual([true, true, false]);
+  });
+
+  // A skipped file's values are held to the ownership rule too, so its keys are walked as a gitignored file's are.
+  it.each(["skipped", "gitignored"])("judges each key around a %s YAML file's values once, however deep they are (GitLab #3596)", (how) => {
+    const steps = (depth: number, count: number): number => {
+      const yaml = `${"{a: ".repeat(depth)}{token: [${"zq, ".repeat(count)}zq], b: [${"kw, ".repeat(count)}kw]}${"}".repeat(depth)}`;
+      const { duplicate, files } = cloneIn("typescript", "ts", `const one = "a zq b"; const two = "a kw b";`, [""]);
+      files.set("s.yml", yaml);
+      const meter = { steps: 0 };
+      const [quote] = quoteClones([duplicate], reading(files), meter, how === "skipped" ? ["s.yml"] : [], how === "skipped" ? [] : ["s.yml"]);
+      expect(quote!.text).toBe(`const one = [REDACTED]; const two = [REDACTED];`);
+      return meter.steps;
+    };
+    // Ten times as deep adds the steps of the added levels, not of every scalar at each of them.
+    expect(steps(300, 2000) - steps(30, 2000)).toBeLessThan(270 * 40);
+  });
+
+  it("grows in step with the copy, and by no more than a search step a place when the values double", () => {
+    // Every place of the copy starts like every value, the shape that costs the most.
+    const values = (count: number): string[] => Array.from({ length: count }, (_, i) => `aaaaaaaaaa${String(i).padStart(6, "0")}`);
+    const steps = (count: number, length: number): number => {
+      const { hidden, steps } = hiddenWith(values(count), ["a".repeat(length)]);
+      expect(hidden).toEqual([false]);
+      return steps;
+    };
+    const none = steps(1, 40_000), small = steps(1000, 40_000);
+    expect(steps(1000, 80_000)).toBeLessThanOrEqual(2 * small);
+    // Two copies of 40,000 places each, and the reading of 1,000 more values.
+    expect(steps(2000, 40_000) - small).toBeLessThanOrEqual(2 * 40_000 + 40 * 1000);
+    expect(small - none).toBeLessThanOrEqual(11 * 2 * 40_000 + 40 * 1000);
+  });
+});
