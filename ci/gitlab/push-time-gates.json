@@ -21,7 +21,9 @@
     { "path": "src/cli/ci-context-test-support.test.ts", "guards": "a test under src/ or tools/ that starts a run-context CLI with an environment inherited from the runner (GitLab #3275)" },
     { "path": "src/coverage-notices.test.ts", "guards": "a coverage disclosure row under src/, tools/ or report-template/ that declares no coverage class is counted per file against a reviewed list (GitLab #3275)" },
     { "path": "src/installed-lockfiles.test.ts", "guards": "a new call passing a package manager name followed by a non-literal value, in any tracked code file (GitLab #3494)" },
-    { "path": "src/pnpm-lockfile-readers.test.ts", "guards": "a new YAML parse in a first-party file that names pnpm-lock (GitLab #3494)" }
+    { "path": "src/pnpm-lockfile-readers.test.ts", "guards": "a new YAML parse in a first-party file that names pnpm-lock (GitLab #3494)" },
+    { "path": "src/guard-collection-shape.test.ts", "guards": "a test that covers a declared guard evaluates production code while it is collected (GitLab #3582)" },
+    { "path": "src/gitlab-read-sites.test.ts", "guards": "a GitLab read in src/ or tools/ outside the shared reader, or an unlisted use of the reader that does not retry (GitLab #3582)" }
   ],
   "optionalTestFiles": [],
   "effectivenessDigest": {
