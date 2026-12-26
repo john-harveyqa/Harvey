@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveScanScope } from "./scan-scope.js";
 
 // GitLab #3669: folders under node_modules that link to each other have paths without a practical end. The search is
-// synchronous, so a test timeout cannot stop one that lists them. The path resolutions are counted and refused past a cap.
+// synchronous, so this file counts the path resolutions and refuses them past a cap rather than rely on a test timeout.
 const resolutions = vi.hoisted(() => ({ count: 0 }));
 const CAP = 20_000;
 vi.mock("node:fs", async (importOriginal) => {
