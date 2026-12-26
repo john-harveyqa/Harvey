@@ -432,6 +432,9 @@ function maskLastSegment(path: string, local = false): string {
   return segments.join("/");
 }
 
+// The schemes whose address a URL parser reads the same with no slash, one, three or more, or backslashes (GitLab#3756).
+const SLASH_FREE_SCHEME = /^(?:git\+)*(?:https?|ftp|wss?):$/i;
+
 const FRAGMENT_LABEL = /^(?:semver|path|commit|branch|tag|head|workspace|cwd)[:=]/i;
 
 // One whitespace-free piece of a fragment: a hex value of 13 or more characters prints as its prefix; any other value of 20 or more characters that is not name-shaped (a range is judged piece by piece) is hidden whole.
@@ -463,8 +466,14 @@ function maskFragment(fragment: string, nested = false): string {
  * `always` is the lockfile strip's host, ellipsis and file name; `multi` prints the same for a path of two or more segments and
  * leaves a single segment where it is. Either way no middle segment is printed, so none is judged, and the file name is the
  * last segment, which is. A repository URL (`git+`, `.git`), a `file:` path and a shorthand judge only their last
- * segment. Text that holds a space is prose, not a source, and is returned as it is. Applying it to its own result changes
- * nothing.
+ * segment. Applying it to its own result changes nothing.
+ *
+ * GitLab#3756: every spelling a URL parser reads as the same address is judged as that address. An http(s), ftp or ws(s)
+ * source, with or without `git+`, written with no slash, one slash, three or more, or with backslashes, and a source with no
+ * scheme that starts with two or more slashes or backslashes, is read with two slashes and its backslashes as slashes, and
+ * prints that way (the one with no scheme only when a part of it is hidden; otherwise it prints as written). Text that holds whitespace may be prose around a source, so it keeps its spelling and its structure: each
+ * piece between slashes, backslashes and whitespace is judged as a last segment is, each label of a host too, and the
+ * fragment as any fragment is (before, such text was returned as written unless the shared redactor knew a credential in it).
  */
 export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "multi", nested = false): string {
   return hideDottedPasswdAfter(() => maskTokensOf(text, ellipsis, nested));
@@ -472,20 +481,60 @@ export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "m
 
 function maskTokensOf(text: string, ellipsis: "always" | "multi", nested: boolean): string {
   const hash = text.indexOf("#");
-  const body = hash === -1 ? text : text.slice(0, hash);
-  // GitLab#2933: prose has no segments to judge, so the shared redactor reads the whole body, where a credential word and its value stand together.
+  let body = hash === -1 ? text : text.slice(0, hash);
+  // GitLab#2933: across whitespace a credential word and its value stand in different pieces, so the shared redactor reads the whole body.
   if (/\s/.test(body)) {
     // Every decoded form is judged by the rule a middle segment gets (a match at a word start, or inside a word whose span is no name): a body that fails it in any form prints as one fixed mask, never as the redactor's partial output (that is no source when printed again); a body whose match sits inside an ordinary name prints as written.
-    return textHoldsCredential(body) ? `${TOKEN_MASK}${text.slice(body.length)}` : text;
+    if (textHoldsCredential(body)) return `${TOKEN_MASK}${text.slice(body.length)}`;
+    const local = /^(?:git\+)*(?:file|link|portal|workspace):/i.test(body);
+    const scheme = /^(?:git\+)*[a-z][a-z0-9+.-]*:/i;
+    const parts = body.split(/([\s/\\]+)/);
+    const judged = parts.map((part, at) => {
+      if (at % 2 === 1 || part === "") return part;
+      // A scheme opens the text or follows whitespace; after a slash the same spelling is a host and its port.
+      const written = at === 0 || /^\s+$/.test(parts[at - 1]!) ? (scheme.exec(part)?.[0] ?? "") : "";
+      const rest = part.slice(written.length);
+      // A host is judged label by label. It is the piece after two or more slashes that open the text or follow a scheme, and
+      // the first piece after an http(s), ftp or ws(s) scheme however many slashes stand between them.
+      const separator = written !== "" ? "" : (parts[at - 1] ?? "");
+      // Slashes after whitespace open a new address with no scheme, as slashes that open the text do.
+      const opens = /\s/.test(separator) || (at === 2 && parts[0] === "");
+      const before = written !== "" ? written : opens ? "" : at >= 2 && scheme.exec(parts[at - 2]!)?.[0] === parts[at - 2] ? parts[at - 2]! : undefined;
+      const slashes = separator.replace(/^[\s\S]*\s/, "");
+      const host = before !== undefined && (SLASH_FREE_SCHEME.test(before) || /^[/\\]{2,}$/.test(slashes));
+      if (host) return `${written}${rest.split(".").map((label) => (hostLabelTokenLike(label) ? TOKEN_MASK : label)).join(".")}`;
+      // The piece one slash before it is its folder, so a commit after a commit route or a version folder prints as it does elsewhere.
+      const folder = written === "" && at >= 2 && /^[/\\]$/.test(separator) ? parts[at - 2]!.replace(scheme, "") : "";
+      const judgedPiece = folder === "" ? maskLastSegment(rest, local) : maskLastSegment(`${folder}/${rest}`, local).slice(maskLastSegment(`${folder}/${rest}`, local).lastIndexOf("/") + 1);
+      return `${written !== "" && written.slice(0, -1).split(".").some(hostLabelTokenLike) ? `${TOKEN_MASK}:` : written}${judgedPiece}`;
+    });
+    // A fragment that is all hexadecimal prints as written, as it did before: GitLab#2971 keeps a commit beside such text whole.
+    const proseFragment = hash === -1 ? "" : `#${text.slice(hash + 1).replace(/\S+/g, (piece) => (/^[0-9a-f]+$/i.test(piece) ? piece : fragmentPiece(piece, nested)))}`;
+    return `${judged.join("")}${proseFragment}`;
   }
   const fragment = hash === -1 ? "" : maskFragment(text.slice(hash), nested);
+  const lead = /^((?:git\+)*(?:https?|ftp|wss?):)[/\\]*|^[/\\]{2,}/i.exec(body);
+  // An address already written with two forward slashes is left to the rule below, as it always was.
+  if (lead && lead[0].slice((lead[1] ?? "").length) !== "//") {
+    const rest = body.slice(lead[0].length);
+    const query = rest.indexOf("?");
+    const read = `${lead[1] ?? ""}//${(query === -1 ? rest : rest.slice(0, query)).replace(/\\/g, "/")}${query === -1 ? "" : rest.slice(query)}`;
+    if (lead[1] === undefined) {
+      // A source with no scheme (a share on a file server is written this way) keeps its spelling when nothing in it is hidden.
+      const asRead = `${read}${text.slice(body.length)}`;
+      const printed = maskSourceTokens(asRead, ellipsis, nested);
+      return printed === asRead ? text : printed;
+    }
+    body = read;
+  }
   const url = /^((?:git\+)*(?:[a-z][a-z0-9+.-]*:)?)\/\/([^/?]*)([^?]*)(\?[\s\S]*)?$/i.exec(body);
   if (url) {
     const [, prefix = "", authority = "", path = "", query = ""] = url;
     const at = authority.lastIndexOf("@");
     const hostPort = authority.slice(at + 1);
-    // GitLab#3600: a `file:` URL with no host is a path on the client's disk, judged as a relative `file:` path is. Any other source with no host prints as written.
-    if (hostPort === "") return authority === "" && /^(?:git\+)*file:$/i.test(prefix) ? `${prefix}//${maskLastSegment(path, true)}${query}${fragment}` : text;
+    // GitLab#3600: a `file:` URL with no host is a path on the client's disk, judged as a relative `file:` path is.
+    // GitLab#3756: any other source with no host has its last segment and its fragment judged too; before, it printed as written.
+    if (hostPort === "") return `${prefix}//${authority}${maskLastSegment(path, authority === "" && /^(?:git\+)*file:$/i.test(prefix))}${query}${fragment}`;
     const port = /:\d*$/.exec(hostPort)?.[0] ?? "";
     const host = hostPort.slice(0, hostPort.length - port.length);
     const masked = host.startsWith("[") ? host : host.split(".").map((label) => (hostLabelTokenLike(label) ? TOKEN_MASK : label)).join(".");
@@ -495,10 +544,11 @@ function maskTokensOf(text: string, ellipsis: "always" | "multi", nested: boolea
     const printedPath = isTarball && segments.length >= (ellipsis === "always" ? 1 : 2) ? `/…/${maskedPath.split("/").filter((segment) => segment !== "").at(-1)!}` : maskedPath;
     return `${prefix}//${authority.slice(0, at + 1)}${masked}${port}${printedPath}${query}${fragment}`;
   }
-  const local = /^((?:file|link|portal|workspace|github|gitlab|bitbucket|gist):)([\s\S]*)$/i.exec(body);
+  // GitLab#3756: `git+` before a local scheme is the same path on the client's disk.
+  const local = /^((?:(?:git\+)*(?:file|link|portal|workspace)|github|gitlab|bitbucket|gist):)([\s\S]*)$/i.exec(body);
   if (local) {
     const [path = "", ...query] = local[2]!.split("?");
-    return `${local[1]}${maskLastSegment(path, /^(?:file|link|portal|workspace):$/i.test(local[1]!))}${query.length === 0 ? "" : `?${query.join("?")}`}${fragment}`;
+    return `${local[1]}${maskLastSegment(path, /^(?:git\+)*(?:file|link|portal|workspace):$/i.test(local[1]!))}${query.length === 0 ? "" : `?${query.join("?")}`}${fragment}`;
   }
   return /^[\w.-]+\/[\w.-]+$/.test(body) ? `${maskLastSegment(body)}${fragment}` : text;
 }
