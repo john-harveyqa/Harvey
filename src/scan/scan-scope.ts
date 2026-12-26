@@ -148,66 +148,58 @@ function stageLinkedMemberManifests(
     }
     return entries;
   };
-  // A declared path as folder listings spell it, when every step of it that is the target's own is in scope. A link into
-  // node_modules is left out of the inventory for where it points, so only the folders above it are asked about it.
-  const inScope = (path: string): string | undefined => {
-    let at = "";
-    const spelled: string[] = [];
-    for (const segment of path.split("/")) {
-      const entries = listed(at);
-      const entry = entries.find((candidate) => candidate.name === segment) ?? entries.find((candidate) => candidate.name.toLowerCase() === segment.toLowerCase());
-      if (!entry) return undefined;
-      spelled.push(entry.name);
-      const here = posix.join(at, entry.name);
-      const next = entry.isLink ? resolved(here) : here;
-      if (next === undefined || !rule.named(spelled.join("/"))) return undefined;
-      if (!installed(at)) {
-        const linkInScope = (): boolean => (rule.tracked?.has(here) ?? true)
-          && (installed(next) ? prefixes(here).slice(0, -1).every(rule.include) : rule.include(here));
-        if (!(entry.isLink ? linkInScope() : rule.include(here))) return undefined;
-      }
-      at = next;
-    }
-    return spelled.join("/");
-  };
-
+  // A link into node_modules is left out of the inventory for where it points, so only the folders above it are asked.
   const dependencyLinks = walk(root, []).links.flatMap((link) => {
     const real = resolved(link);
-    return real !== undefined && installed(real) && inScope(link) !== undefined ? [{ link, real }] : [];
+    const inScope = (rule.tracked?.has(link) ?? true) && prefixes(link).every(rule.named) && prefixes(link).slice(0, -1).every(rule.include);
+    return real !== undefined && installed(real) && inScope ? [{ link, real }] : [];
   });
   if (dependencyLinks.length === 0) return;
   const declarers = new Set([".", ...walk(scratch, ["package.json", "pnpm-workspace.yaml"]).found.map((path) => posix.dirname(path))]);
-  const members = new Map<string, Set<string>>();
+  const declared = new Set<string>();
+  const onTheWay = new Set<string>();
+  const unstaged = new Set<string>();
   for (const declarer of declarers) {
     for (const member of linkedWorkspaceMembers(join(root, declarer))) {
-      const dir = posix.join(declarer, member.dir);
-      members.set(dir, (members.get(dir) ?? new Set()).add(posix.join(declarer, member.path)));
+      const path = posix.join(declarer, member.path);
+      declared.add(path);
+      for (const prefix of prefixes(path)) onTheWay.add(prefix);
+      unstaged.add(posix.join(declarer, member.dir));
     }
   }
 
-  // What an in-scope link reaches in one step, for naming a member that no declared path in scope leads to.
-  let reached: Map<string, string> | undefined;
-  const reachedBy = (dir: string): string | undefined => {
-    if (!reached) {
-      reached = new Map();
-      for (const { link, real } of dependencyLinks) {
-        for (const entry of listed(real)) {
-          const inner = entry.isLink ? resolved(posix.join(real, entry.name)) : undefined;
-          if (inner !== undefined) reached.set(inner, link);
-        }
+  // Each declared path is followed as folder listings spell it, one entry at a time, while its steps in the target are in
+  // scope. A path is met only from the folder above it, so there are no more steps than the declared paths have prefixes.
+  const steps: { path: string; at: string }[] = [{ path: "", at: "" }];
+  const members: { path: string; at: string }[] = [];
+  for (const step of steps) {
+    for (const entry of listed(step.at)) {
+      const path = posix.join(step.path, entry.name);
+      if (!onTheWay.has(path) || !rule.named(path)) continue;
+      const here = posix.join(step.at, entry.name);
+      const at = entry.isLink ? resolved(here) : here;
+      if (at === undefined) continue;
+      if (!installed(step.at)) {
+        const linkInScope = (): boolean => (rule.tracked?.has(here) ?? true)
+          && (installed(at) ? prefixes(here).slice(0, -1).every(rule.include) : rule.include(here));
+        if (!(entry.isLink ? linkInScope() : rule.include(here))) continue;
       }
+      steps.push({ path, at });
+      if (declared.has(path)) members.push({ path, at });
     }
-    return dependencyLinks.find(({ real }) => dir === real || dir.startsWith(`${real}/`))?.link ?? reached.get(dir);
-  };
-  for (const [dir, paths] of members) {
-    let at: string | undefined;
-    for (const path of [...paths].sort()) if ((at = inScope(path)) !== undefined) break;
-    if (at !== undefined) {
-      stageManifest(root, scratch, `${at}/package.json`, rule, onUnreadable, refused);
-      continue;
-    }
-    const link = reachedBy(dir);
-    if (link !== undefined) refused.push({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
+  }
+  for (const { path, at } of members.sort((a, b) => (a.path < b.path ? -1 : 1))) {
+    if (unstaged.delete(at)) stageManifest(root, scratch, `${path}/package.json`, rule, onUnreadable, refused);
+  }
+
+  // A member left over that an in-scope link reaches, at once or through a link inside it, is named at that link.
+  for (const { link, real } of dependencyLinks) {
+    if (unstaged.size === 0) return;
+    const inner = listed(real).flatMap((entry) => (entry.isLink ? (resolved(posix.join(real, entry.name)) ?? []) : []));
+    const left = [...unstaged].filter((dir) => dir === real || dir.startsWith(`${real}/`) || inner.includes(dir));
+    if (left.length === 0) continue;
+    for (const dir of left) unstaged.delete(dir);
+    refused.push({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
   }
 }
 
