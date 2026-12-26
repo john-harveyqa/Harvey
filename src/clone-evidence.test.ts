@@ -2780,6 +2780,21 @@ describe("(u) a credential file's value inside a longer literal (GitLab #3601)",
     expect(hiddenWith([value], [`a ${value} b`, `a ${value.slice(0, 64)}`, `a ${value.slice(0, 63)}`]).hidden).toEqual([true, true, false]);
   });
 
+  // A skipped file's values are held to the ownership rule too, so its keys are walked as a gitignored file's are.
+  it.each(["skipped", "gitignored"])("judges each key around a %s YAML file's values once, however deep they are (GitLab #3596)", (how) => {
+    const steps = (depth: number, count: number): number => {
+      const yaml = `${"{a: ".repeat(depth)}{token: [${"zq, ".repeat(count)}zq], b: [${"kw, ".repeat(count)}kw]}${"}".repeat(depth)}`;
+      const { duplicate, files } = cloneIn("typescript", "ts", `const one = "a zq b"; const two = "a kw b";`, [""]);
+      files.set("s.yml", yaml);
+      const meter = { steps: 0 };
+      const [quote] = quoteClones([duplicate], reading(files), meter, how === "skipped" ? ["s.yml"] : [], how === "skipped" ? [] : ["s.yml"]);
+      expect(quote!.text).toBe(`const one = [REDACTED]; const two = [REDACTED];`);
+      return meter.steps;
+    };
+    // Ten times as deep adds the steps of the added levels, not of every scalar at each of them.
+    expect(steps(300, 2000) - steps(30, 2000)).toBeLessThan(270 * 40);
+  });
+
   it("grows in step with the copy, and by no more than a search step a place when the values double", () => {
     // Every place of the copy starts like every value, the shape that costs the most.
     const values = (count: number): string[] => Array.from({ length: count }, (_, i) => `aaaaaaaaaa${String(i).padStart(6, "0")}`);

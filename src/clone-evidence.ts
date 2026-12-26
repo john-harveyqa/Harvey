@@ -2907,6 +2907,20 @@ function addValueHashes(into: TakeText, kind: number, value: string, written?: s
  * when the key of a pair around its own does. False when the text does not parse; an alias is not followed.
  */
 function addYamlLiteralHashes(text: string, into: TakeText, meter: { steps: number }, keep?: (kind: number, text: string, owned: boolean) => boolean): boolean {
+  // GitLab #3596: the answer of each node around a scalar is kept, so a deep file's many scalars judge each key once.
+  const answer = new Map<unknown, boolean>();
+  /** Whether the key of the pair at `last` in `path`, or of one around it, names a credential. */
+  const namedAt = (path: readonly unknown[], last: number): boolean => {
+    let at = last, found = false;
+    for (; at >= 0 && !found; at--) {
+      meter.steps++;
+      const node = path[at], known = answer.get(node);
+      if (known !== undefined) { found = known; break; }
+      found = isPair(node) && isScalar(node.key) && credentialName(String(node.key.value));
+    }
+    for (let i = last; i > at; i--) answer.set(path[i], found);
+    return found;
+  };
   // A text nested deeper than the parser's or the visit's stack also ends here, as not parsed.
   try {
     // 453-S5-2: with uniqueKeys on, the parser compares every key with every other (80,000 keys took 27 s); off, a key that
@@ -2920,7 +2934,7 @@ function addYamlLiteralHashes(text: string, into: TakeText, meter: { steps: numb
           meter.steps++;
           const written = node.range === undefined || node.range === null ? undefined : text.slice(node.range[0], node.range[1]);
           if (key === "key" && node.value === "") return;
-          const owned = keep !== undefined && (key === "key" ? path.slice(0, -1) : path).some((at) => isPair(at) && isScalar(at.key) && credentialName(String(at.key.value)));
+          const owned = keep !== undefined && namedAt(path, key === "key" ? path.length - 2 : path.length - 1);
           if (typeof node.value === "string") {
             if (keep !== undefined && !keep(STR, JSON.stringify(node.value), owned)) return;
             addValueHashes(into, STR, node.value, written !== undefined && (node.type === "QUOTE_DOUBLE" || node.type === "QUOTE_SINGLE") ? written.slice(1, -1) : undefined);
