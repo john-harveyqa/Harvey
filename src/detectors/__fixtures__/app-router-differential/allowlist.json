@@ -310,6 +310,11 @@
   "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
  },
  {
+  "name": "security/cases2/51a write inside local function called after",
+  "head": "reports",
+  "reason": "unacted: `getCurrentUser()` is read and its result is never used; the write sits in a local function the action then calls, which main did not follow (GitLab #2355, 324-R6-1)"
+ },
+ {
   "name": "security/cases3/R1 remix getCurrentUser, redirect not thrown",
   "head": "reports",
   "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"

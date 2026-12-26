@@ -2161,11 +2161,13 @@ const chainIsInert = (c: CheckSite, dc: DeniesCall, held = false) =>
     if (caught && !held) return true;
     if (!isFunctionValue(fn)) return HARMLESS_CALL.test(fn.getText()) || NULLISH_EXPR(fn);
     const param = fn.parameters[0];
-    if (param === undefined) return staysInside([], new Set(), fn, dc);
+    const of = (c.chainOf ?? c).envelope;
+    if (param === undefined) return staysInside([], new Set(), fn, dc, of, held);
+    if (read && patternMayThrow(param.name, of)) return false;
     const values = read ? fromBinding(param, param.name, read.envelope, fn, 1) : [];
     const names = new Set<string>();
     bindingNames(param.name, names);
-    return staysInside([...names].flatMap((name) => identifierReads(fn, name)), new Set(values), fn, dc);
+    return staysInside([...names].flatMap((name) => identifierReads(fn, name)), new Set(values), fn, dc, of, held);
   });
 
 // Whether the promise `n` settles is dropped: a denial in it stops nothing that follows.
@@ -2180,19 +2182,32 @@ function chainIsFollowed(c: CheckSite, fn: ts.Node): boolean {
 }
 
 // Whether the function `f` does nothing with the values `seeds` that could stop its caller: nothing in it
-// throws or denies, and it hands them to no code this pass does not read. What it returns is its caller's.
-function staysInside(seeds: ts.Node[], modeled: ReadonlySet<ts.Node>, f: ts.Node, dc: DeniesCall): boolean {
+// throws or denies, and it hands them to no code this pass does not read. What it returns is its caller's, but
+// for code `held` in it a `return` stops as well. `envelope` is the read's.
+function staysInside(seeds: ts.Node[], modeled: ReadonlySet<ts.Node>, f: ts.Node, dc: DeniesCall, envelope: readonly string[], held = false): boolean {
   if (dc.bareStops === false ? canThrow(f) : canDeny(f)) return false;
   if (calledSites(f).some(({ node }) => (looksLikeGuard(node) && (dc.mayDeny?.(node) ?? true)) || dc(node))) return false;
   const values = [...modeled];
   if (values.some((v) => DEFAULTED.has(v) || (!PROXY_VALUES.has(v) && ((t) => t !== undefined && throwsForAbsent(t, values, f))(throwsWhenEmpty(v))))) return false;
   const tainted = taintedFrom([...seeds, ...values], f);
-  const ctx = useContext(f, dc, true);
-  return tainted !== undefined && ![...tainted].some((t) => useUnclassified(t, modeled.has(t) || readsEnvelope(t), ctx, values));
+  const ctx = useContext(f, dc, !held);
+  return tainted !== undefined && ![...tainted].some((t) => mayStopOn(t, modeled.has(t), envelope, ctx, values));
 }
 
-// `r.data` and `data.user` on Supabase's result are there for an absent caller too: only a read past them throws.
-const readsEnvelope = (t: ts.Node) => ts.isPropertyAccessExpression(t.parent) && t.parent.expression === t && /^(data|user)$/.test(t.parent.name.text);
+// Whether the use of `t`, which holds the result of a read or a part of it, may stop the action.
+function mayStopOn(t: ts.Node, modeled: boolean, envelope: readonly string[], ctx: UseContext, values: readonly ts.Node[]): boolean {
+  const p = t.parent;
+  // `r.data` and `data.user` on Supabase's result are there for an absent caller too: only a read past them throws.
+  const there = envelope[0] === "data" && ts.isPropertyAccessExpression(p) && p.expression === t && /^(data|user)$/.test(p.name.text);
+  const e = outerExpr(t);
+  return useUnclassified(t, modeled || there, ctx, values) || (ts.isVariableDeclaration(e.parent) && e.parent.initializer === e && patternMayThrow(e.parent.name, envelope));
+}
+
+// Whether taking the result apart with the pattern `name` may throw for an absent caller, for a reader whose
+// result this pass does not know (`*`) or knows only one property of. Supabase's result is an object on every
+// path the values follow, and a result that is itself the session is DESTRUCTURED.
+const patternMayThrow = (name: ts.BindingName, envelope: readonly string[]) =>
+  ts.isObjectBindingPattern(name) && envelope.length > 0 && envelope[0] !== "data" && (envelope[0] === "*" || name.elements.some((el) => !ts.isIdentifier(el.name)));
 
 // Where the read's whole result goes: its call, or for one awaited through `Promise.all` the reads of its slot.
 function resultOf(c: CheckSite, fn: ts.Node): ts.Node[] {
@@ -2216,7 +2231,7 @@ function resultMayStop(c: CheckSite, fn: ts.Node, dc: DeniesCall, ws?: WriteSite
   const values = settledAt(c, fn).flatMap((at) => readValues(c, at, fn) ?? []);
   const tainted = taintedFrom([...resultOf(c, fn), ...values], fn);
   const ctx = useContext(fn, dc);
-  return tainted === undefined || [...tainted].some((t) => (ws === undefined || mayPrecede(t, ws, fn)) && useUnclassified(t, values.includes(t) || readsEnvelope(t), ctx, values));
+  return tainted === undefined || [...tainted].some((t) => (ws === undefined || mayPrecede(t, ws, fn)) && mayStopOn(t, values.includes(t), c.envelope, ctx, values));
 }
 
 const heldByTryOrLabel = (v: ts.Node, fn: ts.Node, dc: DeniesCall) => [denialOn(v, dc), throwsWhenEmpty(v)].some((d) => d !== undefined && (swallowed(d, fn) || inLeavableLabel(d, fn)));
@@ -2502,19 +2517,20 @@ const mayPrecede = (n: ts.Node, ws: WriteSite, fn: ts.Node): boolean =>
   });
 
 // Whether the session read `c` stops nobody, wherever it stands in `fn`: no denial acts on it, and it is not
-// handed to code this pass does not read, the caller of the function it sits in included.
-function readStopsNobody(c: CheckSite, fn: ts.Node, dc: DeniesCall, depth = 0): boolean {
+// handed to code this pass does not read, the caller of the function it sits in included. `held`: the write may
+// be in that same function, where a `return` stops it.
+function readStopsNobody(c: CheckSite, fn: ts.Node, dc: DeniesCall, held = false, depth = 0): boolean {
   if (!c.reads || !c.session || depth > 4) return false;
   const f = enclosingFunction(c.call, fn);
   if (f === undefined) return !unknownUse(c, fn, dc) && !actsAsCheck(c, fn, dc) && !resultMayStop(c, fn, dc);
   if (!chainIsInert(c, dc)) return false;
   const values = settledAt(c, f).flatMap((at) => readValues(c, at, f) ?? []);
   const seeds = [...resultOf(c, f), ...values];
-  if (!staysInside(seeds, new Set(values), f, dc)) return false;
+  if (!staysInside(seeds, new Set(values), f, dc, c.envelope, held)) return false;
   const uses = runsAt(c.call, fn);
   const direct = ts.isCallExpression(skipParensUp(f).parent) ? [skipParensUp(f).parent as ts.CallExpression] : localUses(f, localName(f) ?? "", fn).map((r) => skipParensUp(r).parent);
   if (!returnsFrom(seeds, f)) return true;
-  return uses.every((u) => !u.handed) && direct.every((call) => ts.isCallExpression(call) && readStopsNobody({ call, name: c.name, reads: true, async: true, envelope: [], session: true }, fn, dc, depth + 1));
+  return uses.every((u) => !u.handed) && direct.every((call) => ts.isCallExpression(call) && readStopsNobody({ call, name: c.name, reads: true, async: true, envelope: [], session: true }, fn, dc, held, depth + 1));
 }
 
 // Whether what `f` returns depends on the values `seeds`: it returns one, or returns under a condition on one.
@@ -2560,7 +2576,7 @@ function unguardedWrite(fn: ts.Node, found: CheckSite[], dc: DeniesCall = noReso
 // Whether the only checks found are session reads that stop nobody.
 const onlyIdleReads = (fn: ts.Node, found: readonly CheckSite[], dc: DeniesCall): boolean =>
   found.length > 0 &&
-  found.every((c) => c.session && c.reads && (runsAt(c.call, fn).every((r) => r.deferred) || readStopsNobody(c, fn, dc))) &&
+  found.every((c) => c.session && c.reads && (runsAt(c.call, fn).every((r) => r.deferred) || readStopsNobody(c, fn, dc, true))) &&
   checkShapedCalls(fn, dc, true).length === 0 &&
   !namesOtherCheck(fn, found);
 
@@ -2843,6 +2859,8 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         if (!purge || !from) continue;
         const checks = placed.map((c) => decidedAt(c, site.node, action.node));
         if (checks.some((c) => checkGuards(c, site.node, action.node, deniesCall))) continue;
+        // A read with a `catch` chained on it, whose result this pass does not follow to its end, keeps main's credit.
+        if (checks.some((c) => c.session && settledExpr(c.call) !== skipParensUp(c.call) && runsBefore(c.call, site.node, action.node) && resultMayStop(c, action.node, deniesCall))) continue;
         if (action.safeAction && (action.safeAction.middleware === "undecided" || action.safeAction.opaqueInput)) {
           action.safeAction.setAside.add(action.safeAction.middleware === "undecided" ? "authorization" : "input");
           break;

@@ -837,7 +837,7 @@ function ensureSlug(id: string) { return id.toLowerCase(); }
 async function ensureOrg(id: string) { await requireOrgAccess(id); }
 async function ensureRole(id: string) { if (!id) throw new Error("no"); }
 `;
-  const AFTER = 'import { after } from "next/server";\n';
+  const AFTER = 'import { after } from "next/server";\nimport { revalidateTag } from "next/cache";\n';
   const withHelpers = (files: SourceInput[]) => files.map((f) => (f.path === "app/actions.ts" ? { ...f, text: f.text.replace("import { sb }", `${AFTER}import { sb }`) + HELPERS } : f));
   const ANY_REPORT = /no caller check before it|without denying a caller who has no session|no visible auth check/;
   for (const [form, wrap] of [["a plain action", PLAIN], ["a next-safe-action callback", SAFE]] as const) {
@@ -918,6 +918,8 @@ async function ensureRole(id: string) { if (!id) throw new Error("no"); }
           ["its error thrown after a catch", `const { data, error } = await ${C}.catch(() => ({ data: null, error: new Error("x") }));\n  if (error) throw error;\n  console.log(data?.${v});\n  ${DEL}`],
           ["its error thrown before a write in a local function", `const save = async () => { ${DEL} };\n  const { error } = await ${C};\n  if (error) return;\n  await save();`],
           ["its error thrown in the function that writes", `const save = async () => { const { error } = await ${C}; if (error) throw error; ${DEL} };\n  await save();`],
+          ["its error returned on in the function that writes on a client of unknown name", `const act = async () => { const { error } = await ${C}; if (error) return; await store.items.delete({ where: { id } }); };\n  await act();`],
+          ["its error thrown after a catch, before a purge", `const { error } = await ${C}.catch(() => ({ error: new Error("x") }));\n  if (error) throw error;\n  revalidateTag(id);`],
           ["its error thrown before a write on a client of unknown name", `const { error } = await ${C};\n  if (error) throw error;\n  await store.items.delete({ where: { id } });`],
           ["requireUser in a function called at once", `await (async () => { await requireUser(); })();\n  ${DEL}\n  ${LOG}`],
           ["requireUser with a chained then", `await requireUser().then((u) => console.log(u));\n  ${DEL}`],
@@ -944,6 +946,17 @@ async function ensureRole(id: string) { if (!id) throw new Error("no"); }
       }
     });
   }
+
+  // A reader that may give null: taking the result apart throws for an absent caller, and a `return` in a
+  // `then` callback stops the write that callback makes.
+  it("stays silent where the result of another reader may stop the caller", () => {
+    for (const [name, body] of [
+      ["an unknown auth() taken apart in the then callback that writes", `await auth().then(({ user } = {}) => db.post.delete({ where: { id, authorId: user?.id } }));`],
+      ["an unknown auth() taken apart before a write in a local function", `const save = async () => { ${DEL} };\n  const s = await auth();\n  const { user } = s;\n  console.log(user);\n  await save();`],
+      ["a return in the then callback that writes", `await getServerSession().then(async (s) => { let u = s?.user?.id; if (!u) return; ${DEL} });`],
+    ] as const) expect.soft(titles(PLAIN(body)), name).toEqual([]);
+    expect(titles(PLAIN(`await getServerSession().then((s) => { let u = s?.user?.id; if (!u) return; });\n  ${DEL}`)), "a return that stops only the callback").toEqual([["High", UNDENIED]]);
+  });
 
   it("says where the read is, and leaves a purge beside the write to the write's finding", () => {
     const body = `${DEL}\n  const { data } = await sb.auth.getUser();\n  console.log(data);`;
