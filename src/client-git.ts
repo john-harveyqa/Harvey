@@ -575,8 +575,8 @@ const PACK_NAMES_LIMIT = 16 * 1024 * 1024;
 
 /**
  * 390-S2-2: whether the multi-pack index at `path` names a pack by anything but a file name. The override above keeps the
- * launcher's children from reading the file, but a clone copies it or borrows the store it lies in, and a scanner or
- * Vitals then runs a git of its own there. git reads as many NUL-ended names as the header counts, from the start of the
+ * launcher's children from reading the file, but a scanner's clone of the target starts an upload-pack that drops that
+ * setting (MEASURED 2026-12-26 on git 2.43.0: `git clone file://` gave the outside commits with it in the environment). git reads as many NUL-ended names as the header counts, from the start of the
  * PNAM chunk. A file that does not start as a multi-pack index is one git ignores; one whose names are not read to
  * their end is "unplaced".
  */
@@ -626,7 +626,7 @@ function packNamesLeaving(path: Buffer): "index" | "unplaced" | undefined {
  * `objects/pack`, at a pack or loose object file, at `refs`, `packed-refs`, `HEAD` or `shallow` like any path, so a git
  * directory that lies inside the folder can still hand it another repository's commits (390-S1-2). Nothing is followed
  * while listing; a link that stays inside and names a directory is walked in turn. A link that resolves to nothing
- * carries no data and is passed over; one that resolved to a path that cannot be read is not. Every path is a bytePath.
+ * carries no data and is passed over; one that resolved, to a path whose stat then fails, is "unplaced". Every path is a bytePath.
  */
 function linkLeaving(gitDirs: readonly string[], stores: readonly string[], roots: readonly string[]): "outside" | "index" | "unplaced" | undefined {
   const seen = new Set<string>();
