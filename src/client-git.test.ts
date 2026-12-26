@@ -166,6 +166,8 @@ function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
 /** A stand-in git that records each call; it reports `version`, and reads the override channel back only if it `honours` it. */
 // GitLab #3114: a stand-in git answers the launcher's question about where the repository is kept: in the folder itself.
 const OWN_REPOSITORY_ANSWER = `const at = argv[argv.indexOf("-C") + 1];
+if (argv.includes("-C")) require("node:fs").mkdirSync(at + "/.git/objects", { recursive: true });
+if (argv.includes("count-objects")) process.exit(0);
 if (argv.includes("--absolute-git-dir")) { process.stdout.write([at + "/.git", at + "/.git", "false", "false", at + "/.git/objects"].join("\\n") + "\\n"); process.exit(0); }
 if (argv.includes("--show-toplevel")) { process.stdout.write(at + "\\n"); process.exit(0); }`;
 const fakeGit = (log: string, version: string, honours: boolean): string => `#!${process.execPath}
@@ -491,8 +493,8 @@ describe("the client git launcher runs nothing a client checkout's configuration
     expect(command.argv.slice(0, 4)).toEqual(["--no-pager", "-C", join(root, "repo"), "status"]);
     // Every child the launcher starts in a repository; the operator's own reads (its safe.directory, version) are not one.
     const children = calls.filter((call) => call.argv.includes("-C"));
-    // GitLab #3114: two of the four ask where the repository is kept, before the command.
-    expect(children.length).toBe(4);
+    // GitLab #3114: three of the five ask where the repository and its object stores are kept, before the command.
+    expect(children.length).toBe(5);
     for (const call of children) {
       expect(call.cwd).toBe("/");
       const names = Object.keys(call.env).filter((name) => name !== "__CF_USER_TEXT_ENCODING");
@@ -2005,6 +2007,27 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
   const LOG = ["log", "-n5", "--format=%s"];
   const REDIRECTED = /client-git: the audited folder's git directory, its common directory or an object store it names lies outside the folder/;
   const ENCLOSING = /client-git: the audited folder is inside a git repository that starts above it/;
+  const LINK = /client-git: a link inside the audited folder's git directory or object store leads outside the folder/;
+  const UNPLACED = /client-git: git did not say where the audited folder's repository is kept/;
+  // A store git reads differently from a plain reading of the alternates file: outside, or one git had to quote.
+  const STORE = /client-git: (?:the audited folder's git directory, its common directory or an object store it names lies outside the folder|git did not say where the audited folder's repository is kept)/;
+  /** A repository of its own (one commit of its own) whose alternates file holds `line`, written as bytes. */
+  const withAlternates = (root: string, name: string, line: (dir: string) => Buffer | string): string => {
+    const dir = plainFolder(root, name);
+    setup(dir, "init", "-q");
+    setup(dir, "add", "-A");
+    setup(dir, "commit", "-qm", "own");
+    writeFileSync(join(dir, ".git", "objects", "info", "alternates"), line(dir));
+    return dir;
+  };
+  /** A full copy of the outer repository, both packed, so that a link at a pack is what git reads through. */
+  const packedCopy = (root: string, outer: string, name: string): string => {
+    setup(outer, "repack", "-adq");
+    const dir = join(root, name);
+    setup(root, "clone", "-q", "--no-hardlinks", outer, dir);
+    setup(dir, "repack", "-adq");
+    return dir;
+  };
   /** `root/outer`: another party's repository, two commits, one of them attributed to an AI tool and touching `delivered/`. */
   const outerRepository = (): { root: string; outer: string } => {
     const root = scratch();
@@ -2038,6 +2061,58 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
       setup(root, "clone", "-q", "--no-hardlinks", outer, dir);
       rmSync(join(dir, ".git", "objects"), { recursive: true, force: true });
       symlinkSync(join(outer, ".git", "objects"), join(dir, ".git", "objects"));
+      return dir;
+    } },
+    // 390-S1-1, 390-R1-1: lines of an alternates file that git and a plain reading of the file take differently.
+    "alternates in double quotes": { refusal: STORE, build: (root, outer) => withAlternates(root, "alt-quoted", () => `"${join(outer, ".git", "objects")}"\n`) },
+    "alternates quoted with an octal escape": { refusal: STORE, build: (root, outer) => withAlternates(root, "alt-octal", () => `"${join(outer, ".git").replace("outer", "o\\165ter")}/objects"\n`) },
+    "alternates with a NUL after the path": { refusal: STORE, build: (root, outer) => withAlternates(root, "alt-nul", () => `${join(outer, ".git", "objects")}\0tail\n`) },
+    "alternates through a link whose name is not UTF-8": { refusal: STORE, build: (root, outer) => withAlternates(root, "alt-bytes", (dir) => {
+      const link = Buffer.concat([Buffer.from(join(dir, ".git", "st")), Buffer.from([0xff])]);
+      symlinkSync(join(outer, ".git", "objects"), link);
+      return Buffer.concat([link, Buffer.from("\n")]);
+    }) },
+    "alternates through a link and then `..`": { refusal: STORE, build: (root, outer) => withAlternates(root, "alt-dotdot", (dir) => {
+      symlinkSync(join(outer, ".git", "objects", "info"), join(dir, ".git", "objects", "lnk"));
+      return "lnk/..\n";
+    }) },
+    "quoted alternates in a second store": { refusal: STORE, build: (root, outer) => withAlternates(root, "alt-nested", (dir) => {
+      mkdirSync(join(dir, "spare", "info"), { recursive: true });
+      writeFileSync(join(dir, "spare", "info", "alternates"), `"${join(outer, ".git", "objects")}"\n`);
+      return `${join(dir, "spare")}\n`;
+    }) },
+    // 390-S1-2, 390-R1-1(c): the git directory and the object store are the folder's own; a link below them is not.
+    "a pack folder that is a link": { refusal: LINK, build: (root, outer) => {
+      const dir = packedCopy(root, outer, "link-pack");
+      rmSync(join(dir, ".git", "objects", "pack"), { recursive: true, force: true });
+      symlinkSync(join(outer, ".git", "objects", "pack"), join(dir, ".git", "objects", "pack"));
+      return dir;
+    } },
+    "pack files that are links": { refusal: LINK, build: (root, outer) => {
+      const dir = packedCopy(root, outer, "link-pack-files");
+      const pack = join(dir, ".git", "objects", "pack");
+      for (const name of readNamesSafe(pack)) rmSync(join(pack, name));
+      for (const name of readNamesSafe(join(outer, ".git", "objects", "pack"))) symlinkSync(join(outer, ".git", "objects", "pack", name), join(pack, name));
+      return dir;
+    } },
+    "refs and packed-refs that are links, beside a linked pack folder": { refusal: LINK, build: (root, outer) => {
+      const dir = packedCopy(root, outer, "link-refs");
+      setup(outer, "pack-refs", "--all");
+      for (const name of ["refs", "packed-refs", join("objects", "pack")]) {
+        rmSync(join(dir, ".git", name), { recursive: true, force: true });
+        symlinkSync(join(outer, ".git", name), join(dir, ".git", name));
+      }
+      return dir;
+    } },
+    // 390-S1-3: a git directory inside the folder whose name spells the later lines of the launcher's question, with a
+    // commondir file naming the other repository.
+    "a git directory whose name holds line feeds, with a commondir outside": { refusal: UNPLACED, build: (root, outer) => {
+      const dir = plainFolder(root, "forged");
+      const gitDir = `${join(dir, "gd")}\n${join(dir, "gd")}\nfalse\nfalse\n${join(dir, "gd", "objects")}`;
+      mkdirSync(gitDir, { recursive: true });
+      writeFileSync(join(gitDir, "HEAD"), readFileSync(join(outer, ".git", "HEAD")));
+      writeFileSync(join(gitDir, "commondir"), `${join(outer, ".git")}\n`);
+      writeFileSync(join(dir, ".git"), `gitdir: ${gitDir}\n`);
       return dir;
     } },
     "a folder inside a bare repository's directory": { refusal: ENCLOSING, build: (root, outer) => { setup(root, "clone", "-q", "--bare", outer, join(root, "bare.git")); return plainFolder(join(root, "bare.git"), "delivered"); } },
@@ -2116,6 +2191,25 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
       expect(withEnv({ HARVEY_REVIEWED_REPOSITORY: outer }, () => runClientGit(target, LOG)).trim().split("\n"), target).toEqual(["theirs: generated", "theirs: first"]);
     }
     expect(withEnv({ HARVEY_REVIEWED_REPOSITORY: outer }, () => readAiAuthorshipHistory(inside))).toMatchObject({ outcome: "read", commitsExamined: 2 });
+    // Naming a repository names its own git directory: another repository nested in its working tree is not read under its name.
+    const nested = join(outer, "nested");
+    mkdirSync(nested);
+    setup(nested, "init", "-q");
+    writeFileSync(join(nested, "n.ts"), "export const n = 1;\n");
+    setup(nested, "add", "-A");
+    setup(nested, "commit", "-qm", "nested: a third repository");
+    const pointing = plainFolder(outer, "pointing");
+    writeFileSync(join(pointing, ".git"), `gitdir: ${join(nested, ".git")}\n`);
+    expect(() => withEnv({ HARVEY_REVIEWED_REPOSITORY: outer }, () => runClientGit(pointing, LOG))).toThrow(REDIRECTED);
+    // A link below the git directory that stays inside the folder is the folder's own data, and is read.
+    const own = packedCopy(root, outer, "own-links");
+    renameSync(join(own, ".git", "objects", "pack"), join(own, "packs"));
+    symlinkSync(join(own, "packs"), join(own, ".git", "objects", "pack"));
+    expect(runClientGit(own, LOG).trim().split("\n")).toHaveLength(2);
+    // A folder whose name ends in a blank is placed like any other.
+    const blank = join(root, "ends in a blank ");
+    setup(root, "clone", "-q", "--no-hardlinks", outer, blank);
+    expect(runClientGit(blank, LOG).trim().split("\n")).toHaveLength(2);
   });
 
   it("gives no child the parent's variables that point git at another repository", () => {
