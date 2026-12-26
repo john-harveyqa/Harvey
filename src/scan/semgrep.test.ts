@@ -2810,7 +2810,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
   // end to end against Semgrep 1.173.0 on made-up trees; the replies below are what it returned there.
   describe("names that discarded every result (GitLab#3740)", () => {
     const LANGUAGES = ["typescript", "javascript", "python", "bash", "generic", "php"];
-    type Reply = { results?: readonly (readonly [string, number])[]; scanned?: readonly string[]; skipped?: readonly (readonly [string, string])[] };
+    type Reply = { results?: readonly (readonly [string, number])[]; scanned?: readonly string[]; skipped?: readonly (readonly [string, string])[]; /** false: the command loaded no rule, as Semgrep reports when no file of its languages has a name it can decode. */ loaded?: boolean };
     /** `shared`: the command holds the JavaScript fixture rule, so it is the shared command or that rule's own family command. */
     type Command = { argv: string[]; rules: string[]; shared: boolean; excluded: string[] };
     /** A made-up target and one rule per language in its own family; the target is removed once `check` has settled. */
@@ -2843,12 +2843,12 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
         const rules = configs.flatMap((config) => (parseYaml(readFileSync(config, "utf8")) as { rules: Array<{ id: string }> }).rules.map((rule) => rule.id));
         const command = { argv, rules, shared: rules.includes("fixture-1"), excluded: argv.flatMap((arg, index) => arg === "--exclude" ? [argv[index + 1]!] : []) };
         seen.push(command);
-        const { results = [], scanned = [], skipped = [] } = reply(command);
+        const { results = [], scanned = [], skipped = [], loaded = true } = reply(command);
         return JSON.stringify({
           version: "1.173.0", errors: [], skipped_rules: [],
           results: results.filter(([, index]) => rules.includes(`fixture-${index}`)).map(([path, index]) => ({ check_id: `fixture-${index}`, path: join(target, path), start: { line: 1 } })),
           paths: { scanned: scanned.map((path) => join(target, path)), skipped: skipped.map(([path, reason]) => ({ path: join(target, path), reason })) },
-          time: { rules, fixpoint_timeouts: [] },
+          time: { rules: loaded ? rules : [], fixpoint_timeouts: [] },
         });
       };
     };
@@ -3025,6 +3025,38 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
           return runSemgrepPartitioned(target, registry, partitionedOptions(dir));
         });
         expect(partitioned.failure).toBeUndefined();
+      });
+
+      // Semgrep lists the file as scanned and loads no rule for it (MEASURED 2026-12-26, Semgrep 1.173.0). The family then has
+      // a scanned path and no candidate, which its receipt refuses unless the path is left out with the file.
+      it.each([["python", 2, "py"], ["typescript", 0, "ts"]] as const)("keeps every result when the entry is the only file of its language: %s", async (language, index, extension) => {
+        const lone = `bad\uFFFD.${extension}`;
+        const plantLone = (target: string): void => {
+          write(target, ["src/a.js", "c.js"]);
+          writeFileSync(bytes(target, Buffer.concat([Buffer.from("bad"), Buffer.from([0xff]), Buffer.from(`.${extension}`)])), "eval(a)\n");
+        };
+        const found: (readonly [string, number])[] = [["c.js", 1], ["src/a.js", 1]];
+        // A command that holds the JavaScript rule reads the two readable files; one that holds only this language's rule reads the entry alone.
+        const reply = ({ rules, shared }: Command): Reply => shared
+          ? { results: found, scanned: ["c.js", "src/a.js", lone] }
+          : rules.includes(`fixture-${index}`) ? { scanned: [lone], loaded: false } : {};
+        const { run, row } = inTarget(plantLone, (target, registry) => {
+          answer(target, reply);
+          return { run: runSemgrep(target, registry), row: semgrepUndecodableNameFinding(target)[0] };
+        });
+        expect(run.failure).toBeUndefined();
+        expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+        expect(locations(run)).toEqual(found.map(([path]) => `${path}:1`));
+        expect(candidates(run, language)).toEqual([]);
+        expect(row).toMatchObject({ id: "SEM-SCOPE-02" });
+        expect(row!.evidence).toContain(lone);
+        const partitioned = await inTarget(plantLone, (target, registry, dir) => {
+          answer(target, reply);
+          return runSemgrepPartitioned(target, registry, partitionedOptions(dir));
+        });
+        expect(partitioned.failure).toBeUndefined();
+        expect(() => assertSemgrepExecutionOutcomeReceipt(partitioned.executionPlan)).not.toThrow();
+        expect(locations(partitioned)).toEqual(found.map(([path]) => `${path}:1`));
       });
 
       it("discloses the entries, as partly not run when a folder is among them and as a limit when they are a few files of many", () => {

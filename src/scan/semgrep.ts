@@ -1711,6 +1711,19 @@ function mayBeShebangSelected(targetRoot: string, path: string): boolean {
   return !!stats?.isFile() && (stats.mode & 0o100) !== 0 && (readCitedTextInside(targetRoot, path, 1_000_000) ?? "#!").startsWith("#!");
 }
 
+/**
+ * GitLab#3740: Semgrep lists a file whose name is not valid UTF-8 as scanned, under a name with U+FFFD in it, and the walk sets
+ * that file aside. A family whose only file is such a file then had no candidate and a scanned path, which its receipt refuses.
+ * A scanned path with U+FFFD that names no file the walk lists is such a file, or lies under such a folder, and is left out
+ * here; SEM-SCOPE-02 names it. A file whose name really holds U+FFFD is listed, so it stays.
+ */
+function leaveOutUndecodableScanned(targetRoot: string, output: SemgrepOutput): void {
+  const scanned = output.paths?.scanned;
+  if (!scanned?.some((path) => path.includes("\uFFFD"))) return;
+  const listed = new Set(regularFilesOutsideRoutingExclusions(targetRoot).map((file) => file.relative));
+  output.paths!.scanned = scanned.filter((path) => !path.includes("\uFFFD") || listed.has(relativeMonolithicPath(targetRoot, path)));
+}
+
 /** A shared monolithic command proves global diagnostics; family receipts retain only independently attributable rows. */
 function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, family: SemgrepPlannedFamilyReceipt, loadedRuleIds: readonly string[], unplacedTimeouts: ReadonlySet<string>): SemgrepOutput {
   const candidates = new Set(family.applicabilityPopulation.candidatePaths);
@@ -2060,6 +2073,7 @@ function runRoutedLocalInjection(
         routed.paths ??= {};
         routed.paths.scanned ??= [];
         routed.paths.skipped ??= [];
+        leaveOutUndecodableScanned(dir, routed);
         try {
           const rawTimeouts = canonicalizeSemgrepTime(routed.time).fixpoint_timeouts;
           telemetry.components.push({ id: partition.id, fixpointTimeouts: rawTimeouts });
@@ -2155,6 +2169,7 @@ function runSemgrepFamily(dir: string, family: OwnedSemgrepFamily, planned: Semg
     parsed.result.paths ??= {};
     parsed.result.paths.scanned ??= [];
     parsed.result.paths.skipped ??= [];
+    leaveOutUndecodableScanned(dir, parsed.result);
     // GitLab#3740: Semgrep names what an --exclude flag passed over as skipped. From a command that scanned nothing that is the
     // whole output, and the receipt read it as output with no scanned path, which failed the pass (MEASURED 2026-12-26: a
     // node_modules folder in a target that is not a Git checkout, beside a family with no file of its languages).
