@@ -12,8 +12,8 @@ and `pnpm validate-acceptance` is an alias that needs `--forge`: do NOT run it. 
 verifier, not by CI.
 
 DISPOSITIONS: one line per criterion the issue states, numbered positionally by the bullets of its
-`## Acceptance` section, starting at 1. One line each, a colon (not an em-dash) after the verdict,
-and nothing in parentheses before it.
+`## Acceptance` section (every such section, numbered on in order), starting at 1. One line each,
+a colon (not an em-dash) after the verdict, and nothing in parentheses before it.
 
   ACCEPTANCE #<issue>.<n> met: <evidence>
   ACCEPTANCE #<issue>.<n> split: <remainder issue #, which must exist, be open and be linked from #<issue>>
