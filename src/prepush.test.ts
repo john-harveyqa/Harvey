@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { installHook, planChecks, prepush, type Run, runCommand } from "./prepush.js";
 import { FAST_GATE_FILES, loadPushTimeGates } from "./push-time-gates.js";
 
@@ -94,7 +95,7 @@ describe("pnpm prepush", () => {
 
   it("runs every check after an early failure, exits 1 and prints the census lines to add", () => {
     const root = gateTree();
-    const { run, calls } = runner({ "src/zz-one.test.ts": "AssertionError: nope\n", "validate:env-census": "gate failed:\n  Census-Ack: src/x.ts#env-read:a:B\n" });
+    const { run, calls } = runner({ "src/zz-one.test.ts": "AssertionError: nope\n", "src/zz-heavy.test.ts": "boom\n", "validate:env-census": "gate failed:\n  Census-Ack: src/x.ts#env-read:a:B\n" });
     const lines: string[] = [];
     expect(prepush(root, {}, (line) => lines.push(line), { run, ...FULL })).toBe(1);
     expect(calls.map((call) => call.command).at(-1)).toBe("pnpm knip");
@@ -102,9 +103,10 @@ describe("pnpm prepush", () => {
     const text = lines.join("\n");
     expect(text).toContain("FAIL src/zz-one.test.ts");
     expect(text).toContain("fix: read the failing assertion, fix the change, then re-run: pnpm test:file src/zz-one.test.ts");
+    expect(text).toContain("fix: read the failing assertion, fix the change, then re-run: HARVEY_HEAVY_CLI_TESTS=1 pnpm test:file src/zz-heavy.test.ts");
     expect(text).toContain("PASS src/zz-two.test.ts");
     expect(text).toContain("fix: Census-Ack: src/x.ts#env-read:a:B");
-    expect(text).toContain("prepush: 2 failed: src/zz-one.test.ts, environment census.");
+    expect(text).toContain("prepush: 3 failed: src/zz-one.test.ts, src/zz-heavy.test.ts, environment census.");
     expect(readFileSync(join(root, ".harvey-verify/prepush/src-zz-one.test.ts.log"), "utf8")).toBe("AssertionError: nope\n");
   });
 
@@ -135,6 +137,28 @@ describe("the prepush CLI", () => {
     };
     expect(ran()).toHaveLength(FAST_GATE_FILES.length);
     expect(ran("--full")).toHaveLength(listed.length);
+  });
+});
+
+describe("the census step", () => {
+  // The real census over a scratch repository, started from a shell that exports CI.
+  it("compares with the merge base when the shell exports CI", () => {
+    const root = scratch();
+    const env = cleanCiEnv({ CI: "true", HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, stdio: "ignore" });
+    git("init", "-q", "-b", "work");
+    put(join(root, ".gitignore"), ".harvey-verify/\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("commit", "-qm", "work", "--allow-empty");
+    const step = planChecks(REPO, "unused").checks.find((check) => check.name === "environment census")!;
+    const census = (extra: NodeJS.ProcessEnv) =>
+      spawnSync(join(REPO, "tools/harvey-tsx"), [join(REPO, "src/cli/environment-dependency-census.ts"), "--check", "--without-population-contract", "--root", root], { cwd: REPO, env: { ...env, ...extra }, encoding: "utf8" });
+    expect(census({}).stderr).toContain("no comparison base in CI");
+    const ran = census(step.env ?? {});
+    expect(ran.stdout).toContain("(the merge base with origin/main)");
+    expect(ran.status, ran.stderr).toBe(0);
   });
 });
 
@@ -211,6 +235,24 @@ describe("the installed pre-push hook", () => {
     execFileSync("git", ["commit", "-qm", "d", "--allow-empty"], { cwd: other, env });
     expect(push().status).not.toBe(0);
     expect(git("ls-remote", "origin", "refs/heads/other").split("\t")[0]).not.toBe(git("rev-parse", "other").trim());
+  });
+
+  it("skips the checks, and says so, when every pushed ref is under gh-ci/", () => {
+    const { install, push, recorded, fail } = pushable();
+    install();
+    fail();
+    const proof = push("origin", "main:gh-ci/a", "main:gh-ci/b");
+    expect(proof.status, proof.stderr).toBe(0);
+    expect(proof.stderr).toContain("every ref pushed is under gh-ci/");
+    expect(recorded()).toBe("");
+  });
+
+  it("runs the checks when a gh-ci/ ref is pushed beside any other", () => {
+    const { install, push, recorded, fail } = pushable();
+    install();
+    fail();
+    expect(push("origin", "main:gh-ci/a", "main:feature").status).not.toBe(0);
+    expect(recorded()).toContain("prepush");
   });
 
   it("checks nothing for a deletion or a push to the gitlab remote", () => {

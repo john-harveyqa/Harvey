@@ -9,12 +9,25 @@ esac
 
 # A deletion has an all-zero local object name. A push of deletions alone has nothing to check.
 pushed=
-while read -r _ local_sha _; do
+checked=
+while read -r _ local_sha remote_ref _; do
   case "$local_sha" in
-    *[!0]*) pushed="$pushed $local_sha" ;;
+    *[!0]*)
+      pushed="$pushed $local_sha"
+      case "$remote_ref" in
+        refs/heads/gh-ci/*) ;;
+        *) checked=1 ;;
+      esac
+      ;;
   esac
 done
 [ -n "$pushed" ] || exit 0
+
+# A gh-ci/ branch is a throwaway that may hold deliberately failing code, to show a test failing on it.
+if [ -z "$checked" ]; then
+  echo "pre-push: every ref pushed is under gh-ci/, a throwaway proof branch, so the checks are skipped." >&2
+  exit 0
+fi
 
 # git sets GIT_DIR and friends for a hook. A test that builds a scratch repository would otherwise
 # write into this one.

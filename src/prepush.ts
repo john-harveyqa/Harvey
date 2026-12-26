@@ -28,7 +28,8 @@ interface Check {
   fix: (output: string) => string[];
 }
 
-const testFix = (file: string) => (): string[] => [`read the failing assertion, fix the change, then re-run: pnpm test:file ${file} (this file guards: see ${PUSH_TIME_GATES_FILE})`];
+// A heavy-registered file matches no test unless the variable is set, so the printed command sets it.
+const testFix = (file: string, heavy: boolean) => (): string[] => [`read the failing assertion, fix the change, then re-run: ${heavy ? "HARVEY_HEAVY_CLI_TESTS=1 " : ""}pnpm test:file ${file} (this file guards: see ${PUSH_TIME_GATES_FILE})`];
 
 function censusFix(output: string): string[] {
   const acks = output.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("Census-Ack:"));
@@ -55,7 +56,7 @@ export function planChecks(root: string, base: string | undefined, { full = fals
     name: path,
     argv: ["pnpm", "exec", "vitest", "run", path],
     ...(heavy.has(path) ? { env: { HARVEY_HEAVY_CLI_TESTS: "1" } } : {}),
-    fix: testFix(path),
+    fix: testFix(path, heavy.has(path)),
   });
   const digest: Check = {
     name: "effectiveness digest",
@@ -68,7 +69,9 @@ export function planChecks(root: string, base: string | undefined, { full = fals
     ...files.filter((path) => !heavy.has(path)).map(test),
     ...files.filter((path) => heavy.has(path)).map(test),
     ...(full ? [digest] : []),
-    { name: "environment census", argv: ["pnpm", "validate:env-census"], fix: censusFix },
+    // With CI set and no pipeline the census finds no comparison base and fails, as in a shell that
+    // exports it. Empty, it resolves the base as a local run does (the merge base with origin/main).
+    { name: "environment census", argv: ["pnpm", "validate:env-census"], env: { CI: "" }, fix: censusFix },
     { name: "knip", argv: ["pnpm", "knip"], fix: () => ["remove the unused file, export or dependency knip names above"] },
   ];
   return { checks, problems, leftOut };
