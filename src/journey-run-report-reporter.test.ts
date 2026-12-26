@@ -82,7 +82,7 @@ describe("parseHarveyReporterReport", () => {
     const parsed = parseHarveyReporterReport(JSON.stringify({ ...MEASURED, specs: [] }), ROOT);
     if (!parsed.ok) throw new Error(parsed.problem);
     const task = { id: "t", adapterId: "cypress", argv: ["npm"] } as never;
-    expect(classifyTask({ task, state: "exited", exitCode: 0, signal: null, outputText: "", report: { status: "parsed", value: parsed.report }, timeoutMs: 1000 })).toMatchObject({ health: "present-unrun", reason: { reasonCode: "no-tests-found" } });
+    expect(classifyTask({ task, state: "exited", exitCode: 0, signal: null, outputText: "", report: { status: "parsed", value: parsed.report }, timeoutMs: 1000, redact: String })).toMatchObject({ health: "present-unrun", reason: { reasonCode: "no-tests-found" } });
   });
 });
 

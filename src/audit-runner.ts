@@ -25,10 +25,11 @@ import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
 import { declarationNotUsed, findUndeclaredPackages, leftOutFolderNames, printedSearchGap, treeSearchSentences } from "./workspaces.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
-import { heldCredentials, hideDottedPasswdThrough, redactSecrets } from "./secret-redact.js";
+import { heldCredentials, redactSecrets } from "./secret-redact.js";
+import { heldRedactor, redactTerminalText } from "./terminal-controls.js";
+import { pathSpellings, relativizeRunPaths } from "./terminal-text.js";
 import { findFreshPass, type PassArtifact, passSlotCensus, recordedFor, type RecordedPass, shownPassName, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
 import { otherStepsFinding } from "./scan/egress.js";
-import { pathSpellings, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 
 // What a probe reports about its OWN execution. It is deliberately not ModuleCoverage: a probe may
 // only describe what it did, and cannot claim a status for a module it isn't registered under.
@@ -726,7 +727,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       // Reason column) take one text, made once: every held value and pattern hidden on the whole message, then the run's
       // paths written relativizeRunPaths's way. A crash message is the runner's own error and can quote a child's or a
       // library's text; before, the coverage row was only path-rewritten and the observation took the message as it was.
-      const reason = hideDottedPasswdThrough(() => clientText(redactSecrets(stripTerminalControls(`runner failed: ${message}`), heldCredentials())), (shown) => shown, (shown) => redactSecrets(shown, heldCredentials()));
+      const reason = redactTerminalText(`runner failed: ${message}`, heldRedactor(heldCredentials(), redactSecrets), { rewrite: clientText, again: (shown) => redactSecrets(shown, heldCredentials()) });
       recorded.push({ module, status: "requires-live-run", reason });
       const sentRow = otherSteps(module, []);
       if (sentRow) {
@@ -807,6 +808,6 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
 export function formatFailures(failures: ModuleFailure[]): string {
   return [
     `AUDIT FAIL — ${failures.length} module runner(s) crashed. A crashed runner is a bug, not a tier:`,
-    ...failures.map((f) => `  ${f.module} (${MODULES[f.module].name}): ${f.error}`),
+    ...failures.map((f) => `  ${f.module} (${MODULES[f.module].name}): ${redactTerminalText(f.error, heldRedactor(heldCredentials(), redactSecrets))}`),
   ].join("\n");
 }

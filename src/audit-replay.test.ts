@@ -237,14 +237,14 @@ describe("bound audit replay", () => {
     expect(replay.evidence.missing.find((row) => row.module === "M2")?.surface).toBe(`gone ${one}`);
   });
 
-  it("refuses simultaneous receipts without quoting the scope's hidden text", () => {
+  it.each([["after", "routes ", "\u0007"], ["before", "routes\u0007", ""]])("refuses simultaneous receipts without quoting the scope's hidden text, a control %s it", (_where, before, after) => {
     const f = fixture();
-    const key = ["AK", "IA", "QZ7XPL3MNV9KWT2R"].join("");
-    f.scopes[1]!.surface = `routes ${key}\u0007`;
+    const key = ["glpat", "Zk4nBy6cQx7vLm2pRt9w"].join("-");
+    f.scopes[1]!.surface = `${before}${key}${after}`;
     f.passes.push({ ...f.passes[1]!, producer: { name: "second", version: "test-v1" } });
     let message = "";
     try { f.write(); } catch (error) { message = (error as Error).message; }
-    expect(message).toBe('Ambiguous simultaneous receipts for ["M2",".","source","routes [REDACTED]"]');
+    expect(message).toMatch(/^Ambiguous simultaneous receipts for \["M2","\.","source","routes ?\[REDACTED\]"\]$/);
   });
 
   it("names only the parsed time when a stored receipt time is out of the freshness window", () => {

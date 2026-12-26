@@ -26,7 +26,7 @@ import { CapacityAdmissionError, CapacityContractError, admitCapacityContract, p
 import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, buildPassArtifact, passLabel, type PassArtifact, type RecordedPass, shownTimestamp } from "./audit-pass-artifact.js";
 import type { AbsorbedResult, Finding } from "./findings.js";
 import { credentialSecretsFromUrl, redactConfiguredSecrets, redactSecrets, routeCredentialSecrets } from "./secret-redact.js";
-import { stripTerminalControls } from "./terminal-text.js";
+import { findRun, heldRedactor, NOTHING_REMOVED, redactTerminalDocument, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 
 /** The name the M7 runner looks for in the M7 pass slot. */
 export const CAPACITY_PASS = "capacity";
@@ -236,7 +236,9 @@ export function readCapacityEvidenceDirectory(dir: string): { readonly document:
     document = parseCapacityEvidence(parsed);
   } catch (error) {
     // A refusal can quote a value from the document; it becomes the M7CAP-00 reason a client reads.
-    if (error instanceof CapacityEvidenceRejected) throw new CapacityEvidenceRejected(redactSecrets(error.message, urlSecrets(parsed)));
+    if (error instanceof CapacityEvidenceRejected) {
+      throw new CapacityEvidenceRejected(redactTerminalText(error.message, heldRedactor(urlSecrets(parsed), redactSecrets), { removes: NOTHING_REMOVED }));
+    }
     throw error;
   }
   for (const artifact of document.artifacts) {
@@ -408,30 +410,6 @@ function shownCharacters(text: string, redacted: string): Uint8Array | undefined
   return shown;
 }
 
-/**
- * Where `run` starts, reading `text` from the boundary `from` forward (1) or back (-1) to its first occurrence, or -1.
- * Knuth-Morris-Pratt, so each placement above reads the text once: indexOf and lastIndexOf compare a long repetitive run
- * again from each start, which is quadratic when a hidden stretch repeats it (review 335-S1-1).
- */
-function findRun(text: string, run: string, from: number, step: 1 | -1): number {
-  if (run.length === 0) return from;
-  const first = step === 1 ? 0 : run.length - 1;
-  const border = new Int32Array(run.length);
-  for (let index = 1, matched = 0; index < run.length; index++) {
-    const unit = run.charCodeAt(first + step * index);
-    while (matched > 0 && unit !== run.charCodeAt(first + step * matched)) matched = border[matched - 1]!;
-    if (unit === run.charCodeAt(first + step * matched)) matched++;
-    border[index] = matched;
-  }
-  for (let at = step === 1 ? from : from - 1, matched = 0; at >= 0 && at < text.length; at += step) {
-    const unit = text.charCodeAt(at);
-    while (matched > 0 && unit !== run.charCodeAt(first + step * matched)) matched = border[matched - 1]!;
-    if (unit === run.charCodeAt(first + step * matched)) matched++;
-    if (matched === run.length) return step === 1 ? at + 1 - run.length : at;
-  }
-  return -1;
-}
-
 /** The shortest value redactSecrets hides wherever it recurs in a text. */
 const MIN_REPEATED_VALUE = 8;
 
@@ -559,10 +537,15 @@ interface CapacityConversionCounts {
  *   a within-budget row is listed on the scope row (M7CAP-SCOPE-00) and declared there with the
  *     `within-budget` disposition, which the report's raw occurrence accounting names as such.
  */
-export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evidenceSha256: string, sourceSecrets: readonly string[]): { readonly findings: Finding[]; readonly counts: CapacityConversionCounts } {
+export function capacityEvidenceFindings(evidence: CapacityEvidenceDocument, evidenceSha256: string, sourceSecrets: readonly string[]): { readonly findings: Finding[]; readonly counts: CapacityConversionCounts } {
+  const secrets = [...new Set([...sourceSecrets, ...urlSecrets(evidence)])];
+  return redactTerminalDocument(evidence, heldRedactor(secrets, redactSecrets), (document) => convertEvidence(document, evidence, evidenceSha256, secrets));
+}
+
+/** `document` is `written`, or a copy of it that differs only inside its strings: what groups the rows is read from `written`. */
+function convertEvidence(document: CapacityEvidenceDocument, written: CapacityEvidenceDocument, evidenceSha256: string, secrets: readonly string[]): { readonly findings: Finding[]; readonly counts: CapacityConversionCounts } {
   const received = document.verdicts.length + document.notAssessed.length;
   const intake = (fromResult: boolean): Finding["intake"] => ({ producer: INTAKE_PRODUCER, batch: evidenceSha256, received, fromResult });
-  const secrets = [...new Set([...sourceSecrets, ...urlSecrets(document)])];
   const print = (text: Text): string => redactText(text, secrets);
   const origin = clean(document.target.origin);
   const source = compose`Capacity evidence ${evidenceSha256.slice(0, 12)}, measured ${document.generatedAt} against ${origin}.`;
@@ -596,8 +579,10 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
 
   const groups = new Map<string, Member[]>();
   const members: Member[] = [...unassessed.map((row): Member => ({ kind: "row", row })), ...document.notAssessed.map((record): Member => ({ kind: "record", record }))];
-  for (const member of members) groups.set(memberReason(member), [...(groups.get(memberReason(member)) ?? []), member]);
-  const disclosures = [...groups].map(([reason, group], index): Finding => {
+  const writtenReasons = [...written.verdicts.filter((row) => row.verdict === "not-assessed").map((row) => row.reason!), ...written.notAssessed.map((record) => record.reason)];
+  members.forEach((member, index) => groups.set(writtenReasons[index]!, [...(groups.get(writtenReasons[index]!) ?? []), member]));
+  const disclosures = [...groups.values()].map((group, index): Finding => {
+    const reason = memberReason(group[0]!);
     const id = `M7CAP-NA-${padded(index)}`;
     const rows = group.flatMap((member) => (member.kind === "row" ? [member.row] : []));
     const records = group.flatMap((member) => (member.kind === "record" ? [member.record] : []));
@@ -684,6 +669,9 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
  * its reason, never a clean result. `secrets` are the credentials of the input the reason quotes.
  */
 export function capacityUnavailableFinding(reason: string, provenance: string, falsifier: string, secrets: readonly string[] = []): Finding {
+  return redactTerminalDocument({ reason, provenance, falsifier }, heldRedactor(secrets, redactSecrets), (texts) => unavailableFinding(texts, secrets));
+}
+function unavailableFinding({ reason, provenance, falsifier }: { reason: string; provenance: string; falsifier: string }, secrets: readonly string[]): Finding {
   const print = (text: Text): string => redactText(text, secrets);
   return {
     id: CAPACITY_UNAVAILABLE_ID,

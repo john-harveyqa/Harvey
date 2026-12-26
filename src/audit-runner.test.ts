@@ -2,8 +2,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitRefusalOf } from "./scan/git-probe.js";
 import { isGitRepoRoot } from "./scan/secrets.js";
@@ -2295,6 +2296,42 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
         expect(html).toContain("Prisma CLI, which failed: it exited 1: Error: schema engine binary not found");
         expect(html).toContain("HARVEY_CLIENT_ENV_PASSTHROUGH");
       } finally { rmSync(out, { recursive: true, force: true }); }
+    });
+  });
+
+  it("M10 — the data-map source line reads the CLI's text through the shared control reader (GitLab #3614)", async () => {
+    const body = "Zk4nBy6cQx7vLm2pRt9wAbCd";
+    await withMarkerPrisma([`printf 'engine \\033[33mstopped\\033[0m early\\nsee word\\007${["glpat", body].join("-")} there\\n' >&2`, "exit 1"], async (_dir, _marker, context, stderr) => {
+      const m10 = await m10Row(context);
+      expect(m10?.reason).toContain("which failed: it exited 1: engine stopped early");
+      expect(m10?.reason).not.toContain(body);
+      expect(stderr.join("")).toContain("M10-DATAMAP-SOURCE: ");
+      expect(stderr.join("")).not.toContain(body);
+    });
+    // The part that prints starts at the same place whatever the text around the value holds.
+    const fill = "the step ran over a tree and wrote rows ok ".repeat(8);
+    await withMarkerPrisma([`printf 'start ${fill.slice(0, 60)} word\\033[31m${["glpat", body].join("-")}\\033[0m ${fill}\\n' >&2`, "exit 1"], async (_dir, _marker, context) => {
+      const m10 = await m10Row(context);
+      expect(m10?.reason).toContain("wrote rows ok");
+      expect(m10?.reason).not.toContain("start ");
+    });
+    // The row redacts the source line again, and finds a quoted text by the label before it.
+    await withMarkerPrisma([`printf 'password\\033[31mpassword: "Dk4n By6c\\nQx7v Lm2p" done\\n' >&2`, "exit 1"], async (_dir, _marker, context) => {
+      const m10 = await m10Row(context);
+      expect(m10?.reason).toContain("which failed: it exited 1: password");
+      expect(m10?.reason).toContain("done. That CLI runs");
+      for (const part of ["Dk4n", "By6c", "Qx7v", "Lm2p"]) expect(m10?.reason).not.toContain(part);
+    });
+  });
+
+  it("M10 — the data-map source line makes each of its two path passes once (GitLab #3614)", async () => {
+    await withMarkerPrisma(["echo 'the step wrote rows ok' >&2", "exit 1"], async (dir) => {
+      const root = join(import.meta.dirname, "..");
+      // A pass is known by the capture folder it looks for.
+      const counting = `data:text/javascript,${encodeURIComponent('const replace = String.prototype.replace; let written = 0; String.prototype.replace = function (...args) { if (args[0] instanceof RegExp && args[0].source.includes("harvey-audit-") && this.includes("the step wrote rows ok")) written++; return replace.apply(this, args); }; process.on("exit", () => console.error("path passes: " + written));')}`;
+      const { stderr } = await probeExec(process.execPath, ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href, "--import", counting, join(root, "tools", "pii-classify.mjs"), "--schema", join(dir, "prisma", "schema.prisma")]);
+      expect(stderr).toContain("the step wrote rows ok");
+      expect(stderr).toContain("path passes: 2\n");
     });
   });
 

@@ -12,6 +12,7 @@ import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPerfCodeFindings, nextVersionSettled } from "../detectors/perf-code.js";
 import type { Finding } from "../findings.js";
+import { environmentCredentialValues, redactSecrets } from "../secret-redact.js";
 import { nonNextWorkspaces, type TargetFramework } from "../scan/framework-detect.js";
 import { MECHANICAL_DETECTORS } from "../scan/mechanical-detector-registry.js";
 import { ProducerReplay, rerunDetector } from "./detector-rerun.js";
@@ -551,6 +552,49 @@ describe("the lost-import filter withholds on doubt (#3389)", () => {
       expect(run.notRun).not.toContain("<img");
       expect(run.notRun).not.toContain(secretKey);
       expect(run.notRun).not.toContain("z".repeat(200));
+    }
+  });
+
+  it("reads an error's message through redactTerminalText (GitLab #3614)", async () => {
+    const body = "Zk4nBy6cQx7vLm2pRt9wAbCd";
+    const planted = ["glpat", body].join("-");
+    for (const message of [`parser exploded word\u001b[31m${planted} there`, `parser exploded ${planted.slice(0, 12)}\u0007${planted.slice(12)} there`]) {
+      const run = await rerunDetector(baseline(), tree({}), [{ path: "src/a.ts", get text(): string { throw new Error(message); } }]);
+      expect(run.notRun).toContain("could not be re-run over the checkout: parser exploded");
+      for (const part of [body.slice(0, 6), body.slice(6)]) expect(run.notRun).not.toContain(part);
+    }
+  });
+
+  it("cuts a message that holds controls at the character it was always cut at (GitLab #3614)", async () => {
+    const message = `parser exploded word\u001b[31m${["glpat", "Zk4nBy6cQx7vLm2pRt9wAbCd"].join("-")} ${"\u0007".repeat(60)}${"x".repeat(100)} the late words`;
+    const run = await rerunDetector(baseline(), tree({}), [{ path: "src/a.ts", get text(): string { throw new Error(message); } }]);
+    expect(run.notRun).toContain("xxx");
+    expect(run.notRun).not.toContain("late");
+  });
+
+  it("gives the fix handoff a reason its own redaction reads as the error wrote it (GitLab #3614)", async () => {
+    // src/fix/interactive.ts redacts the reason again before it is written to the handoff.
+    const handoff = (reason: string | undefined): string => redactSecrets(reason ?? "", environmentCredentialValues(process.env));
+    for (const control of ["\u001b[31m", "\u0007"]) {
+      const run = await rerunDetector(baseline(), tree({}), [{ path: "src/a.ts", get text(): string { throw new Error(`parser exploded password${control} password: "Dk4n By6c\nQx7v Lm2p" done`); } }]);
+      const shown = handoff(run.notRun);
+      expect(shown).toContain("could not be re-run over the checkout: parser exploded");
+      expect(shown).toContain(" done");
+      for (const part of ["Dk4n", "By6c", "Qx7v", "Lm2p"]) expect(shown).not.toContain(part);
+    }
+  });
+
+  it("passes the held values to redactTerminalText (GitLab #3614)", async () => {
+    const held = "Mn7plainHeldValue42";
+    vi.stubEnv("FIXTURE_API_TOKEN", held);
+    try {
+      for (const message of [`parser exploded ${held} there`, `parser exploded ${held.slice(0, 9)}\u0007${held.slice(9)} there`]) {
+        const run = await rerunDetector(baseline(), tree({}), [{ path: "src/a.ts", get text(): string { throw new Error(message); } }]);
+        expect(run.notRun).toContain("could not be re-run over the checkout: parser exploded");
+        for (const part of [held.slice(0, 9), held.slice(9)]) expect(run.notRun).not.toContain(part);
+      }
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
