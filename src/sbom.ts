@@ -504,8 +504,8 @@ export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "m
       const judgedPiece = folder === "" ? maskLastSegment(rest, local) : maskLastSegment(`${folder}/${rest}`, local).slice(maskLastSegment(`${folder}/${rest}`, local).lastIndexOf("/") + 1);
       return `${written !== "" && written.slice(0, -1).split(".").some(hostLabelTokenLike) ? `${TOKEN_MASK}:` : written}${judgedPiece}`;
     });
-    // A fragment that is all hexadecimal prints as written, as it did before: GitLab#2971 keeps a commit beside such text whole.
-    const proseFragment = hash === -1 ? "" : `#${text.slice(hash + 1).replace(/\S+/g, (piece) => (/^[0-9a-f]+$/i.test(piece) ? piece : fragmentPiece(piece, nested)))}`;
+    // Each piece of the fragment is judged as the fragment of a source without whitespace is: a long hexadecimal value prints as its prefix.
+    const proseFragment = hash === -1 ? "" : `#${text.slice(hash + 1).replace(/\S+/g, (piece) => maskFragment(`#${piece}`, nested).slice(1))}`;
     return `${judged.join("")}${proseFragment}`;
   }
   const fragment = hash === -1 ? "" : maskFragment(text.slice(hash), nested);

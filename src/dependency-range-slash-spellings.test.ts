@@ -107,6 +107,35 @@ describe("GitLab#3756: every spelling of an address is judged as the address is"
     expect([...new Set(printed)]).toEqual([]);
   });
 
+  it("hides a hexadecimal token of 32, 40 or 64 characters as the fragment or the last segment of a source with whitespace", () => {
+    const next = randomness(37565);
+    const hex = (length: number): string => Array.from({ length }, () => "0123456789abcdef"[next() % 16]!).join("");
+    const printed: string[] = [];
+    let rows = 0;
+    for (const [spelling, lead] of [["https", "https://example.com/"], ["git+https", "git+https://example.com/"], ["https, three slashes", "https:///example.com/"], ["file, relative", "file:../"], ["file, three slashes", "file:///srv/"], ["git+file, one slash", "git+file:/srv/"]] as const) {
+      for (const [name, ws] of WHITESPACE) for (const length of [32, 40, 64]) for (const place of ["fragment", "last segment"] as const) for (let i = 0; i < 6; i++) {
+        const body = hex(length);
+        const range = place === "fragment" ? `${lead}my${ws}dir/lib#${body}` : `${lead}my${ws}dir/${body}`;
+        // A commit-named folder on the client's own disk is a vendored copy and prints, with whitespace or without (GitLab#2708).
+        if (place === "last segment" && /file:/.test(lead)) continue;
+        rows++;
+        const shape = `${spelling}, ${name} in a folder, ${length} characters as the ${place}`;
+        const once = redactDependencyRange(range);
+        if (once.includes(body)) printed.push(`helper: ${shape}`);
+        if (redactDependencyRange(once) !== once) printed.push(`printed twice differs: ${shape}`);
+        // The fragment prints what the same fragment of a source without whitespace prints: the prefix of 12 characters.
+        if (place === "fragment" && !once.endsWith(`#${body.slice(0, 12)}…`)) printed.push(`not the prefix: ${shape}`);
+        const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range }]);
+        expect(finding, shape).toBeDefined();
+        if (JSON.stringify(finding).includes(body)) printed.push(`finding: ${shape}`);
+        if (JSON.stringify(toSarif([finding!], { coverage: [] })).includes(body)) printed.push(`sarif: ${shape}`);
+        if (buildHtml({ meta: {}, findings: [finding] } as never).includes(body)) printed.push(`html: ${shape}`);
+      }
+    }
+    expect(rows).toBe(6 * 3 * 3 * 6 + 3 * 3 * 3 * 6);
+    expect([...new Set(printed)]).toEqual([]);
+  });
+
   it("prints an http(s) address in any spelling as the same address written with two slashes prints", () => {
     const next = randomness(37561);
     const places: Shape[] = [...PLACES, ["nothing to hide, a repository", () => "example.com/org/lib.git#v1.2.3"], ["nothing to hide, a tarball", () => "example.com/a/b/lib-1.2.3.tgz"], ["nothing to hide, a port", () => "example.com:8443/org/lib"]];
@@ -158,7 +187,7 @@ describe("GitLab#3756: every spelling of an address is judged as the address is"
       "file:../My Projects/lib", "file:///srv/My Projects/packages/my-lib", "link:../web-app copy/ui", "file:../lib ", "git+file:///srv/repos/my repo/lib.git#v1.2.3",
       "git+file:/srv/repos/lib.git", "git+file:../repos/lib.git#main", "git+file:\\\\srv\\repos\\lib.git", "github:org/lib", "github:org/lib#semver:^1.2.3", "org/lib#main",
       "https://example.com/one and https://other.example/two", "git+https://example.com/org/lib.git (see the readme)", "github:org/lib or gitlab:org/lib",
-      `git+https://example.com/org/na\tme/lib.git#${commit}`, "https://example.com/My Projects/password-reset-flow/lib.git#feature/login", "file:///srv/redacted/my dir/lib",
+"https://example.com/My Projects/password-reset-flow/lib.git#feature/login", "file:///srv/redacted/my dir/lib",
     ];
     const NO_FINDING = ["link:../web-app copy/ui", "org/lib#main"];
     const noFinding: string[] = [];
@@ -179,6 +208,11 @@ describe("GitLab#3756: every spelling of an address is judged as the address is"
     expect(redactDependencyRange("https:///example.com/org/lib.git")).toBe("https://example.com/org/lib.git");
     expect(redactDependencyRange("git+https:\\\\example.com\\org\\lib.git#v1.2.3")).toBe("git+https://example.com/org/lib.git#v1.2.3");
     expect(redactDependencyRange("https:///example.com/a/b/lib-1.2.3.tgz")).toBe(redactDependencyRange("https://example.com/a/b/lib-1.2.3.tgz"));
+    // A full commit after the hash mark prints as its prefix, with whitespace in the source or without.
+    expect(redactDependencyRange(`git+https://example.com/org/lib.git#${commit}`)).toBe("git+https://example.com/org/lib.git#0123456789ab…");
+    expect(redactDependencyRange(`git+https://example.com/org/na\tme/lib.git#${commit}`)).toBe("git+https://example.com/org/na\tme/lib.git#0123456789ab…");
+    expect(redactDependencyRange(`git+https://example.com/my repo/lib.git#${commit}`)).toBe("git+https://example.com/my repo/lib.git#0123456789ab…");
+    expect(redactDependencyRange(`file:../my repo/lib#${commit}`)).toBe("file:../my repo/lib#0123456789ab…");
     const body = draw(randomness(37564), 24);
     expect(redactDependencyRange(`\\\\server\\share\\${body}`)).toBe("//server/share/redacted");
   });
