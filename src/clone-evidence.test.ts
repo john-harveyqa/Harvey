@@ -3000,4 +3000,139 @@ describe("(v) a credential in an assignment-shaped text of a left-out data file 
     }
     expect(Math.min(hits, misses)).toBeGreaterThan(40);
   });
+  // GitLab #3743: a line holds more than one name, and a name is not always the first thing on it or a plain word.
+  describe("a credential after a later name, an unusual name or sign, or in an address (GitLab #3743)", () => {
+    // [the file, its text around the value, what owns a short value: the name given ("name"), the place before the `@` of an
+    // address ("place"), or nothing the reading knows as a credential ("none")]
+    type Owner = "name" | "place" | "none";
+    const LATER: Record<string, [name: string, text: (value: string, name?: string) => string, owner: Owner]> = {
+      // Acceptance 1: a `-D` option list and a `;`-separated connection string, in each data format.
+      "a later -D option of a YAML value": ["secrets.yml", (value, name = "password") => `env:\n  JAVA_OPTS: -Dhost=db -D${name}=${value} -Dport=5432\n`, "name"],
+      "a later -D option of a JSON string": ["secrets.json", (value, name = "password") => `{ "JAVA_OPTS": "-Dhost=db -D${name}=${value} -Dport=5432" }`, "name"],
+      "a later -D option of a JSONC string": ["secrets.jsonc", (value, name = "password") => `{ // options\n  "JAVA_OPTS": "-Dhost=db -D${name}=${value}" }`, "name"],
+      "a later -D option of a JSON5 string": ["secrets.json5", (value, name = "password") => `{ JAVA_OPTS: '-Dhost=db -D${name}=${value} -Dport=5432' }`, "name"],
+      "a later -D option of a dotenv value": [".env", (value, name = "password") => `JAVA_OPTS=-Dhost=db -D${name}=${value} -Dport=5432\n`, "name"],
+      "a later -D option of a quoted dotenv value": [".env", (value, name = "password") => `JAVA_OPTS="-Dhost=db -D${name}=${value}"\n`, "name"],
+      "a later part of a connection string in YAML": ["secrets.yml", (value, name = "Password") => `db:\n  conn: Server=db;Database=app;${name}=${value};Encrypt=true\n`, "name"],
+      "the last part of a connection string in YAML": ["secrets.yml", (value, name = "Password") => `db:\n  conn: "Server=db;User Id=app;${name}=${value}"\n`, "name"],
+      "a later part of a connection string in JSON": ["secrets.json", (value, name = "Password") => `{ "ConnectionStrings": { "Default": "Server=db;Database=app;${name}=${value};Encrypt=true" } }`, "name"],
+      "a later part of a connection string in JSONC": ["secrets.jsonc", (value, name = "Password") => `{ "conn": "Server=db;${name}=${value};" /* main */ }`, "name"],
+      "a later part of a connection string in JSON5": ["secrets.json5", (value, name = "Password") => `{ conn: 'Server=db;${name}=${value};Encrypt=true' }`, "name"],
+      "a later part of a connection string in dotenv": ["production.env", (value, name = "Password") => `CONN=Server=db;Database=app;${name}=${value};Encrypt=true\n`, "name"],
+      "a later option of a comma-separated list": ["secrets.yml", (value, name = "password") => `mount:\n  options: vers=3,username=app,${name}=${value},uid=1000\n`, "name"],
+      "a later part of a query in a YAML value": ["secrets.yml", (value, name = "password") => `db:\n  url: jdbc:mysql://db:3306/app?user=app&${name}=${value}&useSSL=true\n`, "name"],
+      "a later name in a commented-out YAML entry": ["secrets.yml", (value, name = "Password") => `db:\n  # conn: Server=db;${name}=${value};\n  user: app\n`, "name"],
+      // The first value of a line with a `;` right after it, and a quoted list item's with a `#` right after it.
+      "the first part of a connection string": ["secrets.yml", (value, name = "Password") => `db:\n  conn: ${name}=${value};Server=db\n`, "name"],
+      "a dotenv value with a semicolon after it": [".env", (value, name = "DB_PASSWORD") => `${name}=${value};\n`, "name"],
+      "a quoted list item with a hash after its value": ["secrets.yml", (value, name = "DB_PASSWORD") => `environment:\n  - "${name}=${value}#old"\n`, "name"],
+      // A name after other words on the line.
+      "a name after a set prefix": ["secrets.yml", (value, name = "DB_PASSWORD") => `data:\n  run.cmd: |\n    set ${name}=${value}\n`, "name"],
+      "a name after a PowerShell env prefix": ["secrets.yml", (value, name = "DB_PASSWORD") => `data:\n  run.ps1: |\n    $env:${name}="${value}"\n`, "name"],
+      "a name after a leading word": ["secrets.yml", (value, name = "DB_PASSWORD") => `data:\n  note: |\n    old ${name}=${value}\n`, "name"],
+      "a long option after a program name": ["secrets.yml", (value, name = "password") => `steps:\n  - run: deploy --region=eu --${name}=${value} --wait\n`, "name"],
+      "a long option in a JSON string": ["secrets.json", (value, name = "password") => `{ "scripts": { "deploy": "deploy --region=eu --${name}=${value}" } }`, "name"],
+      // A name of two words, with a slash, or with a letter outside ASCII.
+      "a name of two words": ["secrets.yml", (value, name = "api key") => `data:\n  note: |\n    ${name}: ${value}\n`, "name"],
+      "a name with a slash": ["secrets.yml", (value, name = "db/password") => `data:\n  note: |\n    vault/${name}=${value}\n`, "name"],
+      "a name with a letter outside ASCII": ["secrets.yml", (value) => `data:\n  note: |\n    contrase\u00f1a=${value}\n`, "none"],
+      "a name with a letter outside ASCII in a dotenv file": [".env", (value) => `HOST=db\nCONTRASE\u00d1A=${value}\n`, "none"],
+      // An arrow or a colon-equals sign for the equals sign.
+      "a name with a fat arrow": ["secrets.yml", (value, name = "password") => `data:\n  conf.rb: |\n    ${name} => '${value}',\n`, "name"],
+      "a name with a thin arrow": ["secrets.yml", (value, name = "password") => `data:\n  note: |\n    ${name} -> ${value}\n`, "name"],
+      "a name with a colon-equals sign": ["secrets.yml", (value, name = "password") => `data:\n  Makefile: |\n    ${name} := ${value}\n`, "name"],
+      "a name with a colon-equals sign in a JSON string": ["secrets.json", (value, name = "password") => `{ "make": "${name}:=${value}" }`, "name"],
+      // The user-info part of an address.
+      "an address in a Kubernetes env pair": ["secrets.yml", (value) => `env:\n  - name: DATABASE_URL\n    value: postgres://app:${value}@db:5432/app\n`, "place"],
+      "an address in a Compose list item": ["secrets.yml", (value) => `environment:\n  - DATABASE_URL=postgres://app:${value}@db:5432/app\n`, "place"],
+      "an address in a dotenv line": [".env", (value) => `DATABASE_URL=postgres://app:${value}@db:5432/app\n`, "place"],
+      "an address in a quoted dotenv line": [".env", (value) => `DATABASE_URL="postgres://app:${value}@db:5432/app"\n`, "place"],
+      "an address in a JSON string": ["secrets.json", (value) => `{ "databaseUrl": "postgres://app:${value}@db:5432/app" }`, "place"],
+      "an address in a JSON5 string": ["secrets.json5", (value) => `{ databaseUrl: 'amqp://app:${value}@mq' }`, "place"],
+      "an address after other words in a block": ["secrets.yml", (value) => `data:\n  run.sh: |\n    psql "postgres://app:${value}@db/app" -c 'select 1'\n`, "place"],
+      // Two dotenv shapes of a commented line: a second note opened by two slashes, and quote marks around the assignment.
+      "a commented dotenv line with a second note after two slashes": [".env", (value, name = "DB_PASSWORD") => `HOST=db\n# ${name}=${value} // old\n`, "name"],
+      "a commented dotenv line with quote marks around the assignment": [".env", (value, name = "DB_PASSWORD") => `HOST=db\n# "${name}=${value}"\n`, "name"],
+    };
+    const LATER_ROWS = Object.keys(LATER).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const));
+
+    it.each(LATER_ROWS)("hides a value of %s (%s) inside a longer string and a comment, and quotes a copy that holds none", (what, how) => {
+      const [name, text] = LATER[what]!;
+      expect(previews([[name, text(VALUE), how]], [inString(`/files/${VALUE}/part`), `const two = call(k); // was ${VALUE.toUpperCase()} before`, inString("plain words"), inString(VALUE)])).toEqual([
+        "const one0 = [REDACTED];", "const two = call(k); [REDACTED]", `const one0 = "plain words";`, "const one0 = [REDACTED];",
+      ]);
+      expect(previews([], [inString(`/files/${VALUE}/part`)])).toEqual([`const one0 = "/files/${VALUE}/part";`]);
+    });
+
+    it.each(LATER_ROWS)("holds a value of %s (%s) to the length rule", (what, how) => {
+      const [name, text, owner] = LATER[what]!;
+      const hidden = (value: string, under?: string): boolean => previews([[name, text(value, under), how]], [inString(`/files/${value}/part`)])[0]!.includes("[REDACTED]");
+      expect(hidden("Qw7zzzab", "region")).toBe(true);
+      // A short value counts where a credential name, or the place in an address, owns it.
+      expect(hidden("Qw7zzza", "region")).toBe(owner === "place");
+      expect(hidden("Qw7zzza")).toBe(owner !== "none");
+    });
+
+    it.each(["skipped", "gitignored"] as const)("reads the user-info part of an address in a %s file whole, by its user and by its password, decoded too", (how) => {
+      const hidden = (text: string, copy: string): boolean => previews([["secrets.yml", text, how]], [inString(copy)])[0]!.includes("[REDACTED]");
+      expect(hidden("url: https://Zq81madeUpToken@git.example.test/app.git\n", "Bearer Zq81madeUpToken")).toBe(true);
+      expect(hidden("url: redis://:Qw7z@cache:6379\n", "/files/Qw7z/part")).toBe(true);
+      expect(hidden("url: postgres://app:Qw%407z@db/app\n", "/files/Qw@7z/part")).toBe(true);
+      expect(hidden("url: postgres://app:Qw%407z@db/app\n", "/files/Qw%407z/part")).toBe(true);
+      // No user-info part: a port, a path with an `@`, and a short user are no values.
+      expect(hidden("url: http://localhost:3000/@scope/pkg\n", "/files/3000/part")).toBe(false);
+      expect(hidden("url: http://localhost:3000/@scope/pkg\n", "see localhost")).toBe(false);
+      expect(hidden("url: ssh://git@git.example.test/app.git\n", "the git tool")).toBe(false);
+      // A scheme's colon assigns nothing: the address without its scheme is no value of its own.
+      expect(hidden("note: mirror at https://files.example.test/a\n", "wss://files.example.test/a")).toBe(false);
+    });
+
+    it.each(["skipped", "gitignored"] as const)("does not count a short later value of a %s file under a credential key around the text", (how) => {
+      const hidden = (name: string, text: string): boolean => previews([[name, text, how]], [inString("/files/Qw7zzza/part")])[0]!.includes("[REDACTED]");
+      // The key around owns the first value of its text (GitLab #3728) and no later one, which has a name of its own.
+      expect(hidden("secrets.yml", "passwords:\n  - host=db;region=Qw7zzza\n")).toBe(false);
+      expect(hidden("secrets.json", `{ "passwords": ["host=db;region=Qw7zzza"] }`)).toBe(false);
+      expect(hidden("secrets.jsonc", `{ "passwords": ["host=db;region=Qw7zzza"] }`)).toBe(false);
+      expect(hidden("secrets.yml", "passwords:\n  - host=db;token=Qw7zzza\n")).toBe(true);
+    });
+
+    // 369-R1-1: pieces of syntax after later names, unusual signs and in the place of an address's password, beside one real value.
+    const LATER_SYNTAX: Record<string, [name: string, text: string]> = {
+      "an option list": ["secrets.yml", `env:\n  OPTS: -Dhost=db -Dpassword={ -Dtoken=| -Dsecret== -Dapi_key=[ -Dpasswd="\n  MORE: --password=> --token=# --secret=; --db_password=${VALUE}\n`],
+      "a connection string": ["secrets.json", `{ "conn": "Server=db;Password={;Token=[;Secret=|;Pwd==;", "next": "Server=db;Password=${VALUE};" }`],
+      "a block of unusual signs": ["secrets.yml", `data:\n  note: |\n    password => {\n    token := [\n    secret -> |\n    api key: =\n    set PASSWORD=>\n    $env:TOKEN="{"\n    db_password := ${VALUE}\n`],
+      "addresses": ["secrets.yml", `a: postgres://app:{@db/app\nb: amqp://app:|@mq\nc: redis://:=@cache\nd: https://[@x\ne: postgres://app:${VALUE}@db/app\n`],
+      "a dotenv file": [".env", `OPTS=-Dpassword={ -Dtoken=| -Dsecret==\nCONN=Server=db;Password=[;Token=>;\nURL=postgres://app:{@db/app\n# PASSWORD={ // =\n# "TOKEN=|"\nLAST=-Dhost=db -Dpassword=${VALUE}\n`],
+    };
+    it.each(Object.keys(LATER_SYNTAX).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const)))("quotes copies that hold only the syntax of %s (%s), and hides one that holds its value (369-R1-1)", (what, how) => {
+      const plain = ["`{ ${q} }`", '"{ x: [1] }"', '"a[b]"', '"x => y | z"', '"?p=5&q=6"', "'<a href=\"#\">'", '"a == b"', '"# note"', '"a; b, c"', '"u@h -> :="'];
+      const copies = [...plain.map((text, i) => `const p${i} = ${text}; // => { ${i} } | = [ ] # " ; , & @ -> :=`), inString(`/files/${VALUE}/part`)];
+      const [name, text] = LATER_SYNTAX[what]!;
+      expect(previews([[name, text, how]], copies)).toEqual([...copies.slice(0, -1), "const one0 = [REDACTED];"]);
+    });
+
+    // Generated rows: every form in one run, each with a value of its own, under an ordinary or a credential name.
+    it("hides exactly the copies that hold a counted value when every form shares the run, in either order of the files", () => {
+      let seed = 3743;
+      const pick = (below: number): number => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >> 8) % below; };
+      const word = (length: number, letters: string): string => Array.from({ length }, () => letters[pick(letters.length)]).join("");
+      let hits = 0, misses = 0;
+      for (let round = 0; round < 10; round++) {
+        const built = Object.entries(LATER).map(([, [name, text, owner]], f) => {
+          const credential = pick(2) === 0;
+          const value = `${word(5, "QwX")}${f.toString(36).padStart(2, "J")}${word(pick(6), "z7K")}`;
+          const how: How = pick(2) === 0 ? "skipped" : "gitignored";
+          return { held: [`f${f}/${name}`, text(value, credential ? undefined : "region"), how] as const, value, counts: owner === "place" || (credential && owner === "name") || value.length >= 8 };
+        });
+        const copies = Array.from({ length: 24 }, (_, i) => i % 4 === 3 ? word(12 + pick(20), "abc-/") : `${word(pick(6), "abc/")}${built[pick(built.length)]!.value}${word(pick(6), "abc/")}`);
+        const expected = copies.map((copy) => built.some(({ value, counts }) => counts && copy.toLowerCase().includes(value.toLowerCase())));
+        for (const one of expected) if (one) hits++; else misses++;
+        const files = built.map(({ held }) => held);
+        for (const order of [files, [...files].reverse()]) {
+          expect(previews(order, copies.map((copy, i) => inString(copy, i))).map((text) => text.includes("[REDACTED]"))).toEqual(expected);
+        }
+      }
+      expect(Math.min(hits, misses)).toBeGreaterThan(30);
+    });
+  });
 });
