@@ -193,7 +193,7 @@ export async function deliverAuditReplay(options: {
       if (JSON.stringify(carriedReadiness) !== JSON.stringify(replay.readiness)) throw new Error("Replay readiness changed during delivery");
     },
   });
-  const doc = assembled.document;
+  const doc = assembled.document as FindingsDocument & { auditEvidence: AuditEvidenceReconciliation & { retentionIntegrity: typeof replay.retentionIntegrity; builtBundleRetention?: typeof replay.builtBundleRetention } };
   if (!assembled.conservation.ok) throw new Error(`Replay conservation failed: ${formatLedger(assembled.conservation)}`);
   if (assembled.comparison && !assembled.comparison.ok) throw new Error("Baseline comparison changed the current occurrence population");
   // GitLab #3336: the section the producing run retained, after every transformation, held to the ledger run-audit applies.
