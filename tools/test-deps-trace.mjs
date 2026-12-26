@@ -48,6 +48,8 @@ const GIT_METADATA = new Set([
 // bare `node` and loads nothing from src/, and the review tooling follows the selector's imports only inside src/.
 // src/test-deps.test.ts compares the two.
 const ABSENT_MAX_LENGTH = 4096;
+/** Shorter for text with a wildcard, because what a match costs grows with the pattern. */
+const ABSENT_MAX_GLOB_LENGTH = 256;
 /** Letters, digits and the punctuation of ordinary file names and globs. No whitespace, control character, quote, colon, semicolon, parenthesis, equals sign or backslash. */
 const PATH_TEXT = /^[\p{L}\p{N}_.\-@+~$/[\]{},*?]+$/u;
 /** A slash straight after one of these starts an absolute path inside a list, a flag or a home shorthand. */
@@ -61,18 +63,23 @@ function isPathText(text) {
 }
 
 /**
- * Whether `path` may be an `absent` edge: repository-relative path or glob text that node:path's matchesGlob answers for
- * quickly. MEASURED 2026-12-26 on Node 24.19.0 against a 200-character name: three stars take 4 ms and four take 547 ms,
- * and each brace group multiplies the patterns tried.
+ * Whether `path` may be an `absent` edge: repository-relative path or glob text whose match against one added path has a
+ * small cost. MEASURED 2026-12-26 on Node 24.19.0 with node:path's matchesGlob: the slowest accepted pattern a search
+ * found (two groups of five alternatives, 237 characters, five opening brackets, two stars) took 3.5 ms a path, 17 s for
+ * 5,000 added paths. A third star took one path to 50 ms, and 2,000 opening brackets took it to 15.7 s.
  */
 function isAbsentEdge(path) {
   if (!isPathText(path) || /^[-/]/.test(path) || CLIMBS_OR_RANGES.test(path)) return false;
   const count = (character) => path.split(character).length - 1;
   const segments = path.split("/");
   const globstars = segments.filter((segment) => segment === "**").length;
-  return globstars <= 3 && count("*") - 2 * globstars <= 3 && count("{") <= 2 && count(",") <= 8;
+  if (/[*?[{]/.test(path) && path.length > ABSENT_MAX_GLOB_LENGTH) return false;
+  return globstars <= 3 && count("*") - 2 * globstars <= 2 && count("{") <= 2 && count(",") <= 8 && count("[") <= 8;
 }
 // End of the absent-edge rule.
+
+/** Whether an argument of a child that names nothing on disk still reads as a file: it has a slash or a file extension. A bare word may be any value. */
+const namesFile = (text) => text.includes("/") || /[^.]\.[A-Za-z0-9]{1,10}$/.test(text);
 
 function toPathString(value) {
   if (typeof value === "string") return value;
@@ -128,13 +135,18 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
     return rel;
   }
 
+  /** What stands at a repository path (a symlink itself, not its target), or null, read without recording a look. */
+  function present(rel) {
+    try { return rel === null ? null : lstatSync(path.join(root, rel)); } catch { return null; }
+  }
+
   function record(kind, value, cwd) {
     try {
       const rel = relative(value, cwd);
       if (rel === null) return;
       const raw = toPathString(value);
       if (isAbsentEdge(rel) && isPathText(raw.startsWith(prefix) ? raw.slice(prefix.length) : raw)) emit(kind, rel);
-      else if (lstatSync(path.join(root, rel), { throwIfNoEntry: false })) emit(kind, rel);
+      else if (present(rel)) emit(kind, rel);
     } catch { /* never throw into the caller */ }
   }
   state.record = record;
@@ -239,7 +251,11 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
       const kind = GIT_LISTING.has(sub) ? "list" : "content";
       const specs = gitPathspecs(rest);
       if (specs.length === 0) emit(kind, relCwd);
-      for (const spec of specs) record(kind, spec.replace(/[*?[].*$/, ""), dir);
+      for (const spec of specs) {
+        const text = spec.replace(/[*?[].*$/, "");
+        // `git grep` takes its search text without `--` too, and that is any text, like a bare argument of another child.
+        if (namesFile(text) || present(relative(text, dir))) record(kind, text, dir);
+      }
       return;
     }
     emit("repo", `git ${sub}`);
@@ -267,12 +283,12 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
         if (candidate.startsWith("-") || candidate === "") continue;
         const rel = relative(candidate, cwd);
         if (rel === null) continue;
-        let stat = null;
-        try { stat = lstatSync(path.join(root, rel)); } catch { stat = null; }
+        const stat = present(rel);
         if (stat?.isFile()) { emit("read", rel); touchesRepo = true; }
         else if (stat?.isDirectory()) { emit("content", rel); touchesRepo = true; }
-        // Neither the value of an assignment (it may be anything, a secret included) nor a bare command name, which is looked up on PATH.
-        else if (!arg.includes("=") && (arg !== command || command.includes("/"))) record("probe", arg, cwd);
+        else if (stat) emit("probe", rel); // a symlink, FIFO, socket or device is there, however it was named
+        // Nothing is there. Neither the value of an assignment (it may be anything, a secret included) nor a bare command name, which is looked up on PATH.
+        else if (!arg.includes("=") && (arg !== command || command.includes("/")) && namesFile(arg)) record("probe", arg, cwd);
       }
       // A child this tracer does not enter (not a Node or shell launcher) is disclosed as opaque when
       // it runs in the repo or was handed a repo path; src/test-selection-policy.ts names the few

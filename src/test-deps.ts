@@ -162,6 +162,8 @@ export function rowDigest(edges: TestEdges): string {
 // bare `node` and loads nothing from src/, and the review tooling follows the selector's imports only inside src/.
 // src/test-deps.test.ts compares the two.
 const ABSENT_MAX_LENGTH = 4096;
+/** Shorter for text with a wildcard, because what a match costs grows with the pattern. */
+const ABSENT_MAX_GLOB_LENGTH = 256;
 /** Letters, digits and the punctuation of ordinary file names and globs. No whitespace, control character, quote, colon, semicolon, parenthesis, equals sign or backslash. */
 const PATH_TEXT = /^[\p{L}\p{N}_.\-@+~$/[\]{},*?]+$/u;
 /** A slash straight after one of these starts an absolute path inside a list, a flag or a home shorthand. */
@@ -175,16 +177,18 @@ function isPathText(text: string): boolean {
 }
 
 /**
- * Whether `path` may be an `absent` edge: repository-relative path or glob text that node:path's matchesGlob answers for
- * quickly. MEASURED 2026-12-26 on Node 24.19.0 against a 200-character name: three stars take 4 ms and four take 547 ms,
- * and each brace group multiplies the patterns tried.
+ * Whether `path` may be an `absent` edge: repository-relative path or glob text whose match against one added path has a
+ * small cost. MEASURED 2026-12-26 on Node 24.19.0 with node:path's matchesGlob: the slowest accepted pattern a search
+ * found (two groups of five alternatives, 237 characters, five opening brackets, two stars) took 3.5 ms a path, 17 s for
+ * 5,000 added paths. A third star took one path to 50 ms, and 2,000 opening brackets took it to 15.7 s.
  */
 function isAbsentEdge(path: string): boolean {
   if (!isPathText(path) || /^[-/]/.test(path) || CLIMBS_OR_RANGES.test(path)) return false;
   const count = (character: string) => path.split(character).length - 1;
   const segments = path.split("/");
   const globstars = segments.filter((segment) => segment === "**").length;
-  return globstars <= 3 && count("*") - 2 * globstars <= 3 && count("{") <= 2 && count(",") <= 8;
+  if (/[*?[{]/.test(path) && path.length > ABSENT_MAX_GLOB_LENGTH) return false;
+  return globstars <= 3 && count("*") - 2 * globstars <= 2 && count("{") <= 2 && count(",") <= 8 && count("[") <= 8;
 }
 // End of the absent-edge rule.
 

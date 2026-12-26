@@ -388,9 +388,11 @@ FULL. The trace sees a look made in the test's own process, in a Node child or t
 inside a shell script or another program is not recorded. Three more looks leave no usable record (follow-up:
 GitLab#3716): a module specifier that names an existing directory with no index file, a git pathspec with a wildcard
 (cut at the wildcard), and a glob that another glob of the same test is a leading part of. A look whose text does not
-read as one path or simple glob (an inline program, an assignment's value, a machine path; isAbsentEdge in
-src/test-deps.ts) is dropped, because the manifest is public, and a manifest that holds such an edge gives FULL when a
-path was added. A light-suite test removed in the change or by main runs nowhere, and its row neither selects nor covers
+read as one path or simple glob (an inline program, an assignment's value, a machine path, a bare word passed to a
+child, a file name with blanks, parentheses or similar characters such as a route-group folder; isAbsentEdge in
+src/test-deps.ts) is dropped, because the manifest is public. Child-process argument text that looks like a path is
+still published in it, so this is no guarantee against a value passed as an argument. A manifest that holds an edge
+outside the rule gives FULL when a path was added. A light-suite test removed in the change or by main runs nowhere, and its row neither selects nor covers
 anything. The GitLab light:verify job ran on every pipeline with no `changes:` rule until GitLab #2922, so selection was
 a property of its test step, backstopped by the full run on every main pipeline, and a miss found there was a manifest
 defect to file and fix. The hosted verify job selects the same way: a pull request run selects, and a push run of main, which

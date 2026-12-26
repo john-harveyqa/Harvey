@@ -149,6 +149,34 @@ describe("test-deps tracer records a look for an absent path", () => {
     expect(paths.filter((path) => !["main.mjs", "a (b).txt", "cfg/flag.sh"].includes(path))).toEqual([]);
   });
 
+  // A bare word may be any value, and `git grep` takes its search text without `--`.
+  it("records no bare word that names nothing on disk, and still records one that does", () => {
+    const paths = looksFor(`${fs}\n${[
+      'const { spawnSync } = await import("node:child_process");',
+      'fs.mkdirSync("cfg"); fs.writeFileSync("Makefile", "");',
+      'spawnSync("sh", ["abc123word", "--token", "S3cretValue", ".hidden", "Makefile", "flag.sh"]);',
+      'spawnSync("git", ["grep", "searchedword", "cfg", "gone/dir"]);',
+    ].join("\n")}`);
+    expect(paths).toEqual(expect.arrayContaining(["Makefile", "flag.sh", "cfg", "gone/dir"]));
+    expect(paths.filter((path) => /word|S3cret|hidden/.test(path))).toEqual([]);
+  });
+
+  // An input that is there keeps its edge, or a change to it selects fewer tests than before (367-S2-1).
+  it.each([
+    ["a symlink to a file", 'fs.writeFileSync("target.json", ""); fs.symlinkSync("target.json", "there");'],
+    ["a symlink to a directory", 'fs.mkdirSync("target"); fs.symlinkSync("target", "there");'],
+    ["a symlink to nothing", 'fs.symlinkSync("gone", "there");'],
+    ["a FIFO", 'spawnSync("sh", ["-c", "mkfifo there"]);'],
+    ["a socket", 'const server = (await import("node:net")).createServer(); await new Promise((done) => server.listen("there", done)); server.unref();'],
+  ])("records %s passed after an equals sign, as an argument and as a bare word", (_what, make) => {
+    const start = 'const { spawnSync } = await import("node:child_process");';
+    // The path of a child argument only: nothing else in these programs looks at `there` once it is made.
+    for (const argument of ["--config=there", "there"]) {
+      const paths = looksFor(`${fs}\n${start}\n${make}\nspawnSync("sh", ["-c", "exit 0", "sh", "${argument}"]);`);
+      expect(paths, argument).toContain("there");
+    }
+  });
+
   it("a package that is not installed is not a repository path", () => {
     expect(looksFor('await import("no-such-package").catch(() => {});').filter((path) => path.includes("no-such-package"))).toEqual([]);
   });

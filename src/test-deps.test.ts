@@ -92,7 +92,10 @@ describe("classifyTrace", () => {
     ["an over-long path", "a".repeat(5000)],
     ["a glob of sixteen brace groups", "src/" + "{a,b}".repeat(16) + ".ts"],
     ["a glob of a numeric range", "src/{1..100000}.ts"],
-    ["a glob of four stars in one name", "src/*a*a*a*b.ts"],
+    ["a glob of three stars in one name", "src/*a*a*b.ts"],
+    ["a path of nine opening brackets", "src/" + "[".repeat(9) + "a.ts"],
+    ["a glob of two thousand opening brackets", "{a,b,c,d,e}{a,b,c,d,e}" + "[".repeat(2000)],
+    ["a glob of 257 characters", "src/" + "a".repeat(249) + "*.ts"],
   ])("%s is no absent edge", (_what, path) => {
     for (const kind of ["probe", "read", "list", "content"] as const) {
       expect(classifyTrace([{ test: "src/a.test.ts", kind, path }, { test: "src/a.test.ts", kind, path: "src/nope.json" }], UNIVERSE, SUITE)["src/a.test.ts"]!.absent).toEqual(["src/nope.json"]);
@@ -104,11 +107,12 @@ describe("classifyTrace", () => {
     const selector = rule(readFileSync("src/test-deps.ts", "utf8"));
     const tracer = rule(readFileSync("tools/test-deps-trace.mjs", "utf8"));
     expect(selector).toContain("function isAbsentEdge(");
+    for (const bound of ["ABSENT_MAX_LENGTH = 4096", "ABSENT_MAX_GLOB_LENGTH = 256", 'count("[") <= 8']) expect(tracer).toContain(bound);
     expect(selector.replace(/(?<=[\w)]): (?:string|boolean)\b/g, "")).toBe(tracer);
   });
 
   it("ordinary missing paths and globs stay absent edges, and a tracked path keeps its edge whatever its name", () => {
-    const looked = ["Makefile", "app/[...rest]/page.tsx", "app/[slug]/page.tsx", "cfg/**/*.{ts,json}", "docs/caf\u00e9.md", "src/routes/$id.tsx", "src/routes/+page.ts", "packages/@scope/x.ts"];
+    const looked = ["Makefile", "app/[...rest]/page.tsx", "app/[slug]/page.tsx", "cfg/" + "a".repeat(300) + ".json", "cfg/**/*.{ts,json}", "docs/caf\u00e9.md", "src/routes/$id.tsx", "src/routes/+page.ts", "packages/@scope/x.ts", "src/" + "[".repeat(8) + "a.ts", "src/" + "a".repeat(248) + "*.ts", "src/*a*b.ts"];
     const odd = "app/(auth)/my page.tsx";
     const rows = classifyTrace([...looked, odd].map((path): TraceRecord => ({ test: "src/a.test.ts", kind: "read", path })), new Set([...UNIVERSE, odd]), SUITE);
     expect(rows["src/a.test.ts"]!.absent).toEqual([...looked].sort());
@@ -738,6 +742,7 @@ describe("a path added after the trace, by how a test looked for it", () => {
   // classifyTrace writes none of these, so a manifest that holds one is not one this code can read for added paths.
   it.each([
     ["over-long", "*".repeat(70_000)],
+    ["of two thousand opening brackets", "{a,b,c,d,e}{a,b,c,d,e}" + "[".repeat(2000)],
     ["of sixteen brace groups", "src/" + "{a,b}".repeat(16) + ".ts"],
     ["an inline program", "const x = 1; f()"],
     ["an absolute path", "/home/someone/x.ts"],
