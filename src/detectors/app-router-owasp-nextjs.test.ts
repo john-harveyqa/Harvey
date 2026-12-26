@@ -1015,6 +1015,9 @@ async function maybeOther(id: string) { if (id) return { sub: id }; ${R} return 
 function must(x: unknown) { if (!x) ${NO} }
 function has(x: unknown) { return x != null; }
 function ok(x: unknown) { return x != null; }
+async function rawClaims() { ${R} return data?.claims; }
+async function strictlySignedIn() { ${R} return data?.claims !== null; }
+function noop() {}
 `;
     const SAVE = `const save = async () => { ${DEL} };`;
     const reported: [string, string][] = [
@@ -1051,11 +1054,46 @@ function ok(x: unknown) { return x != null; }
       ["kept in an object that is written again", `${R}\n  const ctx = { claims: data?.claims };\n  ctx.claims = id;\n  if (!ctx.claims) return;\n  ${DEL}`],
       ["read by a switch whose default carries on", `${R}\n  switch (data?.claims?.role) { case "x": ${NO} default: console.log(1); }\n  ${DEL}`],
       ["denied on between two writes", `await db.from("log").insert({ id });\n  ${R}\n  if (!data) ${NO}\n  ${DEL}`],
+      // 324-R8-1, 324-S8-1: a signed-out caller leaves null in `data` and undefined in a member read through `?.`.
+      ["thrown on when a member of it is strictly null", `${R}\n  if (data?.claims === null) ${NO}\n  ${DEL}`],
+      ["returned on when its subject is strictly null", `${R}\n  if (data?.claims?.sub === null) return;\n  ${DEL}`],
+      ["thrown on when it is strictly undefined", `${R}\n  if (data === undefined) ${NO}\n  ${DEL}`],
+      ["returned on when it is strictly undefined, read off the result", `const r = await ${G};\n  if (r.data === undefined) return;\n  ${DEL}`],
+      ["tested around the write for a member that is not strictly null", `${R}\n  if (data?.claims !== null) { ${DEL} }`],
+      ["tested around the write for not strictly undefined", `${R}\n  if (data !== undefined) { ${DEL} }`],
+      ["tested around the write, with a stop in the other arm", `${R}\n  if (data?.claims !== null) { ${DEL} } else { ${NO} }`],
+      ["given back by a helper as undefined and tested strictly against null", `const c = await rawClaims();\n  if (c === null) return;\n  ${DEL}`],
+      ["given back by a helper as null and tested strictly against undefined", `const c = await claimsOf();\n  if (c === undefined) return;\n  ${DEL}`],
+      ["given back by a then callback and tested strictly against null", `const c = await ${G}.then((r) => r.data?.claims);\n  if (c === null) return;\n  ${DEL}`],
+      ["kept in an object and tested strictly against null", `${R}\n  const ctx = { claims: data?.claims };\n  if (ctx.claims === null) return;\n  ${DEL}`],
+      ["taken out of a fallback object and tested strictly against null", `${R}\n  const { claims } = data ?? {};\n  if (claims === null) return;\n  ${DEL}`],
+      ["answered on by a helper that tests strictly against null", `if (!(await strictlySignedIn())) return;\n  ${DEL}`],
+      ["asserted to be not strictly null", `${R}\n  invariant(data?.claims !== null, "no");\n  ${DEL}`],
+      // 324-S8-2: these run for the very caller the check rejects.
+      ["checked by a helper whose finally callback writes", `await mustClaims().finally(async () => { ${DEL} });`],
+      ["checked by a then callback whose finally callback writes", `await ${G}.then(({ data }) => { if (!data) ${NO} }).finally(async () => { ${DEL} });`],
+      ["checked by a helper whose rejection handler writes", `await mustClaims().then(noop, async () => { ${DEL} });`],
+      ["checked by a helper whose finally callback is a local function that writes", `${SAVE}\n  await mustClaims().finally(save);`],
+      ["checked by a helper whose finally callback calls a local function that writes", `${SAVE}\n  await mustClaims().finally(() => save());`],
+      ["checked by a helper whose rejection handler swallows", `await mustClaims().then(noop, () => null);\n  ${DEL}`],
+      ["checked by a helper whose catch callback writes", `await mustClaims().catch(async () => { ${DEL} });`],
+      ["checked by a helper in a try whose finally block writes", `try { await mustClaims(); } finally { ${DEL} }`],
       ["logged before a write on a client of unknown name", `${R}\n  console.log(data);\n  await store.rpc("wipe", { id });`],
     ];
     const cleared: [string, string][] = [
       ["an early return", `${R}\n  if (!data) return;\n  ${DEL}`],
       ["the error or the data", `const { data, error } = await ${G};\n  if (error || !data) ${NO}\n  ${DEL}`],
+      ["a strict null test of the data", `${R}\n  if (data === null) ${NO}\n  ${DEL}`],
+      ["a strict undefined test of a member", `${R}\n  if (data?.claims === undefined) return;\n  ${DEL}`],
+      ["a write under a strict test of the data", `${R}\n  if (data !== null) { ${DEL} }`],
+      ["a loose null test of a member", `${R}\n  if (data?.claims == null) return;\n  ${DEL}`],
+      ["a strict null test of data read off the result", `const r = await ${G};\n  if (r.data === null) return;\n  ${DEL}`],
+      ["a strict null test of data read through Promise.all", `const [{ data }] = await Promise.all([${G}, load(id)]);\n  if (data === null) return;\n  ${DEL}`],
+      ["a strict null test of a helper that ends in ?? null", `const c = await claimsOf();\n  if (c === null) return;\n  ${DEL}`],
+      ["a strict undefined test of a helper that gives a member", `const c = await rawClaims();\n  if (c === undefined) return;\n  ${DEL}`],
+      ["a helper that denies, whose then callback writes", `await mustClaims().then(async () => { ${DEL} }, noop);`],
+      ["a helper that denies, with a finally callback before the write", `await mustClaims().finally(noop);\n  ${DEL}`],
+      ["a helper that denies, before another promise whose finally callback writes", `await mustClaims();\n  await load(id).finally(async () => { ${DEL} });`],
       ["a read that throws without them", `${R}\n  const uid = data!.claims.sub;\n  console.log(uid);\n  ${DEL}`],
       ["a write under a test of them", `${R}\n  if (data?.claims) { ${DEL} }`],
       ["a then callback that denies", `await ${G}.then(({ data }) => { if (!data) ${NO} });\n  ${DEL}`],

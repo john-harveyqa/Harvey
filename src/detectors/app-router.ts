@@ -1031,9 +1031,23 @@ const comparedTo = (c: ts.BinaryExpression, a: ts.Node, other: (x: ts.Expression
   // A value derived through `?.` is undefined, not null, for an absent caller: `uid === null` is false then.
   // 369-S2-2: while a derivation is classified, a strict comparison of the read itself with `null` or
   // `undefined` proves nothing (getServerSession returns null, a `session?.user` helper undefined).
-  const ok = (x: ts.Expression) => other(x) && !(strict && ((k === "nullish" && x.kind === ts.SyntaxKind.NullKeyword) || (classifyingDerivation && k === undefined && NULLISH_EXPR(x))));
-  return (readsValue(c.left, a) && ok(stripParens(c.right))) || (readsValue(c.right, a) && ok(stripParens(c.left)));
+  // 324-R8-1, 324-S8-1: of a claims value it is known which of the two is left, so only that one counts.
+  const ok = (x: ts.Expression, side: ts.Expression) =>
+    other(x) && !(strict && NULLISH_EXPR(x) && (claimsJudged?.node === a ? emptyOf(x) !== emptyRead(side, claimsJudged) : (k === "nullish" && x.kind === ts.SyntaxKind.NullKeyword) || (classifyingDerivation && k === undefined)));
+  return (readsValue(c.left, a) && ok(stripParens(c.right), c.left)) || (readsValue(c.right, a) && ok(stripParens(c.left), c.right));
 };
+
+// What an absent caller leaves in a value of the claims; absent itself when that is not known.
+type EmptyForm = "null" | "undefined";
+const emptyOf = (x: ts.Expression): EmptyForm => (x.kind === ts.SyntaxKind.NullKeyword ? "null" : "undefined");
+// Set while ClaimsDenials asks about one of its values.
+let claimsJudged: { node: ts.Node; empty?: EmptyForm } | undefined;
+
+// The same for `x`, the value itself or a member read through it, which `?.` leaves undefined.
+function emptyRead(x: ts.Node, v: { node: ts.Node; empty?: EmptyForm }): EmptyForm | undefined {
+  for (let c = x; c !== v.node; c = (c as ts.PropertyAccessExpression).expression) if (ts.isPropertyAccessExpression(c) || ts.isElementAccessExpression(c)) return "undefined";
+  return v.empty;
+}
 
 // GitLab #2281 (369-R1-1): a value DERIVED from the read and bound to a name of its own (valuesFrom's
 // derivedFrom), with what an absent caller leaves in it. "nullish": a read through the value
@@ -2874,16 +2888,16 @@ function callerChecks(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, pa
 const WITHOUT_CLAIMS = new RegExp(AUTH_PATTERN.source.replace("|getClaims", ""), AUTH_PATTERN.flags);
 
 // What an expression gives for an absent caller: the envelope path to the empty part; `falsy`: false or "" there
-// rather than null or undefined, so a member read on it does not throw.
-interface Shape { envelope: readonly string[]; falsy?: boolean }
+// rather than null or undefined, so a member read on it does not throw; `empty`: which of those two it is.
+interface Shape { envelope: readonly string[]; falsy?: boolean; empty?: EmptyForm }
 interface Seed { param: ts.ParameterDeclaration; shape: Shape }
 // A call that gives the claims back in some shape, or that stops an absent caller itself.
 interface ClaimsSite { call: ts.CallExpression; async: boolean; returns?: Shape }
-interface ClaimsValue { node: ts.Node; falsy: boolean }
+interface ClaimsValue { node: ts.Node; falsy: boolean; empty?: EmptyForm }
 interface ClaimsFrame { fn: ts.Node; sites: ClaimsSite[]; values: ClaimsValue[]; results: { node: ts.Node; shape: Shape }[] }
 interface ClaimsSummary { denies: boolean; returns?: Shape }
 
-const NULL_WHEN_ABSENT: Shape = { envelope: [] };
+const LEFT_UNDEFINED: Shape = { envelope: [], empty: "undefined" };
 const bodyOf = (fn: ts.Node): ts.Node | undefined => (fn as ts.FunctionLikeDeclaration).body;
 const holderOf = (n: ts.Node): ts.Node | undefined => ts.findAncestor(n.parent, ts.isFunctionLike);
 
@@ -2914,7 +2928,8 @@ class ClaimsDenials {
       if (seen.has(q.at)) continue;
       seen.add(q.at);
       const holder = enclosingFunction(q.at, this.action) ?? this.action;
-      if (this.guardedIn(this.frame(holder), q.at, q.inside)) continue;
+      const chain = chainHeadOf(q.at);
+      if (this.guardedIn(this.frame(holder), chain ?? q.at, chain ? insideOf(chain) : q.inside, chain !== undefined)) continue;
       if (holder === this.action) return false;
       const name = localName(holder);
       const uses = name === undefined ? [holder] : localUses(holder, name, this.action);
@@ -2925,7 +2940,7 @@ class ClaimsDenials {
         if (call === undefined && name === undefined) return false;
         // `requireClaims().then(() => write)`: the callback runs only once the check has passed.
         if (call && call.arguments[0] === u && isPromiseStep(call) && call.expression.name.text === "then" && this.denying(call.expression.expression)) continue;
-        const at = call ?? use;
+        const at = call && chainHeadOf(u) === undefined ? call : use;
         queue.push({ at, inside: insideOf(at) });
       }
     }
@@ -2966,7 +2981,7 @@ class ClaimsDenials {
   }
 
   private readSite(call: ts.CallExpression): ClaimsSite | undefined {
-    if (isClaimsRead(call)) return { call, async: true, returns: { envelope: ["data"] } };
+    if (isClaimsRead(call)) return { call, async: true, returns: { envelope: ["data"], empty: "null" } };
     if (isPromiseStep(call)) return this.stepSite(call);
     const fn = this.calledFunction(call);
     const { denies, returns } = fn ? this.summary(fn) : { denies: false, returns: undefined };
@@ -2987,8 +3002,9 @@ class ClaimsDenials {
     if (base === undefined) return undefined;
     const step = call.expression.name.text;
     if (step === "finally") return { ...base, call };
-    if (step === "catch") return base.returns || this.stopsOn(call) ? { ...base, call } : undefined;
-    if (base.returns === undefined) return { call, async: true };
+    if (step === "catch") return base.returns || call.arguments.every((a) => this.stopsOn(a)) ? { ...base, call } : undefined;
+    // `then(ok, onReject)`: the second function takes the rejection as a `catch` does.
+    if (base.returns === undefined) return call.arguments[1] === undefined || this.stopsOn(call.arguments[1]) ? { call, async: true } : undefined;
     const fn = call.arguments[0] && this.functionAt(call.arguments[0]);
     const param = fn && (fn as ts.SignatureDeclarationBase).parameters[0];
     if (!fn || !param) return undefined;
@@ -2996,9 +3012,10 @@ class ClaimsDenials {
     return denies ? { call, async: true } : returns && { call, async: true, returns };
   }
 
-  // Whether every function a `catch` is handed stops the action too.
-  private stopsOn(call: ts.CallExpression): boolean {
-    return call.arguments.every((a) => { const f = this.functionAt(a); return f !== undefined && this.alwaysThrows(f); });
+  // Whether the function a rejection is handed to stops the action too.
+  private stopsOn(handler: ts.Expression): boolean {
+    const f = this.functionAt(handler);
+    return f !== undefined && this.alwaysThrows(f);
   }
 
   // The shape a callback written in a `then` on the claims gets them in.
@@ -3013,7 +3030,7 @@ class ClaimsDenials {
   }
 
   private keyOf(fn: ts.Node, seed: Seed | undefined): string {
-    return `${fn.getSourceFile().fileName}:${fn.pos}:${fn.end}:${seed ? `${seed.param.pos}:${seed.shape.envelope.join(".")}:${seed.shape.falsy ?? false}` : ""}`;
+    return `${fn.getSourceFile().fileName}:${fn.pos}:${fn.end}:${seed ? `${seed.param.pos}:${seed.shape.envelope.join(".")}:${seed.shape.falsy ?? false}:${seed.shape.empty}` : ""}`;
   }
 
   // The claims' values in `fn`'s code, and the calls in it that give or check them, in the order they run.
@@ -3033,8 +3050,8 @@ class ClaimsDenials {
       frame.results.push(...outer.results.filter((r) => encloses(fn, r.node)));
     }
     if (seed && seed.param.initializer === undefined) {
-      this.addValues(frame, fromBinding(seed.param, seed.param.name, seed.shape.envelope, fn, 1), seed.shape);
       if (ts.isIdentifier(seed.param.name)) for (const node of identifierReads(fn, seed.param.name.text)) frame.results.push({ node, shape: seed.shape });
+      this.addValues(frame, fromBinding(seed.param, seed.param.name, seed.shape.envelope, fn, 1), seed.shape, seed.param);
     }
     const visit = (n: ts.Node): void => {
       if (n !== fn && ts.isFunctionLike(n)) return;
@@ -3052,37 +3069,76 @@ class ClaimsDenials {
     if (site.returns === undefined) return;
     const c = checkSiteOf(site);
     const { envelope, falsy } = site.returns;
-    // A result with no envelope put straight into an object is followed from there.
-    const stored = envelope.length === 0 && !falsy ? storedIn(settledExpr(site.call), frame.fn) : [];
-    this.addValues(frame, settledAt(c, frame.fn).flatMap((at) => readValues(c, at, frame.fn) ?? stored), site.returns, site.call);
     const whole = settledExpr(site.call);
     frame.results.push({ node: whole, shape: site.returns });
     const at = ts.isAwaitExpression(whole.parent) ? skipParensUp(whole.parent) : whole;
     if (ts.isVariableDeclaration(at.parent) && at.parent.initializer === at && ts.isIdentifier(at.parent.name)) for (const node of identifierReads(frame.fn, at.parent.name.text)) frame.results.push({ node, shape: site.returns });
+    const values = settledAt(c, frame.fn).map((settled) => readValues(c, settled, frame.fn));
+    this.addValues(frame, values.flatMap((v) => v ?? []), site.returns, site.call);
+    // A result with no envelope put straight into an object is followed from there.
+    if (values.includes(undefined) && envelope.length === 0 && !falsy) this.addStored(frame, { node: whole, falsy: false, empty: site.returns.empty });
   }
 
-  private addValues(frame: ClaimsFrame, nodes: readonly ts.Node[], { falsy = false }: Shape, of?: ts.Node): void {
-    const queue = [...nodes];
-    for (let node = queue.pop(); node; node = queue.pop()) {
+  private addValues(frame: ClaimsFrame, nodes: readonly ts.Node[], shape: Shape, of?: ts.Node, holder?: ts.VariableDeclaration): void {
+    const falsy = shape.falsy ?? false;
+    for (const node of nodes) {
       // What a call made of the claims says nothing, unless it is the call `of`, whose answer is known; nor does a
       // pattern whose default may stand in for them, or a comparison of a value whose empty form is not null.
       if ((PROXY_VALUES.has(node) && [...(PROXIED_BY.get(node) ?? [])].some((by) => by !== of)) || DEFAULTED.has(node) || frame.values.some((v) => v.node === node) || (falsy && (DESTRUCTURED.has(node) || DERIVED.has(node)))) continue;
-      frame.values.push({ node, falsy });
-      queue.push(...storedIn(node, frame.fn));
-      this.handedOn(frame, node, falsy);
+      const value: ClaimsValue = { node, falsy, empty: falsy ? undefined : this.emptyAt(frame, node, shape, of, holder) };
+      frame.values.push(value);
+      this.addStored(frame, value);
+      this.handedOn(frame, value);
     }
   }
 
+  private addStored(frame: ClaimsFrame, value: ClaimsValue): void {
+    const stored = storedIn(value, frame.fn);
+    if (stored) this.addValues(frame, stored.nodes, { envelope: [stored.key], empty: stored.empty }, undefined, stored.holder);
+  }
+
+  // Which of null and undefined an absent caller leaves in `x`, a value taken from a result of this `shape`: what the
+  // shape says for the empty part itself and another name for it, undefined for a member read off that part, and not
+  // known for a variable that is written again or a way of taking it apart this does not read. `of`: the call or the
+  // parameter that gives the result; `holder`: the object the value was stored in.
+  private emptyAt(frame: ClaimsFrame, x: ts.Node, shape: Shape, of?: ts.Node, holder?: ts.VariableDeclaration): EmptyForm | undefined {
+    let e = x;
+    while (isCast(e) || ts.isAwaitExpression(e)) e = (e as ts.ParenthesizedExpression).expression;
+    if (DERIVED.get(e) === "nullish") return "undefined";
+    if (ts.isPropertyAccessExpression(e)) {
+      let base: ts.Node = e.expression;
+      while (isCast(base) || ts.isAwaitExpression(base)) base = (base as ts.ParenthesizedExpression).expression;
+      const own = holder ? ts.isIdentifier(base) && bindingOf(base) === holder : frame.results.some((r) => r.node === base);
+      const part = shape.envelope.length === 1 && pathStep(e.name.text, shape.envelope[0]);
+      return part ? (own ? shape.empty : undefined) : "undefined";
+    }
+    if (ts.isCallExpression(e)) return shape.envelope.length === 0 ? shape.empty : undefined;
+    if (!ts.isIdentifier(e)) return undefined;
+    const bound = bindingOf(e);
+    // bindingOf does not read array patterns: `const [{ data }] = await Promise.all([…])` is found from the call.
+    const all = bound === undefined && of && ts.isCallExpression(of) ? awaitedPromiseAll(of)?.all : undefined;
+    const d = bound === "parameter" ? of : (bound ?? (all && skipParensUp(skipParensUp(all).parent).parent));
+    if (!d || !(ts.isParameter(d) || ts.isVariableDeclaration(d)) || writtenAgain(e.text, frame.fn)) return undefined;
+    if (ts.isIdentifier(d.name)) {
+      if (ts.isParameter(d)) return d.name.text === e.text && shape.envelope.length === 0 ? shape.empty : undefined;
+      return d.initializer && this.emptyAt(frame, d.initializer, shape, of, holder);
+    }
+    const path = pathTo(d.name, e.text);
+    if (path === undefined) return undefined;
+    return path.length === shape.envelope.length && path.every((key, i) => pathStep(key, shape.envelope[i])) ? shape.empty : "undefined";
+  }
+
   // A helper the scan resolves that is given the value may deny on it, or give back a test of it.
-  private handedOn(frame: ClaimsFrame, value: ts.Node, falsy: boolean): void {
-    let u: ts.Node = value;
+  private handedOn(frame: ClaimsFrame, value: ClaimsValue): void {
+    const { falsy } = value;
+    let u: ts.Node = value.node;
     while (isCast(u.parent) || (ts.isPropertyAccessExpression(u.parent) && u.parent.expression === u && !falsy)) u = u.parent;
     const call = u.parent;
     if (!ts.isCallExpression(call) || !call.arguments.includes(u as ts.Expression)) return;
     const fn = this.calledFunction(call);
     const param = fn && (fn as ts.SignatureDeclarationBase).parameters[call.arguments.indexOf(u as ts.Expression)];
     if (!fn || !param) return;
-    const { denies, returns } = this.summary(fn, { param, shape: { envelope: [], falsy } });
+    const { denies, returns } = this.summary(fn, { param, shape: { envelope: [], falsy, empty: emptyRead(u, value) } });
     if (denies) this.addSite(frame, { call, async: isAsync(fn) });
     else if (returns) this.addSite(frame, { call, async: isAsync(fn), returns });
   }
@@ -3108,16 +3164,16 @@ class ClaimsDenials {
     const given = ts.isBlock(body) ? reached.map((r) => r.expression) : this.guardedIn(frame, body, insideOf(body)) || stopsExpr(body as ts.Expression, this.stops) ? [] : [body as ts.Expression];
     if (given.length === 0 && !falls) return { denies: true };
     if (frame.values.length === 0 && frame.results.length === 0) return { denies: false };
-    const shapes = [...given.map((x) => (x ? this.shapeOf(x, frame) : NULL_WHEN_ABSENT)), ...(falls ? [NULL_WHEN_ABSENT] : [])];
+    const shapes = [...given.map((x) => (x ? this.shapeOf(x, frame) : LEFT_UNDEFINED)), ...(falls ? [LEFT_UNDEFINED] : [])];
     const first = shapes[0];
     if (first === undefined || shapes.some((x) => x === undefined || x.envelope.join(".") !== first.envelope.join("."))) return { denies: false };
-    return { denies: false, returns: { envelope: first.envelope, falsy: shapes.some((x) => x!.falsy) } };
+    return { denies: false, returns: { envelope: first.envelope, falsy: shapes.some((x) => x!.falsy), empty: sameEmpty(shapes) } };
   }
 
   private shapeOf(x: ts.Expression, frame: ClaimsFrame): Shape | undefined {
     let e = x;
     while (isCast(e) || ts.isAwaitExpression(e)) e = (e as ts.ParenthesizedExpression).expression;
-    if (NULLISH_EXPR(e)) return NULL_WHEN_ABSENT;
+    if (NULLISH_EXPR(e)) return { envelope: [], empty: emptyOf(e) };
     if (FALSY_LITERAL(e)) return { envelope: [], falsy: true };
     const whole = frame.results.find((r) => r.node === e || r.node === skipParensUp(e));
     if (whole) return whole.shape;
@@ -3129,28 +3185,32 @@ class ClaimsDenials {
     if (ts.isBinaryExpression(e) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(e.operatorToken.kind)) {
       const left = this.shapeOf(e.left, frame);
       const right = this.shapeOf(e.right, frame);
-      return left && right && left.envelope.length === 0 && right.envelope.length === 0 ? { envelope: [], falsy: (left.falsy ?? false) || (right.falsy ?? false) } : undefined;
+      return left && right && left.envelope.length === 0 && right.envelope.length === 0 ? { envelope: [], falsy: (left.falsy ?? false) || (right.falsy ?? false), empty: right.empty } : undefined;
     }
     if (ts.isObjectLiteralExpression(e)) {
+      const parts: Shape[] = [];
       const keys = e.properties.flatMap((p) => {
         const value = ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : undefined;
         const shape = value && this.shapeOf(value, frame);
-        return shape && shape.envelope.length === 0 && !shape.falsy && p.name && staticKey(p.name) !== undefined ? [staticKey(p.name)!] : [];
+        if (!shape || shape.envelope.length > 0 || shape.falsy || !p.name || staticKey(p.name) === undefined) return [];
+        parts.push(shape);
+        return [staticKey(p.name)!];
       });
-      return keys.length > 0 && !e.properties.some((p) => ts.isSpreadAssignment(p)) ? { envelope: [keys.join("|")] } : undefined;
+      return keys.length > 0 && !e.properties.some((p) => ts.isSpreadAssignment(p)) ? { envelope: [keys.join("|")], empty: sameEmpty(parts) } : undefined;
     }
-    if (frame.values.some((v) => !v.falsy && nullishWhenAbsent(v.node) && readsValue(e, v.node))) return NULL_WHEN_ABSENT;
+    const value = frame.values.find((v) => !v.falsy && nullishWhenAbsent(v.node) && readsValue(e, v.node));
+    if (value) return { envelope: [], empty: emptyRead(e, value) };
     return this.holds(frame, e, presence) ? { envelope: [], falsy: true } : undefined;
   }
 
   private holds(frame: ClaimsFrame, x: ts.Expression, test: (cond: ts.Expression, v: ts.Node) => boolean): boolean {
-    return frame.values.some((v) => asFalsy(v, () => test(x, v.node)));
+    return frame.values.some((v) => judging(v, () => test(x, v.node)));
   }
 
   // The denials in a frame, with the value each acts on: an if, a `||` or `??` before a stop, a `?:`, an assertion, a
   // `switch` whose default stops, a member read that throws, and a call that denies.
   private denialsOn(frame: ClaimsFrame, v: ClaimsValue): ts.Node[] {
-    const on = asFalsy(v, () => denialOn(v.node, this.stops));
+    const on = judging(v, () => denialOn(v.node, this.stops));
     // A function of the code named like an assertion (`ok(claims)`) is judged by its body (handedOn).
     const d = on && ts.isCallExpression(on) && !this.stops(on) && this.calledFunction(on) ? undefined : on;
     const t = v.falsy ? undefined : throwsWhenEmpty(v.node);
@@ -3168,19 +3228,19 @@ class ClaimsDenials {
 
   private swallowedAt(call: ts.CallExpression): boolean {
     for (let u: ts.Node = skipParensUp(call); ts.isPropertyAccessExpression(u.parent) && ts.isCallExpression(u.parent.parent); u = skipParensUp(u.parent.parent)) {
-      if (u.parent.name.text === "catch" && !this.stopsOn(u.parent.parent)) return true;
+      if (u.parent.name.text === "catch" && !u.parent.parent.arguments.every((a) => this.stopsOn(a))) return true;
     }
     return false;
   }
 
-  private guardedIn(frame: ClaimsFrame, at: ts.Node, inside: (d: ts.Node) => boolean): boolean {
+  private guardedIn(frame: ClaimsFrame, at: ts.Node, inside: (d: ts.Node) => boolean, chained = false): boolean {
     const fn = frame.fn;
     // A promise handed back is the caller's to wait for.
-    if (frame.sites.some((s) => s.returns === undefined && !this.swallowedAt(s.call) && ((ts.isReturnStatement(at) && at === settledExpr(s.call).parent) || at === settledExpr(s.call)))) return true;
+    if (!chained && frame.sites.some((s) => s.returns === undefined && !this.swallowedAt(s.call) && ((ts.isReturnStatement(at) && at === settledExpr(s.call).parent) || at === settledExpr(s.call)))) return true;
     if (this.checkedAt(frame).some((n) => runsBefore(n, at, fn, false, true) || inside(n))) return true;
     return frame.values.some((v) =>
-      asFalsy(v, () => runsBefore(v.node, at, fn, true)) ||
-      this.denialsOn(frame, v).some((d) => runsBefore(d, at, fn) || inside(d) || asFalsy(v, () => inPassingArm(d, v.node, at, this.stops)) || (ts.isSwitchStatement(d) && encloses(d.caseBlock, at))) ||
+      judging(v, () => runsBefore(v.node, at, fn, true)) ||
+      this.denialsOn(frame, v).some((d) => runsBefore(d, at, fn) || inside(d) || judging(v, () => inPassingArm(d, v.node, at, this.stops)) || (ts.isSwitchStatement(d) && encloses(d.caseBlock, at))) ||
       (!v.falsy && inPresentCase(v.node, at, this.stops)));
   }
 
@@ -3205,6 +3265,18 @@ const isClaimsRead = (call: ts.CallExpression): boolean => {
 
 const checkSiteOf = (s: ClaimsSite): CheckSite => ({ call: s.call, name: calleeName(s.call), reads: s.returns !== undefined, async: s.async, envelope: s.returns?.envelope ?? [], session: true });
 
+// 324-S8-2: the first call of the promise chain `at` is an argument of, when what runs there may run for the very
+// caller the chain rejects: an argument of `finally` or `catch`, or the second one of `then`.
+function chainHeadOf(at: ts.Node): ts.Node | undefined {
+  let head: ts.Node | undefined;
+  for (let c = at, p = at.parent; p && !isStatementList(p) && !ts.isFunctionLike(p); c = p, p = p.parent) {
+    if (!isPromiseStep(p) || p.expression === c || (p.expression.name.text === "then" && p.arguments[0] === c)) continue;
+    head = p;
+    while (isPromiseStep(head)) head = stripParens(head.expression.expression);
+  }
+  return head;
+}
+
 // What is evaluated as part of `n` on every path, before a call `n` runs.
 const insideOf = (n: ts.Node) => (d: ts.Node) => d !== n && encloses(n, d) && unconditionalIn(d, n);
 
@@ -3220,39 +3292,79 @@ function returnsOf(fn: ts.Node): ts.ReturnStatement[] {
   return out;
 }
 
-// Runs `ask` with the value read as one whose empty form is false or "" (DERIVED), when it is.
-function asFalsy<T>(v: ClaimsValue, ask: () => T): T {
-  if (!v.falsy || DERIVED.has(v.node)) return ask();
-  DERIVED.set(v.node, "falsy");
+// Runs `ask` with what an absent caller leaves in the value known to the tests it reads: null or undefined
+// (claimsJudged), or false or "" (DERIVED).
+function judging<T>(v: ClaimsValue, ask: () => T): T {
+  const outer = claimsJudged;
+  const marked = v.falsy && !DERIVED.has(v.node);
+  claimsJudged = v;
+  if (marked) DERIVED.set(v.node, "falsy");
   const answer = ask();
-  DERIVED.delete(v.node);
+  if (marked) DERIVED.delete(v.node);
+  claimsJudged = outer;
   return answer;
 }
 
-// The reads of the object member `value`, or a read through it, is stored in (`const ctx = { claims: data?.claims }`).
-function storedIn(value: ts.Node, fn: ts.Node): ts.Node[] {
-  if (!nullishWhenAbsent(value)) return [];
-  let u: ts.Node = value;
+const sameEmpty = (shapes: readonly (Shape | undefined)[]): EmptyForm | undefined => (shapes.every((x) => x?.empty === shapes[0]?.empty) ? shapes[0]?.empty : undefined);
+
+// The property names from a pattern down to the name it binds; undefined where a default may stand in on the way.
+function pathTo(pattern: ts.BindingName, name: string): string[] | undefined {
+  if (ts.isIdentifier(pattern)) return pattern.text === name ? [] : undefined;
+  for (const el of pattern.elements) {
+    if (!ts.isBindingElement(el) || el.initializer || el.dotDotDotToken) continue;
+    const rest = pathTo(el.name, name);
+    const key = ts.isArrayBindingPattern(pattern) ? [] : [staticKey((el.propertyName ?? el.name) as ts.BindingName) ?? ""];
+    if (rest) return [...key, ...rest];
+  }
+  return undefined;
+}
+
+// Whether `fn` writes to a variable `name` after its declaration.
+const WRITTEN = new WeakMap<ts.Node, Set<string>>();
+function writtenAgain(name: string, fn: ts.Node): boolean {
+  const known = WRITTEN.get(fn);
+  if (known) return known.has(name);
+  const written = new Set<string>();
+  const names = (n: ts.Node): void => {
+    if (ts.isIdentifier(n)) written.add(n.text);
+    ts.forEachChild(n, names);
+  };
+  const visit = (n: ts.Node): void => {
+    if (isAssignment(n) && !ts.isPropertyAccessExpression(n.left) && !ts.isElementAccessExpression(n.left)) names(n.left);
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  WRITTEN.set(fn, written);
+  return written.has(name);
+}
+
+// The object member `value`, or a read through it, is stored in (`const ctx = { claims: data?.claims }`), with the
+// reads of it and what an absent caller leaves there.
+function storedIn(value: ClaimsValue, fn: ts.Node): { nodes: ts.Node[]; key: string; empty?: EmptyForm; holder: ts.VariableDeclaration } | undefined {
+  if (!nullishWhenAbsent(value.node)) return undefined;
+  let u: ts.Node = value.node;
+  let { empty } = value;
   for (;;) {
     const p = u.parent;
-    if (isCast(p) || ts.isAwaitExpression(p) || (ts.isPropertyAccessExpression(p) && p.expression === u)) u = p;
-    else if (ts.isBinaryExpression(p) && p.left === u && p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && NULLISH_EXPR(stripParens(p.right))) u = p;
-    else break;
+    if (ts.isPropertyAccessExpression(p) && p.expression === u) empty = "undefined";
+    else if (ts.isBinaryExpression(p) && p.left === u && p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && NULLISH_EXPR(stripParens(p.right))) empty = emptyOf(stripParens(p.right));
+    else if (!isCast(p) && !ts.isAwaitExpression(p)) break;
+    u = p;
   }
   const member = u.parent;
   const key = ts.isPropertyAssignment(member) && member.initializer === u ? staticKey(member.name) : ts.isShorthandPropertyAssignment(member) ? member.name.text : undefined;
   let object = member.parent;
-  if (key === undefined || !ts.isObjectLiteralExpression(object) || object.properties.at(-1) !== member && object.properties.some((p) => ts.isSpreadAssignment(p))) return [];
+  if (key === undefined || !ts.isObjectLiteralExpression(object) || object.properties.at(-1) !== member && object.properties.some((p) => ts.isSpreadAssignment(p))) return undefined;
   while (isCast(object.parent)) object = object.parent as typeof object;
   const d = object.parent;
-  if (!ts.isVariableDeclaration(d) || d.initializer !== object || !isConst(d)) return [];
+  if (!ts.isVariableDeclaration(d) || d.initializer !== object || !isConst(d)) return undefined;
   // A member that is written again, or an object something else may fill, no longer holds the claims for sure.
   const refilled = ts.isIdentifier(d.name) && identifierReads(fn, d.name.text).some((r) => {
     const m = r.parent;
     const to = (ts.isPropertyAccessExpression(m) || ts.isElementAccessExpression(m)) && m.expression === r ? m.parent : undefined;
     return (to !== undefined && isAssignment(to) && to.left === m) || (ts.isCallExpression(m) && m.expression.getText() === "Object.assign" && m.arguments[0] === r);
   });
-  return refilled ? [] : fromBinding(d, d.name, [key], fn, 1);
+  return refilled ? undefined : { nodes: fromBinding(d, d.name, [key], fn, 1), key, empty, holder: d };
 }
 
 // The `switch` on `v` an absent caller leaves by a clause that stops: no case names null or undefined, and what runs
