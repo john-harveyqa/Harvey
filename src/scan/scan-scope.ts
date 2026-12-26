@@ -21,10 +21,10 @@
 // real, clonable repo) must keep operating on the ORIGINAL directory — callers pass both.
 
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, type BigIntStats } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runClientGit } from "../client-git.js";
 import { runGuardCommand, type GuardCommandResult } from "../guard-mutation-process.js";
@@ -32,6 +32,8 @@ import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
+import { findEntriesNamed, isUnreadablePathError, readEntriesSafe, type SafeDirEntry } from "../fs-walk.js";
+import { linkedWorkspaceMembers, type WorkBudget } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
@@ -99,6 +101,176 @@ function isPathInTarget(path: string): boolean {
   return !path.startsWith("/") && !path.split("/").includes("..");
 }
 
+/** The rule the copy and the linked-member staging share for what of the target is in scope. */
+interface CopyRule {
+  /** The paths git lists; undefined for a target with no index. */
+  readonly tracked: ReadonlySet<string> | undefined;
+  /** The part of `include` that reads a path's own name, which applies only to a target with no index. */
+  readonly named: (path: string) => boolean;
+  readonly include: (path: string) => boolean;
+}
+
+/** A target-relative path and each folder above it, the root left out. */
+const prefixes = (path: string): string[] => path.split("/").map((_, index, parts) => parts.slice(0, index + 1).join("/"));
+
+// One budget for the whole search, however many folders declare members, in the units of workspace expansion (a folder
+// visit is 100). It covers about 2,000 member folders; past it nothing is staged and the links are named (364-S3-1).
+const LINKED_MEMBER_WORK = 5_000_000;
+const STEP_WORK = 100;
+
+// GitLab #3669: the copy holds nothing under node_modules, so a workspace member linked into it lost its manifest and the
+// dependency checks never read it. That one manifest is copied to the first path in scope that the declaration reaches the
+// member by, which is where a lockfile records it. Every folder of the copy that could declare members is asked, nested
+// roots too. Only declared paths are followed, a step at a time: folders under node_modules can link to each other, so
+// listing the paths that lead into them has no practical end (364-R2-1).
+function stageLinkedMemberManifests(
+  target: string, scratch: string, rule: CopyRule,
+  onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[], work: number,
+): void {
+  const budget: WorkBudget = { work };
+  const root = realpathSync.native(target);
+  const walk = (dir: string, names: string[]) => findEntriesNamed(dir, names, { skipFolders: ["node_modules", ".git"], keepGoing: true });
+  const resolved = (path: string): string | undefined => {
+    let real: string;
+    try {
+      real = realpathSync.native(join(root, path));
+    } catch {
+      return undefined;
+    }
+    const rel = relative(root, real);
+    return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? undefined : rel.split(sep).join("/");
+  };
+  const installed = (path: string): boolean => path.split("/").includes("node_modules");
+  // Each folder is listed once, with where each name sits in that listing.
+  const listings = new Map<string, { entries: readonly SafeDirEntry[]; byName: ReadonlyMap<string, number> }>();
+  const listed = (folder: string): { entries: readonly SafeDirEntry[]; byName: ReadonlyMap<string, number> } => {
+    let listing = listings.get(folder);
+    if (!listing) {
+      let entries: readonly SafeDirEntry[];
+      try {
+        entries = readEntriesSafe(join(root, folder)).entries;
+      } catch {
+        entries = [];
+      }
+      budget.work -= entries.length * STEP_WORK;
+      listings.set(folder, (listing = { entries, byName: new Map(entries.map((entry, position) => [entry.name, position])) }));
+    }
+    return listing;
+  };
+  // A link into node_modules is left out of the inventory for where it points, so only the folders above it are asked.
+  const dependencyLinks = walk(root, []).links.flatMap((link) => {
+    const real = resolved(link);
+    const inScope = (rule.tracked?.has(link) ?? true) && prefixes(link).every(rule.named) && prefixes(link).slice(0, -1).every(rule.include);
+    return real !== undefined && installed(real) && inScope ? [{ link, real }] : [];
+  });
+  if (dependencyLinks.length === 0) return;
+  const declarers = new Set([".", ...walk(scratch, ["package.json", "pnpm-workspace.yaml"]).found.map((path) => posix.dirname(path))]);
+  const declared = new Set<string>();
+  // The names the declared paths hold below each folder of theirs.
+  const declaredBelow = new Map<string, Set<string>>();
+  const unstaged = new Set<string>();
+  for (const declarer of declarers) {
+    if (budget.work <= 0) break;
+    for (const member of linkedWorkspaceMembers(join(root, declarer), budget)) {
+      const path = posix.join(declarer, member.path);
+      declared.add(path);
+      let above = "";
+      for (const name of path.split("/")) {
+        let names = declaredBelow.get(above);
+        if (!names) declaredBelow.set(above, (names = new Set()));
+        names.add(name);
+        above = posix.join(above, name);
+      }
+      unstaged.add(posix.join(declarer, member.dir));
+    }
+  }
+
+  // Each declared path is followed as folder listings spell it, one entry at a time, while its steps in the target are in
+  // scope. A path is met only from the folder above it, so there are no more steps than the declared paths have prefixes.
+  const steps: { path: string; at: string }[] = [{ path: "", at: "" }];
+  const members: { path: string; at: string }[] = [];
+  for (const step of steps) {
+    if (budget.work <= 0) break;
+    for (const name of declaredBelow.get(step.path) ?? []) {
+      budget.work -= STEP_WORK;
+      if (budget.work <= 0) break;
+      const { entries, byName } = listed(step.at);
+      // A declared name picks a position only, so the path is spelled from the listing.
+      const position = byName.get(name);
+      if (position === undefined) continue;
+      const entry = entries[position]!;
+      const path = posix.join(step.path, entry.name);
+      if (!rule.named(path)) continue;
+      const here = posix.join(step.at, entry.name);
+      const at = entry.isLink ? resolved(here) : here;
+      if (at === undefined) continue;
+      if (!installed(step.at)) {
+        // The scope tests read every folder above the path, so a deeper one costs more.
+        budget.work -= STEP_WORK * here.split("/").length;
+        const linkInScope = (): boolean => (rule.tracked?.has(here) ?? true)
+          && (installed(at) ? prefixes(here).slice(0, -1).every(rule.include) : rule.include(here));
+        if (!(entry.isLink ? linkInScope() : rule.include(here))) continue;
+      }
+      steps.push({ path, at });
+      if (declared.has(path)) members.push({ path, at });
+    }
+  }
+  if (budget.work > 0) {
+    for (const { path, at } of members.sort((a, b) => (a.path < b.path ? -1 : 1))) {
+      if (unstaged.delete(at)) stageManifest(root, scratch, `${path}/package.json`, rule, onUnreadable, refused);
+    }
+  }
+
+  const unassessed = (link: string): UnassessedAlias => ({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
+  // A search that stopped does not know what it missed, so every link in scope that gave no manifest is named.
+  if (budget.incomplete || budget.work <= 0) {
+    for (const { link } of dependencyLinks) {
+      if (!existsSync(join(scratch, link, "package.json"))) refused.push(unassessed(link));
+    }
+    return;
+  }
+
+  // A member left over that an in-scope link reaches, at once or through a link inside it, is named at that link.
+  const linksInside = new Map<string, ReadonlySet<string>>();
+  for (const { link, real } of dependencyLinks) {
+    if (unstaged.size === 0) return;
+    let inner = linksInside.get(real);
+    if (!inner) {
+      linksInside.set(real, (inner = new Set(listed(real).entries.flatMap((entry) => (entry.isLink ? (resolved(posix.join(real, entry.name)) ?? []) : [])))));
+    }
+    const left = [...unstaged].filter((dir) => dir === real || dir.startsWith(`${real}/`) || inner.has(dir));
+    if (left.length === 0) continue;
+    for (const dir of left) unstaged.delete(dir);
+    refused.push(unassessed(link));
+  }
+}
+
+function stageManifest(
+  root: string, scratch: string, manifest: string, rule: CopyRule,
+  onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[],
+): void {
+  try {
+    const real = realpathSync.native(join(root, manifest));
+    const rel = relative(root, real).split(sep).join("/");
+    const inside = rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
+    // A package.json installed under node_modules, or a file the copy would take on its own. Anything else a manifest
+    // links to, an ignored .env for one, stays out of the copy and so out of the report.
+    const installedManifest = basename(rel) === "package.json" && rel.split("/").includes("node_modules");
+    const selected = (rule.tracked?.has(rel) ?? true) && prefixes(rel).every(rule.include);
+    if (!inside || !(installedManifest || selected)) {
+      refused.push({ path: manifest, reason: `Source alias ${manifest} resolves outside the selected source tree; its external population is not assessed` });
+    } else if (!lstatSync(real).isFile()) {
+      refused.push({ path: manifest, reason: "not a regular file (a FIFO, socket or device)", kind: "special-file" });
+    } else if (!existsSync(join(scratch, manifest))) {
+      mkdirSync(dirname(join(scratch, manifest)), { recursive: true });
+      copyFileSync(real, join(scratch, manifest));
+    }
+  } catch (error) {
+    if (!onUnreadable || !isUnreadablePathError(error)) throw error;
+    onUnreadable(manifest);
+  }
+}
+
 // Builds the scratch copy and returns it plus a cleanup callback. Callers MUST call cleanup()
 // (e.g. in a finally block) once scanning is done. An unreadable file aborts the copy unless the caller passes
 // `skipUnreadable`: only a caller that carries `unreadablePaths` to a client-visible row may turn it on (#1800),
@@ -107,7 +279,7 @@ function isPathInTarget(path: string): boolean {
 // caller that carries `wideDirectories` to a client-visible row may pass (GitLab #1440, 39-R1-1).
 export function resolveScanScope(
   dir: string,
-  options: { readonly skipUnreadable?: boolean; readonly leaveOutWideDirectories?: boolean } = {},
+  options: { readonly skipUnreadable?: boolean; readonly leaveOutWideDirectories?: boolean; readonly linkedMemberWork?: number } = {},
 ): ScanScope {
   const scratch = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
   const inventory = productSourceInventoryForTarget(dir);
@@ -121,10 +293,13 @@ export function resolveScanScope(
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
     tracked = state.workTree ? trackedFiles(dir) : undefined;
-    copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
-      && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, options.skipUnreadable ? (path) => unreadablePaths.push(path) : undefined,
+    const onUnreadable = options.skipUnreadable ? (path: string) => { unreadablePaths.push(path); } : undefined;
+    const named = (path: string): boolean => tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path));
+    const rule: CopyRule = { tracked: tracked && new Set(tracked), named, include: (path) => !inventory.excludedDirectoryFor(path) && named(path) };
+    copyFilteredSourceTree(dir, scratch, rule.include, tracked, onUnreadable,
       (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),
       options.leaveOutWideDirectories ? (path, reason) => wideDirectories.push({ path, reason }) : undefined);
+    stageLinkedMemberManifests(dir, scratch, rule, onUnreadable, specialFiles, options.linkedMemberWork ?? LINKED_MEMBER_WORK);
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;
