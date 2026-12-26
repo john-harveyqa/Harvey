@@ -1273,7 +1273,7 @@ describe("source text in the finding text of producers outside src/detectors and
     const listed = listedRowsWhere((row) => row.startsWith(`${path}#`));
     const listedRows = new Set(Object.values(listed).flat());
     const found = Object.fromEntries(analysis.rows());
-    expect([...new Set(Object.values(found).flat())].filter((row) => !listedRows.has(row)).sort(), "source text in the finding text of a producer outside src/detectors and src/scan: print it through the shared step, or have the row reviewed and listed with its reason").toEqual([]);
+    expect([...new Set(Object.values(found).flat())].filter((row) => !listedRows.has(row)).sort(), `source text in the finding text of ${path}, a producer outside src/detectors and src/scan: print it through the shared step, or have the row reviewed and listed with its reason`).toEqual([]);
     expect(found).toEqual(listed);
   });
 });
