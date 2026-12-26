@@ -222,7 +222,10 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
   detector({
     id: "job-tenant-scope", order: 270, module: "M1", implementation: { file: "src/scan/job-tenant-scope.ts", exportName: "detectJobTenantScopeFindings" }, findingIds: ["AUTH-job-tenant-scope-*", "M1-JOBPATH-00"], taxonomies: ["Service-role query in a background-job path with no tenant predicate", "Coverage — background-job directories outside the job-tenant-scope path convention"],
     applicableFiles: { description: `background-job path files admitted by jobTenantScopeScannedFiles: ${QUERY_SCAN_PATH_RULE}`, select: (context) => jobTenantScopeScannedFiles(context.sourceFiles) },
-    invoke: (_context, selected) => detectJobTenantScopeFindings([...selected]),
+    // The selected files are what the query check examines. The detector gets the whole source
+    // inventory because its M1-JOBPATH-00 row names job files the selector leaves out: given the
+    // selected files alone it found none to name, and no audit carried the row (GitLab #3704).
+    invoke: (context) => detectJobTenantScopeFindings([...context.sourceFiles]),
   }),
   detector({
     id: "path-scope-disclosure", order: 280, module: "M1", implementation: { file: "src/scan/path-scope.ts", exportName: "pathScopeNotAssessedRows" }, findingIds: ["M1-PATHSCOPE-*"], taxonomies: ["Coverage — *"],
