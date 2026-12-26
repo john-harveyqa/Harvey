@@ -1,11 +1,12 @@
-// Which text names a file path on a machine, and the client report's rule for document metadata (GitLab #3416). A leaf
-// module: the renderers load it, and src/sample-report.ts, which imports the renderer, reads its roots from here.
+// Which text names a file path on a machine, and the client report's rule for document metadata (GitLab #3416). The renderers load
+// it, so it imports only src/fs-walk.ts from src/, and src/sample-report.ts, which imports the renderer, reads its roots from here.
 
 import { createHash } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { statSafe } from "./fs-walk.js";
 
 /** The roots the public sample is refused for (src/sample-report.ts, layer 1). */
 export const MACHINE_ROOTS: readonly { name: string; pattern: RegExp }[] = [
@@ -216,7 +217,7 @@ const withheldSpan = (text: string, from: number, to: number): Span => ({
 interface Folder { path: string; tree: boolean; open?: boolean; account?: boolean; shallow?: boolean }
 
 const isFile = (path: string): boolean => {
-  try { return statSync(path, { throwIfNoEntry: false })?.isFile() === true; } catch { return false; }
+  try { return statSafe(path)?.isFile() === true; } catch { return false; }
 };
 
 /** `text` with each known folder written from its tree root, or replaced. */
@@ -227,6 +228,7 @@ function withoutFolders(text: string, folders: readonly Folder[], id: boolean, l
     let next = "";
     let copied = 0;
     let tokenStop = 0;
+    const files = new Map<string, boolean>();
     for (let at = out.indexOf(path); at !== -1; at = out.indexOf(path, at + 1)) {
       const after = at + path.length;
       if (at < copied || (!account && !startsAt(out, at)) || (!open && !endsAt(out, after))) continue;
@@ -236,7 +238,10 @@ function withoutFolders(text: string, folders: readonly Folder[], id: boolean, l
         // One scan per token, however often the root repeats in it; nothing longer than a path can be is read.
         if (after >= tokenStop) tokenStop = tokenEnd(out, at, after + 1);
         const rest = tokenStop - after > 1024 ? "" : out.slice(after + 1, tokenStop);
-        if (!rest || !(FILE_NAME.test(rest) || isFile(join(path, rest)))) continue;
+        if (!rest) continue;
+        // A repeated name asks the disk once.
+        if (!files.has(rest)) files.set(rest, FILE_NAME.test(rest) || isFile(join(path, rest)));
+        if (!files.get(rest)) continue;
       }
       const from = out.slice(Math.max(copied, at - "file://".length), at) === "file://" ? at - "file://".length : at;
       if (tree) {
