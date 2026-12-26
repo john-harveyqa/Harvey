@@ -27,13 +27,13 @@
     "M1-job-tenant-scope": {
       "kind": "finding-count",
       "counted": 0,
-      "total": 0,
+      "total": 1,
       "unitsExamined": 4,
       "measuredOn": "2026-12-25",
       "toolchain": {
         "notRecorded": "no-stability-record"
       },
-      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The job-tenant-scope detector read 4 files and reported 0. None of those files contains a Supabase `.from(...)` query, the only query shape this detector reads, so 0 findings says nothing about how their own data access is scoped."
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The job-tenant-scope detector read 4 files and reported 0. None of those files contains a Supabase `.from(...)` query, the only query shape this detector reads, so 0 findings says nothing about how their own data access is scoped. GitLab #3704: RE-MEASURED 2026-12-26 the same way. The 1 Info row in `total` is its M1-JOBPATH-00 disclosure: 5 files in 5 directories import a background-job runtime outside the detector's path convention and were not read."
     },
     "M1-boundary": {
       "kind": "finding-count",
