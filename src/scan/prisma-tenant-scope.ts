@@ -245,6 +245,7 @@ interface Alias {
 }
 
 const MUTATING_METHODS = new Set(["push", "unshift", "splice", "fill", "copyWithin", "sort", "reverse"]);
+const COLLECTION_WRITE = /^(?:set|add|delete|clear)$/;
 const OBJECT_WRITERS = new Set(["Object.assign", "Object.defineProperty", "Object.defineProperties", "Object.setPrototypeOf", "Reflect.set", "Reflect.defineProperty", "Reflect.deleteProperty", "Reflect.setPrototypeOf"]);
 // Recursion through bindings deeper than this leaves the walk undecided, and an undecided walk
 // reports: writesKeep is false and requestData is true (a refusal; no measured code comes near it).
@@ -1146,6 +1147,7 @@ function lookupValue(call: ts.CallExpression, isObject: (e: ts.Expression) => bo
 const FILTER_STEP = /^(?:select|selectDistinct|selectDistinctOn|selectFrom|selectAll|from|where|andWhere|(?:left|inner|right|full|outer)?Join(?:AndSelect)?|limit|take|orderBy|addOrderBy|groupBy|execute|createQueryBuilder|getRepository|getOne|getCount|getMany|\$dynamic)$/i;
 const NOT_A_FILTER = /^(?:OR|NOT|not|notIn|in|none|every|isNot|lt|lte|gt|gte|contains|startsWith|endsWith|search|mode|\$(?!eq$|and$).*)$/;
 const CALLER_ID = /(?:id|sub|email)$/i;
+const OWN_ID = /^(?:id|sub|email|userId)$/;
 // `.lean()` and `.exec()` (Mongoose) keep the lookup's answer.
 const SAME_ROW_STEP = /^(?:lean|exec)$/;
 const TRANSACTION = /^\$?transaction$/;
@@ -1226,6 +1228,9 @@ function compares(op: ts.SyntaxKind, a: unknown, b: unknown): boolean {
 // catches, before `next` runs and before any `return`. A condition says nothing about a caller it does not
 // deny, so a request flag that skips the check, by a nested or an enclosing `if` or an early return,
 // leaves the row reported. The administrator flag is set aside here as in one condition.
+// Any other `if` than one whose own branch throws (`if (member) return next(); throw …`) is held to a
+// stricter reading (374-R1-1, 374-S1-1), `cautious` below: only a lookup's filter counts, only the caller's
+// own data is compared with the key, no helper is followed, and the body writes to nothing.
 function membershipProof(fn: ts.FunctionLikeDeclaration): Proof {
   return reader(fn, false).throwing();
 }
@@ -1324,7 +1329,15 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
       else if (ts.isSpreadAssignment(p)) rewrite(p.expression);
     }
   };
+  // Whether the body writes to anything after declaring it, a list changed in place included.
+  let writes = false;
   const visitWrites = (n: ts.Node): void => {
+    writes ||=
+      (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind)) ||
+      ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) ||
+      ts.isDeleteExpression(n) ||
+      ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) ||
+      (ts.isCallExpression(n) && (OBJECT_WRITERS.has(calleeName(n.expression) ?? "") || ts.isElementAccessExpression(unwrap(n.expression)) || accessChain(n.expression).members.some((m) => MUTATING_METHODS.has(m) || COLLECTION_WRITE.test(m))));
     if (ts.isVariableDeclaration(n)) {
       const block = (ts.getCombinedNodeFlags(n) & ts.NodeFlags.BlockScoped) !== 0;
       let scope: ts.Node = n.parent;
@@ -1417,7 +1430,8 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
   // The server's context: the middleware's own `ctx` (`{ ctx }` of its parameter, `opts.ctx`, or a const
   // named ctx that holds it). A `ctx` member of anything else, the request's input included, is not
   // (346-S1-2). A const named ctx built by a call or an object counts unless the request's input is in it.
-  const isCtx = (e0: ts.Expression, depth = 0): boolean => {
+  const isCtx = (e: ts.Expression, depth = 0): boolean => (cautious ? isServerCtx(e) : namesCtx(e, depth));
+  const namesCtx = (e0: ts.Expression, depth = 0): boolean => {
     const e = unwrap(e0);
     const own = (x0: ts.Expression): boolean => {
       const x = unwrap(x0);
@@ -1430,7 +1444,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     if (e.text !== "ctx" || renamed.has(e.text)) return false;
     if (!b) return true;
     const init = unwrap(b.init);
-    return ts.isIdentifier(init) || ts.isPropertyAccessExpression(init) ? isCtx(init, depth + 1) : !mentionsInput(init);
+    return ts.isIdentifier(init) || ts.isPropertyAccessExpression(init) ? namesCtx(init, depth + 1) : !mentionsInput(init);
   };
   const mentionsInput = (n: ts.Node): boolean => ((ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) && isInput(n)) || ts.forEachChild(n, mentionsInput) === true;
   const isIdentity = (n: ts.Node): boolean => {
@@ -1569,7 +1583,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     const e = unwrap(e0);
     if (depth > 6) return undefined;
     if (ts.isCallExpression(e) && e.arguments.length === 0 && ts.isPropertyAccessExpression(e.expression) && STRING_NORMALISER.test(e.expression.name.text)) return callerPart(e.expression.expression, depth + 1) === "id" ? "id" : undefined;
-    const member = (of: ts.Expression, name: string): "id" | "object" | undefined => ((IDENTITY_MEMBER.test(name) && isCtx(of)) || callerPart(of, depth + 1) === "object" ? (CALLER_ID.test(name) ? "id" : "object") : undefined);
+    const member = (of: ts.Expression, name: string): "id" | "object" | undefined => (cautious && !IDENTITY_MEMBER.test(name) && !OWN_ID.test(name) ? undefined : (IDENTITY_MEMBER.test(name) && isCtx(of)) || callerPart(of, depth + 1) === "object" ? (CALLER_ID.test(name) ? "id" : "object") : undefined);
     if (ts.isPropertyAccessExpression(e)) return member(e.expression, e.name.text);
     const b = ts.isIdentifier(e) && !shadowed(e) ? inits.get(e.text) : undefined;
     return b ? (b.prop === undefined ? callerPart(b.init, depth + 1) : member(b.init, b.prop)) : undefined;
@@ -1727,6 +1741,10 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     const eq = ret && unwrap(ret);
     if (!eq || !ts.isBinaryExpression(eq) || !EQUALITY_OPS.has(eq.operatorToken.kind)) return 0;
     if (inputKey(eq.left) === undefined && inputKey(eq.right) === undefined) return 0;
+    if (cautious) {
+      const { root } = accessChain(inputKey(eq.left) === undefined ? eq.left : eq.right);
+      if (f.parameters.length !== 1 || f.parameters[0]!.initializer || !ts.isIdentifier(root) || rebinder(root) !== f) return 0;
+    }
     const positive = eq.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || eq.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken;
     if (method === "every") return positive ? 0 : -1;
     return positive ? 1 : 0;
@@ -1740,6 +1758,50 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     const r = judge();
     strict = was;
     return r;
+  };
+  // Set, with `strict`, while an `if` is judged whose own branch does not throw. It credits nothing unless
+  // the body is `steady`: each name is declared once, is read where it is declared, and nothing is written to.
+  let cautious = false;
+  const isSteady = (): boolean => {
+    const within = (id: ts.Identifier): boolean => {
+      const scope = visibleIn.get(id.text);
+      if (!scope || shadowed(id)) return true;
+      for (let p: ts.Node = id; p !== fn; p = p.parent) if (p === scope) return true;
+      return scope === fn;
+    };
+    const visible = (n: ts.Node): boolean => (!ts.isIdentifier(n) || !isReference(n) || within(n)) && ts.forEachChild(n, (c) => !visible(c)) !== true;
+    const plainInput = fn.parameters.every((p) => !ts.isObjectBindingPattern(p.name) || p.name.elements.every((el) => !bindsInput(el.name) || (ts.isIdentifier(el.name) && !el.propertyName && !el.initializer)));
+    return !writes && rewritten.size === 0 && [...declared].every(([name, times]) => times === 1 && !parameterNames.has(name)) && plainInput && visible(body);
+  };
+  const bindsInput = (b: ts.BindingName): boolean => (ts.isIdentifier(b) ? INPUT_NAME.test(b.text) : b.elements.some((el) => !ts.isOmittedExpression(el) && bindsInput(el.name)));
+  let steady: boolean | undefined;
+  const cautiously = (judge: () => Proof): Proof => {
+    if (!(steady ??= isSteady())) return NOTHING;
+    cautious = true;
+    const r = strictly(judge);
+    cautious = false;
+    return r;
+  };
+  // Data of the caller's own session and nothing else: a member of it, `?? []`, or a list step whose
+  // callback reads only its own parameters.
+  const callersOwn = (e0: ts.Expression, depth = 0): boolean => {
+    const e = unwrap(e0);
+    if (depth > 12) return false;
+    if (isIdentity(e)) return true;
+    if (ts.isPropertyAccessExpression(e)) return callersOwn(e.expression, depth + 1);
+    if (ts.isIdentifier(e)) {
+      const b = shadowed(e) ? undefined : inits.get(e.text);
+      return b != null && callersOwn(b.init, depth + 1);
+    }
+    if (ts.isBinaryExpression(e)) return (e.operatorToken.kind === K.QuestionQuestionToken || e.operatorToken.kind === K.BarBarToken) && isEmptyArray(e.right) && callersOwn(e.left, depth + 1);
+    const own = (n: ts.Node): boolean => (!ts.isIdentifier(n) || !isReference(n) || shadowed(n)) && ts.forEachChild(n, (c) => !own(c)) !== true;
+    return ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && /^(?:map|flatMap|filter|flat)$/.test(e.expression.name.text) && e.arguments.every(own) && callersOwn(e.expression.expression, depth + 1);
+  };
+  // One id is a string: `includes` on it matches any part of it.
+  const namesOneId = (e: ts.Expression, depth = 0): boolean => {
+    const { root, members } = accessChain(e);
+    const b = members.length === 0 && ts.isIdentifier(root) && depth < 12 ? inits.get(root.text) : undefined;
+    return CALLER_ID.test(members.at(-1) ?? (ts.isIdentifier(root) ? root.text : "")) || (b != null && namesOneId(b.init, depth + 1));
   };
   const ROW = { misses: [[null], [undefined]], hits: [{}] };
   const COUNT = { misses: [[0]], hits: [1, 2] };
@@ -1790,13 +1852,14 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     if (PREDICATE.test(method) && !(e.arguments[0] && objectOf(e.arguments[0]))) {
       const sign = predicateSign(method, e);
       if (sign === 0) return undefined;
-      const keys = helper ? readKeys(e, list) : readKeys(e);
+      const keys = helper ? readKeys(e, list) : cautious && !callersOwn(list) ? [] : readKeys(e);
       if (method === "filter") return made({ kind: "list", ...FOUND, keys, first: keys });
       if (method === "every") return made({ kind: "truthy", misses: [[true]], hits: [false], keys });
       return made(INDEX_READ.test(method) ? { kind: "index", misses: [[-1]], hits: [0, 1], keys } : { kind: "truthy", ...(method === "some" ? TRUTH : FOUND), keys });
     }
     if (LIST_READ.test(method) && e.arguments[0] && !objectOf(e.arguments[0])) {
-      const keys = readKeys(e, list);
+      const key = cautious && callersOwn(list) && !namesOneId(list) ? inputKey(e.arguments[0]) : undefined;
+      const keys = !cautious ? readKeys(e, list) : key === undefined ? [] : [key];
       if (keys.length > 0) return made(INDEX_READ.test(method) ? { kind: "index", misses: [[-1]], hits: [0, 1], keys } : { kind: "truthy", ...(method === "get" ? FOUND : TRUTH), keys });
     }
     const lookup = filteredLookup(e, method) ?? plainLookup(e, method);
@@ -1917,11 +1980,11 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
   const isServerCtx = (e0: ts.Expression, depth = 0): boolean => {
     const e = unwrap(e0);
     if (ctxRewritten || depth > 6) return false;
-    if (ts.isPropertyAccessExpression(e)) return isCtx(e) && isUntouched(e.expression);
+    if (ts.isPropertyAccessExpression(e)) return namesCtx(e) && isUntouched(e.expression);
     if (!ts.isIdentifier(e) || shadowed(e)) return false;
     if (!declared.has(e.text)) return e.text === "ctx" && ctxElement && !rewritten.has("ctx");
     const b = onlyBinding(e);
-    return b !== undefined && isCtx(e) && (b.prop !== undefined ? isUntouched(b.init) : isServerCtx(b.init, depth + 1));
+    return b !== undefined && namesCtx(e) && (b.prop !== undefined ? isUntouched(b.init) : isServerCtx(b.init, depth + 1));
   };
   const isCallerUser = (e0: ts.Expression, depth = 0): boolean => {
     const e = unwrap(e0);
@@ -1966,7 +2029,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
   const helperCall = (e0: ts.Expression, value: ReadValue | undefined, awaited0: boolean, depth = 0): Proof => {
     const e = unwrap(e0);
     const awaited = awaited0 || hasAwait(e0);
-    if (helper || depth > 6) return NOTHING;
+    if (helper || cautious || depth > 6) return NOTHING;
     if (ts.isIdentifier(e)) {
       const b = sourceOf(e);
       return b && !b.first ? helperCall(b.init, value, awaited || b.awaited, depth + 1) : NOTHING;
@@ -1994,7 +2057,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     const once = (at: ts.Node, awaits: boolean, judge: () => Proof): Proof => {
       const answers = named.get(at) ?? new Map<string, Proof>();
       named.set(at, answers);
-      const memo = `${ts.isIdentifier(e)} ${negated} ${awaits} ${strict}`; // a const's initializer is met as itself too
+      const memo = `${ts.isIdentifier(e)} ${negated} ${awaits} ${strict} ${cautious}`; // a const's initializer is met as itself too
       let r = answers.get(memo);
       if (r === undefined) {
         answers.set(memo, NOTHING); // a binding that reads itself
@@ -2048,7 +2111,8 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
         const [l, r] = [inputKey(left), inputKey(right)];
         if (helper) return l !== undefined && r !== undefined ? { keys: pairsOf([l, r]) } : NOTHING;
         const k = l ?? r;
-        return k !== undefined && readsCaller(l !== undefined ? right : left) ? { keys: [k] } : NOTHING;
+        const other = l !== undefined ? right : left;
+        return k !== undefined && (cautious ? callersOwn(other) : readsCaller(other)) ? { keys: [k] } : NOTHING;
       }
       if (isCoerced(left)) {
         const truth = asTruth(op, lit);
@@ -2070,7 +2134,8 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     return negated ? helperCall(e, undefined, awaited) : NOTHING;
   };
   // A condition denies when it is true for every value the read has for a non-member, and not for all it has.
-  const provenBy = (r: Read, denied: (v: unknown) => boolean): Proof => (r.misses.some((m) => m.every(denied)) && !r.hits.every(denied) ? { keys: r.keys } : NOTHING);
+  // Which client a lookup is made on is not known: either will do, or, when cautious, both must.
+  const provenBy = (r: Read, denied: (v: unknown) => boolean): Proof => ((cautious ? r.misses.every((m) => m.every(denied)) : r.misses.some((m) => m.every(denied))) && !r.hits.every(denied) ? { keys: r.keys } : NOTHING);
   // Whether `e` (with `negated`, `!e`) is false only for the platform's administrator, `&&` and `||` followed.
   const onlyAdminFails = (e0: ts.Expression, negated: boolean): boolean => {
     const e = unwrap(e0);
@@ -2080,10 +2145,12 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     const [l, r] = [onlyAdminFails(e.left, negated), onlyAdminFails(e.right, negated)];
     return (e.operatorToken.kind === K.BarBarToken) !== negated ? l || r : l && r;
   };
-  // The keys for which an `if` on `e` goes one way (`negated`: the other) for every caller who is not a member.
-  const goes = (e: ts.Expression, negated: boolean): Proof => {
-    const of = denies(e, negated);
-    if (helper) return of;
+  // The keys for which an `if` on `e` goes one way (`negated`: the other) for every caller who is not a
+  // member. `deny`: it goes into a branch that throws, the one spelling read before GitLab #3646; any other
+  // is read cautiously.
+  const goes = (e: ts.Expression, negated: boolean, deny: boolean): Proof => {
+    if (helper) return denies(e, negated);
+    const of = deny ? denies(e, negated) : cautiously(() => denies(e, negated));
     return anyOf([isNothing(of) ? NOTHING : { check: `${e.getSourceFile().fileName}:${e.getStart()}`, of }, onlyAdminFails(e, negated) ? { admin: true, but: EVERY_KEY } : NOTHING]);
   };
   // The names that stand for the middleware's `next`, or for a function of the body that runs it.
@@ -2137,7 +2204,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     }
     if (ts.isBlock(s)) return sequence(s.statements);
     if (ts.isIfStatement(s)) {
-      const [skipped, taken] = [goes(s.expression, true), goes(s.expression, false)];
+      const [skipped, taken] = [goes(s.expression, true, false), goes(s.expression, false, holdsNode(s.thenStatement, ts.isThrowStatement))];
       const [then, other] = [outcome(s.thenStatement), s.elseStatement ? outcome(s.elseStatement) : RUNS_ON];
       const refused = !helper && runsNext(s.expression) ? NOTHING : allOf([anyOf([skipped, then.refused]), anyOf([taken, other.refused])]);
       return { refused, ends: allOf([anyOf([skipped, then.ends]), anyOf([taken, other.ends])]) };
