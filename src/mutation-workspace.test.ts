@@ -338,7 +338,7 @@ writeFileSync(process.argv[process.argv.indexOf("--out") + 1], JSON.stringify({ 
     copied.then = (copy) => { mkdirSync(join(copy, "node_modules")); symlinkSync(elsewhere, join(copy, "node_modules", "@scope")); };
     const reason = run(root);
     expect(readNamesSafe(elsewhere)).toEqual([]);
-    expect(reason).toBe("Installed package's folder in the isolated copy is not inside it: node_modules/%40scope/dep");
+    expect(reason).toBe("Installed package's folder in the isolated copy is not inside it: node_modules/@scope/dep");
   });
 
   // The path-length limit this needs is macOS's (1024 bytes); Linux resolves the same chain.
