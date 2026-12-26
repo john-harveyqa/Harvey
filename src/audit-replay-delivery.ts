@@ -7,7 +7,7 @@ import { assembleEngagementDocument, recordedWithDerivedStatuses } from "./audit
 import { replayAuditBundle, type AuditEvidenceReconciliation } from "./audit-replay.js";
 import { assertAuditComplete } from "./audit-coverage.js";
 import { baselineLedger, conservationLedger, formatLedger } from "./conservation-ledger.js";
-import { withheldNotice, withholdReportMachinePaths } from "./machine-paths.js";
+import { RUN_PATH_PASS, withheldNotice, withholdReportMachinePaths, withholdRunMachinePaths } from "./machine-paths.js";
 import { applyBaseline, auditTargetId } from "./audit-diff.js";
 import { pathSpellings, relativizeRunPathsDeep } from "./terminal-text.js";
 import { enrichFindingsCwe } from "./cwe-map.js";
@@ -139,13 +139,14 @@ export async function deliverAuditReplay(options: {
     const check = effectivenessLedger(replay.effectiveness, carried.state === "delivered" ? carried : null);
     if (!check.ok || carried.state !== replay.effectiveness.state) throw new Error(`Replay effectiveness ledger failed: ${check.errors.join("; ") || "the section changed state"}`);
   }
+  doc = { ...withholdRunMachinePaths(doc, { treeRoots: targetPaths }).document, machinePathPass: RUN_PATH_PASS };
   const valid = validateFindings(doc, validationContext);
   if (!valid.ok) throw new Error(`Replayed document is invalid: ${valid.errors.join("; ")}`);
   const outputs: [string | undefined, unknown][] = [
-    [options.findingsOut, doc], [options.coverageOut, recordedWithDerivedStatuses(forClient(result.recorded), doc.coverage!)],
+    [options.findingsOut, doc], [options.coverageOut, withholdRunMachinePaths(recordedWithDerivedStatuses(forClient(result.recorded), doc.coverage!), { treeRoots: targetPaths }).document],
     [options.sarifOut, toSarif(doc.findings, { coverage: doc.coverage ?? [] }, { baseUri: options.target, auditContext: doc.auditContext, baseline: doc.baseline, conservation: doc.conservation, readiness: doc.readiness, builtBundle: doc.builtBundle, validationContext, readinessDiff: doc.readinessDiff })],
     [options.sbomOut, replay.sbom],
-    [options.conservationOut, { ...doc.conservation, findingOwners: evidence.findingOwners, currentReceipts: evidence.current.map((receipt) => receipt.id), history: evidence.history.map((row) => ({ receipt: row.receipt.id, supersededBy: row.supersededBy, reason: row.reason })) }],
+    [options.conservationOut, withholdRunMachinePaths({ ...doc.conservation, findingOwners: evidence.findingOwners, currentReceipts: evidence.current.map((receipt) => receipt.id), history: evidence.history.map((row) => ({ receipt: row.receipt.id, supersededBy: row.supersededBy, reason: row.reason })) }, { treeRoots: targetPaths }).document],
   ];
   const requested = [...outputs.flatMap(([path]) => path ? [path] : []), ...[options.htmlOut, options.pdfOut].filter((path): path is string => Boolean(path))];
   if (!requested.length) throw new Error("Assembly requires at least one requested export");

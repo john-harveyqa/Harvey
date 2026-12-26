@@ -148,7 +148,7 @@ import { resolveAuditedFolder } from "../scan/common.js";
 import { gitRefusalOf } from "../scan/git-probe.js";
 import { isGitRepoRoot } from "../scan/secrets.js";
 import { enrichFindingsCwe } from "../cwe-map.js";
-import { withheldNotice, withholdReportMachinePaths } from "../machine-paths.js";
+import { RUN_PATH_PASS, withholdRunMachinePaths } from "../machine-paths.js";
 import { toSarif } from "../sarif.js";
 import { buildSbom } from "../sbom.js";
 import { loadValidatedSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
@@ -745,7 +745,7 @@ console.log(formatAuditCoverage(report));
 // the ATC engagement, silently un-prioritizing the semantic review).
 console.log(`\n${formatExecutionPlan(buildExecutionPlan(env))}`);
 if (outPath) {
-  if (writeRequestedArtifact("--out", outPath, JSON.stringify(recordedWithDerivedStatuses(recorded, derivedCoverage), null, 2))) {
+  if (writeRequestedArtifact("--out", outPath, JSON.stringify(withholdRunMachinePaths(recordedWithDerivedStatuses(recorded, derivedCoverage), { treeRoots: [resolve(targetDir)] }).document, null, 2))) {
     console.log(`\nDerived coverage ledger → ${outPath}`);
   }
 }
@@ -850,6 +850,11 @@ if (findingsOut || sarifOut) {
   else console.error(`\n⚠ EFFECTIVENESS WITHHELD — ${producedEffectiveness.reasonCode}: the report states "not assessed" for all ten modules in its effectiveness section. ${producedEffectiveness.reason}`);
   console.log(`Effectiveness of the detectors that produced this report, per module and tier (answer-key rates, never a detector count):\n${formatEffectivenessSummary(producedEffectiveness).map((line) => `  ${line}`).join("\n")}`);
 
+  // GitLab #3536: this run knows its machine, so its folders leave the document here, before it is validated or written.
+  const cleaned = withholdRunMachinePaths(doc, { treeRoots: [resolve(targetDir)] });
+  doc = { ...cleaned.document, machinePathPass: RUN_PATH_PASS };
+  if (cleaned.withheld.length) console.error(`⚠ MACHINE FOLDERS of this run replaced in ${cleaned.withheld.length} field(s) of the findings document and SARIF: ${cleaned.withheld.slice(0, 10).join(", ")}${cleaned.withheld.length > 10 ? ", …" : ""}`);
+
   // An assembled document that fails the report schema is not a deliverable in ANY format, so this
   // stops both exports — a SARIF built from a set that could not be validated would carry the same
   // defect with none of the noise.
@@ -876,8 +881,6 @@ if (findingsOut || sarifOut) {
     else console.error("⚠ no M8 test-quality table in this deliverable — the mutation tier produced no measurement this run; the M8 coverage row states why (#1045).");
     if (!metaPath) console.error("⚠ no --meta given: the deliverable carries a PLACEHOLDER meta — fill client/health/headline/scope before rendering the report.");
   }
-  const { withheld } = withholdReportMachinePaths(doc, { treeRoots: [resolve(targetDir)] });
-  if (withheld.length) console.error(`⚠ WITHHELD from client exports and reports: ${withheldNotice(withheld)}`);
   exportFindings = doc.findings;
   exportDocument = doc;
 }

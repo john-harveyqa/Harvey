@@ -4,7 +4,7 @@ import { diffReadiness } from "./audit-diff.js";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { assembleHandoff } from "./fix/handoff.js";
 import { summaryFigures } from "./investor-summary.js";
-import { machinePathRefusals, WITHHELD_PATH, withholdReportMachinePaths } from "./machine-paths.js";
+import { machinePathRefusals, WITHHELD_META_TEXT, WITHHELD_PATH, withholdReportMachinePaths } from "./machine-paths.js";
 import { toSarif } from "./sarif.js";
 import { planTickets } from "./trackers/findings-to-tickets.js";
 import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
@@ -139,7 +139,6 @@ describe("a field Harvey does not edit is refused with its name", () => {
   const refused: Record<string, (document: FindingsDocument) => void> = {
     "legalTerms.text": (document) => { document.legalTerms = { text: sentence("terms"), approvedBy: "Counsel", approvedOn: "2026-01-01" } as never; },
     "legalTerms.approvedBy": (document) => { document.legalTerms = { text: "Terms.", approvedBy: PATH, approvedOn: "2026-01-01" } as never; },
-    "findings.0.id": (document) => { document.findings[0]!.id = PATH; },
   };
   for (const [field, plant] of Object.entries(refused)) {
     it(field, async () => {
@@ -175,17 +174,16 @@ describe("the client's own paths print as written", () => {
     }
   });
 
-  it("takes a whole spaced, quoted, Windows, encoded or temporary path", () => {
+  it("takes a whole quoted, Windows, encoded or temporary path, and the whole field where the end is in doubt", () => {
     const rows: [string, string][] = [
-      [`at /Users/${MARK} Surname/Code Projects/app/a.ts now`, `at ${WITHHELD_PATH} now`],
-      [`at /Users/${MARK} Surname`, `at ${WITHHELD_PATH}`],
-      [`open '/Users/${MARK}/My Files/it (2), x' failed`, `open '${WITHHELD_PATH}' failed`],
+      [`at /Users/${MARK} Surname/Code Projects/app/a.ts now`, WITHHELD_META_TEXT],
+      [`open '/Users/${MARK}/My Files/it (2), x.txt' failed`, `open '${WITHHELD_PATH}' failed`],
       [`in C:\\Users\\${MARK}\\AppData\\Local\\Temp\\a.log.`, `in ${WITHHELD_PATH}.`],
-      [`cloned to /home/${MARK}/work/app, then`, `cloned to ${WITHHELD_PATH}, then`],
+      [`cloned to /home/${MARK}/work/app.ts, then`, `cloned to ${WITHHELD_PATH}, then`],
       [`see file:///Users/${MARK}/a.ts:3:4`, `see ${WITHHELD_PATH}:3:4`],
       [`see /var/folders/ab/${MARK}/T/x and /tmp/harvey-${MARK}/y`, `see ${WITHHELD_PATH} and ${WITHHELD_PATH}`],
     ];
     for (const [input, output] of rows) expect(withholdReportMachinePaths({ note: input }).document.note).toBe(output);
-    for (const encoded of [`%2FUsers%2F${MARK}%2Fa`, `\\/Users\\/${MARK}\\/a`]) expect(withholdReportMachinePaths({ note: `x ${encoded}` }).document.note).not.toContain(MARK);
+    for (const encoded of [`%2FUsers%2F${MARK}%2Fa.ts`, `\\/Users\\/${MARK}\\/a.ts`]) expect(withholdReportMachinePaths({ note: `x ${encoded}` }).document.note).not.toContain(MARK);
   });
 });

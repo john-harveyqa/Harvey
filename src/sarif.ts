@@ -27,7 +27,7 @@
 // way to export without one is to state IN THE OUTPUT why there isn't one (`coverageAbsent`),
 // which becomes its own warning notification. There is no silent path.
 
-import { WITHHELD_PATH, withholdReportMachinePaths } from "./machine-paths.js";
+import { WITHHELD_META_TEXT, WITHHELD_PATH, withholdReportMachinePaths } from "./machine-paths.js";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createReadinessDisclosureV1, validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
@@ -409,7 +409,7 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
     }
 
     // A withheld location names no file a reader could open, so the result carries none.
-    const parsed = f.location.includes(WITHHELD_PATH) ? null : parseLocation(f.location);
+    const parsed = f.location.includes(WITHHELD_PATH) || f.location.includes(WITHHELD_META_TEXT) ? null : parseLocation(f.location);
     if (!parsed) nonFileLocations.push(f.location);
     // A backslash is a literal filename byte under the target-path identity contract (GitLab #1373);
     // rewriting it to "/" would alias `src/a\b.ts` onto `src/a/b.ts`. encodeURIComponent keeps it.

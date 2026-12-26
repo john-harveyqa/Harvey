@@ -114,6 +114,7 @@ export const DOCUMENT_BOUNDARY: readonly BoundaryRow[] = [
   row("legalTerms", "structured", "non-empty text", ["admission", "renderer", "json-export"]),
   row("meta", "structured", "META_STRING_FIELDS + confidential + overallHealth", ["admission", "assembly", "renderer", "json-export"]),
   row("populations", "structured", "reconciles with populationSummary", ["admission", "json-export"]),
+  row("machinePathPass", "closed", "RUN_PATH_PASS (GitLab #3536)", ["admission", "json-export"]),
   row("readiness", "structured", "validateReadinessDeliveryV1", ["admission", "renderer", "json-export"]),
   row("readinessDiff", "structured", "validateReadinessDiffV1", ["admission", "renderer", "json-export"]),
   row("residualScope", "structured", "residualScopeErrors", ["admission", "renderer", "json-export"]),

@@ -5,7 +5,7 @@ import { brokenSourceHoldsCredential, maskSourceTokens, sourcePartTokenLike, TOK
 import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
-import { machinePathRefusals } from "./machine-paths.js";
+import { machinePathRefusals, RUN_PATH_PASS } from "./machine-paths.js";
 import { residualScopeDisclosures, residualScopeErrors, type ResidualScopeInventory } from "./residual-scope.js";
 import { validateReadinessDiffV1 } from "./audit-diff.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
@@ -684,6 +684,8 @@ export interface FindingsDocument {
   builtBundle?: ReadinessBuiltBundleDocumentV1;
   readinessDiff?: import("./audit-diff.js").ReadinessDiff;
   auditContext?: AuditContext;
+  /** The run that assembled this replaced its own machine folders (src/machine-paths.ts). */
+  machinePathPass?: "exact-machine-folders/v1";
   identityMigrations?: IdentityMigration[];
   populations?: { total: number; counts: Record<FindingDisposition, number> };
   conservation?: ReturnType<typeof import("./conservation-ledger.js").conservationLedger>;
@@ -1542,6 +1544,7 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     if (decision.verdict === "refuse") errors.push(`${decision.path}: ${decision.reason}`);
   }
   errors.push(...machinePathRefusals(data));
+  if (data.machinePathPass !== undefined && data.machinePathPass !== RUN_PATH_PASS) errors.push(`machinePathPass: expected ${RUN_PATH_PASS}`);
   if (data.legalTerms !== undefined && (!isRecord(data.legalTerms) || typeof data.legalTerms.text !== "string" || data.legalTerms.text.trim() === "")) {
     errors.push("legalTerms.text: expected non-empty string — an empty terms block would render as approved-but-blank");
   }

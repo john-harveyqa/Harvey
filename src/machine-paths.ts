@@ -1,6 +1,12 @@
 // Which text names a file path on a machine, and the client report's rule for document metadata (GitLab #3416). A leaf
 // module: the renderers load it, and src/sample-report.ts, which imports the renderer, reads its roots from here.
 
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 /** The roots the public sample is refused for (src/sample-report.ts, layer 1). */
 export const MACHINE_ROOTS: readonly { name: string; pattern: RegExp }[] = [
   { name: "macOS user home", pattern: /\/Users\// },
@@ -101,101 +107,289 @@ export function withheldNotice(withheld: readonly string[]): string {
   return `${withheld.join(", ")} (reads as a machine file path). The findings JSON, the coverage ledger and findings.report.json still hold the original text; do not hand them on unchecked. ${generated ? "The run wrote the auditContext text. " : ""}Reword any field you wrote and render again.`;
 }
 
-// The policy for text outside `meta` and `auditContext` (GitLab #3536). It is in this one block:
-//   - approved legal terms and ids are never edited: admission refuses the document and names the field
-//     (machinePathRefusals);
-//   - the sealed records (readiness, its comparison's receipts, built-bundle evidence) are printed as recorded: their
-//     digests bind the exact text, and an executed readiness run records its working folders there;
-//   - quotes of the client's own source and lockfiles (SOURCE_QUOTES) are printed as read;
-//   - copies of the audit context in the comparison (AUDIT_CONTEXT_COPIES) follow the metadata rule, whole field;
-//   - every other string has the path alone replaced by WITHHELD_PATH, and is replaced whole if a path is still read in it.
-// What counts as a path here is narrower than in metadata: finding text quotes the client's code, where `/etc/passwd`,
-// `/tmp/upload`, a container's `/home/node/app` and a `/users/[id]` route are the client's own content.
+// The policy for text outside `meta` and `auditContext` (GitLab #3536). It is in this one block.
+// Two situations, kept apart because spelling alone does not tell a client route `/home/user/orders` from a folder:
+//   - a run knows its own machine, so it replaces exactly those folders, in any string, ids included
+//     (withholdRunMachinePaths). Nothing is guessed.
+//   - a stored document may come from another machine, so the report also reads paths by shape
+//     (withholdReportMachinePaths). A `/Users/<name>` or `/home/<name>` path counts only with file evidence after it.
+//     Where the end of a path is in doubt the whole field is withheld, so the loss shows.
+// A path inside a tree root the caller gives is written from that root. Approved legal terms are never edited: admission
+// refuses them (machinePathRefusals). The sealed records (readiness, its comparison's receipts, built-bundle evidence)
+// print as recorded, because their digests bind the text. Quoted client source (QUOTED_LEAVES) prints as read. Nothing
+// else refuses a document, so text from the audited repository does not stop an export.
 export const WITHHELD_PATH = "[machine path withheld]";
 
-const SOURCE_QUOTES = new Set(["sourceSnippet", "taintTrace", "dependencyRangeEvidence", "dependencyMetadataEvidence", "dependencyReviewQueue", "suggestedFix"]);
-const ID_KEYS = new Set(["id", "findingId", "findingIds", "sourceFindingIds"]);
+const QUOTED_LEAVES = /(?:^|\.)(?:suggestedFix\.diff|sourceSnippet\.lines\.\d+|taintTrace\.(?:source|sink|intermediates\.\d+)\.text)$/;
+const SEALED = /^(?:legalTerms|readiness|readinessDiff|builtBundle)(?:\.|$)/;
+const ID_KEY = /^id$|Ids?$/;
 const AUDIT_CONTEXT_COPIES = /^(?:baseline\.comparison\.limitations|baseline\.(?:resolved|unresolved)\.\d+\.baselineReason|findings\.\d+\.baselineReason)(?:\.|$)/;
 
-const NAME = "[\\p{L}\\p{N}_][^\\s\\\\/\\[\\]{}<>:*?\"'`|$#]*";
-const SEP = "[\\\\/]+";
-const SERVICE_HOMES = "node|app|appuser|nextjs|bun|deno|vscode|web|www-data|nonroot";
-const HOME_MARKER = "(?:\\.[\\w]|(?:Documents|Desktop|Downloads|Projects?|projects?|work|repos?|code|dev|git|src|workspace|tmp|clients?|audits?)(?![\\w-])|[^\\s/\"'`]*\\.(?:[cm]?[jt]sx?|json|ya?ml|toml|md|txt|log|sql|py|sh|env|lock)(?!\\w))";
-const PATH_STARTS = [
-  // A macOS or Windows account folder, with the mounts and URL schemes that lead into one.
-  `(?:(?:file|vscode(?:-insiders)?):\\/\\/(?:localhost|file)?)?(?:[A-Za-z]:${SEP}[Uu]sers|(?:\\/(?:mnt|cygdrive)\\/[a-z]|\\/host_mnt(?:\\/[a-z])?|\\/[a-z](?=\\/Users\\/)|\\/System\\/Volumes\\/Data|\\/Volumes\\/[^\\\\/\\n"'\`]+|\\/export)?${SEP}Users)${SEP}(?!Shared(?![\\w-]))${NAME}`,
-  "(?:file:\\/\\/)?\\/(?:private\\/)?var\\/folders(?=\\/)",
-  "(?:file:\\/\\/)?\\/private\\/(?:tmp|var)(?=\\/)",
-  // The accounts Harvey's own cloud sessions and runners use.
-  "(?:file:\\/\\/)?\\/home\\/(?:user|runner)(?=\\/)",
-  // Any other Linux account only where what follows reads as files: `/home/settings` is a route.
-  `(?:file:\\/\\/)?\\/home\\/(?!(?:${SERVICE_HOMES})(?![\\w.-]))${NAME}(?=(?:\\/[^\\s\\/"'\`]+)*?\\/${HOME_MARKER})`,
-  // Harvey's own temporary and checkout folders, which it names `harvey...`.
-  "\\/(?:tmp|root|workspace|builds|opt|srv)(?=(?:\\/[^\\s\\/\"'`]+)*?\\/\\.?[Hh]arvey)",
-];
-const BEFORE_PATH = "(?:(?<![\\p{L}\\p{N}.\\-@+)\\]}$%/\\\\])|(?<=(?:^|\\s)-{1,2}[A-Za-z]))";
-const operatorPathStart = (): RegExp => new RegExp(`${BEFORE_PATH}(?:${PATH_STARTS.join("|")})`, "gu");
-const MIGHT_NAME_ONE = /users|home|folders|private|harvey|%2f|%5c/i;
+/** Every way this machine writes an absolute folder; none for a relative one. */
+function folderSpellings(folder: string | undefined): string[] {
+  if (!folder || !isAbsolute(folder)) return [];
+  const forms = [folder, resolve(folder)];
+  try { forms.push(realpathSync.native(folder)); } catch { /* a folder that is gone has the spellings it was given */ }
+  for (const form of [...forms]) {
+    if (form.startsWith("/private/")) forms.push(form.slice("/private".length));
+    if (/^\/(?:var|tmp)(?:\/|$)/.test(form)) forms.push(`/private${form}`);
+    if (form.startsWith("/Users/")) forms.push(`/System/Volumes/Data${form}`);
+  }
+  return forms.map((form) => { let end = form.length; while (form[end - 1] === "/") end -= 1; return form.slice(0, end); });
+}
 
-/** Whether text outside the metadata names a folder of the machine that ran the audit. */
-const namesOperatorPath = (text: string): boolean => MIGHT_NAME_ONE.test(text) && operatorPathStart().test(forwardSlashes(text).replace(PLACEHOLDERS, "xx"));
+const HARVEY_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-const TOKEN = "[^\\s\"'`<>|]";
-const WORD = "[^\\s\"'`<>|\\\\/:]+";
-// A folder name with a space in it: a few words, then a separator. A path that already ends in a file name ends there.
-const SPACED_REST = new RegExp(`^(?: +${WORD}){0,3}? +${WORD}[\\\\/]${TOKEN}*`);
-const FILE_END = /\.\w{1,8}(?::\d+){0,2}[.,;:!?)\]}]*$/;
+/**
+ * The folders of the machine this process runs on. One segment deep (`/tmp`, `/root`) names no account or layout, and a
+ * client's own text holds it, so it is left to the shape rule, which reads Harvey's own folders under it.
+ */
+function machineFolders(): string[] {
+  const known = [homedir(), tmpdir(), process.env.TMPDIR, process.env.XDG_CACHE_HOME, HARVEY_ROOT];
+  const deep = (folder: string): boolean => folder.split("/").filter(Boolean).length > 1;
+  // Under a one-segment temporary folder, Harvey's own folders are still known by their names.
+  const scratch = folderSpellings(tmpdir()).filter((folder) => !deep(folder)).flatMap((folder) => [`${folder}/harvey-*`, `${folder}/hv-*`]);
+  return [...new Set([...known.flatMap(folderSpellings).filter(deep), ...scratch])];
+}
 
-/** Where the path that starts at `from` (its prefix ending at `to`) ends. Where that is in doubt it takes more. */
-function pathEnd(text: string, from: number, to: number): number {
+const PATH_STOPS = new Set([" ", "\t", "\n", "\r", '"', "'", "`", "<", ">", "|", ",", ";"]);
+const TRAILING = new Set([".", ":", "!", "?", ")", "]", "}", "…"]);
+const isDigit = (char: string | undefined): boolean => char !== undefined && char >= "0" && char <= "9";
+
+/** Where the unbroken run of path characters from `from` ends, without the sentence's punctuation or a line number. */
+function tokenEnd(text: string, from: number, prefixEnd: number): number {
+  let end = prefixEnd;
+  while (end < text.length && !PATH_STOPS.has(text[end]!)) end += 1;
+  while (end > prefixEnd && TRAILING.has(text[end - 1]!)) end -= 1;
+  for (let numbers = 0; numbers < 2; numbers += 1) {
+    let at = end;
+    while (at > prefixEnd && isDigit(text[at - 1])) at -= 1;
+    if (at === end || at <= from || text[at - 1] !== ":") break;
+    end = at - 1;
+  }
+  return end;
+}
+
+/** A quoted path ends at its closing quote, on the same line and close by; otherwise the token rule applies. */
+function pathEnd(text: string, from: number, prefixEnd: number): number {
   const quote = text[from - 1];
   if (quote === '"' || quote === "'" || quote === "`") {
-    for (let at = text.indexOf(quote, to); at !== -1 && !text.slice(to, at).includes("\n"); at = text.indexOf(quote, at + 1)) {
-      if (!/\p{L}/u.test(text[at + 1] ?? "")) return at;
+    const near = text.slice(prefixEnd, prefixEnd + 512).split("\n", 1)[0]!;
+    for (let at = near.indexOf(quote); at !== -1; at = near.indexOf(quote, at + 1)) {
+      if (!/\p{L}/u.test(near[at + 1] ?? "")) return prefixEnd + at;
     }
   }
-  let end = to + new RegExp(`^${TOKEN}*`).exec(text.slice(to))![0].length;
-  for (let more = SPACED_REST.exec(text.slice(end)); more && !FILE_END.test(text.slice(from, end)); more = SPACED_REST.exec(text.slice(end))) end += more[0].length;
-  // `/Users/Jane Doe` with nothing after it: the surname goes with the account.
-  if (end === to) end += /^(?: \p{Lu}[\p{L}'-]*){0,2}/u.exec(text.slice(end))![0].length;
-  return from + text.slice(from, end).replace(/[.,;:!?)\]}]+$/, "").replace(/(?::\d+){1,2}$/, "").length;
+  return tokenEnd(text, from, prefixEnd);
 }
 
-/** `text` with each path inside one of `treeRoots` written from that root, and each other machine path replaced. */
-function withheldSpans(text: string, key: string, treeRoots: readonly string[]): string {
+const SCHEME_BEFORE = /(?:(?:file|vscode(?:-insiders)?):\/\/(?:localhost|file)?|\/@fs|\\[nrt]|\p{Cc}\[[\d;]*m)$/u;
+/** Whether a folder the run knows can start at `at`: not in the middle of a longer word or relative path. */
+const startsAt = (text: string, at: number): boolean => at === 0 || !/[\p{L}\p{N}_.~\\/]/u.test(text[at - 1]!) || SCHEME_BEFORE.test(text.slice(Math.max(0, at - 32), at));
+/** Whether the folder name ends at `at`, so `/Users/ann` is not found in `/Users/anna`. */
+const endsAt = (text: string, at: number): boolean => !/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(text.slice(at, at + 2));
+
+interface Span { from: number; to: number; print: (id: boolean, location: boolean) => string }
+
+const shortHash = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 8);
+/** An id keeps apart from other ids, so the rows that link by it still do. */
+const placeholder = (path: string, id: boolean): string => (id ? `machine-path-${shortHash(path)}` : WITHHELD_PATH);
+/** A location tells the client which file: its name stays, its folders do not. */
+const withheldSpan = (text: string, from: number, to: number): Span => ({
+  from,
+  to,
+  print: (id, location) => {
+    const path = text.slice(from, to);
+    const file = location ? /[\\/]([^\\/\s]+\.\w{1,8})$/.exec(path)?.[1] : undefined;
+    return placeholder(path, id) + (file ? `/${file}` : "");
+  },
+});
+
+/** `open`: `path` is the start of a folder's name, not the whole of it. */
+interface Folder { path: string; tree: boolean; open?: boolean }
+
+/** `text` with each known folder written from its tree root, or replaced. */
+function withoutFolders(text: string, folders: readonly Folder[], id: boolean, location: boolean): string {
   let out = text;
-  for (const root of treeRoots.map((each) => each.replace(/[\\/]+$/, "")).filter((each) => namesOperatorPath(`${each}/x.ts`)).sort((a, b) => b.length - a.length)) {
-    out = out.split(`${root}/`).join("");
+  for (const { path, tree, open } of folders) {
+    if (!out.includes(path)) continue;
+    let next = "";
+    let copied = 0;
+    for (let at = out.indexOf(path); at !== -1; at = out.indexOf(path, at + 1)) {
+      const after = at + path.length;
+      if (at < copied || !startsAt(out, at) || (!open && !endsAt(out, after))) continue;
+      const from = out.slice(Math.max(copied, at - "file://".length), at) === "file://" ? at - "file://".length : at;
+      if (tree) {
+        const inside = out[after] === "/";
+        next += out.slice(copied, from) + (inside ? "" : "<target>");
+        copied = inside ? after + 1 : after;
+      } else {
+        const span = withheldSpan(out, from, pathEnd(out, at, after));
+        next += out.slice(copied, from) + span.print(id, location);
+        copied = span.to;
+      }
+    }
+    out = next + out.slice(copied);
   }
-  if (!namesOperatorPath(out)) return out;
-  const pattern = operatorPathStart();
-  let next = "";
-  let from = 0;
-  for (let match = pattern.exec(out); match; match = pattern.exec(out)) {
-    const end = pathEnd(out, match.index, match.index + match[0].length);
-    // A location tells the client which file: its name stays, its folders do not.
-    const file = key === "location" ? /[\\/]([^\\/\s]+\.\w{1,8})$/.exec(out.slice(match.index, end))?.[1] : undefined;
-    next += out.slice(from, match.index) + WITHHELD_PATH + (file ? `/${file}` : "");
-    from = end;
+  return out;
+}
+
+const NAME = "[\\p{L}\\p{N}_][^\\s\\\\/\\[\\]{}<>:*?\"'`|$#,;]*";
+const SEP = "[\\\\/]+";
+const SERVICE_HOMES = "node|app|appuser|nextjs|bun|deno|vscode|web|www-data|nonroot";
+const BEFORE_PATH = "(?:(?<![\\p{L}\\p{N}.\\-@+)\\]}$%/\\\\])|(?<=(?:^|\\s)-{1,2}[A-Za-z]))";
+const SCHEME = "(?:(?:file|vscode(?:-insiders)?):\\/\\/(?:localhost|file)?)?";
+// Shapes no application route takes, then the two account shapes, which routes do take.
+const MACHINE_SHAPES = [
+  `(?:[A-Za-z]:${SEP}[Uu]sers|(?:\\/(?:mnt|cygdrive)\\/[a-z]|\\/host_mnt(?:\\/[a-z])?|\\/[a-z](?=\\/Users\\/))${SEP}Users)${SEP}(?!Shared(?![\\w-]))${NAME}`,
+  "(?:\\/private)?\\/var\\/folders(?=\\/)",
+  "\\/private\\/(?:tmp|var)(?=\\/)",
+];
+const ACCOUNT_SHAPES = [
+  `(?:\\/System\\/Volumes\\/Data|\\/Volumes\\/[^\\\\/\\s"'\`]+|\\/export)?\\/Users\\/(?!Shared(?![\\w-]))${NAME}`,
+  `\\/home\\/(?!(?:${SERVICE_HOMES})(?![\\w.-]))${NAME}`,
+];
+// Harvey names its own temporary and checkout folders `harvey...` (or `hv-<uid>`).
+const HARVEY_SHAPE = "\\/(?:tmp|root|workspace|builds|opt|srv)(?=\\/)";
+const HARVEY_SEGMENT = /[\\/](?:\.?[Hh]arvey|hv-\d)/;
+const shapes = (): RegExp => new RegExp(`${BEFORE_PATH}${SCHEME}(?:(${MACHINE_SHAPES.join("|")})|(${ACCOUNT_SHAPES.join("|")})|(${HARVEY_SHAPE}))`, "gu");
+const MIGHT_NAME_ONE = /users|home|folders|private|harvey|hv-|%2f|%5c/i;
+
+const FILE_NAME = /\.(?:[cm]?[jt]sx?|json|ya?ml|toml|md|txt|log|sql|py|sh|env|lock|go|rb|rs|java|php|vue|svelte|tf|xml|ini|conf|cfg|pem|key|db|sqlite|csv|patch|diff)(?::\d+)*$/i;
+const HOME_FOLDERS = new Set(["Documents", "Desktop", "Downloads", "Library", "AppData", "node_modules"]);
+/** Whether what follows an account name reads as files: a dot folder, a home folder, or a file name. */
+function readsAsFiles(rest: string): boolean {
+  const segments = rest.split(/[\\/]+/).filter(Boolean);
+  return segments.some((segment) => HOME_FOLDERS.has(segment) || /^\.\w/.test(segment)) || FILE_NAME.test(segments.at(-1) ?? "");
+}
+
+/** The word after a path that stops at a space, where it reads as the rest of a spaced folder name. */
+function spacedRest(text: string, end: number): string {
+  if (text[end] !== " " || FILE_NAME.test(text.slice(Math.max(0, end - 64), end))) return "";
+  const word = /^[^\s"'`<>|,;]*/.exec(text.slice(end + 1, end + 257))![0];
+  return /[\\/]/.test(word) && !/^[\\/.<~$@-]|:\/\//.test(word) ? ` ${word}` : "";
+}
+
+/** The machine paths `text` holds by their shape; `doubt` where one of them may run further than it can be read. */
+function shapedPaths(text: string): { spans: Span[]; doubt: boolean } {
+  const spans: Span[] = [];
+  let doubt = false;
+  if (!MIGHT_NAME_ONE.test(text)) return { spans, doubt };
+  const pattern = shapes();
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    const [whole, machine, account] = match;
+    const prefixEnd = match.index + whole.length;
+    const end = pathEnd(text, match.index, prefixEnd);
+    const rest = text.slice(prefixEnd, end);
+    const spaced = spacedRest(text, end);
+    const counts = machine !== undefined || (account !== undefined ? readsAsFiles(rest + spaced) || (rest === "" && /^ \p{Lu}/u.test(spaced)) : HARVEY_SEGMENT.test(rest));
+    if (counts) {
+      spans.push(withheldSpan(text, match.index, end));
+      doubt ||= spaced !== "";
+    }
     pattern.lastIndex = Math.max(end, match.index + 1);
   }
-  next += out.slice(from);
-  return namesOperatorPath(next) ? WITHHELD_META_TEXT : next;
+  return { spans, doubt };
 }
 
-/** The fields admission refuses a document for: text Harvey does not edit, holding a machine path. */
-export function machinePathRefusals(input: unknown): string[] {
-  const source = input as { legalTerms?: unknown; findings?: unknown; fixHandoff?: unknown; residualScope?: unknown; baseline?: unknown };
-  const refused: string[] = [];
-  const visit = (value: unknown, at: string, key: string, wanted: (text: string, key: string) => boolean): void => {
-    if (typeof value === "string") { if (wanted(value, key)) refused.push(at); return; }
+interface Reading { folders: readonly Folder[]; shaped: boolean }
+
+/** `value` under the policy above. */
+function withheldValue(value: string, key: string, { folders, shaped }: Reading): string {
+  const id = ID_KEY.test(key);
+  const location = key === "location";
+  let out = withoutFolders(value, folders, id, location);
+  if (shaped) {
+    const { spans, doubt } = shapedPaths(out);
+    if (doubt) return id ? placeholder(value, true) : withheldText(value);
+    let next = "";
+    let copied = 0;
+    for (const span of spans) {
+      next += out.slice(copied, span.from) + span.print(id, location);
+      copied = span.to;
+    }
+    out = next + out.slice(copied);
+  }
+  // A path that only an encoded or escaped spelling shows has no span to cut, so the field goes whole.
+  if (/[%\\]/.test(out)) {
+    const read = forwardSlashes(out).replace(PLACEHOLDERS, "xx");
+    if (read !== out && (withoutFolders(read, folders, id, location) !== read || (shaped && shapedPaths(read).spans.length > 0))) return id ? placeholder(value, true) : withheldText(value);
+  }
+  return out;
+}
+
+const knownFolders = (treeRoots: readonly string[], machine: readonly string[]): Folder[] => {
+  const tree = new Set(treeRoots.flatMap(folderSpellings).filter(Boolean));
+  return [...[...tree].map((path) => ({ path, tree: true })), ...[...new Set(machine)].filter((path) => !tree.has(path)).map((path) => (path.endsWith("*") ? { path: path.slice(0, -1), tree: false, open: true } : { path, tree: false }))]
+    .sort((a, b) => b.path.length - a.path.length);
+};
+
+/** Every id the document holds that the policy rewrites, so each place that repeats it gets the same text. */
+function rewrittenIds(input: unknown, reading: Reading): Map<string, string> {
+  const ids = new Map<string, string>();
+  const visit = (value: unknown, key: string, at: string): void => {
+    if (typeof value === "string") {
+      if (!ID_KEY.test(key)) return;
+      const next = withheldValue(value, key, reading);
+      if (next !== value) ids.set(value, next);
+      return;
+    }
     if (value === null || typeof value !== "object") return;
-    for (const [name, entry] of Object.entries(value)) if (!SOURCE_QUOTES.has(name)) visit(entry, `${at}.${name}`, Array.isArray(value) ? key : name, wanted);
+    for (const [name, entry] of Object.entries(value)) {
+      const to = at ? `${at}.${name}` : name;
+      if (!SEALED.test(to)) visit(entry, Array.isArray(value) ? key : name, to);
+    }
   };
-  // Approved terms are printed exactly or not at all, so they take the wider metadata rule.
-  visit(source.legalTerms, "legalTerms", "legalTerms", namesMachinePath);
-  for (const name of ["findings", "fixHandoff", "residualScope", "baseline"] as const) visit(source[name], name, name, (text, key) => ID_KEYS.has(key) && namesOperatorPath(text));
-  return refused.map((at) => `${at}: holds a machine file path, and this field is not edited for the report. Correct it in the source document.`);
+  visit(input, "", "");
+  return ids;
+}
+
+/** `input` with `text` applied to each string that is neither sealed nor quoted; the input itself when nothing changes. */
+function rewritten<T>(input: T, ids: ReadonlyMap<string, string>, text: (value: string, at: string, key: string) => string, withheld: string[]): T {
+  const clean = (value: unknown, at: string, key: string): unknown => {
+    if (SEALED.test(at) || QUOTED_LEAVES.test(at)) return value;
+    if (typeof value === "string") {
+      const next = ids.get(value) ?? text(value, at, key);
+      if (next !== value) withheld.push(at);
+      return next;
+    }
+    if (value === null || typeof value !== "object") return value;
+    const array = Array.isArray(value);
+    const entries = Object.entries(value).map(([name, entry]) => [name, array ? name : ids.get(name) ?? name, entry, clean(entry, at ? `${at}.${name}` : name, array ? key : name)] as const);
+    if (entries.every(([name, renamed, before, after]) => name === renamed && before === after)) return value;
+    return array ? entries.map(([, , , after]) => after) : Object.fromEntries(entries.map(([, name, , after]) => [name, after]));
+  };
+  return clean(input, "", "") as T;
+}
+
+interface MachinePathOptions {
+  /** The audited tree, where the caller knows it: a path inside is written from it. */
+  treeRoots?: readonly string[];
+  /** The folders of the machine that ran; this process's own unless a caller knows better. */
+  folders?: readonly string[];
+}
+
+/** What the documents a run writes say about the pass below; the folders themselves are never recorded. */
+export const RUN_PATH_PASS = "exact-machine-folders/v1";
+
+/** The run's own documents with its machine's folders replaced, exactly. `meta` is the operator's and is not edited. */
+export function withholdRunMachinePaths<T>(input: T, { treeRoots = [], folders = machineFolders() }: MachinePathOptions = {}): { document: T; withheld: string[] } {
+  const reading: Reading = { folders: knownFolders(treeRoots, folders), shaped: false };
+  const withheld: string[] = [];
+  const document = rewritten(input, rewrittenIds(input, reading), (value, at, key) => (/^meta(?:\.|$)/.test(at) ? value : withheldValue(value, key, reading)), withheld);
+  return { document, withheld };
+}
+
+/** The fields admission refuses a document for: approved text, which Harvey does not edit, holding a machine path. */
+export function machinePathRefusals(input: unknown): string[] {
+  const refused: string[] = [];
+  const visit = (value: unknown, at: string): void => {
+    // Approved terms are printed exactly or not at all, so they take the wider metadata rule.
+    if (typeof value === "string") { if (namesMachinePath(value)) refused.push(at); return; }
+    if (value === null || typeof value !== "object") return;
+    for (const [name, entry] of Object.entries(value)) visit(entry, `${at}.${name}`);
+  };
+  visit((input as { legalTerms?: unknown }).legalTerms, "legalTerms");
+  return refused.map((at) => `${at}: holds a machine file path, and approved terms are not edited for the report. Correct it in the source document.`);
 }
 
 /**
@@ -204,7 +398,8 @@ export function machinePathRefusals(input: unknown): string[] {
  * whole: where a path ends inside that prose is not knowable (src/client-path-text.ts). Elsewhere the policy above
  * applies. `withheld` names each changed field. With nothing to change, `document` is the input itself.
  */
-export function withholdReportMachinePaths<T>(input: T, { treeRoots = [] }: { treeRoots?: readonly string[] } = {}): { document: T; withheld: string[] } {
+export function withholdReportMachinePaths<T>(input: T, { treeRoots = [], folders = machineFolders() }: MachinePathOptions = {}): { document: T; withheld: string[] } {
+  const reading: Reading = { folders: knownFolders(treeRoots, folders), shaped: true };
   const withheld: string[] = [];
   const label = (input as { baseline?: { priorLabel?: unknown } }).baseline?.priorLabel;
   const labelWithheld = typeof label === "string" && namesMachinePath(label);
@@ -212,21 +407,10 @@ export function withholdReportMachinePaths<T>(input: T, { treeRoots = [] }: { tr
     const from = /^(?:Prior|Current) audit: /.exec(value)?.[0] ?? "";
     return namesMachinePath(value) ? from + withheldText(value.slice(from.length)) : value;
   };
-  const clean = (value: unknown, at: string, key: string): unknown => {
-    if (typeof value === "string") {
-      let next = value;
-      if (/^(?:meta|auditContext)(?:\.|$)/.test(at) || at === "baseline.priorLabel" || AUDIT_CONTEXT_COPIES.test(at) || (labelWithheld && value === label)) next = whole(value);
-      else if (!ID_KEYS.has(key)) next = withheldSpans(value, key, treeRoots);
-      if (next !== value) withheld.push(at);
-      return next;
-    }
-    if (value === null || typeof value !== "object") return value;
-    const array = Array.isArray(value);
-    const entries = Object.entries(value).map(([name, entry]) => [name, entry, SOURCE_QUOTES.has(name) || /^(?:legalTerms|readiness|readinessDiff|builtBundle)$/.test(at ? "" : name) ? entry : clean(entry, at ? `${at}.${name}` : name, array ? key : name)] as const);
-    if (entries.every(([, before, after]) => before === after)) return value;
-    return array ? entries.map(([, , after]) => after) : Object.fromEntries(entries.map(([name, , after]) => [name, after]));
-  };
-  let document = clean(input, "", "") as T;
+  let document = rewritten(input, rewrittenIds(input, reading), (value, at, key) => {
+    if (/^(?:meta|auditContext)(?:\.|$)/.test(at) || at === "baseline.priorLabel" || AUDIT_CONTEXT_COPIES.test(at) || (labelWithheld && value === label)) return whole(value);
+    return withheldValue(value, key, reading);
+  }, withheld);
   // The readiness comparison is recomputed from its own inputs when it is checked, so only the two texts it takes from
   // the audits are changed, everywhere it repeats them.
   const diff = (input as { readinessDiff?: { continuity?: { reason?: unknown } } }).readinessDiff;

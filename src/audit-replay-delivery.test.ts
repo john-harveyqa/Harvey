@@ -482,6 +482,8 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     const findingsOut = join(f.root, "findings.json"), sarifOut = join(f.root, "results.sarif"), htmlOut = join(f.root, "report.html");
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut, sarifOut, htmlOut });
     const doc = JSON.parse(readFileSync(findingsOut, "utf8")) as FindingsDocument;
+    // GitLab #3536: the replay replaces its own machine folders before it writes, and says it did.
+    expect(doc.machinePathPass).toBe("exact-machine-folders/v1");
     const sarif = JSON.parse(readFileSync(sarifOut, "utf8"));
     const html = readFileSync(htmlOut, "utf8");
     expect(doc.builtBundle).toEqual(state.member);
