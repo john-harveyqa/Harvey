@@ -9,7 +9,7 @@ import { Dir, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, readEntriesSafe, readNamesBounded, readNamesSafe, readNamesVolatile, readRecursiveSafe, statSafe, WalkedFolders } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, readEntriesLstatSafe, readEntriesSafe, readNamesBounded, readNamesSafe, readNamesVolatile, readRecursiveSafe, statSafe, WalkedFolders } from "./fs-walk.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
 import { BANNED, GUARD_MODULE, UNBANNED, discoverSourceFiles, findBannedStatSites, findNonNativeRealpathSites, populationDrift, readSourceFiles, unbannedPopulations } from "./fs-walk-guard.js";
@@ -107,6 +107,41 @@ describe("statSafe / readEntriesSafe (#1451)", () => {
 // repeats itself, so only a walk asks WalkedFolders before it descends. The exponential case is two such links, which
 // the quality-scan CLI test in src/cli/quality-scan.test.ts runs under a deadline. A mesh of folders that link to each
 // other is not bounded by this rule (it is no worse than before); see the follow-up named in the merge request.
+// GitLab #3740. A name that is not valid UTF-8 reads with U+FFFD for each bad byte. That string names no entry, or names a
+// sibling that really holds U+FFFD, so a caller that opens it throws or reads the wrong file.
+describe("a lister handed a list for names that are not valid UTF-8 keeps them out of its result (GitLab #3740)", () => {
+  const tree = (): string | undefined => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-undecodable-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "plain.js"), "x\n");
+    writeFileSync(join(dir, "real\ufffd.js"), "x\n");
+    try {
+      writeFileSync(Buffer.concat([Buffer.from(`${dir}/real`), Buffer.from([0xff]), Buffer.from(".js")]), "x\n");
+      mkdirSync(Buffer.concat([Buffer.from(`${dir}/d`), Buffer.from([0xfe])]));
+    } catch {
+      return undefined; // a file system that refuses such a name cannot hold the defect
+    }
+    return dir;
+  };
+
+  it.each([
+    ["readEntriesLstatSafe", (dir: string, list?: Parameters<typeof readEntriesLstatSafe>[1]) => readEntriesLstatSafe(dir, list).map((entry) => entry.name)],
+    ["readEntriesSafe", (dir: string, list?: Parameters<typeof readEntriesSafe>[1]) => readEntriesSafe(dir, list).entries.map((entry) => entry.name)],
+  ] as const)("%s", (_name, names) => {
+    const dir = tree();
+    if (!dir) return;
+    const list: NonNullable<Parameters<typeof readEntriesSafe>[1]> = [];
+    expect(names(dir, list).sort()).toEqual(["plain.js", "real\ufffd.js"]);
+    expect([...list].sort((a, b) => a.name.localeCompare(b.name))).toEqual([{ name: "d\ufffd", isDirectory: true }, { name: "real\ufffd.js", isDirectory: false }]);
+  });
+
+  it("without the list, a lister that does not stat returns each name as it reads, as it did before", () => {
+    const dir = tree();
+    if (!dir) return;
+    expect(readEntriesSafe(dir).entries.map((entry) => entry.name).sort()).toEqual(["d\ufffd", "plain.js", "real\ufffd.js", "real\ufffd.js"]);
+  });
+});
+
 describe("a walk declines only a link back to a folder it is inside of; the lister lists every link (#2470)", () => {
   function loopTree(): string {
     const dir = mkdtempSync(join(tmpdir(), "harvey-loop-"));

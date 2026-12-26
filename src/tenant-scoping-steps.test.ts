@@ -170,6 +170,7 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/semgrep.ts | SEM-PIN-00 | Next.js/web footgun — coverage not assessed": { sample: "SEM-PIN-00", not: "the only rule a pin can exclude is the Express response-write XSS rule" },
   "src/scan/semgrep.ts | SEM-SCOPE-00 | Coverage — source files semgrep did not scan": { listed: ["SEM-SCOPE-00"] },
   "src/scan/semgrep.ts | SEM-SCOPE-01 | Coverage — source files semgrep did not scan": { sample: "SEM-SCOPE-01", not: "prop allow-list guards on form inputs" },
+  "src/scan/semgrep.ts | SEM-SCOPE-02 | Coverage — source files semgrep did not scan": { listed: ["SEM-SCOPE-02"] },
   "src/scan/semgrep.ts | SEM-TAINT-NA-<*> | Next.js/web footgun — coverage not assessed": { listed: ["SEM-TAINT-NA-local-auth", "SEM-TAINT-NA-local-injection"] },
   "src/scan/sfc-coverage.ts | M1-SFC-00 | Coverage — single-file-component (.svelte/.vue/.astro) source not analysed": { listed: ["M1-SFC-00"] },
   "src/scan/ssr-sanitizer.ts | M1-SSR-SANITIZER-00 | Coverage — browser-only sanitizer check not assessed (file too deeply nested for the shared parse)": { sample: "M1-SSR-SANITIZER-00", not: "the browser-sanitizer check" },
