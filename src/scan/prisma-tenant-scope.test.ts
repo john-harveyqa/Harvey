@@ -640,7 +640,7 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "the check alone": flow(`${THROW} ${NEXT}`),
       "a throw for the flag as well": flow(`if (!${MEMBER}) { if (input.force) ${T3}; ${T3}; } ${NEXT}`),
       "a check in both branches of a flag": flow(`if (input.strict) { ${THROW} } else { ${THROW} } ${NEXT}`),
-      "steps before the check that do not run next": flow(`const started = Date.now(); log.info("check", { next: 1, path: input.path }); if (!ctx.session) ${T3}; for (const h of ctx.hooks) h(); ${THROW} ${NEXT}`),
+      "steps before the check that do not run next": flow(`const { path } = input; log.info("check", { next: 1, path }); if (!ctx.session) ${T3}; for (const h of ctx.hooks) h(); ${THROW} ${NEXT}`),
       "a flag that does not return": flow(`if (input.verbose) { log(input); } ${THROW} ${NEXT}`),
       "a deny whose catch rethrows": flow(`try { ${THROW} ${NEXT} } catch (e) { log(e); throw e; }`),
       "a deny whose catch throws another error": flow(`try { ${THROW} } catch (e) { if (e.code) throw e; throw new Error("y"); } ${NEXT}`),
