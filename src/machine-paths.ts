@@ -138,7 +138,7 @@ const operatorPathStart = (): RegExp => new RegExp(`${BEFORE_PATH}(?:${PATH_STAR
 const MIGHT_NAME_ONE = /users|home|folders|private|harvey|%2f|%5c/i;
 
 /** Whether text outside the metadata names a folder of the machine that ran the audit. */
-export const namesOperatorPath = (text: string): boolean => MIGHT_NAME_ONE.test(text) && operatorPathStart().test(forwardSlashes(text).replace(PLACEHOLDERS, "xx"));
+const namesOperatorPath = (text: string): boolean => MIGHT_NAME_ONE.test(text) && operatorPathStart().test(forwardSlashes(text).replace(PLACEHOLDERS, "xx"));
 
 const TOKEN = "[^\\s\"'`<>|]";
 const WORD = "[^\\s\"'`<>|\\\\/:]+";
