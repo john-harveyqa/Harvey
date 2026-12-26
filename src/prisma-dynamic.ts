@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readNamesSafe } from "./fs-walk.js";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
-import { recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, type StandUpRunner } from "./dynamic-validate.js";
+import { environmentSourcesRow, recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { buildScopeLedger, prismaIdentityRows, prismaPathRows, type ScopeRow } from "./pentest/scope-ledger.js";
@@ -183,7 +183,7 @@ export interface PrismaStandUpRunner {
   standUpDb: () => StandUpResult; // docker Postgres + prisma migrate + seed two tenants
   // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908; installNote: 438-S6-1 (checkoutRootCopyNote)
   runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean; installNote?: string };
-  pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[] }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786
+  pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[]; sourcesNotRead?: string }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786; sourcesNotRead: GitLab #2946, as the Supabase runner's
   credentialEnvironment?: StandUpRunner["credentialEnvironment"]; // GitLab #2082: as the Supabase runner's
 }
 
@@ -288,6 +288,8 @@ function prismaOutcome(opts: {
   // Judged on the PROBE's findings, before the scope disclosure is added: a disclosure is not evidence.
   const producedEvidence = coverage === "full" || findings.length > 0;
   const notProbedReason = limitations[limitations.length - 1];
+  // GitLab #2946: after the reason above is taken, which is the last limitation of the steps before this one.
+  if (pt.sourcesNotRead) limitations.push(pt.sourcesNotRead);
 
   // #875 — same scope disclosure as the Supabase path: the app-route probes ran against a Postgres
   // container built from the committed Prisma schema, not the deployed database. Only on a run that
@@ -301,7 +303,7 @@ function prismaOutcome(opts: {
       ...(db.revisionRefusal ? { revisionRefusal: db.revisionRefusal } : {}),
       coverage,
       // GitLab #1675 — every Supabase-path suite this path does not run gets its own row.
-      rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows(), ...(pt.scopeRows ?? [])],
+      rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows(), ...(pt.scopeRows ?? []), ...environmentSourcesRow(pt.sourcesNotRead)],
       dataResidueProbed: false,
       driftPass: readDriftPassEvidence(artifactsDir, targetDir, Date.parse(now())),
     });
@@ -313,7 +315,8 @@ function prismaOutcome(opts: {
   if (producedEvidence) {
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
-      summary: `Prisma dynamic validation (${coverage} coverage; RLS matrix not-applicable, app-route probing is the tenancy surface); ${findings.length} finding(s)`,
+      // GitLab #2946 (388-R1-1): the pass summary is what the M2 row names, so the sentence is written into it.
+      summary: `Prisma dynamic validation (${coverage} coverage; RLS matrix not-applicable, app-route probing is the tenancy surface); ${findings.length} finding(s)${pt.sourcesNotRead ? `; ${pt.sourcesNotRead}` : ""}`,
       findings,
     });
     artifactPath = writePassArtifact(artifactsDir, artifact);
