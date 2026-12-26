@@ -242,13 +242,13 @@ function specificStrykerState(artifact: Record<string, unknown> | undefined, out
   const text = stripVTControlCharacters(output);
   // The dry run is checked first: it is what the child's own M8-03 finding reports, and an unused extra plugin that Stryker only
   // warned about must not contradict it. The single lookup is detectDryRunFailure's, so this reason and M8-03 quote the same test.
-  const dry = detectDryRunFailure(text);
+  const dry = detectDryRunFailure(text, (detail) => relativizeRunPaths(detail));
   if ((artifact?.finding as Finding | undefined)?.id === "M8-03" && dry.failed) {
     const outcomeText = dry.kind === "timed-out"
       ? "Stryker's initial dry run timed out before the tests finished, so mutation testing cannot start. Reduce the suite's run time or raise Stryker's dryRunTimeoutMinutes, and rerun the M8 scan on a less loaded host"
       : dry.kind === "errored"
-        ? `Stryker's initial dry run ended in an error before the tests could finish, so mutation testing cannot start (${relativizeRunPaths(dry.detail ?? "")}). Fix the error it names (a missing dependency, a setup file or an environment the tests need), then rerun the M8 scan`
-        : `Stryker's initial dry run failed: this workspace's own tests do not pass when run unmutated under Stryker, so mutation testing cannot start (first failure: ${relativizeRunPaths(dry.detail ?? "")}). Fix the failing test or the environment it needs, then rerun the M8 scan`;
+        ? `Stryker's initial dry run ended in an error before the tests could finish, so mutation testing cannot start (${dry.detail ?? ""}). Fix the error it names (a missing dependency, a setup file or an environment the tests need), then rerun the M8 scan`
+        : `Stryker's initial dry run failed: this workspace's own tests do not pass when run unmutated under Stryker, so mutation testing cannot start (first failure: ${dry.detail ?? ""}). Fix the failing test or the environment it needs, then rerun the M8 scan`;
     return { state: "dry-run-failed", reason: `${outcomeText}; no mutation score is certified for this workspace.` };
   }
   // Only Stryker's own fatal log line counts: the PluginLoader warning is printed for any unused extra plugin, and a client's

@@ -4,9 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { AUDIT_MODULES } from "./audit-coverage.js";
+import { runAudit } from "./audit-runner.js";
 import { redactDependencyRange } from "./findings.js";
+import { copyFailureText, detectDryRunFailure } from "./mutation-scan.js";
 import { declaredSpecForReport, lockfileSourceForReport, maskSourceTokens } from "./sbom.js";
+import { clientFailureText } from "./scan/semgrep.js";
 import { checkInstallScripts } from "./scan/supply-chain.js";
+import { stubRunReceipt } from "./stub-check.js";
+import { relativizeRunPaths } from "./terminal-text.js";
 
 // GitLab #2100: the install-script and lockfile-source rows decide what else to hide from the shared redactor's output, so a
 // value it newly hides must not make them print what they hid before. The same callers are read a second time over main
@@ -28,7 +34,7 @@ beforeAll(async () => {
   writeFileSync(join(mainDir, "secret-redact.ts"), bytes);
   const pinned = (await import(join(mainDir, "secret-redact.ts"))) as Record<string, unknown>;
   vi.resetModules();
-  vi.doMock("./secret-redact.js", () => ({ ...pinned, hideDottedPasswdAfter: (build: () => string) => build() }));
+  vi.doMock("./secret-redact.js", () => ({ ...pinned, hideDottedPasswdAfter: (build: () => string) => build(), hideDottedPasswdUntilStable: (text: string, print: (text: string) => string) => print(text) }));
   const sbom = await import("./sbom.js");
   main = callers((await import("./scan/supply-chain.js")).checkInstallScripts, sbom, (await import("./findings.js")).redactDependencyRange);
   vi.doUnmock("./secret-redact.js");
@@ -40,6 +46,9 @@ afterAll(() => {
 const A = ["Quartz", "lime7"].join("");
 const Z = ["Harbor", "fog"].join("");
 const H = "[REDACTED]";
+// The values of which a row shows any four characters together.
+const shownParts = (printed: string, values: readonly string[]): string[] =>
+  values.filter((value) => Array.from({ length: value.length - 3 }, (_, i) => value.slice(i, i + 4)).some((part) => printed.includes(part)));
 const NESTED = `https://svcuser:${A}pw@inner.invalid/repo.git`;
 
 describe("an install-script row hides the whole value of a dotted key (GitLab #2100)", () => {
@@ -70,6 +79,50 @@ describe("a source row hides the user information of an address after a dotted k
   });
 });
 
+describe("a dependency range with a blank after the separator and an empty query (GitLab #2100)", () => {
+  it.each(["=", ":"])("%j", (sep) => {
+    for (const key of ["db.passwd", "app.db.pwd"]) for (const gap of [" ", "  ", "\t"]) {
+      const range = `https://host.invalid/${Z}/org/${key}${sep}${gap}${A}x/repo?`;
+      const row = now.range(range);
+      expect(row).not.toContain(A);
+      expect(shownParts(row, [Z, A])).toEqual(shownParts(main.range(range), [Z, A]));
+      expect(now.range(row)).toBe(row);
+    }
+  });
+});
+
+// A folder whose names hold blanks: hidden up to the first blank, it would leave the names after it where main writes a placeholder.
+describe("a client text names no part of the audited folder after a dotted key (GitLab #2100)", () => {
+  const FOLDERS = ["/data7/Quill Orchard/Maple Lantern", "/home/user7/Quill Orchard/Maple Lantern"];
+  const builders: [string, (message: string, folder: string) => string | Promise<string>][] = [
+    ["a probe that failed", async (message, folder) => {
+      const crash = () => { throw new Error(message); };
+      const run = await runAudit(AUDIT_MODULES.map((module) => ({ module, producers: [], run: crash })), { targetDir: folder } as unknown as Parameters<typeof runAudit>[1]);
+      return run.recorded.find((row) => row.module === "M4")!.reason!;
+    }],
+    ["a semgrep failure", (message, folder) => clientFailureText(message, folder)],
+    ["a comparison's copy", (message, folder) => copyFailureText(message, [folder])],
+    ["a failed dry run", (message, folder) => detectDryRunFailure(`There were failed tests in the initial test run.\n✖ ${message}`, (detail) => relativizeRunPaths(detail, folder)).detail!],
+  ];
+  it.each(builders)("%s", async (_name, build) => {
+    for (const folder of FOLDERS) for (const key of ["nginx.htpasswd", "db.passwd"]) for (const sep of [": ", ":", "=", " = "]) {
+      const text = await build(`cannot read ${key}${sep}${folder}/conf/users`, folder);
+      for (const name of ["Quill", "Orchard", "Maple", "Lantern", "user7"]) expect(text, `${key}${sep}`).not.toContain(name);
+      const secret = await build(`refused ${key}${sep}${A}x at ${folder}/conf/users`, folder);
+      expect(secret).not.toContain(A);
+      expect(secret).toContain("<target>/conf/users");
+    }
+  });
+});
+
+describe("a failing suite's tail keeps the label its second redaction reads (GitLab #2100)", () => {
+  it("a value on the line after a hidden one", () => {
+    const stderr = `Error: nginx.htpasswd:\n  F9jmqjsg)passwd\\": \\"${A}x\nnext db_passwd:= ${Z}9"`;
+    const tail = stubRunReceipt({ status: 1, signal: null, stderr }).stderrTail!;
+    for (const value of [A, Z, "F9jmqjsg"]) expect(tail).not.toContain(value);
+  });
+});
+
 describe("no report row prints what main's redactor made it hide (GitLab #2100)", () => {
   let seed = 361;
   const rand = (n: number): number => {
@@ -97,18 +150,15 @@ describe("no report row prints what main's redactor made it hide (GitLab #2100)"
     times(rand(3), () => pick(["\"", "'", "\\\"", "\\'", "\\ ", "'!", "'&", "\" ", "+", ",", ";", "$X", "`", "\\n", "\n  ", "=", ":", "&&", " "]) + (rand(5) > 0 ? value() : "")) +
     pick(["", "\"", "'", " -jar app.jar", " && npm ci", "\nEOF\n"]) + " "));
   const source = (): Row => row((value) => pick(["git+https://host.invalid/", "https://host.invalid/", "git+ssh://git@host.invalid/", "github:o/", "file:../"]) + pick(["", "org/", "a/b/"]) +
-    times(1 + rand(3), () => pick(KEYS) + pick(["=", ":", "%3D", "/", "=\""]) + value() + pick(["/", "+", ",", ";", "", "'", "\"", "@", "//"])) +
-    (rand(3) > 0 ? `${pick(["https://", "http://", "ssh://", "git+https://", "//"])}${pick(["user:", "", ":"])}${value()}@inner.invalid/${pick(["repo.git", "r", "a.tgz"])}` : ""));
-  // The values of which a row shows any four characters together.
-  const shown = (printed: string, values: readonly string[]): string[] =>
-    values.filter((value) => Array.from({ length: value.length - 3 }, (_, i) => value.slice(i, i + 4)).some((part) => printed.includes(part)));
+    times(1 + rand(3), () => pick(KEYS) + pick(["=", ":", "%3D", "/", "=\""]) + pick(["", "", " ", "  ", "\t"]) + value() + pick(["/", "+", ",", ";", "", "'", "\"", "@", "//"])) +
+    (rand(3) > 0 ? `${pick(["https://", "http://", "ssh://", "git+https://", "//"])}${pick(["user:", "", ":"])}${value()}@inner.invalid/${pick(["repo.git", "r", "a.tgz"])}` : "") + pick(["", "", "?", "#", "?#"]));
 
   it.each([["script", script], ["declared", source], ["lockfile", source], ["tokens", source], ["range", source]] as const)("%s", (route, make) => {
     let hiddenByMain = 0, hiddenOnlyNow = 0;
     const wrong: string[] = [];
     for (let i = 0; i < 4_000; i++) {
       const { text, values } = make();
-      const before = shown(main[route](text), values), after = shown(now[route](text), values);
+      const before = shownParts(main[route](text), values), after = shownParts(now[route](text), values);
       hiddenByMain += values.length - before.length;
       hiddenOnlyNow += before.filter((value) => !after.includes(value)).length;
       if (after.some((value) => !before.includes(value))) wrong.push(`${JSON.stringify(text)}: ${main[route](text)} -> ${now[route](text)}`);

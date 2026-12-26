@@ -1293,6 +1293,21 @@ export function hideDottedPasswdAfter(build: () => string): string {
   return seen ? withExtraHidden(direct, shown, seen) : UNPLACED_WITHHELD;
 }
 
+/**
+ * hideDottedPasswdAfter for a printer whose output must print again unchanged (a stored range is refused when it does not): a
+ * value hidden at the end of an address can turn it into another kind, so it is printed until it stays the same, or `otherwise`.
+ */
+export function hideDottedPasswdUntilStable<T extends string | undefined>(text: T, print: (text: NoInfer<T> | string) => string, otherwise: string): string {
+  let plain = "";
+  let shown = hideDottedPasswdAfter(() => (plain = print(text)));
+  for (let round = 0; shown !== plain; round++) {
+    if (round === 5) return otherwise;
+    const again = shown;
+    shown = hideDottedPasswdAfter(() => (plain = print(again)));
+  }
+  return shown;
+}
+
 // GitLab #2188 fix round 1 (342-R1-2, 342-S1-2): `carried` are values the after-pass would have collected from text the
 // caller does not pass (redactSecretsTail's text before its window). They join the same after-pass list, so they are
 // hidden wherever they occur and the cover decides on the union, as it would over the whole text.
@@ -2150,6 +2165,9 @@ const DOTTED_HEAD = /(?<![\w.-])(?=([\w.-]+))\1(?:\\*["'`]\]?)?[^\S\n]*(?::?=(?!
 const DOTTED_PASSWD_KEY = /\.(?!oldpwd$)[\w-]*(?:passwd|pwd)$/i;
 const VARIABLE_REFERENCE = /^(?:\$[A-Z_]+|\$\{[\w.]+\}|\$\([\w./-]*\)?|\{\{[\w.]+\}\}|<[A-Za-z_-]+>)[,;)\]}]*$/;
 const CODE_REFERENCE = /^(?:[$@][A-Za-z_]+|[A-Za-z_$]+(?=[[(.?:-]))(?:(?:\??\.|->|::)[A-Za-z_$]+|\[[\w$]*\]?)*(?:\([\w$.,&*[\]()>-]*)?$/;
+// Where a value runs into a folder path of this machine (`nginx.htpasswd: /Users/a b/app`). The run rewrites its folders after
+// redaction in several steps, and one hidden up to a blank in its name would leave the names after it, so the path is left as it is.
+const MACHINE_FOLDER = /(?<![\w.~/\\-])(?:file:\/\/)?(?:~|\/(?:Users|home|root|private|var|tmp|Volumes|mnt|media|opt|srv|workspaces?|builds?))\//;
 // The longest triple-quoted value read over several lines.
 const TRIPLE_QUOTED_MAX = 4_096;
 function dottedPasswdRanges(text: string): [number, number][] {
@@ -2216,7 +2234,8 @@ function dottedPasswdRanges(text: string): [number, number][] {
     if (!/[^A-Za-z-]/.test(word) || VARIABLE_REFERENCE.test(value) || (gap !== "" && CODE_REFERENCE.test(word))) continue;
     // On the next line, another key is not this one's value; a run that base64 padding ends is.
     if (gap.includes("\n") && /^[\w.-]+[:=]/.test(value) && !(value.length % 4 === 0 && /^[\w-]+={1,2}$/.test(value))) continue;
-    ranges.push([start, run.lastIndex]);
+    const folder = /[^\n]/.test(text[run.lastIndex] ?? "\n") ? value.search(MACHINE_FOLDER) : -1;
+    if (folder !== 0) ranges.push([start, folder < 0 ? run.lastIndex : start + folder]);
     DOTTED_HEAD.lastIndex = run.lastIndex;
   }
   return ranges;

@@ -17,8 +17,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { stripVTControlCharacters } from "node:util";
-import { safeNativeDiagnostic } from "./secret-redact.js";
-import { stripTerminalControls } from "./terminal-text.js";
+import { heldCredentials, hideDottedPasswdAfter, redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
+import { clientPathExcerpt, stripTerminalControls } from "./terminal-text.js";
 import ts from "typescript";
 import type { Finding, TestQuality, TestQualityRow } from "./findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -1301,7 +1301,13 @@ const BIDI_FORMAT = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
 
 type DryRunFailureKind = "tests-failed" | "timed-out" | "errored";
 
-export function detectDryRunFailure(output: string): { failed: boolean; detail?: string; kind?: DryRunFailureKind } {
+/** Why a comparison's copy could not be prepared, for the client: the folders are rewritten and the text cut before a dotted key's value is hidden. */
+export function copyFailureText(message: string, folders: readonly string[]): string {
+  return hideDottedPasswdAfter(() => clientPathExcerpt(redactSecrets(message, heldCredentials()), 600, folders));
+}
+
+// `paths` writes this machine's folders in the detail; it runs before the dotted keys' values are hidden, which can end inside a folder name.
+export function detectDryRunFailure(output: string, paths: (detail: string) => string = (detail) => detail): { failed: boolean; detail?: string; kind?: DryRunFailureKind } {
   if (!DRY_RUN_FAILURE.test(output)) return { failed: false };
   // Stryker colours its log lines, and its INFO line "Starting initial test run" also names the phase: neither is a reason.
   // Only Stryker's own output is evidence: Harvey's mutation child ends its output with an echo of its own verdict, carrying a
@@ -1316,7 +1322,7 @@ export function detectDryRunFailure(output: string): { failed: boolean; detail?:
   const configError = text.match(/^(?!.*\bINFO\b).*initial test run.*$/im)?.[0].trim();
   const kind: DryRunFailureKind = /failed tests in the initial test run/i.test(text) ? "tests-failed" : /initial test run timed out/i.test(text) ? "timed-out" : "errored";
   // The detail quotes the client's test output, which can carry a credential its assertion message interpolated.
-  return { failed: true, kind, detail: safeNativeDiagnostic(stripTerminalControls(failing ?? configError ?? "Stryker reported a failed initial test run")).replace(BIDI_FORMAT, "") };
+  return { failed: true, kind, detail: hideDottedPasswdAfter(() => paths(safeNativeDiagnostic(stripTerminalControls(failing ?? configError ?? "Stryker reported a failed initial test run")).replace(BIDI_FORMAT, ""))) };
 }
 
 const describeEnv = (env: readonly DetectedEnvVar[]): string =>

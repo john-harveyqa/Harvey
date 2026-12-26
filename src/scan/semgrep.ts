@@ -30,7 +30,7 @@ import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, Tai
 import { mechanicalFinding, proportionateGap } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
-import { redactSecrets } from "../secret-redact.js";
+import { hideDottedPasswdAfter, redactSecrets } from "../secret-redact.js";
 import { relativizeRunPaths } from "../terminal-text.js";
 import { scannerChildEnv, scannerPathRefusal, singleFileScanRoot } from "./scanner-root.js";
 import { CODE_HANDLER_TREE, FRAMEWORK_ROUTE_PATH, isNonShippingPath, isTestPath } from "./shipping-path.js";
@@ -2860,9 +2860,11 @@ function describeErrorType(type: string | unknown[] | undefined): string {
  * copy or a generated config under the temporary folder, or quote a credential after a label. The pattern redactor
  * reads the raw text first so every label is intact; the paths are shortened after.
  */
-function clientFailureText(text: string, dir?: string): string {
-  const redacted = redactSecrets(text);
-  return relativizeRunPaths(dir === undefined ? redacted : normalizeDiagnosticText(dir, redacted), dir);
+export function clientFailureText(text: string, dir?: string): string {
+  return hideDottedPasswdAfter(() => {
+    const redacted = redactSecrets(text);
+    return relativizeRunPaths(dir === undefined ? redacted : normalizeDiagnosticText(dir, redacted), dir);
+  });
 }
 
 function normalizeDiagnosticText(dir: string, text: string): string {

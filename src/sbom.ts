@@ -37,7 +37,7 @@ import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
-import { hideDottedPasswdAfter, redactSecrets } from "./secret-redact.js";
+import { hideDottedPasswdAfter, hideDottedPasswdUntilStable, redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests, type SearchGaps } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
@@ -532,18 +532,8 @@ function sourceKind(raw: string): string {
  * helper fails closed. redactSecrets runs over the result as a second layer.
  */
 export function lockfileSourceForReport(source: string | undefined): string {
-  let stripped = "";
-  let printed = hideDottedPasswdAfter(() => (stripped = sourceForReport(source)));
-  // GitLab #2100: a value hidden at the end of a path can turn it into another kind of source, so it is printed again until it stays the same.
-  for (let round = 0; printed !== stripped; round++) {
-    if (round === MAX_SOURCE_ROUNDS) return "a source that is not a URL";
-    const again = printed;
-    printed = hideDottedPasswdAfter(() => (stripped = sourceForReport(again)));
-  }
-  return printed;
+  return hideDottedPasswdUntilStable(source, sourceForReport, "a source that is not a URL");
 }
-
-const MAX_SOURCE_ROUNDS = 5;
 
 function sourceForReport(source: string | undefined): string {
   if (source === undefined || source.trim() === "") return "no source recorded";

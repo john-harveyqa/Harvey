@@ -62,7 +62,7 @@ import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection
 import { loadProtectionCatalog, protectionScopeClass, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
 import { loadProtectionEvidence } from "../src/pii-protection-review-evidence.js";
 import { parsePrismaSchema } from "../src/prisma-schema-parse.js";
-import { environmentCredentialValues, redactSecrets } from "../src/secret-redact.js";
+import { environmentCredentialValues, hideDottedPasswdAfter, redactSecrets } from "../src/secret-redact.js";
 import { isCliEntryPoint } from "../src/cli-entry-point.js";
 
 const RULES = [
@@ -1312,7 +1312,7 @@ async function columnsFromPrismaSchema(schemaPath) {
     // keeps none of it. terminal-text is loaded here, on the failure path only: its module setup reads the temp
     // directory, and the environment census holds this tool's import-time code to inert data.
     const { childOutputExcerpt, stripTerminalControls } = await import("../src/terminal-text.js");
-    const tail = childOutputExcerpt(redactSecrets(stripTerminalControls(failure.stderr), environmentCredentialValues(process.env)), 240, prismaProjectRoot(schemaPath));
+    const tail = hideDottedPasswdAfter(() => childOutputExcerpt(redactSecrets(stripTerminalControls(failure.stderr), environmentCredentialValues(process.env)), 240, prismaProjectRoot(schemaPath)));
     console.error(`${DATA_MAP_SOURCE_PREFIX}the data map for ${basename(schemaPath)} was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: ${tail ? `${failure.how}: ${tail}` : failure.how}. That CLI runs with an allowlisted environment (GitLab #2391) from a folder Harvey made, so it reads no prisma.config.ts or .env of the project; the schema diff connects to nothing and needs no database URL or other credential, so do not pass one: what the CLI reads can reach this report. A setting that is not a credential, such as an engine path, can be passed by naming it in HARVEY_CLIENT_ENV_PASSTHROUGH. ${failure.sandboxed ? "It also runs under the client-code sandbox (GitLab #2523): it reads the project folder (not its .git folder or .env files), the Prisma packages and the toolchain, writes only its own run folder and has no network." : ""}`.trimEnd());
   }
   return { columns: parsePrismaSchema(readFileInside(root, schemaPath)), unknownType: [] };
