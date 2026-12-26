@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RecordedPass } from "./audit-pass-artifact.js";
 import { writeCapacityArtifacts } from "./capacity-artifact.js";
 import { collectCapacityEvidence } from "./capacity-evidence.js";
@@ -167,6 +167,41 @@ describe("every verdict row and not-assessed record has exactly one place in the
     const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
     return { document, evidenceSha256, ...capacityEvidenceFindings(document, evidenceSha256, secrets) };
   };
+
+  it("reads each text of the document through redactTerminalText (GitLab #3614)", () => {
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    const body = "Zk4nBy6cQx7vLm2pRt9wAbCd";
+    const reasonOf = (reason: string): string => JSON.stringify(capacityEvidenceFindings({ ...document, notAssessed: document.notAssessed.map((record) => ({ ...record, reason })) }, evidenceSha256, secrets).findings);
+    const planted = reasonOf(`the pool answered word\u0007${["glpat", body].join("-")} and stopped`);
+    expect(planted).toContain("the pool answered ");
+    expect(planted).not.toContain(body);
+    expect(reasonOf("the pool\u0007 answered nothing")).toEqual(reasonOf("the pool answered nothing"));
+  });
+
+  it("converts a document of many rows that hold controls with work proportional to the rows (GitLab #3614)", () => {
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    const value = ["Zk4nBy6cQx7v", "Lm2pRt9wAbCd"].join("");
+    const kept = Uint8Array;
+    let bytes = 0;
+    vi.stubGlobal("Uint8Array", new Proxy(kept, { construct: (target, args: unknown[]) => {
+      if (typeof args[0] === "number") bytes += args[0];
+      return Reflect.construct(target, args) as object;
+    } }));
+    const marksOf = (count: number): number => {
+      bytes = 0;
+      const notAssessed = Array.from({ length: count }, (_, i) => ({ ...document.notAssessed[0]!, subject: `pool ${i}`, reason: `row ${i} says password\u001b[31mpassword: "${value}" done` }));
+      const text = JSON.stringify(capacityEvidenceFindings({ ...document, notAssessed }, evidenceSha256, secrets).findings);
+      expect(text).toContain(`row ${count - 1} says`);
+      expect(text).not.toContain(value);
+      return bytes;
+    };
+    try {
+      expect(marksOf(400) / marksOf(100)).toBeLessThan(6);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    marksOf(1_600);
+  });
 
   // GitLab #2127: the route in a verdict subject reaches the title, location, evidence and scope rows. A credential in
   // its path is hidden; an ordinary query stays readable, and every other pair is hidden whole (review 317-R1-1/S1-1,

@@ -195,7 +195,11 @@ export function childOutputText(output: string, targetRoot?: string): string {
  * why it stopped. The cut is stated, never silent.
  */
 export function childOutputExcerpt(output: string, limit = 200, targetRoot?: string): string {
-  const text = childOutputText(output, targetRoot)
+  return joinedExcerpt(childOutputText(output, targetRoot), limit);
+}
+/** What childOutputExcerpt keeps of a text childOutputText has already written. */
+export function joinedExcerpt(written: string, limit = 200): string {
+  const text = written
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line && !DECORATION.test(line))
@@ -216,5 +220,3 @@ export function clientPathText(message: string, targets: readonly string[]): str
   }
   return childOutputText(out);
 }
-
-export { stripTerminalControls };

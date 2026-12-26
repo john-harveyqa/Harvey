@@ -14,7 +14,8 @@ import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "./p
 import { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, parseReadinessBuiltBundleRetainedSourceV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleRetainedSourceV1 } from "./audit-built-bundle-evidence.js";
 import { validateReadinessBuiltBundleCatalogV1 } from "./audit-built-bundle-catalog.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
-import { pathSpellings, stripTerminalControls } from "./terminal-text.js";
+import { heldRedactor, redactTerminalText } from "./terminal-controls.js";
+import { pathSpellings } from "./terminal-text.js";
 
 /** Scope identity is independent of a pass's display name. One surface never replaces another. */
 export interface AuditEvidenceScope {
@@ -130,7 +131,7 @@ const scopeKey = (scope: AuditEvidenceScope): string => canonical([scope.module,
 // GitLab#3616: a scope's names are stored text (a legacy import builds a surface from a mutation artifact's file list), so
 // they are printed only through this. Identity, selection, supersession and digests keep reading the raw scope.
 function shownScopeText(value: string): string {
-  const shown = redactSecrets(stripTerminalControls(value), heldCredentials());
+  const shown = redactTerminalText(value, heldRedactor(heldCredentials(), redactSecrets));
   return shown.trim() ? shown : "[unprintable name]";
 }
 const shownScope = (scope: AuditEvidenceScope): AuditEvidenceScope => ({ ...scope, workspace: shownScopeText(scope.workspace), tier: shownScopeText(scope.tier), surface: shownScopeText(scope.surface) });

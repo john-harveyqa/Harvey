@@ -54,9 +54,9 @@ describe("Vitest report translation (#1434 5a)", () => {
     const parsed = parseVitestJsonReport(JSON.stringify({ numTotalTests: 0, testResults: [{ name: `${ROOT}/e2e/a.browser.test.ts`, status: "passed", message: "", assertionResults: [] }] }), ROOT);
     if (!parsed.ok) throw new Error(parsed.problem);
     const task = { adapterId: "vitest-browser", argv: ["npm", "run", "test:e2e"] } as unknown as JourneyRunTaskV1;
-    const verdict = classifyTask({ task, state: "exited", exitCode: 1, signal: null, outputText: "error during close browserType.launch: Executable doesn't exist at /x/chrome-headless-shell", report: { status: "parsed", value: parsed.report }, timeoutMs: 1000 });
+    const verdict = classifyTask({ task, state: "exited", exitCode: 1, signal: null, outputText: "error during close browserType.launch: Executable doesn't exist at /x/chrome-headless-shell", report: { status: "parsed", value: parsed.report }, timeoutMs: 1000, redact: String });
     expect(verdict).toMatchObject({ health: "present-unrun", reason: { reasonCode: "missing-browser" } });
-    const clean = classifyTask({ task, state: "exited", exitCode: 0, signal: null, outputText: "", report: { status: "parsed", value: parsed.report }, timeoutMs: 1000 });
+    const clean = classifyTask({ task, state: "exited", exitCode: 0, signal: null, outputText: "", report: { status: "parsed", value: parsed.report }, timeoutMs: 1000, redact: String });
     expect(clean.reason?.reasonCode, "without the launch error the same report is a no-tests finding").toBe("no-tests-found");
   });
 });

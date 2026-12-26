@@ -50,7 +50,8 @@ import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { childOutputExcerpt, childOutputText, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
+import { heldRedactor, redactTerminalText, type TerminalRedactor } from "./terminal-controls.js";
+import { childOutputExcerpt, childOutputText, joinedExcerpt, relativizeRunPaths } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
 import { environmentCredentialValues, heldCredentials, hideQuotedValuesJoined, hideQuotedValuesThrough, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames, withMainRedaction } from "./secret-redact.js";
 
@@ -656,8 +657,7 @@ function rootEntryNames(targetDir: string): ReadonlySet<string> {
     return new Set();
   }
 }
-export function redactHeldKeepingNames(text: string, targetDir: string): string {
-  const held = heldCredentials();
+export function redactHeldKeepingNames(text: string, targetDir: string, held: readonly string[] = heldCredentials()): string {
   if (held.length === 0) return redactSecrets(text, held);
   let realRoot: string | undefined;
   try {
@@ -705,21 +705,26 @@ function keepingNamesMarkedAsMain(text: string, targetDir: string): string | und
 // Scope limitation lines and the Module observations Reason column read the same. This pass only hides.
 // GitLab #2495 (461-S2-1's rule): the cut and the choice of redactor are made on main's redaction; the quoted values the
 // excerpt holds are hidden on top of it, and the cookie values are read before the lines are joined (GitLab #2554).
-const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => {
-  const text = stripTerminalControls(output);
-  const asMain = withMainRedaction(() => redactHeldKeepingNames(text, ctx.targetDir));
-  // Paths are written first: one rewritten inside a cookie's value would move what the cut keeps. Text with no cookie is read once.
-  const paths = (whole: string): string => (/cookie/i.test(text) ? childOutputText(whole, ctx.targetDir) : whole);
-  return hideQuotedValuesThrough(paths(text), paths(asMain), (whole) => childOutputExcerpt(whole, limit, ctx.targetDir),
-    (excerpt) => withMainRedaction(() => keepingNamesMarkedAsMain(excerpt, ctx.targetDir) ?? redactSecrets(excerpt, heldCredentials())));
-};
+const keepingNames = (ctx: ExcerptContext): TerminalRedactor =>
+  heldRedactor(heldCredentials(), (text, held) => withMainRedaction(() => redactHeldKeepingNames(text, ctx.targetDir, held)));
+const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => redactTerminalText(output, keepingNames(ctx), {
+  ends: true,
+  rewrite: (whole) => childOutputText(whole, ctx.targetDir),
+  cut: (whole) => joinedExcerpt(whole, limit),
+  finish: (shown, text, asMain) => {
+    // Paths are written first: one rewritten inside a cookie's value would move what the cut keeps. Text with no cookie is read once.
+    const paths = (whole: string): string => (/cookie/i.test(text) ? childOutputText(whole, ctx.targetDir) : whole);
+    return hideQuotedValuesThrough(paths(text), paths(asMain), (whole) => (whole === asMain ? shown() : childOutputExcerpt(whole, limit, ctx.targetDir)),
+      (excerpt) => withMainRedaction(() => keepingNamesMarkedAsMain(excerpt, ctx.targetDir) ?? redactSecrets(excerpt, heldCredentials())));
+  },
+});
 
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
 // it) quotes its child's output as it was, so the row it becomes is redacted again, the same way, here.
-const recordedReason = (ctx: ExcerptContext, reason: string): string => {
-  const shown = withMainRedaction(() => relativizeRunPaths(redactHeldKeepingNames(stripTerminalControls(reason), ctx.targetDir), ctx.targetDir));
-  return hideQuotedValuesJoined(shown);
-};
+const recordedReason = (ctx: ExcerptContext, reason: string): string => redactTerminalText(reason, keepingNames(ctx), {
+  rewrite: (whole) => relativizeRunPaths(whole, ctx.targetDir),
+  finish: (shown) => hideQuotedValuesJoined(shown()),
+});
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
 // "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was

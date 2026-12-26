@@ -1311,10 +1311,13 @@ async function columnsFromPrismaSchema(schemaPath) {
     // its paths made relative before the cut to 240 characters, so a window that starts inside a credential or a path
     // keeps none of it. terminal-text is loaded here, on the failure path only: its module setup reads the temp
     // directory, and the environment census holds this tool's import-time code to inert data.
-    const { childOutputExcerpt, childOutputText, stripTerminalControls } = await import("../src/terminal-text.js");
+    const { childOutputText, joinedExcerpt } = await import("../src/terminal-text.js");
+    const { heldRedactor, redactTerminalText } = await import("../src/terminal-controls.js");
+    const project = prismaProjectRoot(schemaPath);
     // GitLab #2100: the audit redacts this line again, so that second pass runs here too, before a dotted key's value is hidden.
+    // The paths are written twice: the first pass can leave one path beside another, which only a second pass reads.
     const held = environmentCredentialValues(process.env);
-    const tail = hideDottedPasswdThrough(() => childOutputText(redactSecrets(stripTerminalControls(failure.stderr), held), prismaProjectRoot(schemaPath)), (text) => childOutputExcerpt(text, 240), (text) => redactSecrets(text, held));
+    const tail = redactTerminalText(failure.stderr, heldRedactor(held, redactSecrets), { ends: true, rewrite: (whole) => childOutputText(childOutputText(whole, project)), cut: (whole) => joinedExcerpt(whole, 240), again: (shown) => redactSecrets(shown, held) });
     console.error(`${DATA_MAP_SOURCE_PREFIX}the data map for ${basename(schemaPath)} was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: ${tail ? `${failure.how}: ${tail}` : failure.how}. That CLI runs with an allowlisted environment (GitLab #2391) from a folder Harvey made, so it reads no prisma.config.ts or .env of the project; the schema diff connects to nothing and needs no database URL or other credential, so do not pass one: what the CLI reads can reach this report. A setting that is not a credential, such as an engine path, can be passed by naming it in HARVEY_CLIENT_ENV_PASSTHROUGH. ${failure.sandboxed ? "It also runs under the client-code sandbox (GitLab #2523): it reads the project folder (not its .git folder or .env files), the Prisma packages and the toolchain, writes only its own run folder and has no network." : ""}`.trimEnd());
   }
   return { columns: parsePrismaSchema(readFileInside(root, schemaPath)), unknownType: [] };
