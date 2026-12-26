@@ -480,7 +480,8 @@ export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "m
     const [, prefix = "", authority = "", path = "", query = ""] = url;
     const at = authority.lastIndexOf("@");
     const hostPort = authority.slice(at + 1);
-    if (hostPort === "") return text;
+    // GitLab#3600: a `file:` URL with no host is a path on the client's disk, judged as a relative `file:` path is. Any other source with no host prints as written.
+    if (hostPort === "") return authority === "" && /^(?:git\+)*file:$/i.test(prefix) ? `${prefix}//${maskLastSegment(path, true)}${query}${fragment}` : text;
     const port = /:\d*$/.exec(hostPort)?.[0] ?? "";
     const host = hostPort.slice(0, hostPort.length - port.length);
     const masked = host.startsWith("[") ? host : host.split(".").map((label) => (hostLabelTokenLike(label) ? TOKEN_MASK : label)).join(".");
