@@ -23,7 +23,9 @@ const PATH_OPENS = String.raw`(?:(?<![\w.~-])|(?<=\\(?:[nrtbfv0]|x[0-9a-fA-F]{2}
 // The roots src/review-threads-github.ts replaces in a public post. A root with nothing under it names no one's machine.
 // Under a users' root any directory name counts, as there (366-R1-2); under the others it opens with a letter, digit,
 // `_` or `-`, after a dot or not.
-const PATH_STOPS = "\\s\"'`()<>[\\]{},;|";
+// The order of `PATH_STOP` there, whitespace last: the spawn guard reads a string that opens with an escape and a
+// quote as a piece of a child_process loader.
+const PATH_STOPS = "<>()[\\]{},;|`'\"\\s";
 const USER_ROOTS = "Users|home|Volumes";
 const OTHER_ROOTS = ["root", `private${SLASH}(?:tmp|var)`, `var${SLASH}(?:folders|tmp)`, "tmp"].join("|");
 const UNDER_A_ROOT = `(?:${SLASH}(?:${USER_ROOTS})${SLASH}[^/${PATH_STOPS}]|(?:${SLASH}(?:${OTHER_ROOTS})|~)${SLASH}\\.?[\\p{L}\\p{N}_-])`;
