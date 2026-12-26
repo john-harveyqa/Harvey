@@ -183,6 +183,12 @@ const FOLDED_PACKAGE_MODULES: readonly AuditModule[] = ["M2", "M4", "M5", "M8", 
 const PER_APP_MODULES: readonly AuditModule[] = ["M4", "M9", "M10"];
 const NAMES_LISTED = 5;
 
+// The modules whose pass over the audited root reads the folders the other passes read; the wording is operator-approved.
+const ROOT_REPEAT_SENTENCES: Partial<Record<AuditModule, string>> = {
+  M4: "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name.",
+  M5: "The `root` pass also reads the other targets' folders, so a finding inside one of them can be listed more than once: under an id ending `@root` and under one ending `@` and that folder's name.",
+};
+
 // `failed` is a search that ended on an error, whose text is not printed: it can quote the audited repository.
 type FoldedRow = ReturnType<typeof findUndeclaredPackages>["packages"][number] & { parent?: string };
 type FoldedPackages = Omit<ReturnType<typeof findUndeclaredPackages>, "packages" | "leftOut"> & { packages: FoldedRow[]; leftOut?: FoldedRow[]; failed?: true; rootPass?: string };
@@ -266,10 +272,9 @@ function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded
   const onThisRow = (pkg: FoldedRow): boolean => report.instance === undefined || pkg.parent === undefined || pkg.parent === report.instance;
   const gaps = foldedPackageText(module, folded.packages.filter(onThisRow), (folded.leftOut ?? []).filter(onThisRow), folded, heldCredentials());
   const { downgrades } = gaps;
-  // GitLab#3554: the two passes are both delivered, so the row says why one duplicate can appear twice.
-  const twice = module === "M4" && (report.kind === "examined" || Boolean(report.findings?.length)) && folded.rootPass !== undefined && report.instance === folded.rootPass
-    ? "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name."
-    : "";
+  // GitLab#3554, GitLab#3678: the two passes are both delivered, so the row says why one result can repeat.
+  const repeat = ROOT_REPEAT_SENTENCES[module];
+  const twice = repeat && (report.kind === "examined" || Boolean(report.findings?.length)) && folded.rootPass !== undefined && report.instance === folded.rootPass ? repeat : "";
   const text = [gaps.text, twice].filter(Boolean).join(" ");
   if (!text) return report;
   if (report.kind === "not-assessed") return { ...report, reason: `${report.reason} ${text}` };
