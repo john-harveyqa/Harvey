@@ -43,7 +43,7 @@ function cleanTree(sf: ts.SourceFile): ts.SourceFile | undefined {
   if (!JS_FAMILY.test(sf.fileName)) return undefined;
   try {
     const plain = ts.createSourceFile(sf.fileName, sf.text, ts.ScriptTarget.Latest, /* setParentNodes */ true, ts.ScriptKind.TS);
-    return parsesCleanly(plain) && !literals(plain).some(mayBeClosingTag) ? plain : undefined;
+    return parsesCleanly(plain) && !literals(plain).some((node) => mayBeClosingTag(node, sf.text)) ? plain : undefined;
   } catch (error) {
     // Text the TSX parse held as JSX text can nest past the parser's stack as code.
     if (!(error instanceof RangeError)) throw error;
@@ -56,9 +56,9 @@ function cleanTree(sf: ts.SourceFile): ts.SourceFile | undefined {
 // Without JSX the `/` of a closing tag can open a regular expression with no diagnostic, which moves
 // where the strings and comments after it start. JSX allows space and comments before that `/`, so this
 // looks at the previous token, which ends where the node's full start is: `<`, or a `>` that is not an arrow's.
-function mayBeClosingTag(node: ts.Node): boolean {
+// The text is passed in: `node.getSourceFile()` climbs every parent, which is quadratic over a long sum.
+function mayBeClosingTag(node: ts.Node, text: string): boolean {
   if (node.kind !== ts.SyntaxKind.RegularExpressionLiteral) return false;
-  const { text } = node.getSourceFile();
   return text[node.pos - 1] === "<" || (text[node.pos - 1] === ">" && text[node.pos - 2] !== "=");
 }
 

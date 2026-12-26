@@ -68,6 +68,14 @@ describe("sourceComments (GitLab #2162)", () => {
     expect(next.parseDiagnostics).toEqual([]);
   });
 
+  // Climbing to the root from each literal took 15 s here; reading the text directly takes well under one.
+  it("reads a long sum of regular expressions in linear time", () => {
+    const text = `const id = <T>(x) => x;\nconst all =\n${"/x/ +\n".repeat(40_000)}/x/; // after`;
+    const started = performance.now();
+    expect(read(text, "a.js")).toEqual(["// after"]);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
   it("returns line and block comments with their offsets, including an unclosed one", () => {
     const found = sourceComments(parseFresh("a.ts", "x; // a\r\ny; /* b\nc"));
     expect(found).toEqual([
