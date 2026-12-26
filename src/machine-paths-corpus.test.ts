@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { RUN_PATH_PASS, WITHHELD_PATH, withholdReportMachinePaths, withholdRunMachinePaths } from "./machine-paths.js";
 import { toSarif } from "./sarif.js";
@@ -71,6 +71,15 @@ describe("client content prints as written and refuses nothing", () => {
     }
   });
 
+  it("keeps a role's home, where the machine that runs the audit has one", () => {
+    const evidence = ["WORKDIR /home/node/app", "COPY . /home/node/app/src/server.js", "GET /home/user/orders", "GET /home/runner/jobs"];
+    for (const role of ["/home/node", "/home/user", "/home/runner", "/root"]) {
+      vi.stubEnv("HOME", role);
+      const document = { findings: evidence.map((text) => ({ evidence: text })) };
+      expect(withholdRunMachinePaths(document).withheld).toEqual([]);
+    }
+  });
+
   it("changes nothing in the committed documents, in either pass", () => {
     for (const path of ["../dry-run/findings-report.json", "../dry-run/findings.json", "../report-template/sample-findings.json"]) {
       const document = committed(path);
@@ -82,7 +91,10 @@ describe("client content prints as written and refuses nothing", () => {
 
 describe("a fresh run's machine facts do not print", () => {
   const scratch = mkdtempSync(join(tmpdir(), "harvey-corpus-"));
-  afterEach(() => { rmSync(scratch, { recursive: true, force: true }); });
+  // A container's or runner's home names a role, so a run does not treat it as a fact; the rows need a person's.
+  const home = /^\/(?:root|home\/(?:node|user|runner))$/.test(homedir()) ? "/home/zz-person" : homedir();
+  beforeEach(() => { vi.stubEnv("HOME", home); });
+  afterEach(() => { vi.unstubAllEnvs(); rmSync(scratch, { recursive: true, force: true }); });
 
   /** The provenance the production dependency check writes for a package served from its cache. */
   const cacheProvenance = async (): Promise<Finding> => {
@@ -100,7 +112,7 @@ describe("a fresh run's machine facts do not print", () => {
   it("in prose, locations, ids and the dependency cache record", async () => {
     const receipt = await cacheProvenance();
     const roots = ["/tmp/zz-audit/app", "/workspace/zz-acme", "/Volumes/Work/zz-acme"];
-    const facts = [homedir(), join(tmpdir(), "harvey-zz"), join(realpathSync.native(tmpdir()), "harvey-zz"), scratch];
+    const facts = [home, join(tmpdir(), "harvey-zz"), join(realpathSync.native(tmpdir()), "harvey-zz"), scratch];
     const rows: Partial<Finding>[] = [
       ...facts.flatMap((folder, index) => [
         { id: `FACT-${index}`, evidence: `failed in ${folder}/sub/run.log, then stopped`, location: `${folder}/sub/run.ts:3` },
@@ -122,7 +134,7 @@ describe("a fresh run's machine facts do not print", () => {
   });
 
   it("rewrites an id the same way everywhere the document repeats it", () => {
-    const id = `M1:${homedir()}/x/a.ts`;
+    const id = `M1:${home}/x/a.ts`;
     const run = withholdRunMachinePaths({
       findings: [{ id }], fixHandoff: { rows: [{ findingId: id }] }, conservation: { rows: [{ id, by: id }] },
       coverage: [{ notices: [{ id }] }], journeyCoverage: { blockers: [{ id }] }, owners: { [id]: "M1" },

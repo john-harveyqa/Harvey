@@ -140,13 +140,18 @@ function folderSpellings(folder: string | undefined): string[] {
 
 const HARVEY_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
+const SERVICE_HOMES = "node|app|appuser|nextjs|bun|deno|vscode|web|www-data|nonroot";
+
+/** A home named for a role (a container's `/home/node`) names no person, and client files and routes hold it. */
+const ROLE_HOME = new RegExp(`^/home/(?:${SERVICE_HOMES}|user|runner)$`);
+
 /**
- * The folders of the machine this process runs on. One segment deep (`/tmp`, `/root`) names no account or layout, and a
- * client's own text holds it, so it is left to the shape rule, which reads Harvey's own folders under it.
+ * The folders of the machine this process runs on. One segment deep (`/tmp`, `/root`) or a role's home names no account,
+ * and a client's own text holds it, so it is left to the shape rule; deeper folders the process knows are still replaced.
  */
 function machineFolders(): string[] {
   const known = [homedir(), tmpdir(), process.env.TMPDIR, process.env.XDG_CACHE_HOME, HARVEY_ROOT];
-  const deep = (folder: string): boolean => folder.split("/").filter(Boolean).length > 1;
+  const deep = (folder: string): boolean => folder.split("/").filter(Boolean).length > 1 && !ROLE_HOME.test(folder);
   // Under a one-segment temporary folder, Harvey's own folders are still known by their names.
   const scratch = folderSpellings(tmpdir()).filter((folder) => !deep(folder)).flatMap((folder) => [`${folder}/harvey-*`, `${folder}/hv-*`]);
   return [...new Set([...known.flatMap(folderSpellings).filter(deep), ...scratch])];
@@ -235,7 +240,6 @@ function withoutFolders(text: string, folders: readonly Folder[], id: boolean, l
 
 const NAME = "[\\p{L}\\p{N}_][^\\s\\\\/\\[\\]{}<>:*?\"'`|$#,;]*";
 const SEP = "[\\\\/]+";
-const SERVICE_HOMES = "node|app|appuser|nextjs|bun|deno|vscode|web|www-data|nonroot";
 const BEFORE_PATH = "(?:(?<![\\p{L}\\p{N}.\\-@+)\\]}$%/\\\\])|(?<=(?:^|\\s)-{1,2}[A-Za-z]))";
 const SCHEME = "(?:(?:file|vscode(?:-insiders)?):\\/\\/(?:localhost|file)?)?";
 // Shapes no application route takes, then the two account shapes, which routes do take.

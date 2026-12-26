@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { diffReadiness } from "./audit-diff.js";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { assembleHandoff } from "./fix/handoff.js";
@@ -162,8 +162,11 @@ describe("the client's own paths print as written", () => {
     "**/Users/** and /opt/app/server.js",
   ];
   it("leaves each as it is", () => {
+    // The hosted runner's own home is one of these strings.
+    vi.stubEnv("HOME", "/home/node");
     const document = { findings: CLIENT.map((evidence, index) => ({ id: `F-${index}`, evidence })) };
     expect(withholdReportMachinePaths(document).document).toBe(document);
+    vi.unstubAllEnvs();
   });
 
   it("changes nothing in the committed documents", () => {
