@@ -373,19 +373,29 @@ parsed, when HEAD does not descend from the commit it was traced at, when it is 
 against that commit, when a path of the change's own (the diff against the pull request's base) is covered by no measured edge and
 is not on the reviewed list in src/test-selection-policy.ts, when the tree differs from the manifest's commit in the toolchain or CI configuration
 (package.json, the lockfile, vitest/tsconfig, the tracer, .gitlab-ci.yml, ci/gitlab/**, the hosted
-.github/workflows/ci.yml, .github/actions/** and .nvmrc), when a path main added after the trace is covered by no
-measured edge and no listed directory (a test that probed for it while it was absent recorded no edge), when nothing is
+.github/workflows/ci.yml, .github/actions/** and .nvmrc), when a path main added after the trace is read by no
+test and under no listed directory, when nothing is
 selected and a path of the change's own is not on the reviewed list, on the
 default branch, on schedules, on every rerun of a GitHub run (attempt 2 or later, GitLab #3296: main may have published
 a newer manifest since, and a smaller selection must not stand in for a killed full run), and whenever there is no
 merge-request diff base. Main's own merges after the trace (the
 manifest lags main until main's newest push run finishes green) force nothing else (GitLab #3224): the rows whose inputs
 they moved are selected, because their edges are not known on the tree under test, a test file they added runs, and a path
-they modified or removed that no test reads is listed, not FULL. A light-suite test removed in the change or by main
-runs nowhere, and its row neither selects nor covers anything. The GitLab
-light:verify job ran on every pipeline with no `changes:` rule until GitLab #2922, so selection was a property of
-its test step, backstopped by the full run on every main pipeline, and a miss found there was a manifest defect to
-file and fix. The hosted verify job selects the same way: a pull request run selects, and a push run of main, which
+they modified or removed that no test reads is listed, not FULL. A test that looked for a path
+that was absent at the trace runs when the change or main adds it, whether or not another test lists its directory
+(GitLab #3248); that edge never counts as covering the path, so an added path that only such tests looked for is still
+FULL. The trace sees a look made in the test's own process, in a Node child or through a child's arguments; one made
+inside a shell script or another program is not recorded. Three more looks leave no usable record (follow-up:
+GitLab#3716): a module specifier that names an existing directory with no index file, a git pathspec with a wildcard
+(cut at the wildcard), and a glob that another glob of the same test is a leading part of. A look whose text does not
+read as one path or simple glob (an inline program, an assignment's value, a machine path, a bare word passed to a
+child, a file name with blanks, parentheses or similar characters such as a route-group folder; isAbsentEdge in
+src/test-deps.ts) is dropped, because the manifest is public. Child-process argument text that looks like a path is
+still published in it, so this is no guarantee against a value passed as an argument. A manifest that holds an edge
+outside the rule gives FULL when a path was added. A light-suite test removed in the change or by main runs nowhere, and its row neither selects nor covers
+anything. The GitLab light:verify job ran on every pipeline with no `changes:` rule until GitLab #2922, so selection was
+a property of its test step, backstopped by the full run on every main pipeline, and a miss found there was a manifest
+defect to file and fix. The hosted verify job selects the same way: a pull request run selects, and a push run of main, which
 has no pull-request base, runs the full suite. A trace that fails its measured controls
 (manifestControls in src/test-deps.ts) is not published at all, so selecting runs keep the previous
 manifest or run FULL. Typecheck, lint, knip, test-only-exports, precision, doctrine and the

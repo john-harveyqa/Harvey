@@ -5,11 +5,12 @@
 //   - as `--import` in NODE_OPTIONS of every child process the traced test spawns, where the test is
 //     read from HARVEY_TEST_DEPS_TEST. Children inherit the variable, so grandchildren are traced too.
 //
-// It records, never filters: every path under the repo root that any patched call touches is
-// appended as one JSON line to HARVEY_TEST_DEPS_OUT. The CLI (src/cli/test-deps.ts) decides which of
-// those are tracked files, directories, or probes of absent paths, so this file needs no knowledge
-// of git and no state beyond a per-process dedup set. Plain JS with no imports from src/: a child may
-// be a bare `node`, with no tsx loader in front of it.
+// Every path under the repo root that any patched call touches is appended as one JSON line to
+// HARVEY_TEST_DEPS_OUT, except text that is neither on disk nor path-shaped (an inline program passed
+// to a child, GitLab #3248). The CLI (src/cli/test-deps.ts) decides which of those are tracked files,
+// directories, or probes of absent paths, so this file needs no knowledge of git and no state beyond a
+// per-process dedup set. Plain JS with no imports from src/: a child may be a bare `node`, with no tsx
+// loader in front of it.
 //
 // Three surfaces are patched, and the ESM facades re-synced so named imports see the patches:
 //   fs             sync, callback and promise forms of every read/list/probe call, plus globs;
@@ -17,7 +18,8 @@
 //                  NODE_OPTIONS, (2) classify git commands run inside the repo, (3) record file and
 //                  directory arguments of every child, and (4) disclose children it does not enter;
 //   module         resolve/load hooks (children only) so the modules a CLI loads are recorded; in the
-//                  vitest worker the setup file reads vite-node's module cache instead.
+//                  vitest worker the setup file reads vite-node's module cache instead. A specifier that
+//                  does not resolve is recorded too, in both (GitLab #3248).
 import { Buffer } from "node:buffer";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -38,6 +40,47 @@ const GIT_METADATA = new Set([
   "rev-list", "for-each-ref", "branch", "tag", "describe", "worktree", "init", "clone", "fetch",
   "show-ref", "name-rev", "check-ref-format", "help", "--help",
 ]);
+
+// The absent-edge rule (GitLab #3248): what a look that found nothing may put into the manifest. The manifest is a
+// public artifact and the tracer sees every argument of a child process, so an inline program, a message or a machine
+// path would otherwise be published. A dropped look leaves no edge, which is what the manifest held before #3248.
+// This block stands in src/test-deps.ts and tools/test-deps-trace.mjs, the same but for the types: the tracer runs in a
+// bare `node` and loads nothing from src/, and the review tooling follows the selector's imports only inside src/.
+// src/test-deps.test.ts compares the two.
+const ABSENT_MAX_LENGTH = 4096;
+/** Shorter for text with a wildcard, because what a match costs grows with the pattern. */
+const ABSENT_MAX_GLOB_LENGTH = 256;
+/** Letters, digits and the punctuation of ordinary file names and globs. No whitespace, control character, quote, colon, semicolon, parenthesis, equals sign or backslash. */
+const PATH_TEXT = /^[\p{L}\p{N}_.\-@+~$/[\]{},*?]+$/u;
+/** A slash straight after one of these starts an absolute path inside a list, a flag or a home shorthand. */
+const EMBEDDED_ABSOLUTE = /[,@+~${]\//;
+/** A `..` segment, or any `..` inside a glob with braces: a numeric range expands to as many patterns as it counts. */
+const CLIMBS_OR_RANGES = /(?:^|\/)\.\.(?:\/|$)|\{.*\.\./;
+
+/** Whether `text`, as the caller wrote it (absolute and `..` forms included), reads as one path or glob. */
+function isPathText(text) {
+  return text.length <= ABSENT_MAX_LENGTH && PATH_TEXT.test(text) && !EMBEDDED_ABSOLUTE.test(text);
+}
+
+/**
+ * Whether `path` may be an `absent` edge: repository-relative path or glob text whose match against one added path has a
+ * bounded cost. MEASURED 2026-12-26 on Node 24.19.0 with node:path's matchesGlob: the slowest accepted pattern found (two
+ * groups of five alternatives, eight opening brackets, one star, 256 characters) took about 10 ms a path, 48 s for 5,000
+ * added paths; the searches that found it prove no maximum. A third star took one path to 50 ms, and 2,000 opening
+ * brackets took it to 15.7 s.
+ */
+function isAbsentEdge(path) {
+  if (!isPathText(path) || /^[-/]/.test(path) || CLIMBS_OR_RANGES.test(path)) return false;
+  const count = (character) => path.split(character).length - 1;
+  const segments = path.split("/");
+  const globstars = segments.filter((segment) => segment === "**").length;
+  if (/[*?[{]/.test(path) && path.length > ABSENT_MAX_GLOB_LENGTH) return false;
+  return globstars <= 3 && count("*") - 2 * globstars <= 2 && count("{") <= 2 && count(",") <= 8 && count("[") <= 8;
+}
+// End of the absent-edge rule.
+
+/** Whether an argument of a child that names nothing on disk still reads as a file: it has a slash or a file extension. A bare word may be any value. */
+const namesFile = (text) => text.includes("/") || /[^.]\.[A-Za-z0-9]{1,10}$/.test(text);
 
 function toPathString(value) {
   if (typeof value === "string") return value;
@@ -66,7 +109,7 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
   if (existing) { existing.test = test; return existing; }
   const state = { root, out, test, child, seen: new Set() };
   globalThis[INSTALLED] = state;
-  const append = fs.appendFileSync;
+  const { appendFileSync: append, lstatSync } = fs;
   const prefix = root.endsWith("/") ? root : `${root}/`;
 
   function emit(kind, rel) {
@@ -93,12 +136,21 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
     return rel;
   }
 
+  /** What stands at a repository path (a symlink itself, not its target), or null, read without recording a look. */
+  function present(rel) {
+    try { return rel === null ? null : lstatSync(path.join(root, rel)); } catch { return null; }
+  }
+
   function record(kind, value, cwd) {
     try {
       const rel = relative(value, cwd);
-      if (rel !== null) emit(kind, rel);
+      if (rel === null) return;
+      const raw = toPathString(value);
+      if (isAbsentEdge(rel) && isPathText(raw.startsWith(prefix) ? raw.slice(prefix.length) : raw)) emit(kind, rel);
+      else if (present(rel)) emit(kind, rel);
     } catch { /* never throw into the caller */ }
   }
+  state.record = record;
 
   // ---- fs -------------------------------------------------------------------------------------
   // The wrapper keeps the original's own properties: graceful-fs (under pnpm) calls
@@ -113,11 +165,21 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
     if (typeof original !== "function") return;
     target[name] = wrapped(original, kind);
   };
+  // A glob takes one pattern or several, against options.cwd.
+  const patchGlob = (target, name) => {
+    const original = target[name];
+    if (typeof original !== "function") return;
+    target[name] = Object.assign(function (patterns, options, ...rest) {
+      for (const pattern of [patterns].flat()) record("list", pattern, toPathString(options?.cwd) ?? undefined);
+      return original.call(this, patterns, options, ...rest);
+    }, original);
+  };
   for (const name of ["readFileSync", "openSync", "realpathSync", "readlinkSync", "createReadStream", "copyFileSync", "watch", "watchFile"]) patch(fs, name, "read");
-  for (const name of ["readdirSync", "opendirSync", "globSync"]) patch(fs, name, "list");
+  for (const name of ["readdirSync", "opendirSync"]) patch(fs, name, "list");
+  patchGlob(fs, "globSync"); patchGlob(fs, "glob"); patchGlob(fs.promises, "glob");
   for (const name of ["existsSync", "statSync", "lstatSync", "accessSync", "statfsSync"]) patch(fs, name, "probe");
   for (const name of ["readFile", "open", "realpath", "readlink", "copyFile"]) { patch(fs, name, "read"); patch(fs.promises, name, "read"); }
-  for (const name of ["readdir", "opendir", "glob"]) { patch(fs, name, "list"); patch(fs.promises, name, "list"); }
+  for (const name of ["readdir", "opendir"]) { patch(fs, name, "list"); patch(fs.promises, name, "list"); }
   for (const name of ["stat", "lstat", "access", "statfs"]) { patch(fs, name, "probe"); patch(fs.promises, name, "probe"); }
 
   // ---- child_process ---------------------------------------------------------------------------
@@ -190,7 +252,11 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
       const kind = GIT_LISTING.has(sub) ? "list" : "content";
       const specs = gitPathspecs(rest);
       if (specs.length === 0) emit(kind, relCwd);
-      for (const spec of specs) record(kind, spec.replace(/[*?[].*$/, ""), dir);
+      for (const spec of specs) {
+        const text = spec.replace(/[*?[].*$/, "");
+        // `git grep` takes its search text without `--` too, and that is any text, like a bare argument of another child.
+        if (namesFile(text) || present(relative(text, dir))) record(kind, text, dir);
+      }
       return;
     }
     emit("repo", `git ${sub}`);
@@ -218,10 +284,12 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
         if (candidate.startsWith("-") || candidate === "") continue;
         const rel = relative(candidate, cwd);
         if (rel === null) continue;
-        let stat = null;
-        try { stat = fs.lstatSync(path.join(root, rel)); } catch { stat = null; }
+        const stat = present(rel);
         if (stat?.isFile()) { emit("read", rel); touchesRepo = true; }
         else if (stat?.isDirectory()) { emit("content", rel); touchesRepo = true; }
+        else if (stat) emit("probe", rel); // a symlink, FIFO, socket or device is there, however it was named
+        // Nothing is there. Neither the value of an assignment (it may be anything, a secret included) nor a bare command name, which is looked up on PATH.
+        else if (!arg.includes("=") && (arg !== command || command.includes("/")) && namesFile(arg)) record("probe", arg, cwd);
       }
       // A child this tracer does not enter (not a Node or shell launcher) is disclosed as opaque when
       // it runs in the repo or was handed a repo path; src/test-selection-policy.ts names the few
@@ -313,8 +381,35 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
   wrap("spawn", fileArgs); wrap("spawnSync", fileArgs); wrap("execFile", fileArgs); wrap("execFileSync", fileArgs);
   wrap("exec", shellArgs); wrap("execSync", shellArgs); wrap("fork", forkArgs);
 
+  // GitLab #3248: a require() or require.resolve() that finds nothing goes through no patched fs call.
+  const resolveFilename = module._resolveFilename;
+  module._resolveFilename = function (request, parent, ...rest) {
+    try {
+      return resolveFilename.call(this, request, parent, ...rest);
+    } catch (error) {
+      recordMissingModule(request, parent?.filename);
+      throw error;
+    }
+  };
+
   module.syncBuiltinESMExports();
   return state;
+}
+
+/**
+ * GitLab #3248: a module specifier that did not resolve, as a probe of the path it names; meetsAbsent in
+ * src/test-deps.ts knows which files would satisfy it. A bare specifier names a package, not a repository path.
+ * `importer` is a file URL or path; without one the specifier is read against the repository root, as vite-node does.
+ */
+export function recordMissingModule(specifier, importer) {
+  const state = globalThis[INSTALLED];
+  if (!state || typeof specifier !== "string") return;
+  try {
+    const local = (value) => (value.startsWith("file://") ? fileURLToPath(value) : value.replace(/^\/@fs\//, "/")).replace(/[?#].*$/, "");
+    const wanted = local(specifier);
+    if (!path.isAbsolute(wanted) && !/^\.\.?(?:\/|$)/.test(wanted)) return;
+    state.record("probe", path.resolve(importer ? path.dirname(local(importer)) : state.root, wanted));
+  } catch { /* never throw into the caller */ }
 }
 
 /** Record a loaded module URL as an import edge (children: from the loader hooks; workers: from vite-node's cache). */
@@ -354,7 +449,13 @@ if (childConfig && !nested && !globalThis[INSTALLED]) {
   installTestDepsTrace({ root: childConfig.root, out: childConfig.out, test: () => childConfig.test, child: true });
   module.registerHooks({
     resolve(specifier, context, nextResolve) {
-      const result = nextResolve(specifier, context);
+      let result;
+      try {
+        result = nextResolve(specifier, context);
+      } catch (error) {
+        recordMissingModule(specifier, context.parentURL);
+        throw error;
+      }
       recordModule(result.url);
       return result;
     },
