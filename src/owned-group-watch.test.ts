@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { killIfStillOwned, ownedNow, type OwnedPid } from "./cli/process-start-test-support.js";
 
 // GitLab #2968 — client code Harvey starts as the leader of its own process group outlived Harvey when the operator
 // stopped the audit. MEASURED 2026-12-26 at 6747f4a21 with the parents below: at both launch sites the stand-in leader and
@@ -19,16 +20,23 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = join(ROOT, "src");
 const WATCHER = join(SRC, "owned-group-watcher.mjs");
 const created: string[] = [];
-const groups: number[] = [];
+// What a test started, each pid with the start time read while it was running: the cleanup signals a pid, or the group
+// it leads, only while the pid still names that process.
+const leaders: OwnedPid[] = [];
+const members: OwnedPid[] = [];
+const own = (list: OwnedPid[], pid: number): void => { const owned = ownedNow(pid); if (owned) list.push(owned); };
 afterEach(() => {
-  for (const pid of groups.splice(0)) { try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ } }
+  for (const leader of leaders.splice(0)) {
+    if (ownedNow(leader.pid)?.started === leader.started) { try { process.kill(-leader.pid, "SIGKILL"); } catch { /* already gone */ } }
+  }
+  for (const member of members.splice(0)) killIfStillOwned(member);
   for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 /** True once `pid` is gone; false when it is still there after `boundMs`. */
-async function gone(pid: number, boundMs = 15_000): Promise<boolean> {
+async function gone(pid: number, boundMs = 8_000): Promise<boolean> {
   for (const end = Date.now() + boundMs; alive(pid) && Date.now() < end;) await sleep(25);
   return !alive(pid);
 }
@@ -60,16 +68,17 @@ async function launch(site: Site, mode: Mode): Promise<{ parent: number; leader:
   const script = join(dir, "parent.mts");
   writeFileSync(script, `${PARENTS[site](dir, mode).join("\n")}\n`);
   const sentinel = spawn(process.execPath, ["-e", IDLE], { detached: true, stdio: "ignore" });
-  groups.push(sentinel.pid!);
+  own(leaders, sentinel.pid!);
   const parent = spawn(join(ROOT, "tools", "harvey-tsx"), [script], { cwd: ROOT, stdio: "ignore", detached: true });
-  groups.push(parent.pid!);
+  own(leaders, parent.pid!);
   let exited = false;
   parent.once("exit", () => { exited = true; });
   const pids = join(dir, "pids.json");
-  for (const end = Date.now() + 30_000; !existsSync(pids) && !exited && Date.now() < end;) await sleep(25);
+  for (const end = Date.now() + 10_000; !existsSync(pids) && !exited && Date.now() < end;) await sleep(25);
   expect(existsSync(pids), "the stand-in never published its pids").toBe(true);
   const { leader, grandchild } = JSON.parse(readFileSync(pids, "utf8")) as { leader: number; grandchild: number };
-  groups.push(leader);
+  own(leaders, leader);
+  own(members, grandchild);
   return { parent: parent.pid!, leader, grandchild, sentinel: sentinel.pid!, parentExited: () => exited };
 }
 
@@ -80,13 +89,17 @@ describe("a process group of client code is killed when Harvey ends first (GitLa
     const run = await launch(site, mode);
     expect([alive(run.leader), alive(run.grandchild), alive(run.sentinel)]).toEqual([true, true, true]);
     // To the parent's group, as a terminal sends an interrupt: the leader is in a group of its own and gets none of it.
-    if (mode !== "exit") process.kill(-run.parent, mode);
+    if (mode !== "exit") {
+      // Not yet reaped by this process, so the pid is still the parent's.
+      expect(run.parentExited(), "the parent ended before it was signalled").toBe(false);
+      process.kill(-run.parent, mode);
+    }
     expect(await gone(run.leader), `the leader ${run.leader} outlived the parent`).toBe(true);
     expect(await gone(run.grandchild), `the grandchild ${run.grandchild} outlived the parent`).toBe(true);
     // The parent went as it did before the change: at once on the signal, by its own exit otherwise.
     expect(await gone(run.parent)).toBe(true);
     expect(alive(run.sentinel), "the sentinel, in a group the parent never started, was signalled").toBe(true);
-  }, 60_000);
+  });
 
   it("leaves a group alone once the code that started it has let go of it", async () => {
     const run = await launch("app", "released");
@@ -94,7 +107,7 @@ describe("a process group of client code is killed when Harvey ends first (GitLa
     // Long enough for a watcher that had not been released to have killed it (the rows above: well under a second).
     await sleep(1_500);
     expect([alive(run.leader), alive(run.grandchild)]).toEqual([true, true]);
-  }, 60_000);
+  });
 });
 
 // The watcher alone, started as src/owned-group-watch.ts starts it, over a group this test leads.
@@ -108,7 +121,7 @@ describe("the watcher signals only a group that is still the one it was given", 
   });
   async function watched(started: (real: string) => string, say: string): Promise<{ leader: number; code: number | null }> {
     const leader = spawn(process.execPath, ["-e", IDLE], { detached: true, stdio: "ignore" });
-    groups.push(leader.pid!);
+    own(leaders, leader.pid!);
     const watcher = spawn(process.execPath, [WATCHER, String(leader.pid), started(await startedAt(leader.pid!))], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, stdio: ["pipe", "ignore", "ignore"] });
     const exit = new Promise<number | null>((done) => watcher.once("exit", (code) => done(code)));
     watcher.stdin.end(say);
@@ -119,27 +132,27 @@ describe("the watcher signals only a group that is still the one it was given", 
     const run = await watched((real) => real, "");
     expect(run.code).toBe(0);
     expect(await gone(run.leader)).toBe(true);
-  }, 30_000);
+  });
 
   it("signals nothing when another process has the leader's pid (a start time that is not the child's)", async () => {
     const run = await watched(() => "Thu Jan 1 00:00:00 1970", "");
     expect(run.code).toBe(0);
     await sleep(500);
     expect(alive(run.leader), "a process that was not Harvey's child was signalled").toBe(true);
-  }, 30_000);
+  });
 
   it("signals nothing after the word release", async () => {
     const run = await watched((real) => real, "release\n");
     expect(run.code).toBe(0);
     await sleep(500);
     expect(alive(run.leader)).toBe(true);
-  }, 30_000);
+  });
 
   it.each([["1", "x"], ["0", "x"], ["-5", "x"], ["abc", "x"], ["4242", ""]])("refuses group id %j with start time %j, signalling nothing", async (pgid, started) => {
     const watcher = spawn(process.execPath, [WATCHER, pgid, started], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, stdio: ["pipe", "ignore", "ignore"] });
     const code = await new Promise<number | null>((done) => { watcher.once("exit", (c) => done(c)); watcher.stdin.on("error", () => {}); watcher.stdin.end(); });
     expect(code).toBe(2);
-  }, 30_000);
+  });
 });
 
 // The parents above run the function both stand-ups start their app server with. This holds every launch of client code
