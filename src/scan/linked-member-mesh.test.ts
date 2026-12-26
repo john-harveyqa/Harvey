@@ -222,8 +222,8 @@ describe("what a declaration costs the search is bounded (GitLab #3669)", () => 
     put("package.json", { name: "root", private: true, workspaces: ["nested"] });
     put("nested/package.json", { name: "nested" });
     writeFileSync(join(dir, "nested/pnpm-workspace.yaml"), "packages:\n- apps/*\nx: 1\nx: 2\n");
-    put("node_modules/linked/package.json", { name: "linked" });
-    link("nested/apps/linked", "node_modules/linked");
+    put("nested/node_modules/linked/package.json", { name: "linked" });
+    link("nested/apps/linked", "nested/node_modules/linked");
     const { scanDir, cleanup } = resolveScanScope(dir, { skipUnreadable: true });
     try {
       expect(existsSync(join(scanDir, "nested/apps/linked/package.json"))).toBe(true);
