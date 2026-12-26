@@ -460,6 +460,46 @@ describe("local-yield (GitLab #2375)", () => {
   });
 });
 
+// Review finding 366-R1-1: a run makes many reads, so the HTTP 429 waits are bounded per run and not per read.
+describe("local-yield while GitLab keeps answering 429 (GitLab #3582)", () => {
+  // The job page answers with six created heavy jobs of six pipelines; every later read is a 429.
+  const queued = Array.from({ length: 6 }, (_, i) => ({ id: i, name: "heavy:cli", status: "created", pipeline: { id: 100 + i }, tag_list: ["h"] }));
+  async function heldAt429(minutes: string | undefined, rateLimitedFrom = 2) {
+    let calls = 0;
+    let clock = 0;
+    let waited = 0;
+    const execs: string[][] = [];
+    const code = await run(["--wait-for-heavy", "--", "vitest"], {
+      env: minutes === undefined ? {} : { HARVEY_LOCAL_YIELD_WAIT_MINUTES: minutes },
+      platform: "linux",
+      log: () => {},
+      now: () => clock,
+      wallClock: () => WALL_START,
+      sleep: async (ms: number) => { clock += ms; },
+      retrySleep: async (seconds: number) => { waited += seconds; clock += seconds * 1000; },
+      readGlab: async () => (++calls < rateLimitedFrom ? { jobs: queued } : { error: "glab api exited 1", rateLimited: true }),
+      exec: async (command: string[]) => { execs.push(command); return 0; },
+    });
+    return { code, calls, waited, execs };
+  }
+
+  it.each([
+    // Reads: the job page, six runner reads, six pipeline reads, the schedule list. The back-off adds 7 calls once.
+    ["the default deadline", undefined, 127, 21],
+    ["a zero deadline", "0", 0, 14],
+    ["a deadline shorter than the back-off", "0.25", 15, 18],
+  ])("with %s the 429 waits of the whole run stay within one total", async (_name, minutes, seconds, calls) => {
+    const result = await heldAt429(minutes);
+    expect({ waited: result.waited, calls: result.calls }).toEqual({ waited: seconds, calls });
+    expect(result.execs.length + (result.code === 75 ? 1 : 0)).toBe(1);
+  });
+
+  it("starts the command after one back-off when every read is a 429", async () => {
+    const result = await heldAt429(undefined, 1);
+    expect(result).toMatchObject({ code: 0, waited: 127, calls: 8, execs: [["vitest"]] });
+  });
+});
+
 describe("local-yield as launched (GitLab #2375)", () => {
   function fakeGlab(body: string): string {
     const bin = mkdtempSync(join(tmpdir(), "local-yield-bin-"));
@@ -547,12 +587,24 @@ describe("local-yield as launched (GitLab #2375)", () => {
   it("waits out an HTTP 429 on the job read instead of letting the run start beside hosted CI (GitLab #3582)", () => {
     const bin = fakeGlab([
       `if [ ! -e "$0.asked" ]; then : > "$0.asked"; echo 'glab: 429 Too Many Requests (HTTP 429)' >&2; exit 1; fi`,
-      `echo '[{"id":9,"name":"light:verify","status":"running","ref":"main","pipeline":{"id":4}}]'`,
+      `echo '[]'`,
     ].join("\n"));
-    const result = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], { PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" });
-    expect(result.status, result.stderr).toBe(75);
+    const result = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], { PATH: `${bin}:${process.env.PATH}` });
+    expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toMatch(/GitLab answered 429 \(rate limit\); retrying in 1 s/);
     expect(result.stderr).not.toMatch(/WARNING|Too Many Requests/);
+  });
+
+  it("asks with --include and waits the Retry-After GitLab sent", () => {
+    const bin = fakeGlab([
+      `[ "$3" = --include ] || exit 9`,
+      `if [ ! -e "$0.asked" ]; then : > "$0.asked"; printf 'HTTP/2.0 429 Too Many Requests\\r\\nRetry-After: 2\\r\\n\\r\\n{}'; echo '(HTTP 429)' >&2; exit 1; fi`,
+      `printf 'HTTP/2.0 200 OK\\r\\n\\r\\n[]'`,
+    ].join("\n"));
+    const result = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], { PATH: `${bin}:${process.env.PATH}` });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/retrying in 2 s/);
+    expect(result.stderr).not.toMatch(/WARNING/);
   });
 
   it("fails open, printing only glab's exit status, when glab fails", () => {
