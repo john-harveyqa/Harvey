@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { planJourneyRun } from "./journey-run-plan.js";
-import { buildHealthRows, classifyTask, flattenPlaywrightReport, parsePlaywrightJsonReport, type FlattenedSpec, type ParsedTaskReport, type PlaywrightJsonReport, type PlaywrightResult } from "./journey-run-report.js";
+import { buildHealthRows, classifyTask, flattenPlaywrightReport, parsePlaywrightJsonReport, type FlattenedSpec, type ParsedTaskReport, type PlaywrightJsonReport, type PlaywrightResult, redactJsonReport } from "./journey-run-report.js";
 import { parseVitestJsonReport } from "./journey-run-report-vitest.js";
 import type { JourneyRunTaskV1 } from "./journey-run-schema.js";
 import type { JourneyInventoryV2 } from "./journey-schema.js";
@@ -123,6 +123,32 @@ describe("run-health binding", () => {
     expect(built.projects[0]).toMatchObject({ health: "present-unrun", reason: { reasonCode: "missing-browser" } });
     expect(built.suites[0]).toMatchObject({ health: "present-unrun", reason: { reasonCode: "missing-browser" } });
     expect(built.summary.tests["present-unrun"]).toBe(2);
+  });
+
+  it("reads a diagnostic through redactTerminalText (GitLab #3614)", () => {
+    const { byTitle } = rows(target(), [{ title: "one", results: [failed("\u001b[31mexpected\u001b[39m s3\u0007cr3t to be\u0007 set")] }]);
+    expect(byTitle("one").diagnostics).toEqual(["expected [REDACTED] to be\u0007 set"]);
+  });
+
+  it("cuts a diagnostic that holds controls at the same character as before they are read (GitLab #3614)", () => {
+    const message = `${"\u0007".repeat(60)}${"x".repeat(440)} s3cr3t and the late words`;
+    const { byTitle } = rows(target(), [{ title: "one", results: [failed(`word\u001b[31ms3\u0007cr3t\u001b[39m ${message}`)] }]);
+    const [diagnostic] = byTitle("one").diagnostics;
+    expect(diagnostic?.replaceAll("\u0007", "")).toMatch(/^word\[REDACTED\] x+$/);
+    expect(diagnostic?.split("\u0007")).toHaveLength(61);
+    expect(diagnostic).not.toContain("late");
+  });
+
+  it("reads each string of a report it stores, and each error a task's reason quotes, through redactTerminalText (GitLab #3614)", () => {
+    const redact = (text: string): string => text.replaceAll("s3cr3t-value", "[REDACTED]");
+    const message = "a s3cr3t\u001b[31m-value b";
+    const stored = JSON.parse(redactJsonReport(JSON.stringify({ message }), { redact, read: redact })) as { message: string };
+    expect(stored.message).toBe("a ***************** b");
+    const root = target();
+    const task = plannedTask(discoverJourneyInventory(root), root);
+    const verdict = classifyTask({ task, state: "exited", exitCode: 1, signal: null, outputText: "", report: { status: "parsed", value: report(root, [], { errors: [message] }) }, timeoutMs: 1000, redact });
+    expect(verdict.reason?.reason).toContain("[REDACTED]");
+    expect(verdict.reason?.reason).not.toContain("s3cr3t");
   });
 
   it("binds projects independently", () => {
@@ -394,7 +420,7 @@ describe("parametrised tests take the results the framework generated from them"
 describe("task classification", () => {
   const root = () => target();
   const task = (r: string) => plannedTask(discoverJourneyInventory(r), r);
-  const base = (r: string) => ({ task: task(r), state: "exited" as const, exitCode: 1, signal: null, outputText: "", timeoutMs: 1000 });
+  const base = (r: string) => ({ task: task(r), state: "exited" as const, exitCode: 1, signal: null, outputText: "", timeoutMs: 1000, redact: String });
 
   it("separates spawn failure, Harvey's deadline and foreign signals from framework verdicts", () => {
     const r = root();

@@ -34,7 +34,8 @@ import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { isStackOverflow } from "../json-nesting.js";
 import type { MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
 import { fileOfLocation } from "./produce-plan.js";
-import { redactSecrets } from "../secret-redact.js";
+import { heldCredentials, redactSecrets } from "../secret-redact.js";
+import { heldSpellings, NOTHING_REMOVED, redactTerminalText } from "../terminal-controls.js";
 import { PRODUCER_GATES, globMatch, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, rerunOwner, type AstEngine } from "./rerun-engines.js";
 import type { DetectorRun, RegistryReplayReceipt, RegistryReplaySide, RegistryReplaySideStatus } from "./verify.js";
 
@@ -471,7 +472,10 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
 // An error's message can quote the audited project's own text or a local path, so it is redacted, stripped and capped.
 function failedReason(finding: Finding, by: string, error: unknown, targetDir: string): string {
   const message = (error instanceof Error ? error.message : String(error)).split(resolve(targetDir)).join("the checkout");
-  const shown = redactSecrets(message).replace(/[<>\p{Cc}]/gu, " ").slice(0, 200);
+  const shown = redactTerminalText(message, { redact: (text) => redactSecrets(text), read: (text) => redactSecrets(text, heldSpellings(heldCredentials())) }, {
+    removes: NOTHING_REMOVED,
+    cut: (whole) => whole.replace(/[<>\p{Cc}]/gu, " ").slice(0, 200),
+  });
   return `${finding.taxonomy} cannot be scored fixed: ${by} could not be re-run over the checkout: ${shown}`;
 }
 
