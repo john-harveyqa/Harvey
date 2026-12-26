@@ -141,10 +141,11 @@ function stageLinkedMemberManifests(
     return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? undefined : rel.split(sep).join("/");
   };
   const installed = (path: string): boolean => path.split("/").includes("node_modules");
-  const listings = new Map<string, ReadonlyMap<string, SafeDirEntry>>();
-  const listed = (folder: string): ReadonlyMap<string, SafeDirEntry> => {
-    let byName = listings.get(folder);
-    if (!byName) {
+  // Each folder is listed once, with where each name sits in that listing.
+  const listings = new Map<string, { entries: readonly SafeDirEntry[]; byName: ReadonlyMap<string, number> }>();
+  const listed = (folder: string): { entries: readonly SafeDirEntry[]; byName: ReadonlyMap<string, number> } => {
+    let listing = listings.get(folder);
+    if (!listing) {
       let entries: readonly SafeDirEntry[];
       try {
         entries = readEntriesSafe(join(root, folder)).entries;
@@ -152,9 +153,9 @@ function stageLinkedMemberManifests(
         entries = [];
       }
       budget.work -= entries.length * STEP_WORK;
-      listings.set(folder, (byName = new Map(entries.map((entry) => [entry.name, entry]))));
+      listings.set(folder, (listing = { entries, byName: new Map(entries.map((entry, position) => [entry.name, position])) }));
     }
-    return byName;
+    return listing;
   };
   // A link into node_modules is left out of the inventory for where it points, so only the folders above it are asked.
   const dependencyLinks = walk(root, []).links.flatMap((link) => {
@@ -193,9 +194,11 @@ function stageLinkedMemberManifests(
     for (const name of declaredBelow.get(step.path) ?? []) {
       budget.work -= STEP_WORK;
       if (budget.work <= 0) break;
-      const entry = listed(step.at).get(name);
-      if (!entry) continue;
-      // Spelled from the listing: a declared name only picks the entry.
+      const { entries, byName } = listed(step.at);
+      // A declared name picks a position only, so the path is spelled from the listing.
+      const position = byName.get(name);
+      if (position === undefined) continue;
+      const entry = entries[position]!;
       const path = posix.join(step.path, entry.name);
       if (!rule.named(path)) continue;
       const here = posix.join(step.at, entry.name);
@@ -233,7 +236,7 @@ function stageLinkedMemberManifests(
     if (unstaged.size === 0) return;
     let inner = linksInside.get(real);
     if (!inner) {
-      linksInside.set(real, (inner = new Set([...listed(real).values()].flatMap((entry) => (entry.isLink ? (resolved(posix.join(real, entry.name)) ?? []) : [])))));
+      linksInside.set(real, (inner = new Set(listed(real).entries.flatMap((entry) => (entry.isLink ? (resolved(posix.join(real, entry.name)) ?? []) : [])))));
     }
     const left = [...unstaged].filter((dir) => dir === real || dir.startsWith(`${real}/`) || inner.has(dir));
     if (left.length === 0) continue;
