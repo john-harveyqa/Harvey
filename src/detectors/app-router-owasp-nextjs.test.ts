@@ -782,8 +782,8 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
   });
 });
 
-// GitLab #2355 (operator decision 2026-12-26 on GitHub PR 324): a session read made only after the write
-// cannot have checked the caller of it, so the action is judged as one with no check at all.
+// GitLab #2355 (operator decision 2026-12-26 on GitHub PR 324): an action whose only session read
+// comes after its write is judged like one with no caller check.
 describe("a session read made only after the write is no caller check (GitLab #2355)", () => {
   const NO_CHECK = "writes data with no caller check before it";
   const LATE = "writes data before its caller check runs";
