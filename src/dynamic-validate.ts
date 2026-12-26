@@ -644,7 +644,9 @@ export interface StandUpRunner {
   // 438-S6-1 — `installNote`: --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote).
   runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean; installNote?: string };
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
-  pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[]; surfaceOutcomes?: SurfaceOutcome[] };
+  // GitLab #2946 — `sourcesNotRead`: example environment files or source folders the stand-up found and refused (a link
+  // out of the audited tree); the M2 row carries the sentence as a limitation.
+  pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[]; surfaceOutcomes?: SurfaceOutcome[]; sourcesNotRead?: string };
   clientSuite?: (targetDir: string, suite: ClientSecuritySuite) => { ok: boolean; output: string };
   // GitLab #2082 — the environment the stand-up gives its children (HARVEY_APP_COOKIE_A/B, the session JWTs, the keys),
   // so text quoted from a child's output is redacted by those values as well as by pattern.
@@ -794,6 +796,7 @@ function probeOneProject(opts: {
     return { standUp: false, coverage, reason: `pen-test failed against the local stack: ${scrub(pt.output)}`, limitations, notes, findings: [], producedEvidence: false };
   }
   if (pt.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(pt.producerExecutionReceipts);
+  if (pt.sourcesNotRead) limitations.push(scrub(pt.sourcesNotRead));
 
   const findings = [...pt.findings];
   if (appNotRun !== undefined) findings.push(appRouteNotRunFinding(appName, coverage, appNotRun, appRefused));

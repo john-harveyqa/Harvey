@@ -183,7 +183,7 @@ export interface PrismaStandUpRunner {
   standUpDb: () => StandUpResult; // docker Postgres + prisma migrate + seed two tenants
   // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908; installNote: 438-S6-1 (checkoutRootCopyNote)
   runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean; installNote?: string };
-  pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[] }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786
+  pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[]; sourcesNotRead?: string }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786; sourcesNotRead: GitLab #2946, as the Supabase runner's
   credentialEnvironment?: StandUpRunner["credentialEnvironment"]; // GitLab #2082: as the Supabase runner's
 }
 
@@ -288,6 +288,8 @@ function prismaOutcome(opts: {
   // Judged on the PROBE's findings, before the scope disclosure is added: a disclosure is not evidence.
   const producedEvidence = coverage === "full" || findings.length > 0;
   const notProbedReason = limitations[limitations.length - 1];
+  // GitLab #2946: after the reason above is taken, which is the last limitation of the steps before this one.
+  if (pt.sourcesNotRead) limitations.push(pt.sourcesNotRead);
 
   // #875 — same scope disclosure as the Supabase path: the app-route probes ran against a Postgres
   // container built from the committed Prisma schema, not the deployed database. Only on a run that
