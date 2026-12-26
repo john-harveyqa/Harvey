@@ -352,7 +352,8 @@ const knownFolders = (treeRoots: readonly string[], machine: readonly string[]):
   const home = new Set(folderSpellings(homedir()));
   return [
     ...[...tree].map(([path, shallow]) => ({ path, tree: true, shallow })),
-    ...[...new Set(machine)].filter((path) => !tree.has(path)).map((path) => (path.endsWith("*")
+    // The account folder stays listed when it is also the tree root: the root's own entry keeps the start test.
+    ...[...new Set(machine)].filter((path) => !tree.has(path) || home.has(path) || ACCOUNT_FOLDER.test(path)).map((path) => (path.endsWith("*")
       ? { path: path.slice(0, -1), tree: false, open: true }
       : { path, tree: false, account: home.has(path) || ACCOUNT_FOLDER.test(path) })),
   ].sort((a, b) => b.path.length - a.path.length);

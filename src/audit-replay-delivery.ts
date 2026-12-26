@@ -67,6 +67,8 @@ interface CapturedAudit {
   journeyCoverage?: Parameters<typeof assembleEngagementDocument>[10];
   effectiveness?: FindingsDocument["effectiveness"];
   auditEvidence?: unknown;
+  /** Cleaned in the same call as the findings, so an owner keeps the id its finding takes. */
+  findingOwners?: AuditEvidenceReconciliation["findingOwners"];
 }
 
 /**
@@ -101,9 +103,15 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
   if (inputs.effectiveness) doc.effectiveness = inputs.effectiveness;
   let comparison: ReturnType<typeof baselineLedger> | undefined;
   if (options.baseline) {
-    const stored = withholdRunMachinePaths(options.baseline.prior, paths).document;
+    // A prior written before the identity was a digest holds the folder's path as its target id (GitLab #2303), which the
+    // pass would replace before the comparison could read it.
+    const held = options.baseline.prior;
+    const identified = held.auditContext && isAbsolute(held.auditContext.target?.id ?? "")
+      ? { ...held, auditContext: { ...held.auditContext, target: { ...held.auditContext.target, id: auditTargetId(held.auditContext.target.id) } } }
+      : held;
+    const stored = withholdRunMachinePaths(identified, paths).document;
     // A prior finding whose text changed takes the identity of the text it now holds.
-    const prior = stored.findings === options.baseline.prior.findings ? stored : { ...stored, findings: prepareFindings(stored.findings) };
+    const prior = stored.findings === held.findings ? stored : { ...stored, findings: prepareFindings(stored.findings) };
     const before = doc.findings;
     const label = [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ ") || undefined;
     doc = { ...doc, ...applyBaseline(doc, prior, label, { root: options.baselineRoot, withheldPrior: options.baseline.withheld }) };
@@ -182,6 +190,7 @@ export async function deliverAuditReplay(options: {
     hotspots: result.hotspots, dataMap: result.dataMap, testQuality: forClient(result.testQuality), auditContext,
     readiness: replay.readiness, builtBundle: replay.builtBundle, journeyCoverage: forClient(result.journeyCoverage),
     effectiveness: replay.effectiveness,
+    findingOwners: evidence.findingOwners,
     // GitLab #2538: the receipts keep the target's absolute path (the binding, each probe's re-run command); the
     // document the client reads writes it `<target>`.
     auditEvidence: forClient({ ...printed, binding: { ...evidence.binding, effectiveConfig: Object.fromEntries(Object.entries(evidence.binding.effectiveConfig).filter(([key]) => key !== "clientPaths")) }, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) }),
@@ -208,7 +217,7 @@ export async function deliverAuditReplay(options: {
     [options.findingsOut, doc], [options.coverageOut, withholdRunMachinePaths(recordedWithDerivedStatuses(forClient(result.recorded), doc.coverage!), { treeRoots: targetPaths }).document],
     [options.sarifOut, toSarif(doc.findings, { coverage: doc.coverage ?? [] }, { baseUri: options.target, auditContext: doc.auditContext, baseline: doc.baseline, conservation: doc.conservation, readiness: doc.readiness, builtBundle: doc.builtBundle, validationContext, readinessDiff: doc.readinessDiff })],
     [options.sbomOut, replay.sbom],
-    [options.conservationOut, withholdRunMachinePaths({ ...doc.conservation, findingOwners: evidence.findingOwners, currentReceipts: evidence.current.map((receipt) => receipt.id), history: evidence.history.map((row) => ({ receipt: row.receipt.id, supersededBy: row.supersededBy, reason: row.reason })) }, { treeRoots: targetPaths }).document],
+    [options.conservationOut, { ...doc.conservation, findingOwners: assembled.inputs.findingOwners, ...withholdRunMachinePaths({ currentReceipts: evidence.current.map((receipt) => receipt.id), history: evidence.history.map((row) => ({ receipt: row.receipt.id, supersededBy: row.supersededBy, reason: row.reason })) }, { treeRoots: targetPaths }).document }],
   ];
   const requested = [...outputs.flatMap(([path]) => path ? [path] : []), ...[options.htmlOut, options.pdfOut].filter((path): path is string => Boolean(path))];
   if (!requested.length) throw new Error("Assembly requires at least one requested export");

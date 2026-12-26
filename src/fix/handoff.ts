@@ -73,5 +73,8 @@ export function assembleHandoff(input: HandoffInputs): FixHandoff {
   }
   const fixHandoff: FixHandoff = { client: input.client, baselineCommit: input.baselineCommit, rows, mergeOrder };
   // GitLab #3536: the handoff is the client's document, so it takes the report's machine-path policy.
-  return withholdReportMachinePaths({ fixHandoff }, { treeRoots: input.targetDir ? [input.targetDir] : [] }).document.fixHandoff;
+  const cleaned = withholdReportMachinePaths({ fixHandoff }, { treeRoots: input.targetDir ? [input.targetDir] : [] }).document.fixHandoff;
+  // The ids stay as the findings document holds them: this is folded into that document, and the report's pass then
+  // rewrites a finding and every row that names it in one call. Rewritten here alone, the two could differ.
+  return { ...cleaned, rows: cleaned.rows.map((row, i) => ({ ...row, findingId: rows[i]!.findingId })), mergeOrder: { ...cleaned.mergeOrder, order: mergeOrder.order } };
 }

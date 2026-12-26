@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { auditTargetId } from "./audit-diff.js";
 import { assembleDeliveredDocument } from "./audit-replay-delivery.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { validateFindings, type AuditContext, type Finding, type FindingsDocument } from "./findings.js";
@@ -9,6 +10,8 @@ import { RUN_PATH_PASS, WITHHELD_PATH, withholdReportMachinePaths, withholdRunMa
 import { toSarif } from "./sarif.js";
 import { checkMigrationStorageBuckets } from "./scan/supabase-static.js";
 import { checkLicenseCompliance } from "./scan/supply-chain.js";
+import { assembleHandoff } from "./fix/handoff.js";
+import { findingIdAttribute } from "../report-template/navigation.mjs";
 import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
 
 // GitLab #3536: the machine-path policy held to both directions at once: the client's own content prints as written and
@@ -254,6 +257,52 @@ describe("the one route from captured results to a delivered document", () => {
       expect(assembled.document.baseline!.unresolved!.filter((finding) => finding.id !== "M10-ESCALATION-00")).toEqual([]);
       expect(assembled.document.findings.filter((finding) => finding.id !== "M10-ESCALATION-00").map((finding) => finding.baselineStatus)).toEqual(["persistent", "persistent", "persistent"]);
     }
+  });
+
+  // A document written before the target identity was a digest holds the audited folder's path there.
+  it("matches a re-audit against a prior whose target id is the audited folder's path", () => {
+    for (const root of [`${OPERATOR}/acme`, TREE]) {
+      const rows = [{ id: "A", evidence: `failed in ${root}/src/a.ts` }, { id: "B", evidence: "plain" }];
+      const at = (engine: string, revision: string, id: string): AuditContext => ({ ...context(revision), target: { id, revision }, producerVersions: { engine } });
+      const prior = assembleEngagementDocument(recorded, env, captured(rows), committed("../dry-run/findings-report.json").meta, undefined, undefined, undefined, at("1", "a", root));
+      for (const engine of ["1", "2"]) {
+        const findings = captured(rows);
+        const assembled = assembleDeliveredDocument({ recorded, env, findings, findingsByModule: { M1: findings }, meta: prior.meta, auditContext: at(engine, "b", auditTargetId(root)) },
+          { treeRoots: [root], folders: [OPERATOR], baselineRoot: root, baseline: { prior, withheld: new Set() } });
+        expect(assembled.errors).toEqual([]);
+        expect(assembled.document.baseline!.comparison!.limitations).not.toContain("Baseline and current evidence name different targets.");
+        expect(assembled.document.findings.filter((finding) => finding.id !== "M10-ESCALATION-00").map((finding) => finding.baselineStatus)).toEqual(["persistent", "persistent"]);
+      }
+    }
+  });
+
+  // A fix handoff is written from the findings document and folded back into it, so the report rewrites both in one call.
+  const linked = async (ids: readonly string[]): Promise<{ row: string; cards: string[] }> => {
+    const document = { ...documentOf(ids.map((id) => ({ id }))), fixHandoff: assembleHandoff({ client: "c", baselineCommit: "abc", outcomes: [{ findingId: ids[0]!, severity: "High", bftb: 1, files: [], status: "manual" }] }) };
+    const admission = await admitStoredReport(document);
+    expect(admission.errors).toEqual([]);
+    const html = buildHtml(admission.document as FindingsDocument);
+    expect(html).not.toContain("zz-operator");
+    expect(html).not.toContain("details not in this report");
+    // The handoff tables' rows are the only ones that open with a finding link.
+    const row = /<tr><td class="b"><a class="finding-link"[^>]*data-finding-link="([^"]*)"/.exec(html)?.[1] ?? "";
+    const withheldIds = withholdReportMachinePaths(admission.document as FindingsDocument).document;
+    expect(row).not.toBe("");
+    return { row, cards: withheldIds.findings.map((finding) => findingIdAttribute(finding.id)) };
+  };
+  it("links a fix handoff row to its finding when the report rewrites the id", async () => {
+    const planted = "M2:/Users/zz-operator/acme/.env";
+    const alone = await linked([planted]);
+    expect(alone.row).toBe(alone.cards[0]);
+    const taken = withholdReportMachinePaths(documentOf([{ id: planted }])).document.findings[0]!.id;
+    const both = await linked([planted, taken]);
+    expect(both.cards).toEqual([`${taken}-2`, taken].map(findingIdAttribute));
+    expect(both.row).toContain("-2");
+  });
+
+  it("withholds the account folder when it is also the audited tree", () => {
+    const { document } = withholdRunMachinePaths({ evidence: `dial unix://${OPERATOR}/a.sock and ${OPERATOR}/src/a.ts` }, { treeRoots: [OPERATOR], folders: [OPERATOR] });
+    expect(document.evidence).not.toContain("zz-operator");
   });
 
   // Positions a tool message can put a folder in. The account is made up.

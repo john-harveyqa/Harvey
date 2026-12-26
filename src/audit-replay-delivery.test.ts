@@ -495,6 +495,20 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     expect(doc.baseline!.unresolved!.filter((row) => row.origin?.producerId === "M2-OTHER")).toEqual([]);
   });
 
+  it("writes a ledger row and its finding owner under one id", async () => {
+    const planted = { id: "M2-/Users/zz-operator/acme/.env", evidence: "stored" };
+    const f = retention(state, { M2: [planted, planted] }); f.write();
+    const conservationOut = join(f.root, "conservation.json");
+    vi.stubEnv("HOME", "/Users/zz-operator");
+    try { await deliverAuditReplay({ target: f.target, bundle: f.bundle, conservationOut }); } finally { vi.unstubAllEnvs(); }
+    const written = readFileSync(conservationOut, "utf8");
+    expect(written).not.toContain("zz-operator");
+    const ledger = JSON.parse(written) as { rows: { id: string }[]; findingOwners: { id: string }[] };
+    const rows = ledger.rows.filter((row) => row.id.startsWith("M2-"));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(ledger.findingOwners.map((owner) => owner.id)).toContain(row.id);
+  });
+
   it("delivers every population and one normal candidate through written JSON, SARIF-only and HTML", async () => {
     const f = retention(state); f.write();
     const findingsOut = join(f.root, "findings.json"), sarifOut = join(f.root, "results.sarif"), htmlOut = join(f.root, "report.html");
