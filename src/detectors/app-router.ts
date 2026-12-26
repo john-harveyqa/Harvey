@@ -3087,7 +3087,7 @@ class ClaimsDenials {
       if ((PROXY_VALUES.has(node) && [...(PROXIED_BY.get(node) ?? [])].some((by) => by !== of)) || DEFAULTED.has(node) || frame.values.some((v) => v.node === node) || (falsy && (DESTRUCTURED.has(node) || DERIVED.has(node)))) continue;
       // Nor does one a made-up object or default supplies, or a variable that no longer holds the claims (324-S9-1).
       const supplied = suppliedAt(node, frame.fn);
-      if (supplied === "something") continue;
+      if (supplied === "something" || !onlyFromRead(node, frame.fn, (call) => this.site(call)?.returns !== undefined)) continue;
       const own = falsy ? undefined : this.emptyAt(frame, node, shape, of, holder);
       const value: ClaimsValue = { node, falsy, empty: supplied === "either" ? undefined : own === "undefined" ? (supplied ?? own) : own };
       frame.values.push(value);
@@ -3340,6 +3340,7 @@ function writesIn(fn: ts.Node): Writes {
   };
   const visit = (n: ts.Node): void => {
     if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) targets(n.initializer, writes.lost);
+    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(n.operator) && ts.isIdentifier(n.operand)) writes.lost.add(n.operand.text);
     if (isAssignment(n) && !ts.isPropertyAccessExpression(n.left) && !ts.isElementAccessExpression(n.left)) {
       targets(n.left, writes.names);
       if (!ts.isIdentifier(n.left)) targets(n.left, writes.lost);
@@ -3395,6 +3396,38 @@ function suppliedAt(x: ts.Node, fn: ts.Node, steps: readonly string[] = [], seen
   const given = [...(ts.isVariableDeclaration(d) && d.initializer ? [d.initializer] : []), ...(ts.isIdentifier(e) ? (writesIn(fn).given.get(e.text) ?? []) : [])];
   const supplied = given.map((g) => suppliedAt(g, fn, path, seen));
   return supplied.includes("something") ? "something" : supplied[0];
+}
+
+// Whether a variable `x` reads that is given a value more than once is given only the read's or an empty one
+// (`let c = null; c = data`, not `let c = guest; if (id) c = data`). `gives`: a call that gives the claims.
+function onlyFromRead(x: ts.Node, fn: ts.Node, gives: (call: ts.CallExpression) => boolean): boolean {
+  const seen = new Set<ts.Node>();
+  const rootOf = (n: ts.Node): ts.Node => {
+    if (isCast(n) || ts.isAwaitExpression(n) || ts.isPropertyAccessExpression(n)) return rootOf((n as ts.ParenthesizedExpression).expression);
+    return ts.isBinaryExpression(n) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(n.operatorToken.kind) ? rootOf(n.left) : n;
+  };
+  const givenTo = (id: ts.Identifier): ts.Expression[] => {
+    const d = bindingOf(id);
+    return d !== undefined && d !== "parameter" && ts.isVariableDeclaration(d) ? [...(d.initializer ? [d.initializer] : []), ...(writesIn(fn).given.get(id.text) ?? [])] : [];
+  };
+  const fromRead = (g: ts.Expression): boolean => {
+    if (FALSY_LITERAL(stripParens(g))) return true;
+    const root = rootOf(g);
+    if (seen.has(root)) return true;
+    seen.add(root);
+    if (ts.isCallExpression(root)) return gives(root);
+    if (!ts.isIdentifier(root)) return false;
+    const given = givenTo(root);
+    return given.length > 0 && given.every(fromRead);
+  };
+  const clean = (n: ts.Node): boolean => {
+    const root = rootOf(n);
+    if (!ts.isIdentifier(root) || seen.has(root)) return true;
+    seen.add(root);
+    const given = givenTo(root);
+    return given.every(given.length < 2 ? clean : fromRead);
+  };
+  return clean(x);
 }
 
 const holdsObject = (x: ts.Node): boolean => (isCast(x) ? holdsObject((x as ts.ParenthesizedExpression).expression) : ts.isObjectLiteralExpression(x));
