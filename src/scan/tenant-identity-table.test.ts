@@ -3,7 +3,7 @@
 // src/scan/__fixtures__/tenant-identity-table.json (its `description` says how they were built).
 //
 // What the table pins, by group:
-//   - moves (24): rows origin/main CLEARS that this batch reports: 13 by removing client-supplied-
+//   - moves (26): rows origin/main CLEARS that this batch reports: 13 by removing client-supplied-
 //     tenant's session-word clearing (GitLab #1983), O-29 (#2005), A1-42 (#1845), A1-53 (#1984).
 //     1983-2, A1-04 and A1-08 are correct NextAuth guards, reported as accepted false positives.
 //     Batch m1-1845 (GitLab #1845 criterion 1) moved four more here: R1-6a, R1-7a and R1-7b (the
@@ -11,10 +11,11 @@
 //     sits behind a `compose` helper the procedure reader does not follow); its fix round 3 moved
 //     A1-40 (the key only inside an `OR` array) and A2-N50 (a `??=` re-assignment), both residual.
 //     GitLab #2214 moved A1-35 (a lookup never awaited) and A1-36 (`!m` on a findMany), both residual:
-//     a promise and a list are truthy, so neither middleware ever throws.
+//     a promise and a list are truthy, so neither middleware ever throws. GitLab #3646 moved A1-38 (the
+//     check runs after `await next()`) and A1-41 (its throw is caught), both residual.
 //   - evidence (1): S1-1b, still reported, its planted literal no longer printed (GitLab #2006).
 //   - control (8): correct code main clears; each must stay clear.
-//   - residual (4): wrong clears this batch leaves in place. They are pinned at main's answer ONLY
+//   - residual (2): wrong clears this batch leaves in place. They are pinned at main's answer ONLY
 //     so a change to them is seen; the row's `residual` names the defect and the issue that owns it.
 //     None of them is correct code.
 //   - pinned (193): rows main reports. A refusal-only change can never clear one.
@@ -81,7 +82,7 @@ function literals(row: Row): string[] {
 describe("GitLab #2002 phase 2: the tenant-identity test table", () => {
   it("holds the 230 design rows this build can move and the phase-2 rows, each group consistent with main", () => {
     const by = (g: Row["group"]) => table.rows.filter((r) => r.group === g);
-    expect([by("moves").length, by("evidence").length, by("control").length, by("residual").length, by("pinned").length]).toEqual([24, 1, 8, 4, 193]);
+    expect([by("moves").length, by("evidence").length, by("control").length, by("residual").length, by("pinned").length]).toEqual([26, 1, 8, 2, 193]);
     expect(table.rows.filter((r) => r.group !== "p2").length).toBe(230);
     for (const r of by("moves")) expect([r.id, r.main, r.expected]).toEqual([r.id, "clear", "report"]);
     for (const r of [...by("control"), ...by("residual")]) expect([r.id, r.main, r.expected]).toEqual([r.id, "clear", "clear"]);
