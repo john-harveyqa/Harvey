@@ -36,6 +36,8 @@
     "validate:semantic-freshness": "tools/harvey-tsx src/cli/validate-semantic-freshness.ts",
     "validate:free-recall": "tools/harvey-tsx src/cli/validate-free-recall.ts",
     "verify:changed": "tools/harvey-tsx src/local-verify.ts",
+    "prepush": "node tools/local-yield.mjs --wait-for-heavy -- verify-guard tools/harvey-tsx src/cli/prepush.ts",
+    "prepush:install": "tools/harvey-tsx src/cli/prepush.ts --install",
     "osv-fixture-drift": "tools/harvey-tsx src/cli/osv-fixture-drift.ts",
     "jscpd-fixture-drift": "tools/harvey-tsx src/cli/fixture-drift.ts --tool jscpd",
     "knip-fixture-drift": "tools/harvey-tsx src/cli/fixture-drift.ts --tool knip",

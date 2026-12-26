@@ -1,0 +1,34 @@
+#!/bin/sh
+# GitLab#3779: run `pnpm prepush` and refuse the push when it fails. Installed by `pnpm prepush:install`.
+# git passes the remote's name and URL as arguments and one line per ref on standard input.
+
+# The gitlab remote holds a copy of main only; nothing is checked for a push there.
+case "$1 $2" in
+  "gitlab "* | *gitlab.com*) exit 0 ;;
+esac
+
+# A deletion has an all-zero local object name. A push of deletions alone has nothing to check.
+pushed=
+while read -r _ local_sha _; do
+  case "$local_sha" in
+    *[!0]*) pushed="$pushed $local_sha" ;;
+  esac
+done
+[ -n "$pushed" ] || exit 0
+
+# git sets GIT_DIR and friends for a hook. A test that builds a scratch repository would otherwise
+# write into this one.
+unset $(git rev-parse --local-env-vars)
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+head=$(git rev-parse HEAD)
+for sha in $pushed; do
+  [ "$sha" = "$head" ] || echo "pre-push: note: $sha is pushed, but the checks read the checked-out tree ($head)." >&2
+done
+[ -z "$(git status --porcelain)" ] || echo "pre-push: note: the working tree has uncommitted changes, and the checks read them." >&2
+
+if [ ! -d node_modules ]; then
+  echo "pre-push: dependencies are not installed here; run CI=true pnpm install --frozen-lockfile --prefer-offline, then push again." >&2
+  exit 1
+fi
+exec pnpm -s prepush </dev/null

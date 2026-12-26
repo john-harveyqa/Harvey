@@ -1,0 +1,153 @@
+// GitLab #3779: what `pnpm prepush` runs before a push, and the installer of the git pre-push hook that runs it.
+// The hosted push-gates job stays the gate of record; this finds the same failures before a CI run is spent.
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { readNamesSafe } from "./fs-walk.js";
+import { loadPushTimeGates, planFiles, PUSH_TIME_GATES_FILE } from "./push-time-gates.js";
+
+interface Ran {
+  status: number;
+  output: string;
+}
+export type Run = (argv: readonly string[], cwd: string, env: NodeJS.ProcessEnv) => Ran;
+
+export const runCommand: Run = (argv, cwd, env) => {
+  const [command, ...args] = argv;
+  const result = spawnSync(command!, args, { cwd, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  const failure = result.error ? `${command} did not run: ${result.error.message}\n` : result.signal ? `${command} was killed by ${result.signal}\n` : "";
+  return { status: result.status ?? 1, output: `${result.stdout ?? ""}${result.stderr ?? ""}${failure}` };
+};
+
+const git = (run: Run, cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): Ran => run(["git", ...args], cwd, env);
+
+interface Check {
+  name: string;
+  argv: string[];
+  env?: NodeJS.ProcessEnv;
+  fix: (output: string) => string[];
+}
+
+const testFix = (file: string) => (): string[] => [`read the failing assertion, fix the change, then re-run: pnpm test:file ${file} (this file guards: see ${PUSH_TIME_GATES_FILE})`];
+
+function censusFix(output: string): string[] {
+  const acks = output.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("Census-Ack:"));
+  if (acks.length === 0) return ["read the census message above"];
+  return ["read each row, then put these lines in the FINAL paragraph of a commit message on this branch:", ...acks];
+}
+
+/** The checks in the order they run. `problems` are faults in the gate list itself. */
+export function planChecks(root: string, base: string | undefined, heavyRegistry?: readonly string[]): { checks: Check[]; problems: string[] } {
+  const gates = loadPushTimeGates(root);
+  const { plan, problems } = planFiles(gates, root, heavyRegistry);
+  const heavy = new Set(plan.heavy);
+  const test = (path: string): Check => ({
+    name: path,
+    argv: ["pnpm", "exec", "vitest", "run", path],
+    ...(heavy.has(path) ? { env: { HARVEY_HEAVY_CLI_TESTS: "1" } } : {}),
+    fix: testFix(path),
+  });
+  const checks: Check[] = [
+    ...plan.run.filter((path) => !heavy.has(path)).map(test),
+    ...plan.run.filter((path) => heavy.has(path)).map(test),
+    {
+      name: "effectiveness digest",
+      argv: ["bash", "ci/gitlab/effectiveness-digest-gate.sh"],
+      // Without a base the script builds the digest, which is the safe direction.
+      ...(base === undefined ? {} : { env: { CI_MERGE_REQUEST_DIFF_BASE_SHA: base } }),
+      fix: () => [`if the inventory moved, re-pin it with \`${gates.effectivenessDigest.repin}\` and record the row-level diff in movedBy`],
+    },
+    { name: "environment census", argv: ["pnpm", "validate:env-census"], fix: censusFix },
+    { name: "knip", argv: ["pnpm", "knip"], fix: () => ["remove the unused file, export or dependency knip names above"] },
+  ];
+  return { checks, problems };
+}
+
+const TAIL_LINES = 40;
+
+/** Runs every check, whatever failed before it, and returns the exit status: 1 when anything failed. */
+export function prepush(root: string, env: NodeJS.ProcessEnv, log: (line: string) => void, run: Run = runCommand, heavyRegistry?: readonly string[]): number {
+  const base = git(run, root, env, "merge-base", "origin/main", "HEAD");
+  const { checks, problems } = planChecks(root, base.status === 0 ? base.output.trim() : undefined, heavyRegistry);
+  const failed: string[] = [];
+  for (const problem of problems) {
+    failed.push("gate list");
+    log(`FAIL gate list: ${problem}`);
+    log(`  fix: correct ${PUSH_TIME_GATES_FILE}`);
+  }
+  const logs = join(root, ".harvey-verify", "prepush");
+  mkdirSync(logs, { recursive: true });
+  for (const check of checks) {
+    const started = Date.now();
+    const ran = run(check.argv, root, { ...env, ...check.env });
+    const took = `${Math.round((Date.now() - started) / 1000)}s`;
+    if (ran.status === 0) {
+      log(`PASS ${check.name} (${took})`);
+      continue;
+    }
+    failed.push(check.name);
+    const file = join(logs, `${check.name.replace(/[^A-Za-z0-9.]+/g, "-")}.log`);
+    writeFileSync(file, ran.output);
+    for (const line of ran.output.trimEnd().split("\n").slice(-TAIL_LINES)) log(`  | ${line}`);
+    log(`FAIL ${check.name} (${took}, exit ${ran.status}; full output: ${file})`);
+    for (const line of check.fix(ran.output)) log(`  fix: ${line}`);
+  }
+  log(failed.length === 0 ? `prepush: all ${checks.length} checks passed.` : `prepush: ${failed.length} failed: ${failed.join(", ")}.`);
+  return failed.length === 0 ? 0 : 1;
+}
+
+// The hooks directory lives in the git common directory, not in the working tree: a hooksPath inside the
+// tree would run every hook file a checked-out branch adds, including on checkout. Only this pre-push
+// runs, and it hands over to the tracked hook of the worktree being pushed from.
+const SHIM = `#!/bin/sh
+# Installed by \`pnpm prepush:install\` (GitLab#3779).
+hook="$(git rev-parse --show-toplevel)/tools/git-hooks/pre-push"
+if [ ! -x "$hook" ]; then
+  echo "pre-push: this checkout has no tools/git-hooks/pre-push, so nothing was checked locally; the hosted push-gates job still runs." >&2
+  exit 0
+fi
+exec "$hook" "$@"
+`;
+
+/** Points core.hooksPath of this clone (shared by its worktrees) at the shim. Never replaces hooks it did not install. */
+export function installHook(cwd: string, env: NodeJS.ProcessEnv, log: (line: string) => void, run: Run = runCommand): number {
+  const common = git(run, cwd, env, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  if (common.status !== 0) {
+    log(`prepush install: not a git checkout: ${common.output.trim()}`);
+    return 1;
+  }
+  const commonDir = common.output.trim();
+  const hooks = join(commonDir, "harvey-hooks");
+  const current = git(run, cwd, env, "config", "--get", "core.hooksPath");
+  // `config --get` exits 1 for an unset key; anything else is a read that failed, not an absent value.
+  if (current.status !== 0 && current.status !== 1) {
+    log(`prepush install: could not read core.hooksPath (exit ${current.status}): ${current.output.trim()}`);
+    return 1;
+  }
+  const value = current.status === 0 ? current.output.replace(/\n$/, "") : undefined;
+  if (value !== undefined && resolve(cwd, value) !== hooks) {
+    log(`prepush install: refused. core.hooksPath is already "${value}", and replacing it would stop those hooks. Nothing changed. To switch, remove it yourself (git config --unset core.hooksPath, with --global if it is set there) and run this again, or call tools/git-hooks/pre-push from your own pre-push hook.`);
+    return 1;
+  }
+  if (value === undefined) {
+    const own = readNamesSafe(join(commonDir, "hooks")).filter((name) => !name.endsWith(".sample"));
+    if (own.length > 0) {
+      log(`prepush install: refused. ${join(commonDir, "hooks")} holds ${own.join(", ")}, which setting core.hooksPath would stop. Nothing changed.`);
+      return 1;
+    }
+  }
+  const shim = join(hooks, "pre-push");
+  const installed = value !== undefined && existsSync(shim) && readFileSync(shim, "utf8") === SHIM;
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(shim, SHIM);
+  chmodSync(shim, 0o755);
+  if (value === undefined) {
+    const set = git(run, cwd, env, "config", "--local", "core.hooksPath", hooks);
+    if (set.status !== 0) {
+      log(`prepush install: could not set core.hooksPath: ${set.output.trim()}`);
+      return 1;
+    }
+  }
+  log(installed ? `prepush install: already installed (${hooks}).` : `prepush install: installed; core.hooksPath is ${hooks}. Every worktree of this clone now runs the checks before a push.`);
+  return 0;
+}
