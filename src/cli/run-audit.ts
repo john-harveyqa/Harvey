@@ -105,7 +105,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
 import { basename, delimiter, join, resolve } from "node:path";
-import { assembleEngagementDocument, coverageLedger, deriveCoverage, modulesRanInReport, printedCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
+import { coverageLedger, deriveCoverage, modulesRanInReport, printedCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
 import { applyCoverageClasses } from "../coverage-notices.js";
 import { rewriteCapturedOutputPaths } from "../captured-output-paths.js";
 import { beginFreshAuditContext, auditContextDigest } from "../audit-context.js";
@@ -126,18 +126,17 @@ import {
 } from "../audit-readiness-cli-boundary.js";
 import { discloseReadinessSetupFailure, executeBoundReadinessPlan, parseReadinessAuthorizations } from "../audit-readiness-run.js";
 import { captureSourceSentinel, type SourceSentinelV1 } from "../disposable-target.js";
-import { baselineLedger, conservationLedger, formatBaselineLedger, formatLedger } from "../conservation-ledger.js";
+import { formatBaselineLedger, formatLedger } from "../conservation-ledger.js";
 import { journeyCoverageAssemblyLedger, planJourneyCoverageDelivery } from "../journey-coverage-delivery.js";
 import { engagementTextClaims } from "../effectiveness-claims.js";
 import { effectivenessLedger, formatEffectivenessSummary } from "../effectiveness-report.js";
 import { buildExecutionPlan, formatExecutionPlan } from "../audit-plan.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage, printedTreeName } from "../audit-coverage.js";
-import { applyBaseline } from "../audit-diff.js";
 import { briefFreshnessBanner } from "../brief-freshness.js";
 import { EXECUTION_LOG_PATH, readExecutionLog, recordExecutions } from "../audit-execution-log.js";
 import { formatFailures, formatIdCollisions, runAudit, type RunContext } from "../audit-runner.js";
 import { createAuditReplayBinding, effectivenessCarrier, effectivenessCarrierSha256, replayClientPaths, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
-import { deliverAuditReplay, readBaselinePrior } from "../audit-replay-delivery.js";
+import { assembleDeliveredDocument, deliverAuditReplay, readBaselinePrior } from "../audit-replay-delivery.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "../audit-runners.js";
 import { declareCredentialNamesToChildren, heldCredentials } from "../secret-redact.js";
 import { discoverSchemaFiles } from "../dynamic-validate.js";
@@ -148,11 +147,11 @@ import { resolveAuditedFolder } from "../scan/common.js";
 import { gitRefusalOf } from "../scan/git-probe.js";
 import { isGitRepoRoot } from "../scan/secrets.js";
 import { enrichFindingsCwe } from "../cwe-map.js";
-import { RUN_PATH_PASS, withholdRunMachinePaths } from "../machine-paths.js";
+import { withholdRunMachinePaths } from "../machine-paths.js";
 import { toSarif } from "../sarif.js";
 import { buildSbom } from "../sbom.js";
 import { loadValidatedSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
-import { type Finding, type FindingsDocument, type ReportMeta, validateFindings } from "../findings.js";
+import { type Finding, type FindingsDocument, type ReportMeta } from "../findings.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { checkoutRootProblem } from "../client-install.js";
 
@@ -766,15 +765,41 @@ let exportDocument: FindingsDocument | undefined;
 if (findingsOut || sarifOut) {
   const meta: ReportMeta = metaPath ? (JSON.parse(readFileSync(metaPath, "utf8")) as ReportMeta) : placeholderMeta(targetDir);
   boundaryPhase = "assembly";
-  let doc = assembleEngagementDocument(recorded, env, findings, meta, hotspots, dataMap, testQuality, auditContext, readinessDelivery, undefined, journeyCoverage);
+  // GitLab #1168: what was measured about the detectors that produced this report, per module and tier.
+  // Loaded here because only an export needs the calibration corpus the upstream producer reads.
+  const measuredEffectiveness = retainedEffectiveness ?? (await import("../effectiveness-engagement.js")).engagementEffectiveness();
+  // GitLab #3536: this run's machine folders leave the inputs and the prior document before anything is derived from them.
+  const assembled = assembleDeliveredDocument({ recorded, env, findings, findingsByModule, meta, hotspots, dataMap, testQuality, auditContext, readiness: readinessDelivery, journeyCoverage, effectiveness: measuredEffectiveness }, {
+    treeRoots: [resolve(targetDir)], baseline, baselineRoot: targetDir,
+    check: (doc) => {
+      // Compare against this run's retained producer output after every document transformation.
+      // A missing optional legacy field is valid historically, but cannot erase a fresh attachment.
+      try {
+        const carried = validateReadinessDeliveryV1(doc.readiness, readinessDelivery.state === "available" ? readinessDelivery.bindings : undefined);
+        if (readinessDelivery.state === "available" && carried.state === "available") {
+          const readinessLedger = readinessConservationLedger(readinessDelivery.populations, carried.populations);
+          if (!readinessLedger.ok) throw new Error("Readiness population conservation failed.");
+          console.log(`\nREADINESS LEDGER PASS — ${carried.unitsExamined.workspaces} workspace(s), ${carried.unitsExamined.uniqueStages} unique stage(s), ${carried.unitsExamined.workspaceStageEdges} workspace-stage edge(s), ${carried.unitsExamined.receiptOccurrences} receipt occurrence(s), ${carried.unitsExamined.artifactReferences} artifact reference(s).`);
+        }
+        if (JSON.stringify(carried) !== JSON.stringify(readinessDelivery)) throw new Error("Readiness producer evidence changed during delivery.");
+      } catch {
+        // Preserve the independent M1–M10 deliverable, but never let readiness loss finish green.
+        doc.readiness = createReadinessDisclosureV1("integrity-refused");
+        readinessExecutionFailed = true;
+        console.error("\nREADINESS DELIVERY FAIL — source-bound readiness evidence was lost or altered during engagement assembly; its outcomes are withheld.");
+      }
+    },
+  });
+  const doc = assembled.document;
+  const producedEffectiveness = assembled.inputs.effectiveness!;
+  if (assembled.withheld.length) console.error(`⚠ MACHINE FOLDERS of this run replaced in ${assembled.withheld.length} captured field(s) before assembly: ${assembled.withheld.slice(0, 10).join(", ")}${assembled.withheld.length > 10 ? ", …" : ""}`);
 
   // #1096 invariant (1): every finding the probes produced is delivered, or the pipeline says why.
   // Asserted here, on the real engagement path, because that is where a loss reaches a client — the
   // #1040/#1050/#1061/#1062 breaks all shipped through this function and every one of them exited 0.
   // The baseline comparison below preserves current occurrences and keeps prior-only rows in
   // its separate resolved/unresolved populations. Both seams have their own conservation check.
-  const ledger = conservationLedger(findings, doc.findings, findingsByModule);
-  doc.conservation = ledger;
+  const ledger = assembled.conservation;
   console.log(`\n${formatLedger(ledger)}`);
   if (!ledger.ok) {
     console.error("\nRefusing to export: findings were produced and dropped between the probes and the deliverable.");
@@ -783,7 +808,7 @@ if (findingsOut || sarifOut) {
   }
   // GitLab #1160: the same question for M8's journey rows, which are not findings and so are not
   // in the ledger above. Every row the probe produced must be in the document, unchanged.
-  const journeyLedger = journeyCoverageAssemblyLedger(journeyCoverage, doc.journeyCoverage);
+  const journeyLedger = journeyCoverageAssemblyLedger(assembled.inputs.journeyCoverage, doc.journeyCoverage);
   if (!journeyLedger.ok) {
     console.error(`\nJOURNEY LEDGER FAIL — M8's Journey Coverage record did not reach the assembled document intact: ${journeyLedger.errors.join("; ")}`);
     console.error(deliveredNothing(findings.length, "the journey coverage ledger did not balance (above)"));
@@ -795,46 +820,14 @@ if (findingsOut || sarifOut) {
     console.log(`Journey Coverage report rows: ${doc.journeyCoverage.journeys.length} client-confirmed journey(s), ${plan.confirmed.length + plan.candidates.length} test(s) listed row by row, ${plan.dispositions.length} further unconfirmed candidate(s) counted in ${plan.rollups.length} group(s); journey tier ${doc.journeyCoverage.tier.execution}`);
   }
 
-  // GitLab #1168: what was measured about the detectors that produced this report, per module and tier.
-  // Loaded here because only an export needs the calibration corpus the upstream producer reads.
-  const producedEffectiveness = retainedEffectiveness ?? (await import("../effectiveness-engagement.js")).engagementEffectiveness();
-  doc.effectiveness = producedEffectiveness;
-
-  // Compare full documents so provenance can distinguish source changes from checkpoints,
-  // changed tools/scope and unknown evidence before reporting new or resolved findings.
-  if (baseline) {
-    const prior = baseline.prior;
-    const priorLabel = [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ ") || undefined;
-    // #1146: the conservation ledger above stops at assembly; the baseline diff runs here and was
-    // unmeasured. Ledger it too — a bug that drops a NEW finding while tagging must fail loud, not
-    // ship a report short one row behind a clean coverage pass.
-    const beforeBaseline = doc.findings;
-    doc = applyBaseline(doc, prior, priorLabel, { root: targetDir, withheldPrior: baseline.withheld });
-    const bLedger = baselineLedger(beforeBaseline, doc.findings, findingsByModule);
-    console.log(`\n${formatBaselineLedger(bLedger)}`);
-    if (!bLedger.ok) {
+  if (assembled.comparison) {
+    console.log(`\n${formatBaselineLedger(assembled.comparison)}`);
+    if (!assembled.comparison.ok) {
       console.error("\nRefusing to export: the baseline diff dropped or invented a finding between assembly and the deliverable.");
       console.error(deliveredNothing(findings.length, "the baseline ledger did not balance (above)"));
       process.exit(1);
     }
     console.log(`\nBaseline diff vs ${baselinePath}: ${doc.baseline?.counts.resolved} resolved, ${doc.baseline?.counts.persistent} matched observations, ${doc.baseline?.counts.new} new; comparison ${doc.baseline?.comparison?.kind}, ${doc.baseline?.comparison?.denominators.unresolvedCurrent} current unresolved`);
-  }
-
-  // Compare against this run's retained producer output after every document transformation.
-  // A missing optional legacy field is valid historically, but cannot erase a fresh attachment.
-  try {
-    const carried = validateReadinessDeliveryV1(doc.readiness, readinessDelivery.state === "available" ? readinessDelivery.bindings : undefined);
-    if (readinessDelivery.state === "available" && carried.state === "available") {
-      const readinessLedger = readinessConservationLedger(readinessDelivery.populations, carried.populations);
-      if (!readinessLedger.ok) throw new Error("Readiness population conservation failed.");
-      console.log(`\nREADINESS LEDGER PASS — ${carried.unitsExamined.workspaces} workspace(s), ${carried.unitsExamined.uniqueStages} unique stage(s), ${carried.unitsExamined.workspaceStageEdges} workspace-stage edge(s), ${carried.unitsExamined.receiptOccurrences} receipt occurrence(s), ${carried.unitsExamined.artifactReferences} artifact reference(s).`);
-    }
-    if (JSON.stringify(carried) !== JSON.stringify(readinessDelivery)) throw new Error("Readiness producer evidence changed during delivery.");
-  } catch {
-    // Preserve the independent M1–M10 deliverable, but never let readiness loss finish green.
-    doc.readiness = createReadinessDisclosureV1("integrity-refused");
-    readinessExecutionFailed = true;
-    console.error("\nREADINESS DELIVERY FAIL — source-bound readiness evidence was lost or altered during engagement assembly; its outcomes are withheld.");
   }
 
   // GitLab #1168: after every document transformation, each effectiveness row the result produced is in
@@ -850,16 +843,11 @@ if (findingsOut || sarifOut) {
   else console.error(`\n⚠ EFFECTIVENESS WITHHELD — ${producedEffectiveness.reasonCode}: the report states "not assessed" for all ten modules in its effectiveness section. ${producedEffectiveness.reason}`);
   console.log(`Effectiveness of the detectors that produced this report, per module and tier (answer-key rates, never a detector count):\n${formatEffectivenessSummary(producedEffectiveness).map((line) => `  ${line}`).join("\n")}`);
 
-  // GitLab #3536: this run knows its machine, so its folders leave the document here, before it is validated or written.
-  const cleaned = withholdRunMachinePaths(doc, { treeRoots: [resolve(targetDir)] });
-  doc = { ...cleaned.document, machinePathPass: RUN_PATH_PASS };
-  if (cleaned.withheld.length) console.error(`⚠ MACHINE FOLDERS of this run replaced in ${cleaned.withheld.length} field(s) of the findings document and SARIF: ${cleaned.withheld.slice(0, 10).join(", ")}${cleaned.withheld.length > 10 ? ", …" : ""}`);
-
   // An assembled document that fails the report schema is not a deliverable in ANY format, so this
   // stops both exports — a SARIF built from a set that could not be validated would carry the same
   // defect with none of the noise.
-  const { ok, errors } = validateFindings(doc);
-  if (!ok) {
+  const { errors } = assembled;
+  if (errors.length) {
     console.error("\nAssembled findings document is invalid — refusing to export it:");
     for (const e of errors) console.error(`  ✗ ${e}`);
     // #1470: the conservation ledger printed LEDGER PASS a few lines above, and it was TRUE of the

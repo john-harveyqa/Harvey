@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { validateFindings, type Finding, type FindingsDocument } from "./findings.js";
+import { assembleDeliveredDocument } from "./audit-replay-delivery.js";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { validateFindings, type AuditContext, type Finding, type FindingsDocument } from "./findings.js";
 import { RUN_PATH_PASS, WITHHELD_PATH, withholdReportMachinePaths, withholdRunMachinePaths } from "./machine-paths.js";
 import { toSarif } from "./sarif.js";
 import { checkMigrationStorageBuckets } from "./scan/supabase-static.js";
@@ -187,13 +189,120 @@ describe("the audited repository cannot stop or stall the export", () => {
       `/tmp:${"/tmp:".repeat(size / 5)}`,
       "'/Users/op/a.ts".repeat(size / 15),
       `/Users/op/a${":1".repeat(size / 2)}`,
+      `:/app/`.repeat(size / 6),
+      `x /app/users `.repeat(size / 13),
     ];
     for (const text of texts) {
       for (const pass of [withholdReportMachinePaths, withholdRunMachinePaths]) {
         const started = performance.now();
-        pass({ evidence: text });
+        pass({ evidence: text }, { treeRoots: ["/app"] });
         expect(performance.now() - started, text.slice(0, 40)).toBeLessThan(100);
       }
+    }
+  });
+});
+
+const OPERATOR = "/Users/zz-operator";
+const TREE = "/workspace/zz-acme";
+const recorded = [{ module: "M1" as const, status: "partial" as const, detail: "fixture", reason: `the scanner stopped in ${OPERATOR}/logs/run.txt` }];
+const env = { connected: false, dynamic: false, llm: false };
+const context = (revision: string): AuditContext => ({ engagementId: revision, kind: "client-audit", target: { id: "t", revision }, producerVersions: { engine: "1" }, schemaVersion: "1", assessedScope: ["M1"], scopeComplete: true });
+
+/** Findings as a probe hands them over: no identity stamped yet. */
+const captured = (rows: readonly Partial<Finding>[]): Finding[] => documentOf(rows).findings.map((finding) => ({ ...finding, origin: undefined, assessment: undefined }));
+const run = (rows: readonly Partial<Finding>[], extra: Partial<Parameters<typeof assembleDeliveredDocument>[1]> = {}) => {
+  const findings = captured(rows);
+  return assembleDeliveredDocument({ recorded, env, findings, findingsByModule: { M1: findings }, meta: committed("../dry-run/findings-report.json").meta, auditContext: context("b") },
+    { treeRoots: [TREE], folders: [OPERATOR], baselineRoot: TREE, ...extra });
+};
+
+describe("the one route from captured results to a delivered document", () => {
+  const planted = async (): Promise<Partial<Finding>[]> => {
+    const scratch = mkdtempSync(join(tmpdir(), "harvey-route-"));
+    try {
+      const scope: Parameters<typeof checkLicenseCompliance>[0] = { rangeScopes: [], candidates: [{ name: "cached", version: "1.0.0", direct: true }], source: "package-lock.json", completeness: "complete", note: "", direct: 1, transitive: 0, declaredFrom: { manifests: 1, source: "none", unresolvedGlobs: [], unreadable: [] } };
+      const fetchImpl = (async () => new Response(JSON.stringify({ name: "cached", version: "1.0.0", license: "MIT", scripts: {} }), { status: 200 })) as unknown as typeof fetch;
+      const cacheDir = join(scratch, "harvey-dependency-metadata-v1");
+      mkdirSync(cacheDir);
+      await checkLicenseCompliance(scope, { fetchImpl, cacheDir, emitAssessment: true });
+      const receipt = (await checkLicenseCompliance(scope, { fetchImpl, cacheDir, emitAssessment: true })).find((finding) => finding.id === "SUP-METADATA-00")!;
+      return [{ id: "HOME", evidence: `failed in ${OPERATOR}/work/run.log` }, { id: "TREE", location: `${TREE}/src/a.ts:3`, evidence: `${TREE}/src/a.ts` }, { ...receipt, taxonomy: "cache record" }];
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  };
+
+  it("delivers a valid document from findings that need cleaning", async () => {
+    const assembled = run(await planted(), { folders: [OPERATOR, tmpdir(), realpathSync.native(tmpdir())] });
+    expect(assembled.errors).toEqual([]);
+    expect(validateFindings(assembled.document).errors).toEqual([]);
+    expect(assembled.conservation.ok).toBe(true);
+    expect(assembled.document.machinePathPass).toBe(RUN_PATH_PASS);
+    const text = JSON.stringify(assembled.document);
+    for (const folder of [OPERATOR, TREE, tmpdir(), "harvey-route-"]) expect(text).not.toContain(folder);
+    expect(assembled.document.findings.find((finding) => finding.id === "TREE")!.location).toBe("src/a.ts:3");
+  });
+
+  it("matches an unchanged finding on a re-audit, whether the prior was stored cleaned or not", async () => {
+    const rows = await planted();
+    const stored = assembleEngagementDocument(recorded, env, captured(rows), committed("../dry-run/findings-report.json").meta, undefined, undefined, undefined, context("a"));
+    expect(JSON.stringify(stored)).toContain(OPERATOR);
+    const first = run(rows).document;
+    for (const prior of [stored, { ...first, auditContext: context("a") }]) {
+      const assembled = run(rows, { baseline: { prior, withheld: new Set() } });
+      expect(assembled.errors).toEqual([]);
+      expect(assembled.comparison!.ok).toBe(true);
+      // The assembler's own disclosure row is not a finding the comparison matches.
+      expect(assembled.document.baseline!.unresolved!.filter((finding) => finding.id !== "M10-ESCALATION-00")).toEqual([]);
+      expect(assembled.document.findings.filter((finding) => finding.id !== "M10-ESCALATION-00").map((finding) => finding.baselineStatus)).toEqual(["persistent", "persistent", "persistent"]);
+    }
+  });
+
+  // Positions a tool message can put a folder in. The account is made up.
+  const POSITIONS = [
+    `dial unix://${OPERATOR}/run/a.sock failed`, `open sqlite:///${OPERATOR}/db.sqlite`, `at webpack://${OPERATOR}/app.js:1`,
+    `cc -I${OPERATOR}/include -L${OPERATOR}/lib`, `--- a${OPERATOR}/x.ts +++ b${OPERATOR}/x.ts`, `...${OPERATOR}/x`, `//${OPERATOR}/x`,
+    `_${OPERATOR}/x`, `[31m${OPERATOR}/x`, `/Volumes/Work Disk${OPERATOR}/x`, `../..${OPERATOR}/x`,
+  ];
+  it("withholds this machine's account folder whatever stands before it, in SARIF and the report", async () => {
+    const assembled = run(POSITIONS.map((evidence, index) => ({ id: `AT-${index}`, evidence })), {});
+    expect(assembled.errors).toEqual([]);
+    const { html, sarif } = await delivered(assembled.document);
+    for (const output of [JSON.stringify(assembled.document), html, sarif]) expect(output).not.toContain("zz-operator");
+  });
+
+  it("keeps two findings apart when their rewritten ids would read the same", () => {
+    const assembled = run([{ id: `M1:${TREE}/src/a.ts`, evidence: "one" }, { id: "M1:src/a.ts", evidence: "two" }]);
+    const ids = assembled.document.findings.map((finding) => finding.id);
+    expect(ids).toEqual(expect.arrayContaining(["M1:src/a.ts", "M1:src/a.ts-2"]));
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+describe("a tree root one segment deep does not eat client routes", () => {
+  const rows = [
+    "fetch('/app/users') and GET /api/orders", "M2-SVCCRED-ROLE:/api/orders", "middleware matcher excludes /api routes",
+    "the app lives in /app", "rewrites /app/users/[id] to /api/users",
+  ];
+  const at = (root: string, value: object): unknown => withholdRunMachinePaths(value, { treeRoots: [root], folders: [] }).document;
+
+  it("leaves routes, ids and bare names as written", () => {
+    for (const root of ["/app", "/api"]) {
+      const document = { findings: rows.map((text) => ({ id: text, evidence: text, location: "/api/orders" })) };
+      expect(at(root, document)).toBe(document);
+      expect(withholdReportMachinePaths(document, { treeRoots: [root] }).document).toBe(document);
+      expect(at(root, { id: `${root}/src/a.ts`, location: "/app/users" })).toEqual({ id: `${root}/src/a.ts`, location: "/app/users" });
+    }
+  });
+
+  it("writes what reads as a file of the tree from the root", () => {
+    for (const root of ["/app", "/api"]) {
+      expect(at(root, { evidence: `${root}/src/a.ts:4 failed`, location: `${root}/next.config.js` })).toEqual({ evidence: "src/a.ts:4 failed", location: "next.config.js" });
+    }
+  });
+
+  it("changes nothing in the committed dry run under a root named like its routes", () => {
+    for (const path of ["../dry-run/findings-report.json", "../dry-run/findings.json", "../dry-run/pii-data-map.json", "../dry-run/scorecard.json"]) {
+      const document = committed(path);
+      for (const root of ["/app", "/api"]) expect(at(root, document)).toBe(document);
     }
   });
 });

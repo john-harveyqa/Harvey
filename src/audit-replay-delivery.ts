@@ -5,13 +5,14 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { assembleEngagementDocument, recordedWithDerivedStatuses } from "./audit-report.js";
 import { replayAuditBundle, type AuditEvidenceReconciliation } from "./audit-replay.js";
-import { assertAuditComplete } from "./audit-coverage.js";
+import { assertAuditComplete, type AuditModule, type EngagementEnv, type ModuleCoverage } from "./audit-coverage.js";
 import { baselineLedger, conservationLedger, formatLedger } from "./conservation-ledger.js";
+import { prepareFindings } from "../report-template/dispositions.mjs";
 import { RUN_PATH_PASS, withheldNotice, withholdReportMachinePaths, withholdRunMachinePaths } from "./machine-paths.js";
 import { applyBaseline, auditTargetId } from "./audit-diff.js";
 import { pathSpellings, relativizeRunPathsDeep } from "./terminal-text.js";
 import { enrichFindingsCwe } from "./cwe-map.js";
-import { reprintBaselineFindings, reprintStoredFindings, storedFindingsNotice, validateFindings, withheldBaselineNotice, type AuditContext, type FindingsDocument, type ReportMeta } from "./findings.js";
+import { reprintBaselineFindings, reprintStoredFindings, storedFindingsNotice, validateFindings, withheldBaselineNotice, type AuditContext, type Finding, type FindingsDocument, type FindingsValidationContext, type ReportMeta, type TestQuality } from "./findings.js";
 import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { reconcileBuiltBundleFindingsHtml, renderReport } from "../report-template/render.mjs";
 import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
@@ -48,6 +49,69 @@ export function readBaselinePrior(path: string): BaselinePrior {
   if (printed.changed > 0) console.log(storedFindingsNotice(printed.changed));
   if (printed.withheld.length > 0) console.log(withheldBaselineNotice(printed.withheld));
   return { prior: { ...stored, findings: printed.findings }, withheld: new Set(printed.withheld) };
+}
+
+/** What a run captured, before anything is derived from it. */
+interface CapturedAudit {
+  recorded: ModuleCoverage[];
+  env: EngagementEnv;
+  findings: Finding[];
+  findingsByModule: Partial<Record<AuditModule, Finding[]>>;
+  meta: ReportMeta;
+  hotspots?: Parameters<typeof assembleEngagementDocument>[4];
+  dataMap?: Parameters<typeof assembleEngagementDocument>[5];
+  testQuality?: TestQuality;
+  auditContext?: AuditContext;
+  readiness?: Parameters<typeof assembleEngagementDocument>[8];
+  builtBundle?: Parameters<typeof assembleEngagementDocument>[9];
+  journeyCoverage?: Parameters<typeof assembleEngagementDocument>[10];
+  effectiveness?: FindingsDocument["effectiveness"];
+  auditEvidence?: unknown;
+}
+
+/**
+ * The one route from captured results to a delivered findings document (GitLab #3536): this machine's folders leave the
+ * inputs and the prior document first, so every digest, ledger key, count and re-audit comparison reads the delivered
+ * text; then assembly, the baseline comparison, the caller's own `check`, and validation.
+ */
+export function assembleDeliveredDocument(captured: CapturedAudit, options: {
+  treeRoots: readonly string[];
+  folders?: readonly string[];
+  baseline?: BaselinePrior;
+  baselineRoot: string;
+  validationContext?: FindingsValidationContext;
+  check?: (doc: FindingsDocument) => void;
+}): {
+  document: FindingsDocument;
+  inputs: CapturedAudit;
+  conservation: ReturnType<typeof conservationLedger>;
+  comparison: ReturnType<typeof baselineLedger> | undefined;
+  withheld: string[];
+  errors: string[];
+} {
+  const paths = { treeRoots: options.treeRoots, ...(options.folders ? { folders: options.folders } : {}) };
+  const { document: inputs, withheld } = withholdRunMachinePaths(captured, paths);
+  let doc: FindingsDocument = {
+    ...assembleEngagementDocument(inputs.recorded, inputs.env, inputs.findings, inputs.meta, inputs.hotspots, inputs.dataMap, inputs.testQuality, inputs.auditContext, inputs.readiness, inputs.builtBundle, inputs.journeyCoverage),
+    ...(inputs.auditEvidence === undefined ? {} : { auditEvidence: inputs.auditEvidence }),
+    machinePathPass: RUN_PATH_PASS,
+  };
+  const conservation = conservationLedger(inputs.findings, doc.findings, inputs.findingsByModule);
+  doc.conservation = conservation;
+  if (inputs.effectiveness) doc.effectiveness = inputs.effectiveness;
+  let comparison: ReturnType<typeof baselineLedger> | undefined;
+  if (options.baseline) {
+    const stored = withholdRunMachinePaths(options.baseline.prior, paths).document;
+    // A prior finding whose text changed takes the identity of the text it now holds.
+    const prior = stored.findings === options.baseline.prior.findings ? stored : { ...stored, findings: prepareFindings(stored.findings) };
+    const before = doc.findings;
+    const label = [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ ") || undefined;
+    doc = { ...doc, ...applyBaseline(doc, prior, label, { root: options.baselineRoot, withheldPrior: options.baseline.withheld }) };
+    comparison = baselineLedger(before, doc.findings, inputs.findingsByModule);
+  }
+  options.check?.(doc);
+  const { errors } = validateFindings(doc, options.validationContext);
+  return { document: doc, inputs, conservation, comparison, withheld, errors };
 }
 
 export async function deliverAuditReplay(options: {
@@ -113,35 +177,33 @@ export async function deliverAuditReplay(options: {
     return { ...written, target: { ...written.target, id: isAbsolute(id) ? auditTargetId(id) : id } };
   })();
   const validationContext = { expectedBuiltBundle: replay.builtBundle };
-  let doc: FindingsDocument & { auditEvidence: AuditEvidenceReconciliation & { retentionIntegrity: typeof replay.retentionIntegrity; builtBundleRetention?: typeof replay.builtBundleRetention }; conservation: ReturnType<typeof conservationLedger> } = {
-    ...assembleEngagementDocument(forClient(result.recorded), env, result.findings, meta, result.hotspots, result.dataMap, forClient(result.testQuality), auditContext, replay.readiness, replay.builtBundle, forClient(result.journeyCoverage)),
+  const assembled = assembleDeliveredDocument({
+    recorded: forClient(result.recorded), env, findings: result.findings, findingsByModule: result.findingsByModule, meta,
+    hotspots: result.hotspots, dataMap: result.dataMap, testQuality: forClient(result.testQuality), auditContext,
+    readiness: replay.readiness, builtBundle: replay.builtBundle, journeyCoverage: forClient(result.journeyCoverage),
+    effectiveness: replay.effectiveness,
     // GitLab #2538: the receipts keep the target's absolute path (the binding, each probe's re-run command); the
     // document the client reads writes it `<target>`.
     auditEvidence: forClient({ ...printed, binding: { ...evidence.binding, effectiveConfig: Object.fromEntries(Object.entries(evidence.binding.effectiveConfig).filter(([key]) => key !== "clientPaths")) }, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) }),
-    conservation: conservationLedger([], []),
-  };
-  doc.conservation = conservationLedger(result.findings, doc.findings, result.findingsByModule);
-  if (!doc.conservation.ok) throw new Error(`Replay conservation failed: ${formatLedger(doc.conservation)}`);
-  if (baseline) {
-    const { prior, withheld } = baseline;
-    const before = doc.findings;
-    doc = { ...doc, ...applyBaseline(doc, prior, [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ "), { root: options.target, withheldPrior: withheld }) };
-    if (!baselineLedger(before, doc.findings, result.findingsByModule).ok) throw new Error("Baseline comparison changed the current occurrence population");
-  }
-  const carriedReadiness = validateReadinessDeliveryV1(doc.readiness, replay.readiness.state === "available" ? replay.readiness.bindings : undefined);
-  if (replay.readiness.state === "available" && carriedReadiness.state === "available" && !readinessConservationLedger(replay.readiness.populations, carriedReadiness.populations).ok) throw new Error("Replay readiness conservation failed");
-  if (JSON.stringify(carriedReadiness) !== JSON.stringify(replay.readiness)) throw new Error("Replay readiness changed during delivery");
+  }, {
+    treeRoots: targetPaths, baseline, baselineRoot: options.target, validationContext,
+    check: (doc) => {
+      const carriedReadiness = validateReadinessDeliveryV1(doc.readiness, replay.readiness.state === "available" ? replay.readiness.bindings : undefined);
+      if (replay.readiness.state === "available" && carriedReadiness.state === "available" && !readinessConservationLedger(replay.readiness.populations, carriedReadiness.populations).ok) throw new Error("Replay readiness conservation failed");
+      if (JSON.stringify(carriedReadiness) !== JSON.stringify(replay.readiness)) throw new Error("Replay readiness changed during delivery");
+    },
+  });
+  const doc = assembled.document;
+  if (!assembled.conservation.ok) throw new Error(`Replay conservation failed: ${formatLedger(assembled.conservation)}`);
+  if (assembled.comparison && !assembled.comparison.ok) throw new Error("Baseline comparison changed the current occurrence population");
   // GitLab #3336: the section the producing run retained, after every transformation, held to the ledger run-audit applies.
   // A bundle that retained none leaves the field absent, and the report states the gap for all ten modules.
-  if (replay.effectiveness) {
-    doc.effectiveness = replay.effectiveness;
+  if (assembled.inputs.effectiveness) {
     const carried = doc.effectiveness;
-    const check = effectivenessLedger(replay.effectiveness, carried.state === "delivered" ? carried : null);
-    if (!check.ok || carried.state !== replay.effectiveness.state) throw new Error(`Replay effectiveness ledger failed: ${check.errors.join("; ") || "the section changed state"}`);
+    const check = effectivenessLedger(assembled.inputs.effectiveness, carried?.state === "delivered" ? carried : null);
+    if (!check.ok || carried?.state !== assembled.inputs.effectiveness.state) throw new Error(`Replay effectiveness ledger failed: ${check.errors.join("; ") || "the section changed state"}`);
   }
-  doc = { ...withholdRunMachinePaths(doc, { treeRoots: targetPaths }).document, machinePathPass: RUN_PATH_PASS };
-  const valid = validateFindings(doc, validationContext);
-  if (!valid.ok) throw new Error(`Replayed document is invalid: ${valid.errors.join("; ")}`);
+  if (assembled.errors.length) throw new Error(`Replayed document is invalid: ${assembled.errors.join("; ")}`);
   const outputs: [string | undefined, unknown][] = [
     [options.findingsOut, doc], [options.coverageOut, withholdRunMachinePaths(recordedWithDerivedStatuses(forClient(result.recorded), doc.coverage!), { treeRoots: targetPaths }).document],
     [options.sarifOut, toSarif(doc.findings, { coverage: doc.coverage ?? [] }, { baseUri: options.target, auditContext: doc.auditContext, baseline: doc.baseline, conservation: doc.conservation, readiness: doc.readiness, builtBundle: doc.builtBundle, validationContext, readinessDiff: doc.readinessDiff })],
@@ -183,6 +245,6 @@ export async function deliverAuditReplay(options: {
   const { withheld } = withholdReportMachinePaths(doc, { treeRoots: targetPaths });
   if (withheld.length && !options.htmlOut && !options.pdfOut) console.error(`WITHHELD from the client exports: ${withheldNotice(withheld)}`);
   if (reprinted.changed > 0) console.log(storedFindingsNotice(reprinted.changed));
-  console.log(formatLedger(doc.conservation));
+  console.log(formatLedger(assembled.conservation));
   console.log(`ASSEMBLY PASS — ${doc.findings.length} findings; ${requested.length} exports written from bound local evidence. No scanner, target command, network or model execution.`);
 }

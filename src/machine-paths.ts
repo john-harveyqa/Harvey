@@ -2,9 +2,9 @@
 // module: the renderers load it, and src/sample-report.ts, which imports the renderer, reads its roots from here.
 
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The roots the public sample is refused for (src/sample-report.ts, layer 1). */
@@ -209,19 +209,35 @@ const withheldSpan = (text: string, from: number, to: number): Span => ({
   },
 });
 
-/** `open`: `path` is the start of a folder's name, not the whole of it. */
-interface Folder { path: string; tree: boolean; open?: boolean }
+/**
+ * `open`: `path` is the start of a folder's name, not the whole of it. `account`: it names the operator, so it counts
+ * whatever stands before it. `shallow`: a tree root one segment deep (`/app`), which client routes begin with too.
+ */
+interface Folder { path: string; tree: boolean; open?: boolean; account?: boolean; shallow?: boolean }
+
+const isFile = (path: string): boolean => {
+  try { return statSync(path, { throwIfNoEntry: false })?.isFile() === true; } catch { return false; }
+};
 
 /** `text` with each known folder written from its tree root, or replaced. */
 function withoutFolders(text: string, folders: readonly Folder[], id: boolean, location: boolean): string {
   let out = text;
-  for (const { path, tree, open } of folders) {
+  for (const { path, tree, open, account, shallow } of folders) {
     if (!out.includes(path)) continue;
     let next = "";
     let copied = 0;
+    let tokenStop = 0;
     for (let at = out.indexOf(path); at !== -1; at = out.indexOf(path, at + 1)) {
       const after = at + path.length;
-      if (at < copied || !startsAt(out, at) || (!open && !endsAt(out, after))) continue;
+      if (at < copied || (!account && !startsAt(out, at)) || (!open && !endsAt(out, after))) continue;
+      // A one-segment root names no person, so only what reads as a file of the tree is written from it.
+      if (shallow) {
+        if (id || out[after] !== "/") continue;
+        // One scan per token, however often the root repeats in it; nothing longer than a path can be is read.
+        if (after >= tokenStop) tokenStop = tokenEnd(out, at, after + 1);
+        const rest = tokenStop - after > 1024 ? "" : out.slice(after + 1, tokenStop);
+        if (!rest || !(FILE_NAME.test(rest) || isFile(join(path, rest)))) continue;
+      }
       const from = out.slice(Math.max(copied, at - "file://".length), at) === "file://" ? at - "file://".length : at;
       if (tree) {
         const inside = out[after] === "/";
@@ -321,20 +337,28 @@ function withheldValue(value: string, key: string, { folders, shaped }: Reading)
   return out;
 }
 
+const ACCOUNT_FOLDER = /^(?:\/System\/Volumes\/Data)?\/(?:Users|home)\/[^/]+$/;
+
 const knownFolders = (treeRoots: readonly string[], machine: readonly string[]): Folder[] => {
-  const tree = new Set(treeRoots.flatMap(folderSpellings).filter(Boolean));
-  return [...[...tree].map((path) => ({ path, tree: true })), ...[...new Set(machine)].filter((path) => !tree.has(path)).map((path) => (path.endsWith("*") ? { path: path.slice(0, -1), tree: false, open: true } : { path, tree: false }))]
-    .sort((a, b) => b.path.length - a.path.length);
+  const tree = new Map(treeRoots.flatMap((root) => {
+    const shallow = root.split("/").filter(Boolean).length === 1;
+    return folderSpellings(root).filter(Boolean).map((path) => [path, shallow] as const);
+  }));
+  const home = new Set(folderSpellings(homedir()));
+  return [
+    ...[...tree].map(([path, shallow]) => ({ path, tree: true, shallow })),
+    ...[...new Set(machine)].filter((path) => !tree.has(path)).map((path) => (path.endsWith("*")
+      ? { path: path.slice(0, -1), tree: false, open: true }
+      : { path, tree: false, account: home.has(path) || ACCOUNT_FOLDER.test(path) })),
+  ].sort((a, b) => b.path.length - a.path.length);
 };
 
 /** Every id the document holds that the policy rewrites, so each place that repeats it gets the same text. */
 function rewrittenIds(input: unknown, reading: Reading): Map<string, string> {
-  const ids = new Map<string, string>();
+  const held = new Map<string, string>();
   const visit = (value: unknown, key: string, at: string): void => {
     if (typeof value === "string") {
-      if (!ID_KEY.test(key)) return;
-      const next = withheldValue(value, key, reading);
-      if (next !== value) ids.set(value, next);
+      if (ID_KEY.test(key) && !held.has(value)) held.set(value, key);
       return;
     }
     if (value === null || typeof value !== "object") return;
@@ -344,6 +368,17 @@ function rewrittenIds(input: unknown, reading: Reading): Map<string, string> {
     }
   };
   visit(input, "", "");
+  const changes = [...held].map(([id, key]) => [id, withheldValue(id, key, reading)] as const);
+  const taken = new Set(changes.filter(([id, next]) => id === next).map(([id]) => id));
+  const ids = new Map<string, string>();
+  for (const [id, next] of changes) {
+    if (id === next) continue;
+    // Two ids may come to read the same, or one may read as another already does.
+    let unique = next;
+    for (let repeat = 2; taken.has(unique); repeat += 1) unique = `${next}-${repeat}`;
+    taken.add(unique);
+    ids.set(id, unique);
+  }
   return ids;
 }
 

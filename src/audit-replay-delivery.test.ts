@@ -477,6 +477,24 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     await expect(deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut })).rejects.toThrow("Replay exports must not overwrite retained evidence, source or configuration inputs");
   });
 
+  // GitLab #3536: a retained finding that needs cleaning is delivered, and matches itself on a re-audit.
+  it("delivers a retained finding that holds this machine's home folder, and matches it again", async () => {
+    const f = retention(state, { M2: { evidence: "dial unix:///Users/zz-operator/run/a.sock failed", location: `${state.target}/source.ts:1` } }); f.write();
+    const first = join(f.root, "first.json"), again = join(f.root, "again.json"), sarifOut = join(f.root, "again.sarif"), htmlOut = join(f.root, "again.html");
+    vi.stubEnv("HOME", "/Users/zz-operator");
+    try {
+      await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: first });
+      await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: again, sarifOut, htmlOut, baselinePath: first });
+    } finally { vi.unstubAllEnvs(); }
+    for (const path of [first, again, sarifOut, htmlOut]) expect(readFileSync(path, "utf8")).not.toContain("zz-operator");
+    const doc = JSON.parse(readFileSync(again, "utf8")) as FindingsDocument;
+    const planted = doc.findings.find((row) => row.origin?.producerId === "M2-OTHER")!;
+    expect(planted.evidence).toBe("dial unix://[machine path withheld] failed");
+    // Both assemblies read one retained run, so a matched pair is a checkpoint; an unmatched one would be unresolved.
+    expect(planted.baselineStatus).toBe("checkpoint");
+    expect(doc.baseline!.unresolved!.filter((row) => row.origin?.producerId === "M2-OTHER")).toEqual([]);
+  });
+
   it("delivers every population and one normal candidate through written JSON, SARIF-only and HTML", async () => {
     const f = retention(state); f.write();
     const findingsOut = join(f.root, "findings.json"), sarifOut = join(f.root, "results.sarif"), htmlOut = join(f.root, "report.html");
