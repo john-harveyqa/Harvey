@@ -276,6 +276,54 @@ function tableProblems(found: ReadonlyMap<string, number>, reviewed: Readonly<Re
   return problems;
 }
 
+// GitLab #2805: an install from a tracked lockfile under targets/ or the test fixtures (a row whose `reads` is an entry of
+// securityInstalledDirectories) runs with scripts off and a throwaway HOME. Shown per call, from the source:
+//   - the call is handed `<name>.env`, where `<name>` is a constant made by throwawayInstallHome (src/own-install.ts),
+//     whose environment turns scripts off and holds a HOME it made; or
+//   - the call's argument list holds `--ignore-scripts` as written and the file has a row in HOME_ELSEWHERE, whose marker
+//     is the line that gives the call a HOME the file made itself.
+// Anything else is a problem: an argument list that is not written out, a command string, an install line in a command
+// file. A package runner (`npx`) is not an install from the lockfile and is left to its own row.
+const HOME_ELSEWHERE: Readonly<Record<string, { marker: RegExp; why: string }>> = {
+  "tools/sample-app-proof.mjs": { marker: /^ {2}const env = proofEnvironment\(work\);$/m, why: "a tool run by plain node, which builds the whole environment of its steps itself: HOME, TMPDIR and npm's cache are the temporary work folder it removes at the end (GitLab #2986)" },
+};
+
+/** Each install call of a file that reads a tracked lockfile and is not shown to run with scripts off and a throwaway HOME. */
+function unprotectedInstalls(path: string, text: string, elsewhere: Readonly<Record<string, { marker: RegExp; why: string }>> = HOME_ELSEWHERE): string[] {
+  const problem = (line: number, what: string): string => `${path}:${line}: ${what}; an install from a tracked lockfile takes its environment from throwawayInstallHome (src/own-install.ts), which turns scripts off and makes a HOME of its own (GitLab #2805)`;
+  if (!CODE_FILE.test(path)) return (posix.basename(path) === "package.json" ? manifestInstallLines(text) : commandInstallLines(text)).map((line) => problem(line, "an install in a command file"));
+  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const lineOf = (node: ts.Node): number => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+  const homes = new Set<string>();
+  const problems: string[] = [];
+  const collect = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const) !== 0 && node.initializer && ts.isCallExpression(node.initializer) && calleeName(node.initializer.expression) === "throwawayInstallHome") homes.add(node.name.text);
+    ts.forEachChild(node, collect);
+  };
+  collect(file);
+  const handsHome = (node: ts.Node): boolean => (ts.isPropertyAccessExpression(node) && node.name.text === "env" && ts.isIdentifier(node.expression) && homes.has(node.expression.text)) || ts.forEachChild(node, handsHome) === true;
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const at = node.arguments.findIndex((arg) => ts.isStringLiteralLike(arg) && MANAGERS.has(arg.text));
+      if (at >= 0) {
+        const manager = (node.arguments[at] as ts.StringLiteralLike).text;
+        const next = node.arguments[at + 1];
+        const list = next === undefined || ts.isStringLiteralLike(next) ? undefined : next;
+        const installs = list === undefined ? CHILD_CALLS.has(calleeName(node.expression) ?? "") && listInstalls(manager, undefined) : listInstalls(manager, list);
+        const flagged = list !== undefined && ts.isArrayLiteralExpression(list) && list.elements.some((element) => ts.isStringLiteralLike(element) && element.text === "--ignore-scripts");
+        if (installs && !node.arguments.some(handsHome) && !(flagged && elsewhere[path]?.marker.test(text))) problems.push(problem(lineOf(node), `a ${manager} install whose environment is not a throwawayInstallHome constant's \`.env\``));
+      }
+    }
+    if ((ts.isStringLiteralLike(node) && !MANAGERS.has(node.text) && !RUNNERS.has(node.text)) || ts.isTemplateExpression(node)) {
+      const holder = ts.isArrayLiteralExpression(node.parent) ? node.parent.parent : node.parent;
+      if (ts.isCallExpression(holder) && CHILD_CALLS.has(calleeName(holder.expression) ?? "") && shellInstalls(ts.isTemplateExpression(node) ? node.getText(file).slice(1, -1) : node.text) > 0) problems.push(problem(lineOf(node), "an install written as a command string"));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return problems;
+}
+
 describe("the lockfiles Harvey's own tooling installs from (GitLab #2757)", () => {
   // 44-R1-1: every form the first review found uncounted is here, so the matcher itself has a failing direction.
   it.each([
@@ -331,6 +379,40 @@ describe("the lockfiles Harvey's own tooling installs from (GitLab #2757)", () =
     expect(tableProblems(new Map([["ci.yml", 1]]), own, new Map(), ["epic-builder-web"])).toEqual([]);
     expect(tableProblems(new Map([["ci.yml", 1]]), own, new Map(), [])).toEqual(["a row reads the workspace epic-builder-web, and the tree holds no lockfile there"]);
     expect(tableProblems(new Map([["ci.yml", 1]]), { "ci.yml": { calls: 1, reads: "site" } }, new Map(), ["site"])).toEqual([expect.stringMatching(/^a row reads site, which src\/review-scope\.ts does not list as installed/)]);
+  });
+
+  // GitLab #2805, criterion 3: each shape that leaves a protection out fails, and each protected shape passes.
+  it.each([
+    ['const install = throwawayInstallHome();\ntry { execFileSync("npm", ["ci"], { cwd: dir, env: install.env }); } finally { install.remove(); }', 0],
+    ['const home = throwawayInstallHome({ cache });\nrun("npm", ["ci", "--ignore-scripts"], dir, home.env);', 0],
+    ['spawnSync("npm", ["run", "build"], { cwd: dir }); execFileSync("npx", ["stryker", "run"], { cwd: dir });', 0],
+    ['execFileSync("npm", ["ci"], { cwd: dir, env: { PATH: process.env.PATH, HOME: process.env.HOME } });', 1],
+    ['execFileSync("npm", ["ci", "--ignore-scripts"], { cwd: dir, env: { PATH: process.env.PATH, HOME: process.env.HOME } });', 1],
+    ['run("npm", ["ci", "--no-audit", "--no-fund"], dir);', 1],
+    ['const install = throwawayInstallHome();\nexecFileSync("npm", ["ci"], { cwd: dir, env: process.env });', 1],
+    ['let install = other();\nexecFileSync("npm", ["ci"], { cwd: dir, env: install.env });', 1],
+    ['const install = { env: process.env };\nexecFileSync("npm", ["ci"], { cwd: dir, env: install.env });', 1],
+    ['const install = throwawayInstallHome();\nexecFileSync("pnpm", args, { env: install.env }); spawnSync("yarn"); execSync("cd fixtures/zz && npm ci");', 2],
+  ] as const)("finds in %s %i install(s) without scripts off and a throwaway HOME (GitLab #2805)", (code, count) => {
+    expect(unprotectedInstalls("src/a.ts", code)).toHaveLength(count);
+  });
+
+  it("takes a written-out --ignore-scripts only with a reviewed row whose marker is in the file, and no install line of a command file (GitLab #2805)", () => {
+    const proof = '  const env = proofEnvironment(work);\nstep("install", "npm", ["ci", "--ignore-scripts"]);';
+    const row = { "tools/zz.mjs": { marker: /^ {2}const env = proofEnvironment\(work\);$/m, why: "x" } };
+    expect(unprotectedInstalls("tools/zz.mjs", proof, row)).toEqual([]);
+    expect(unprotectedInstalls("tools/zz.mjs", proof, {})).toHaveLength(1);
+    expect(unprotectedInstalls("tools/zz.mjs", proof.replace("proofEnvironment(work)", "process.env"), row)).toHaveLength(1);
+    expect(unprotectedInstalls("tools/zz.mjs", proof.replace(', "--ignore-scripts"', ""), row)).toHaveLength(1);
+    expect(unprotectedInstalls("ci/zz.sh", "cd src/__fixtures__/zz && npm ci --ignore-scripts\n")).toEqual([expect.stringMatching(/^ci\/zz\.sh:1: an install in a command file/)]);
+  });
+
+  it("runs every install from a tracked lockfile under targets/ or the fixtures with scripts off and a throwaway HOME (GitLab #2805)", () => {
+    const installed = securityInstalledDirectories();
+    const readers = Object.entries(REVIEWED).filter(([, row]) => "reads" in row && installed.has(row.reads)).map(([path]) => path);
+    expect(readers.sort()).toEqual(["src/cli/fixture-drift.ts", "src/journey-run.runners.test.ts", "tools/sample-app-proof.mjs"]);
+    expect(readers.flatMap((path) => unprotectedInstalls(path, readFileSync(join(ROOT, path), "utf8")))).toEqual([]);
+    for (const path of Object.keys(HOME_ELSEWHERE)) expect(readers, `${path} has a HOME_ELSEWHERE row and reads no installed directory`).toContain(path);
   });
 
   it("accounts for every install call in the tree, and every installed directory src/review-scope.ts lists", () => {
