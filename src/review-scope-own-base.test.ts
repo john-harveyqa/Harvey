@@ -96,6 +96,21 @@ describe("the MR's base is a commit of the main the tool was given (GitLab #2614
     expect(tier(tool, mr, "--main-sha", main0).stderr).not.toContain(UNVERIFIED);
   });
 
+  it("gives no gate answer from the MR's own checkout when its origin/main was moved into the MR's branch and no --main-sha is given (GitLab #3767)", () => {
+    // The running checkout is the one under review, so its ref is the only main there is and the base is in its history.
+    const same = cloneOf(origin, "same", true);
+    gitIn(same, "fetch", "-q", mr, "work");
+    gitIn(same, "checkout", "-q", "--detach", head);
+    gitIn(same, "update-ref", "refs/remotes/origin/main", first);
+    // The gate answered Low and ok for `first...head`, MODULES.md alone.
+    const gated = gate(same, same, head);
+    expect({ status: gated.status, stdout: gated.stdout }).toEqual({ status: 2, stdout: "" });
+    expect(gated.stderr).toContain("gate needs --main-sha");
+    expectWholeMr("the same checkout, main's sha given", gate(same, same, head, "--main-sha", main0), tier(same, same, "--main-sha", main0));
+    // Tier mode has only that ref to go on, and says so beside its answer.
+    expect(tier(same, same).stderr).toContain(`review-scope: main is ${first}, taken from --main origin/main`);
+  });
+
   it("rates the whole MR from a clean main checkout with main's sha, and fetches nothing", () => {
     const before = refsOf(tool);
     expectWholeMr("--main-sha", gate(tool, mr, head, "--main-sha", main0), tier(tool, mr, "--main-sha", main0));
