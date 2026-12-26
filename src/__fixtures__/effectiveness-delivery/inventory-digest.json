@@ -1,6 +1,6 @@
 {
- "sha256": "a50874a55bb63861bf6868102a5daf31d368a8fe850919bf486f7adf9da7fd65",
- "registryProjectionSha256": "46c942359df6a49b6a860595040684f91fa02f8df3e9d581e473c3a90d76b722",
- "seal": "d60282361bf63fa5b09c320cd2dd6a45bf8e1df8331cf0adff2613e9b64c02fb",
- "movedBy": "GitLab#2214 (branch claude/sweep-2214-membership-reader): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main 0277440892's detector and registry sources and with this branch's. One family added: mechanical:structural-ast:prisma-tenant-scope gains the coverage-disclosure family of M1-ADMIN-FLAG-00, covered at the validate-calibration venue by the producer's existing corpus ids; disclosure families move 73 to 74 and finding families stay 438. The producer's other 2 families, and the 2 venues and 2 familyCoverage rows that name them, change only in the id pattern, which now lists that id. No producer, exemption or corpus id moved."
+ "sha256": "680af86ad482c912ebaf2dc980d49376484a722db7ea6b3e8f72cf0efbc48d68",
+ "registryProjectionSha256": "14b8fbe5539f9d960addd9df2dac226e329c2df09078a039b9cf9cce05a1f5cd",
+ "seal": "b01a7043ffd3fc25864e0cabd7c45d3cdf0c4b4a046a8eabe6c8f705be7934c0",
+ "movedBy": "GitLab#3740 (branch claude/sweep-3740-odd-names-keep-results): MEASURED 2026-12-26 by a diff of `detector-census --effectiveness-json` with main ac66431e's detector and registry sources and with this branch's. One implementation added: adapter:semgrep-runtime gains src/scan/semgrep.ts#semgrepUndecodableNameFinding (the SEM-SCOPE-02 disclosure), implementations 20 to 21 and route ids 26 to 27. With it one call, one consumer and one coverage-disclosure route are added (calls 295 to 296, consumers and routes 287 to 288), and that call id joins the call lists of 3 venues and of the family coverage rows that already listed the registry's calls. No family, exemption or corpus id moved."
 }
