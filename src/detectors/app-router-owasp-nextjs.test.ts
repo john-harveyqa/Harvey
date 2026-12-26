@@ -1001,6 +1001,7 @@ async function ensureRole(id: string) { if (!id) throw new Error("no"); }
     const G = "sb.auth.getClaims()";
     const R = `const { data } = await ${G};`;
     const NO = 'throw new Error("no");';
+    const GUEST = '{ claims: { sub: "anon" } }';
     const CLAIMS = `
 async function readClaims() { return sb.auth.getClaims(); }
 async function claimsOf() { ${R} return data?.claims ?? null; }
@@ -1018,6 +1019,9 @@ function ok(x: unknown) { return x != null; }
 async function rawClaims() { ${R} return data?.claims; }
 async function strictlySignedIn() { ${R} return data?.claims !== null; }
 function noop() {}
+function stopFalse(x: unknown) { if (!x) throw new Error("no"); }
+function stopUnset(x: unknown) { if (x == null) throw new Error("no"); }
+async function guestClaims() { ${R} const { claims } = data ?? { claims: { sub: "anon" } }; return claims; }
 `;
     const SAVE = `const save = async () => { ${DEL} };`;
     const reported: [string, string][] = [
@@ -1078,6 +1082,24 @@ function noop() {}
       ["checked by a helper whose rejection handler swallows", `await mustClaims().then(noop, () => null);\n  ${DEL}`],
       ["checked by a helper whose catch callback writes", `await mustClaims().catch(async () => { ${DEL} });`],
       ["checked by a helper in a try whose finally block writes", `try { await mustClaims(); } finally { ${DEL} }`],
+      // 324-S9-1: the made-up object is what a signed-out caller gets.
+      ["taken from a guest fallback object", `${R}\n  const { claims } = data ?? ${GUEST};\n  if (!claims) return;\n  ${DEL}`],
+      ["taken from a guest fallback object and tested for its subject", `${R}\n  const { claims } = data ?? ${GUEST};\n  if (!claims?.sub) return;\n  ${DEL}`],
+      ["taken from a guest fallback object after ||", `${R}\n  const { claims } = data || ${GUEST};\n  if (!claims) return;\n  ${DEL}`],
+      ["taken from a null fallback member and tested strictly against undefined", `${R}\n  const { claims } = data ?? { claims: null };\n  if (claims === undefined) return;\n  ${DEL}`],
+      ["read off a guest fallback object", `${R}\n  if (!(data ?? ${GUEST}).claims) return;\n  ${DEL}`],
+      ["read off a variable that holds a guest fallback object", `${R}\n  const d = data ?? ${GUEST};\n  if (!d.claims) return;\n  ${DEL}`],
+      ["read off a variable given a guest fallback object later", `${R}\n  let d;\n  d = data ?? ${GUEST};\n  if (!d.claims) return;\n  ${DEL}`],
+      ["taken from a guest fallback on the awaited result", `const { claims } = (await ${G}).data ?? ${GUEST};\n  if (!claims) return;\n  ${DEL}`],
+      ["taken from a guest fallback for the whole result", `const { data: { claims } } = (await ${G}) ?? { data: ${GUEST} };\n  if (!claims) return;\n  ${DEL}`],
+      ["taken from a fallback object with a spread", `${R}\n  const { claims } = data ?? { ...guest };\n  if (!claims) return;\n  ${DEL}`],
+      ["taken from a guest fallback object and tested through a boolean", `${R}\n  const { claims } = data ?? ${GUEST};\n  const ok = !!claims;\n  if (!ok) return;\n  ${DEL}`],
+      ["given back by a helper with a guest fallback", `const c = await guestClaims();\n  if (!c) return;\n  ${DEL}`],
+      ["given a guest by a destructuring default", `${R}\n  const { claims = { sub: "anon" } } = data ?? {};\n  if (!claims) return;\n  ${DEL}`],
+      ["left in a rest object", `${R}\n  const { ...rest } = data ?? {};\n  if (!rest) return;\n  ${DEL}`],
+      ["overwritten by a loop", `${R}\n  let c = data;\n  for (c of [1]) load(c);\n  if (!c) return;\n  ${DEL}`],
+      ["negated and handed to a function that stops on false", `${R}\n  const signedOut = !data;\n  stopFalse(signedOut);\n  ${DEL}`],
+      ["made a boolean and handed to a function that stops on null", `${R}\n  const signedIn = !!data;\n  stopUnset(signedIn);\n  ${DEL}`],
       ["logged before a write on a client of unknown name", `${R}\n  console.log(data);\n  await store.rpc("wipe", { id });`],
     ];
     const cleared: [string, string][] = [
@@ -1094,6 +1116,14 @@ function noop() {}
       ["a helper that denies, whose then callback writes", `await mustClaims().then(async () => { ${DEL} }, noop);`],
       ["a helper that denies, with a finally callback before the write", `await mustClaims().finally(noop);\n  ${DEL}`],
       ["a helper that denies, before another promise whose finally callback writes", `await mustClaims();\n  await load(id).finally(async () => { ${DEL} });`],
+      ["a member taken from an empty fallback object", `${R}\n  const { claims } = data ?? {};\n  if (!claims) return;\n  ${DEL}`],
+      ["a strict undefined test of one", `${R}\n  const { claims } = data ?? {};\n  if (claims === undefined) return;\n  ${DEL}`],
+      ["a member taken from a null fallback member", `${R}\n  const { claims } = data ?? { claims: null };\n  if (!claims) return;\n  ${DEL}`],
+      ["a strict null test of one", `${R}\n  const { claims } = data || { claims: null };\n  if (claims === null) return;\n  ${DEL}`],
+      ["a member read off a variable that holds a null fallback member", `${R}\n  const d = data ?? { claims: null };\n  if (!d.claims?.sub) return;\n  ${DEL}`],
+      ["an empty fallback for the whole result", `const { data } = (await ${G}) ?? {};\n  if (data === null) return;\n  ${DEL}`],
+      ["a boolean of the data handed to a function that stops on false", `${R}\n  const signedIn = !!data;\n  stopFalse(signedIn);\n  ${DEL}`],
+      ["a subject that falls back to an empty string", `${R}\n  const sub = data?.claims?.sub || "";\n  if (!sub) return;\n  ${DEL}`],
       ["a read that throws without them", `${R}\n  const uid = data!.claims.sub;\n  console.log(uid);\n  ${DEL}`],
       ["a write under a test of them", `${R}\n  if (data?.claims) { ${DEL} }`],
       ["a then callback that denies", `await ${G}.then(({ data }) => { if (!data) ${NO} });\n  ${DEL}`],

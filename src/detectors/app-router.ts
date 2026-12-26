@@ -3085,7 +3085,11 @@ class ClaimsDenials {
       // What a call made of the claims says nothing, unless it is the call `of`, whose answer is known; nor does a
       // pattern whose default may stand in for them, or a comparison of a value whose empty form is not null.
       if ((PROXY_VALUES.has(node) && [...(PROXIED_BY.get(node) ?? [])].some((by) => by !== of)) || DEFAULTED.has(node) || frame.values.some((v) => v.node === node) || (falsy && (DESTRUCTURED.has(node) || DERIVED.has(node)))) continue;
-      const value: ClaimsValue = { node, falsy, empty: falsy ? undefined : this.emptyAt(frame, node, shape, of, holder) };
+      // Nor does one a made-up object or default supplies, or a variable that no longer holds the claims (324-S9-1).
+      const supplied = suppliedAt(node, frame.fn);
+      if (supplied === "something") continue;
+      const own = falsy ? undefined : this.emptyAt(frame, node, shape, of, holder);
+      const value: ClaimsValue = { node, falsy, empty: supplied === "either" ? undefined : own === "undefined" ? (supplied ?? own) : own };
       frame.values.push(value);
       this.addStored(frame, value);
       this.handedOn(frame, value);
@@ -3130,7 +3134,10 @@ class ClaimsDenials {
 
   // A helper the scan resolves that is given the value may deny on it, or give back a test of it.
   private handedOn(frame: ClaimsFrame, value: ClaimsValue): void {
-    const { falsy } = value;
+    const kind = DERIVED.get(value.node);
+    // `!data` is true for an absent caller: what a function makes of it is not read. `!!data` is false, not null.
+    if (kind === "neg") return;
+    const falsy = value.falsy || kind === "false" || kind === "falsy";
     let u: ts.Node = value.node;
     while (isCast(u.parent) || (ts.isPropertyAccessExpression(u.parent) && u.parent.expression === u && !falsy)) u = u.parent;
     const call = u.parent;
@@ -3319,23 +3326,104 @@ function pathTo(pattern: ts.BindingName, name: string): string[] | undefined {
   return undefined;
 }
 
-// Whether `fn` writes to a variable `name` after its declaration.
-const WRITTEN = new WeakMap<ts.Node, Set<string>>();
-function writtenAgain(name: string, fn: ts.Node): boolean {
-  const known = WRITTEN.get(fn);
-  if (known) return known.has(name);
-  const written = new Set<string>();
-  const names = (n: ts.Node): void => {
-    if (ts.isIdentifier(n)) written.add(n.text);
-    ts.forEachChild(n, names);
+// The writes `fn` makes to its variables after their declaration: the names written, what a plain `=` gives each, and
+// the names a loop head or a pattern writes to, whose value is not followed.
+interface Writes { names: Set<string>; given: Map<string, ts.Expression[]>; lost: Set<string> }
+const WRITES = new WeakMap<ts.Node, Writes>();
+function writesIn(fn: ts.Node): Writes {
+  const known = WRITES.get(fn);
+  if (known) return known;
+  const writes: Writes = { names: new Set(), given: new Map(), lost: new Set() };
+  const targets = (n: ts.Node, into: Set<string>): void => {
+    if (ts.isIdentifier(n)) into.add(n.text);
+    ts.forEachChild(n, (c) => targets(c, into));
   };
   const visit = (n: ts.Node): void => {
-    if (isAssignment(n) && !ts.isPropertyAccessExpression(n.left) && !ts.isElementAccessExpression(n.left)) names(n.left);
+    if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) targets(n.initializer, writes.lost);
+    if (isAssignment(n) && !ts.isPropertyAccessExpression(n.left) && !ts.isElementAccessExpression(n.left)) {
+      targets(n.left, writes.names);
+      if (!ts.isIdentifier(n.left)) targets(n.left, writes.lost);
+      else writes.given.set(n.left.text, [...(writes.given.get(n.left.text) ?? []), n.right]);
+    }
     ts.forEachChild(n, visit);
   };
   visit(fn);
-  WRITTEN.set(fn, written);
-  return written.has(name);
+  for (const name of writes.lost) writes.names.add(name);
+  WRITES.set(fn, writes);
+  return writes;
+}
+const writtenAgain = (name: string, fn: ts.Node): boolean => writesIn(fn).names.has(name);
+
+// 324-S9-1: what the fallback objects (`data ?? { claims: … }`) and defaults (`{ claims = … }`) between a value of the
+// claims and the read it comes from supply for an absent caller at `steps` below `x`: "something" when one may supply
+// more than null or undefined there, else which of the two they leave ("either" when they differ); absent when there
+// is none.
+function suppliedAt(x: ts.Node, fn: ts.Node, steps: readonly string[] = [], seen = new Set<ts.Node>()): EmptyForm | "either" | "something" | undefined {
+  let e = x;
+  while (isCast(e) || ts.isAwaitExpression(e)) e = (e as ts.ParenthesizedExpression).expression;
+  if (seen.has(e)) return undefined;
+  seen.add(e);
+  if (ts.isPropertyAccessExpression(e)) return suppliedAt(e.expression, fn, [e.name.text, ...steps], seen);
+  if (ts.isBinaryExpression(e) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(e.operatorToken.kind)) {
+    if (FALSY_LITERAL(stripParens(e.right)) && steps.length === 0) return suppliedAt(e.left, fn, steps, seen);
+    const own = literalAt(e.right, steps);
+    const before = own === "something" ? own : suppliedAt(e.left, fn, steps, seen);
+    return before === "something" || before === undefined || before === own ? (before ?? own) : "either";
+  }
+  // A test of the value (`!!claims`, `claims && claims.sub`) says no more than the value does.
+  if (ts.isPrefixUnaryExpression(e) || ts.isBinaryExpression(e) || (ts.isCallExpression(e) && isBooleanCall(e))) {
+    const parts = ts.isPrefixUnaryExpression(e) ? [e.operand] : ts.isBinaryExpression(e) ? [e.left, e.right] : e.arguments;
+    return parts.some((part) => suppliedAt(part, fn, [], seen) === "something") ? "something" : undefined;
+  }
+  // A name, or a pattern that takes the value apart: up through the patterns around it to what the declaration is given.
+  let name: ts.Node = e;
+  if (ts.isIdentifier(e)) {
+    if (writesIn(fn).lost.has(e.text)) return "something";
+    const bound = bindingOf(e);
+    const names = bound === "parameter" ? parameterOf(e) : bound && ts.isVariableDeclaration(bound) ? bound.name : undefined;
+    const declared = names && nameIn(names, e.text);
+    if (!declared) return undefined;
+    name = declared;
+  } else if (!ts.isObjectBindingPattern(e) && !ts.isArrayBindingPattern(e)) return undefined;
+  let path = steps;
+  for (; ts.isBindingElement(name.parent); name = name.parent.parent) {
+    const el = name.parent;
+    if (el.dotDotDotToken || (el.initializer && literalAt(el.initializer, path) === "something")) return "something";
+    path = [ts.isArrayBindingPattern(el.parent) ? "" : (staticKey((el.propertyName ?? el.name) as ts.BindingName) ?? ""), ...path];
+  }
+  const d = name.parent;
+  const given = [...(ts.isVariableDeclaration(d) && d.initializer ? [d.initializer] : []), ...(ts.isIdentifier(e) ? (writesIn(fn).given.get(e.text) ?? []) : [])];
+  const supplied = given.map((g) => suppliedAt(g, fn, path, seen));
+  return supplied.includes("something") ? "something" : supplied[0];
+}
+
+// What a literal holds at `steps`; "something" for all but null, undefined and a member that is not there.
+function literalAt(x: ts.Expression, steps: readonly string[]): EmptyForm | "something" {
+  let e = x;
+  while (isCast(e)) e = (e as ts.ParenthesizedExpression).expression;
+  if (NULLISH_EXPR(e)) return steps.length === 0 ? emptyOf(e) : "undefined";
+  if (steps.length === 0 || !ts.isObjectLiteralExpression(e) || !e.properties.every((p) => p.name !== undefined && staticKey(p.name) !== undefined)) return "something";
+  const member = e.properties.findLast((p) => staticKey(p.name!) === steps[0]);
+  if (member === undefined) return "undefined";
+  return ts.isPropertyAssignment(member) ? literalAt(member.initializer, steps.slice(1)) : "something";
+}
+
+// The parameter or catch variable that binds `id`, and the place in a pattern where a name is bound.
+function parameterOf(id: ts.Identifier): ts.BindingName | undefined {
+  for (let n: ts.Node | undefined = id.parent; n; n = n.parent) {
+    const names = ts.isFunctionLike(n) ? (n as ts.SignatureDeclarationBase).parameters.map((p) => p.name) : ts.isCatchClause(n) && n.variableDeclaration ? [n.variableDeclaration.name] : [];
+    const found = names.find((b) => nameIn(b, id.text));
+    if (found) return found;
+  }
+  return undefined;
+}
+function nameIn(b: ts.BindingName, name: string): ts.Identifier | undefined {
+  if (ts.isIdentifier(b)) return b.text === name ? b : undefined;
+  for (const el of b.elements) {
+    const found = ts.isBindingElement(el) ? nameIn(el.name, name) : undefined;
+    if (found) return found;
+  }
+  return undefined;
 }
 
 // The object member `value`, or a read through it, is stored in (`const ctx = { claims: data?.claims }`), with the
