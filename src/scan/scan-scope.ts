@@ -33,7 +33,7 @@ import {
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
 import { findEntriesNamed, isUnreadablePathError, readEntriesSafe, type SafeDirEntry } from "../fs-walk.js";
-import { linkedWorkspaceMembers } from "../workspaces.js";
+import { linkedWorkspaceMembers, type WorkBudget } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
@@ -113,6 +113,11 @@ interface CopyRule {
 /** A target-relative path and each folder above it, the root left out. */
 const prefixes = (path: string): string[] => path.split("/").map((_, index, parts) => parts.slice(0, index + 1).join("/"));
 
+// One budget for the whole search, however many folders declare members, in the units of workspace expansion (a folder
+// visit is 100). It covers about 2,000 member folders; past it nothing is staged and the links are named (364-S3-1).
+const LINKED_MEMBER_WORK = 5_000_000;
+const STEP_WORK = 100;
+
 // GitLab #3669: the copy holds nothing under node_modules, so a workspace member linked into it lost its manifest and the
 // dependency checks never read it. That one manifest is copied to the first path in scope that the declaration reaches the
 // member by, which is where a lockfile records it. Every folder of the copy that could declare members is asked, nested
@@ -120,8 +125,9 @@ const prefixes = (path: string): string[] => path.split("/").map((_, index, part
 // listing the paths that lead into them has no practical end (364-R2-1).
 function stageLinkedMemberManifests(
   target: string, scratch: string, rule: CopyRule,
-  onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[],
+  onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[], work: number,
 ): void {
+  const budget: WorkBudget = { work };
   const root = realpathSync.native(target);
   const walk = (dir: string, names: string[]) => findEntriesNamed(dir, names, { skipFolders: ["node_modules", ".git"], keepGoing: true });
   const resolved = (path: string): string | undefined => {
@@ -135,18 +141,20 @@ function stageLinkedMemberManifests(
     return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? undefined : rel.split(sep).join("/");
   };
   const installed = (path: string): boolean => path.split("/").includes("node_modules");
-  const listings = new Map<string, readonly SafeDirEntry[]>();
-  const listed = (folder: string): readonly SafeDirEntry[] => {
-    let entries = listings.get(folder);
-    if (!entries) {
+  const listings = new Map<string, ReadonlyMap<string, SafeDirEntry>>();
+  const listed = (folder: string): ReadonlyMap<string, SafeDirEntry> => {
+    let byName = listings.get(folder);
+    if (!byName) {
+      let entries: readonly SafeDirEntry[];
       try {
         entries = readEntriesSafe(join(root, folder)).entries;
       } catch {
         entries = [];
       }
-      listings.set(folder, entries);
+      budget.work -= entries.length * STEP_WORK;
+      listings.set(folder, (byName = new Map(entries.map((entry) => [entry.name, entry]))));
     }
-    return entries;
+    return byName;
   };
   // A link into node_modules is left out of the inventory for where it points, so only the folders above it are asked.
   const dependencyLinks = walk(root, []).links.flatMap((link) => {
@@ -157,13 +165,24 @@ function stageLinkedMemberManifests(
   if (dependencyLinks.length === 0) return;
   const declarers = new Set([".", ...walk(scratch, ["package.json", "pnpm-workspace.yaml"]).found.map((path) => posix.dirname(path))]);
   const declared = new Set<string>();
-  const onTheWay = new Set<string>();
+  // The names the declared paths hold below each folder of theirs.
+  const declaredBelow = new Map<string, Set<string>>();
   const unstaged = new Set<string>();
+  let complete = true;
   for (const declarer of declarers) {
-    for (const member of linkedWorkspaceMembers(join(root, declarer))) {
+    if (budget.work <= 0) break;
+    const members = linkedWorkspaceMembers(join(root, declarer), budget);
+    complete &&= members.complete;
+    for (const member of members.linked) {
       const path = posix.join(declarer, member.path);
       declared.add(path);
-      for (const prefix of prefixes(path)) onTheWay.add(prefix);
+      let above = "";
+      for (const name of path.split("/")) {
+        let names = declaredBelow.get(above);
+        if (!names) declaredBelow.set(above, (names = new Set()));
+        names.add(name);
+        above = posix.join(above, name);
+      }
       unstaged.add(posix.join(declarer, member.dir));
     }
   }
@@ -173,13 +192,19 @@ function stageLinkedMemberManifests(
   const steps: { path: string; at: string }[] = [{ path: "", at: "" }];
   const members: { path: string; at: string }[] = [];
   for (const step of steps) {
-    for (const entry of listed(step.at)) {
-      const path = posix.join(step.path, entry.name);
-      if (!onTheWay.has(path) || !rule.named(path)) continue;
+    if (budget.work <= 0) break;
+    for (const name of declaredBelow.get(step.path) ?? []) {
+      const entry = listed(step.at).get(name);
+      const path = posix.join(step.path, name);
+      budget.work -= STEP_WORK;
+      if (budget.work <= 0) break;
+      if (!entry || !rule.named(path)) continue;
       const here = posix.join(step.at, entry.name);
       const at = entry.isLink ? resolved(here) : here;
       if (at === undefined) continue;
       if (!installed(step.at)) {
+        // The scope tests read every folder above the path, so a deeper one costs more.
+        budget.work -= STEP_WORK * here.split("/").length;
         const linkInScope = (): boolean => (rule.tracked?.has(here) ?? true)
           && (installed(at) ? prefixes(here).slice(0, -1).every(rule.include) : rule.include(here));
         if (!(entry.isLink ? linkInScope() : rule.include(here))) continue;
@@ -188,18 +213,33 @@ function stageLinkedMemberManifests(
       if (declared.has(path)) members.push({ path, at });
     }
   }
-  for (const { path, at } of members.sort((a, b) => (a.path < b.path ? -1 : 1))) {
-    if (unstaged.delete(at)) stageManifest(root, scratch, `${path}/package.json`, rule, onUnreadable, refused);
+  if (budget.work > 0) {
+    for (const { path, at } of members.sort((a, b) => (a.path < b.path ? -1 : 1))) {
+      if (unstaged.delete(at)) stageManifest(root, scratch, `${path}/package.json`, rule, onUnreadable, refused);
+    }
+  }
+
+  const unassessed = (link: string): UnassessedAlias => ({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
+  // A search that stopped does not know what it missed, so every link in scope that gave no manifest is named.
+  if (!complete || budget.work <= 0) {
+    for (const { link } of dependencyLinks) {
+      if (!existsSync(join(scratch, link, "package.json"))) refused.push(unassessed(link));
+    }
+    return;
   }
 
   // A member left over that an in-scope link reaches, at once or through a link inside it, is named at that link.
+  const linksInside = new Map<string, ReadonlySet<string>>();
   for (const { link, real } of dependencyLinks) {
     if (unstaged.size === 0) return;
-    const inner = listed(real).flatMap((entry) => (entry.isLink ? (resolved(posix.join(real, entry.name)) ?? []) : []));
-    const left = [...unstaged].filter((dir) => dir === real || dir.startsWith(`${real}/`) || inner.includes(dir));
+    let inner = linksInside.get(real);
+    if (!inner) {
+      linksInside.set(real, (inner = new Set([...listed(real).values()].flatMap((entry) => (entry.isLink ? (resolved(posix.join(real, entry.name)) ?? []) : [])))));
+    }
+    const left = [...unstaged].filter((dir) => dir === real || dir.startsWith(`${real}/`) || inner.has(dir));
     if (left.length === 0) continue;
     for (const dir of left) unstaged.delete(dir);
-    refused.push({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
+    refused.push(unassessed(link));
   }
 }
 
@@ -237,7 +277,7 @@ function stageManifest(
 // caller that carries `wideDirectories` to a client-visible row may pass (GitLab #1440, 39-R1-1).
 export function resolveScanScope(
   dir: string,
-  options: { readonly skipUnreadable?: boolean; readonly leaveOutWideDirectories?: boolean } = {},
+  options: { readonly skipUnreadable?: boolean; readonly leaveOutWideDirectories?: boolean; readonly linkedMemberWork?: number } = {},
 ): ScanScope {
   const scratch = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
   const inventory = productSourceInventoryForTarget(dir);
@@ -257,7 +297,7 @@ export function resolveScanScope(
     copyFilteredSourceTree(dir, scratch, rule.include, tracked, onUnreadable,
       (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),
       options.leaveOutWideDirectories ? (path, reason) => wideDirectories.push({ path, reason }) : undefined);
-    stageLinkedMemberManifests(dir, scratch, rule, onUnreadable, specialFiles);
+    stageLinkedMemberManifests(dir, scratch, rule, onUnreadable, specialFiles, options.linkedMemberWork ?? LINKED_MEMBER_WORK);
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;

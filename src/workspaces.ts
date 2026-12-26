@@ -513,9 +513,11 @@ function globSegments(glob: string): string[] | undefined {
   return segments.includes("..") ? undefined : segments;
 }
 
-function childDirs(dir: string, physicalRoot: string): string[] {
+function childDirs(dir: string, physicalRoot: string, listedEntries?: (count: number) => void): string[] {
   try {
-    return readEntriesSafe(dir).entries
+    const { entries } = readEntriesSafe(dir);
+    listedEntries?.(entries.length);
+    return entries
       .filter((e) => e.isDirectory && !GLOB_SKIP_DIRS.has(e.name))
       // readEntriesSafe deliberately follows resolvable directory symlinks. A workspace walk has
       // the stronger constraint that their physical targets remain inside this repository.
@@ -534,6 +536,12 @@ const MAX_GLOB_LENGTH = 512;
 const MAX_GLOBS = 1_000;
 const EXPANSION_WORK_LIMIT = 200_000_000;
 const FOLDER_VISIT_WORK = 100;
+// What a search under a shared budget also pays for: a candidate's path checks, a declaring folder, a listed entry.
+const CANDIDATE_WORK = 500;
+const DECLARER_WORK = 1_000;
+const ENTRY_WORK = 20;
+// A search of the folder tree is not counted entry by entry, so each one costs this much.
+const TREE_SEARCH_WORK = 500_000;
 const BAD_CLASS = "it holds a character class that cannot be compiled";
 const TOO_LONG = `it is longer than ${MAX_GLOB_LENGTH} characters`;
 const TOO_MANY = `more than ${MAX_GLOBS} workspace patterns are declared`;
@@ -618,6 +626,13 @@ function compileGlob(segments: readonly string[], glob: string): GlobSegment[] |
 interface Expansion {
   work: number;
   children: Map<string, string[]>;
+  /** Set when the work left is one budget shared by several inventories, which also pays for what each reads. */
+  shared?: boolean;
+}
+
+/** GitLab #3669: the work left for one search across every folder that declares members. */
+export interface WorkBudget {
+  work: number;
 }
 
 // Expand a pnpm/npm workspace glob into candidate directories, matching fast-glob's segment
@@ -659,7 +674,10 @@ function expandGlob(repoRoot: string, segments: readonly GlobSegment[], expansio
       return;
     }
     let children = expansion.children.get(dir);
-    if (!children) expansion.children.set(dir, (children = childDirs(dir, physicalRoot)));
+    if (!children) {
+      const charge = expansion.shared ? (count: number): void => { expansion.work -= count * ENTRY_WORK; } : undefined;
+      expansion.children.set(dir, (children = childDirs(dir, physicalRoot, charge)));
+    }
     if (segment.text === "**") {
       walk(dir, at + 1); // ** matches zero segments here
       for (const child of children) walk(child, at); // …or one-plus, keeping ** for depth
@@ -728,7 +746,7 @@ function scriptEvidence(manifestPath: string, scripts: WorkspaceManifest["script
     }));
 }
 
-function discoverWorkspaceRecords(repoRoot: string): {
+function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
   inventory: WorkspaceInventoryV1;
   records: WorkspaceRecord[];
   unresolvedGlobs: string[];
@@ -752,7 +770,12 @@ function discoverWorkspaceRecords(repoRoot: string): {
   }
   const excluded = new Set<string>();
   const unresolvedGlobs: string[] = [];
-  const expansion: Expansion = { work: EXPANSION_WORK_LIMIT, children: new Map() };
+  const expansion: Expansion = { work: budget?.work ?? EXPANSION_WORK_LIMIT, children: new Map(), shared: budget !== undefined };
+  const charge = (units: number): void => {
+    if (budget) expansion.work -= units;
+  };
+  const spent = (): boolean => budget !== undefined && expansion.work <= 0;
+  charge(DECLARER_WORK);
   const refuse = (glob: string, reason: string): void => {
     observations.push({ kind: "invalid-glob", glob, sourcePath: sourceDetails.sourcePath, reason });
   };
@@ -775,6 +798,8 @@ function discoverWorkspaceRecords(repoRoot: string): {
   const exclusions = globs.filter((glob) => glob.startsWith("!"));
   for (const [position, declared] of exclusions.entries()) {
     for (const candidate of expand(declared, position) ?? []) {
+      charge(CANDIDATE_WORK + observations.length);
+      if (spent()) break;
       if (!existsSync(join(candidate, "package.json"))) continue;
       const dir = canonicalWorkspaceDir(logicalRoot, candidate);
       if (!dir) continue;
@@ -802,12 +827,15 @@ function discoverWorkspaceRecords(repoRoot: string): {
     if (dir.split("/").includes("node_modules")) linked.push({ path: relative(logicalRoot, candidate).split(sep).join("/"), dir });
     const existing = byId.get(id);
     if (existing) {
+      charge(existing.discoveredBy.length);
       if (!existing.discoveredBy.some((entry) => JSON.stringify(entry) === JSON.stringify(discoveredBy))) existing.discoveredBy.push(discoveredBy);
       if (application) applicationWorkspaceIds.add(id);
       return true;
     }
     try {
-      const manifest = parseJsonObject(readFileInside(logicalRoot, join(candidate, "package.json"))) as WorkspaceManifest | undefined;
+      const text = readFileInside(logicalRoot, join(candidate, "package.json"));
+      charge(text.length >> 3);
+      const manifest = parseJsonObject(text) as WorkspaceManifest | undefined;
       // A dependency section that is not an object of string ranges would reach the range-edge hash as a non-string.
       const stringRanges = (section: unknown): boolean => section === undefined || (typeof section === "object" && section !== null && !Array.isArray(section) && Object.values(section).every((range) => typeof range === "string"));
       if (!manifest || !(["dependencies", "devDependencies", "optionalDependencies"] as const).every((section) => stringRanges(manifest[section]))) throw new Error("manifest is not an object of string dependency ranges");
@@ -867,6 +895,8 @@ function discoverWorkspaceRecords(repoRoot: string): {
     }
     let matched = 0;
     for (const candidate of candidates) {
+      charge(CANDIDATE_WORK + observations.length);
+      if (spent()) break;
       if (!existsSync(join(candidate, "package.json"))) continue;
       const dir = canonicalWorkspaceDir(logicalRoot, candidate);
       if (!dir) continue;
@@ -893,15 +923,19 @@ function discoverWorkspaceRecords(repoRoot: string): {
   }
   // GitLab#3428: what the unread file names is not known, so the root and every folder with a package.json are targets.
   let searchGaps: SearchGaps | undefined;
-  if (treeSearch) {
+  if (treeSearch && !spent()) {
+    charge(TREE_SEARCH_WORK);
     const searched = searchPackageTree(logicalRoot);
     searchGaps = searched.gaps;
     for (const dir of searched.dirs) {
+      charge(CANDIDATE_WORK);
+      if (spent()) break;
       if (dir === "." || !existsSync(join(logicalRoot, dir, "package.json"))) continue;
       read(join(logicalRoot, dir), { kind: "workspace-glob", ...sourceDetails, glob: "**" }, true);
     }
     applicationWorkspaceIds.add(workspaceIdForDir("."));
   }
+  if (budget) budget.work = expansion.work;
   const packages = inventoryPackages.map((entry) => ({
     id: entry.id,
     dir: entry.dir,
@@ -932,8 +966,10 @@ function discoverWorkspaceRecords(repoRoot: string): {
  * GitLab #3669: the members whose folder is under `node_modules`, with every path the declaration reaches each one by. A
  * scan's copy holds nothing under `node_modules`, so it asks the target which manifests it has to carry across.
  */
-export function linkedWorkspaceMembers(repoRoot: string): { path: string; dir: string }[] {
-  return discoverWorkspaceRecords(repoRoot).linked;
+export function linkedWorkspaceMembers(repoRoot: string, budget: WorkBudget): { linked: { path: string; dir: string }[]; complete: boolean } {
+  const { linked, inventory, searchGaps } = discoverWorkspaceRecords(repoRoot, budget);
+  const unexpanded = inventory.observations.some((row) => row.kind === "invalid-glob" && UNEXPANDED_REASONS.has(row.reason));
+  return { linked, complete: budget.work > 0 && !unexpanded && searchGaps?.stopped === undefined };
 }
 
 export function discoverWorkspaceInventory(repoRoot: string): WorkspaceInventoryV1 {
