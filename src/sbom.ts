@@ -544,8 +544,9 @@ function sourceForReport(source: string | undefined): string {
   // The fragment is already known to be a commit hash or a semver range, which redactSecrets would read as a token.
   const hash = stripped.indexOf("#");
   const [head, fragment] = hash === -1 ? [stripped, ""] : [stripped.slice(0, hash), stripped.slice(hash)];
-  const printed = `${redactSecrets(head)}${fragment}`.replace(/[^\x20-\x7e…]/g, "").slice(0, MAX_SOURCE_CHARS);
-  return showsNestedUserInfo(source.trim(), printed) ? sourceKind(source.trim()) : printed;
+  // The row is checked whole: once its other characters are dropped and it is cut, a part of a user name or value can stand in it unrecognised.
+  const whole = `${redactSecrets(head)}${fragment}`;
+  return showsNestedUserInfo(source.trim(), whole) ? sourceKind(source.trim()) : whole.replace(/[^\x20-\x7e…]/g, "").slice(0, MAX_SOURCE_CHARS);
 }
 
 const REDACTOR_MARK = "[REDACTED]";

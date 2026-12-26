@@ -88,6 +88,27 @@ describe("a package-source row hides the user name and password of an address wr
     }
   });
 
+  // The printed row is cut at 160 characters and keeps printable ASCII only; the row is judged before either.
+  it("where the address crosses the cut of the printed row", () => {
+    for (let segments = 0; segments <= 40; segments++) for (const outer of ["git+https://host.invalid/", "https://host.invalid/", "file:../"]) {
+      const source = `${outer}${"abcd/".repeat(segments)}passwd=${Z}x+https://${NESTED}`;
+      for (const print of [declaredSpecForReport, lockfileSourceForReport]) {
+        const row = print(source);
+        for (const hidden of [USER, USER.slice(0, 4), A.slice(0, 4)]) expect(row, `${segments} ${outer}`).not.toContain(hidden);
+      }
+    }
+  });
+
+  it("where the user name or the value holds a letter the printed row drops", () => {
+    for (const outer of OUTER) for (const [user, value] of [[USER, `${A.slice(0, 5)}\u00e9${A.slice(5)}pw`], [`${USER.slice(0, 3)}\u00fc${USER.slice(3)}`, `${A}pw`], [USER, `${A}\u200bpw`]] as const) {
+      const source = `${outer}passwd=${Z}x+https://${user}:${value}@inner.invalid/repo.git`;
+      for (const print of [declaredSpecForReport, lockfileSourceForReport]) {
+        const row = print(source);
+        for (const hidden of [USER, USER.slice(3), A, A.slice(0, 5), A.slice(5)]) expect(row, source).not.toContain(hidden);
+      }
+    }
+  });
+
   it("after a vendor-shaped key in the same segment", () => {
     const key = ["ghp_", "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5"].join("");
     const row = lockfileSourceForReport(`git+https://host.invalid/org/${key}+https://${NESTED}`);
