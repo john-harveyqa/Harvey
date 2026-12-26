@@ -63,7 +63,7 @@ describe("pnpm prepush", () => {
     const root = gateTree();
     const { run, calls } = runner({ "src/zz-one.test.ts": "AssertionError: nope\n", "validate:env-census": "gate failed:\n  Census-Ack: src/x.ts#env-read:a:B\n" });
     const lines: string[] = [];
-    expect(prepush(root, {}, (line) => lines.push(line), run, HEAVY)).toBe(1);
+    expect(prepush(root, {}, (line) => lines.push(line), { run, heavyRegistry: HEAVY })).toBe(1);
     expect(calls.map((call) => call.command).at(-1)).toBe("pnpm knip");
     expect(calls).toHaveLength(6);
     const text = lines.join("\n");
@@ -75,12 +75,21 @@ describe("pnpm prepush", () => {
     expect(readFileSync(join(root, ".harvey-verify/prepush/src-zz-one.test.ts.log"), "utf8")).toBe("AssertionError: nope\n");
   });
 
+  it("leaves out only the heavy file under --skip-heavy, and says so", () => {
+    const { run, calls } = runner({});
+    const lines: string[] = [];
+    expect(prepush(gateTree(), {}, (line) => lines.push(line), { run, heavyRegistry: HEAVY, skipHeavy: true })).toBe(0);
+    expect(calls).toHaveLength(5);
+    expect(calls.map((call) => call.command)).not.toContain("pnpm exec vitest run src/zz-heavy.test.ts");
+    expect(lines).toContain("SKIP src/zz-heavy.test.ts: --skip-heavy; the hosted push-gates job still runs it");
+  });
+
   it("exits 0 when every check passes, and 1 when a listed file is missing", () => {
     const root = gateTree();
-    expect(prepush(root, {}, () => {}, runner({}).run, HEAVY)).toBe(0);
+    expect(prepush(root, {}, () => {}, { run: runner({}).run, heavyRegistry: HEAVY })).toBe(0);
     rmSync(join(root, "src/zz-two.test.ts"));
     const lines: string[] = [];
-    expect(prepush(root, {}, (line) => lines.push(line), runner({}).run, HEAVY)).toBe(1);
+    expect(prepush(root, {}, (line) => lines.push(line), { run: runner({}).run, heavyRegistry: HEAVY })).toBe(1);
     expect(lines.join("\n")).toContain("FAIL gate list: src/zz-two.test.ts is listed as required but does not exist");
   });
 });

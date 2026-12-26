@@ -66,7 +66,7 @@ export function planChecks(root: string, base: string | undefined, heavyRegistry
 const TAIL_LINES = 40;
 
 /** Runs every check, whatever failed before it, and returns the exit status: 1 when anything failed. */
-export function prepush(root: string, env: NodeJS.ProcessEnv, log: (line: string) => void, run: Run = runCommand, heavyRegistry?: readonly string[]): number {
+export function prepush(root: string, env: NodeJS.ProcessEnv, log: (line: string) => void, { run = runCommand, heavyRegistry, skipHeavy = false }: { run?: Run; heavyRegistry?: readonly string[]; skipHeavy?: boolean } = {}): number {
   const base = git(run, root, env, "merge-base", "origin/main", "HEAD");
   const { checks, problems } = planChecks(root, base.status === 0 ? base.output.trim() : undefined, heavyRegistry);
   const failed: string[] = [];
@@ -78,6 +78,10 @@ export function prepush(root: string, env: NodeJS.ProcessEnv, log: (line: string
   const logs = join(root, ".harvey-verify", "prepush");
   mkdirSync(logs, { recursive: true });
   for (const check of checks) {
+    if (skipHeavy && check.env?.HARVEY_HEAVY_CLI_TESTS) {
+      log(`SKIP ${check.name}: --skip-heavy; the hosted push-gates job still runs it`);
+      continue;
+    }
     const started = Date.now();
     const ran = run(check.argv, root, { ...env, ...check.env });
     const took = `${Math.round((Date.now() - started) / 1000)}s`;
@@ -92,7 +96,7 @@ export function prepush(root: string, env: NodeJS.ProcessEnv, log: (line: string
     log(`FAIL ${check.name} (${took}, exit ${ran.status}; full output: ${file})`);
     for (const line of check.fix(ran.output)) log(`  fix: ${line}`);
   }
-  log(failed.length === 0 ? `prepush: all ${checks.length} checks passed.` : `prepush: ${failed.length} failed: ${failed.join(", ")}.`);
+  log(failed.length === 0 ? "prepush: every check that ran passed." : `prepush: ${failed.length} failed: ${failed.join(", ")}.`);
   return failed.length === 0 ? 0 : 1;
 }
 
