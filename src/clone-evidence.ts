@@ -2909,9 +2909,9 @@ const ASSIGNED = /^[#/* \t]*(?:-[ \t]+)?(?:export[ \t]+)?["'`]?([\w.-]+(?:\[[^\]
 /**
  * GitLab #3728: for each line of `text` shaped as an assignment (ASSIGNED), its name and the value assigned: whole, up to a
  * ` #`, ` //` or ` /*` tail, and (when it starts with a quote mark) up to that mark's partner; each without a block comment's
- * closing mark, a trailing comma, one pair of quote marks around it, a closing quote mark with no partner (the pair is around
- * the whole assignment, `"NAME=value"`) or a number's sign. 369-R1-1: only a value that holds a letter or digit, so a piece of
- * syntax after a name (`{`, `|`, the `=` that ends a base64 text) is none. The caller holds each value to the length rule
+ * closing mark, a trailing comma, one pair of quote marks around it or a number's sign, and both with and without a closing
+ * quote mark that has no partner (the pair is around the whole assignment, `"NAME=value"`, or the mark is the value's own).
+ * 369-R1-1: only a value that holds a letter or digit, so a piece of syntax after a name (`{`, `|`, the `=` that ends a base64 text) is none. The caller holds each value to the length rule
  * (isIgnoredFileValue) before it is looked for inside longer text.
  */
 function assignedValues(text: string, meter: { steps: number }): Array<[name: string, value: string]> {
@@ -2930,8 +2930,11 @@ function assignedValues(text: string, meter: { steps: number }): Array<[name: st
       const closed = cut.trim();
       const bare = (closed.endsWith("*/") ? closed.slice(0, -2) : closed).trim().replace(/,$/, "").trim();
       const last = bare.at(-1) ?? "";
-      const value = bare.length > 1 && /^["'`]$/.test(last) ? (bare.startsWith(last) ? bare.slice(1, -1) : bare.indexOf(last) === bare.length - 1 ? bare.slice(0, -1) : bare) : bare;
+      // 382-S2-1: a closing quote mark with no partner can be the value's own last character, so the text with it is kept too.
+      const unpaired = bare.length > 1 && /^["'`]$/.test(last) && !bare.startsWith(last) && bare.indexOf(last) === bare.length - 1;
+      const value = unpaired ? bare.slice(0, -1) : bare.length > 1 && /^["'`]$/.test(last) && bare.startsWith(last) ? bare.slice(1, -1) : bare;
       values.add(value);
+      if (unpaired) values.add(bare);
       if (/^[-+]\d/.test(value)) values.add(value.slice(1));
     }
     for (const value of values) if (/[\p{L}\p{N}]/u.test(value)) out.push([match[1]!, value]);
@@ -3114,9 +3117,11 @@ function addPlainLineHashes(text: string, into: TakeText, meter: { steps: number
     const whole = line.trim();
     if (whole === "") continue;
     // GitLab #3728: an assignment commented out after a value (`A=1 # OLD_KEY=...`) is read as one on a line of its own is.
-    // Each text after a ` #`, as the first one can be inside a quoted value (`A="x #y" # OLD_KEY=...`).
+    // And each text after a later ` #`, as the first one can be inside a quoted value (`A="x #y" # OLD_KEY=...`). 382-S2-1: the
+    // whole text from the first is read as well, as the value commented out can hold a ` #` itself.
     if (inside !== undefined) {
-      for (const piece of whole.split(/[ \t]#/).slice(1)) {
+      const tail = whole.search(/[ \t]#/);
+      for (const piece of tail > 0 ? [whole.slice(tail), ...whole.slice(tail).split(/[ \t]#/).slice(2)] : []) {
         for (const [name, value] of assignedValues(piece, meter)) if (isIgnoredFileValue(STR, JSON.stringify(value), credentialName(name))) addValueHashes(inside, STR, value);
       }
     }

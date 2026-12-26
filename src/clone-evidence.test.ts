@@ -2920,6 +2920,34 @@ describe("(v) a credential in an assignment-shaped text of a left-out data file 
     expect(hidden("Qw7zzza")).toBe(true);
   });
 
+  // 382-S2-1: a cut gives a shorter text beside the longer one, never in its place. A value whose own last character is a quote
+  // mark lost it and fell under the length rule, and a dotenv value commented out after another was read only up to its ` #`.
+  const MARKED: Record<string, [name: string, text: (value: string) => string]> = {
+    "a YAML list item": ["secrets.yml", (value) => `environment:\n  - DB_HOST=${value}\n`],
+    "a line of a YAML block": ["secrets.yml", (value) => `data:\n  app.env: |\n    DB_HOST=${value}\n`],
+    "a commented-out YAML entry": ["secrets.yml", (value) => `db:\n  # host: ${value}\n  user: app\n`],
+    "a JSON string": ["secrets.json", (value) => `{ "environment": [${JSON.stringify(`DB_HOST=${value}`)}] }`],
+    "a JSONC string": ["secrets.jsonc", (value) => `{ "environment": [${JSON.stringify(`DB_HOST=${value}`)}] }`],
+    "a commented-out JSONC entry": ["secrets.jsonc", (value) => `{\n  // host: ${value}\n  "user": "app"\n}`],
+    "a commented-out dotenv assignment": [".env", (value) => `A=1\n# DB_HOST=${value}\n`],
+    "a dotenv assignment commented out after a value": [".env", (value) => `A=1 # DB_HOST=${value}\n`],
+  };
+  it.each(Object.keys(MARKED).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const)))("keeps the closing quote mark of an 8-character value of %s (%s), and a value that holds a space and a hash", (what, how) => {
+    const [name, text] = MARKED[what]!;
+    const copy = (value: string): string => `const one = \`postgres://app:${value}@db/app\`;`;
+    const shown = (value: string, held = value): string => previews([[name, text(held), how]], [copy(value)])[0]!;
+    for (const value of [`Qw7zzza"`, "Qw7zzza'"]) {
+      expect(shown(value)).toBe("const one = [REDACTED];");
+      // One character fewer is under the length rule, with the mark or without it.
+      expect(shown(value.slice(1))).toBe(copy(value.slice(1)));
+    }
+    if (!name.endsWith(".env")) return;
+    // The value after the name of a dotenv line: 3 characters before the ` #` and 10 in all, and one in quote marks.
+    expect(shown("Qw7 #zzzab")).toBe("const one = [REDACTED];");
+    expect(shown("Zq81made #UpValue", `"Zq81made #UpValue"`)).toBe("const one = [REDACTED];");
+    expect(shown("Qw7 #zz")).toBe(copy("Qw7 #zz"));
+  });
+
   it.each(["skipped", "gitignored"] as const)("counts a short value of a %s file under a credential key around its text, and not under an ordinary one", (how) => {
     const hidden = (name: string, text: string): boolean => previews([[name, text, how]], [inString("/files/Qw7zzza/part")])[0]!.includes("[REDACTED]");
     expect(hidden("secrets.yml", "passwords:\n  - db=Qw7zzza\n")).toBe(true);
