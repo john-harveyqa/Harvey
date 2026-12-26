@@ -1097,7 +1097,7 @@ async function guestClaims() { ${R} const { claims } = data ?? { claims: { sub: 
       ["given back by a helper with a guest fallback", `const c = await guestClaims();\n  if (!c) return;\n  ${DEL}`],
       ["given a guest by a destructuring default", `${R}\n  const { claims = { sub: "anon" } } = data ?? {};\n  if (!claims) return;\n  ${DEL}`],
       ["left in a rest object", `${R}\n  const { ...rest } = data ?? {};\n  if (!rest) return;\n  ${DEL}`],
-      ["given to a variable that starts as a guest, in a branch", `${R}\n  let c = { sub: "anon" };\n  if (id) c = data?.claims;\n  if (!c) return;\n  ${DEL}`],
+      ["given to a variable that starts as a guest, in a branch", `${R}\n  let c = guest;\n  if (id) c = data;\n  if (!c) return;\n  ${DEL}`],
       ["overwritten by a loop", `${R}\n  let c = data;\n  for (c of [1]) load(c);\n  if (!c) return;\n  ${DEL}`],
       ["negated and handed to a function that stops on false", `${R}\n  const signedOut = !data;\n  stopFalse(signedOut);\n  ${DEL}`],
       ["made a boolean and handed to a function that stops on null", `${R}\n  const signedIn = !!data;\n  stopUnset(signedIn);\n  ${DEL}`],
