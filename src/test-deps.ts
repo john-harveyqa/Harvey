@@ -155,15 +155,55 @@ export function rowDigest(edges: TestEdges): string {
   return sha256(JSON.stringify(EDGE_KINDS.filter((kind) => kind !== ABSENT_EDGE_KIND || edges[kind].length > 0).map((kind) => [kind, [...edges[kind]].sort()])));
 }
 
+// The absent-edge rule (GitLab #3248): what a look that found nothing may put into the manifest. The manifest is a
+// public artifact and the tracer sees every argument of a child process, so an inline program, a message or a machine
+// path would otherwise be published. A dropped look leaves no edge, which is what the manifest held before #3248.
+// This block stands in src/test-deps.ts and tools/test-deps-trace.mjs, the same but for the types: the tracer runs in a
+// bare `node` and loads nothing from src/, and the review tooling follows the selector's imports only inside src/.
+// src/test-deps-trace.test.ts compares the two.
+const ABSENT_MAX_LENGTH = 4096;
+/** Letters, digits and the punctuation of ordinary file names and globs. No whitespace, control character, quote, colon, semicolon, parenthesis, equals sign or backslash. */
+const PATH_TEXT = /^[\p{L}\p{N}_.\-@+~$/[\]{},*?]+$/u;
+/** A slash straight after one of these starts an absolute path inside a list, a flag or a home shorthand. */
+const EMBEDDED_ABSOLUTE = /[,@+~${]\//;
+/** A `..` segment, or any `..` inside a glob with braces: a numeric range expands to as many patterns as it counts. */
+const CLIMBS_OR_RANGES = /(?:^|\/)\.\.(?:\/|$)|\{.*\.\./;
+
+/** Whether `text`, as the caller wrote it (absolute and `..` forms included), reads as one path or glob. */
+function isPathText(text: string): boolean {
+  return text.length <= ABSENT_MAX_LENGTH && PATH_TEXT.test(text) && !EMBEDDED_ABSOLUTE.test(text);
+}
+
+/**
+ * Whether `path` may be an `absent` edge: repository-relative path or glob text that node:path's matchesGlob answers for
+ * quickly. MEASURED 2026-12-26 on Node 24.19.0 against a 200-character name: three stars take 4 ms and four take 547 ms,
+ * and each brace group multiplies the patterns tried.
+ */
+function isAbsentEdge(path: string): boolean {
+  if (!isPathText(path) || /^[-/]/.test(path) || CLIMBS_OR_RANGES.test(path)) return false;
+  const count = (character: string) => path.split(character).length - 1;
+  const segments = path.split("/");
+  const globstars = segments.filter((segment) => segment === "**").length;
+  return globstars <= 3 && count("*") - 2 * globstars <= 3 && count("{") <= 2 && count(",") <= 8;
+}
+// End of the absent-edge rule.
+
 /**
  * Whether adding `path` gives a test that looked for `edge` something it did not find at the trace. The tracer records a
- * module specifier as written, and a loader tries extensions on it, and a TypeScript file for a `.js` name.
+ * module specifier as written, and a loader tries extensions on it, and a TypeScript file for a `.js` name. Null when the
+ * edge is not one classifyTrace writes, or matching it fails: nothing then says which added paths it stands for.
  */
-function meetsAbsent(path: string, edge: string): boolean {
+function meetsAbsent(path: string, edge: string): boolean | null {
+  if (!isAbsentEdge(edge)) return null;
   if (isUnder(path, edge)) return true;
   const stem = path.replace(/\.(?:[cm]?[jt]sx?|json)$/, "");
   if (stem !== path && (stem === edge || stem === edge.replace(/\.[cm]?jsx?$/, ""))) return true;
-  return /[*?[{(]/.test(edge) && matchesGlob(path, edge);
+  if (!/[*?[{]/.test(edge)) return false;
+  try {
+    return matchesGlob(path, edge);
+  } catch {
+    return null;
+  }
 }
 
 /** Every tracked path and every directory that holds one. */
@@ -174,9 +214,9 @@ function presentPaths(universe: ReadonlySet<string>): Set<string> {
 /**
  * Turn raw trace records into per-test edge rows against the git universe (tracked plus unignored
  * paths). A path outside the universe (a probe of an absent file, a scratch output, a path under an
- * ignored directory) is an `absent` edge: nothing says whether a later change adds it. Directory
- * records become listing edges when the directory holds tracked files, and a probe of such a
- * directory records nothing. The test file itself is always an import of its own row.
+ * ignored directory) is an `absent` edge when it reads as one path or glob (isAbsentEdge): nothing
+ * says whether a later change adds it. Directory records become listing edges when the directory
+ * holds tracked files, and a probe of such a directory records nothing. The test file itself is always an import of its own row.
  */
 export function classifyTrace(records: Iterable<TraceRecord>, universe: ReadonlySet<string>, tests: Iterable<string>): Record<string, TestRow> {
   const edges = new Map<string, Record<EdgeKind, Set<string>>>();
@@ -228,8 +268,7 @@ export function classifyTrace(records: Iterable<TraceRecord>, universe: Readonly
     out.lists = pruneToAncestors(row.lists);
     out.content = pruneToAncestors(row.content);
     for (const kind of MARKER_EDGE_KINDS) out[kind] = [...row[kind]].sort();
-    // An inline program passed as an argument is recorded like a path; git names no path with a newline in it unquoted.
-    out.absent = pruneToAncestors([...row.absent].filter((path) => !path.includes("\n")));
+    out.absent = pruneToAncestors([...row.absent].filter(isAbsentEdge));
     rows[test] = { ...out, digest: rowDigest(out) };
   }
   return rows;
@@ -614,7 +653,8 @@ export function selectTests(
     const reason = alwaysFullReason(change.path);
     if (reason) return { kind: "full", reason: `${change.path} changed${isOwn(change.path) ? "" : " since the manifest's commit, though not in this change"} (${reason})` };
   }
-  const { files, covered } = dependents(manifest, changed, isSuiteTest);
+  const { files, covered, unmatchable } = dependents(manifest, changed, isSuiteTest);
+  if (unmatchable) return { kind: "full", reason: `${unmatchable} holds an absent edge that cannot be matched against the added paths, so nothing shows which of them it looked for` };
   const uncoveredAllowed: Array<{ path: string; reason: string }> = [];
   const uncoveredNotOwn: string[] = [];
   const removedTests: string[] = [];
@@ -673,9 +713,11 @@ export function testReaders(manifest: Manifest, path: string, everyChange = true
 }
 
 /** `collected` keeps only the rows that may select or cover: the selection passes the suite's own test, so a deleted test's row does neither. */
-function dependents(manifest: Manifest, changed: readonly ChangedPath[], collected: (test: string) => boolean = () => true): { files: Map<string, SelectionReason[]>; covered: Set<string> } {
+function dependents(manifest: Manifest, changed: readonly ChangedPath[], collected: (test: string) => boolean = () => true): { files: Map<string, SelectionReason[]>; covered: Set<string>; unmatchable: string | null } {
   const files = new Map<string, SelectionReason[]>();
   const covered = new Set<string>();
+  /** A test whose row holds such an edge; the edge's own text stays out of the log. */
+  let unmatchable: string | null = null;
   const add = (test: string, path: string, why: string): void => {
     const reasons = files.get(test) ?? [];
     reasons.push({ path, why });
@@ -706,12 +748,17 @@ function dependents(manifest: Manifest, changed: readonly ChangedPath[], collect
       }
     }
     for (const edge of row.absent) {
-      for (const change of changed) if (change.status === "A" && meetsAbsent(change.path, edge)) add(test, change.path, `added where the test looked for ${edge}`);
+      for (const change of changed) {
+        if (change.status !== "A") continue;
+        const meets = meetsAbsent(change.path, edge);
+        if (meets === null) { unmatchable = test; add(test, change.path, "added, and the test's row holds an absent edge that cannot be matched"); break; }
+        if (meets) add(test, change.path, `added where the test looked for ${edge}`);
+      }
     }
     for (const marker of row.repo) add(test, "*", `runs \`${marker}\` in the repo (every change)`);
     for (const marker of row.opaque) add(test, "*", `spawns ${marker}, an untraced reader (every change)`);
   }
-  return { files, covered };
+  return { files, covered, unmatchable };
 }
 
 /**

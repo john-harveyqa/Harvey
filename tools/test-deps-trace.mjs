@@ -5,11 +5,12 @@
 //   - as `--import` in NODE_OPTIONS of every child process the traced test spawns, where the test is
 //     read from HARVEY_TEST_DEPS_TEST. Children inherit the variable, so grandchildren are traced too.
 //
-// It records, never filters: every path under the repo root that any patched call touches is
-// appended as one JSON line to HARVEY_TEST_DEPS_OUT. The CLI (src/cli/test-deps.ts) decides which of
-// those are tracked files, directories, or probes of absent paths, so this file needs no knowledge
-// of git and no state beyond a per-process dedup set. Plain JS with no imports from src/: a child may
-// be a bare `node`, with no tsx loader in front of it.
+// Every path under the repo root that any patched call touches is appended as one JSON line to
+// HARVEY_TEST_DEPS_OUT, except text that is neither on disk nor path-shaped (an inline program passed
+// to a child, GitLab #3248). The CLI (src/cli/test-deps.ts) decides which of those are tracked files,
+// directories, or probes of absent paths, so this file needs no knowledge of git and no state beyond a
+// per-process dedup set. Plain JS with no imports from src/: a child may be a bare `node`, with no tsx
+// loader in front of it.
 //
 // Three surfaces are patched, and the ESM facades re-synced so named imports see the patches:
 //   fs             sync, callback and promise forms of every read/list/probe call, plus globs;
@@ -40,6 +41,39 @@ const GIT_METADATA = new Set([
   "show-ref", "name-rev", "check-ref-format", "help", "--help",
 ]);
 
+// The absent-edge rule (GitLab #3248): what a look that found nothing may put into the manifest. The manifest is a
+// public artifact and the tracer sees every argument of a child process, so an inline program, a message or a machine
+// path would otherwise be published. A dropped look leaves no edge, which is what the manifest held before #3248.
+// This block stands in src/test-deps.ts and tools/test-deps-trace.mjs, the same but for the types: the tracer runs in a
+// bare `node` and loads nothing from src/, and the review tooling follows the selector's imports only inside src/.
+// src/test-deps-trace.test.ts compares the two.
+const ABSENT_MAX_LENGTH = 4096;
+/** Letters, digits and the punctuation of ordinary file names and globs. No whitespace, control character, quote, colon, semicolon, parenthesis, equals sign or backslash. */
+const PATH_TEXT = /^[\p{L}\p{N}_.\-@+~$/[\]{},*?]+$/u;
+/** A slash straight after one of these starts an absolute path inside a list, a flag or a home shorthand. */
+const EMBEDDED_ABSOLUTE = /[,@+~${]\//;
+/** A `..` segment, or any `..` inside a glob with braces: a numeric range expands to as many patterns as it counts. */
+const CLIMBS_OR_RANGES = /(?:^|\/)\.\.(?:\/|$)|\{.*\.\./;
+
+/** Whether `text`, as the caller wrote it (absolute and `..` forms included), reads as one path or glob. */
+function isPathText(text) {
+  return text.length <= ABSENT_MAX_LENGTH && PATH_TEXT.test(text) && !EMBEDDED_ABSOLUTE.test(text);
+}
+
+/**
+ * Whether `path` may be an `absent` edge: repository-relative path or glob text that node:path's matchesGlob answers for
+ * quickly. MEASURED 2026-12-26 on Node 24.19.0 against a 200-character name: three stars take 4 ms and four take 547 ms,
+ * and each brace group multiplies the patterns tried.
+ */
+function isAbsentEdge(path) {
+  if (!isPathText(path) || /^[-/]/.test(path) || CLIMBS_OR_RANGES.test(path)) return false;
+  const count = (character) => path.split(character).length - 1;
+  const segments = path.split("/");
+  const globstars = segments.filter((segment) => segment === "**").length;
+  return globstars <= 3 && count("*") - 2 * globstars <= 3 && count("{") <= 2 && count(",") <= 8;
+}
+// End of the absent-edge rule.
+
 function toPathString(value) {
   if (typeof value === "string") return value;
   if (value instanceof URL) return value.protocol === "file:" ? fileURLToPath(value) : null;
@@ -67,7 +101,7 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
   if (existing) { existing.test = test; return existing; }
   const state = { root, out, test, child, seen: new Set() };
   globalThis[INSTALLED] = state;
-  const append = fs.appendFileSync;
+  const { appendFileSync: append, lstatSync } = fs;
   const prefix = root.endsWith("/") ? root : `${root}/`;
 
   function emit(kind, rel) {
@@ -97,7 +131,10 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
   function record(kind, value, cwd) {
     try {
       const rel = relative(value, cwd);
-      if (rel !== null) emit(kind, rel);
+      if (rel === null) return;
+      const raw = toPathString(value);
+      if (isAbsentEdge(rel) && isPathText(raw.startsWith(prefix) ? raw.slice(prefix.length) : raw)) emit(kind, rel);
+      else if (lstatSync(path.join(root, rel), { throwIfNoEntry: false })) emit(kind, rel);
     } catch { /* never throw into the caller */ }
   }
   state.record = record;
@@ -231,9 +268,11 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
         const rel = relative(candidate, cwd);
         if (rel === null) continue;
         let stat = null;
-        try { stat = fs.lstatSync(path.join(root, rel)); } catch { stat = null; } // the patched call: an absent argument is recorded as a probe
+        try { stat = lstatSync(path.join(root, rel)); } catch { stat = null; }
         if (stat?.isFile()) { emit("read", rel); touchesRepo = true; }
         else if (stat?.isDirectory()) { emit("content", rel); touchesRepo = true; }
+        // Neither the value of an assignment (it may be anything, a secret included) nor a bare command name, which is looked up on PATH.
+        else if (!arg.includes("=") && (arg !== command || command.includes("/"))) record("probe", arg, cwd);
       }
       // A child this tracer does not enter (not a Node or shell launcher) is disclosed as opaque when
       // it runs in the repo or was handed a repo path; src/test-selection-policy.ts names the few

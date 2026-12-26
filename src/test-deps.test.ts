@@ -76,9 +76,35 @@ describe("classifyTrace", () => {
     expect(rows["src/a.test.ts"]!.digest).toBe(rowDigest(rows["src/a.test.ts"]!));
   });
 
-  it("an inline program passed as an argument is not an absent path", () => {
-    const rows = classifyTrace([{ test: "src/a.test.ts", kind: "probe", path: "const a = 1;\nconst b = 2;" }], UNIVERSE, SUITE);
-    expect(rows["src/a.test.ts"]!.absent).toEqual([]);
+  // The manifest is a public artifact, and the tracer sees every argument of a child process.
+  it.each([
+    ["an inline program on one line", "const x = 1; require('node:fs')"],
+    ["an inline program of several lines", "const a\nconst b"],
+    ["an absolute path", "/home/someone/checkout/x.ts"],
+    ["an absolute path inside a list", "a,/home/someone/x.ts"],
+    ["an absolute path after a scheme", "file:/home/someone/x.ts"],
+    ["a path that leaves the repository", "../other/x.ts"],
+    ["a flag with an absolute path", "-I/home/someone/include"],
+    ["text with a space", "some message"],
+    ["an assignment", "TOKEN=abc"],
+    ["a control character", "src/a\u0007.ts"],
+    ["a call", "main(x)"],
+    ["an over-long path", "a".repeat(5000)],
+    ["a glob of sixteen brace groups", "src/" + "{a,b}".repeat(16) + ".ts"],
+    ["a glob of a numeric range", "src/{1..100000}.ts"],
+    ["a glob of four stars in one name", "src/*a*a*a*b.ts"],
+  ])("%s is no absent edge", (_what, path) => {
+    for (const kind of ["probe", "read", "list", "content"] as const) {
+      expect(classifyTrace([{ test: "src/a.test.ts", kind, path }, { test: "src/a.test.ts", kind, path: "src/nope.json" }], UNIVERSE, SUITE)["src/a.test.ts"]!.absent).toEqual(["src/nope.json"]);
+    }
+  });
+
+  it("ordinary missing paths and globs stay absent edges, and a tracked path keeps its edge whatever its name", () => {
+    const looked = ["Makefile", "app/[...rest]/page.tsx", "app/[slug]/page.tsx", "cfg/**/*.{ts,json}", "docs/caf\u00e9.md", "src/routes/$id.tsx", "src/routes/+page.ts", "packages/@scope/x.ts"];
+    const odd = "app/(auth)/my page.tsx";
+    const rows = classifyTrace([...looked, odd].map((path): TraceRecord => ({ test: "src/a.test.ts", kind: "read", path })), new Set([...UNIVERSE, odd]), SUITE);
+    expect(rows["src/a.test.ts"]!.absent).toEqual([...looked].sort());
+    expect(rows["src/a.test.ts"]!.reads).toEqual([odd]);
   });
 
   it("prunes listed prefixes to their outermost ancestor, including the repo root", () => {
@@ -699,6 +725,22 @@ describe("a path added after the trace, by how a test looked for it", () => {
     for (const path of ["src/new.ts", "src/new.tsx", "src/new.mts", "src/new.js"]) expect(runs(path), path).toEqual(["src/l.test.ts", "src/o.test.ts", "src/p.test.ts"]);
     expect(runs("src/new/index.ts")).toEqual(["src/l.test.ts", "src/o.test.ts"]);
     for (const path of ["src/new.md", "src/news.ts", "src/deep/new.ts"]) expect(runs(path), path).toEqual(["src/l.test.ts"]);
+  });
+
+  // classifyTrace writes none of these, so a manifest that holds one is not one this code can read for added paths.
+  it.each([
+    ["over-long", "*".repeat(70_000)],
+    ["of sixteen brace groups", "src/" + "{a,b}".repeat(16) + ".ts"],
+    ["an inline program", "const x = 1; f()"],
+    ["an absolute path", "/home/someone/x.ts"],
+  ])("a manifest row with an absent edge that is %s gives FULL when a path was added, without an error, a wait or the edge's text", (_what, edge) => {
+    const M = traced([{ test: "src/l.test.ts", kind: "list", path: "src" }]);
+    M.tests["src/p.test.ts"] = row({ imports: ["src/p.test.ts"], absent: [edge] });
+    const started = performance.now();
+    expect(selected(selectTests(M, changed(["src/new.ts", "A"]), inSuite))).toBe("FULL: src/p.test.ts holds an absent edge that cannot be matched against the added paths, so nothing shows which of them it looked for");
+    expect(testReaders(M, "src/new.ts").get("src/p.test.ts")).toEqual(["added, and the test's row holds an absent edge that cannot be matched"]);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(selected(selectTests(M, changed(["SESSION.md", "M"]), inSuite))).toEqual(["src/s.test.ts"]);
   });
 
   // The reported shape: one test lists src, another looked for a file deep under it, and the row order must not matter.
