@@ -2920,9 +2920,10 @@ function assignedValues(text: string, meter: { steps: number }): Array<[name: st
   const out: Array<[string, string, boolean]> = [];
   for (const line of text.split(/\r\n?|\n/)) {
     meter.steps++;
-    laterValues(line, meter, out);
-    addressValues(line, meter, out);
     const match = ASSIGNED.exec(line);
+    // The place of the sign the pattern reads: the line's first value, which a key around the text can own (387-S1-1).
+    laterValues(line, match === null ? -1 : line.length - match[2]!.length - 1, meter, out);
+    addressValues(line, meter, out);
     if (match === null) continue;
     const rest = match[2]!.trim();
     const cuts = [rest, rest.split(/[ \t]#/, 1)[0]!, rest.split(/[ \t]\/[/*]/, 1)[0]!];
@@ -2963,19 +2964,31 @@ const NAME_CHARACTER = /[\p{L}\p{N}_./-]/u;
 /** GitLab #3743: the most characters read back for a name, and (past INSIDE_LENGTH, which is all the search uses) on for a value. */
 const NAME_WINDOW = 64;
 const VALUE_WINDOW = INSIDE_LENGTH + 16;
-/** GitLab #3743: where the value after a later name can end: at a space, a `;`, a `#`, a `,` or a `&`. */
-const VALUE_ENDS: readonly RegExp[] = [/\s/, /;/, /#/, /,/, /&/];
+/** GitLab #3743: where the value after a name can end, beside a `#` and the partner of an opening quote mark: at a space, a `;`, a `,` or a `&`. */
+const VALUE_ENDS: readonly RegExp[] = [/\s/, /;/, /,/, /&/];
+/** 387-R1-1: the text after a value's end mark starts another name and its sign (one or two words; a scheme's colon is no sign). */
+const NEXT_NAME = /^["'`]?(?:[\p{L}\p{N}_.$/-]+ )?[\p{L}\p{N}_.$/-]+(?:\[[^\]]*\])?["'`]?[ \t]*(?:=>|->|:=|=|:(?!\/\/))/u;
 
 /**
  * GitLab #3743: every name on a line with the value after it, not only the first: `-Dhost=db -Dpassword=...`, a connection
  * string's `Server=db;Password=...;`, a name after other words (`set NAME=...`, a long option after a program name), a name
  * of two words or with a slash or a letter outside ASCII, and one assigned with `:=`, `=>` or `->`. The name is the run of
  * name characters before the sign (quote marks or brackets after it or not), with one word before it when a single space
- * parts them (`api key`); the value is read to the end of the line and to each mark a value can end at (VALUE_ENDS, the
- * partner of an opening quote mark), each reading kept beside the others. A scheme's colon (`https://`) assigns nothing.
- * Each name and value is read within a fixed window, so the work on a line grows with its length alone.
+ * parts them (`api key`); the value is read to the end of the line, to a `#`, to the partner of an opening quote mark and
+ * to each mark a value can end at (VALUE_ENDS), each reading kept beside the others. A scheme's colon (`https://`) assigns
+ * nothing. Each name and value is read within a fixed window, so the work on a line grows with its length alone.
+ *
+ * 387-R1-1: a line of prose is shaped the same way (`the token: change it, then restart`), and its first word is no value.
+ * A reading that ends at a space, `;`, `,` or `&` is one of a list when the line ends there or another name and sign
+ * follows (NEXT_NAME); then it counts as any value does. When neither holds but the sign has no space on either side
+ * (`--password=ab now`), it counts under its own name. Otherwise it is a word of a sentence: after a credential name it
+ * counts only at 8 characters or more (given with no name), and after any other name it is no value.
+ *
+ * 387-S1-1: `first` is the place of the sign the anchored pattern reads. Its readings to the end of the line, to a `#`, to a
+ * quote mark's partner and as one of a list are marked not later, so a credential key around the text owns them as it owns
+ * the uncut value; every other reading is marked later and has its own name alone.
  */
-function laterValues(line: string, meter: { steps: number }, out: Array<[string, string, boolean]>): void {
+function laterValues(line: string, first: number, meter: { steps: number }, out: Array<[string, string, boolean]>): void {
   ASSIGNS.lastIndex = 0;
   for (let sign = ASSIGNS.exec(line); sign !== null; sign = ASSIGNS.exec(line)) {
     meter.steps++;
@@ -2999,13 +3012,29 @@ function laterValues(line: string, meter: { steps: number }, out: Array<[string,
     while (from < line.length && (line[from] === " " || line[from] === "\t")) from++;
     const rest = line.slice(from, from + VALUE_WINDOW);
     if (rest === "") continue;
-    const cuts = [rest, ...VALUE_ENDS.map((mark) => rest.split(mark, 1)[0]!)];
+    const cuts = [rest, rest.split("#", 1)[0]!];
     const partner = rest[0] === '"' || rest[0] === "'" || rest[0] === "`" ? rest.indexOf(rest[0], 1) : -1;
     if (partner > 0) cuts.push(rest.slice(0, partner + 1));
     const name = line.slice(start, end);
+    const owner = credentialName(name) || credentialName(line.slice(wide, end));
     const named = credentialName(name) ? name : line.slice(wide, end);
+    const later = sign.index !== first;
     // A reading that ends at a scheme (`https://` before a `,`) is the start of every address, and no value.
-    for (const value of cleanedValues(cuts)) if (!value.endsWith("://")) out.push([named, value, true]);
+    const give = (values: Set<string>, under: string, asLater: boolean): void => {
+      for (const value of values) if (!value.endsWith("://")) out.push([under, value, asLater]);
+    };
+    give(cleanedValues(cuts), named, later);
+    const before = line[sign.index - 1], behind = line[sign.index + sign[0].length];
+    const tight = before !== undefined && before !== " " && before !== "\t" && behind !== undefined && behind !== " " && behind !== "\t";
+    for (const mark of VALUE_ENDS) {
+      const at = rest.search(mark);
+      if (at < 0) continue;
+      const after = rest.slice(at + 1).trimStart();
+      const values = cleanedValues([rest.slice(0, at)]);
+      if (after === "" || NEXT_NAME.test(after)) give(values, named, later);
+      else if (tight) give(values, named, true);
+      else if (owner) give(values, "", true);
+    }
   }
 }
 

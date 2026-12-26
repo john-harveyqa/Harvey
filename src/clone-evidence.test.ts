@@ -3101,14 +3101,71 @@ describe("(v) a credential in an assignment-shaped text of a left-out data file 
       "an option list": ["secrets.yml", `env:\n  OPTS: -Dhost=db -Dpassword={ -Dtoken=| -Dsecret== -Dapi_key=[ -Dpasswd="\n  MORE: --password=> --token=# --secret=; --db_password=${VALUE}\n`],
       "a connection string": ["secrets.json", `{ "conn": "Server=db;Password={;Token=[;Secret=|;Pwd==;", "next": "Server=db;Password=${VALUE};" }`],
       "a block of unusual signs": ["secrets.yml", `data:\n  note: |\n    password => {\n    token := [\n    secret -> |\n    api key: =\n    set PASSWORD=>\n    $env:TOKEN="{"\n    db_password := ${VALUE}\n`],
-      "addresses": ["secrets.yml", `a: postgres://app:{@db/app\nb: amqp://app:|@mq\nc: redis://:=@cache\nd: https://[@x\ne: postgres://app:${VALUE}@db/app\n`],
+      "addresses": ["secrets.yml", `a: postgres://app:{@db/app\nb: amqp://app:|@mq\nc: redis://:=@cache\nd: https://[@x\ne: postgres://app:${VALUE}@db/app\nf: amqp://--------@mq\ng: amqp://========:{@mq\n`],
       "a dotenv file": [".env", `OPTS=-Dpassword={ -Dtoken=| -Dsecret==\nCONN=Server=db;Password=[;Token=>;\nURL=postgres://app:{@db/app\n# PASSWORD={ // =\n# "TOKEN=|"\nLAST=-Dhost=db -Dpassword=${VALUE}\n`],
     };
     it.each(Object.keys(LATER_SYNTAX).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const)))("quotes copies that hold only the syntax of %s (%s), and hides one that holds its value (369-R1-1)", (what, how) => {
-      const plain = ["`{ ${q} }`", '"{ x: [1] }"', '"a[b]"', '"x => y | z"', '"?p=5&q=6"', "'<a href=\"#\">'", '"a == b"', '"# note"', '"a; b, c"', '"u@h -> :="'];
+      const plain = ["`{ ${q} }`", '"{ x: [1] }"', '"a[b]"', '"x => y | z"', '"?p=5&q=6"', "'<a href=\"#\">'", '"a == b"', '"# note"', '"a; b, c"', '"u@h -> :="', '"a -------- b"', '"c ======== d"'];
       const copies = [...plain.map((text, i) => `const p${i} = ${text}; // => { ${i} } | = [ ] # " ; , & @ -> :=`), inString(`/files/${VALUE}/part`)];
       const [name, text] = LATER_SYNTAX[what]!;
       expect(previews([[name, text, how]], copies)).toEqual([...copies.slice(0, -1), "const one0 = [REDACTED];"]);
+    });
+
+    // 387-R1-1: a line of prose has the shape of a name, a sign and a value, and its first word is no value. Each file holds
+    // such lines under credential words, where a short value counts, beside one real value.
+    const PROSE = "JWT secret: change me in production\nDatabase password: use a strong one, never the default\nthe api key: get one from the dashboard; keep it safe\nThe auth token: is read from the header & must be set\nNotes: changing this needs a restart\nreminder = because of the audit";
+    const PROSE_FILES: Record<string, [name: string, text: string]> = {
+      "dotenv comments": [".env", `${PROSE.split("\n").map((line) => `# ${line}`).join("\n")}\nNOTE=the password: any value works\nDB_PASSWORD=${VALUE}\n`],
+      "YAML comments": ["secrets.yml", `db:\n${PROSE.split("\n").map((line) => `  # ${line}`).join("\n")}\n  user: app # the password: any value works\n  password: ${VALUE}\n`],
+      "lines of a YAML block": ["secrets.yml", `data:\n  README: |\n${PROSE.split("\n").map((line) => `    ${line}`).join("\n")}\n    the password: any value works\n  password: ${VALUE}\n`],
+      "JSON strings": ["secrets.json", JSON.stringify({ notes: [...PROSE.split("\n"), "the password: any value works"], password: VALUE })],
+      "JSONC comments": ["secrets.jsonc", `{\n${PROSE.split("\n").map((line) => `  // ${line}`).join("\n")}\n  "password": "${VALUE}" /* the password: any value works */\n}`],
+      "a paragraph under a credential key": ["secrets.yml", `auth:\n  description: |\n    Set mode=on to enable it.\n    Note: use tabs here\n    mode=on to enable\n    level: get it from the list, or ask\n${PROSE.split("\n").map((line) => `    ${line}`).join("\n")}\n  password: ${VALUE}\n`],
+    };
+    it.each(Object.keys(PROSE_FILES).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const)))("quotes copies that hold only words of the prose in %s (%s), and hides one that holds its value (387-R1-1)", (what, how) => {
+      const words = ["handleChange", "useState", "getUser", "any", "this list", "must be", "because", "changing rooms", "company name", "confirmation", "one", "strong", "get", "is", "on", "use"];
+      const copies = [...words.map((text, i) => `const w${i} = "${text}"; // ${text}`), inString(`/files/${VALUE}/part`)];
+      const [name, text] = PROSE_FILES[what]!;
+      expect(previews([[name, text, how]], copies)).toEqual([...copies.slice(0, -1), "const one0 = [REDACTED];"]);
+    });
+
+    it.each(["skipped", "gitignored"] as const)("counts a word of a sentence after a credential name in a %s file at 8 characters or more, and a short value of a list or after a sign with no space", (how) => {
+      const hidden = (text: string, copy: string): boolean => previews([[".env", text, how]], [inString(copy)])[0]!.includes("[REDACTED]");
+      // The first word of a sentence: 8 characters or more after a credential name, and nothing after another name.
+      expect(hidden("# token: Qw7zzzab is the old one\n", "/files/Qw7zzzab/part")).toBe(true);
+      expect(hidden("# token: Qw7zzza is the old one\n", "/files/Qw7zzza/part")).toBe(false);
+      expect(hidden("# region: Qw7zzzab is the old one\n", "/files/Qw7zzzab/part")).toBe(false);
+      // One of a list: the line ends at the mark, or another name and sign follows it.
+      expect(hidden("# old token: Qw7z, user: app\n", "/files/Qw7z/part")).toBe(true);
+      expect(hidden("# old token = Qw7z user = app\n", "/files/Qw7z/part")).toBe(true);
+      expect(hidden("# old token: Qw7z;\n", "/files/Qw7z/part")).toBe(true);
+      expect(hidden("# old token: Qw7z, see https://example.test/a\n", "/files/Qw7z/part")).toBe(false);
+      // A sign with no space on either side.
+      expect(hidden("# run deploy --token=Qw7z now\n", "/files/Qw7z/part")).toBe(true);
+      expect(hidden("# run deploy --token = Qw7z now\n", "/files/Qw7z/part")).toBe(false);
+    });
+
+    // 387-S1-1: a credential key around a text owns its first value however that value ends, and no later one.
+    const AROUND: Record<string, (item: string, key: string) => [name: string, text: string]> = {
+      "a YAML list item": (item, key) => ["secrets.yml", `${key}:\n  - ${item}\n`],
+      "a quoted YAML list item": (item, key) => ["secrets.yml", `${key}:\n  - "${item}"\n`],
+      "a line of a YAML block": (item, key) => ["secrets.yml", `${key}:\n  list: |\n    ${item}\n    other=1\n`],
+      "a JSON string": (item, key) => ["secrets.json", JSON.stringify({ [key]: { list: [item] } })],
+      "a JSONC string": (item, key) => ["secrets.jsonc", `{ // list\n  "${key}": ["${item}"] }`],
+      "a JSON5 string": (item, key) => ["secrets.json5", `{ ${key}: ['${item}'] }`],
+    };
+    const ENDS = ["db=Qw7z", "db=Qw7z;", "db=Qw7z;x=1", "db=Qw7z#old", "db=Qw7z,", "db=Qw7z,x=1", "db=Qw7z x=1", "db=Qw7z&x=1", "db = Qw7z; x = 1"];
+    it.each(Object.keys(AROUND).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const)))("counts a short first value of %s (%s) under a credential key around it, however the value ends (387-S1-1)", (what, how) => {
+      const hidden = (item: string, key: string): boolean => previews([AROUND[what]!(item, key).concat(how) as unknown as [string, string, How]], [inString("/files/Qw7z/part")])[0]!.includes("[REDACTED]");
+      // A plain YAML scalar ends at a ` #` and cannot hold `, ` or `: ` freely; each item here is one the format reads whole.
+      for (const item of ENDS) {
+        expect([item, hidden(item, "passwords")]).toEqual([item, true]);
+        expect([item, hidden(item, "hosts")]).toEqual([item, false]);
+      }
+      // A later value has a name of its own, and a first value that is a word of a sentence is no value.
+      expect(hidden("host=db;region=Qw7z", "passwords")).toBe(false);
+      expect(hidden("mode=Qw7z to enable", "passwords")).toBe(false);
+      expect(hidden("Note: Qw7z tabs here", "passwords")).toBe(false);
     });
 
     // Generated rows: every form in one run, each with a value of its own, under an ordinary or a credential name.
