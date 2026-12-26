@@ -186,7 +186,7 @@ const NAMES_LISTED = 5;
 // The modules whose pass over the audited root reads the folders the other passes read; the wording is operator-approved.
 const ROOT_REPEAT_SENTENCES: Partial<Record<AuditModule, string>> = {
   M4: "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name.",
-  M5: "The `root` pass also reads the other targets' folders, so a finding inside one of them can be listed more than once: under an id ending `@root` and under one ending `@` and that folder's name.",
+  M5: "The `root` pass also reads the other targets' folders, so unused code inside one of them can be listed more than once: under an id ending `@root` and under one ending `@` and that folder's name.",
 };
 
 // `failed` is a search that ended on an error, whose text is not printed: it can quote the audited repository.
