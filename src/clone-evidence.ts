@@ -2784,18 +2784,21 @@ function literalsOfSkippedCredentialFiles(
     let found = 0;
     const keep = isIgnored ? (kind: number, text: string, owned: boolean): boolean => { found++; return isIgnoredFileValue(kind, text, owned); } : undefined;
     const own = new Set<number>();
-    const read = (into: TakeText, counts: typeof keep): boolean => {
-      if (!addFileLiteralHashes(name, got.text, into, meter, counts)) return false;
-      // 453-S5-1: a data file's parser can miss a value another reader of the format gives; the plain reading adds each line's.
-      if (dataFile(name)) addPlainLineHashes(got.text, into, meter, counts);
-      return true;
-    };
+    const whole: TakeText = (text) => own.add(hashOf(text));
     // GitLab #3601: a value that counts in a gitignored file is looked for inside longer literals too, and a skipped file's under
     // the same rule: matched whole, each of its literals counts, but its `0` or `id` is inside most literals of any code. A
-    // blank value is no secret, and is inside every indented comment.
-    const inside: TakeText = (text) => { if (text.trim() !== "") out.inside.add(text.slice(0, INSIDE_LENGTH)); };
-    if (!read(isIgnored ? (text) => { own.add(hashOf(text)); inside(text); } : (text) => own.add(hashOf(text)), keep)) { notRead(name, "not-parsed"); continue; }
-    if (!isIgnored) { found = own.size; read(inside, isIgnoredFileValue); }
+    // blank value is no secret, and is inside every indented comment. A data file's value over several lines (a key block) is
+    // looked for by each line of 8 characters or more too, a rule of dashes left out, as code often holds one line to a string.
+    const inside: TakeText = (text) => {
+      for (const one of dataFile(name) && /[\r\n]/.test(text) ? [text, ...text.split(/[\r\n]+/).map((line) => line.trim()).filter((line) => line.length >= IGNORED_VALUE_LENGTH && /[\p{L}\p{N}]/u.test(line))] : [text]) {
+        if (one.trim() !== "") out.inside.add(one.slice(0, INSIDE_LENGTH));
+      }
+    };
+    if (!addFileLiteralHashes(name, got.text, isIgnored ? (text) => { whole(text); inside(text); } : whole, meter, keep)) { notRead(name, "not-parsed"); continue; }
+    if (!isIgnored) addFileLiteralHashes(name, got.text, inside, meter, isIgnoredFileValue);
+    // 453-S5-1: a data file's parser can miss a value another reader of the format gives; the plain reading adds each line's.
+    if (dataFile(name)) addPlainLineHashes(got.text, whole, meter, keep, readAsDotenv(name) ? inside : undefined);
+    if (!isIgnored) found = own.size;
     for (const hash of own) out.hashes.add(hash);
     (found === 0 ? readings?.noValue : readings?.read)?.push(name);
   }
@@ -2938,6 +2941,8 @@ function addYamlLiteralHashes(text: string, into: TakeText, meter: { steps: numb
           if (typeof node.value === "string") {
             if (keep !== undefined && !keep(STR, JSON.stringify(node.value), owned)) return;
             addValueHashes(into, STR, node.value, written !== undefined && (node.type === "QUOTE_DOUBLE" || node.type === "QUOTE_SINGLE") ? written.slice(1, -1) : undefined);
+            // 369-R1-1: a `>` block or an unquoted value over several lines is folded into one, and its lines are given as written.
+            if ((node.type === "BLOCK_FOLDED" || node.type === "PLAIN") && written !== undefined && /[\r\n]/.test(written)) into((node.type === "PLAIN" ? written : written.replace(/^[^\r\n]*/, "")).toLowerCase());
             // 453-S5-1: a `|` or `>` block keeps its last line break, which no copy in code has.
             const bare = node.value.replace(/[\r\n]+$/, "");
             if (bare !== node.value && bare !== "") addValueHashes(into, STR, bare);
@@ -3011,10 +3016,16 @@ function addDotenvLiteralHashes(raw: string, into: TakeText, meter: { steps: num
   return true;
 }
 
+const STRUCTURED_EXTENSIONS: ReadonlySet<string> = new Set(["json", "jsonc", "json5", "yml", "yaml"]);
+/** Whether `name` is read as a dotenv file: a `.env.yml` is YAML, a `.env.ts` source. */
+function readAsDotenv(name: string): boolean {
+  const extension = extensionOf(name);
+  return !STRUCTURED_EXTENSIONS.has(extension) && !FORMAT_OF_EXTENSION.has(extension) && dotenvFileName(name);
+}
+
 /** Whether `name` is a data file whose parser the plain line reading backs (453-S5-1): JSON, JSONC, JSON5, YAML or dotenv. */
 function dataFile(name: string): boolean {
-  const extension = extensionOf(name);
-  return ["json", "jsonc", "json5", "yml", "yaml"].includes(extension) || (!FORMAT_OF_EXTENSION.has(extension) && dotenvFileName(name));
+  return STRUCTURED_EXTENSIONS.has(extensionOf(name)) || readAsDotenv(name);
 }
 
 /**
@@ -3025,8 +3036,14 @@ function dataFile(name: string): boolean {
  * gives (dotenv's `K=v#note` and lone-CR line ends, a YAML block's last line break); this reading takes every one-line
  * value whatever the syntax around it, and a value over several lines is the parser's, with each of its lines here too.
  * With `keep`, a value counts as a gitignored file's does, owned when the text before its `=` or `:` names a credential.
+ *
+ * 369-R1-1: what this gives is often a piece of the file's syntax (the `{` of an object, a block's `|`, the `=` that ends a
+ * base64 text, a line's `version:`), which hides nothing it need not when matched whole and most code when looked for inside a
+ * literal. So `inside` is given for a dotenv file alone, whose `K=v#note` has two readings, and takes only a text
+ * right after the line's name that holds a letter or digit before any quote mark (the parser gives a quoted value). Any
+ * other data file's values come to that search from its parser.
  */
-function addPlainLineHashes(text: string, into: TakeText, meter: { steps: number }, keep?: (kind: number, text: string, owned: boolean) => boolean): void {
+function addPlainLineHashes(text: string, into: TakeText, meter: { steps: number }, keep: ((kind: number, text: string, owned: boolean) => boolean) | undefined, inside: TakeText | undefined): void {
   for (const line of text.replace(/^\uFEFF/, "").split(/\r\n?|\n/)) {
     meter.steps++;
     const whole = line.trim();
@@ -3046,6 +3063,7 @@ function addPlainLineHashes(text: string, into: TakeText, meter: { steps: number
           if (value === "" || (keep !== undefined && !keep(STR, JSON.stringify(value), owned))) continue;
           addValueHashes(into, STR, value);
           if (/^[-+]?\d/.test(value)) addValueHashes(into, NUM, value);
+          if (inside !== undefined && /^(?:export\s+)?[\w.-]+$/.test(name) && /^[^"'`]*[\p{L}\p{N}]/u.test(value) && isIgnoredFileValue(STR, JSON.stringify(value), owned)) addValueHashes(inside, STR, value);
         }
       }
     }

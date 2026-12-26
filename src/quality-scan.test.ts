@@ -2152,6 +2152,40 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expectNoValue(runs);
       });
 
+      // 369-R1-1: the plain line reading of a data file gives pieces of its syntax (`{`, `[`, `|`, `>`, `=`, `="`) under a credential
+      // name, and looked for inside literals they hid the first clone here, which holds none of the files' values.
+      const PADDED = Buffer.from(`${MARKER}a`).toString("base64");
+      const pem = (indent: string): string => Array.from({ length: 3 }, (_, i) => `${indent}${MARKER}${i}`).join("\n");
+      const SYNTAX: Record<string, { name: string; text: string; value: string }> = {
+        "a nested object": { name: "secrets.json", text: `{\n"credentials": {\n"login": "${MARKER}0"\n},\n`, value: `${MARKER}0` },
+        "a list": { name: "secrets.json", text: `{\n"tokens": [\n"${MARKER}0"\n],\n`, value: `${MARKER}0` },
+        "a literal block": { name: "secrets.yml", text: `privateKey: |\n${pem("  ")}\n`, value: `${MARKER}1` },
+        "a folded block": { name: "secrets.yml", text: `privateKey: >\n${pem("  ")}\n`, value: `${MARKER}1` },
+        "padded base64 in YAML": { name: "secrets.yml", text: `password: ${PADDED}\n`, value: PADDED },
+        "padded base64 in JSON": { name: "secrets.json", text: `{\n"password": "${PADDED}",\n`, value: PADDED },
+        "a short dotenv value with a quote mark and a tail": { name: "secrets.env", text: `API_TOKEN=${MARKER}0#note\nPASSWORD="{#"\n`, value: `${MARKER}0` },
+      };
+      it.each(Object.keys(SYNTAX).flatMap((what) => (["skipped", "ignored"] as const).filter((how) => how === "ignored" || !what.includes("dotenv")).map((how) => [what, how] as const)))(
+        "quotes a clone that holds only the syntax of a file with %s (%s), and hides one that holds its value (#3601, 369-R1-1)", (what, how) => {
+          const { name, text, value } = SYNTAX[what]!;
+          const json = name.endsWith(".json");
+          const rest = name.endsWith(".env") ? "" : `${how === "skipped" ? `${fill((i) => json ? `"z${i}": ${i},` : `z${i}: ${i}`)}\n` : ""}${json ? '"end": 0 }' : ""}`;
+          const plain = ["`{ ${q} }`", '"{ x: [1] }"', '"a[b]"', '"x => y | z"', '"?p=5&q=6"', "'<a href=\"#\">'", '"a == b"'];
+          const { runs } = scanWith([
+            ...(how === "ignored" ? [[".gitignore", "local/"] as [string, string]] : []), [`${how === "ignored" ? "local/" : ""}${name}`, `${text}${rest}`],
+            ...twoOf("P", (_, i) => `export const p${i} = ${what.includes("dotenv") ? '"x: [1] => y"' : plain[i % plain.length]!}; // => { ${i} } |`),
+            ...twoOf("V", (_, i) => `export const v${i} = "/files/${value}/part${i}";`),
+          ]);
+          for (const findings of runs) {
+            const clones = clonesOf(findings);
+            expect(clones.length).toBe(2);
+            const [syntax, held] = ["p0", "v0"].map((id) => clones.find((clone) => clone.evidence.includes(id))!.evidence);
+            expect(syntax).not.toContain("[REDACTED]");
+            expect(held).toContain(FROM_FILE);
+            for (const document of documentsOf(findings)) expect(document).not.toContain(value);
+          }
+        });
+
       // A listed file in a format that is not read prints as on main, and the report names it (it was named nowhere on main).
       it("names a gitignored secrets.toml as not read for values, in every document, and its values print as on main", () => {
         const toml = Array.from({ length: 12 }, (_, i) => `k${i} = "${MARKER}${i}"`).join("\n");
