@@ -86,7 +86,10 @@ describe("scheduled-only baselines (GitLab #1769)", () => {
       for (const key of [BOLA, JOB] as const) {
         const row = pinned.modules[key]!;
         if (isNotRun(row)) throw new Error(`${pinned.slug}:${key} must be measured`);
-        expect(row.total - row.counted, `${pinned.slug}:${key}`).toBe(row.unitsExamined === 0 ? 1 : 0);
+        // GitLab #3704: job-tenant-scope has a second Info row, for job files outside its path
+        // convention, and a pin that expects it says so in its note.
+        const outsideRow = key === JOB && row.note.includes("M1-JOBPATH-00") ? 1 : 0;
+        expect(row.total - row.counted, `${pinned.slug}:${key}`).toBe((row.unitsExamined === 0 ? 1 : 0) + outsideRow);
         if (row.unitsExamined === 0) {
           zero++;
           expect(row.note).toContain("NOT ASSESSED here, not clean");
@@ -138,6 +141,20 @@ describe("scheduled-only baselines (GitLab #1769)", () => {
     for (const row of Object.values(silent)) expect(row).toMatchObject({ pass: false, detail: expect.stringContaining("0 coverage row(s), expected 1") });
     const moved = score(target(1, 1, 2), scan(UNSAFE));
     for (const row of Object.values(moved)) expect(row).toMatchObject({ pass: false, detail: expect.stringContaining("read 1 file(s), expected 2") });
+  });
+
+  // GitLab #3704: a pin with job files both inside and outside the path convention. The outside
+  // file is an Info row of this key and is not an examined unit.
+  it("scores the outside-file row of a pin with job files inside and outside the convention", () => {
+    const mixed = {
+      ...UNSAFE,
+      "src/tasks/sync.ts": 'import { Queue } from "bullmq";\nexport const queue = new Queue("sync");\n',
+    };
+    const job = (pinned: ExternalTarget, files: Record<string, string>) => score(pinned, scan(files))[JOB]!;
+    const withRow: ExternalTarget = { ...target(1, 1, 1), modules: { ...target(1, 1, 1).modules, [JOB]: { counted: 1, total: 2, unitsExamined: 1, note: "fixture" } } };
+    expect(job(withRow, mixed)).toMatchObject({ pass: true, actual: 1 });
+    expect(job(target(1, 1, 1), mixed)).toMatchObject({ pass: false, detail: expect.stringContaining("1 coverage row(s), expected 0") });
+    expect(job(withRow, UNSAFE)).toMatchObject({ pass: false, detail: expect.stringContaining("0 coverage row(s), expected 1") });
   });
 
   it("fails when the detector stopped part way and judged none of its files", () => {
