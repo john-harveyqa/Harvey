@@ -3308,12 +3308,11 @@ class UserErrorStops {
       this.heldIn(holder).some(({ node, kind }) =>
         asKind(node, kind, () => {
           const d = this.byKnownStop(denialOn(node, stops));
-          return runsBefore(node, at, holder, true) || (d !== undefined && (runsBefore(d, at, holder) || within(d) || inPassingArm(d, node, at, stops)));
+          return runsBefore(node, at, holder, true, false, true) || (d !== undefined && (runsBefore(d, at, holder, false, false, true) || within(d) || inPassingArm(d, node, at, stops)));
         })));
   }
 
-  // Not a denial after all: one by a `redirect` or `invariant` that the code itself declares and that is not read to
-  // stop, or one with a `break` or `continue` in it, which may leave it early.
+  // A `redirect` or `invariant` that the code itself declares, and that is not read to stop, makes no denial.
   private byKnownStop(d: ts.Node | undefined): ts.Node | undefined {
     const ownStop = (n: ts.CallExpression): boolean => {
       const c = n.expression;
@@ -3322,7 +3321,7 @@ class UserErrorStops {
       const to = this.placed.calledFunction(n);
       return to !== undefined && to.getSourceFile() !== n.getSourceFile(); // here it is one out of reach of this call
     };
-    const visit = (n: ts.Node): boolean => ts.isBreakOrContinueStatement(n) || (ts.isCallExpression(n) && ownStop(n)) || (ts.forEachChild(n, visit) ?? false);
+    const visit = (n: ts.Node): boolean => (ts.isCallExpression(n) && ownStop(n)) || (ts.forEachChild(n, visit) ?? false);
     return d === undefined || visit(d) ? undefined : d;
   }
 

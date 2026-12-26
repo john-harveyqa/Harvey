@@ -1240,6 +1240,7 @@ async function guestClaims() { ${R} const { claims } = data ?? { claims: { sub: 
       ["with a redirect of its own that stops nobody", `const redirect = () => {}; ${R} if (error) ${OUT}; ${DEL}`],
       ["with a redirect given another function", `const redirect = noop; ${R} if (error) ${OUT}; ${DEL}`],
       ["with a stop that a break may leave", `${R} a: if (error) { if (id) break a; return; } ${DEL}`],
+      ["with a throw that a finally breaks out of", `${R} a: try { if (error) throw error; } finally { break a; } ${DEL}`],
       ["in a function whose return stops only itself", `${R} const f = () => { if (error) return; }; f(); ${DEL}`],
       ["after a local function that writes ran", `${SAVE} await save(); ${R} if (error) return; ${DEL}`],
       ["in a loop that may not run", `${R} for (const x of []) { if (error) return; } ${DEL}`],
