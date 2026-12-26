@@ -252,6 +252,16 @@ describe("runPrismaDynamicValidation", () => {
     const r = run(fakeRunner({ runApp: () => ({ ok, output: ok ? "app booted" : "next build failed" }), pentest: () => ({ ok: true, findings: [], output: "", sourcesNotRead: note }) }));
     expect(r.limitations).toContain(note);
     if (!ok) expect(r.reason).toContain("next build failed");
+    // 388-R1-1: on the run whose app booted, the WRITTEN pass carries the sentence: in the summary the M2 row names and
+    // in a "not probed" row of the scope statement. Coverage still reads as probed.
+    if (ok) {
+      expect(r.coverage).toBe("full");
+      const text = readFileSync(r.artifactPath as string, "utf8");
+      const written = JSON.parse(text) as { summary: string; findings: unknown[] };
+      expect(written.summary.endsWith(`finding(s); ${note}`)).toBe(true);
+      expect(written.findings.some((f) => JSON.stringify(f).includes("example environment files or source folders found and not read") && JSON.stringify(f).includes(note))).toBe(true);
+      expect(readFileSync(run(fakeRunner()).artifactPath as string, "utf8")).not.toContain("found and not read");
+    }
     expect(run(fakeRunner()).limitations.some((line) => line.includes("found and not read"))).toBe(false);
   });
 

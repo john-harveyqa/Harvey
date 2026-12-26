@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readNamesSafe } from "./fs-walk.js";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
-import { recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, type StandUpRunner } from "./dynamic-validate.js";
+import { environmentSourcesRow, recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { buildScopeLedger, prismaIdentityRows, prismaPathRows, type ScopeRow } from "./pentest/scope-ledger.js";
@@ -303,7 +303,7 @@ function prismaOutcome(opts: {
       ...(db.revisionRefusal ? { revisionRefusal: db.revisionRefusal } : {}),
       coverage,
       // GitLab #1675 — every Supabase-path suite this path does not run gets its own row.
-      rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows(), ...(pt.scopeRows ?? [])],
+      rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows(), ...(pt.scopeRows ?? []), ...environmentSourcesRow(pt.sourcesNotRead)],
       dataResidueProbed: false,
       driftPass: readDriftPassEvidence(artifactsDir, targetDir, Date.parse(now())),
     });
@@ -315,7 +315,8 @@ function prismaOutcome(opts: {
   if (producedEvidence) {
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
-      summary: `Prisma dynamic validation (${coverage} coverage; RLS matrix not-applicable, app-route probing is the tenancy surface); ${findings.length} finding(s)`,
+      // GitLab #2946 (388-R1-1): the pass summary is what the M2 row names, so the sentence is written into it.
+      summary: `Prisma dynamic validation (${coverage} coverage; RLS matrix not-applicable, app-route probing is the tenancy surface); ${findings.length} finding(s)${pt.sourcesNotRead ? `; ${pt.sourcesNotRead}` : ""}`,
       findings,
     });
     artifactPath = writePassArtifact(artifactsDir, artifact);
