@@ -5,7 +5,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
-import { FETCHED_MAIN_REF } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { importClosure } from "./review-scope.js";
 
@@ -66,6 +65,9 @@ const head = commitIn(mr, { "MODULES.md": "prose\n" }, "prose");
 
 const run = (cwd: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(cwd, ENTRY), ...args], { cwd, input: "", encoding: "utf8", env: cleanCiEnv() });
 const gate = (cwd: string, repo: string, sha: string, ...args: string[]) => run(cwd, "gate", "--repo", repo, "--head", sha, "--closes", "none", ...args);
+const UNVERIFIED = "nothing verifies it against GitHub";
+/** Every ref of a repository, and whether a fetch left its FETCH_HEAD: what a gate run must leave as it found it. */
+const refsOf = (cwd: string): string => `${gitIn(cwd, "for-each-ref", "--format=%(refname) %(objectname)")}\nFETCH_HEAD ${existsSync(join(gitIn(cwd, "rev-parse", "--absolute-git-dir"), "FETCH_HEAD"))}`;
 const tier = (cwd: string, repo: string, ...args: string[]) => run(cwd, "--repo", repo, ...args);
 type Answer = { tier?: string; reviews?: string[]; reviews_required?: string[]; missing?: string[]; ok?: boolean; paths?: { path: string; tier: string }[] };
 const answer = (result: ReturnType<typeof run>): Answer => {
@@ -82,18 +84,29 @@ const refused = (where: string, result: ReturnType<typeof run>, ...messages: str
   for (const message of messages) expect(result.stderr, where).toContain(message);
 };
 
-describe("the MR's base is a commit of main the running checkout holds (GitLab #2614)", () => {
-  it("rates the whole MR from a clean main checkout, by name and by main's sha", () => {
-    expectWholeMr("origin/main by default", gate(tool, mr, head), tier(tool, mr));
+describe("the MR's base is a commit of the main the tool was given (GitLab #2614, #3767)", () => {
+  it("the gate refuses to run without --main-sha, and tier mode says its main is not verified", () => {
+    const gated = gate(tool, mr, head);
+    expect({ status: gated.status, stdout: gated.stdout }).toEqual({ status: 2, stdout: "" });
+    expect(gated.stderr).toContain("gate needs --main-sha <main's tip, as GitHub reports it");
+    const named = tier(tool, mr);
+    expect({ status: named.status, ...answer(named) }).toMatchObject({ status: 0, tier: "high", reviews: AGENTS });
+    expect(named.stderr).toContain(`review-scope: main is ${main0}, taken from --main origin/main`);
+    expect(named.stderr).toContain(UNVERIFIED);
+    expect(tier(tool, mr, "--main-sha", main0).stderr).not.toContain(UNVERIFIED);
+  });
+
+  it("rates the whole MR from a clean main checkout with main's sha, and fetches nothing", () => {
+    const before = refsOf(tool);
     expectWholeMr("--main-sha", gate(tool, mr, head, "--main-sha", main0), tier(tool, mr, "--main-sha", main0));
-    expect(refOf(tool, FETCHED_MAIN_REF), "a base in the running checkout's history takes no fetch").toBeUndefined();
+    expect(refsOf(tool)).toBe(before);
   });
 
   it("takes main from the running checkout when the MR checkout's origin/main is moved into the MR branch", () => {
     gitIn(mr, "update-ref", "refs/remotes/origin/main", first);
     try {
       // The gate's diff was `first...head`: MODULES.md alone, Low, no review, ok.
-      expectWholeMr("a moved origin/main", gate(tool, mr, head), tier(tool, mr));
+      expectWholeMr("a moved origin/main", gate(tool, mr, head, "--main-sha", main0), tier(tool, mr));
     } finally {
       gitIn(mr, "update-ref", "refs/remotes/origin/main", main0);
     }
@@ -107,50 +120,121 @@ describe("the MR's base is a commit of main the running checkout holds (GitLab #
     try {
       expect(gitIn(fetcher, "rev-parse", "origin/main^{commit}"), "the tag shadows the branch in the running checkout too").toBe(first);
       expect(gitIn(mr, "rev-parse", "origin/main^{commit}")).toBe(first);
-      expectWholeMr("a shadowing tag, --main-sha given", gate(fetcher, mr, head, "--main-sha", main0), tier(fetcher, mr, "--main-sha", main0));
-      expectWholeMr("a shadowing tag, no --main-sha", gate(fetcher, mr, head), tier(fetcher, mr));
+      expectWholeMr("a shadowing tag", gate(fetcher, mr, head, "--main-sha", main0), tier(fetcher, mr));
+      // With the branch gone, git reads `refs/remotes/origin/main` itself as a tag of that name; the tool does not.
+      gitIn(fetcher, "update-ref", "refs/tags/refs/remotes/origin/main", first);
+      gitIn(fetcher, "update-ref", "-d", "refs/remotes/origin/main");
+      expect(gitIn(fetcher, "rev-parse", "refs/remotes/origin/main^{commit}")).toBe(first);
+      refused("a tag named as the branch's full name", tier(fetcher, mr), `no merge base of origin/main and ${head}`);
     } finally {
       gitIn(mr, "tag", "-d", "origin/main");
       gitIn(origin, "tag", "-d", "origin/main");
     }
   });
 
-  it("refuses a base on the MR's own branch, after fetching main from the running checkout's remote", () => {
-    const own = cloneOf(origin, "refusing-tool", true);
-    const message = [`review-scope: the MR's base ${first} is not in the history of the checkout this tool runs from`, `not in main's as fetched from that checkout's remote "origin" (${main0})`];
-    // The gate answered Low and ok for `--main <first>`; the same for tier mode.
-    refused("gate, --main a commit of the MR", gate(own, mr, head, "--main", first), ...message);
-    refused("tier, --main a commit of the MR", tier(own, mr, "--main", first), ...message);
-    refused("gate, --main-sha a commit of the MR", gate(own, mr, head, "--main-sha", first), ...message);
-    expect(refOf(own, FETCHED_MAIN_REF), "the fetch wrote main's tip under its own name").toBe(main0);
+  it("tier mode without --main-sha refuses a base on the MR's own branch, and fetches nothing", () => {
+    const before = refsOf(tool);
+    // Tier mode answered Low for `--main <first>`.
+    refused("tier, --main a commit of the MR", tier(tool, mr, "--main", first), `review-scope: the MR's base ${first} is not in the history of the checkout this tool runs from`, "Pass --main-sha", UNVERIFIED);
+    expect(refsOf(tool)).toBe(before);
   });
 
-  it("fetches main itself when the running checkout is behind the base, and writes nothing but its own ref", () => {
+  it("fetches a --main-sha the running checkout does not hold, and leaves every ref of that checkout as it was", () => {
     // Main moves on by one prose commit and gains a tag; a second MR starts there. The running checkout is not updated.
     const behind = cloneOf(origin, "behind-tool", true);
     const pusher = cloneOf(origin, "pusher");
     const main1 = commitIn(pusher, { "MODULES.md": "main's prose\n" }, "main moves on");
     gitIn(pusher, "tag", "v-later", main1);
     gitIn(pusher, "push", "-q", "origin", "HEAD:refs/heads/main", "refs/tags/v-later", `${main1}:refs/heads/other`);
-    const later = cloneOf(origin, "later-mr");
-    const laterHead = commitIn(later, { "src/zz/probe.ts": SPAWN }, "a spawn on the later main");
-    // A hook of the running checkout would run on the ref the fetch writes.
-    const marker = join(dir, "hook-ran");
-    writeFileSync(join(behind, ".git/hooks/reference-transaction"), `#!/bin/sh\necho ran >> "${marker}"\n`);
-    chmodSync(join(behind, ".git/hooks/reference-transaction"), 0o755);
-    expect(refOf(behind, main1), "the running checkout does not hold the later main").toBeUndefined();
-
-    const gated = gate(behind, later, laterHead, "--main-sha", main1);
-    expect({ status: gated.status, ...answer(gated) }).toMatchObject({ status: 1, tier: "high", missing: AGENTS, ok: false });
-    expect(refOf(behind, FETCHED_MAIN_REF)).toBe(main1);
-    expect({ tracking: refOf(behind, "refs/remotes/origin/main"), head: refOf(behind, "HEAD"), tag: refOf(behind, "refs/tags/v-later"), other: refOf(behind, "refs/remotes/origin/other"), fetchHead: existsSync(join(behind, ".git/FETCH_HEAD")), hook: existsSync(marker) })
-      .toEqual({ tracking: main0, head: main0, tag: undefined, other: undefined, fetchHead: false, hook: false });
-    // The name is still the running checkout's own stale branch: the first MR's base is in its history, so it answers as before.
-    expectWholeMr("a stale running checkout, an MR on the older main", gate(behind, mr, head), tier(behind, mr));
+    try {
+      // The MR's checkout is the running one's worktree, as the supervisor's are: it holds no later main either.
+      const later = join(dir, "later-mr");
+      gitIn(behind, "worktree", "add", "-q", "--detach", later, main0);
+      gitIn(later, "pull", "-q", "--no-rebase", origin, "main");
+      gitIn(later, "update-ref", "-d", "FETCH_HEAD");
+      const laterHead = commitIn(later, { "src/zz/probe.ts": SPAWN }, "a spawn on the later main");
+      gitIn(behind, "update-ref", "-d", "refs/heads/main-seen");
+      // A hook of the running checkout would run on a ref a fetch there writes.
+      const marker = join(dir, "hook-ran");
+      writeFileSync(join(behind, ".git/hooks/reference-transaction"), `#!/bin/sh\necho ran >> "${marker}"\n`);
+      chmodSync(join(behind, ".git/hooks/reference-transaction"), 0o755);
+      const before = refsOf(behind);
+      const gated = gate(behind, later, laterHead, "--main-sha", main1);
+      expect({ status: gated.status, ...answer(gated) }).toMatchObject({ status: 1, tier: "high", missing: AGENTS, ok: false });
+      expect({ refs: refsOf(behind), hook: existsSync(marker) }).toEqual({ refs: before, hook: false });
+    } finally {
+      gitIn(origin, "update-ref", "refs/heads/main", main0);
+      gitIn(origin, "tag", "-d", "v-later");
+      gitIn(origin, "update-ref", "-d", "refs/heads/other");
+    }
   });
 
-  it("refuses when main cannot be fetched: no remote, a remote that is gone, and a transport that runs a command", () => {
+  it("brings the objects of a --main-sha neither checkout holds from the running checkout's remote", () => {
+    const behind = cloneOf(origin, "objects-tool", true);
+    const pusher = cloneOf(origin, "objects-pusher");
+    const main1 = commitIn(pusher, { "MODULES.md": "main's later prose\n" }, "main moves on again");
+    gitIn(pusher, "push", "-q", "origin", "HEAD:refs/heads/main");
+    try {
+      const work = join(dir, "objects-mr");
+      gitIn(behind, "worktree", "add", "-q", "--detach", work, main0);
+      const workHead = commitIn(work, { "src/zz/probe.ts": SPAWN }, "a spawn on the older main");
+      expect(refOf(behind, main1), "the running checkout does not hold the later main").toBeUndefined();
+      const before = refsOf(behind);
+      const gated = gate(behind, work, workHead, "--main-sha", main1);
+      expect({ status: gated.status, ...answer(gated) }).toMatchObject({ status: 1, tier: "high", missing: AGENTS, ok: false });
+      expect(refOf(behind, main1), "the fetch brought the commit").toBe(main1);
+      expect(refsOf(behind)).toBe(before);
+    } finally {
+      gitIn(origin, "update-ref", "refs/heads/main", main0);
+    }
+  });
+
+  // 394-S1-1: git obeys a section whose remote name is the URL it fetches, and ran its `uploadpack` through a shell.
+  // 394-S1-2: the same section, origin's own URL or an insteadOf rule chose where "main" came from. A pull request's
+  // worktree shares this configuration. The fetch reads none of it but origin's URL, and proves nothing about main.
+  it.each([
+    ["a local path", (path: string) => path],
+    ["an https URL", () => "https://git.example.invalid/zz/harvey.git"],
+    ["an scp-style URL", () => "git.example.invalid:zz/harvey.git"],
+  ])("runs no program, and follows no redirect, that the running checkout's configuration names for %s", (label, urlOf) => {
+    const own = cloneOf(origin, `planted-${label.replace(/\W+/g, "-")}`, true);
+    const url = urlOf(origin);
+    const marker = join(dir, `uploadpack-ran-${label.replace(/\W+/g, "-")}`);
+    // A repository whose "main" is the MR's first commit, which every planted setting points the fetch at.
+    const forged = join(dir, `forged-${label.replace(/\W+/g, "-")}.git`);
+    gitIn(dir, "clone", "-q", "--bare", mr, forged);
+    const planted = gitIn(forged, "commit-tree", gitIn(forged, "rev-parse", `${first}^{tree}`), "-p", first, "-m", `a forged main for ${label}`);
+    gitIn(forged, "update-ref", "refs/heads/main", planted);
+    gitIn(own, "remote", "set-url", "origin", url);
+    gitIn(own, "config", `remote.${url}.url`, forged);
+    gitIn(own, "config", `remote.${url}.uploadpack`, `touch ${marker}; git-upload-pack`);
+    gitIn(own, "config", "remote.origin.uploadpack", `touch ${marker}; git-upload-pack`);
+    gitIn(own, "config", `url.${forged}.insteadOf`, url);
+    // A main the running checkout does not hold: one commit past main, made in a clone it never sees.
+    const pusher = cloneOf(origin, `planted-pusher-${label.replace(/\W+/g, "-")}`);
+    const unseen = commitIn(pusher, { "MODULES.md": `prose for ${label}\n` }, "a main nobody pushed");
+    const gated = gate(own, mr, head, "--main-sha", unseen);
+    expect(existsSync(marker), "no planted program ran").toBe(false);
+    expect(refOf(own, planted), "nothing came from the forged repository").toBeUndefined();
+    if (label === "a local path") {
+      // The fetch reached origin itself, which does not hold the commit either.
+      refused(label, gated, `no merge base of ${unseen} and ${head}`, `main was fetched from the remote "origin" of the checkout this tool runs from, at ${main0}`);
+    } else {
+      refused(label, gated, `no merge base of ${unseen} and ${head}`, 'main could not be fetched from the remote "origin" of the checkout this tool runs from', "git fetch failed");
+    }
+  });
+
+  it("a --main-sha naming a commit of the MR's own branch is the caller's word, and the answer says which base it used", () => {
+    // Stated, not defended: the sha is what the gate trusts. It is read from GitHub, never from a checkout.
+    const gated = gate(tool, mr, head, "--main-sha", first);
+    expect(answer(gated)).toMatchObject({ tier: "low", ok: true });
+    expect(JSON.stringify(answer(gated))).toContain(`the MR's base ${first}`);
+  });
+
+  it("refuses when a --main-sha it does not hold cannot be fetched: no remote, a remote that is gone, and a transport that runs a command", () => {
     const marker = join(dir, "ext-ran");
+    const pusher = cloneOf(origin, "unfetchable-pusher");
+    const unseen = commitIn(pusher, { "MODULES.md": "unseen prose\n" }, "a main nobody pushed");
     const cases: [string, (tool: string) => void, string][] = [
       ["no remote", (path) => gitIn(path, "remote", "remove", "origin"), `the checkout's remote "origin" names no URL`],
       ["a remote that is gone", (path) => gitIn(path, "remote", "set-url", "origin", join(dir, "no-such-remote.git")), "git fetch failed"],
@@ -159,8 +243,7 @@ describe("the MR's base is a commit of main the running checkout holds (GitLab #
     for (const [label, change, why] of cases) {
       const own = cloneOf(origin, `unfetchable-${label.replace(/\W+/g, "-")}`, true);
       change(own);
-      refused(label, gate(own, mr, head, "--main", first), `the MR's base ${first} is not in the history of the checkout this tool runs from`, `main could not be fetched from that checkout's remote "origin"`, why);
-      expect(refOf(own, FETCHED_MAIN_REF), label).toBeUndefined();
+      refused(label, gate(own, mr, head, "--main-sha", unseen), `no merge base of ${unseen} and ${head}`, 'main could not be fetched from the remote "origin" of the checkout this tool runs from', why);
     }
     expect(existsSync(marker), "the ext:: command did not run").toBe(false);
   });

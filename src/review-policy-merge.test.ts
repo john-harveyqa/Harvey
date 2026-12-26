@@ -223,11 +223,9 @@ describe("the gate carries verdicts across a merge of main that only re-derives 
     }
   });
 
-  it("carries nothing without --main-sha, and names the flag", () => {
-    const { status, json } = gate(merged1, all(reviewed), null);
-    expect(json.reviews.map(({ binding, carried }) => ({ binding, carried }))).toEqual(PASSES.map(() => ({ binding: "stale", carried: undefined })));
-    for (const { detail } of json.reviews) expect(detail).toContain("run the gate again with --main-sha <main's tip, as GitHub reports it>");
-    expect({ status, missing: json.missing, ok: json.ok }).toEqual({ status: 1, missing: PASSES, ok: false });
+  // GitLab #3767: the gate no longer runs without --main-sha, so there is no answer to carry a verdict into.
+  it("does not run without --main-sha, and names the flag", () => {
+    expect(() => gate(merged1, all(reviewed), null)).toThrow("gate needs --main-sha <main's tip, as GitHub reports it");
   });
 
   it("reads main from --main-sha, not from a ref the checkout under review can move", () => {

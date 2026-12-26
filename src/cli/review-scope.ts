@@ -5,7 +5,7 @@ import { registerHooks } from "node:module";
 import { posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
-import { FETCHED_MAIN_REF, fetchOriginMain, storedObjectsGit } from "../client-git.js";
+import { fetchOriginMain, storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
 import { policyMergeBinding } from "../review-policy-merge.js";
 import { batched, commitAnswer, commitReader, owedReviews, trustedBaseGit, type Checkout } from "../review-scope-rating.js";
@@ -35,10 +35,11 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     relative path to a `.json` file tracked at that exact path, or that is or lies under a symbolic link, is refused
 //     (exit 1), not followed (498-S1-1); an ignored copy on disk counts as edited. That set is then compared with the MR's
 //     base's, file for file, where the base is `git merge-base <main> <head>` in the --repo checkout; main is one
-//     commit (GitLab #2614): --main-sha when given, else --main (default origin/main) as the checkout the tool runs from
-//     names that branch, never a tag and never a ref of the --repo checkout. The base must be in the history of the
-//     running checkout's HEAD; when it is not, the tool fetches main from that checkout's remote "origin" into
-//     refs/harvey/review-gate/main and carries on, and exits 1 for a base that main does not hold either; a tsconfig absent from both is the same. A head that changes one of those files, run from its
+//     commit (GitLab #2614): --main-sha when given, which the gate requires (GitLab #3767); the tool fetches main from
+//     the running checkout's remote "origin" when that checkout does not hold the commit. Without it, in tier mode,
+//     main is --main (default origin/main) as the checkout the tool runs from names that branch, never a tag and never
+//     a ref of the --repo checkout; stderr then says main is not verified, and a base outside the running checkout's
+//     HEAD's history exits 1; a tsconfig absent from both is the same. A head that changes one of those files, run from its
 //     own checkout, or a main checkout behind the base, exits 1 naming the files (GitLab #1961). Given --main-sha <sha>,
 //     main's tip as GitHub reports it, a main checkout ahead of the base rates the MR by both rule sets, its own and the
 //     base's, and answers only when they agree on the tier, the reviews and the operator's sign-off (GitLab #2833;
@@ -53,7 +54,7 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     not proof of where the tool ran. Started from the MR's own checkout, a tsconfig `paths` entry there that hands an
 //     import to the MR's own file runs that file before any of these checks, so that run's answer, refusal or not, proves nothing.
 //
-//   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes <iid>[,<iid>]|none [--main <ref>] [--main-sha <sha>] [--repo <dir>] [--verdict <file>]...
+//   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --main-sha <sha> --closes <iid>[,<iid>]|none [--main <ref>] [--repo <dir>] [--verdict <file>]...
 //     The check before merge, and the record for the sweep ledger; run it from a clean checkout of main with
 //     --repo naming a checkout of the MR's head, as in tier mode. It computes the MR's diff itself
 //     (`git diff --text --no-ext-diff --no-textconv --unified=0 $(git merge-base <main> <head>)...<head>`)
@@ -67,7 +68,7 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     binding, not the verdicts' content, except that a `policy-merge` verdict that says `block` is listed in `blocking`
 //     and exits 1. `policy-merge` (GitLab #3495, src/review-policy-merge.ts) is a verdict carried from an earlier head
 //     across merges of main in which no file but the spawn policy was resolved by hand; its `carried` names that head and each
-//     merge crossed. The merged commits must be on the first-parent history of --main-sha; without that flag none is carried.
+//     merge crossed. The merged commits must be on the first-parent history of --main-sha.
 //     --main (default origin/main) is the base a rebase moved, and the base whose rule code the running code is
 //     compared with, as in tier mode: with --main-sha, a gate run whose two rule sets agree says so in `ruleCode`, and one whose rule sets differ exits 1 naming what each adds (GitLab #2833).
 //
@@ -185,53 +186,65 @@ function runningRuleCode(): RuleCode {
   return { files, launch, sha };
 }
 
+/** Main as the tool resolved it (GitLab #2614): `sha`, `label` (what a refusal calls it), and `given`, whether --main-sha named it. */
+type Main = { sha: string | undefined; label: string; given: boolean; fetch?: string };
+
 /**
- * GitLab #2614: main as one commit, resolved once for the diff the tool rates, the rebase binding and the carry rule. It
- * is --main-sha when given, else --main: a full sha as written, a name as the branch the checkout this tool runs from
- * holds under refs/remotes/ or refs/heads/ (`HEAD`, and a name starting `refs/`, are read as written). No ref of the checkout under
- * review is read, and no tag: git resolves a tag named `origin/main` before the remote-tracking branch, and an ordinary
- * fetch brings one in, which made the base a commit of the MR's own branch and a High MR Low. `label` is what a refusal calls it.
+ * GitLab #2614: main as one commit, resolved once for the diff the tool rates, the rebase binding and the carry rule.
+ * It is --main-sha when given, the only form the gate takes (operator ruling 2026-12-26, GitLab #3767). Else, in tier
+ * mode and history, it is --main: a full sha as written, a name as the branch the checkout this tool runs from holds
+ * under refs/remotes/ or refs/heads/ (`HEAD`, and a name starting `refs/`, are read as written), and that ref's full
+ * name must be the one asked for, so no tag is read: git resolves a tag named `origin/main` before the remote-tracking
+ * branch, and a tag named `refs/remotes/origin/main` where that branch is absent, and an ordinary fetch brings a tag in,
+ * which made the base a commit of the MR's own branch and a High MR Low. No ref of the checkout under review is read.
+ *
+ * A --main-sha the running checkout does not hold is fetched (operator ruling 2026-12-07; fetchOriginMain, which says
+ * what of this checkout's configuration it reads). The fetch only brings objects: the commit trusted is the one given.
  */
-function mainCommit(main: string): { sha: string | undefined; label: string } {
+function mainCommit(main: string): Main {
   const given = mainShaArg();
-  if (given !== undefined) return { sha: given, label: given };
-  if (OBJECT_ID.test(main)) return { sha: main, label: main };
+  if (given !== undefined) {
+    if (git(["cat-file", "-e", `${given}^{commit}`]) !== undefined) return { sha: given, label: given, given: true };
+    try {
+      const tip = fetchOriginMain(ROOT);
+      return { sha: given, label: given, given: true, fetch: `main was fetched from the remote "origin" of the checkout this tool runs from, at ${tip}` };
+    } catch (error) {
+      return { sha: given, label: given, given: true, fetch: `main could not be fetched from the remote "origin" of the checkout this tool runs from: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+  if (OBJECT_ID.test(main)) return { sha: main, label: main, given: false };
   const names = main === "HEAD" || main.startsWith("refs/") ? [main] : [`refs/remotes/${main}`, `refs/heads/${main}`];
   for (const name of names) {
+    if (name !== "HEAD" && git(["rev-parse", "--symbolic-full-name", "--verify", "--quiet", name])?.trim() !== name) continue;
     const sha = git(["rev-parse", "--verify", "--quiet", `${name}^{commit}`])?.trim();
-    if (sha) return { sha, label: main };
+    if (sha) return { sha, label: main, given: false };
   }
-  return { sha: undefined, label: main };
+  return { sha: undefined, label: main, given: false };
 }
 
 /**
  * The MR's base: `git merge-base <main's commit> <head>`, asked of the checkout this tool runs from when it holds both
  * commits (as a worktree beside the MR's does), else of the --repo checkout. A shallow clone or an unfetched main has none.
  */
-function mergeBase(repoGit: Git, main: { sha: string | undefined; label: string }, head: string, repoRoot: string): string {
+function mergeBase(repoGit: Git, main: Main, head: string, repoRoot: string): string {
   const base = main.sha === undefined ? undefined : (git(["merge-base", main.sha, head]) ?? repoGit(["merge-base", main.sha, head]))?.trim();
-  if (!base) throw new Error(`review-scope: no merge base of ${main.label} and ${head} in ${repoRoot} (${main.label} not fetched, or a shallow clone); fetch it and run again`);
+  if (!base) throw new Error(`review-scope: no merge base of ${main.label} and ${head} in ${repoRoot} (${main.label} not fetched, or a shallow clone); fetch it and run again${main.fetch ? ` (${main.fetch})` : ""}`);
   return base;
 }
 
 /**
- * GitLab #2614: the MR's base must be a commit of the history the checkout this tool runs from holds, asked of that
- * checkout's own git: its HEAD's, or else (operator ruling 2026-12-07) main's as this fetches it from that checkout's
- * own remote (fetchOriginMain: one fixed ref, into a name nothing else reads). A base in neither is refused: a base on
- * the MR's own branch leaves the commits before it out of the diff. Returns the refusal, for the caller to throw once
- * the MR is rated: the fetch comes first, so the rating reads the base from this checkout (trustedBaseGit), and the
- * rating's own refusals (a checkout behind a base whose rule code differs) keep their reasons.
+ * GitLab #2614: without --main-sha (tier mode only) main is a ref of the checkout this tool runs from, which nothing
+ * verifies: a worktree of the same repository shares it. The base must then at least be a commit of that checkout's
+ * HEAD's history, asked of its own git, so a base on the MR's own branch, which leaves the commits before it out of the
+ * diff, is refused from a main checkout; `said` is printed beside every such answer. With --main-sha the base is an
+ * ancestor of the commit given, which is what makes it main's. Returns the refusal, for the caller to throw once the MR
+ * is rated, so the rating's own refusals (a checkout behind a base whose rule code differs) keep their reasons.
  */
-function ownBaseRefusal(base: string): Error | undefined {
+function ownBaseRefusal(base: string, main: Main): Error | undefined {
+  if (main.given) return undefined;
+  console.error(`review-scope: main is ${main.sha}, taken from --main ${main.label} as the checkout this tool runs from (${HERE.root}) reads it; nothing verifies it against GitHub. Pass --main-sha <main's tip as GitHub reports it> for an answer that does not rest on this checkout's refs.`);
   if (git(["merge-base", "--is-ancestor", base, "HEAD"]) !== undefined) return undefined;
-  const refused = (why: string): Error => new Error(`review-scope: the MR's base ${base} is not in the history of the checkout this tool runs from (${HERE.root}), and ${why}. The base must be a commit of main: check --main and --main-sha, or update this checkout to main and run again.`);
-  try {
-    fetchOriginMain(ROOT);
-  } catch (error) {
-    return refused(`main could not be fetched from that checkout's remote "origin" (${error instanceof Error ? error.message : String(error)})`);
-  }
-  const tip = git(["rev-parse", "--verify", "--quiet", `${FETCHED_MAIN_REF}^{commit}`])?.trim();
-  return !tip || git(["merge-base", "--is-ancestor", base, tip]) === undefined ? refused(`not in main's as fetched from that checkout's remote "origin" (${tip ?? "no commit"})`) : undefined;
+  return new Error(`review-scope: the MR's base ${base} is not in the history of the checkout this tool runs from (${HERE.root}), so it is not known to be a commit of main. Pass --main-sha <main's tip as GitHub reports it>, or update this checkout to main and run again.`);
 }
 
 /**
@@ -549,7 +562,8 @@ async function checkoutAnswer(piped: string) {
   if (!head) throw new Error("review-scope: this checkout has no readable HEAD commit to read the tier inputs from");
   const mainName = arg("--main") ?? "origin/main";
   if (!REF.test(mainName)) usage(`--main is not a ref name: "${mainName}"`);
-  const base = mergeBase(repoGit, mainCommit(mainName), head, root);
+  const main = mainCommit(mainName);
+  const base = mergeBase(repoGit, main, head, root);
   // 495-R3-3: with nothing piped, the diff is the gate's own, read through the same runner, so no setting of the checkout
   // under review shapes it; a piped diff is the caller's git's, and its file list is taken as given.
   const diff = piped.trim() ? piped : repoGit([...DIFF, `${base}...${head}`]);
@@ -558,7 +572,7 @@ async function checkoutAnswer(piped: string) {
   const files = parseUnifiedDiff(diff);
   const notHead = files.filter((file) => file.postImage && !file.symlink && !(repoGit(["rev-parse", "--verify", `${head}:${file.path}`])?.trim() ?? "").startsWith(file.postImage)).map((file) => file.path);
   if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
-  const notOwn = ownBaseRefusal(base);
+  const notOwn = ownBaseRefusal(base, main);
   const { answer, ruleCode } = await ratedAnswer(diff, { gitFn: repoGit, root }, base, head, code, undefined, mainShaArg());
   if (notOwn) throw notOwn;
   return { ...answer, ruleCode };
@@ -587,6 +601,9 @@ async function gate() {
   const closesArg = arg("--closes") ?? usage("gate needs --closes <iid>[,<iid>...] or --closes none (does this MR close an issue?)");
   if (closesArg !== "none" && !/^[1-9]\d*(?:,[1-9]\d*)*$/.test(closesArg)) usage(`--closes must be none or comma-separated issue iids, not "${closesArg}"`);
   const closes = closesArg === "none" ? [] : closesArg.split(",").map(Number);
+  // Operator ruling 2026-12-26 (GitLab #3767): without it main would be a ref of this checkout, which a worktree of the
+  // same repository shares and can move, and the gate would answer for the narrowed diff.
+  if (mainShaArg() === undefined) usage("gate needs --main-sha <main's tip, as GitHub reports it: gh api repos/<owner>/<repo>/commits/main --jq .sha>");
   const { repoGit, root, code } = repositoryGit();
   const checkout = repoGit(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (checkout !== head) throw new Error(`review-scope: this checkout is at ${checkout ?? "an unreadable HEAD"}, not --head ${head}`);
@@ -605,7 +622,7 @@ async function gate() {
   // file is the head's; the rule data is read from the base, main and the head, and the highest answer kept (GitLab #2609).
   // Operator ruling on GitLab #1921: the acceptance verifier runs on every MR that closes an issue, whatever its tier
   // (owedReviews, in the rating module, so that a base's mapping is compared too: GitLab #2837).
-  const notOwn = ownBaseRefusal(base);
+  const notOwn = ownBaseRefusal(base, main);
   const { answer: result, ruleCode } = await ratedAnswer(diff, { gitFn: repoGit, root }, base, head, code, closes, mainShaArg());
   if (notOwn) throw notOwn;
   // GitLab #3495: every verdict, the operator's too, is carried by the one rule, computed once per reviewed head.

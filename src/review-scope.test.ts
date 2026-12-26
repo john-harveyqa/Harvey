@@ -3202,7 +3202,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   };
   const gate = (sha: string, input = "", ...files: string[]) => {
     git("checkout", "-q", "--detach", sha);
-    return cli(input, "gate", "--repo", repo, "--head", sha, "--main", base, "--closes", closes, ...files.flatMap((f) => ["--verdict", f]));
+    return cli(input, "gate", "--repo", repo, "--head", sha, "--main", base, "--main-sha", base, "--closes", closes, ...files.flatMap((f) => ["--verdict", f]));
   };
   let closes = "none";
   const record = (run: ReturnType<typeof gate>) => JSON.parse(run.stdout) as { tier: string; reviews_required: string[]; missing: string[]; ok: boolean; paths: { path: string; reason: string }[]; reviews: { pass: string; binding: string }[] };
@@ -3273,7 +3273,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     expect(none.status, none.stderr).toBe(0);
     expect(record(none)).toMatchObject({ tier: "low", reviews_required: [], ok: true });
     git("checkout", "-q", "--detach", low);
-    const forgotten = cli("", "gate", "--repo", repo, "--head", low, "--main", base);
+    const forgotten = cli("", "gate", "--repo", repo, "--head", low, "--main", base, "--main-sha", base);
     expect(forgotten.status).toBe(2);
     expect(forgotten.stderr).toContain("gate needs --closes");
   });
@@ -3287,7 +3287,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     try {
       git("checkout", "-q", "--detach", named);
       writeFileSync(policy, committed.replaceAll('"src/lighthouse.ts"', '"src/not-lighthouse.ts"'));
-      const run = cli("", "gate", "--repo", repo, "--head", named, "--main", base, "--closes", "none");
+      const run = cli("", "gate", "--repo", repo, "--head", named, "--main", base, "--main-sha", base, "--closes", "none");
       expect(run.status).toBe(1);
       expect(record(run)).toMatchObject({ tier: "high", paths: [{ path: "src/lighthouse.ts", tier: "high", reason: "security pass: an input of an audited child-process policy row" }] });
     } finally {
@@ -3345,7 +3345,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     git("add", ".");
     git("commit", "-q", "-m", "drop the protection");
     const dropped = git("rev-parse", "HEAD");
-    const gated = cli("", "gate", "--repo", repo, "--head", dropped, "--main", withGuard, "--closes", "none");
+    const gated = cli("", "gate", "--repo", repo, "--head", dropped, "--main", withGuard, "--main-sha", withGuard, "--closes", "none");
     expect(gated.status).toBe(1);
     expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", reviews_required: ["defect", "security", "acceptance"], securityPass: true, paths: [{ path, tier: "high", reason: expect.stringContaining("security pass: changes a ") }], matches: [{ path, reason }] });
     const tier = cli(`${git("diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${withGuard}...${dropped}`)}\n`, "--repo", repo, "--main", withGuard);
@@ -3358,7 +3358,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     mkdirSync(nested, { recursive: true });
     try {
       git("checkout", "-q", "--detach", high);
-      const run = cli("", "gate", "--repo", nested, "--head", high, "--main", base, "--closes", "none", ...["defect", "security", "acceptance"].flatMap((pass) => ["--verdict", verdict(pass, high)]));
+      const run = cli("", "gate", "--repo", nested, "--head", high, "--main", base, "--main-sha", base, "--closes", "none", ...["defect", "security", "acceptance"].flatMap((pass) => ["--verdict", verdict(pass, high)]));
       expect(run.status).toBe(1);
       expect(run.stdout).toBe("");
       expect(run.stderr).toContain("is not the top of its repository");
@@ -3414,7 +3414,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
 
   it("refuses to gate a checkout that is not --head, and a flag the mode does not read", () => {
     git("checkout", "-q", "--detach", low);
-    const run = cli("", "gate", "--repo", repo, "--head", high, "--main", base, "--closes", "none");
+    const run = cli("", "gate", "--repo", repo, "--head", high, "--main", base, "--main-sha", base, "--closes", "none");
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("this checkout is at");
     expect(cli("", "--head", high).status).toBe(2);
@@ -3490,7 +3490,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
   const base = gitIn(tool, "rev-parse", "HEAD~1");
   const run = (cwd: string, input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(cwd, ENTRY), ...args], { cwd, input, encoding: "utf8", env: cleanCiEnv() });
   const tier = (...args: string[]) => run(tool, diff, "--main", base, ...args);
-  const gate = (...args: string[]) => run(tool, "", "gate", "--head", head, "--main", base, "--closes", "none", ...args);
+  const gate = (...args: string[]) => run(tool, "", "gate", "--head", head, "--main", base, "--main-sha", base, "--closes", "none", ...args);
   const edit = (path: string, change: (text: string) => string): (() => void) => {
     const before = readFileSync(join(tool, path), "utf8");
     writeFileSync(join(tool, path), change(before));
@@ -3692,7 +3692,8 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       committed.set(name, mr);
       return mr;
     };
-    const gateOf = (cwd: string, mr: { sha: string }, main: string, ...args: string[]) => run(cwd, "", "gate", ...args, "--head", mr.sha, "--main", main, "--closes", "none");
+    // The gate takes main from --main-sha (GitLab #3767); a row that names another tip passes its own.
+    const gateOf = (cwd: string, mr: { sha: string }, main: string, ...args: string[]) => run(cwd, "", "gate", ...args, ...(args.includes("--main-sha") ? [] : ["--main-sha", main]), "--head", mr.sha, "--main", main, "--closes", "none");
     const refused = (where: string, result: ReturnType<typeof run>, message: string): void => {
       expect({ where, status: result.status, stdout: result.stdout }).toEqual({ where, status: 1, stdout: "" });
       expect(result.stderr, where).toContain(message);

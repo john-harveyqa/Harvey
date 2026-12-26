@@ -640,8 +640,6 @@ export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "
   };
 }
 
-/** Where fetchOriginMain leaves main's tip: outside refs/heads, refs/tags and refs/remotes, so no short name resolves to it. */
-export const FETCHED_MAIN_REF = "refs/harvey/review-gate/main";
 /** What the fetch needs to reach a remote, beside the launcher's own environment: the ssh agent, the proxies and the certificate stores. No credential helper and no global configuration. */
 const FETCH_TRANSPORT = ["SSH_AUTH_SOCK", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR"] as const;
 /** Ranked after the launcher's overrides, which refuse every transport and ssh itself: https, ssh without a prompt, and a local path, and nothing a fetch does beside the one ref. */
@@ -653,42 +651,62 @@ const FETCH_CONFIG: readonly (readonly [string, string])[] = [
   ["credential.interactive", "false"],
   ["fetch.recurseSubmodules", "false"],
   ["fetch.writeCommitGraph", "false"],
-  ["fetch.prune", "false"],
-  ["fetch.pruneTags", "false"],
 ];
 const FETCH_TIMEOUT_MS = 120_000;
 
 /**
  * GitLab #2614 (operator ruling 2026-12-07): fetch `refs/heads/main` from the one URL the remote "origin" of `repo`
- * names into FETCHED_MAIN_REF, for the review gate, where `repo` is the checkout the gate runs from, never the one under
- * review. The refspec is fixed and the remote is named by its URL, so no tag, no other ref and no remote-tracking branch
- * is written, and no `remote.origin.*` setting but the URL (and the repository's `url.*.insteadOf`) is read. It runs
- * under storedObjectsGit's environment (no hook, no credential helper, no prompt, no global configuration) with https,
- * ssh in batch mode and a local path as the only transports, and stops after FETCH_TIMEOUT_MS. Throws when the remote
- * names no single URL or the fetch fails, with git's reason summarised as every launcher error is; the caller then has
- * no fetched main and must refuse.
+ * names, for the review gate, where `repo` is the checkout the gate runs from, never the one under review. Returns the
+ * commit fetched; its objects are then in `repo`'s object store, and nothing else of `repo` changes.
+ *
+ * 394-S1-1: git obeys a configuration section whose remote NAME is the URL it is given (its own `url`, and an
+ * `uploadpack` program it starts through a shell), and a pull request's worktree shares `repo`'s configuration. So the
+ * fetch runs in an empty bare repository made here and removed before this returns, which has no configuration, hook or
+ * remote of its own and writes its objects to `repo`'s object directory (GIT_OBJECT_DIRECTORY); the one ref it writes
+ * is that repository's. Of `repo`'s configuration only the value of `remote.origin.url` is read, as data: no
+ * `url.*.insteadOf` rule, no `remote.*` setting and no credential helper of `repo` applies, and the remote's program is
+ * named on the command line. A path that is not absolute is read from `repo`. The environment is storedObjectsGit's
+ * (no hook, no prompt, no global configuration) with https, ssh in batch mode and a local path as the only transports,
+ * and the fetch stops after FETCH_TIMEOUT_MS. 394-S1-2: that URL is still the shared configuration's, so what is
+ * fetched proves nothing about main; the caller holds a commit it was given (--main-sha) and uses this only to get its
+ * objects. Throws when the remote names no single URL or the fetch fails, with git's reason summarised as every launcher
+ * error is.
  */
-export function fetchOriginMain(repo: string): void {
+export function fetchOriginMain(repo: string): string {
   const root = resolve(repo);
-  const env = storedObjectsEnv(repositoryEnv(root, GATE_NAMED_KEYS));
+  const operator = operatorGit();
+  if (operator.refusal) throw new Error(operator.refusal);
   let urls: string[] = [];
   try {
-    urls = run(["-C", root, "config", "--null", "--get-all", "remote.origin.url"], env).split("\0").filter(Boolean);
+    urls = run(["-C", root, "config", "--null", "--get-all", "remote.origin.url"], gitEnv(operator, [], true)).split("\0").filter(Boolean);
   } catch (error) {
     if ((error as { status?: number }).status !== 1) throw error;
   }
   if (urls.length !== 1 || urls[0]!.startsWith("-")) throw new Error(`client-git: the checkout's remote "origin" names ${urls.length === 0 ? "no" : urls.length === 1 ? "an option, not a" : "more than one"} URL, so there is no one place to fetch main from`);
-  for (const name of FETCH_TRANSPORT) {
-    const value = process.env[name];
-    if (value) env[name] = value;
+  const url = /^[A-Za-z][A-Za-z0-9+.-]*:|^[^/]*:/.test(urls[0]!) || isAbsolute(urls[0]!) ? urls[0]! : resolve(root, urls[0]!);
+  const objects = storedObjectsGit(root)(["rev-parse", "--path-format=absolute", "--git-path", "objects"])?.replace(/\n$/, "");
+  if (!objects || !isAbsolute(objects) || objects.includes("\n")) throw new Error("client-git: the checkout's object store was not found");
+  const scratch = mkdtempSync(join(tmpdir(), "harvey-fetch-"));
+  try {
+    run(["init", "--quiet", "--bare", "--template=", "--object-format=sha1", scratch], gitEnv(operator, [], false));
+    const env: Record<string, string> = { ...storedObjectsEnv(gitEnv(operator, [], false)), GIT_OBJECT_DIRECTORY: objects };
+    for (const name of FETCH_TRANSPORT) {
+      const value = process.env[name];
+      if (value) env[name] = value;
+    }
+    const start = Number(env.GIT_CONFIG_COUNT);
+    FETCH_CONFIG.forEach(([key, value], offset) => {
+      env[`GIT_CONFIG_KEY_${start + offset}`] = key;
+      env[`GIT_CONFIG_VALUE_${start + offset}`] = value;
+    });
+    env.GIT_CONFIG_COUNT = String(start + FETCH_CONFIG.length);
+    run(["--no-pager", "-C", scratch, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--upload-pack", "git-upload-pack", url, "+refs/heads/main:refs/harvey/main"], env, { timeout: FETCH_TIMEOUT_MS });
+    const tip = run(["--no-pager", "-C", scratch, "rev-parse", "--verify", "--quiet", "refs/harvey/main^{commit}"], env).trim();
+    if (!/^[0-9a-f]{40}$/.test(tip)) throw new Error("client-git: the fetch of main left no commit");
+    return tip;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-  const start = Number(env.GIT_CONFIG_COUNT);
-  FETCH_CONFIG.forEach(([key, value], offset) => {
-    env[`GIT_CONFIG_KEY_${start + offset}`] = key;
-    env[`GIT_CONFIG_VALUE_${start + offset}`] = value;
-  });
-  env.GIT_CONFIG_COUNT = String(start + FETCH_CONFIG.length);
-  run(["--no-pager", "-C", root, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", urls[0]!, `+refs/heads/main:${FETCHED_MAIN_REF}`], env, { timeout: FETCH_TIMEOUT_MS });
 }
 
 /**
