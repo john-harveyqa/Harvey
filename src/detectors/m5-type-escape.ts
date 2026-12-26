@@ -4,6 +4,7 @@ import type { PathScopedClass } from "../scan/path-scope.js";
 import { redactedSourceLine, redactedSourceText } from "../scan/evidence-label.js";
 import { loc, parse, type SourceInput } from "./common.js";
 import { inWalkOrder, isGeneratedSource, NON_PRODUCT, SOURCE_FILE } from "./load-sources.js";
+import { sourceComments } from "./source-comments.js";
 
 type EscapeKind = "as-any" | "double-assertion" | "unexplained-ts-ignore";
 
@@ -120,30 +121,20 @@ function assertionRows(sf: ts.SourceFile): EscapeRow[] {
 
 function ignoredDirectiveRows(sf: ts.SourceFile): EscapeRow[] {
   const rows: EscapeRow[] = [];
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, sf.text);
-  let token = scanner.scan();
-  while (token !== ts.SyntaxKind.EndOfFileToken) {
-    if (token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia) {
-      const comment = scanner.getTokenText();
-      const directive = /@ts-ignore\b([^\r\n]*)/.exec(comment);
-      if (directive) {
-        const suffix = directive[1]?.trim() ?? "";
-        const explained = /^(?:--|—|:)\s*\S.{7,}$/.test(suffix);
-        if (!explained) {
-          const start = scanner.getTokenStart();
-          const line = sf.getLineAndCharacterOfPosition(start).line;
-          const suppressed = redactedSourceLine(sf, line + 1, 120);
-          rows.push({
-            kind: "unexplained-ts-ignore",
-            node: sf,
-            position: start,
-            expression: suppressed || "the following line",
-            detail: "the directive has no `-- reason`, `: reason`, or em-dash rationale",
-          });
-        }
-      }
-    }
-    token = scanner.scan();
+  for (const comment of sourceComments(sf)) {
+    const directive = /@ts-ignore\b([^\r\n]*)/.exec(comment.text);
+    if (!directive) continue;
+    const suffix = directive[1]?.trim() ?? "";
+    if (/^(?:--|—|:)\s*\S.{7,}$/.test(suffix)) continue;
+    const line = sf.getLineAndCharacterOfPosition(comment.pos).line;
+    const suppressed = redactedSourceLine(sf, line + 1, 120);
+    rows.push({
+      kind: "unexplained-ts-ignore",
+      node: sf,
+      position: comment.pos,
+      expression: suppressed || "the following line",
+      detail: "the directive has no `-- reason`, `: reason`, or em-dash rationale",
+    });
   }
   return rows;
 }

@@ -2,8 +2,8 @@ import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { CLONE_FILE_LIMIT, cloneEvidence, quoteClones, quoteCodeClone, readCodeClone, type CloneSource } from "./clone-evidence.js";
+import { describe, expect, it, vi } from "vitest";
+import { CLONE_FILE_LIMIT, cloneEvidence, quoteClones, quoteCodeClone, readCodeClone, type CloneSource, type CredentialFileReadings } from "./clone-evidence.js";
 import { credentialFileName, credentialName, credentialPathName } from "./credential-name.js";
 import { jscpdToFindings } from "./quality-scan.js";
 
@@ -2740,5 +2740,109 @@ describe("(z) a try or do chain that names a credential in its block hides its c
     expect(evidence).not.toContain("'one'");
     expect(evidence).toContain("'KEPT'");
     expect(evidence).not.toContain(V);
+  });
+});
+
+describe("(u) a credential file's value inside a longer literal (GitLab #3601)", () => {
+  /** quoteClones over one two-file clone per copy, with the values in a gitignored `.env`: which quotes are hidden, and the steps. */
+  const hiddenWith = (values: readonly string[], copies: readonly string[]): { hidden: boolean[]; steps: number } => {
+    const files = new Map([[".env", values.map((value, i) => `V${i}='${value}'`).join("\n")]]);
+    const clones = copies.map((copy, i) => {
+      const placed = cloneIn("typescript", "ts", `const one${i} = "${copy}";`, [""], [""], undefined, [`c${i}/a.ts`, `c${i}/b.ts`]);
+      for (const [name, text] of placed.files) files.set(name, text);
+      return placed.duplicate;
+    });
+    const meter = { steps: 0 };
+    const quotes = quoteClones(clones, reading(files), meter, [], [".env"]);
+    return { hidden: quotes.map((quote) => quote!.text!.includes("[REDACTED]")), steps: meter.steps };
+  };
+
+  // The search takes one candidate a place from the sorted values, so the rows are values that start with, hold and overlap each other,
+  // several copies in one run, checked against looking for every value in every copy.
+  it("finds a value wherever a plain search of every value finds one, with values that start with or overlap each other", () => {
+    let seed = 3601;
+    const pick = (below: number): number => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >> 8) % below; };
+    const word = (length: number): string => Array.from({ length }, () => "abC-"[pick(4)]).join("");
+    let hits = 0, misses = 0;
+    for (let round = 0; round < 60; round++) {
+      const values = Array.from({ length: 1 + pick(30) }, () => word(8 + pick(3)));
+      values.push(...values.slice(0, 3).map((value) => `${value}${word(3)}`), ...values.slice(0, 2).map((value) => `${value}${word(80)}`));
+      const copies = Array.from({ length: 10 }, (_, i) => i % 3 === 0 ? `${word(pick(9))}${values[pick(values.length)]}${word(pick(9))}` : word(20 + pick(60)));
+      const expected = copies.map((copy) => values.some((value) => copy.toLowerCase().includes(value.toLowerCase())));
+      expect(hiddenWith(values, copies).hidden).toEqual(expected);
+      for (const one of expected) if (one) hits++; else misses++;
+    }
+    expect(Math.min(hits, misses)).toBeGreaterThan(100);
+  });
+
+  it("finds a value over 64 characters by its first 64", () => {
+    const value = `${"k7".repeat(40)}END`;
+    expect(hiddenWith([value], [`a ${value} b`, `a ${value.slice(0, 64)}`, `a ${value.slice(0, 63)}`]).hidden).toEqual([true, true, false]);
+  });
+
+  // A skipped file is read twice, and the second reading gives the values looked for inside longer text. JSON.stringify is
+  // what only that reading calls on a value, inside the parser's `try`, so throwing there fails it and not the first.
+  it.each([
+    ["s.yml", "token: Zq81madeUpValue\n"],
+    ["s.json", `{"token": "Zq81madeUpValue"}`],
+  ])("hides every literal when only the second reading of a skipped %s fails (GitLab #3734)", (name, content) => {
+    const value = "Zq81madeUpValue";
+    const run = (fail: boolean, skipped: readonly string[]) => {
+      const clones = [`https://u:${value}@host`, "plain words"].map((copy, i) => cloneIn("typescript", "ts", `const one${i} = "${copy}";`, [""], [""], undefined, [`c${i}/a.ts`, `c${i}/b.ts`]));
+      const files = new Map([[name, content], ["ok.yml", "token: otherMadeUpValue\n"], ...clones.flatMap((clone) => [...clone.files])]);
+      const readings: CredentialFileReadings = { read: [], unread: [], otherFormat: [], noValue: [], cloneFiles: [] };
+      const real = JSON.stringify;
+      let failed = 0;
+      const spy = vi.spyOn(JSON, "stringify").mockImplementation(((given: unknown) => {
+        if (fail && given === value) { failed++; throw new RangeError("Maximum call stack size exceeded"); }
+        return real(given);
+      }) as typeof JSON.stringify);
+      try {
+        const quotes = quoteClones(clones.map((clone) => clone.duplicate), reading(files), undefined, skipped, [], undefined, readings);
+        return { texts: quotes.map((quote) => quote!.text), readings, failed };
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    for (const skipped of [[name, "ok.yml"], ["ok.yml", name]]) {
+      const whole = run(false, skipped);
+      expect(whole.texts).toEqual([`const one0 = [REDACTED];`, `const one1 = "plain words";`]);
+      expect(whole.readings.unread).toEqual([]);
+      const broken = run(true, skipped);
+      expect(broken.failed).toBe(1);
+      expect(broken.texts).toEqual([`const one0 = [REDACTED];`, `const one1 = [REDACTED];`]);
+      expect(broken.readings.unread).toEqual([{ name, why: "not-parsed" }]);
+      expect(broken.readings.read).toEqual(["ok.yml"]);
+    }
+  });
+
+  // A skipped file's values are held to the ownership rule too, so its keys are walked as a gitignored file's are.
+  it.each(["skipped", "gitignored"])("judges each key around a %s YAML file's values once, however deep they are (GitLab #3596)", (how) => {
+    const steps = (depth: number, count: number): number => {
+      const yaml = `${"{a: ".repeat(depth)}{token: [${"zq, ".repeat(count)}zq], b: [${"kw, ".repeat(count)}kw]}${"}".repeat(depth)}`;
+      const { duplicate, files } = cloneIn("typescript", "ts", `const one = "a zq b"; const two = "a kw b";`, [""]);
+      files.set("s.yml", yaml);
+      const meter = { steps: 0 };
+      const [quote] = quoteClones([duplicate], reading(files), meter, how === "skipped" ? ["s.yml"] : [], how === "skipped" ? [] : ["s.yml"]);
+      expect(quote!.text).toBe(`const one = [REDACTED]; const two = [REDACTED];`);
+      return meter.steps;
+    };
+    // Ten times as deep adds the steps of the added levels, not of every scalar at each of them.
+    expect(steps(300, 2000) - steps(30, 2000)).toBeLessThan(270 * 40);
+  });
+
+  it("grows in step with the copy, and by no more than a search step a place when the values double", () => {
+    // Every place of the copy starts like every value, the shape that costs the most.
+    const values = (count: number): string[] => Array.from({ length: count }, (_, i) => `aaaaaaaaaa${String(i).padStart(6, "0")}`);
+    const steps = (count: number, length: number): number => {
+      const { hidden, steps } = hiddenWith(values(count), ["a".repeat(length)]);
+      expect(hidden).toEqual([false]);
+      return steps;
+    };
+    const none = steps(1, 40_000), small = steps(1000, 40_000);
+    expect(steps(1000, 80_000)).toBeLessThanOrEqual(2 * small);
+    // Two copies of 40,000 places each, and the reading of 1,000 more values.
+    expect(steps(2000, 40_000) - small).toBeLessThanOrEqual(2 * 40_000 + 40 * 1000);
+    expect(small - none).toBeLessThanOrEqual(11 * 2 * 40_000 + 40 * 1000);
   });
 });

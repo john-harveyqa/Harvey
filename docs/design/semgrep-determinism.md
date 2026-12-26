@@ -126,9 +126,10 @@ artifact, and a same-key rerun executes again.
 Fixpoint telemetry is no longer folded into `SEM-ERR-00`; that finding reports the exact retained
 `errors[]` and `paths.skipped` populations. Each affected family instead emits one stable repo-wide
 `SEM-TAINT-NA-<family>` coverage finding whose taxonomy is explicitly `not assessed`. It names the
-family, exact loaded candidate taint-rule IDs, and examined scope, and explains that emitted findings
-remain valid while the absence of additional taint matches is not clearance. This is disclosure,
-not suppression: ordinary findings are preserved and each NotAssessed row is produced and delivered
+family, exact loaded candidate taint-rule IDs, and examined scope (stated as not established for a
+single-execution family of the shared `runSemgrep` command whose own file list is incomplete or
+empty), and explains that emitted findings remain valid while the absence of additional taint matches
+is not clearance. This is disclosure, not suppression: ordinary findings are preserved and each NotAssessed row is produced and delivered
 through the conservation ledger.
 
 The successful execution-plan and family-cache schema is 8; diagnostic evidence is schema 4 and the
