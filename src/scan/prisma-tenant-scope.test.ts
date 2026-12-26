@@ -668,6 +668,8 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
     const rows = (all: Record<string, [string, string?, string?, string?]>) => Object.fromEntries(Object.entries(all).flatMap(([name, a]) => Object.entries(spelled(...a)).map(([how, files]) => [`${name}, ${how}`, files])));
     const find = (args: string) => `const m = await ctx.prisma.member.findFirst(${args});`;
     const GOOD = find(`{ where: { ${KEY}, userId: ${ME} } }`);
+    const OPTIONAL = find(`{ where: { ${KEY}, userId: ctx.session?.user?.id } }`);
+    const DRIZZLE = 'import { and, eq, or } from "drizzle-orm";\n';
     const reports = rows({
       "the caller under OR": [find(`{ where: { ${KEY}, OR: [{ userId: ${ME} }, { public: true }] } }`)],
       "the caller's membership under OR": [`const m = await ctx.prisma.project.findFirst({ where: { id: input.projectId, OR: [{ public: true }, { members: { some: { userId: ${ME} } } }] } });`],
@@ -730,18 +732,54 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "an and() of its own": [`const and = (...all) => or(...all); const m = await db.query.member.findFirst({ where: and(eq(member.projectId, input.projectId), eq(member.userId, ${ME})) });`],
       "an eq() of its own": [`function eq() { return true; } const m = await db.query.member.findFirst({ where: and(eq(member.projectId, input.projectId), eq(member.userId, ${ME})) });`],
       "or() taken as and": [`const m = await db.query.member.findFirst({ where: (t, { eq, or: and }) => and(eq(t.projectId, input.projectId), eq(t.userId, ${ME})) });`],
+      // 374-S3-2: undefined for a signed-out caller, and Prisma drops an undefined filter.
+      "an optional id": [OPTIONAL],
+      "an optional id of the user": [find(`{ where: { ${KEY}, userId: ctx.user?.id } }`)],
+      "an optional id, through a const": [`const userId = ctx.session?.user?.id; ${find(`{ where: { ${KEY}, userId } }`)}`],
+      "an optional id of a destructured user": [`const { user } = ctx.session; ${find(`{ where: { ${KEY}, userId: user?.id } }`)}`],
+      "an optional id in a count": [`const m = await ctx.prisma.member.count({ where: { ${KEY}, userId: ctx.session?.user?.id } });`],
+      "an optional id in a relation filter": [`const m = await ctx.prisma.project.findFirst({ where: { id: input.projectId, members: { some: { userId: ctx.session?.user?.id } } } });`],
+      "a user id that may be absent": [find(`{ where: { ${KEY}, userId: ctx.userId } }`)],
+      "an optional id behind a throw for less": [`if (!ctx.session) ${T3}; ${OPTIONAL}`],
+      "an optional id before the throw": [`${OPTIONAL} if (!ctx.session?.user) ${T3};`],
+      "an optional id behind a throw a flag skips": [`if (!ctx.session?.user && input.strict) ${T3}; ${OPTIONAL}`],
+      "an optional id behind a return": [`if (!ctx.session?.user) { if (input.open) return next(); ${T3}; } ${OPTIONAL}`],
+      // 374-S3-3
+      "a renamed next handed an input": [GOOD, "m", "async ({ ctx, input, next: proceed }) => {", "return proceed({ getRawInput: async () => input.other });"],
+      "a const next handed an input": [`const proceed = next; ${GOOD}`, "m", P3, "return proceed({ getRawInput: async () => input.other });"],
+      "next.call handed an input": [GOOD, "m", P3, "return next.call(null, { getRawInput: async () => input.other });"],
+      "next handed to a function": [GOOD, "m", P3, "return run(next, input.other);"],
+      "a string with a plural name": ["", "ctx.session.user.scopes.includes(input.projectId)"],
+      "a string named alias": ["", "ctx.session.user.alias.includes(input.projectId)"],
+      "the rest of the parameter named input": [GOOD, "m", "async ({ ctx, next, ...input }) => {"],
       "a helper, whose body is read loosely": ["", `await isMember(${ME}, input.projectId)`],
     });
     for (const [name, files] of Object.entries(reports)) {
-      const withHelper = { ...files, "src/server/trpc.ts": `async function isMember(userId, projectId) { return prisma.member.findFirst({ where: { projectId, OR: [{ userId }, { public: true }] } }); }\n${files["src/server/trpc.ts"]}` };
+      const withHelper = { ...files, "src/server/trpc.ts": `${DRIZZLE}async function isMember(userId, projectId) { return prisma.member.findFirst({ where: { projectId, OR: [{ userId }, { public: true }] } }); }\n${files["src/server/trpc.ts"]}` };
       expect.soft(unverified(withHelper), `reports: ${name}`).toBe(1);
       expect.soft(run(withHelper).filter((f) => f.id === ADMIN_ROW), name).toEqual([]);
     }
-    const drizzle = flow(`const m = await db.query.member.findFirst({ where: and(eq(member.projectId, input.projectId), eq(member.userId, ${ME})) }); if (m) return next(); ${T3};`, P3);
-    for (const [top, reported] of [['import { and, eq } from "drizzle-orm";', 0], ['import { eq, or as and } from "drizzle-orm";', 1], ["const eq = () => true;", 1], ["function and() { return true; }", 1]] as const) {
-      expect.soft(unverified({ ...drizzle, "src/server/trpc.ts": `${top}\n${drizzle["src/server/trpc.ts"]}` }), top).toBe(reported);
-    }
-    both({}, rows({
+    // 374-S3-3: a name the module gives another meaning.
+    const topped = (top: string, pre: string, member = "m") => Object.entries(spelled(pre, member)).map(([how, files]) => [how, { ...files, "src/server/trpc.ts": `${top}\n${files["src/server/trpc.ts"]}` }] as const);
+    const LOOKUP = `const m = await db.query.member.findFirst({ where: and(eq(member.projectId, input.projectId), eq(member.userId, ${ME})) });`;
+    const COUNTED = `const [m] = await db.select({ n: shape.n }).from(member).where(and(eq(member.projectId, input.projectId), eq(member.userId, ${ME})));`;
+    const PARSED = "ctx.session.user.projectIds.includes(schema.parse(input).projectId)";
+    for (const [reported, top, pre, member] of [
+      [0, 'import { and, eq } from "drizzle-orm";', LOOKUP],
+      [1, 'import { eq, or as and } from "drizzle-orm";', LOOKUP],
+      [1, 'import { and, eq } from "./filters";', LOOKUP],
+      [1, 'import { eq } from "drizzle-orm"; import and from "./or";', LOOKUP],
+      [1, 'import { eq } from "drizzle-orm"; import * as d from "drizzle-orm"; const { or: and } = d;', LOOKUP],
+      [1, "const eq = () => true;", LOOKUP],
+      [1, "function and() { return true; }", LOOKUP],
+      [1, 'import { and, count, eq } from "drizzle-orm"; const shape = { n: count() };', COUNTED],
+      [0, 'import { z } from "zod"; const schema = z.object({ projectId: z.string() });', "", PARSED],
+      [0, 'import { schema } from "./schema";', "", PARSED],
+      [1, "const schema = { parse: (x) => x.scope };", "", PARSED],
+      [1, 'import { z } from "zod"; const schema = z.any().transform((x) => x.scope);', "", PARSED],
+      [1, "function parse(x) { return x.scope; }", "", "ctx.session.user.projectIds.includes(parse(input).projectId)"],
+    ] as const) for (const [how, files] of topped(top, pre, member)) expect.soft(reported ? unverified(files) : scan(files), `${top} ${how}`).toBe(reported);
+    const clears = rows({
       "a lookup by the key and the caller": [GOOD],
       "the same, not null": [GOOD, "m != null"],
       "a relation filter": [`const m = await ctx.prisma.project.findFirst({ where: { id: input.projectId, members: { some: { userId: ${ME} } } } });`],
@@ -759,7 +797,43 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "a join, both filters on one table": [`const [m] = await db.select().from(schema.member).leftJoin(schema.role, eq(schema.role.name, "OWNER")).where(and(eq(schema.member.projectId, input.projectId), eq(schema.member.userId, ${ME})));`],
       "an awaited list": [`const m = await ctx.prisma.member.findMany({ where: { ${KEY}, userId: ${ME} } });`, "m.length !== 0"],
       "the operators of a filter callback": [`const m = await db.query.member.findFirst({ where: (t, { and, eq }) => and(eq(t.projectId, input.projectId), eq(t.userId, ${ME})) });`],
-    }));
+      "an optional id behind a throw for no session": [`if (!ctx.session?.user) ${T3}; ${OPTIONAL}`],
+      "an optional id behind a throw for no session or user": [`if (!ctx.session || !ctx.session.user) { log(1); ${T3}; } ${OPTIONAL}`],
+      "an optional id behind a throw for no id, through a const": [`const userId = ctx.session?.user?.id; if (userId == null) ${T3}; ${find(`{ where: { ${KEY}, userId } }`)}`],
+      "a user id behind a throw for none": [`if (!ctx.userId) ${T3}; ${find(`{ where: { ${KEY}, userId: ctx.userId } }`)}`],
+      "an optional id in Drizzle's eq": [`const [m] = await db.select().from(member).where(and(eq(member.projectId, input.projectId), eq(member.userId, ctx.session?.user?.id)));`],
+      "the session's optional list": ["", "ctx.session?.user?.projectIds.includes(input.projectId)"],
+      "next through a const": ["const proceed = next;", MEMBER, P3, "return proceed({ ctx: { ...ctx, member: 1 } });"],
+    });
+    both({}, Object.fromEntries(Object.entries(clears).map(([name, files]) => [name, { ...files, "src/server/trpc.ts": `${DRIZZLE}${files["src/server/trpc.ts"]}` }])));
+  });
+
+  // 374-S3-1: a const named twice by the next one is read once. MEASURED before: a select chain on 16, 18, 20 and
+  // 22 such consts took 2, 8, 29 and 119 seconds; the wide filters doubled with each argument on main as well.
+  it("reads a chain of filters that name each other again in linear steps (GitLab #3646)", () => {
+    const chain = (k: number, next: (prev: string) => string, first: string) => `const c0 = ${first}; ${Array.from({ length: k }, (_, i) => `const c${i + 1} = ${next(`c${i}`)};`).join(" ")}`;
+    const Q = "eq(member.projectId, input.projectId), eq(member.userId, ctx.session.user.id)";
+    const steps = (body: string, rows: number) => {
+      const files = flow(`${body} if (m) return next(); ${T3};`);
+      const counters = { steps: 0, parses: {} as Record<string, number> };
+      const text = Object.entries(files).map(([path, t]) => ({ path, text: path.endsWith("trpc.ts") ? `import { and, eq } from "drizzle-orm";\n${t}` : t }));
+      expect(detectPrismaTenantScopeFindings(text, { counters }).length, body.slice(0, 60)).toBe(rows);
+      return counters.steps;
+    };
+    const shapes: Record<string, [(k: number) => string, number]> = {
+      "and() of the last const twice": [(k) => `${chain(k, (p) => `and(${p}, ${p})`, `and(${Q})`)} const [m] = await db.select().from(member).where(c${k});`, 0],
+      "and() of the last const twice, in a join": [(k) => `${chain(k, (p) => `and(${p}, ${p})`, "eq(member.projectId, project.projectId)")} const [m] = await db.select().from(project).innerJoin(member, c${k}).where(and(eq(project.projectId, input.projectId), eq(member.userId, ctx.session.user.id)));`, 0],
+      "selected columns given twice": [(k) => `${chain(k, (p) => `{ a: ${p}, b: ${p} }`, "{ a: member.id }")} const [m] = await db.select(c${k}).from(member).where(and(${Q}));`, 0],
+      "a wide and() seven deep": [(k) => `${chain(7, (p) => `and(${Array(k).fill(p).join(", ")})`, `and(${Q})`)} const m = await db.query.member.findFirst({ where: c7 });`, 1],
+    };
+    for (const [name, [body, rows]] of Object.entries(shapes)) {
+      const [a, b, c] = [20, 40, 80].map((k) => steps(body(k), rows));
+      expect(c! - b!, `${name}: ${a} ${b} ${c}`).toBeLessThanOrEqual(2.5 * (b! - a!));
+      expect(c!, name).toBeLessThanOrEqual(6000);
+    }
+    // Past 200 consts the filter is not read, and a cycle ends: the row reports.
+    steps(`${chain(250, (p) => `and(${p})`, `and(${Q})`)} const [m] = await db.select().from(member).where(c250);`, 1);
+    steps(`const a = and(b, b); const b = and(a, a); const [m] = await db.select({ x: s1 }).from(member).where(a); const s1 = { y: s2 }; const s2 = { y: s1 };`, 1);
   });
 
   // The operator's ruling of 2026-12-25 for the flag in one condition, held to the same flag in control flow.
