@@ -1,7 +1,7 @@
 // GitLab #3661: a multi-project run labels each project by its folder, so a folder named after a value a stand-up holds was
 // printed in the coverage text, finding locations and every "Project apps/<folder>" line. These run the orchestrator the CLI
 // calls with stand-ins for the live stand-up, then read what a client gets: run-audit's M2 row, the findings, SARIF and HTML.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -44,9 +44,13 @@ const finding = (project: string): Finding => ({
 interface Delivered { documents: Record<string, string>; findings: Finding[]; record: string }
 
 // `holds` names, per project, the values that project's stand-up holds; `fails` are projects whose migrations do not apply.
-async function deliver(projects: readonly string[], holds: Readonly<Record<string, readonly string[]>>, options: { reversed?: boolean; fails?: readonly string[]; down?: boolean; says?: Readonly<Record<string, string>>; lockedAbove?: boolean } = {}): Promise<Delivered> {
+async function deliver(projects: readonly string[], holds: Readonly<Record<string, readonly string[]>>, options: { reversed?: boolean; fails?: readonly string[]; down?: boolean; says?: Readonly<Record<string, string>>; lockedIn?: string; linkOut?: string } = {}): Promise<Delivered> {
   const target = monorepo(projects);
-  if (options.lockedAbove) writeFileSync(join(target, "package-lock.json"), "{}");
+  if (options.lockedIn !== undefined) writeFileSync(join(target, options.lockedIn, "package-lock.json"), "{}");
+  if (options.linkOut !== undefined) {
+    mkdirSync(join(target, options.linkOut), { recursive: true });
+    symlinkSync(scratch(), join(target, options.linkOut, "supabase"));
+  }
   const artifacts = scratch();
   const read = readRepoLayout(target);
   const layout = options.reversed ? { ...read, migrationDirs: [...read.migrationDirs].reverse() } : read;
@@ -63,7 +67,7 @@ async function deliver(projects: readonly string[], holds: Readonly<Record<strin
         // The real install rule's refusal, which names the app's folder in Harvey's own words.
         runApp: () => {
           try {
-            if (options.lockedAbove) installRoot(project.appDir, { target, checkoutRoot: undefined });
+            if (options.lockedIn !== undefined) installRoot(project.appDir, { target, checkoutRoot: undefined });
           } catch (error) {
             return { ok: false, output: (error as Error).message };
           }
@@ -163,14 +167,36 @@ describe("a project folder named after a value a stand-up holds is withheld (Git
 
   // The stand-up of the folder succeeds, so Harvey's own lines name it with no `/` beside it: the scope statement's
   // `target:` line, and the install rule's "the target's folder <name>".
-  it.each([["its stand-up succeeds", false], ["its install is refused", true]])("a plain-word top-level folder another project holds, when %s", async (_case, lockedAbove) => {
-    const delivered = await deliver(["zebraword", "web"], { web: ["zebraword"] }, { lockedAbove });
+  it.each([["its stand-up succeeds", false], ["its install is refused", true]])("a plain-word top-level folder another project holds, when %s", async (_case, refusedInstall) => {
+    const delivered = await deliver(["zebraword", "web"], { web: ["zebraword"] }, refusedInstall ? { lockedIn: "" } : {});
     const scope = delivered.findings.find((f) => f.id === "M2-SCOPE-RECONSTRUCTION-[REDACTED]")!;
     expect(scope.evidence).toContain("  target:     (name-withheld)\n");
     expect(scope.location).toBe("(name-withheld): (name-withheld)");
     const stripped = Object.fromEntries(Object.entries(delivered.documents).map(([where, text]) => [where, text.replaceAll("a probe of zebraword", "")]));
     expectAbsent({ ...delivered, documents: stripped }, ["zebraword"]);
-    if (lockedAbove) expect(JSON.stringify(delivered.findings)).toContain("do not list the target's folder (name-withheld)");
+    if (refusedInstall) expect(JSON.stringify(delivered.findings)).toContain("do not list the target's folder (name-withheld)");
+  });
+
+  // The held folder is above a project, and Harvey names it, or something else under it, on its own.
+  const parents = ["zebraword", "Held-3661x"].flatMap((value) => [[value, "forward", false], [value, "reversed", true]] as const);
+
+  it.each(parents)("a parent folder %s holding a lockfile, %s: the install rule's words withhold it", async (value, _order, reversed) => {
+    const delivered = await deliver([`${value}/web`, "other"], { other: [value] }, { reversed, lockedIn: value });
+    expectAbsent(delivered, [value]);
+    expect(JSON.stringify(delivered.findings)).toContain("the target's folder (name-withheld) holds package-lock.json, but its workspaces do not list the target's folder (name-withheld)/web");
+  });
+
+  it.each(parents)("a link out of the tree under a parent folder %s, %s: the unread source is named without it", async (value, _order, reversed) => {
+    const delivered = await deliver([`${value}/web`, "other"], { other: [value] }, { reversed, linkOut: `${value}/shared` });
+    expectAbsent(delivered, [value]);
+    for (const where of ["coverage", "findings", "sarif", "html", "limitations"]) expect(delivered.documents[where], where).toContain("(name-withheld)/shared/supabase/ (present, a link");
+  });
+
+  it("a plain-word parent folder is withheld in paths, and the word stays in prose", async () => {
+    const role = "the table is owned by role postgres, which bypasses RLS";
+    const delivered = await deliver(["postgres/web", "other"], { other: ["postgres"] }, { says: { other: role }, linkOut: "postgres/shared" });
+    expect(delivered.findings.find((f) => f.id === "M2-STUB-other")!.evidence).toBe(role);
+    expectAbsent(delivered, ["postgres/"]);
   });
 
   it("a top-level folder's path is withheld from the not-assessed record", async () => {

@@ -1037,9 +1037,15 @@ function printedProjects(tree: string, projects: readonly ProjectLayout[], crede
     const label = own.some((s) => s.withheld) ? own.map((s) => s.name).join("/") : project.label;
     const slug = own.some((s) => s.withheld) ? own.map((s) => s.id).filter(Boolean).join("-") : slugify(project.label) || "db";
     if (shown.some((s) => s.withheld)) {
-      paths.set(segments.join("/"), shown.map((s) => s.name).join("/"));
-      paths.set(encodedTargetPath(segments.join("/")), folder);
-      if (label !== project.label) paths.set(project.label, label).set(encodedTargetPath(project.label), encodedTargetPath(label));
+      // The path below the tree and below the target, and each folder above the project from the first withheld one
+      // down: Harvey names those alone, and other things under them.
+      for (const [real, printed] of [[segments, shown], [project.label.split("/"), own]] as const) {
+        for (let end = printed.findIndex((s) => s.withheld) + 1; end > 0 && end <= real.length; end++) {
+          const path = real.slice(0, end).join("/");
+          const as = printed.slice(0, end).map((s) => s.name).join("/");
+          paths.set(path, as).set(encodedTargetPath(path), encodedTargetPath(as));
+        }
+      }
     }
     return { label, folder, slug };
   });
