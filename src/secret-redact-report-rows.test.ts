@@ -105,7 +105,7 @@ describe("a client text names no part of the audited folder after a dotted key (
   const builders: [string, (message: string, folder: string) => string | Promise<string>][] = [
     ["a probe that failed", async (message, folder) => {
       const crash = () => { throw new Error(message); };
-      const run = await runAudit(AUDIT_MODULES.map((module) => ({ module, producers: [], run: crash })), { targetDir: folder } as unknown as Parameters<typeof runAudit>[1]);
+      const run = await runAudit(AUDIT_MODULES.map((module) => ({ module, producers: [], run: crash })), { targetDir: folder, env: { connected: false }, exists: () => false } as unknown as Parameters<typeof runAudit>[1]);
       return run.recorded.find((row) => row.module === "M4")!.reason!;
     }],
     ["a semgrep failure", (message, folder) => clientFailureText(message, folder)],
