@@ -33,7 +33,7 @@ import {
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
 import { findEntriesNamed, isUnreadablePathError } from "../fs-walk.js";
-import { linkedWorkspaceMembers, resolvesIntoDependencyFolder } from "../workspaces.js";
+import { linkedWorkspaceMembers } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
@@ -101,42 +101,128 @@ function isPathInTarget(path: string): boolean {
   return !path.startsWith("/") && !path.split("/").includes("..");
 }
 
+/** The rule the copy and the linked-member staging share for what of the target is in scope. */
+interface CopyRule {
+  /** The paths git lists; undefined for a target with no index. */
+  readonly tracked: ReadonlySet<string> | undefined;
+  /** The part of `include` that reads a path's own name, which applies only to a target with no index. */
+  readonly named: (path: string) => boolean;
+  readonly include: (path: string) => boolean;
+}
+
+/** A target-relative path and each folder above it, the root left out. */
+const prefixes = (path: string): string[] => path.split("/").map((_, index, parts) => parts.slice(0, index + 1).join("/"));
+
+/** A path into a linked package, spelled from folder listings, and the links of the target it goes through. */
+interface Reach {
+  readonly path: string;
+  readonly links: readonly string[];
+}
+
 // GitLab #3669: the copy holds nothing under node_modules, so a workspace member linked into it lost its manifest and the
-// dependency checks never read it. That one manifest is copied to the path the declaration reaches the member by, which is
-// the path a lockfile records it under. Every folder of the copy that could declare members is asked, nested roots too.
-// The paths a row can print come from folder listings; the declarations only say which of them are members.
+// dependency checks never read it. That one manifest is copied to the first path in scope that the declaration reaches the
+// member by, which is where a lockfile records it. Every folder of the copy that could declare members is asked, nested
+// roots too. The paths a row can print come from folder listings; the declarations only say which of them are members.
 function stageLinkedMemberManifests(
-  target: string, scratch: string, inScope: (link: string) => boolean,
+  target: string, scratch: string, rule: CopyRule,
   onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[],
 ): void {
   const root = realpathSync.native(target);
   const walk = (dir: string, names: string[]) => findEntriesNamed(dir, names, { skipFolders: ["node_modules", ".git"], keepGoing: true });
-  const links = walk(root, []).links.filter((link) => inScope(link) && resolvesIntoDependencyFolder(root, link));
-  if (links.length === 0) return;
+  const resolved = (path: string): string | undefined => {
+    let real: string;
+    try {
+      real = realpathSync.native(join(root, path));
+    } catch {
+      return undefined;
+    }
+    const rel = relative(root, real);
+    return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? undefined : rel.split(sep).join("/");
+  };
+  const installed = (path: string): boolean => resolved(path)?.split("/").includes("node_modules") === true;
+  // A link into node_modules is left out of the inventory for where it points, so only the folders above it are asked.
+  const linkInScope = (link: string): boolean => (rule.tracked?.has(link) ?? true) && rule.named(link) && prefixes(link).slice(0, -1).every(rule.include);
+  const links = walk(root, []).links.filter(linkInScope);
+  const dependencyLinks = links.filter(installed);
+  if (dependencyLinks.length === 0) return;
   const declarers = new Set([".", ...walk(scratch, ["package.json", "pnpm-workspace.yaml"]).found.map((path) => posix.dirname(path))]);
-  const members = new Set([...declarers].flatMap((declarer) => linkedWorkspaceMembers(join(root, declarer)).map((member) => posix.join(declarer, member))));
-  // The member is the linked folder itself, or one below it when a folder of members is the link.
-  for (const link of links) {
-    for (const found of walk(join(root, link), ["package.json"]).found) {
-      const at = posix.join(link, posix.dirname(found));
-      if (!members.has(at)) continue;
-      const manifest = `${at}/package.json`;
-      try {
-        const real = realpathSync.native(join(root, manifest));
-        const rel = relative(root, real);
-        if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-          refused.push({ path: manifest, reason: `Source alias ${manifest} resolves outside the selected source tree; its external population is not assessed` });
-        } else if (!lstatSync(real).isFile()) {
-          refused.push({ path: manifest, reason: "not a regular file (a FIFO, socket or device)", kind: "special-file" });
-        } else if (!existsSync(join(scratch, manifest))) {
-          mkdirSync(join(scratch, at), { recursive: true });
-          copyFileSync(real, join(scratch, manifest));
-        }
-      } catch (error) {
-        if (!onUnreadable || !isUnreadablePathError(error)) throw error;
-        onUnreadable(manifest);
+  const members = [...declarers].flatMap((declarer) => linkedWorkspaceMembers(join(root, declarer))
+    .map((member) => ({ path: posix.join(declarer, member.path), dir: posix.join(declarer, member.dir) })));
+  if (members.length === 0) return;
+
+  const folderLinks = links.filter((link) => !installed(link) && rule.include(link))
+    .flatMap((link) => { const real = resolved(link); return real && !link.startsWith(`${real}/`) ? [{ link, real }] : []; });
+  const reaches: Reach[] = dependencyLinks.map((link) => ({ path: link, links: [link] }));
+  const met = new Set(dependencyLinks);
+  const listed = new Map<string, ReturnType<typeof walk>>();
+  const meet = (path: string, through: readonly string[]): void => {
+    if (met.has(path) || !prefixes(path).every(rule.named)) return;
+    met.add(path);
+    reaches.push({ path, links: through });
+  };
+  // The list grows as it is read: a folder of members can hold links of its own, as a pnpm scope folder does.
+  for (const reach of reaches) {
+    const real = resolved(reach.path);
+    if (real === undefined) continue;
+    if (real.split("/").includes("node_modules")) {
+      let inside = listed.get(real);
+      if (!inside) listed.set(real, (inside = walk(join(root, real), ["package.json"])));
+      for (const found of inside.found) meet(posix.join(reach.path, posix.dirname(found)), reach.links);
+      for (const inner of inside.links) {
+        const path = posix.join(reach.path, inner);
+        // A link that climbs back above itself would be listed for ever.
+        if (installed(path) && !`${real}/`.startsWith(`${resolved(path)}/`)) meet(path, reach.links);
       }
     }
+    for (const folder of folderLinks) {
+      if (!reach.links.includes(folder.link) && reach.path.startsWith(`${folder.real}/`)) {
+        meet(`${folder.link}${reach.path.slice(folder.real.length)}`, [...reach.links, folder.link]);
+      }
+    }
+  }
+
+  const declared = new Set(members.map((member) => member.path));
+  const memberDirs = new Set(members.map((member) => member.dir));
+  const byDir = new Map<string, string[]>();
+  for (const { path } of reaches.sort((a, b) => (a.path < b.path ? -1 : 1))) {
+    const real = resolved(path);
+    if (real !== undefined && memberDirs.has(real)) byDir.set(real, [...(byDir.get(real) ?? []), path]);
+  }
+  for (const paths of byDir.values()) {
+    const at = paths.find((path) => declared.has(path));
+    // An in-scope link reaches the member, but not by a path the declaration was read to reach it by.
+    if (at === undefined) {
+      const link = paths[0]!;
+      refused.push({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
+      continue;
+    }
+    stageManifest(root, scratch, `${at}/package.json`, rule, onUnreadable, refused);
+  }
+}
+
+function stageManifest(
+  root: string, scratch: string, manifest: string, rule: CopyRule,
+  onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[],
+): void {
+  try {
+    const real = realpathSync.native(join(root, manifest));
+    const rel = relative(root, real).split(sep).join("/");
+    const inside = rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
+    // A package.json installed under node_modules, or a file the copy would take on its own. Anything else a manifest
+    // links to, an ignored .env for one, stays out of the copy and so out of the report.
+    const installedManifest = basename(rel) === "package.json" && rel.split("/").includes("node_modules");
+    const selected = (rule.tracked?.has(rel) ?? true) && prefixes(rel).every(rule.include);
+    if (!inside || !(installedManifest || selected)) {
+      refused.push({ path: manifest, reason: `Source alias ${manifest} resolves outside the selected source tree; its external population is not assessed` });
+    } else if (!lstatSync(real).isFile()) {
+      refused.push({ path: manifest, reason: "not a regular file (a FIFO, socket or device)", kind: "special-file" });
+    } else if (!existsSync(join(scratch, manifest))) {
+      mkdirSync(dirname(join(scratch, manifest)), { recursive: true });
+      copyFileSync(real, join(scratch, manifest));
+    }
+  } catch (error) {
+    if (!onUnreadable || !isUnreadablePathError(error)) throw error;
+    onUnreadable(manifest);
   }
 }
 
@@ -163,14 +249,12 @@ export function resolveScanScope(
     refusal = state.refusal;
     tracked = state.workTree ? trackedFiles(dir) : undefined;
     const onUnreadable = options.skipUnreadable ? (path: string) => { unreadablePaths.push(path); } : undefined;
-    copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
-      && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, onUnreadable,
+    const named = (path: string): boolean => tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path));
+    const rule: CopyRule = { tracked: tracked && new Set(tracked), named, include: (path) => !inventory.excludedDirectoryFor(path) && named(path) };
+    copyFilteredSourceTree(dir, scratch, rule.include, tracked, onUnreadable,
       (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),
       options.leaveOutWideDirectories ? (path, reason) => wideDirectories.push({ path, reason }) : undefined);
-    const inRepository = tracked && new Set(tracked);
-    // The inventory leaves the link itself out for where it points, so its parent folder says whether it is in scope.
-    stageLinkedMemberManifests(dir, scratch, (link) => (inRepository?.has(link) ?? true)
-      && !inventory.excludedDirectoryFor(posix.dirname(link)), onUnreadable, specialFiles);
+    stageLinkedMemberManifests(dir, scratch, rule, onUnreadable, specialFiles);
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;

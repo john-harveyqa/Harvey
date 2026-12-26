@@ -425,11 +425,6 @@ interface UndeclaredPackages {
   searchGaps?: SearchGaps;
 }
 
-/** Whether the link at `path`, relative to the root, names a place under `node_modules` inside the repository. */
-export function resolvesIntoDependencyFolder(repoRoot: string, path: string): boolean {
-  return canonicalWorkspaceDir(repoRoot, join(repoRoot, path))?.split("/").includes("node_modules") === true;
-}
-
 // GitLab#3554: the targets of an unread declaration, with the packages a link in the source tree names inside a
 // dependency folder.
 function searchPackageTree(repoRoot: string): { dirs: string[]; gaps: SearchGaps } {
@@ -438,7 +433,8 @@ function searchPackageTree(repoRoot: string): { dirs: string[]; gaps: SearchGaps
   const walks = everywhere.stopped ? [everywhere, search(NEVER_SEARCHED_DIRS.concat(leftOutFolderNames()))] : [everywhere];
   const dirs = new Set(walks.flatMap((walk) => walk.found).map((path) => posix.dirname(path)));
   for (const link of walks.flatMap((walk) => walk.links)) {
-    if (resolvesIntoDependencyFolder(repoRoot, link)) dirs.add(link);
+    const dir = canonicalWorkspaceDir(repoRoot, join(repoRoot, link));
+    if (dir?.split("/").includes("node_modules")) dirs.add(link);
   }
   const skipped = new Set(walks.flatMap((walk) => walk.skipped));
   // A folder that lists but is not entered still shows its package.json by name.
@@ -649,14 +645,15 @@ function expandGlob(repoRoot: string, segments: readonly GlobSegment[], expansio
     expansion.work -= FOLDER_VISIT_WORK;
     const physical = physicalPathWithin(physicalRoot, dir);
     if (!physical) return;
-    const state = `${physical}\0${at}`;
-    if (seen.has(state)) return;
-    seen.add(state);
     const segment = segments[at];
+    // Every path that reaches a match is kept, two links to one folder included; only the descent is made once.
     if (segment === undefined) {
       if (existsSync(dir)) out.add(dir);
       return;
     }
+    const state = `${physical}\0${at}`;
+    if (seen.has(state)) return;
+    seen.add(state);
     if (segment.text !== "**" && !segment.tokens) {
       walk(join(dir, segment.text), at + 1);
       return;
@@ -739,7 +736,7 @@ function discoverWorkspaceRecords(repoRoot: string): {
   declarationUnread?: true;
   treeSearch?: true;
   searchGaps?: SearchGaps;
-  linked: string[];
+  linked: { path: string; dir: string }[];
 } {
   const logicalRoot = resolve(repoRoot);
   const { globs, source, sourceField, declarationError, declarationGlob = PNPM_DECLARATION, treeSearch } = parseWorkspaceGlobs(logicalRoot);
@@ -794,20 +791,21 @@ function discoverWorkspaceRecords(repoRoot: string): {
   const byId = new Map<WorkspaceId, WorkspaceInventoryPackage>();
   const applicationWorkspaceIds = new Set<WorkspaceId>();
   const observedUnreadable = new Set<string>();
-  const linked: string[] = [];
+  const linked: { path: string; dir: string }[] = [];
 
   const read = (candidate: string, discoveredBy: WorkspaceDiscoveryEvidence, application: boolean): boolean => {
     const dir = canonicalWorkspaceDir(logicalRoot, candidate);
     if (!dir) return false;
     const id = workspaceIdForDir(dir);
     const manifestPath = dir === "." ? "package.json" : `${dir}/package.json`;
+    // Before the duplicate check: each path that reaches the folder is one a scan may hold it by.
+    if (dir.split("/").includes("node_modules")) linked.push({ path: relative(logicalRoot, candidate).split(sep).join("/"), dir });
     const existing = byId.get(id);
     if (existing) {
       if (!existing.discoveredBy.some((entry) => JSON.stringify(entry) === JSON.stringify(discoveredBy))) existing.discoveredBy.push(discoveredBy);
       if (application) applicationWorkspaceIds.add(id);
       return true;
     }
-    if (dir.split("/").includes("node_modules")) linked.push(relative(logicalRoot, candidate).split(sep).join("/"));
     try {
       const manifest = parseJsonObject(readFileInside(logicalRoot, join(candidate, "package.json"))) as WorkspaceManifest | undefined;
       // A dependency section that is not an object of string ranges would reach the range-edge hash as a non-string.
@@ -931,10 +929,10 @@ function discoverWorkspaceRecords(repoRoot: string): {
 }
 
 /**
- * GitLab #3669: the members whose folder is under `node_modules`, by the path the declaration reaches each one by. A scan's
- * copy holds nothing under `node_modules`, so it asks the target which manifests it has to carry across.
+ * GitLab #3669: the members whose folder is under `node_modules`, with every path the declaration reaches each one by. A
+ * scan's copy holds nothing under `node_modules`, so it asks the target which manifests it has to carry across.
  */
-export function linkedWorkspaceMembers(repoRoot: string): string[] {
+export function linkedWorkspaceMembers(repoRoot: string): { path: string; dir: string }[] {
   return discoverWorkspaceRecords(repoRoot).linked;
 }
 

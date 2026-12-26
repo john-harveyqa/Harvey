@@ -10,6 +10,7 @@ import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
+import { checkUnassessedAliases } from "./path-identity-coverage.js";
 import { resolveScanScope } from "./scan-scope.js";
 
 // GitLab #3669: the scan's copy holds nothing under node_modules, so a workspace member linked into it was never read by
@@ -162,6 +163,135 @@ describe("a workspace member linked into node_modules (GitLab #3669)", () => {
     } finally {
       cleanup();
     }
+  });
+
+  const commit = (): void => {
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "fixture");
+  };
+
+  it("copies nothing but a package.json through a manifest that is a link to an ignored file", async () => {
+    const marker = "ZEBRAQUARTZ-made-up-marker";
+    layout("packages:\n  - apps/*\n");
+    put("local-notes.txt", `${marker}\n`);
+    rmSync(join(dir, MANIFEST));
+    symlinkSync("../../local-notes.txt", join(dir, MANIFEST));
+    put(".gitignore", "node_modules\nlocal-notes.txt\n");
+    commit();
+    const { scanDir, cleanup, unassessedAliases } = scope();
+    try {
+      expect(existsSync(join(scanDir, DECLARED))).toBe(false);
+      expect(unassessedAliases.map((alias) => alias.path)).toEqual([DECLARED]);
+    } finally {
+      cleanup();
+    }
+    const { findings } = await dependencyRun();
+    const all = [...findings, ...checkUnassessedAliases(unassessedAliases)];
+    const html = buildHtml(assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, all, META));
+    expect(JSON.stringify(all)).not.toContain(marker.slice(0, 10));
+    expect(html).not.toContain(marker.slice(0, 10));
+    expect(html).toContain(DECLARED);
+  });
+
+  it("copies a manifest that is a link to a tracked file of the repository", async () => {
+    layout("packages:\n  - apps/*\n");
+    put("manifests/linked.json", member);
+    rmSync(join(dir, MANIFEST));
+    symlinkSync("../../manifests/linked.json", join(dir, MANIFEST));
+    put(".gitignore", "node_modules\n");
+    commit();
+    expect((await dependencyRun()).manifests).toEqual(["package.json", DECLARED]);
+  });
+
+  for (const { label, folder, declaration } of [
+    { label: "a recursive pattern", folder: ".claude/worktrees/x", declaration: "packages:\n  - '**'\n" },
+    { label: "a declaration too large to read", folder: "old-worktree", declaration: `packages:\n  - apps/*\n#${"x".repeat(SETTINGS_FILE_BYTE_LIMIT)}\n` },
+  ]) {
+    it(`leaves a linked member under a worktrees folder of a plain folder target out, with ${label}`, () => {
+      layout(declaration);
+      put(`${folder}/node_modules/stale/package.json`, { name: "stale" });
+      link(`${folder}/apps/stale`, "../node_modules/stale");
+      const { scanDir, cleanup } = scope();
+      try {
+        expect(existsSync(join(scanDir, DECLARED))).toBe(true);
+        expect(existsSync(join(scanDir, folder))).toBe(false);
+      } finally {
+        cleanup();
+      }
+    });
+  }
+
+  for (const { label, expected, write } of [
+    {
+      label: "the first of two links to one package is not tracked",
+      expected: "apps/b/package.json",
+      write: () => {
+        put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+        put(".gitignore", "node_modules\napps/a\n");
+        link("apps/a", "../node_modules/linked");
+        link("apps/b", "../node_modules/linked");
+        put("apps/plain/package.json", { name: "plain" });
+        commit();
+      },
+    },
+    {
+      label: "the first of two links to one package is in a folder the scan leaves out",
+      expected: "apps/b/package.json",
+      write: () => {
+        put("package.json", { name: "root", private: true, workspaces: ["dist/*", "apps/*"] });
+        put("tsconfig.json", { compilerOptions: { outDir: "dist" }, include: ["apps"] });
+        link("dist/a", "../node_modules/linked");
+        link("apps/b", "../node_modules/linked");
+        put("apps/plain/package.json", { name: "plain" });
+      },
+    },
+    {
+      label: "the members folder is itself a link inside the tree",
+      expected: "code/apps/linked/package.json",
+      write: () => {
+        put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+        put("code/apps/plain/package.json", { name: "plain" });
+        link("code/apps/linked", "../../node_modules/linked");
+        link("apps", "code/apps");
+        put(".gitignore", "node_modules\n");
+        commit();
+      },
+    },
+    {
+      label: "the members folder links to a scope folder of links, as pnpm installs",
+      expected: "apps/linked/package.json",
+      write: () => {
+        put("package.json", { name: "root", private: true, workspaces: ["apps/*", "libs/*"] });
+        put("libs/plain/package.json", { name: "plain" });
+        put("node_modules/@acme/beside/package.json", { name: "@acme/beside" });
+        put("node_modules/.pnpm/linked@1.0.0/node_modules/@acme/linked/package.json", member);
+        link("node_modules/@acme/linked", "../.pnpm/linked@1.0.0/node_modules/@acme/linked");
+        link("apps", "node_modules/@acme");
+        put(".gitignore", "node_modules\n");
+        commit();
+      },
+    },
+  ]) {
+    it(`reads the member when ${label}`, async () => {
+      put(MANIFEST, member);
+      write();
+      const { manifests, findings } = await dependencyRun();
+      expect(manifests).toContain(expected);
+      expect(findings.find((finding) => finding.id === "SUP-INSTALL-SCRIPT")?.evidence).toContain(expected);
+    });
+  }
+
+  it("names a link to a member when no path the declaration was read by is in scope", () => {
+    put("package.json", { name: "root", private: true, workspaces: ["*/*"] });
+    put("node_modules/group/linked/package.json", member);
+    put(".gitignore", "node_modules\nfirst\n");
+    link("first", "node_modules/group");
+    link("second", "node_modules/group");
+    commit();
+    const { cleanup, unassessedAliases } = scope();
+    cleanup();
+    expect(unassessedAliases.map((alias) => alias.path)).toEqual(["second/linked"]);
   });
 
   it("carries one manifest for a declared member and nothing for any other link into node_modules", () => {
