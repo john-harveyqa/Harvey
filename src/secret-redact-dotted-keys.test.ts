@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { redactedLines } from "./scan/source-excerpt.js";
+import { relativizeRunPaths } from "./terminal-text.js";
 import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsKeepingNames, redactSecretsTail, redactSecretsThen } from "./secret-redact.js";
 
 // GitLab #2100: a value assigned to a dotted key that ends in `passwd` or `pwd` is hidden, by the shape the bare word is held
@@ -198,8 +199,40 @@ describe("a folder path after a dotted key is left for the path rewrite (GitLab 
   it.each(["/Users/x/Quill Orchard/app", "/data7/Quill Orchard/app", "~/Quill Orchard/app", "file:///home/x/Quill Orchard/app", "file:///data7/Quill Orchard/app"])("%s", (path) => {
     for (const key of ["nginx.htpasswd: ", "db.passwd="]) expect(redactSecrets(`cannot read ${key}${path}/users`)).toBe(`cannot read ${key}${path}/users`);
   });
-  it("the value before the path is hidden, and so is a value that only starts with a slash", () => {
-    expect(redactSecrets(`db.passwd=${V},/Users/x/Quill Orchard/app`)).toBe(`db.passwd=${H}/Users/x/Quill Orchard/app`);
-    expect(redactSecrets(`db.passwd=/${V} next`)).toBe(`db.passwd=${H} next`);
+  it("a value with a path in it is hidden to the end of its line", () => {
+    expect(redactSecrets(`db.passwd=${V},/Users/x/Quill Orchard/app\nkept`)).toBe(`db.passwd=${H}\nkept`);
+    expect(redactSecrets(`db.passwd=${V},/Users/x/Quill Orchard/app | kept`)).toBe(`db.passwd=${H} | kept`);
+    expect(redactSecrets(`db.passwd=/${V} next`)).toBe(`db.passwd=${H}`);
+  });
+  it.each(["", "`", "(", "[", "{", "<", "&", "|", "*", "%", "^", "?", "#", "@", "+", "!"])("joined to its key by %j, on one pass and on two", (join) => {
+    const folders = ["/data7/Quill Orchard/Maple", "/Quillford Orchard/Maple", "/Donn\u00e9es7/Quill Orchard/Maple", "/a+b77/Quill Orchard/Maple", "/home/user7/Quill Orchard/Maple"];
+    for (const folder of folders) for (const key of ["nginx.htpasswd", "db.passwd", "a.b.pwd"]) for (const sep of [":", ": ", "="]) for (const value of ["", `${V},`]) {
+      const once = redactSecrets(`cannot read ${key}${sep}${value}${join}${folder}/users now`);
+      for (const text of [once, redactSecrets(once)]) {
+        const shown = relativizeRunPaths(text, folder);
+        for (const name of ["Quill", "Orchard", "Maple", "user7", V]) expect(shown, `${key}${sep}${folder}`).not.toContain(name);
+      }
+    }
+  });
+  it("a value that is last on its line and starts like a path is hidden", () => {
+    for (const value of [`/q7/${V}`, `/q7/r/${V}`]) for (const [before, after] of [["", ""], ["", "\r\nkept"], ["'", "'"], ["\"", "\","], ["log(\"", "\");"]] as const) {
+      expect(redactSecrets(`${before}db.passwd=${value}${after}`)).toBe(`${before}db.passwd=${H}${after}`);
+    }
+  });
+});
+
+describe("a hidden value keeps the credential labels in it, so a second redaction reads them (GitLab #2100)", () => {
+  it("a label after a value that opens with a separator", () => {
+    const text = `a.userPwd:";,${V} at token=";,Harborfog lantern quayside`;
+    const once = redactSecrets(text);
+    expect(once).toBe(`a.userPwd:"${H} token="${H} lantern quayside`);
+    expect(redactSecrets(once)).toBe(`a.userPwd:"${H} token="${H}`);
+  });
+  it("the blank before the label, and a dotted passwd from its last dot on", () => {
+    expect(redactSecrets(`db.passwd=(/Quillford ${V} x.password: ${LETTERS}`)).toBe(`db.passwd=${H} ${H}.password: ${H}`);
+    expect(redactSecrets(`x.passwd=${V}(db.passwd="${V}"`)).toBe(`x.passwd=${H}.passwd="${H}"`);
+  });
+  it("the marker of a dotted key does not end a quoted value read over it", () => {
+    expect(redactSecrets(`(db_passwd\\": \\"Kjhzcf2 open db.passwd:${H}`)).toBe(`(db_passwd\\": \\"${H}`);
   });
 });

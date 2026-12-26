@@ -2318,6 +2318,8 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
     ["a database URL whose window starts after postgresql://", "db-pass-2391-hunter", window240("Error: P1001 datasource postgresql://", "app:db-pass-2391-hunter@db.internal:5432/app is unreachable")],
     ["a password= key cut through the middle", "pw-2391-hunter-value", window240("Error: config line password", "=pw-2391-hunter-value rejected by the engine")],
     ["an Authorization header whose window starts after Bearer", "bearer-2391-hunter-token-value", window240("Error: registry said 401 for Authorization: Bearer ", "bearer-2391-hunter-token-value on the engine fetch")],
+    // Review 361-S3-2: the first value is hidden with the next label in it, and the audit redacts the row again.
+    ["a dotted key whose value runs over a second label", "lantern", `Error: a.userPwd:";,first-2100-value at token=";,harborfog lantern quayside`],
     ["ESC[31m and OSC sequences", "\u001b", "\u001b[31mError:\u001b[0m schema engine \u001b]8;;https://example.invalid\u0007failed\u001b]8;;\u0007 to start"],
   ])("M10 — a failing target Prisma CLI's stderr with %s reaches no output in clear", async (_shape, secret, line) => {
     await withMarkerPrisma(["cat <<'ERR' >&2", line, "ERR", "exit 1"], async (_dir, _marker, context, piiStderr) => {

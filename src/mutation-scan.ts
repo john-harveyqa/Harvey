@@ -18,8 +18,8 @@ import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { redactedPath } from "./scan/evidence-label.js";
 import { stripVTControlCharacters } from "node:util";
-import { heldCredentials, hideDottedPasswdAfter, isOrdinaryHeld, redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
-import { clientPathExcerpt, stripTerminalControls } from "./terminal-text.js";
+import { heldCredentials, hideDottedPasswdThrough, isOrdinaryHeld, redactSecrets, safeNativeDiagnostic } from "./secret-redact.js";
+import { childOutputExcerpt, clientPathText, stripTerminalControls } from "./terminal-text.js";
 import ts from "typescript";
 import type { Finding, TestQuality, TestQualityRow } from "./findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -1361,9 +1361,12 @@ const BIDI_FORMAT = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
 
 type DryRunFailureKind = "tests-failed" | "timed-out" | "errored";
 
-/** An error's text for the client: the folders are rewritten and the text cut before a dotted key's value is hidden. */
+// The audit runner redacts the M8 note, which quotes both texts below, again.
+const secondRead = (text: string): string => redactSecrets(text, heldCredentials());
+
+/** An error's text for the client: the folders are rewritten and the text cut as without the dotted keys, whose values are hidden in what is left. */
 export function clientFailureExcerpt(message: string, limit: number, folders: readonly string[]): string {
-  return hideDottedPasswdAfter(() => clientPathExcerpt(redactSecrets(message, heldCredentials()), limit, folders));
+  return hideDottedPasswdThrough(() => clientPathText(redactSecrets(message, heldCredentials()), folders), (text) => childOutputExcerpt(text, limit), secondRead);
 }
 
 // `paths` writes this machine's folders in the detail; it runs before the dotted keys' values are hidden, which can end inside a folder name.
@@ -1382,7 +1385,7 @@ export function detectDryRunFailure(output: string, paths: (detail: string) => s
   const configError = text.match(/^(?!.*\bINFO\b).*initial test run.*$/im)?.[0].trim();
   const kind: DryRunFailureKind = /failed tests in the initial test run/i.test(text) ? "tests-failed" : /initial test run timed out/i.test(text) ? "timed-out" : "errored";
   // The detail quotes the client's test output, which can carry a credential its assertion message interpolated.
-  return { failed: true, kind, detail: hideDottedPasswdAfter(() => paths(safeNativeDiagnostic(stripTerminalControls(failing ?? configError ?? "Stryker reported a failed initial test run")).replace(BIDI_FORMAT, ""))) };
+  return { failed: true, kind, detail: hideDottedPasswdThrough(() => paths(safeNativeDiagnostic(stripTerminalControls(failing ?? configError ?? "Stryker reported a failed initial test run")).replace(BIDI_FORMAT, "")), (detail) => detail, secondRead) };
 }
 
 // detectTestEnv's sources are files of the project, but for the one label the command gives package.json's scripts.

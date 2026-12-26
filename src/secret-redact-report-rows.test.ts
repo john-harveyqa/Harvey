@@ -136,6 +136,27 @@ describe("a failing suite's tail keeps the label its second redaction reads (Git
   });
 });
 
+describe("a cut that drops a dotted key hides its value (GitLab #2100)", () => {
+  it.each(["db.passwd", "a.b.pwd", "db_passwd"])("%s, in the text of a mutation scan step that failed", (key) => {
+    // From a cut inside the key to one inside the value.
+    for (let rest = 170; rest <= 200; rest++) {
+      const excerpt = clientFailureExcerpt(`refused ${key}=${A}x7${Z}${" kept".repeat(60).slice(0, rest)}`, 200, []);
+      for (let at = 0; at + 5 <= A.length; at++) expect(excerpt, `${rest}`).not.toContain(A.slice(at, at + 5));
+      expect(excerpt, `${rest}`).not.toContain(Z);
+    }
+  });
+});
+
+describe("a failure excerpt redacted again in the audit (GitLab #2100)", () => {
+  it.each([
+    ["a label inside a hidden value", `a.userPwd:";,${A}xx at token=";,${Z}s lantern quayside`],
+    ["a last value the quoting sentence completes", `open conf/x.userpasswd: '+${A}xx at log app.db.pwd: 'Harbor7`],
+  ])("%s", (_name, message) => {
+    const note = redactSecrets(`was not compared: ${clientFailureExcerpt(message, 600, [])}. Rerun it.`);
+    for (const word of [A, Z, "Harbor7", "lantern", "quayside"]) expect(note).not.toContain(word);
+  });
+});
+
 describe("no report row prints what main's redactor made it hide (GitLab #2100)", () => {
   let seed = 361;
   const rand = (n: number): number => {

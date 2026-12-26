@@ -19,7 +19,7 @@ import { parse, type SourceInput } from "./detectors/common.js";
 import { isTestFile, resolveModule } from "./detectors/test-intent.js";
 import { encodedNames } from "./mutation-sandbox.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
-import { heldCredentials, hideDottedPasswdAfter, redactSecrets } from "./secret-redact.js";
+import { heldCredentials, hideDottedPasswdThrough, redactSecrets } from "./secret-redact.js";
 
 const PARSEABLE = /\.([cm]?[jt]s|[jt]sx)$/;
 
@@ -461,12 +461,13 @@ export function stubRunReceipt(child: { status: number | null; signal: string | 
   // longer than four lines are found whole. redactSecretsThen is not used: it reads quoted values after its cut, which
   // is safe only for a cut that keeps the start of the text.
   // GitLab #2100: the M8 note redacts the joined tail again, so that second pass runs here too, before a dotted key's value is
-  // hidden: hidden first, it can take with it the label the second pass reads. Those values are read with the lines apart.
-  const tailOf = (text: string | Buffer | null | undefined): string => hideDottedPasswdAfter(() => redactSecrets(joinedTail(text), heldCredentials()).replaceAll(" | ", "\n")).replaceAll("\n", " | ");
-  const joinedTail = (text: string | Buffer | null | undefined): string => {
+  // hidden: hidden first, it can take with it the label the second pass reads.
+  const tailOf = (text: string | Buffer | null | undefined): string => {
     const raw = text?.toString() ?? "";
-    if (!raw.trim()) return "";
-    const lines = redactSecrets(raw, heldCredentials()).trim().split("\n").filter(Boolean);
+    return raw.trim() ? hideDottedPasswdThrough(() => redactSecrets(raw, heldCredentials()), joinedTail, (tail) => redactSecrets(tail, heldCredentials())) : "";
+  };
+  const joinedTail = (redacted: string): string => {
+    const lines = redacted.trim().split("\n").filter(Boolean);
     const named = lines.slice(0, -4).find((line) => ERROR_LINE.test(line))?.slice(0, 1_024);
     const last = lines.slice(-4).join("\n").slice(named === undefined ? -4_096 : named.length + 1 - 4_096);
     return [...(named === undefined ? [] : [named]), ...last.split("\n")].join(" | ");

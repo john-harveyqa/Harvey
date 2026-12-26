@@ -1209,6 +1209,10 @@ function cookiesCarried(text: string, rendered: string, shaped: string, shape: (
   const { ranges } = cookieHeaderRanges(text);
   const view = withoutInvisible(text);
   if (view) for (const [from, to] of cookieHeaderRanges(view.text).ranges) ranges.push([view.kept[from]!, to < view.text.length ? view.kept[to]! : text.length]);
+  return carriedThrough(text, rendered, ranges, shaped, shape);
+}
+/** Where `ranges` of `text` come out in `shaped`, which is `shape(rendered)`; undefined when that cannot be told. */
+function carriedThrough(text: string, rendered: string, ranges: [number, number][], shaped: string, shape: (redacted: string) => string): [number, number][] | undefined {
   if (ranges.length === 0) return ranges;
   const span = piecesIn(text, rendered);
   const stand = ["\uE000", "\uE001", "\uE002"].find((char) => !rendered.includes(char));
@@ -1291,6 +1295,41 @@ export function hideDottedPasswdAfter(build: () => string): string {
   if (!view) return direct;
   const seen = rangesOfStripped(view, withExtraHidden(view.text, view.text, dottedPasswdRanges(view.text), true));
   return seen ? withExtraHidden(direct, shown, seen) : UNPLACED_WITHHELD;
+}
+
+// A reader redacts an excerpt inside the sentence that quotes it, where an open quote at its end runs on over the next words.
+function inSentence(text: string, redact: (text: string) => string): string {
+  const alone = redact(text);
+  if (alone.endsWith(MARKER)) return alone;
+  const read = redact(`${text} and so on`);
+  return read.endsWith(MARKER) ? read : alone;
+}
+
+/**
+ * hideDottedPasswdAfter for a caller that cuts its text or hands it to a reader that redacts it again. `shape` (the cut, or the
+ * lines it picks) is applied to what `build` returns: it can drop a dotted key and keep its value, so the values are read before
+ * it and hidden where they come out. `build` writes the folders, so `shape` rewrites none. `again` is the later reader's
+ * redaction: it runs here too, before anything is hidden, because it reads labels and quotes a hidden value takes with it.
+ * Text with no value of a dotted key is returned as `shape` leaves it.
+ */
+export function hideDottedPasswdThrough(build: () => string, shape: (text: string) => string, again = (shaped: string): string => shaped): string {
+  if (!dottedPass.read || !quotedPass.read) return shape(build());
+  const ranges: [number, number][] = [];
+  let carried: [number, number][] | undefined;
+  let shaped = "";
+  const once = hideDottedPasswdAfter(() => {
+    const whole = build();
+    shaped = shape(whole);
+    ranges.push(...dottedPasswdRanges(whole));
+    const view = withoutInvisible(whole);
+    if (view) for (const [from, to] of dottedPasswdRanges(view.text)) ranges.push([view.kept[from]!, to < view.text.length ? view.kept[to]! : whole.length]);
+    carried = carriedThrough(whole, whole, ranges, shaped, shape);
+    return shaped;
+  });
+  if (ranges.length === 0 && once === shaped) return shaped;
+  const shown = hideDottedPasswdAfter(() => inSentence(shaped, again));
+  // The values `shape` left whole are read before `again`, which can hide the part of one that says where it ends.
+  return withExtraHidden(shown, shaped, [...(carried ?? []), ...dottedPasswdRanges(shaped)], true);
 }
 
 /**
@@ -1623,7 +1662,7 @@ function assignedValueRanges(text: string): [number, number][] {
   };
   const add = (value: { start: number; end: number } | undefined): number => {
     if (value === undefined) return 0;
-    if (!text.slice(value.start, value.end).includes("[REDACTED")) ranges.push([value.start, value.end]);
+    if (!holdsMarker(text.slice(value.start, value.end))) ranges.push([value.start, value.end]);
     return value.end;
   };
   // `?? "fallback"`, `|| "fallback"`, `+ "tail"`: every literal that joins the value is part of it.
@@ -1795,11 +1834,16 @@ function forwardSearch(text: string): (needle: string, from: number) => number {
   };
 }
 
+// Whether a value already holds a hidden part, which ends the reading of it. The marker of a dotted key (dottedPasswdRanges)
+// is none: main's rules left that value readable and hid a quoted value across it, so text hidden twice is read the same.
+const DOTTED_HIDDEN = /[./][\w-]{0,64}(?:passwd|pwd)["'`\\\]]{0,20}[^\S\n]{0,8}[:=]{1,2}\s{0,8}[\\"']{0,20}\[REDACTED\]/gi;
+const holdsMarker = (value: string): boolean => value.includes("[REDACTED") && (!dottedPass.read || value.replace(DOTTED_HIDDEN, "").includes("[REDACTED"));
+
 function wideValueRanges(text: string): [number, number][] {
   if (!/[=:＝：(<>-]/.test(text)) return [];
   const ranges: [number, number][] = [];
   const add = (start: number, end: number): number => {
-    if (end > start && !text.slice(start, end).includes("[REDACTED")) ranges.push([start, end]);
+    if (end > start && !holdsMarker(text.slice(start, end))) ranges.push([start, end]);
     return end;
   };
   // Each loop below moves forward, so it gets its own searches.
@@ -2166,15 +2210,63 @@ const DOTTED_HEAD = /(?<![\w.-])(?=([\w.-]+))\1(?:\\*["'`]\]?)?[^\S\n]*(?::?=(?!
 const DOTTED_PASSWD_KEY = /\.(?!oldpwd$)[\w-]*(?:passwd|pwd)$/i;
 const VARIABLE_REFERENCE = /^(?:\$[A-Z_]+|\$\{[\w.]+\}|\$\([\w./-]*\)?|\{\{[\w.]+\}\}|<[A-Za-z_-]+>)[,;)\]}]*$/;
 const CODE_REFERENCE = /^(?:[$@][A-Za-z_]+|[A-Za-z_$]+(?=[[(.?:-]))(?:(?:\??\.|->|::)[A-Za-z_$]+|\[[\w$]*\]?)*(?:\([\w$.,&*[\]()>-]*)?$/;
-// Where a value runs into a folder path of this machine (`nginx.htpasswd: /Users/a b/app`). The run rewrites its folders after
-// redaction in several steps, and one hidden up to a blank in its name would leave the names after it, so the path is left as it is.
-// At the start of the value and after a separator any absolute path of two names or more counts, elsewhere one under a usual root.
-const MACHINE_FOLDER = /(?:^|(?<=[:=,;]))\/[\w.@-]+\/|file:\/\/\/|(?<![\w.~/\\-])(?:~|\/(?:Users|home|root|private|var|tmp|Volumes|mnt|media|opt|srv|workspaces?|builds?))\//;
+// A run rewrites its folders after redaction, some in another process, and a folder's name can hold a blank: hidden up to that
+// blank, the names after it would print. Where relativizeRunPaths can find a folder in a value is the same place as here (its
+// PATH_BEFORE). When more text follows on the line, a value that is itself a path (two names or more, or a placeholder the
+// rewrite left) is left as it is, and one that only holds such a place is hidden to the end of its line.
+const FOLDER_PLACE = /(?<![\w.~/\\-])(?:~?\/|[A-Za-z]:\\)/;
+const PATH_VALUE = /^[([{<`]?(?:~\/|file:\/\/\/|\/[^\s/"']+\/|[A-Za-z]:\\[^\s\\"']+\\|<(?:target|harvey|tmp)>)/;
+// A label of another credential inside a hidden value stays readable: text redacted twice is hidden after it the second time.
+// The word alone is kept, with the dot before it, and the blank or quote its key follows: without one the two markers read as
+// one value, which takes the label. A dotted `passwd` or `pwd` keeps its last name from the dot on, so it stays a dotted key.
+const LABEL_INSIDE = /(?:[./][A-Za-z_-]{0,24}(?:passwd|pwd)|[./]?(?:bearer|token|api[_-]?key|password|(?<!(?:[./][\w-]{0,64}|[A-Za-z0-9]))(?:passwd|pwd)|secret|passphrase))(?:\\*["'`]\]?)?[^\S\n]{0,8}(?:=>|:?=|:)[^\S\n]{0,8}(?:\\*["'`]){0,3}/gi;
+const KEY_BREAK = /[\s"'](?=[\w.()[\]{}<,;:&|-]{0,64}$)/;
 // The longest triple-quoted value read over several lines.
 const TRIPLE_QUOTED_MAX = 4_096;
 function dottedPasswdRanges(text: string): [number, number][] {
   const ranges: [number, number][] = [];
   if (!/passwd|pwd/i.test(text)) return ranges;
+  // Past `quotesFrom`, where a stretch covers more than its own value, the quotes stay as well: one opens or closes a string.
+  const hide = (from: number, to: number, quotesFrom = to): void => {
+    const put = (start: number, end: number): void => {
+      let next = start;
+      for (let i = Math.max(start, quotesFrom); i < end; i++) {
+        if (text[i] !== '"' && text[i] !== "'") continue;
+        if (i > next) ranges.push([next, i]);
+        next = i + 1;
+      }
+      if (end > next) ranges.push([next, end]);
+    };
+    let at = from;
+    // A label can reach past the value: its own closing quote ended it.
+    for (const label of text.slice(from, to + 32).matchAll(LABEL_INSIDE)) {
+      if (from + label.index >= to) break;
+      const lead = Math.max(at, from + label.index - 65);
+      const gap = KEY_BREAK.exec(text.slice(lead, from + label.index));
+      if (gap !== null) {
+        put(at, lead + gap.index);
+        at = lead + gap.index + 1;
+      }
+      put(at, from + label.index);
+      at = from + label.index + label[0].length;
+    }
+    put(at, to);
+  };
+  // The end of the line's text, or of its part before the ` | ` that joins the lines of a child's output. `at` never decreases,
+  // so a part is read once.
+  let partEnd = -1;
+  let shownEnd = -1;
+  const lineEnd = (at: number): number => {
+    if (at > partEnd) {
+      const newline = text.indexOf("\n", at);
+      const line = text.slice(at, newline < 0 ? text.length : newline);
+      const bar = line.indexOf(" | ");
+      const part = bar < 0 ? line : line.slice(0, bar);
+      partEnd = at + part.length;
+      shownEnd = at + part.trimEnd().length;
+    }
+    return Math.max(at, shownEnd);
+  };
   const run = /[^\s"']{8,}/y;
   const tripled = /(\\{0,16}["'])\1\1((?:(?!\1\1\1)[^\n]){8,})/y;
   const plain = /(["'])((?:(?!\1)[^\n\\]|\\[^\n]){8,})/y;
@@ -2211,7 +2303,7 @@ function dottedPasswdRanges(text: string): [number, number][] {
       const body = start + triple.length;
       const close = text.startsWith(triple, start) ? text.slice(body, body + TRIPLE_QUOTED_MAX).indexOf(triple) : -1;
       if (close >= 8 && text.slice(body, body + close).includes("\n")) {
-        for (const line of text.slice(body, body + close).matchAll(/[^\s][^\n]*/g)) ranges.push([body + line.index, body + line.index + line[0].trimEnd().length]);
+        for (const line of text.slice(body, body + close).matchAll(/[^\s][^\n]*/g)) hide(body + line.index, body + line.index + line[0].trimEnd().length, body);
         DOTTED_HEAD.lastIndex = body + close + triple.length;
         continue;
       }
@@ -2224,7 +2316,7 @@ function dottedPasswdRanges(text: string): [number, number][] {
       const from = start + opener.length * (quoted === tripled ? 3 : 1);
       const lead = /^[^\S\n]{0,8}[,;)\]}+](?:([\s"'`])|$)?/.exec(text.slice(from, from + 10));
       if (quoted !== tripled && lead !== null && (lead[1] !== undefined || closes(start, opener))) continue;
-      ranges.push([from, end]);
+      hide(from, end);
       DOTTED_HEAD.lastIndex = end;
       continue;
     }
@@ -2236,9 +2328,19 @@ function dottedPasswdRanges(text: string): [number, number][] {
     if (!/[^A-Za-z-]/.test(word) || VARIABLE_REFERENCE.test(value) || (gap !== "" && CODE_REFERENCE.test(word))) continue;
     // On the next line, another key is not this one's value; a run that base64 padding ends is.
     if (gap.includes("\n") && /^[\w.-]+[:=]/.test(value) && !(value.length % 4 === 0 && /^[\w-]+={1,2}$/.test(value))) continue;
-    const folder = /[^\n]/.test(text[run.lastIndex] ?? "\n") ? value.search(MACHINE_FOLDER) : -1;
-    if (folder !== 0) ranges.push([start, folder < 0 ? run.lastIndex : start + folder]);
-    DOTTED_HEAD.lastIndex = run.lastIndex;
+    // The text ends at the line's end, or at a quote that closes the string the key stands in when punctuation follows it.
+    let end = run.lastIndex;
+    if (FOLDER_PLACE.test(value)) {
+      const quote = /^["'][,;:)\]}]*/.exec(text.slice(end, end + 9))?.[0] ?? "";
+      const more = lineEnd(end) > end + quote.length && !(quote.length > 1 && closes(end, /\\*$/.exec(value)![0].slice(-16) + quote[0]!));
+      if (more && PATH_VALUE.test(value)) {
+        DOTTED_HEAD.lastIndex = end;
+        continue;
+      }
+      if (more) end = lineEnd(end);
+    }
+    hide(start, end, run.lastIndex);
+    DOTTED_HEAD.lastIndex = end;
   }
   return ranges;
 }

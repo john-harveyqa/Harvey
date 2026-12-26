@@ -205,16 +205,16 @@ export function childOutputExcerpt(output: string, limit = 200, targetRoot?: str
 }
 
 /**
- * childOutputExcerpt for an error that names paths: every spelling of each of `targets`, then of the home folder, is
- * replaced before the text is cut, so a cut never leaves part of a path the replacement would have matched.
+ * childOutputText for an error that names paths: every spelling of each of `targets`, then of the home folder, is replaced.
+ * It is cut only after that (childOutputExcerpt), so a cut never leaves part of a path the replacement would have matched.
  */
-export function clientPathExcerpt(message: string, limit: number, targets: readonly string[]): string {
+export function clientPathText(message: string, targets: readonly string[]): string {
   let out = message;
   for (const [roots, placeholder] of [[targets, "<target>"], [[homedir()], "~"]] as const) {
     const pattern = rootPattern(roots.flatMap(pathSpellings));
     if (pattern) out = out.replace(pattern, placeholder);
   }
-  return childOutputExcerpt(out, limit);
+  return childOutputText(out);
 }
 
 export { stripTerminalControls };
