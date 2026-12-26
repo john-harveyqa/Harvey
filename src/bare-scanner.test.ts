@@ -13,6 +13,10 @@ import { readRecursiveSafe } from "./fs-walk.js";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 const REVIEWED: Record<string, { uses: number; why: string }> = {
+  "src/detectors/source-comments.ts": {
+    uses: 1,
+    why: "the helper itself: only a file with a syntax error is read by the bare scanner, which is what every caller did before GitLab #2162; its literal and JSX text cannot be taken from a recovered tree.",
+  },
   "src/diverged-clones.ts": {
     uses: 2,
     why: "tokenize applies the three re-scans at the positions the parse tree gives (GitLab #1443, #1802); regexTokens reads only the text of one regular expression, to weigh it (GitLab #2178). Neither reads comments.",

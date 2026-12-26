@@ -222,6 +222,10 @@ describe("header comments are read where the parser says they are (GitLab #2162)
     expect(texts(source, path)).toEqual([[line, "// after"]]);
   });
 
+  it("numbers lines by newline, so a U+2028 in a string does not shift them", () => {
+    expect(texts('const s = "\u2028";\n// after')).toEqual([[2, "// after"]]);
+  });
+
   it("does not read a claim written inside a template or JSX text", () => {
     expect(texts('const t = `${x} // every row is "review"`;')).toEqual([]);
     expect(texts('const p = <p>// every row is "review"</p>;', "a.tsx")).toEqual([]);

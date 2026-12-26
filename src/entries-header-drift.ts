@@ -161,7 +161,7 @@ interface CommentLine {
 export function commentLines(src: string, path = "source.entries.ts"): CommentLine[] {
   const sf = parseFresh(path, src);
   return sourceComments(sf).flatMap((c) => {
-    const firstLine = sf.getLineAndCharacterOfPosition(c.pos).line + 1;
+    const firstLine = src.slice(0, c.pos).split("\n").length;
     return c.text.split("\n").map((text, i) => ({ line: firstLine + i, text }));
   });
 }

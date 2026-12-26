@@ -344,12 +344,7 @@ describe("fix-verify never scores an unexamined file resolved", () => {
   it("an unfixed file with a stray backtick (the parser recovers to a template string) is unverifiable, not resolved", async () => {
     const findings = producerFindings(planted("parse-orig", unsafe), typeEscape);
     const target = planted("parse-broken", { "src/unsafe.ts": `\`\n${UNFIXED["src/unsafe.ts"]}` });
-    const directive = findings.filter((f) => f.taxonomy === "M5 — Unexplained @ts-ignore");
-    await expectNothingClosed(target, findings.filter((f) => !directive.includes(f)), /src\/unsafe\.ts no longer parses \(line \d+: Unterminated template literal\.\)/);
-    // GitLab #2162: the directive is still in the broken file and is still read, so its row stays open.
-    const { out, report } = await verify(target, write("parse-directive", directive));
-    expect(report.results.map((r) => r.status), out).toEqual(["persistent"]);
-    expect(out).not.toContain(`close  ticket of ${directive[0]!.id}`);
+    await expectNothingClosed(target, findings, /src\/unsafe\.ts no longer parses \(line \d+: Unterminated template literal\.\)/);
   });
 
   it("the same guard covers the exception-flow, hardcoded-deployment, M6 indicator and M8 producers, JS/TS and Python", async () => {

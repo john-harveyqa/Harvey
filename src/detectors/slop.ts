@@ -51,7 +51,7 @@ interface Comment {
 }
 
 function collectComments(sf: ts.SourceFile): Comment[] {
-  return sourceComments(sf).map((c) => ({ text: c.text, line: lineAt(sf, c.pos), single: c.single }));
+  return sourceComments(sf, 0, sf.text.length, sf.languageVariant).map((c) => ({ text: c.text, line: lineAt(sf, c.pos), single: c.single }));
 }
 
 function lineOf(sf: ts.SourceFile, node: ts.Node): number {

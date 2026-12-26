@@ -43,19 +43,7 @@ function directChildren(node: ts.Node, visit: (node: ts.Node) => void): void {
 }
 
 function hasIntentionalIgnoreRationale(block: ts.Block, sf: ts.SourceFile): boolean {
-  const comments = sourceComments(sf);
-  const start = block.getStart(sf);
-  // Binary search: a file with many catches would otherwise walk every comment once per catch.
-  let first = 0;
-  for (let past = comments.length; first < past;) {
-    const middle = (first + past) >> 1;
-    if (comments[middle]!.pos < start) first = middle + 1;
-    else past = middle;
-  }
-  for (let i = first; i < comments.length && comments[i]!.pos < block.end; i++) {
-    if (INTENTIONAL_IGNORE.test(comments[i]!.text)) return true;
-  }
-  return false;
+  return sourceComments(sf, block.getStart(sf), block.end).some((c) => INTENTIONAL_IGNORE.test(c.text));
 }
 
 function callName(call: ts.CallExpression): { object?: string; name: string } {
