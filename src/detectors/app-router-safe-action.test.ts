@@ -148,6 +148,76 @@ describe("how the client's middleware is credited (GitLab #2361)", () => {
   });
 });
 
+// GitLab #2355: the server's `auth.getSession()` checks nobody. The client is a module constant, so the
+// middleware is read whole; one that builds its client through a factory is set aside for that call alone.
+describe("a middleware's Supabase session read (GitLab #2355)", () => {
+  const LIB = `import { createClient } from "@supabase/supabase-js";\n${NSA}const sb = createClient(process.env.URL, process.env.KEY);\n`;
+  const HELPER = "async function load() { const { data: { session } } = await sb.auth.getSession(); return session; }\n";
+  const use = (body: string) => `.use(async ({ next }) => { ${body} })`;
+  const get = { getSession: "const { data: { session: v } } = await sb.auth.getSession(); ", getUser: "const { data: { user: v } } = await sb.auth.getUser(); ", getClaims: "const { data: v } = await sb.auth.getClaims(); " };
+  const ACTIONS = `"use server";
+import { revalidateTag } from "next/cache";
+import { createClient } from "@supabase/supabase-js";
+import { getServerSession } from "next-auth";
+import { c } from "@/lib/c";
+const admin = createClient(process.env.URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+export const write = c.inputSchema(S).action(${WRITE});
+export const purge = c.inputSchema(S).action(async ({ parsedInput: { tag } }) => { revalidateTag(tag); });
+export const service = c.inputSchema(S).action(async ({ parsedInput }) => { await admin.from("profiles").update({ a: 1 }).eq("user_id", parsedInput.userId); });
+export const owner = c.inputSchema(S).action(async ({ parsedInput }) => { const s = await getServerSession(); if (!s) throw new Error("no"); await db.from("profiles").update({ a: 1 }).eq("user_id", parsedInput.userId); });
+`;
+  const files = (chain: string, action = ACTIONS) => ({ "lib/c.ts": `${LIB}${HELPER}export const c = createSafeActionClient()${chain};\n`, "app/a.ts": action });
+  const OWNED = `${OWNER} @ app/a.ts:10`;
+  const ALL = [`${AUTH} @ app/a.ts:7`, `${AUTH} @ app/a.ts:8`, "M1 — Client-supplied owner id trusted by unauthenticated service-role action @ app/a.ts:9", OWNED];
+
+  it.each([
+    ["passes it on", `${get.getSession}return next({ ctx: { v } });`],
+    ["logs it", `${get.getSession}console.log(v); return next();`],
+    ["ignores it", "await sb.auth.getSession(); return next();"],
+    ["reads it through a local helper", "const v = await load(); return next({ ctx: { v } });"],
+    ["reads it after `next`", `const r = await next(); ${get.getSession}console.log(v); return r;`],
+    ["passes on a getUser", `${get.getUser}return next({ ctx: { v } });`],
+    ["passes on a getClaims", `${get.getClaims}return next({ ctx: { v } });`],
+  ])("reports every action behind a middleware that only %s", (_name, body) => {
+    expect(judged(files(use(body))).sort()).toEqual([...ALL].sort());
+    expect(scopeOf(files(use(body)))).toEqual([]);
+  });
+
+  it.each([
+    ["itself", `${get.getSession}if (!v) throw new Error('no'); return next();`],
+    ["through a helper that throws", "await must(); return next();"],
+  ])("counts the actions behind a middleware that denies on getSession %s, and still reports the owner id beside the action's own session", (_name, body) => {
+    const f = files(use(body));
+    f["lib/c.ts"] = f["lib/c.ts"].replace(HELPER, `${HELPER}async function must() { ${get.getSession}if (!v) throw new Error('no'); return v; }\n`);
+    expect(judged(f)).toEqual([OWNED]);
+    expect(scopeOf(f).map((r) => r.title)).toEqual([expect.stringContaining("(3 of 4 set aside")]);
+    expect(scopeOf(f)[0]!.evidence).toContain("3 with no deciding caller check in the action itself");
+  });
+
+  it("keeps the owner id set aside where the middleware may stop a caller on anything else", () => {
+    const f = files(use(`${get.getSession}if (!(await allowed(v))) throw new Error('no'); return next();`));
+    expect(judged(f)).toEqual([]);
+    expect(scopeOf(f)[0]!.title).toContain("(4 of 4 set aside");
+  });
+
+  it.each(["getUser", "getClaims"] as const)("clears the actions behind a middleware that denies on %s", (call) => {
+    const f = files(use(`${get[call]}if (!v) throw new Error('no'); return next();`));
+    expect(judged(f)).toEqual([OWNED]);
+    // The service-role update: which row it picks is the owner-id check's to count.
+    expect(scopeOf(f).map((r) => r.title)).toEqual([expect.stringContaining("(1 of 4 set aside")]);
+  });
+
+  it("gives clients that share a run their own verdict, in either order", () => {
+    const lines = [`export const a = pass.action(${WRITE});`, `export const b = denies.action(${WRITE});`, `export const d = verified.action(${WRITE});`];
+    const lib = `${LIB}export const pass = createSafeActionClient()${use(`${get.getSession}return next({ ctx: { v } });`)};\nexport const denies = createSafeActionClient()${use(`${get.getSession}if (!v) throw new Error('no'); return next();`)};\nexport const verified = createSafeActionClient()${use(`${get.getUser}if (!v) throw new Error('no'); return next();`)};\n`;
+    for (const order of [lines, [...lines].reverse()]) {
+      const f = { "lib/c.ts": lib, "app/a.ts": `"use server";\nimport { pass, denies, verified } from "@/lib/c";\n${order.join("\n")}\n` };
+      expect(scan(f).filter((r) => r.taxonomy === AUTH).map((r) => /`(\w+)`/.exec(r.title)![1])).toEqual(["a"]);
+      expect(scopeOf(f)[0]!.title).toContain("(1 of 3 set aside");
+    }
+  });
+});
+
 describe("the other Server Action checks read the callback's keys (GitLab #2361)", () => {
   const purge = (cb: string) => `"use server";\nimport { revalidateTag } from "next/cache";\nimport { c } from "@/lib/c";\nexport const go = c.inputSchema(S).action(${cb});\n`;
 

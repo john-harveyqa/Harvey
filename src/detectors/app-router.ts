@@ -2268,7 +2268,8 @@ interface WriteVerdict {
   // "read": a session read comes before the write, and the denial acting on it does not run before it.
   // "unchecked": a session read comes before the write and nothing in the action denies on it; `tested`
   // when the action still tests it (a condition that never stops anyone, 369-S1-3).
-  reason: "late" | "branch" | "unsettled" | "read" | "unchecked";
+  // "unread": the only check is a session read after the write that no denial acts on (GitLab #2355).
+  reason: "late" | "branch" | "unsettled" | "read" | "unchecked" | "unread";
   check: CheckSite;
   tested?: boolean;
 }
@@ -2303,6 +2304,10 @@ function unguardedWrite(fn: ts.Node, found: CheckSite[], dc: DeniesCall = noReso
   };
   const placed = found.filter((c) => !defined(c));
   const shaped = checkShapedCalls(fn);
+  // GitLab #2355: a write before a session read no denial acts on is unchecked, unless something else in the
+  // action may be the check. A later write the action leaves unguarded is the one reported.
+  const onlyReads = shaped.length === 0 && found.every((c) => c.session && !defined(c) && !actsAsCheck(c, fn, dc)) && !namesOtherCheck(fn, found);
+  let unread: WriteVerdict | undefined;
   for (const w of writeSites(fn)) {
     const ws = writeSiteOf(w, fn);
     const checks = ws ? placed.map((c) => decidedAt(c, ws.at, fn)) : [];
@@ -2313,12 +2318,23 @@ function unguardedWrite(fn: ts.Node, found: CheckSite[], dc: DeniesCall = noReso
     if (before.length === 0) {
       const after = late();
       if (after) return { write: ws, reason: "late", check: after };
+      if (onlyReads && checks[0] && checks.every((c) => c.call.getStart() >= ws.at.getEnd())) unread ??= { write: ws, reason: "unread", check: checks[0] };
       continue;
     }
     if (before.some((c) => ((f) => f !== undefined && !encloses(f, ws.at))(enclosingFunction(c.call, fn)))) continue;
     return { write: ws, ...whyUnguarded(before, ws, fn, dc, late) };
   }
-  return undefined;
+  return unread;
+}
+
+// Whether AUTH_PATTERN still matches `fn` with the calls of `found` taken out: a guard passed along
+// (`gate(requireUser)`) may be the check, and has no position.
+function namesOtherCheck(fn: ts.Node, found: readonly CheckSite[]): boolean {
+  const sf = fn.getSourceFile();
+  const start = fn.getStart(sf);
+  let text = stripLiteralsAndComments(sf, fn);
+  for (const { call } of found) text = text.slice(0, call.getStart(sf) - start) + " ".repeat(call.getWidth(sf)) + text.slice(call.getEnd() - start);
+  return AUTH_PATTERN.test(text);
 }
 
 function whyUnguarded(before: CheckSite[], ws: WriteSite, fn: ts.Node, dc: DeniesCall, late: () => CheckSite | undefined): Pick<WriteVerdict, "reason" | "check" | "tested"> {
@@ -2357,6 +2373,13 @@ function writeFindingText(v: WriteVerdict, noun: string, action: string): { titl
       title: `${noun} \`${action}\` writes data without denying a caller who has no session`,
       evidence: `${head} and ${unactedSentence(v.check.name, v.tested ?? false)} A caller with no session reaches the write. (GitLab #2281.)`,
       impact: `${endpoint} Reading the session does not stop a caller who has none: the write runs for any caller.`,
+    };
+  }
+  if (v.reason === "unread") {
+    return {
+      title: `${noun} \`${action}\` writes data with no caller check before it`,
+      evidence: `${head} and makes no caller check before the write. The only one found, \`${v.check.name}\`, reads the session after the write, and no denial on its result was found. (GitLab #2355.)`,
+      impact: `${endpoint} The write runs for any caller: a session read made afterwards stops nobody.`,
     };
   }
   const lead = v.reason === "unsettled" ? "calls a caller check, but does not wait for it" : v.reason === "read" ? "reads the caller's session, but does not deny on it first" : "calls a caller check, but not first";
@@ -3375,6 +3398,8 @@ export class GateResolver {
   constructor(
     private readonly sources: Map<string, ts.SourceFile>,
     private readonly aliases: PathAlias[],
+    /** `false` takes a cookie-only session read for a check of the caller, as before GitLab #2355. */
+    private readonly refuseCookieReads = true,
   ) {}
 
   private declaredIn(path: string): Map<string, ts.Node> {
@@ -3567,7 +3592,7 @@ export class GateResolver {
   private reads: UnverifiedSessionReads | undefined;
   /** GitLab #2355: which session reads in these sources verify nothing, for every check that credits one. */
   get sessionReads(): UnverifiedSessionReads {
-    return (this.reads ??= new UnverifiedSessionReads(this.sources, this.aliases, this));
+    return (this.reads ??= new UnverifiedSessionReads(this.sources, this.aliases, this, this.refuseCookieReads));
   }
 
   // 356-R1-3: the declaration a call made in `path` resolves to, for the denial reader.
@@ -3819,6 +3844,7 @@ class SafeActionReader {
   unresolved = 0;
   private readonly allPaths: Set<string>;
   private readonly gates: GateResolver;
+  private readonly cookieTrustingGates: GateResolver;
 
   constructor(
     private readonly sources: Map<string, ts.SourceFile>,
@@ -3826,6 +3852,7 @@ class SafeActionReader {
   ) {
     this.allPaths = new Set(sources.keys());
     this.gates = new GateResolver(sources, aliases);
+    this.cookieTrustingGates = new GateResolver(sources, aliases, false);
   }
 
   actionsIn(path: string, sf: ts.SourceFile): ServerAction[] {
@@ -3957,8 +3984,10 @@ class SafeActionReader {
     const uncovered = [...raw].filter(([kind]) => !(kind === "clientInput" ? inputSchema : kind === "bindArgsClientInputs" && bindSchemas)).flatMap(([, reads]) => reads);
     const rawEnd = this.rawEnd(path, callback, uncovered, new Map(), 0);
     const readsInput = (m: Located | undefined) => m !== undefined && /clientInput|bindArgsClientInputs/.test(m.node.getText());
+    const middleware = this.verdict(path, callback, chain, new Set(ctx.keys()), opaque);
     return {
-      middleware: this.verdict(path, callback, chain, new Set(ctx.keys()), opaque),
+      middleware,
+      deniesOnCookieSession: middleware === "undecided" && chain.middleware.some((m) => m && this.middlewareVerdict(m, this.cookieTrustingGates) === "denies"),
       middlewareCount: chain.middleware.length,
       middlewareReadsInput: chain.middleware.some(readsInput),
       clientNames: client,
@@ -3986,16 +4015,14 @@ class SafeActionReader {
   // "denies": every call of `next` runs only after a check that stops a caller with no session, placed as
   // the purge check places it (runsBefore, readGuards). A read whose effect that placement only assumes
   // (its call-position fallbacks) does not count here. "reads": it reads the session and can stop nobody.
-  private middlewareVerdict(m: Located<ts.SignatureDeclaration>): "denies" | "undecided" | "passes" | "reads" {
+  private middlewareVerdict(m: Located<ts.SignatureDeclaration>, gates = this.gates): "denies" | "undecided" | "passes" | "reads" {
     const fn = m.node;
     const sf = this.sources.get(m.path)!;
     const nexts = nextCallsOf(fn);
     if (nexts === undefined) return "undecided";
-    const text = stripLiteralsAndComments(sf, fn);
-    const anyCheck = AUTH_PATTERN.test(text) || this.gates.gateIn(AUTH_PATTERN, m.path, fn) !== undefined;
-    const checks = anyCheck ? actionChecks(this.sources, sf, m.path, fn, this.gates, this.aliases) : [];
+    const { anyCheck, checks } = callerChecks(this.sources, sf, m.path, fn, gates, this.aliases);
     if (anyCheck && checks.length === 0) return "undecided";
-    const dc = deniesCallIn(this.gates, m.path);
+    const dc = deniesCallIn(gates, m.path);
     const credits = (c: CheckSite, next: ts.Node): boolean => {
       const inside = (d: ts.Node) => encloses(next, d) && unconditionalIn(d, next);
       if (!c.reads) return checkGuards(c, next, fn, dc, inside);
@@ -4201,7 +4228,7 @@ class SafeActionReader {
   // name on any other object is not known to be the session read.
   private isSessionMember(sf: ts.SourceFile, c: ts.PropertyAccessExpression): boolean {
     if (!SESSION_READER.test(c.name.text)) return false;
-    if (ts.isPropertyAccessExpression(c.expression)) return c.expression.name.text === "auth" && /^(getUser|getSession)$/.test(c.name.text);
+    if (ts.isPropertyAccessExpression(c.expression)) return c.expression.name.text === "auth" && /^(getUser|getClaims|getSession)$/.test(c.name.text);
     return ts.isIdentifier(c.expression) && importOf(sf, c.expression.text)?.namespace === true;
   }
 
@@ -4573,12 +4600,13 @@ function ctxComparisons(fn: ts.Node, safe: SafeAction, clientNames: ReadonlySet<
 // Whether the owner-id check is done with this site. A comparison with the caller's session, a fetched row,
 // or a `ctx` value the middleware took from either clears it. A comparison with any other `ctx` value
 // proves nothing (the caller may control both sides) and disproves nothing, so the site goes to the scope
-// row, as does one whose id the middleware may authorize.
+// row, as does one whose id the middleware may authorize. One that only denies on a cookie's session
+// (GitLab #2355) authorizes no id either.
 function safeActionOwnsSite(action: ServerAction, safe: SafeAction, sessionNames: ReadonlySet<string>, clientNames: Set<string>): boolean {
   const compared = ctxComparisons(action.node, safe, clientNames);
   if (!safe.opaqueInput && !compared.unverified) {
     if (compared.verified || hasOwnershipComparison(action.node, new Set([...sessionNames, ...collectDbBoundNames(action.node)]), clientNames)) return true;
-    if (!safe.middlewareReadsInput && (safe.middleware === "passes" || (safe.middleware === "denies" && sessionNames.size > 0))) return false;
+    if (!safe.middlewareReadsInput && (safe.middleware === "passes" || ((safe.middleware === "denies" || safe.deniesOnCookieSession) && sessionNames.size > 0))) return false;
   }
   safe.setAside.add(safe.opaqueInput ? "input" : "owner-id");
   return true;

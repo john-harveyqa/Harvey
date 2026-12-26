@@ -782,6 +782,59 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
   });
 });
 
+// GitLab #2355 (operator decision 2026-12-26 on GitHub PR 324): a session read made only after the write
+// cannot have checked the caller of it, so the action is judged as one with no check at all.
+describe("a session read made only after the write is no caller check (GitLab #2355)", () => {
+  const NO_CHECK = "writes data with no caller check before it";
+  const LATE = "writes data before its caller check runs";
+  const UNDENIED = "writes data without denying a caller who has no session";
+  const DEL = 'await db.from("posts").delete().eq("id", id);';
+  const PLAIN = (body: string) => [src("app/actions.ts", `"use server";\nimport { sb } from "@/lib/sb";\nimport { requireOrgAccess, gate } from "@acme/authz";\nexport async function w(id: string) {\n  ${body}\n}\n`)];
+  const SAFE = (body: string) => [
+    src("lib/c.ts", 'import { createSafeActionClient } from "next-safe-action";\nexport const c = createSafeActionClient();\n'),
+    src("app/actions.ts", `"use server";\nimport { c } from "@/lib/c";\nimport { sb } from "@/lib/sb";\nimport { requireOrgAccess, gate } from "@acme/authz";\nexport const w = c.inputSchema(S).action(async ({ parsedInput: { id } }) => {\n  ${body}\n});\n`),
+  ];
+  const titles = (files: SourceInput[]) => run(files).filter((f) => f.taxonomy === AUTHZ).map((f) => [f.severity, f.title.replace("Server Action `w` ", "")]);
+  const line = (files: SourceInput[]) => run(files).filter((f) => f.taxonomy === AUTHZ).map((f) => f.location.split(":").at(-1));
+
+  for (const [form, wrap] of [["a plain action", PLAIN], ["a next-safe-action callback", SAFE]] as const) {
+    for (const call of ["getUser", "getClaims"] as const) {
+      const v = call === "getUser" ? "user" : "claims";
+      const READ = `const { data } = await sb.auth.${call}();`;
+      it.each([
+        ["logged", `${DEL}\n  ${READ}\n  console.log("by", data);`],
+        ["handed to a logger outside the scan", `${DEL}\n  ${READ}\n  logger.info(data);`],
+        ["returned", `${DEL}\n  ${READ}\n  return { by: data };`],
+        ["ignored", `${DEL}\n  await sb.auth.${call}();`],
+        ["returned by one field", `await db.from("posts").update({ a: 1 }).eq("id", id);\n  const res = await sb.auth.${call}();\n  return res.data?.${v}?.id;`],
+      ])(`reports the write in ${form} whose later ${call} is %s`, (_name, body) => {
+        expect(titles(wrap(body))).toEqual([["High", NO_CHECK]]);
+      });
+
+      it(`keeps the other answers in ${form} for ${call}`, () => {
+        const deny = `if (!data?.${v}) throw new Error("no");`;
+        expect.soft(titles(wrap(`${READ}\n  ${deny}\n  ${DEL}`)), "denied first").toEqual([]);
+        expect.soft(titles(wrap(`${DEL}\n  ${READ}\n  ${deny}`)), "denied after the write").toEqual([["High", LATE]]);
+        expect.soft(titles(wrap(`${READ}\n  console.log(data);\n  ${DEL}`)), "read first, not denied").toEqual([["High", UNDENIED]]);
+        const audit = wrap(`${DEL}\n  ${READ}\n  await db.from("audit").insert({ actor: data?.${v}?.id });`);
+        expect.soft(titles(audit), "a second write takes the value").toEqual([["High", UNDENIED]]);
+        expect.soft(line(audit), "at the second write").toEqual([String(run(audit)[0] && audit.at(-1)!.text.split("\n").findIndex((l) => l.includes('"audit"')) + 1)]);
+        const late = `${READ}\n  console.log(data);`;
+        expect.soft(titles(wrap(`await requireOrgAccess(id);\n  ${DEL}\n  ${late}`)), "a guard outside the scan first").toEqual([]);
+        expect.soft(titles(wrap(`await gate(requireUser);\n  ${DEL}\n  ${late}`)), "a known guard handed along").toEqual([]);
+        expect.soft(titles(wrap(`const ensure = async () => { await requireUser(); };\n  await gate(ensure);\n  ${DEL}\n  ${late}`)), "a local guard handed along").toEqual([]);
+      });
+    }
+  }
+
+  it("says where the read is, and leaves a purge beside the write to the write's finding", () => {
+    const body = `${DEL}\n  const { data } = await sb.auth.getUser();\n  console.log(data);`;
+    expect(run(PLAIN(body)).find((f) => f.title.includes(NO_CHECK))!.evidence).toContain("The only one found, `getUser`, reads the session after the write");
+    const purge = PLAIN(`revalidateTag(id);\n  ${body}`).map((f) => ({ ...f, text: f.text.replace("import { sb }", 'import { revalidateTag } from "next/cache";\nimport { sb }') }));
+    expect(titles(purge)).toEqual([["High", NO_CHECK]]);
+  });
+});
+
 // GitLab #2281 (operator ruling 2026-11-27): the data-write check places a check where the purge
 // check does (checkGuards). A session read counts where a denial acting on its value runs, not at its
 // call, so a read nothing denies on before the write is no caller check. Each row is [name, unsafe body

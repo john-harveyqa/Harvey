@@ -269,10 +269,11 @@ export class UnverifiedSessionReads {
     private readonly sources: Map<string, ts.SourceFile>,
     aliases: PathAlias[],
     private readonly gates: GateResolver,
+    refuse = true,
   ) {
     // An import the scan does not resolve to a file is read as the package it names.
     this.bindings = new BindingReader(sources, new Set(sources.keys()), aliases, { isLibrary: (_path, module) => !/^[./]/.test(module) });
-    this.possible = [...sources.values()].some((sf) => sf.text.includes("getSession"));
+    this.possible = refuse && [...sources.values()].some((sf) => sf.text.includes("getSession"));
   }
 
   source(path: string): ts.SourceFile | undefined {
