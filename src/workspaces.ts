@@ -278,7 +278,7 @@ function joinRepoPath(dir: string, rest: string): string {
     .join("/");
 }
 
-function parseWorkspaceGlobs(repoRoot: string): {
+function parseWorkspaceGlobs(repoRoot: string, admit?: (units: number) => boolean): {
   globs: string[];
   source: string;
   sourceField: WorkspaceDiscoveryEvidence["sourceField"];
@@ -304,6 +304,8 @@ function parseWorkspaceGlobs(repoRoot: string): {
       const oversize = err instanceof RefusedTargetFileError && err.limit !== undefined;
       return { ...unparsed(errorCause(err)), ...(oversize ? { treeSearch: true as const } : {}) };
     }
+    // Charged by length before the parse: the parse is the cost, and a search with no work left starts none.
+    if (admit && !admit(text.length * YAML_CHAR_WORK)) return { globs: [], source: "pnpm-workspace.yaml", sourceField: "packages" };
     const parsed = readWorkspaceYaml(text, ["packages"]);
     // GitLab#3801: so may a file that is YAML and was refused for what reading it would cost.
     if (parsed.refused) return { ...unparsed([parsed.cause ?? `refused (${parsed.refused})`]), ...(parsed.refused === "syntax" ? {} : { treeSearch: true as const }) };
@@ -324,7 +326,9 @@ function parseWorkspaceGlobs(repoRoot: string): {
   const pkgPath = join(repoRoot, "package.json");
   if (existsSync(pkgPath)) {
     try {
-      const pkg = JSON.parse(readFileInside(repoRoot, pkgPath)) as { workspaces?: string[] | { packages?: string[] } };
+      const manifest = readFileInside(repoRoot, pkgPath);
+      if (admit && !admit(manifest.length >> 3)) return { globs: [], source: "package.json#workspaces", sourceField: "workspaces" };
+      const pkg = JSON.parse(manifest) as { workspaces?: string[] | { packages?: string[] } };
       const ws: unknown = Array.isArray(pkg.workspaces) ? pkg.workspaces : pkg.workspaces?.packages;
       // #1681: a manifest whose `workspaces` is not a string array is target input to disclose,
       // not a value to hand to string methods.
@@ -538,6 +542,10 @@ const FOLDER_VISIT_WORK = 100;
 // What a search under a shared budget also pays for: a candidate's path checks, a declaring folder, a listed entry.
 const CANDIDATE_WORK = 500;
 const DECLARER_WORK = 1_000;
+// Parsing a declaration costs about a unit a character for YAML. Each declared pattern, a refused one included, is recorded
+// and sorted.
+const YAML_CHAR_WORK = 1;
+const PATTERN_WORK = 100;
 const ENTRY_WORK = 20;
 // A search of the folder tree is not counted entry by entry, so each one costs this much.
 const TREE_SEARCH_WORK = 500_000;
@@ -627,6 +635,7 @@ interface Expansion {
   children: Map<string, string[]>;
   /** Set when the work left is one budget shared by several inventories, which also pays for what each reads. */
   shared?: boolean;
+  expired?: () => boolean;
 }
 
 /** GitLab #3669: the work left for one search across every folder that declares members. */
@@ -634,6 +643,14 @@ export interface WorkBudget {
   work: number;
   /** Set once a declaration was not read through, for the work or for another limit. */
   incomplete?: boolean;
+  /** True once the search has run past its deadline, which spends whatever work is left. */
+  expired?: () => boolean;
+}
+
+/** Whether a search has to stop here. */
+export function outOfWork(budget: { work: number; expired?: () => boolean }): boolean {
+  if (budget.expired?.()) budget.work = 0;
+  return budget.work <= 0;
 }
 
 // Expand a pnpm/npm workspace glob into candidate directories, matching fast-glob's segment
@@ -657,7 +674,7 @@ function expandGlob(repoRoot: string, segments: readonly GlobSegment[], expansio
   // once per remaining segment, and link loops end.
   const seen = new Set<string>();
   const walk = (dir: string, at: number): void => {
-    if (expansion.work <= 0) return;
+    if (outOfWork(expansion)) return;
     expansion.work -= FOLDER_VISIT_WORK;
     const physical = physicalPathWithin(physicalRoot, dir);
     if (!physical) return;
@@ -758,7 +775,17 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
   linked: { path: string; dir: string }[];
 } {
   const logicalRoot = resolve(repoRoot);
-  const { globs, source, sourceField, declarationError, declarationGlob = PNPM_DECLARATION, treeSearch } = parseWorkspaceGlobs(logicalRoot);
+  const expansion: Expansion = { work: budget?.work ?? EXPANSION_WORK_LIMIT, children: new Map(), shared: budget !== undefined, expired: budget?.expired };
+  const charge = (units: number): void => {
+    if (budget) expansion.work -= units;
+  };
+  const spent = (): boolean => budget !== undefined && outOfWork(expansion);
+  charge(DECLARER_WORK);
+  const admit = (units: number): boolean => {
+    charge(units);
+    return !spent();
+  };
+  const { globs, source, sourceField, declarationError, declarationGlob = PNPM_DECLARATION, treeSearch } = parseWorkspaceGlobs(logicalRoot, budget && admit);
   const sourceDetails = workspaceSourceDetails(source, sourceField);
   const observations: WorkspaceInventoryObservation[] = [];
   if (declarationError) {
@@ -771,17 +798,12 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
   }
   const excluded = new Set<string>();
   const unresolvedGlobs: string[] = [];
-  const expansion: Expansion = { work: budget?.work ?? EXPANSION_WORK_LIMIT, children: new Map(), shared: budget !== undefined };
-  const charge = (units: number): void => {
-    if (budget) expansion.work -= units;
-  };
-  const spent = (): boolean => budget !== undefined && expansion.work <= 0;
-  charge(DECLARER_WORK);
   const refuse = (glob: string, reason: string): void => {
     observations.push({ kind: "invalid-glob", glob, sourcePath: sourceDetails.sourcePath, reason });
   };
   // Every candidate directory of one declared pattern, or undefined with the reason recorded.
   const expand = (declared: string, position: number): string[] | undefined => {
+    charge(PATTERN_WORK);
     const glob = declared.replace(/^!/, "");
     const segments = globSegments(glob);
     const compiled = !segments ? "workspace glob is rooted or escapes through a parent segment"
@@ -798,6 +820,7 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
   // Exclusions first, so no member is admitted before the pattern that removes it has been read.
   const exclusions = globs.filter((glob) => glob.startsWith("!"));
   for (const [position, declared] of exclusions.entries()) {
+    if (spent()) break;
     for (const candidate of expand(declared, position) ?? []) {
       charge(CANDIDATE_WORK + observations.length);
       if (spent()) break;
@@ -836,6 +859,7 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
     try {
       const text = readFileInside(logicalRoot, join(candidate, "package.json"));
       charge(text.length >> 3);
+      if (spent()) return false;
       const manifest = parseJsonObject(text) as WorkspaceManifest | undefined;
       // A dependency section that is not an object of string ranges would reach the range-edge hash as a non-string.
       const stringRanges = (section: unknown): boolean => section === undefined || (typeof section === "object" && section !== null && !Array.isArray(section) && Object.values(section).every((range) => typeof range === "string"));
@@ -889,6 +913,7 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
     observations.push({ kind: "unreadable-manifest", path: "package.json", reason: "root manifest is missing" });
   }
   for (const [position, glob] of globs.filter((entry) => !entry.startsWith("!")).entries()) {
+    if (spent()) break;
     const candidates = expand(glob, exclusions.length + position);
     if (!candidates) {
       unresolvedGlobs.push(glob);
@@ -937,6 +962,7 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
     applicationWorkspaceIds.add(workspaceIdForDir("."));
   }
   if (budget) {
+    spent();
     budget.work = expansion.work;
     const unexpanded = observations.some((row) => row.kind === "invalid-glob" && UNEXPANDED_REASONS.has(row.reason));
     if (expansion.work <= 0 || unexpanded || searchGaps?.stopped !== undefined) budget.incomplete = true;

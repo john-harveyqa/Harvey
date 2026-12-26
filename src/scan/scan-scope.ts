@@ -33,7 +33,7 @@ import {
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
 import { findEntriesNamed, isUnreadablePathError, readEntriesSafe, type SafeDirEntry } from "../fs-walk.js";
-import { linkedWorkspaceMembers, type WorkBudget } from "../workspaces.js";
+import { linkedWorkspaceMembers, outOfWork, type WorkBudget } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
@@ -122,6 +122,9 @@ const prefixes = (path: string): string[] => path.split("/").map((_, index, part
 // visit is 100). It covers about 2,000 member folders; past it nothing is staged and the links are named (364-S3-1).
 const LINKED_MEMBER_WORK = 5_000_000;
 const STEP_WORK = 100;
+// A backstop for work the units miss. In a hostile checkout the outcome then depends on the machine's load; the links are
+// named as not assessed either way (364-S4-1).
+const LINKED_MEMBER_DEADLINE_MS = 60_000;
 
 // GitLab #3669: the copy holds nothing under node_modules, so a workspace member linked into it lost its manifest and the
 // dependency checks never read it. That one manifest is copied to the first path in scope that the declaration reaches the
@@ -130,9 +133,9 @@ const STEP_WORK = 100;
 // listing the paths that lead into them has no practical end (364-R2-1).
 function stageLinkedMemberManifests(
   target: string, scratch: string, rule: CopyRule,
-  onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[], work: number,
+  onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[],
+  { work, now }: { work: number; now: () => number },
 ): void {
-  const budget: WorkBudget = { work };
   const root = realpathSync.native(target);
   const walk = (dir: string, names: string[]) => findEntriesNamed(dir, names, { skipFolders: ["node_modules", ".git"], keepGoing: true });
   const resolved = (path: string): string | undefined => {
@@ -153,7 +156,7 @@ function stageLinkedMemberManifests(
     if (!listing) {
       let entries: readonly SafeDirEntry[];
       try {
-        entries = readEntriesSafe(join(root, folder)).entries;
+        entries = outOfWork(budget) ? [] : readEntriesSafe(join(root, folder)).entries;
       } catch {
         entries = [];
       }
@@ -169,13 +172,15 @@ function stageLinkedMemberManifests(
     return real !== undefined && installed(real) && inScope ? [{ link, real }] : [];
   });
   if (dependencyLinks.length === 0) return;
+  const deadline = now() + LINKED_MEMBER_DEADLINE_MS;
+  const budget: WorkBudget = { work, expired: () => now() > deadline };
   const declarers = new Set([".", ...walk(scratch, ["package.json", "pnpm-workspace.yaml"]).found.map((path) => posix.dirname(path))]);
   const declared = new Set<string>();
   // The names the declared paths hold below each folder of theirs.
   const declaredBelow = new Map<string, Set<string>>();
   const unstaged = new Set<string>();
   for (const declarer of declarers) {
-    if (budget.work <= 0) break;
+    if (outOfWork(budget)) break;
     for (const member of linkedWorkspaceMembers(join(root, declarer), budget)) {
       const path = posix.join(declarer, member.path);
       declared.add(path);
@@ -195,10 +200,10 @@ function stageLinkedMemberManifests(
   const steps: { path: string; at: string }[] = [{ path: "", at: "" }];
   const members: { path: string; at: string }[] = [];
   for (const step of steps) {
-    if (budget.work <= 0) break;
+    if (outOfWork(budget)) break;
     for (const name of declaredBelow.get(step.path) ?? []) {
       budget.work -= STEP_WORK;
-      if (budget.work <= 0) break;
+      if (outOfWork(budget)) break;
       const { entries, byName } = listed(step.at);
       // A declared name picks a position only, so the path is spelled from the listing.
       const position = byName.get(name);
@@ -220,25 +225,15 @@ function stageLinkedMemberManifests(
       if (declared.has(path)) members.push({ path, at });
     }
   }
-  if (budget.work > 0) {
-    for (const { path, at } of members.sort((a, b) => (a.path < b.path ? -1 : 1))) {
-      if (unstaged.delete(at)) stageManifest(root, scratch, `${path}/package.json`, rule, onUnreadable, refused);
-    }
-  }
-
-  const unassessed = (link: string): UnassessedAlias => ({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
-  // A search that stopped does not know what it missed, so every link in scope that gave no manifest is named.
-  if (budget.incomplete || budget.work <= 0) {
-    for (const { link } of dependencyLinks) {
-      if (!existsSync(join(scratch, link, "package.json"))) refused.push(unassessed(link));
-    }
-    return;
-  }
+  // One path for each member, chosen now so that nothing is staged until the whole search has finished in time.
+  const chosen = members.sort((a, b) => (a.path < b.path ? -1 : 1)).filter(({ at }) => unstaged.delete(at));
 
   // A member left over that an in-scope link reaches, at once or through a link inside it, is named at that link.
+  const unreached: UnassessedAlias[] = [];
+  const unassessed = (link: string): UnassessedAlias => ({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
   const linksInside = new Map<string, ReadonlySet<string>>();
   for (const { link, real } of dependencyLinks) {
-    if (unstaged.size === 0) return;
+    if (unstaged.size === 0 || outOfWork(budget)) break;
     let inner = linksInside.get(real);
     if (!inner) {
       linksInside.set(real, (inner = new Set(listed(real).entries.flatMap((entry) => (entry.isLink ? (resolved(posix.join(real, entry.name)) ?? []) : [])))));
@@ -246,8 +241,20 @@ function stageLinkedMemberManifests(
     const left = [...unstaged].filter((dir) => dir === real || dir.startsWith(`${real}/`) || inner.has(dir));
     if (left.length === 0) continue;
     for (const dir of left) unstaged.delete(dir);
-    refused.push(unassessed(link));
+    unreached.push(unassessed(link));
   }
+
+  if (!outOfWork(budget)) {
+    for (const { path } of chosen) stageManifest(root, scratch, `${path}/package.json`, rule, onUnreadable, refused);
+  }
+  // A search that stopped does not know what it missed, so every link in scope that gave no manifest is named.
+  if (budget.incomplete || budget.work <= 0) {
+    for (const { link } of dependencyLinks) {
+      if (!existsSync(join(scratch, link, "package.json"))) refused.push(unassessed(link));
+    }
+    return;
+  }
+  refused.push(...unreached);
 }
 
 function stageManifest(
@@ -284,7 +291,7 @@ function stageManifest(
 // caller that carries `wideDirectories` to a client-visible row may pass (GitLab #1440, 39-R1-1).
 export function resolveScanScope(
   dir: string,
-  options: { readonly skipUnreadable?: boolean; readonly leaveOutWideDirectories?: boolean; readonly linkedMemberWork?: number } = {},
+  options: { readonly skipUnreadable?: boolean; readonly leaveOutWideDirectories?: boolean; readonly linkedMemberWork?: number; readonly linkedMemberNow?: () => number } = {},
 ): ScanScope {
   const scratch = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
   const inventory = productSourceInventoryForTarget(dir);
@@ -304,7 +311,8 @@ export function resolveScanScope(
     copyFilteredSourceTree(dir, scratch, rule.include, tracked, onUnreadable,
       (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),
       options.leaveOutWideDirectories ? (path, reason) => wideDirectories.push({ path, reason }) : undefined);
-    stageLinkedMemberManifests(dir, scratch, rule, onUnreadable, specialFiles, options.linkedMemberWork ?? LINKED_MEMBER_WORK);
+    stageLinkedMemberManifests(dir, scratch, rule, onUnreadable, specialFiles,
+      { work: options.linkedMemberWork ?? LINKED_MEMBER_WORK, now: options.linkedMemberNow ?? (() => performance.now()) });
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;

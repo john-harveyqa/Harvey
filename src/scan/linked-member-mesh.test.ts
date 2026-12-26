@@ -19,6 +19,17 @@ vi.mock("node:fs", async (importOriginal) => {
 
 // Each read of a listed entry's name, so a pass over a folder's listing shows up as a count.
 const names = vi.hoisted(() => ({ reads: 0 }));
+// Declarations parsed, and what a parse does to an injected clock.
+const yaml = vi.hoisted(() => ({ parses: 0, onParse: (): void => {} }));
+vi.mock("yaml", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("yaml")>();
+  const parse = (text: string, options?: object): unknown => {
+    yaml.parses += 1;
+    yaml.onParse();
+    return actual.parse(text, options) as unknown;
+  };
+  return { ...actual, parse };
+});
 vi.mock("../fs-walk.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../fs-walk.js")>();
   const readEntriesSafe: typeof actual.readEntriesSafe = (...args) => {
@@ -142,6 +153,80 @@ describe("the search for linked members has one work limit (GitLab #3669)", () =
     const { cleanup, rows } = run();
     try {
       expect(rows.map((row) => row.path)).toContain("nested/apps/linked");
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("what a declaration costs the search is bounded (GitLab #3669)", () => {
+  const LEVELS = 12;
+  const levels = Array.from({ length: LEVELS }, (_, index) => Array<string>(index + 1).fill("n").join("/"));
+  const aliasRow = { path: "apps/linked", reason: "Source alias apps/linked resolves outside the selected source tree; its external population is not assessed" };
+  const run = (options: { linkedMemberWork?: number; linkedMemberNow?: () => number } = {}) => {
+    yaml.parses = 0;
+    const { scanDir, cleanup, unassessedAliases } = resolveScanScope(dir, { skipUnreadable: true, ...options });
+    const staged = existsSync(join(scanDir, "apps/linked/package.json"));
+    cleanup();
+    return { staged, rows: unassessedAliases };
+  };
+  const workspace = (declaring: string[] = []): void => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*", ...declaring] });
+    put("node_modules/linked/package.json", { name: "linked" });
+    link("apps/linked", "node_modules/linked");
+  };
+  // One large declaration in the deepest folder, which every folder above it declares with through a link.
+  const chain = (): void => {
+    workspace();
+    const shared = join(dir, levels.at(-1)!, "shared.yaml");
+    for (const level of levels) put(`${level}/package.json`, { name: level });
+    writeFileSync(shared, `settings: 1\n${"# padding\n".repeat(20_000)}`);
+    for (const level of levels) symlinkSync(relative(join(dir, level), shared), join(dir, level, "pnpm-workspace.yaml"));
+  };
+  afterEach(() => {
+    yaml.onParse = () => {};
+  });
+
+  it("charges a declaration by its length before parsing it, and parses nothing more once the work is spent", () => {
+    chain();
+    const { staged, rows } = run({ linkedMemberWork: 500_000 });
+    expect(yaml.parses).toBeLessThan(4);
+    expect(staged).toBe(false);
+    expect(rows).toContainEqual(aliasRow);
+  });
+
+  it("charges a refused pattern", () => {
+    workspace(["nested"]);
+    put("nested/package.json", { name: "nested" });
+    writeFileSync(join(dir, "nested/pnpm-workspace.yaml"), `packages:\n${"- ../a\n".repeat(5_000)}`);
+    const { staged, rows } = run({ linkedMemberWork: 200_000 });
+    expect(staged).toBe(false);
+    expect(rows).toContainEqual(aliasRow);
+  });
+
+  it("stops at its deadline when time goes on work it does not charge, stages nothing and names the link", () => {
+    chain();
+    expect(run()).toEqual({ staged: true, rows: [] });
+    expect(yaml.parses).toBe(LEVELS);
+    let clock = 0;
+    yaml.onParse = () => {
+      clock += 61_000;
+    };
+    const { staged, rows } = run({ linkedMemberNow: () => clock });
+    expect(yaml.parses).toBe(1);
+    expect(staged).toBe(false);
+    expect(rows).toContainEqual(aliasRow);
+  });
+
+  it("reads a nested declaration that repeats a key", () => {
+    put("package.json", { name: "root", private: true, workspaces: ["nested"] });
+    put("nested/package.json", { name: "nested" });
+    writeFileSync(join(dir, "nested/pnpm-workspace.yaml"), "packages:\n- apps/*\nx: 1\nx: 2\n");
+    put("node_modules/linked/package.json", { name: "linked" });
+    link("nested/apps/linked", "node_modules/linked");
+    const { scanDir, cleanup } = resolveScanScope(dir, { skipUnreadable: true });
+    try {
+      expect(existsSync(join(scanDir, "nested/apps/linked/package.json"))).toBe(true);
     } finally {
       cleanup();
     }
