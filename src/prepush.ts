@@ -36,7 +36,7 @@ function censusFix(output: string): string[] {
   return ["read each row, then put these lines in the FINAL paragraph of a commit message on this branch:", ...acks];
 }
 
-export interface Selection {
+interface Selection {
   /** Every gate file and the effectiveness digest, not the fast set alone. */
   full?: boolean;
   heavyRegistry?: readonly string[];
