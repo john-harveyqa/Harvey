@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
+import { esc } from "../../report-template/sections.mjs";
 import { AUDIT_MODULES, type EngagementEnv } from "../audit-coverage.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { conservationLedger } from "../conservation-ledger.js";
@@ -128,7 +129,11 @@ const NOT_USED = "the workspace declaration at the audited root was not used, so
 const SEARCHED = " (packages were taken from the audited root and the repository's folders instead)";
 const NOT_ENTERED = "That search did not enter `node_modules` or `.git` folders.";
 const NOT_READ = "Folders that search could not read in full, so a package inside them may not be a target:";
-const TWICE = "can be listed twice";
+// GitLab#3554 (M4), GitLab#3678 (M5): the operator-approved wording, byte for byte.
+const REPEATS = [
+  { module: "M4", title: "Duplicate block", category: "Duplication", says: "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name." },
+  { module: "M5", title: "Unused file", category: "Dead code", says: "The `root` pass also reads the other targets' folders, so unused code inside one of them can be listed more than once: under an id ending `@root` and under one ending `@` and that folder's name." },
+] as const;
 
 // A valid pnpm monorepo whose declaration is over the bound, with members under folders other searches skip by name.
 const monorepo = (workspace: string): Record<string, string> => ({
@@ -185,43 +190,36 @@ describe("a refused workspace declaration is unknown, not empty (GitLab #3428)",
     expect(discoverTargets(target({ "pnpm-workspace.yaml": oversizeWorkspace })).apps.map((app) => app.name)).toEqual(["root"]);
   });
 
-  it("delivers a finding the root pass and a member pass both report twice, with the ledger balanced", async () => {
-    const repo = target(monorepo(oversizeWorkspace));
-    const perPass: ModuleRunner = {
-      module: "M4", producers: [], typed: true,
-      run: async (ctx: RunContext) => (ctx.apps ?? []).map((app): ProbeResult => ({ kind: "examined", unitsExamined: 1, scope: "files", detail: "probe", instance: app.name, findings: [mechanicalFinding({ id: "M4-01", title: "Duplicate block", severity: "Low", category: "Duplication", taxonomy: "Duplication", location: "a.ts:1", evidence: "e", impact: "i", fix: "f", precisionTier: "review" })] })),
-    };
-    const { recorded, findings, findingsByModule } = await run(repo, [perPass]);
-    const document = assembleEngagementDocument(recorded, ENV, findings, meta);
-    expect(document.findings.map((finding) => finding.id)).toEqual(expect.arrayContaining(["M4-01@root", "M4-01@apps/web"]));
-    const ledger = conservationLedger(findings, document.findings, findingsByModule);
-    expect(ledger).toMatchObject({ produced: 5, deliveredFromProduced: 5, deduped: 0, unaccounted: 0 });
-    // GitLab#3554: the report says why, on the root pass's row only.
-    const noted = document.coverage!.filter((row) => JSON.stringify(row).includes(TWICE));
-    expect(noted.map((row) => [row.module, row.instance])).toEqual([["M4", "root"]]);
-    expect(buildHtml(document)).toContain("can be listed twice: under an id ending `@root`");
-  });
+  describe.each(REPEATS)("the $module sentence on the root row", ({ module, title, category, says }) => {
+    const finding = (location: string) => mechanicalFinding({ id: `${module}-01`, title, severity: "Low", category, taxonomy: category, location, evidence: "e", impact: "i", fix: "f", precisionTier: "review" });
+    const passes = (answer: (instance: string) => ProbeResult): ModuleRunner => ({ module, producers: [], typed: true, run: async (ctx: RunContext) => (ctx.apps ?? []).map((app) => answer(app.name)) });
+    const examined = (instance: string, findings: ReturnType<typeof finding>[]): ProbeResult => ({ kind: "examined", unitsExamined: 1, scope: "files", detail: "probe", instance, findings });
+    const saying = (rows: readonly unknown[]) => (rows as { module: string; instance?: string }[]).filter((row) => JSON.stringify(row).includes(says)).map((row) => [row.module, row.instance]);
 
-  it("says why a duplicate repeats when the root row delivers it without being assessed", async () => {
-    const perPass: ModuleRunner = {
-      module: "M4", producers: [], typed: true,
-      run: async (ctx: RunContext) => (ctx.apps ?? []).map((app): ProbeResult => ({ kind: "not-assessed", reason: "no programming-language file", provenance: "MEASURED", falsifier: "rerun", instance: app.name, findings: [mechanicalFinding({ id: "M4-01", title: "Duplicate block", severity: "Low", category: "Duplication", taxonomy: "Duplication", location: "a.css:1", evidence: "e", impact: "i", fix: "f", precisionTier: "review" })] })),
-    };
-    const { recorded, findings } = await run(target(monorepo(oversizeWorkspace)), [perPass]);
-    const document = assembleEngagementDocument(recorded, ENV, findings, meta);
-    expect(document.coverage!.filter((row) => JSON.stringify(row).includes(TWICE)).map((row) => [row.module, row.instance])).toEqual([["M4", "root"]]);
-    expect(buildHtml(document)).toContain("can be listed twice: under an id ending `@root`");
-  });
+    it("delivers a finding the root pass and a member pass both report twice, and says why, with the ledger balanced", async () => {
+      const { recorded, findings, findingsByModule } = await run(target(monorepo(oversizeWorkspace)), [passes((instance) => examined(instance, [finding("a.ts:1")]))]);
+      const document = assembleEngagementDocument(recorded, ENV, findings, meta);
+      expect(document.findings.map((row) => row.id)).toEqual(expect.arrayContaining([`${module}-01@root`, `${module}-01@apps/web`]));
+      const ledger = conservationLedger(findings, document.findings, findingsByModule);
+      expect(ledger).toMatchObject({ produced: 5, deliveredFromProduced: 5, deduped: 0, unaccounted: 0 });
+      // The report says why, on the root pass's row only.
+      expect(saying(document.coverage!)).toEqual([[module, "root"]]);
+      expect(buildHtml(document)).toContain(esc(says));
+    });
 
-  it("says nothing about a repeated duplicate when no pass runs over the audited root beside others", async () => {
-    const perPass: ModuleRunner = {
-      module: "M4", producers: [], typed: true,
-      run: async (ctx: RunContext) => (ctx.apps ?? []).map((app): ProbeResult => ({ kind: "examined", unitsExamined: 1, scope: "files", detail: "probe", instance: app.name, findings: [] })),
-    };
-    const declared: Record<string, string> = { "pnpm-workspace.yaml": "packages:\n  - apps/*", "apps/web/package.json": "{}", "apps/api/package.json": "{}" };
-    for (const files of [declared, { "pnpm-workspace.yaml": oversizeWorkspace }]) {
-      expect(JSON.stringify((await run(target(files), [perPass])).recorded)).not.toContain(TWICE);
-    }
+    it("says why when the root row delivers a finding without being assessed", async () => {
+      const { recorded, findings } = await run(target(monorepo(oversizeWorkspace)), [passes((instance) => ({ kind: "not-assessed", reason: "no programming-language file", provenance: "MEASURED", falsifier: "rerun", instance, findings: [finding("a.css:1")] }))]);
+      const document = assembleEngagementDocument(recorded, ENV, findings, meta);
+      expect(saying(document.coverage!)).toEqual([[module, "root"]]);
+      expect(buildHtml(document)).toContain(esc(says));
+    });
+
+    it("says nothing when no pass runs over the audited root beside others", async () => {
+      const declared: Record<string, string> = { "pnpm-workspace.yaml": "packages:\n  - apps/*", "apps/web/package.json": "{}", "apps/api/package.json": "{}" };
+      for (const files of [declared, { "pnpm-workspace.yaml": oversizeWorkspace }]) {
+        expect(saying((await run(target(files), [passes((instance) => examined(instance, []))])).recorded)).toEqual([]);
+      }
+    });
   });
 
   it("does not tell the client to correct a workspace pattern in a file it did not read", async () => {
