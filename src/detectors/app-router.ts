@@ -3362,7 +3362,10 @@ function denialReach(gates: GateResolver, path: string, call: ts.CallExpression,
     return answer;
   };
   // A Map gives back what is added to it while it is walked.
-  for (const { path: at, node: fn } of seen.values()) {
+  // Its members are read one by one: taken apart in the loop head, src/evidence-source-text.test.ts follows the
+  // whole import table into finding text.
+  for (const reached of seen.values()) {
+    const fn = reached.node;
     const known = answers.get(fn);
     if (known === "denies") return settle("denies");
     if (known === "unknown") unknown = true;
@@ -3374,7 +3377,7 @@ function denialReach(gates: GateResolver, path: string, call: ts.CallExpression,
       if (ts.isNewExpression(n)) unknown ||= !HARMLESS_NEW.test(n.expression.getText());
       if (ts.isTaggedTemplateExpression(n)) unknown = true;
       if (ts.isCallExpression(n)) {
-        const to = gates.resolveCall(at, n);
+        const to = gates.resolveCall(reached.path, n);
         if (to) seen.set(to.node, seen.get(to.node) ?? to);
         else unknown ||= !neverDenies(n);
       }
