@@ -12,10 +12,12 @@
 // a finding (findingBuilders, below, reads that from the code): it calls mechanicalFinding, writes a text field of
 // the Finding type or of mechanicalFinding's input, or holds an object literal that is assignable to Finding. A new
 // one is examined without an edit here. They are followed in a second program over all of src, apart from the first:
-// put in the first, their calls would join the trails of the parameters every src/scan producer shares, and each
-// row there would be joined with theirs. A finding such a module gets by handing file text to a parameter of a
-// function under src/scan or src/detectors is written there, not in the module, so the second program has no sink
-// for it, and the first sees the call only when it loads the module; that route gives no row. Modules that are not
+// put in the first, their calls would join the trails of the parameters every src/scan producer shares. Each is the
+// only producer of its own analysis, so a parameter of its functions is followed to every call site and a helper in
+// any other file call by call; one analysis over all of them joins their trails and runs out of memory. A finding
+// such a module gets by handing file text to a parameter of a function under src/scan or src/detectors is written
+// there, not in the module, so the second program has no sink for it, and the first sees the call only when it loads
+// the module; that route gives no row. Modules that are not
 // TypeScript (`.mjs`) and code outside src are not read.
 //
 // SINKS. Every string field of the Finding type in src/findings.ts, read from the type, so a new field is a
@@ -276,6 +278,63 @@ function findingBuilders(program: ts.Program, fileNames: readonly string[]): str
   });
 }
 
+// Writes indexed before the walk, over every first-party file, by the name written (no type is
+// computed here): writes to a local or a property, values put into a collection, and call sites. A
+// candidate's symbol is resolved only when the trail reaches a declaration of that name. One index
+// serves every analysis of a program.
+type Write = { target: ts.Node; value: ts.Expression };
+interface WriteIndex { writesByName: Map<string, Write[]>; callsByName: Map<string, ts.CallExpression[]> }
+const WRITE_INDEXES = new WeakMap<ts.Program, WriteIndex>();
+function writeIndex(program: ts.Program, files: readonly ts.SourceFile[]): WriteIndex {
+  const made = WRITE_INDEXES.get(program);
+  if (made) return made;
+  const writesByName = new Map<string, Write[]>();
+  const callsByName = new Map<string, ts.CallExpression[]>();
+  const add = <V>(map: Map<string, V[]>, key: string, value: V): void => {
+    const list = map.get(key);
+    if (list) list.push(value);
+    else map.set(key, [value]);
+  };
+  const writtenName = (target: ts.Expression): { name: string; at: ts.Node } | undefined => {
+    const left = unwrap(target);
+    if (ts.isIdentifier(left)) return { name: left.text, at: left };
+    if (ts.isPropertyAccessExpression(left)) return { name: left.name.text, at: left.name };
+    if (ts.isElementAccessExpression(left) && ts.isStringLiteralLike(left.argumentExpression)) return { name: left.argumentExpression.text, at: left.argumentExpression };
+    return undefined;
+  };
+  for (const file of files) {
+    const index = (node: ts.Node): void => {
+      if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken].includes(node.operatorToken.kind)) {
+        const written = writtenName(node.left);
+        if (written) add(writesByName, written.name, { target: written.at, value: node.right });
+      }
+      if (ts.isObjectLiteralExpression(node)) {
+        for (const property of node.properties) {
+          if (!(ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))) continue;
+          add(writesByName, propertyName(property.name), { target: property, value: ts.isPropertyAssignment(property) ? property.initializer : property.name });
+        }
+      }
+      if (ts.isCallExpression(node)) {
+        if (ts.isPropertyAccessExpression(node.expression) && COLLECTION_WRITE.test(node.expression.name.text)) {
+          const written = writtenName(node.expression.expression);
+          if (written) for (const argument of node.arguments) add(writesByName, written.name, { target: written.at, value: argument });
+        }
+        const callee = node.expression;
+        const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+        if (name !== undefined) add(callsByName, name, node);
+        // `readSync(fd, buffer)` / `read(fd, buffer, …)` write file text into the buffer.
+        const buffer = (name === "readSync" || name === "read") && node.arguments[1] ? writtenName(node.arguments[1]) : undefined;
+        if (buffer) add(writesByName, buffer.name, { target: buffer.at, value: node });
+      }
+      ts.forEachChild(node, index);
+    };
+    index(file);
+  }
+  const index = { writesByName, callsByName };
+  WRITE_INDEXES.set(program, index);
+  return index;
+}
+
 /** Follows the sinks of `producerRoots`, file by file on request, in a program that holds at least them. */
 function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, string> = new Map(), by: "source" | "sink" = "source", program: ts.Program = programOver(producerRoots, overlay)): Analysis {
   const checker = program.getTypeChecker();
@@ -337,52 +396,7 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
     });
   };
 
-  // Writes indexed before the walk, over every first-party file, by the name written (no type is
-  // computed here): writes to a local or a property, values put into a collection, and call sites. A
-  // candidate's symbol is resolved only when the trail reaches a declaration of that name.
-  type Write = { target: ts.Node; value: ts.Expression };
-  const writesByName = new Map<string, Write[]>();
-  const callsByName = new Map<string, ts.CallExpression[]>();
-  const add = <V>(map: Map<string, V[]>, key: string, value: V): void => {
-    const list = map.get(key);
-    if (list) list.push(value);
-    else map.set(key, [value]);
-  };
-  const writtenName = (target: ts.Expression): { name: string; at: ts.Node } | undefined => {
-    const left = unwrap(target);
-    if (ts.isIdentifier(left)) return { name: left.text, at: left };
-    if (ts.isPropertyAccessExpression(left)) return { name: left.name.text, at: left.name };
-    if (ts.isElementAccessExpression(left) && ts.isStringLiteralLike(left.argumentExpression)) return { name: left.argumentExpression.text, at: left.argumentExpression };
-    return undefined;
-  };
-  for (const file of files) {
-    const index = (node: ts.Node): void => {
-      if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken].includes(node.operatorToken.kind)) {
-        const written = writtenName(node.left);
-        if (written) add(writesByName, written.name, { target: written.at, value: node.right });
-      }
-      if (ts.isObjectLiteralExpression(node)) {
-        for (const property of node.properties) {
-          if (!(ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))) continue;
-          add(writesByName, propertyName(property.name), { target: property, value: ts.isPropertyAssignment(property) ? property.initializer : property.name });
-        }
-      }
-      if (ts.isCallExpression(node)) {
-        if (ts.isPropertyAccessExpression(node.expression) && COLLECTION_WRITE.test(node.expression.name.text)) {
-          const written = writtenName(node.expression.expression);
-          if (written) for (const argument of node.arguments) add(writesByName, written.name, { target: written.at, value: argument });
-        }
-        const callee = node.expression;
-        const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
-        if (name !== undefined) add(callsByName, name, node);
-        // `readSync(fd, buffer)` / `read(fd, buffer, …)` write file text into the buffer.
-        const buffer = (name === "readSync" || name === "read") && node.arguments[1] ? writtenName(node.arguments[1]) : undefined;
-        if (buffer) add(writesByName, buffer.name, { target: buffer.at, value: node });
-      }
-      ts.forEachChild(node, index);
-    };
-    index(file);
-  }
+  const { writesByName, callsByName } = writeIndex(program, files);
   // The symbols a write lands on: a local or property symbol, and for an object literal property also the
   // property of the type the literal is checked against.
   const targetMemo = new Map<Write, ts.Symbol[]>();
@@ -1071,15 +1085,24 @@ const OUTSIDE_PLANTS: Record<string, string> = {
   "other-note": `export const f = (path: string) => ({ note: readFileSync(path, "utf8") });`,
 };
 
+const repoPathOf = (file: string): string => relative(ROOT, file).split(sep).join("/");
+/** The listed rows whose sink `keep` accepts, as `source file -> rows`. */
+const listedRowsWhere = (keep: (row: string) => boolean): Record<string, string[]> => Object.fromEntries(Object.entries(NOT_YET_CONVERTED).map(([path, listedRows]): [string, string[]] => [path, listedRows.map(([row]) => row).filter(keep).sort()]).filter(([, rows]) => rows.length > 0));
+// The analysis of the producers under PRODUCER_DIRECTORIES, held for the first suite and dropped by the second.
+let tree: Analysis | undefined;
+
 describe("source text in finding text: the discovery check (GitLab #1959)", () => {
   it("examines a finding producer planted outside src/detectors and src/scan (GitLab #3333)", () => {
     const overlay = new Map(Object.entries(OUTSIDE_PLANTS).map(([name, body]) => [join(OUTSIDE_PLANT_DIRECTORY, `${name}.ts`), `${OUTSIDE_PLANT_HEADER}${body}\n`]));
     const program = programOver([...overlay.keys(), COMMON_FILE], overlay);
     const population = findingBuilders(program, [...overlay.keys()]);
     const plantNames = (files: Iterable<string>): string[] => [...files].map((file) => file.replace(/^.*[\\/]/, "").replace(/\.ts$/, "")).sort();
-    const analysis = analyse(population, overlay, "sink", program);
-    analysis.visit(population);
-    expect(plantNames(analysis.rows().keys()), "each planted quote is a row").toEqual(["leaks-assignment", "leaks-call", "leaks-return", "leaks-untyped"]);
+    const leaking = population.filter((file) => {
+      const analysis = analyse([file], overlay, "sink", program);
+      analysis.visit([file]);
+      return analysis.rows().size > 0;
+    });
+    expect(plantNames(leaking), "each planted quote is a row").toEqual(["leaks-assignment", "leaks-call", "leaks-return", "leaks-untyped"]);
     expect(plantNames(population), "only a module that builds a finding is a producer").toEqual(["clean-fixed", "leaks-assignment", "leaks-call", "leaks-return", "leaks-untyped"]);
   });
 
@@ -1096,8 +1119,6 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
   // one program and the trail each part resolved.
   const PARTS = 4;
   const producers = sourceFiles(PRODUCER_DIRECTORIES);
-  const listedRowsWhere = (keep: (row: string) => boolean): Record<string, string[]> => Object.fromEntries(Object.entries(NOT_YET_CONVERTED).map(([path, listedRows]): [string, string[]] => [path, listedRows.map(([row]) => row).filter(keep).sort()]).filter(([, rows]) => rows.length > 0));
-  let tree: Analysis | undefined;
   it.each(Array.from({ length: PARTS }, (_, part) => part))("follows the finding text of producer part %i", (part) => {
     tree ??= analyse(producers);
     tree.visit(producers.filter((_, index) => index % PARTS === part));
@@ -1111,32 +1132,6 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     const listedRows = new Set(Object.values(listed).flat());
     const unlisted = [...new Set(Object.values(found).flat())].filter((row) => !listedRows.has(row)).sort();
     expect(cutByWrite(tree!, producers, unlisted), WRITE_CUT_MESSAGE).toEqual([]);
-    expect(found).toEqual(listed);
-  });
-
-  // GitLab #3333: the producers outside the two directories, followed apart from them (PRODUCERS ELSEWHERE).
-  let elsewhere: { producers: string[]; analysis: Analysis } | undefined;
-  it("derives the finding producers outside src/detectors and src/scan from the code", () => {
-    const files = sourceFiles(["src"]);
-    const program = programOver(files, new Map());
-    const outside = findingBuilders(program, files).filter((file) => !inProducerDirectory(relative(ROOT, file).split(sep).join("/")));
-    elsewhere = { producers: outside, analysis: analyse(outside, new Map(), "source", program) };
-    const paths = outside.map((file) => relative(ROOT, file).split(sep).join("/"));
-    expect(paths, "producers known to be outside the two directories").toEqual(expect.arrayContaining(["src/capacity-findings.ts", "src/dynamic-validate.ts", "src/pentest/report.ts"]));
-  });
-
-  it.each(Array.from({ length: PARTS }, (_, part) => part))("follows the finding text of part %i of the producers elsewhere", (part) => {
-    expect(elsewhere, "the producers elsewhere were derived").toBeDefined();
-    elsewhere!.analysis.visit(elsewhere!.producers.filter((_, index) => index % PARTS === part));
-  });
-
-  it("finds no source text in the finding text of producers elsewhere outside the listed rows, and every listed row still", () => {
-    expect(elsewhere, "the parts above ran").toBeDefined();
-    const found = Object.fromEntries([...elsewhere!.analysis.rows()].sort(([a], [b]) => a.localeCompare(b)));
-    const listed = listedRowsWhere((row) => !inProducerDirectory(row));
-    const listedRows = new Set(Object.values(listed).flat());
-    const unlisted = [...new Set(Object.values(found).flat())].filter((row) => !listedRows.has(row)).sort();
-    expect(unlisted, "source text in the finding text of a producer outside src/detectors and src/scan: print it through the shared step, or have the row reviewed and listed with its reason").toEqual([]);
     expect(found).toEqual(listed);
   });
 
@@ -1235,6 +1230,33 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     const issueReasons = (Object.keys(REASONS) as Reason[]).filter((reason) => /GitLab #\d+/.test(REASONS[reason])).sort();
     expect(Object.keys(ISSUE_REASON_ROUTES).sort(), "every reason that names a GitLab issue has its routes pinned").toEqual(issueReasons);
     expect(issueRouteOutside(Object.values(NOT_YET_CONVERTED).flat()), "rows that carry an issue's reason on a route that reason was not given for; give them a reason that says what their source is (unread, text, …)").toEqual([]);
+  });
+});
+
+// GitLab #3333: the producers outside the two directories, each followed on its own (PRODUCERS ELSEWHERE).
+describe("source text in the finding text of producers outside src/detectors and src/scan (GitLab #3333)", () => {
+  const files = sourceFiles(["src"]);
+  // Derived here so each producer is a test of its own; the program is not kept, so the first suite has its memory.
+  const producers = findingBuilders(programOver(files, new Map()), files).filter((file) => !inProducerDirectory(repoPathOf(file)));
+  let program: ts.Program | undefined;
+
+  it("derives them from the code, and lists a row only for one of them", () => {
+    const paths = producers.map(repoPathOf);
+    expect(paths, "producers known to be outside the two directories").toEqual(expect.arrayContaining(["src/capacity-findings.ts", "src/dynamic-validate.ts", "src/pentest/report.ts"]));
+    expect(listedRowsWhere((row) => !inProducerDirectory(row) && !paths.includes(row.slice(0, row.indexOf("#"))))).toEqual({});
+  });
+
+  it.each(producers.map(repoPathOf))("finds no source text outside the listed rows in %s, and every listed row still", (path) => {
+    tree = undefined;
+    program ??= programOver(files, new Map());
+    const file = join(ROOT, path);
+    const analysis = analyse([file], new Map(), "source", program);
+    analysis.visit([file]);
+    const listed = listedRowsWhere((row) => row.startsWith(`${path}#`));
+    const listedRows = new Set(Object.values(listed).flat());
+    const found = Object.fromEntries(analysis.rows());
+    expect([...new Set(Object.values(found).flat())].filter((row) => !listedRows.has(row)).sort(), "source text in the finding text of a producer outside src/detectors and src/scan: print it through the shared step, or have the row reviewed and listed with its reason").toEqual([]);
+    expect(found).toEqual(listed);
   });
 });
 
