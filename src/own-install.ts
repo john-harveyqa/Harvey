@@ -15,7 +15,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export interface OwnInstallHome {
+interface OwnInstallHome {
   /** The whole environment of the install: nothing of the caller's but PATH, which finds npm and node. */
   env: { PATH: string | undefined; HOME: string; npm_config_ignore_scripts: "true"; npm_config_audit: "false"; npm_config_fund: "false"; npm_config_update_notifier: "false"; npm_config_cache?: string };
   /** Removes the throwaway home. Call it in a `finally`. */
