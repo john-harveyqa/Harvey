@@ -24,7 +24,7 @@ const put = (path: string, text: string): void => {
   writeFileSync(path, text);
 };
 
-/** A tree whose gate list names files that exist nowhere in Harvey, so a list copied into the code cannot pass. */
+/** A tree whose gate list names made-up files: only a list read from the JSON file produces these names. */
 function gateTree(): string {
   const root = scratch();
   put(join(root, "ci/gitlab/push-time-gates.json"), JSON.stringify({

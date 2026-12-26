@@ -563,6 +563,7 @@ const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string
 
 /** Files classified whole: every line of a shell script can start a program, and the tracer wraps child_process. */
 const TOOLS_FILES: Record<string, string> = {
+  "tools/git-hooks/pre-push": "git reads of the checkout being pushed, then `pnpm prepush` over Harvey's own tree (GitLab #3779): never client code",
   "tools/harvey-tsx": "Harvey's guarded launcher: execs Harvey's own tsx on a Harvey script, after refusing unsafe debug settings",
   "tools/typecheck-parts.sh": "tsc over Harvey's own tsconfig parts",
   "tools/quick-scan-after-verify-repro.sh": "pnpm verify:changed and a vitest run, in Harvey's own repository",

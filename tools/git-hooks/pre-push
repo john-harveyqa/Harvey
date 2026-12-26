@@ -28,7 +28,7 @@ done
 [ -z "$(git status --porcelain)" ] || echo "pre-push: note: the working tree has uncommitted changes, and the checks read them." >&2
 
 if [ ! -d node_modules ]; then
-  echo "pre-push: dependencies are not installed here; run CI=true pnpm install --frozen-lockfile --prefer-offline, then push again." >&2
+  echo "pre-push: this checkout has no dependencies yet. Set it up (frozen lockfile), then push again." >&2
   exit 1
 fi
 exec pnpm -s prepush </dev/null
