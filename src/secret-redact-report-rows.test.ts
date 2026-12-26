@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { runAudit } from "./audit-runner.js";
 import { redactDependencyRange } from "./findings.js";
-import { copyFailureText, detectDryRunFailure } from "./mutation-scan.js";
+import { clientFailureExcerpt, detectDryRunFailure } from "./mutation-scan.js";
 import { declaredSpecForReport, lockfileSourceForReport, maskSourceTokens } from "./sbom.js";
 import { clientFailureText } from "./scan/semgrep.js";
 import { checkInstallScripts } from "./scan/supply-chain.js";
@@ -109,7 +109,7 @@ describe("a client text names no part of the audited folder after a dotted key (
       return run.recorded.find((row) => row.module === "M4")!.reason!;
     }],
     ["a semgrep failure", (message, folder) => clientFailureText(message, folder)],
-    ["a comparison's copy", (message, folder) => copyFailureText(message, [folder])],
+    ["a mutation scan step that failed", (message, folder) => clientFailureExcerpt(message, 600, [folder])],
     ["a failed dry run", (message, folder) => detectDryRunFailure(`There were failed tests in the initial test run.\n✖ ${message}`, (detail) => relativizeRunPaths(detail, folder)).detail!],
   ];
   it.each(builders)("%s", async (_name, build) => {

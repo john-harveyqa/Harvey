@@ -5512,5 +5512,21 @@
     "approvedAt": "2026-12-25",
     "appliedAt": "2026-12-25",
     "appliedHash": "a7d1f3f0af527147585716f5a18414535a5d8414f8d9a8d7e525daf5e3a922c4"
+  },
+  {
+    "id": "DD-0348",
+    "file": "CLAUDE.md",
+    "anchor": "- `.gitlab-ci.yml` and `.github/**` (the GitHub workflows, the shared setup action and the PR template)",
+    "recommended": "- `.gitlab-ci.yml`, `ci/gitlab/**` and `.github/**` (the GitLab pipeline, the scripts and gate lists it runs, the GitHub workflows, the shared setup action and the PR template)",
+    "claim": "The sensitive-path list names .gitlab-ci.yml and .github/** but not ci/gitlab/**, which the review gate treats as the same CI pipeline group; an executor edited ci/gitlab/push-time-gates.json on GitHub PR 360 without flagging it",
+    "provenance": "MEASURED 2026-12-25: isCiPath in src/review-scope.ts matches .gitlab-ci.yml, ci/gitlab/ and .github/ and requires the operator sign-off for each",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-26",
+    "status": "applied",
+    "approvedWording": "- `.gitlab-ci.yml`, `ci/gitlab/**` and `.github/**` (the GitLab pipeline, the scripts and gate lists it runs, the GitHub workflows, the shared setup action and the PR template)",
+    "approvedBy": "John (operator), 2026-12-25, 'wording approved' in the supervisor session",
+    "approvedAt": "2026-12-26",
+    "appliedAt": "2026-12-26",
+    "appliedHash": "b13e7d704c93c6f06cdaccc11749ac9b6114955fc80c8e32bb83828ddd916886"
   }
 ]

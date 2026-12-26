@@ -509,7 +509,7 @@ export function redactConfiguredSecrets(text: string, configuredSecrets: readonl
 // hidden wherever it occurs. A word-shaped password the project also spells out is the one case this still keeps.
 const ORDINARY_HELD = /^[a-z]+(?:[_-][a-z]+)*$/;
 const ORDINARY_HELD_MAX = 32;
-const isOrdinaryHeld = (secret: string, rule: RegExp = ORDINARY_HELD): boolean => secret.length <= ORDINARY_HELD_MAX && rule.test(secret);
+export const isOrdinaryHeld = (secret: string, rule: RegExp = ORDINARY_HELD): boolean => secret.length <= ORDINARY_HELD_MAX && rule.test(secret);
 // A name is a run of characters between these. `/` and `.` stay inside it, so `src/lib/postgres.ts` is one path.
 // Longer names are hidden unsearched.
 const NAME_BREAK = /[\s"'`()[\]{}<>,;:|=]/;

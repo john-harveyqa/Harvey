@@ -1570,7 +1570,7 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     expect(m8.notes?.join(" ")).toContain("M8 stub check did not run: there is no test suite for it to run.");
   });
 
-  const AT_ROOT = { root: "/root", reason: "root script" };
+  const AT_ROOT = { root: "/root", levels: 2, reason: "root script" };
   const IN_WORKSPACES = [{ path: "packages/lib", reason: 'a "test" script' }];
   const SUITE_ELSEWHERE = "the test suites found for this project are in its workspaces or at the workspace root, and the stub check starts its test command in the audited folder only";
   it.each([

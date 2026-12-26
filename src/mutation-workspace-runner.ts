@@ -9,11 +9,10 @@ import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
 import { readEntriesSafe, RefusedTargetFileError } from "./fs-walk.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces, collectAncestorSignals, readPackageJsonAt } from "./mutation-workspace.js";
-import { detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, isCensusTestFile, isSuiteTestFile, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
+import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, isCensusTestFile, isSuiteTestFile, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, projectPath, projectPaths, projectText, projectWorkspaceId, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
@@ -48,7 +47,7 @@ function assertCopiedInputs(plan: MutationWorkspacePlan, copy: string): void {
     try {
       digest = createHash("sha256").update(readChildBytes(copy, join(copy, file.path), CHILD_FILE_BYTE_LIMIT)).digest("hex");
     } catch { /* absent, or no longer a regular file inside the copy */ }
-    if (digest !== file.sha256) throw new Error(`Native test execution changed a planned source/configuration input: ${file.path}`);
+    if (digest !== file.sha256) throw new Error(`Native test execution changed a planned source/configuration input: ${projectPath(file.path)}`);
   }
 }
 
@@ -72,31 +71,31 @@ function dependencies(root: string, copy: string, directories: string[]): string
     }
     // GitLab #3401: the mirror makes its folder only inside the copy.
     const member = realPathOf(dirname(dest));
-    if (member === undefined || !inside(realCopy, member)) throw new Error(`Installed packages' folder in the isolated copy is not inside it: ${encodedTargetPath(posix(join(directory, "node_modules")))}`);
+    if (member === undefined || !inside(realCopy, member)) throw new Error(`Installed packages' folder in the isolated copy is not inside it: ${projectPath(posix(join(directory, "node_modules")))}`);
     mkdirSync(dest, { recursive: true });
     const mirror = (part: string): void => {
       const input = join(source, part), output = join(dest, part);
       if (/^\.(?:cache|vite|vite-temp)$/.test(basename(part))) return;
       // GitLab #3386: an entry is made only in a folder whose real path is inside the copy.
       const place = realPathOf(dirname(output));
-      if (place === undefined || !inside(realCopy, place)) throw new Error(`Installed package's folder in the isolated copy is not inside it: ${encodedTargetPath(posix(relative(root, input)))}`);
+      if (place === undefined || !inside(realCopy, place)) throw new Error(`Installed package's folder in the isolated copy is not inside it: ${projectPath(posix(relative(root, input)))}`);
       if (lstatSync(input).isDirectory() && part.startsWith("@") && !part.includes("/")) {
         mkdirSync(output, { recursive: true });
         const scoped = readEntriesSafe(input);
-        if (scoped.dangling.length) throw new Error(`Unresolved installed dependency links: ${directory}/${part}: ${scoped.dangling.join(", ")}`);
+        if (scoped.dangling.length) throw new Error(`Unresolved installed dependency links: ${projectPath(posix(join(directory, part)))}: ${projectPaths(scoped.dangling).join(", ")}`);
         for (const child of scoped.entries) mirror(`${part}/${child.name}`);
         return;
       }
       const physical = realPathOf(input);
-      if (physical === undefined) throw new Error(`Unresolved installed dependency links: ${directory}: ${encodedTargetPath(part)}`);
+      if (physical === undefined) throw new Error(`Unresolved installed dependency links: ${projectPath(posix(directory))}: ${projectPath(part)}`);
       const rel = relative(realRoot, physical);
       const workspace = inside(realRoot, physical) && !rel.split(sep).includes("node_modules");
       const target = workspace ? join(copy, rel) : physical;
-      if (workspace && !existsSync(target)) throw new Error(`Workspace dependency source missing from isolated copy: ${rel}`);
+      if (workspace && !existsSync(target)) throw new Error(`Workspace dependency source missing from isolated copy: ${projectPath(posix(rel))}`);
       symlinkSync(target, output, lstatSync(physical).isDirectory() ? "dir" : "file");
     };
     const entries = readEntriesSafe(source);
-    if (entries.dangling.length) throw new Error(`Unresolved installed dependency links: ${directory}: ${entries.dangling.join(", ")}`);
+    if (entries.dangling.length) throw new Error(`Unresolved installed dependency links: ${projectPath(posix(directory))}: ${projectPaths(entries.dangling).join(", ")}`);
     for (const entry of entries.entries) mirror(entry.name);
   }
   return outside;
@@ -216,7 +215,7 @@ function vitestConfig(copy: string, workspace: MutationWorkspace): string {
   const cwd = join(copy, workspace.invocationDirectory);
   const path = join(cwd, `.harvey-workspace-${randomUUID()}.config.ts`);
   const configPath = workspace.runnerConfig ? join(copy, workspace.runnerConfig) : undefined;
-  if (configPath && (!inside(copy, configPath) || !existsSync(configPath))) throw new Error(`Runner configuration is missing or outside the copied repository: ${workspace.runnerConfig}`);
+  if (configPath && (!inside(copy, configPath) || !existsSync(configPath))) throw new Error(`Runner configuration is missing or outside the copied repository: ${projectPath(workspace.runnerConfig ?? "")}`);
   const imported = configPath ? `import original from ${JSON.stringify(`./${posix(relative(cwd, configPath))}`)};` : "const original = {};";
   const sources = workspace.selectedSources.map(source => `./${posix(relative(cwd, join(copy, source)))}`);
   const invocation = posix(relative(cwd, join(copy, workspace.configurationDirectory)));
@@ -261,20 +260,26 @@ function specificStrykerState(artifact: Record<string, unknown> | undefined, out
   return undefined;
 }
 
+// The command a reader may copy to score one package, or words for it when its folder is not safe to copy.
+function ownFolderScan(directory: string): string {
+  const folder = commandFolder(directory);
+  return folder === undefined ? "the folder this row's location is in" : `its own folder (\`mutation-scan ${folder}\`)`;
+}
+
 /** The state the plan alone settles for a workspace, before anything runs; `undefined` when its tests are to be run. */
 function workspacePlanStop(workspace: MutationWorkspace): { state: State; reason: string } | undefined {
   if (workspace.gaps.length) return { state: "discovery-failed", reason: workspace.gaps.join("; ") };
   if (workspace.productionSources.length + workspace.configuredSources.length === 0) return { state: "no-production", reason: "No executable production sources assigned to this package" };
   if (workspace.selectedSources.length === 0) return { state: "not-selected", reason: "The bounded production selection omits this workspace; its complete population remains unassessed" };
-  if (workspace.runner === "node:test") return { state: "unsupported-runner", reason: `A run over several workspaces does not drive a node:test suite${workspace.directory === "." ? ", so the workspace root's own suite was not run against its sources" : `. M8 can score this package when the scan target is its own folder (\`mutation-scan ${workspace.directory}\`), through Stryker's command test runner`}; ${workspace.candidateTests.length} candidate test files remain unassessed` };
-  if (!["vitest", "jest", "mocha"].includes(workspace.runner)) return { state: "unsupported-runner", reason: `Runner ${workspace.runner} has no supported Stryker adapter${workspace.noRunnerReason ? `: ${workspace.noRunnerReason}` : ""}. Fallback: source test-intent review or an explicitly configured supported runner; ${workspace.candidateTests.length} candidate test files remain unassessed` };
+  if (workspace.runner === "node:test") return { state: "unsupported-runner", reason: `A run over several workspaces does not drive a node:test suite${workspace.directory === "." ? ", so the workspace root's own suite was not run against its sources" : `. M8 can score this package when the scan target is ${ownFolderScan(workspace.directory)}, through Stryker's command test runner`}; ${workspace.candidateTests.length} candidate test files remain unassessed` };
+  if (!["vitest", "jest", "mocha"].includes(workspace.runner)) return { state: "unsupported-runner", reason: `Runner ${projectText(workspace.runner, 64)} has no supported Stryker adapter${workspace.noRunnerReason ? `: ${workspace.noRunnerReason}` : ""}. Fallback: source test-intent review or an explicitly configured supported runner; ${workspace.candidateTests.length} candidate test files remain unassessed` };
   if (workspace.candidateTests.length === 0 && !workspace.runnerConfig) return { state: "no-tests", reason: "No candidate tests were discovered for the production population" };
   return undefined;
 }
 
 function workspaceNoSuiteFinding(workspace: MutationWorkspace, reason: string): Finding {
   const key = createHash("sha256").update(workspace.id).digest("hex").slice(0, 12);
-  return { ...noTestSuiteFinding(`${workspace.directory}: ${reason}`), id: `M8-00-${key}`, location: workspace.manifest };
+  return { ...noTestSuiteFinding(`${projectPath(workspace.directory)}: ${reason}`), id: `M8-00-${key}`, location: workspace.manifest };
 }
 
 /**
@@ -422,9 +427,9 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     }
     result.reportedSources = Object.keys(raw.files).map(normalized).filter(path => workspace.selectedSources.includes(path));
     const missingTests = result.relatedTests.filter(path => !observedTests.map(normalized).includes(path));
-    if (missingTests.length) return stop("discovery-failed", `Stryker omitted native related test files: ${missingTests.join(", ")}`);
+    if (missingTests.length) return stop("discovery-failed", `Stryker omitted native related test files: ${projectPaths(missingTests).join(", ")}`);
     const extraTests = observedTests.map(normalized).filter(path => !result.relatedTests.includes(path));
-    if (extraTests.length) return stop("discovery-failed", `Stryker executed test files outside native related discovery: ${extraTests.join(", ")}; the runner configuration populations are not equivalent`);
+    if (extraTests.length) return stop("discovery-failed", `Stryker executed test files outside native related discovery: ${projectPaths(extraTests).join(", ")}; the runner configuration populations are not equivalent`);
     const reason = (artifact.moduleRecord as { note?: string } | undefined)?.note;
     if (reason) return stop("runner-invalid", reason);
     if (workspace.runner !== "vitest") return stop("runner-invalid", "Stryker executed the supported runner and retained its test/report population; independent native related-test baseline verification is supported for Vitest only. Other runner populations remain explicitly unverified");
@@ -459,7 +464,7 @@ export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { st
       findings.push({ ...finding, id: `${finding.id}-${key}`, location: finding.location ? posix(join(workspace.invocationDirectory, finding.location)) : workspace.manifest });
     }
     if (result.state === "no-tests") findings.push(workspaceNoSuiteFinding(workspace, result.reason));
-    if (result.state !== "complete" && result.state !== "no-production") findings.push(mutationWorkspaceFinding(workspace, result.state, `${result.reason} Related tests: ${result.relatedTests.join(", ") || "not established"}.`));
+    if (result.state !== "complete" && result.state !== "no-production") findings.push(mutationWorkspaceFinding(workspace, result.state, `${result.reason} Related tests: ${projectPaths(result.relatedTests).join(", ") || "not established"}.`));
   }
   const missing = plan.workspaces.filter(workspace => !results.some(result => result.id === workspace.id));
   const incomplete = plan.gaps.length > 0 || missing.length > 0 || results.some(result => !["complete", "no-production"].includes(result.state));
@@ -468,7 +473,7 @@ export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { st
     schemaVersion: 1, mutationWorkspacePlan: plan, workspaces: results, findings,
     ...(Object.keys(combined.files).length ? { summary, reportRows: toReportRows(summary) } : {}),
     workspaceCoverage: { complete: !incomplete, planned: plan.workspaces.length, observed: results.length, missing: missing.map(row => row.id), production: [...new Set(plan.workspaces.flatMap(row => [...row.productionSources, ...row.configuredSources]))].length, reported: new Set(results.flatMap(result => result.reportedSources)).size },
-    ...(incomplete ? { moduleRecord: { status: "partial", note: `Workspace mutation coverage is incomplete. ${plan.gaps.join("; ")} ${missing.map(row => `${row.id}: missing execution`).join("; ")} ${results.filter(row => !["complete", "no-production"].includes(row.state)).map(row => `${row.id}: ${row.state}: ${row.reason}`).join("; ")}` } } : {}),
+    ...(incomplete ? { moduleRecord: { status: "partial", note: `Workspace mutation coverage is incomplete. ${plan.gaps.join("; ")} ${missing.map(row => `${projectWorkspaceId(row.id)}: missing execution`).join("; ")} ${results.filter(row => !["complete", "no-production"].includes(row.state)).map(row => `${projectWorkspaceId(row.id)}: ${row.state}: ${row.reason}`).join("; ")}` } } : {}),
     rawReports: results.flatMap(result => result.artifact?.rawReport ? [{ workspace: result.id, report: result.artifact.rawReport }] : []),
   };
 }
