@@ -1123,6 +1123,7 @@ async function guestClaims() { ${R} const { claims } = data ?? { claims: { sub: 
       ["a member read off a variable that holds a null fallback member", `${R}\n  const d = data ?? { claims: null };\n  if (!d.claims?.sub) return;\n  ${DEL}`],
       ["an empty fallback for the whole result", `const { data } = (await ${G}) ?? {};\n  if (data === null) return;\n  ${DEL}`],
       ["a boolean of the data handed to a function that stops on false", `${R}\n  const signedIn = !!data;\n  stopFalse(signedIn);\n  ${DEL}`],
+      ["two tests of it kept in one boolean", `${R}\n  const claims = data?.claims;\n  const signedOut = claims === null || claims === undefined;\n  if (signedOut) return;\n  ${DEL}`],
       ["a subject that falls back to an empty string", `${R}\n  const sub = data?.claims?.sub || "";\n  if (!sub) return;\n  ${DEL}`],
       ["a read that throws without them", `${R}\n  const uid = data!.claims.sub;\n  console.log(uid);\n  ${DEL}`],
       ["a write under a test of them", `${R}\n  if (data?.claims) { ${DEL} }`],

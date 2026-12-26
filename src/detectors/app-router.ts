@@ -3364,7 +3364,7 @@ function suppliedAt(x: ts.Node, fn: ts.Node, steps: readonly string[] = [], seen
   if (seen.has(e)) return undefined;
   seen.add(e);
   if (ts.isPropertyAccessExpression(e)) return suppliedAt(e.expression, fn, [e.name.text, ...steps], seen);
-  if (ts.isBinaryExpression(e) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(e.operatorToken.kind)) {
+  if (ts.isBinaryExpression(e) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(e.operatorToken.kind) && (FALSY_LITERAL(stripParens(e.right)) || holdsObject(e.right))) {
     if (FALSY_LITERAL(stripParens(e.right)) && steps.length === 0) return suppliedAt(e.left, fn, steps, seen);
     const own = literalAt(e.right, steps);
     const before = own === "something" ? own : suppliedAt(e.left, fn, steps, seen);
@@ -3396,6 +3396,8 @@ function suppliedAt(x: ts.Node, fn: ts.Node, steps: readonly string[] = [], seen
   const supplied = given.map((g) => suppliedAt(g, fn, path, seen));
   return supplied.includes("something") ? "something" : supplied[0];
 }
+
+const holdsObject = (x: ts.Node): boolean => (isCast(x) ? holdsObject((x as ts.ParenthesizedExpression).expression) : ts.isObjectLiteralExpression(x));
 
 // What a literal holds at `steps`; "something" for all but null, undefined and a member that is not there.
 function literalAt(x: ts.Expression, steps: readonly string[]): EmptyForm | "something" {
