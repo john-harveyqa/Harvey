@@ -16,7 +16,7 @@
 // Every failure but one stops the run: the only read that becomes "does not exist" is GitLab's exact
 // not-found for an issue, never the text 404 somewhere in an error (GitLab #2602).
 import { parseBody, type ClosingRef, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
-import { isRateLimited, retryOnRateLimit, retryOnRateLimitAsync, type RateLimitBudget, type RateLimitHooks, type GlabResult } from "./rate-limit-retry.js";
+import { isRateLimited, retryOnRateLimit, retryOnRateLimitAsync, transientStatus, type RateLimitBudget, type RateLimitHooks, type GlabResult } from "./rate-limit-retry.js";
 
 export type { GlabResult };
 
@@ -55,7 +55,8 @@ export const gateRetryBudget = (): RateLimitBudget => ({ totalSeconds: RETRY_BUD
 
 function refuseRateLimited(path: string, r: GlabResult): GlabResult {
   // glab's status line reads `glab: <message> (HTTP 429)` for a JSON body with a message and `glab: HTTP 429` otherwise.
-  if (r.status !== 0 && r.stderr.split("\n").some((line) => line.startsWith("glab: ") && isRateLimited(line))) throw new Error(describeFailure(path, r));
+  // A transient 502, 503 or 504 is thrown too, so the retry sees it (GitLab #3658); any other status returns as before.
+  if (r.status !== 0 && (r.stderr.split("\n").some((line) => line.startsWith("glab: ") && isRateLimited(line)) || transientStatus(r.stderr) !== undefined)) throw new Error(describeFailure(path, r));
   return r;
 }
 

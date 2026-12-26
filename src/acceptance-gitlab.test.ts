@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkAcceptance, checkClosedIssue, formatAcceptance } from "./acceptance-conservation.js";
-import { dispositionedIssues, GitLabReadError, gitLabTracker, isGitLabNotFound, resolveProject, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
+import { dispositionedIssues, GitLabReadError, gitLabTracker, isGitLabNotFound, resolveProject, retryingGitLabRead, retryingGlabApi, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
 
 const PROJECT = { id: 42, path: "acme/widgets" };
 const HEAD = "a".repeat(40);
@@ -221,6 +221,36 @@ describe("a read that fails stops the run (GitLab #1385, criterion carried from 
     expect(() => resolveProject(api, "acme/gone")).toThrow(/Project Not Found/);
     expect(() => resolveProject(api, "acme/widgets?x=1")).toThrow(/project path/);
     expect(() => resolveProject(() => ok({ id: "42" }))).toThrow(GitLabReadError);
+  });
+});
+
+// GitLab #3658: the gate's reads retry a transient 502, 503 or 504 with the shared waits, and fail closed when it repeats.
+describe("the gate's retrying reads (GitLab #3658)", () => {
+  const unavailable = (status: number): GlabResult => ({ status: 1, stdout: "", stderr: `glab: HTTP ${status}\n` });
+  const hooks = () => ({ sleep: () => undefined, onRetry: () => undefined });
+
+  it("succeeds after one 502 on the synchronous reader, and after one on the HTTP reader", async () => {
+    const sync: number[] = [];
+    const once = (() => { let n = 0; return (): GlabResult => (++n === 1 ? unavailable(502) : ok({ iid: 7 })); })();
+    expect(retryingGlabApi(() => once(), { ...hooks(), sleep: (s) => { sync.push(s); } })("projects/42/merge_requests/7")).toEqual(ok({ iid: 7 }));
+    expect(sync).toEqual([1]);
+    let m = 0;
+    const asyncRead = retryingGitLabRead(async () => (++m === 1 ? unavailable(503) : ok({ iid: 7 })), { ...hooks(), sleep: async () => undefined });
+    expect(await asyncRead("projects/42/merge_requests/7")).toEqual(ok({ iid: 7 }));
+  });
+
+  it("throws GitLabReadError, never an answer, when the 502 repeats on either reader", async () => {
+    const sync = () => retryingGlabApi(() => unavailable(502), hooks())("projects/42/issues/10/notes");
+    expect(sync).toThrow(GitLabReadError);
+    expect(sync).toThrow(/8 attempts \(7 retries, 127 s of waiting\), the last answer HTTP 502/);
+    const asyncRead = retryingGitLabRead(async () => unavailable(504), { ...hooks(), sleep: async () => undefined });
+    await expect(asyncRead("projects/42/issues/10")).rejects.toThrow(GitLabReadError);
+  });
+
+  it("returns a 404 at once, unretried, so the not-found reading still holds", () => {
+    let n = 0;
+    const r = retryingGlabApi(() => { n++; return NOT_FOUND; }, hooks())("projects/42/issues/2404");
+    expect({ r, n }).toEqual({ r: NOT_FOUND, n: 1 });
   });
 });
 

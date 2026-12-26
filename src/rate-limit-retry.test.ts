@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { isGitLabNotFound } from "./acceptance-gitlab.js";
-import { glabJsonReader, glabReader, MAX_RETRY_AFTER_SECONDS, PACE_SECONDS, RATE_LIMIT_WAITS_SECONDS, retryAfterSeconds, retryOnRateLimit, retryOnRateLimitAsync, splitResponse } from "./rate-limit-retry.js";
+import { createGlabApi } from "./review-threads.js";
+import { glabJsonReader, glabReader, MAX_RETRY_AFTER_SECONDS, PACE_SECONDS, RATE_LIMIT_WAITS_SECONDS, retryAfterSeconds, retryOnRateLimit, retryOnRateLimitAsync, splitResponse, transientStatus } from "./rate-limit-retry.js";
 
 const limited = (extra = ""): Error => new Error(`Command failed: glab api projects/:id/issues/2169/notes\nglab: HTTP 429${extra}`);
 
@@ -149,5 +150,76 @@ describe("glabReader (GitLab #3507)", () => {
     expect(splitResponse("[1]")).toEqual({ body: "[1]" });
     expect(splitResponse('{"a":"HTTP/2.0 200\\n\\nb"}').body).toBe('{"a":"HTTP/2.0 200\\n\\nb"}');
     expect(splitResponse("HTTP/1.1 429 x\nRetry-After: 7\r\n\r\nbody\n\ntail")).toEqual({ retryAfter: "7", body: "body\n\ntail" });
+  });
+});
+
+// GitLab #3658: a transient 502, 503 or 504 is retried with the 429 waits; a 4xx never is, and a write is never read through the reader.
+const UNAVAILABLE = (status: string): string => `Command failed: glab api projects/:id/issues/9\nglab: HTTP ${status}`;
+
+describe("a transient GitLab 5xx (GitLab #3658)", () => {
+  it("names the status glab printed, in both of its forms, and nothing else", () => {
+    expect(["glab: HTTP 502", "glab: boom (HTTP 503)", "glab: boom (HTTP 504)"].map(transientStatus)).toEqual(["502", "503", "504"]);
+    expect(["glab: boom (HTTP 404)", "glab: upstream HTTP 502 (HTTP 404)", "glab: HTTP 500", "glab: boom (HTTP 429)"].map(transientStatus)).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it("retries a 502, 503 or 504 with the 429 waits, and returns the later answer", () => {
+    for (const status of ["502", "503", "504"]) {
+      const slept: number[] = [], answers: string[] = [];
+      let n = 0;
+      const hooks = { sleep: (s: number) => { slept.push(s); }, onRetry: (_s: number, answer: string) => { answers.push(answer); } };
+      const r = retryOnRateLimit(() => { if (++n === 1) throw new Error(UNAVAILABLE(status)); return "ok"; }, "req", hooks);
+      expect({ status, r, n, slept, answers }).toEqual({ status, r: "ok", n: 2, slept: [1], answers: [`HTTP ${status}`] });
+    }
+  });
+
+  it("fails after the bound when every attempt is a 502, naming the attempts and the last status", () => {
+    const slept: number[] = [];
+    let n = 0;
+    expect(() => retryOnRateLimit(() => { n++; throw new Error(UNAVAILABLE("502")); }, "projects/:id/issues/9", { sleep: (s) => { slept.push(s); }, onRetry: () => undefined }))
+      .toThrow(/GitLab stayed unavailable: 8 attempts \(7 retries, 127 s of waiting\), the last answer HTTP 502; projects\/:id\/issues\/9 and everything after it was not fetched/);
+    expect({ n, slept }).toEqual({ n: RATE_LIMIT_WAITS_SECONDS.length + 1, slept: [...RATE_LIMIT_WAITS_SECONDS] });
+  });
+
+  it("does not retry a 4xx, even one whose message quotes a 5xx", () => {
+    for (const line of ["glab: boom (HTTP 404)", "glab: upstream HTTP 502 (HTTP 404)"]) {
+      const slept: number[] = [];
+      let n = 0;
+      expect(() => retryOnRateLimit(() => { n++; throw new Error(`Command failed\n${line}`); }, "req", { sleep: (s) => { slept.push(s); }, onRetry: () => undefined })).toThrow(line);
+      expect({ line, n, slept }).toEqual({ line, n: 1, slept: [] });
+    }
+  });
+
+  it("retries through glabJsonReader: a 502 then a 200 succeeds, and the log names the answer", () => {
+    const stub = stubGlab(`echo 'glab: HTTP 502' >&2; exit 1`, OK);
+    const slept: number[] = [];
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(glabJsonReader("tool", { bin: stub.bin, sleep: (s) => { slept.push(s); } })("projects/1")).toEqual([1]);
+      expect(said.mock.calls).toEqual([["tool: GitLab answered HTTP 502; retrying in 1 s"]]);
+    } finally { said.mockRestore(); }
+    expect({ slept, calls: stub.calls() }).toEqual({ slept: [1], calls: Array(2).fill("api projects/1 --include telemetry=false") });
+  });
+
+  it("stops after the bound through glabJsonReader when the 503 repeats", () => {
+    const stub = stubGlab(`echo 'glab: boom (HTTP 503)' >&2; exit 1`);
+    const slept: number[] = [];
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(() => glabJsonReader("tool", { bin: stub.bin, sleep: (s) => { slept.push(s); } })("projects/1")).toThrow(/GitLab stayed unavailable: 8 attempts \(7 retries, 127 s of waiting\), the last answer HTTP 503/);
+    } finally { said.mockRestore(); }
+    expect({ calls: stub.calls().length, slept }).toEqual({ calls: RATE_LIMIT_WAITS_SECONDS.length + 1, slept: [...RATE_LIMIT_WAITS_SECONDS] });
+  });
+
+  it("makes one call and no wait for a 404 through glabJsonReader", () => {
+    const stub = stubGlab(`echo 'glab: boom (HTTP 404)' >&2; exit 1`);
+    const slept: number[] = [];
+    expect(() => glabJsonReader("tool", { bin: stub.bin, sleep: (s) => { slept.push(s); } })("projects/1")).toThrow("HTTP 404");
+    expect({ calls: stub.calls().length, slept }).toEqual({ calls: 1, slept: [] });
+  });
+
+  it("does not retry a write: the review-thread writer makes one call and throws on a 502", () => {
+    const stub = stubGlab(`echo 'glab: HTTP 502' >&2; exit 1`);
+    expect(() => createGlabApi(stub.bin).send("POST", "projects/:id/merge_requests/1/discussions", { body: "x" })).toThrow();
+    expect(stub.calls()).toHaveLength(1);
   });
 });
