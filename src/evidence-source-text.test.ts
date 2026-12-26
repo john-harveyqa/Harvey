@@ -995,7 +995,30 @@ function plantRows(order: "forward" | "reverse"): Map<string, string[]> {
   return new Map([...rows].map(([path, keys]): [string, string[]] => [path.replace(/^.*\//, "").replace(/\.ts$/, ""), keys]).sort(([a], [b]) => a.localeCompare(b)));
 }
 
+// GitLab #3333: plants outside src/detectors and src/scan. A `leaks-*` plant builds a finding in one of the ways
+// the population is derived from and quotes file text in it; `clean-fixed` builds one from fixed words;
+// `other-note` quotes file text into an object that is no finding, so it is no producer.
+const OUTSIDE_PLANT_DIRECTORY = join(ROOT, "src", "__evidence_source_outside_plants__");
+const OUTSIDE_PLANT_HEADER = `import { readFileSync } from "node:fs";\nimport type { Finding } from "../findings.js";\nimport { mechanicalFinding } from "../scan/common.js";\nexport type Row = Finding;\nexport const make = mechanicalFinding;\nconst fixed = { id: "PLANT-01", title: "t", severity: "Info", category: "c", taxonomy: "x", location: "l", impact: "i", fix: "f", precisionTier: "review" } as const;\nconst rest = { id: "PLANT-01", title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "x", location: "l", status: "Open", impact: "i", fix: "f", value: 1, ease: 1, safety: 1 } as const;\n`;
+const OUTSIDE_PLANTS: Record<string, string> = {
+  "leaks-call": `export const f = (path: string) => mechanicalFinding({ ...fixed, evidence: readFileSync(path, "utf8") });`,
+  "leaks-return": `export const f = (path: string): Finding[] => [{ ...rest, evidence: readFileSync(path, "utf8") }];`,
+  "leaks-untyped": `export function f(path: string) { const row = { ...rest, evidence: readFileSync(path, "utf8") }; return [row]; }`,
+  "leaks-assignment": `export function f(path: string, row: Finding) { row.evidence = readFileSync(path, "utf8"); return row; }`,
+  "clean-fixed": `export const f = () => mechanicalFinding({ ...fixed, evidence: "nothing was read" });`,
+  "other-note": `export const f = (path: string) => ({ note: readFileSync(path, "utf8") });`,
+};
+
 describe("source text in finding text: the discovery check (GitLab #1959)", () => {
+  it("examines a finding producer planted outside src/detectors and src/scan (GitLab #3333)", () => {
+    const overlay = new Map(Object.entries(OUTSIDE_PLANTS).map(([name, body]) => [join(OUTSIDE_PLANT_DIRECTORY, `${name}.ts`), `${OUTSIDE_PLANT_HEADER}${body}\n`]));
+    const population = [...overlay.keys()].filter((file) => PRODUCER_DIRECTORIES.some((directory) => file.startsWith(join(ROOT, directory) + sep)));
+    const plantNames = (files: Iterable<string>): string[] => [...files].map((file) => file.replace(/^.*[\\/]/, "").replace(/\.ts$/, "")).sort();
+    const { rows } = sourceTextRows(population, overlay, "sink");
+    expect(plantNames(rows.keys()), "each planted quote is a row").toEqual(["leaks-assignment", "leaks-call", "leaks-return", "leaks-untyped"]);
+    expect(plantNames(population), "only a module that builds a finding is a producer").toEqual(["clean-fixed", "leaks-assignment", "leaks-call", "leaks-return", "leaks-untyped"]);
+  });
+
   it("finds every planted leak and nothing in the planted clean producers, in either file order", () => {
     const forward = plantRows("forward");
     const reverse = plantRows("reverse");
