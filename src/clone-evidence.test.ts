@@ -3157,7 +3157,7 @@ describe("(v) a credential in an assignment-shaped text of a left-out data file 
     const ENDS = ["db=Qw7z", "db=Qw7z;", "db=Qw7z;x=1", "db=Qw7z#old", "db=Qw7z,", "db=Qw7z,x=1", "db=Qw7z x=1", "db=Qw7z&x=1", "db = Qw7z; x = 1"];
     it.each(Object.keys(AROUND).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const)))("counts a short first value of %s (%s) under a credential key around it, however the value ends (387-S1-1)", (what, how) => {
       const hidden = (item: string, key: string): boolean => previews([AROUND[what]!(item, key).concat(how) as unknown as [string, string, How]], [inString("/files/Qw7z/part")])[0]!.includes("[REDACTED]");
-      // A plain YAML scalar ends at a ` #` and cannot hold `, ` or `: ` freely; each item here is one the format reads whole.
+      // Each item is one text to every format here: no space before its `#`, and no space after a comma or colon.
       for (const item of ENDS) {
         expect([item, hidden(item, "passwords")]).toEqual([item, true]);
         expect([item, hidden(item, "hosts")]).toEqual([item, false]);
