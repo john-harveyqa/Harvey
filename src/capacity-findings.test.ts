@@ -175,6 +175,12 @@ describe("every verdict row and not-assessed record has exactly one place in the
     ["/reset/MadeUpPathTok0012", "/reset/[REDACTED]", "MadeUpPathTok0012"],
     ["/invite/Zq9inviteCode77/accept", "/invite/[REDACTED]/accept", "Zq9inviteCode77"],
     ["/u:MadeUpUserPass11@x/orders", "/[REDACTED]@x/orders", "MadeUpUserPass11"],
+    ["/u:Pw12@x/orders", "/[REDACTED]x/orders", "u:Pw12@"],
+    // 337-S1-1: a short code with no name is hidden where the address carries it, its mark with it. Built from parts.
+    ["/join?" + ["Ab", "3dE"].join(""), "/join[REDACTED]", ["Ab", "3dE"].join("")],
+    ["/join?page=2&" + ["Qx", "7kP2"].join(""), "/join?page=2[REDACTED]", ["Qx", "7kP2"].join("")],
+    ["/join#" + ["Zt", "4mR"].join(""), "/join[REDACTED]", ["Zt", "4mR"].join("")],
+    ["/join?" + ["739", "164"].join(""), "/join[REDACTED]", ["739", "164"].join("")],
     ["/orders?page=2", "/orders?page=2", undefined],
     ["/orders?sort=asc&q=shoes", "/orders?sort=asc&q=shoes", undefined],
     // The narrowing #2127 asks for: a plain number under a name that names no credential prints.
@@ -521,6 +527,25 @@ describe("a capacity tier that was asked for and measured nothing is recorded wi
     expect(pass.artifact.findings).toHaveLength(6);
     expect(JSON.stringify(pass.artifact)).not.toContain(value);
     expect(pass.artifact.findings![0]!.title).toContain("[REDACTED]");
+  });
+
+  // GitLab#3616: `(https://…?access_token=value)` read the bracket as part of the value, so the bare value printed.
+  it.each([")", "]", "}", ">", ")."])("hides a value whose address has %s set against it", (closing) => {
+    const value = ["made", "up", "Zq7", "bracketed", "value"].join("");
+    const dir = copyOfAccepted((document) => {
+      for (const row of document.verdicts as { subject: string }[]) row.subject = `${row.subject} ${value} (seen at https://example.invalid/orders?access_token=${value}${closing}`;
+    });
+    const pass = capacityPassFromEvidence(dir, "/audited", NOW);
+    expect(pass.measured).toBe(true);
+    expect(JSON.stringify(pass.artifact)).not.toContain(value);
+  });
+
+  // 337-R1-1: a short word in prose read as an address's fragment blanked that digit in every measurement.
+  it.each(["capacity-fixture (ticket #2)", "capacity-fixture ticket #2"])("leaves the measurements as they are when the owner reads %s", (owner) => {
+    const read = (change?: (document: Record<string, unknown>) => unknown) => JSON.stringify(capacityPassFromEvidence(copyOfAccepted(change), "/audited", NOW).artifact.findings);
+    const changed = read((document) => void ((document.contract as { testData: { owner: string } }).testData.owner = owner));
+    expect(changed).toContain("2000 ms");
+    expect(changed.split("[REDACTED]")).toHaveLength(read().split("[REDACTED]").length);
   });
 
   it("refuses evidence already past the freshness window, or dated after it was recorded", () => {

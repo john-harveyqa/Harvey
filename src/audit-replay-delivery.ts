@@ -62,7 +62,7 @@ export async function deliverAuditReplay(options: {
     ...(options.manifestSha256 ? { expectedManifestSha256: options.manifestSha256 } : {}),
     ...(options.configPath ? { effectiveConfig: JSON.parse(readFileSync(options.configPath, "utf8")) as Record<string, unknown> } : {}),
   });
-  const { result, evidence } = replay;
+  const { result, evidence, printed } = replay;
   // GitLab #2538: every spelling of the target and the checkout the retained run recorded, then the ones this assembly can
   // derive (a bundle retained before the record holds none: its checkout is not known, and terminal-text withholds the text
   // after a checkout argument). The record is not part of the delivered document.
@@ -84,7 +84,7 @@ export async function deliverAuditReplay(options: {
   enrichFindingsCwe(result.findings);
   const retainedContext = replay.meta?.auditContext;
   const assignments = new Map<string, Set<string>>();
-  for (const receipt of evidence.current) {
+  for (const receipt of printed.current) {
     const scope = JSON.stringify([receipt.scope.module, receipt.scope.workspace, receipt.scope.tier, receipt.scope.surface]);
     const producers = assignments.get(scope) ?? new Set<string>();
     producers.add(JSON.stringify([receipt.producer.name, receipt.producer.version]));
@@ -101,7 +101,7 @@ export async function deliverAuditReplay(options: {
     // must not masquerade as a tool change; distinct versions still remain bound.
     producerVersions: { ...Object.fromEntries(evidence.current.map((receipt) => [JSON.stringify([receipt.producer.name, receipt.producer.version]), receipt.producer.version] as const).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)), engine: evidence.binding.engine.sha256, configuration: evidence.binding.configSha256 },
     producerAssignments: Object.fromEntries([...assignments].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([scope, producers]) => [scope, [...producers].sort()])),
-    assessedScope: evidence.current.map((receipt) => JSON.stringify([receipt.scope.module, receipt.scope.workspace, receipt.scope.tier, receipt.scope.surface])).sort(),
+    assessedScope: printed.current.map((receipt) => JSON.stringify([receipt.scope.module, receipt.scope.workspace, receipt.scope.tier, receipt.scope.surface])).sort(),
     scopeComplete: !unverifiedFresh && evidence.missing.length === 0 && evidence.current.every((receipt) => !receipt.legacyReason) && result.recorded.every((row) => row.status === "ran"),
     ...(unverifiedFresh ? { limitations: ["The retained fresh engagement context is not bound to every verified owning-run artifact; original engagement identity remains unproved."] } : {}),
   };
@@ -117,7 +117,7 @@ export async function deliverAuditReplay(options: {
     ...assembleEngagementDocument(forClient(result.recorded), env, result.findings, meta, result.hotspots, result.dataMap, forClient(result.testQuality), auditContext, replay.readiness, replay.builtBundle, forClient(result.journeyCoverage)),
     // GitLab #2538: the receipts keep the target's absolute path (the binding, each probe's re-run command); the
     // document the client reads writes it `<target>`.
-    auditEvidence: forClient({ ...evidence, binding: { ...evidence.binding, effectiveConfig: Object.fromEntries(Object.entries(evidence.binding.effectiveConfig).filter(([key]) => key !== "clientPaths")) }, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) }),
+    auditEvidence: forClient({ ...printed, binding: { ...evidence.binding, effectiveConfig: Object.fromEntries(Object.entries(evidence.binding.effectiveConfig).filter(([key]) => key !== "clientPaths")) }, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) }),
     conservation: conservationLedger([], []),
   };
   doc.conservation = conservationLedger(result.findings, doc.findings, result.findingsByModule);
