@@ -144,16 +144,20 @@ describe("pnpm prepush:install", () => {
 });
 
 describe("the installed pre-push hook", () => {
-  it("runs the checks without git's repository variables and refuses the push when they fail", () => {
-    const { root, git, install, push, recorded, fail } = pushable();
-    git("worktree", "add", "-q", join(root, "other"), "-b", "other");
-    install();
-    expect(push("origin", "main").status).toBe(0);
+  // Pushed from a linked worktree: that is where git exports GIT_DIR to a hook.
+  it("runs from a linked worktree, without git's repository variables, and refuses the push when the checks fail", () => {
+    const { root, env, git, install, recorded, fail } = pushable();
+    const other = join(root, "other");
+    git("worktree", "add", "-q", other, "-b", "other");
+    mkdirSync(join(other, "node_modules"));
+    expect(install()).toBe(0);
+    const push = () => spawnSync("git", ["push", "-q", "origin", "other"], { cwd: other, env, encoding: "utf8" });
+    expect(push().status).toBe(0);
     expect(recorded()).toBe("-s prepush GIT_DIR=\n");
     fail();
-    git("commit", "-qm", "d", "--allow-empty");
-    expect(push("origin", "main").status).not.toBe(0);
-    expect(execFileSync("git", ["rev-parse", "main"], { cwd: join(root, "remote.git"), encoding: "utf8" })).not.toBe(git("rev-parse", "main"));
+    execFileSync("git", ["commit", "-qm", "d", "--allow-empty"], { cwd: other, env });
+    expect(push().status).not.toBe(0);
+    expect(git("ls-remote", "origin", "refs/heads/other").split("\t")[0]).not.toBe(git("rev-parse", "other").trim());
   });
 
   it("checks nothing for a deletion or a push to the gitlab remote", () => {
