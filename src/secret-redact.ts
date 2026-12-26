@@ -1211,7 +1211,7 @@ function cookiesCarried(text: string, rendered: string, shaped: string, shape: (
   if (view) for (const [from, to] of cookieHeaderRanges(view.text).ranges) ranges.push([view.kept[from]!, to < view.text.length ? view.kept[to]! : text.length]);
   return carriedThrough(text, rendered, ranges, shaped, shape);
 }
-/** Where `ranges` of `text` come out in `shaped`, which is `shape(rendered)`; undefined when that cannot be told. */
+/** Where `ranges` of `text` come out in `shaped`, which is `shape(rendered)`; undefined when no reading of the text places them. */
 function carriedThrough(text: string, rendered: string, ranges: [number, number][], shaped: string, shape: (redacted: string) => string): [number, number][] | undefined {
   if (ranges.length === 0) return ranges;
   const span = piecesIn(text, rendered);
