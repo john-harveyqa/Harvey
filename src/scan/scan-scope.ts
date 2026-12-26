@@ -168,12 +168,9 @@ function stageLinkedMemberManifests(
   // The names the declared paths hold below each folder of theirs.
   const declaredBelow = new Map<string, Set<string>>();
   const unstaged = new Set<string>();
-  let complete = true;
   for (const declarer of declarers) {
     if (budget.work <= 0) break;
-    const members = linkedWorkspaceMembers(join(root, declarer), budget);
-    complete &&= members.complete;
-    for (const member of members.linked) {
+    for (const member of linkedWorkspaceMembers(join(root, declarer), budget)) {
       const path = posix.join(declarer, member.path);
       declared.add(path);
       let above = "";
@@ -221,7 +218,7 @@ function stageLinkedMemberManifests(
 
   const unassessed = (link: string): UnassessedAlias => ({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
   // A search that stopped does not know what it missed, so every link in scope that gave no manifest is named.
-  if (!complete || budget.work <= 0) {
+  if (budget.incomplete || budget.work <= 0) {
     for (const { link } of dependencyLinks) {
       if (!existsSync(join(scratch, link, "package.json"))) refused.push(unassessed(link));
     }

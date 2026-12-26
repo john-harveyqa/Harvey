@@ -633,6 +633,8 @@ interface Expansion {
 /** GitLab #3669: the work left for one search across every folder that declares members. */
 export interface WorkBudget {
   work: number;
+  /** Set once a declaration was not read through, for the work or for another limit. */
+  incomplete?: boolean;
 }
 
 // Expand a pnpm/npm workspace glob into candidate directories, matching fast-glob's segment
@@ -966,10 +968,11 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
  * GitLab #3669: the members whose folder is under `node_modules`, with every path the declaration reaches each one by. A
  * scan's copy holds nothing under `node_modules`, so it asks the target which manifests it has to carry across.
  */
-export function linkedWorkspaceMembers(repoRoot: string, budget: WorkBudget): { linked: { path: string; dir: string }[]; complete: boolean } {
+export function linkedWorkspaceMembers(repoRoot: string, budget: WorkBudget): { path: string; dir: string }[] {
   const { linked, inventory, searchGaps } = discoverWorkspaceRecords(repoRoot, budget);
   const unexpanded = inventory.observations.some((row) => row.kind === "invalid-glob" && UNEXPANDED_REASONS.has(row.reason));
-  return { linked, complete: budget.work > 0 && !unexpanded && searchGaps?.stopped === undefined };
+  if (budget.work <= 0 || unexpanded || searchGaps?.stopped !== undefined) budget.incomplete = true;
+  return linked;
 }
 
 export function discoverWorkspaceInventory(repoRoot: string): WorkspaceInventoryV1 {
