@@ -11,7 +11,7 @@
 // read a URL in a string as a comment (and quote it in evidence), or a `/*` in one as a comment that
 // swallows the rest. Such a file is read by the bare scanner, exactly as before #2162, with what that
 // reader misses. A `.js`-family file is parsed as TSX, where a Flow generic arrow is an error, so it
-// is first tried without JSX.
+// is first tried without JSX, unless that reading takes a closing tag for a regular expression.
 import ts from "typescript";
 
 interface SourceComment {
@@ -43,11 +43,15 @@ function cleanTree(sf: ts.SourceFile): ts.SourceFile | undefined {
   if (!JS_FAMILY.test(sf.fileName)) return undefined;
   try {
     const plain = ts.createSourceFile(sf.fileName, sf.text, ts.ScriptTarget.Latest, /* setParentNodes */ true, ts.ScriptKind.TS);
-    return parsesCleanly(plain) ? plain : undefined;
+    // Without JSX the `/` of a closing tag can open a regular expression with no diagnostic, which moves
+    // where the strings and comments after it start.
+    return parsesCleanly(plain) && !literalSpans(plain).some(([pos]) => sf.text[pos] === "/" && sf.text[pos - 1] === "<") ? plain : undefined;
   } catch (error) {
     // Text the TSX parse held as JSX text can nest past the parser's stack as code.
-    if (error instanceof RangeError) return undefined;
-    throw error;
+    if (!(error instanceof RangeError)) throw error;
+    // A parse that throws leaves parser state behind; a complete parse clears it.
+    ts.createSourceFile("reset.ts", "", ts.ScriptTarget.Latest);
+    return undefined;
   }
 }
 

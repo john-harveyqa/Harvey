@@ -60,9 +60,12 @@ describe("sourceComments (GitLab #2162)", () => {
     expect(read("const id = <T>(x: T): T => x;\nconst r = /[`]/g; // after", "a.js")).toEqual(["// after"]);
   });
 
-  it("falls back to the scanner when the parse without JSX overflows the parser", () => {
-    const text = `const id = <T>(x) => x; // after\nconst d = ${"(".repeat(200_000)}`;
+  it("falls back to the scanner when the parse without JSX overflows the parser, and clears its state", () => {
+    const text = `const id = <T>(x) => x; // after\nconst d = ${"a ? (b) : ".repeat(100_000)}`;
     expect(read(text, "a.js")).toContain("// after");
+    // An arrow where the overflowing parse rejected one is what left-over state would misread.
+    const next = parseFresh("b.ts", `${" ".repeat(text.indexOf("(b)"))}(x) => x;`) as ReturnType<typeof parseFresh> & { parseDiagnostics: unknown[] };
+    expect(next.parseDiagnostics).toEqual([]);
   });
 
   it("returns line and block comments with their offsets, including an unclosed one", () => {
@@ -118,6 +121,17 @@ describe("a file the parser recovers from (GitLab #2162, 360-R1-1 and 360-S1-1)"
     const caught = `${head}\nexport function f(g) {\n  try { g(); } catch (e) {\n    // best-effort\n  }\n}\n`;
     expect(detectM5ExceptionFlowFindings([{ path, text: caught }])).toEqual([]);
     expect(commentLines(`${head}\n// after`, path).map((c) => [c.line, c.text])).toContainEqual([line, "// after"]);
+  });
+
+  const FLOW = "export const id = <T>(x: T): T => x;";
+
+  it("quotes no string that a closing tag read as a regular expression would expose", () => {
+    const rows = todoRows("src/list.js", `${FLOW}\nconst a = [<b>x</b>, "https://example.invalid/" + "//example.invalid/literal-marker (TODO)",\n];\n`);
+    expect(JSON.stringify(rows)).not.toContain("literal-marker");
+  });
+
+  it("reads a one-word TODO after a closing tag", () => {
+    expect(todoRows("src/tag.js", `${FLOW}\nconst e = <b>x</b>; // TODO\n`).map((f) => f.location)).toEqual(["src/tag.js:2"]);
   });
 
   it("holds through the detect-static CLI", async () => {
