@@ -2912,7 +2912,9 @@ export function semgrepUndecodableNameFinding(dir: string): Finding[] {
       location: "(repo-wide)",
       status: "Open",
       evidence: `These names in the scanned tree are not valid UTF-8 text (${undecodable.length - folders} file(s) and ${folders} folder(s), each shown with U+FFFD where a byte does not decode): ${shown.join(", ")}${undecodable.length > shown.length ? `, and ${undecodable.length - shown.length} more` : ""}. Semgrep counts such a file as scanned and reports nothing in it (measured on Semgrep 1.173.0), so no semgrep result covers these files or anything inside these folders. ${gap.sentence}`,
-      impact: "No semgrep rule produced a result for this code, so the absence of footgun findings there means nothing was looked for, not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean.",
+      impact: gap.coverageClass === "core-not-run"
+        ? "No semgrep rule produced a result for this code, so the absence of footgun findings there means nothing was looked for, not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean."
+        : "No semgrep rule produced a result for these few files, so the absence of footgun findings in them means nothing was looked for there. The pass ran and scanned every other file, so this is recorded as a limit of the pass.",
       fix: "Rename the listed files and folders to valid UTF-8 names and re-run the scan, or review them by hand for the classes the semgrep rules cover.",
       value: 1,
       ease: 4,

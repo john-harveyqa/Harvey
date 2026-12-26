@@ -3040,6 +3040,9 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
         expect(withFolder!.evidence).toContain("is not known on this run");
         const [fewOfMany] = rows({ others: 30 });
         expect(fewOfMany).toMatchObject({ id: "SEM-SCOPE-02", coverageClass: "method-limit" });
+        // A limit of the method says what the pass did; src/method-limit-wording.test.ts reads this producer's text only as written.
+        expect([fewOfMany!.title, fewOfMany!.evidence, fewOfMany!.impact, fewOfMany!.fix].join(" ")).not.toMatch(/not[- ]assessed|not (?:been )?run\b|not examined|could not be/i);
+        expect(fewOfMany!.impact).toContain("recorded as a limit of the pass");
         expect(fewOfMany!.evidence).toContain("1 of the 32 files in the scanned tree outside .git and node_modules (3.1%)");
         expect(rows({})[0]).toMatchObject({ coverageClass: "core-not-run" });
         expect(isTenantScopingNotice("SEM-SCOPE-02")).toBe(true);
