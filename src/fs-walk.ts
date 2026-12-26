@@ -94,6 +94,14 @@ export function readEntriesLstatSafe(dir: string): SafeLstatDirEntry[] {
   });
 }
 
+/** readEntriesLstatSafe with each name as its bytes: a name that is not UTF-8 decodes to another file's name, or to none (390-S2-1). */
+export function readByteEntriesSafe(dir: Buffer): { name: Buffer; isDirectory: boolean; isSymbolicLink: boolean }[] {
+  return readdirSync(dir, { encoding: "buffer" }).map((name) => {
+    const stat = lstatSync(Buffer.concat([dir, Buffer.from(sep), name]));
+    return { name, isDirectory: stat.isDirectory(), isSymbolicLink: stat.isSymbolicLink() };
+  });
+}
+
 // MEASURED 2026-07-28 (node 24, darwin) against the three ways a committed link fails to resolve:
 // a link to a missing path throws ENOENT, a link THROUGH a non-directory throws ENOTDIR, and a link
 // cycle throws ELOOP. `{ throwIfNoEntry: false }` absorbs the first two and returns undefined; it
@@ -102,7 +110,7 @@ export function readEntriesLstatSafe(dir: string): SafeLstatDirEntry[] {
 // have quietly narrowed it. Anything else (EACCES on an unreadable tree) still throws: swallowing
 // that would turn a permissions problem into a silently unscanned file, which is the inversion the
 // disclosure-row family exists to prevent.
-export function statSafe(path: string): Stats | undefined {
+export function statSafe(path: string | Buffer): Stats | undefined {
   try {
     return statSync(path, { throwIfNoEntry: false });
   } catch (err) {

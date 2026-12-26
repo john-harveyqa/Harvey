@@ -36,11 +36,11 @@
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
-import { readEntriesLstatSafe, statSafe } from "./fs-walk.js";
+import { readByteEntriesSafe, statSafe } from "./fs-walk.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
 import { stripTerminalControls } from "./terminal-controls.js";
 
@@ -67,6 +67,9 @@ export const OVERRIDES: readonly (readonly [string, string])[] = [
   // non-ASCII file name instead of dropping it.
   ["core.untrackedCache", "false"],
   ["core.quotePath", "false"],
+  // 390-S2-2: a multi-pack index holds pack names git joins to the pack folder without refusing `..`, so a crafted one
+  // opens a pack anywhere on the machine. git then reads each pack's own index, which an ordinary repository keeps.
+  ["core.multiPackIndex", "false"],
   ["core.hooksPath", "/dev/null"],
   ["core.pager", "cat"],
   ["core.editor", ":"],
@@ -256,7 +259,10 @@ function namesPromisor(source: string, operator: OperatorGit): boolean {
  */
 function cloneSourceGitDir(source: string): string {
   const root = resolve(source);
-  const [gitDir = "", insideGitDir] = runClientGit(root, ["rev-parse", "--absolute-git-dir", "--is-inside-git-dir"]).split("\n");
+  const [gitDirBytes = "", insideGitDir] = runClientGit(root, ["rev-parse", "--absolute-git-dir", "--is-inside-git-dir"], { encoding: "latin1" }).split("\n");
+  // 390-S2-1: the clone is given this path as text, which for a name that is not UTF-8 would be another directory's.
+  const gitDir = toBuffer(gitDirBytes).toString("utf8");
+  if (bytePath(gitDir) !== gitDirBytes) throw new Error("client-git: the name of the client's git directory, or of a folder above it, is not UTF-8, so a clone would be made from another path; Harvey does not clone it");
   const topLevel = insideGitDir === "true" ? real(gitDir) === real(root) : runClientGit(root, ["rev-parse", "--show-cdup"]).trim() === "";
   if (!topLevel || gitDir === "") throw new Error("client-git: the path to clone is not a repository's top level or git directory; Harvey clones only that, so that git's own search for a repository beside it (a `<path>.git` sibling) is never what is cloned");
   if (existsSync(join(gitDir, ".git"))) throw new Error("client-git: the client's git directory holds a .git entry of its own, which a clone would read instead of the repository; Harvey does not clone it");
@@ -531,59 +537,138 @@ const INVENTORY_READS: readonly string[] = ["rev-parse --is-inside-work-tree", "
 /** The operator names here the one repository, by its top level, that a run may read although the audited folder does not hold it: the repository above a sub-folder target, or the main repository of a linked worktree. */
 const REVIEWED_REPOSITORY_VARIABLE = "HARVEY_REVIEWED_REPOSITORY";
 
+/**
+ * 390-S2-1: a path held as its bytes, one character per byte (latin1), as `run` returns git's reply with that encoding. A
+ * name that is not UTF-8 decodes to replacement characters, which name another file or none, so the check below would
+ * judge a path git does not open. Every path of the check is one of these; only a file system call turns it to a Buffer.
+ */
+const bytePath = (path: string): string => Buffer.from(path, "utf8").toString("latin1");
+const toBuffer = (path: string): Buffer => Buffer.from(path, "latin1");
+const realByteTarget = (path: string): string => realpathSync.native(toBuffer(path), "buffer").toString("latin1");
+/** `path` resolved, or undefined when it does not resolve: such a path is not placed. */
+const realBytes = (path: string): string | undefined => {
+  try {
+    return realByteTarget(path);
+  } catch {
+    return undefined;
+  }
+};
+
 const sameDirectory = (a: string, b: string): boolean => {
-  if (real(a) === real(b)) return true;
+  const [realA, realB] = [realBytes(a), realBytes(b)];
+  if (realA !== undefined && realA === realB) return true;
   // By device and inode as well (the rule of gitRepoRootStatus): git prints the case it recorded on a case-insensitive disk.
-  const [x, y] = [statSafe(a), statSafe(b)];
+  const [x, y] = [statSafe(toBuffer(a)), statSafe(toBuffer(b))];
   return x !== undefined && y !== undefined && x.dev === y.dev && x.ino === y.ino;
 };
 
 /** How many entries, and how deep, the link walk below reads before it gives up and the repository is refused. */
 const LINK_WALK = { entries: 2_000_000, depth: 64 } as const;
+/**
+ * 390-R2-1: what the walk leaves out, directly under the git directory and the common directory only: the hooks (never
+ * run here) and Git LFS's own files. git reads no commit from either, and an operator's template folder puts linked
+ * hooks into every clone. A folder of that name anywhere else, or reached through a link, is walked.
+ */
+const HOLDS_NO_HISTORY: readonly string[] = ["hooks", "lfs"];
+/** The most bytes of pack names read from one multi-pack index: over 300,000 names of the length git writes. */
+const PACK_NAMES_LIMIT = 16 * 1024 * 1024;
 
 /**
- * Whether a link below `dirs` (a git directory, a common directory, an object store) leads out of `roots`: "outside"
- * when one does, "unplaced" when a directory there was not readable or the walk passed LINK_WALK, undefined when
- * every link stays inside. git follows a link at `objects/pack`, at a pack or loose object file, at `refs`,
- * `packed-refs`, `HEAD` or `shallow` like any path, so a git directory that lies inside the folder can still hand it
- * another repository's commits (390-S1-2). Nothing is followed while listing; a link that stays inside and names a
- * directory is walked in turn. A link that resolves to nothing carries no data and is passed over.
+ * 390-S2-2: whether the multi-pack index at `path` names a pack by anything but a file name. The override above keeps the
+ * launcher's children from reading the file, but a clone copies it or borrows the store it lies in, and a scanner or
+ * Vitals then runs a git of its own there. git reads as many NUL-ended names as the header counts, from the start of the
+ * PNAM chunk. A file that does not start as a multi-pack index is one git ignores; one whose names are not read to
+ * their end is "unplaced".
  */
-function linkLeaving(dirs: readonly string[], roots: readonly string[]): "outside" | "unplaced" | undefined {
+function packNamesLeaving(path: Buffer): "index" | "unplaced" | undefined {
+  // Without blocking, so that a FIFO of that name does not hang the audit.
+  const file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(file);
+    if (!stat.isFile()) return undefined;
+    const at = (offset: number, length: number): Buffer => {
+      const into = Buffer.alloc(Math.max(0, Math.min(length, stat.size - offset)));
+      let filled = 0;
+      for (let got = -1; filled < into.length && got !== 0; filled += got) got = readSync(file, into, filled, into.length - filled, offset + filled);
+      return into.subarray(0, filled);
+    };
+    const header = at(0, 12);
+    if (header.subarray(0, 4).toString("latin1") !== "MIDX") return undefined;
+    if (header.length < 12) return "unplaced";
+    const [chunks, packs] = [header[6]!, header.readUInt32BE(8)];
+    const table = at(12, chunks * 12);
+    if (table.length < chunks * 12) return "unplaced";
+    let named = false;
+    for (let row = 0; row < table.length; row += 12) {
+      if (table.subarray(row, row + 4).toString("latin1") !== "PNAM") continue;
+      named = true;
+      const offset = table.readBigUInt64BE(row + 4);
+      if (offset > BigInt(stat.size)) return "unplaced";
+      const names = at(Number(offset), PACK_NAMES_LIMIT);
+      let start = 0;
+      for (let name = 0; name < packs; name++) {
+        const end = names.indexOf(0, start);
+        if (end === -1) return "unplaced";
+        if (/[/\\]/.test(names.toString("latin1", start, end))) return "index";
+        start = end + 1;
+      }
+    }
+    return named ? undefined : "unplaced";
+  } finally {
+    closeSync(file);
+  }
+}
+
+/**
+ * Whether what lies below `gitDirs` (a git directory, a common directory) and `stores` (object stores) leads git out of
+ * `roots`: "outside" when a link does, "index" when a multi-pack index names a pack by a path, "unplaced" when an entry
+ * there was not readable or the walk passed LINK_WALK, undefined when everything stays inside. git follows a link at
+ * `objects/pack`, at a pack or loose object file, at `refs`, `packed-refs`, `HEAD` or `shallow` like any path, so a git
+ * directory that lies inside the folder can still hand it another repository's commits (390-S1-2). Nothing is followed
+ * while listing; a link that stays inside and names a directory is walked in turn. A link that resolves to nothing
+ * carries no data and is passed over; one that resolved to a path that cannot be read is not. Every path is a bytePath.
+ */
+function linkLeaving(gitDirs: readonly string[], stores: readonly string[], roots: readonly string[]): "outside" | "index" | "unplaced" | undefined {
   const seen = new Set<string>();
-  const pending = dirs.map((dir) => ({ dir: real(dir), depth: 0 }));
+  const pending = [...gitDirs.map((dir) => ({ dir, depth: 0, top: true })), ...stores.map((dir) => ({ dir, depth: 0, top: false }))];
   let entries = 0;
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    if (seen.has(next.dir)) continue;
-    seen.add(next.dir);
-    if (next.depth > LINK_WALK.depth) return "unplaced";
-    let listed: ReturnType<typeof readEntriesLstatSafe>;
-    try {
-      listed = readEntriesLstatSafe(next.dir);
-    } catch {
-      return "unplaced";
-    }
-    entries += listed.length;
-    if (entries > LINK_WALK.entries) return "unplaced";
-    for (const entry of listed) {
-      if (entry.isDirectory) pending.push({ dir: entry.path, depth: next.depth + 1 });
-      if (!entry.isSymbolicLink) continue;
-      let target: string;
-      try {
-        target = realpathSync.native(entry.path);
-      } catch (error) {
-        if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
-        return "unplaced";
+  try {
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      // A git directory is listed once more when a link names it: only its own listing leaves anything out.
+      const key = `${next.top ? "top" : "any"}:${next.dir}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (next.depth > LINK_WALK.depth) return "unplaced";
+      const listed = readByteEntriesSafe(toBuffer(next.dir));
+      entries += listed.length;
+      if (entries > LINK_WALK.entries) return "unplaced";
+      for (const entry of listed) {
+        const name = entry.name.toString("latin1");
+        if (next.top && HOLDS_NO_HISTORY.includes(name)) continue;
+        const path = `${next.dir.endsWith(sep) ? next.dir : `${next.dir}${sep}`}${name}`;
+        let directory = entry.isDirectory;
+        let target = path;
+        if (entry.isSymbolicLink) {
+          try {
+            target = realByteTarget(path);
+          } catch (error) {
+            if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+            return "unplaced";
+          }
+          if (!roots.some((root) => within(target, root))) return "outside";
+          const stat = statSafe(toBuffer(target));
+          if (stat === undefined) return "unplaced";
+          directory = stat.isDirectory();
+        }
+        if (directory) pending.push({ dir: target, depth: next.depth + 1, top: false });
+        else if (/^multi-pack-index/i.test(name)) {
+          const names = packNamesLeaving(toBuffer(target));
+          if (names) return names;
+        }
       }
-      if (!roots.some((root) => within(target, root))) return "outside";
-      let directory: boolean;
-      try {
-        directory = statSafe(target)?.isDirectory() ?? false;
-      } catch {
-        return "unplaced";
-      }
-      if (directory) pending.push({ dir: target, depth: next.depth + 1 });
     }
+  } catch {
+    return "unplaced";
   }
   return undefined;
 }
@@ -596,74 +681,83 @@ function linkLeaving(dirs: readonly string[], roots: readonly string[]): "outsid
  * client's. So before a command runs:
  *   - the repository's top level is the folder (`enclosing` when it is above it);
  *   - its git directory, its common directory (a worktree's `commondir`), its object store and every other store git
- *     says it reads (alternates, nested ones included) lie inside the folder, and so does the target of every link
- *     below them (`redirected` otherwise).
+ *     says it reads (alternates, nested ones included) lie inside the folder, so does the target of every link below
+ *     them but the hooks and LFS files, and no multi-pack index there names a pack by a path (`redirected` otherwise).
+ * git's answers are read as bytes, and every path is compared and opened as bytes (390-S2-1).
  * The one exception is a repository the operator names by its top level in REVIEWED_REPOSITORY_VARIABLE: it may be the
  * top level, and its own `.git` may hold those directories. Each command pays three short git children and one
- * listing of the git directory (lstat per entry, no file read). The parent's GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_OBJECT_DIRECTORY
+ * listing of the git directory (lstat per entry; the only file read is a multi-pack index's list of names). The parent's GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_OBJECT_DIRECTORY
  * and GIT_ALTERNATE_OBJECT_DIRECTORIES never reach a child (gitEnv builds its environment), and a moved core.worktree is
  * refused in repositoryEnv. A repository this process cloned borrows the client's objects on purpose and is not judged.
  * A folder that is no repository at all throws git's own answer, as before. The reasons name no path.
  */
 function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind: "enclosing" | "redirected"; reason: string } | undefined {
-  const folder = real(root);
-  if (OWN_CLONES.some((clone) => within(folder, clone))) return undefined;
+  if (OWN_CLONES.some((clone) => within(real(root), clone))) return undefined;
+  const unplaced = { kind: "redirected", reason: "client-git: git did not say where the audited folder's repository is kept, so it was not shown to be the folder's own; Harvey reads no repository it has not placed" } as const;
+  const folder = realBytes(bytePath(root));
   let resolved: string;
   try {
-    resolved = run(["--no-pager", "-C", root, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--is-bare-repository", "--is-inside-git-dir", "--git-path", "objects"], env);
+    resolved = run(["--no-pager", "-C", root, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--is-bare-repository", "--is-inside-git-dir", "--git-path", "objects"], env, { encoding: "latin1" });
   } catch (error) {
     // No repository: the caller's own command says so, under its own name. Any other failure is no answer, and nothing runs.
     const { status, stderr } = error as { status?: unknown; stderr?: unknown };
     if (status === 128 && String(stderr ?? "").trimStart().startsWith("fatal: not a git repository")) return undefined;
     throw error;
   }
-  const unplaced = { kind: "redirected", reason: "client-git: git did not say where the audited folder's repository is kept, so it was not shown to be the folder's own; Harvey reads no repository it has not placed" } as const;
   // 390-S1-3: exactly the five answers, each on its own line. A git directory whose name holds line feeds would write
   // the later answers itself, so a reply of any other shape is no answer.
   const reply = /^([^\n]+)\n([^\n]+)\n(true|false)\n(true|false)\n([^\n]+)\n$/.exec(resolved);
   if (!reply) return unplaced;
-  const [, gitDir = "", commonDir = "", bare, insideGitDir, objects = ""] = reply;
-  if (![gitDir, commonDir, objects].every((path) => isAbsolute(path))) return unplaced;
+  const [, gitDirText = "", commonDirText = "", bare, insideGitDir, objectsText = ""] = reply;
+  if (![gitDirText, commonDirText, objectsText].every((path) => isAbsolute(path))) return unplaced;
+  const [gitDir, commonDir, objects] = [realBytes(gitDirText), realBytes(commonDirText), realBytes(objectsText)];
+  if (folder === undefined || gitDir === undefined || commonDir === undefined || objects === undefined) return unplaced;
   const named = process.env[REVIEWED_REPOSITORY_VARIABLE];
-  const namedTop = named && isAbsolute(named) ? real(named) : undefined;
+  const namedTop = named && isAbsolute(named) ? realBytes(bytePath(named)) : undefined;
   // What may be a top level, and what may hold the repository: of a named repository only its own git directory, so
   // that another repository nested in its working tree is not read under its name.
   const tops = [folder, ...(namedTop === undefined ? [] : [namedTop])];
-  const roots = [folder, ...(namedTop === undefined ? [] : [real(join(namedTop, ".git"))])];
+  const namedGitDir = namedTop === undefined ? undefined : realBytes(join(namedTop, ".git"));
+  const roots = [folder, ...(namedGitDir === undefined ? [] : [namedGitDir])];
   // No path and no variable name in a reason: it reaches the client deliverable (398-S2-2).
   const enclosing = { kind: "enclosing", reason: "client-git: the audited folder is inside a git repository that starts above it; Harvey reads no repository above the folder it was given unless the run names that repository as a reviewed input" } as const;
   if (bare !== "true" && insideGitDir !== "true") {
-    const top = /^([^\n]+)\n$/.exec(run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env))?.[1];
+    const top = /^([^\n]+)\n$/.exec(run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env, { encoding: "latin1" }))?.[1];
     if (top === undefined || !isAbsolute(top)) return unplaced;
     if (!tops.some((allowed) => sameDirectory(top, allowed))) {
-      if (within(folder, real(top))) return enclosing;
+      const realTop = realBytes(top);
+      if (realTop === undefined) return unplaced;
+      if (within(folder, realTop)) return enclosing;
       return { kind: "redirected", reason: "client-git: git's working tree for the audited folder is another directory; Harvey reads no repository the delivery only points to" };
     }
-  } else if (!roots.some((allowed) => within(real(gitDir), allowed)) && within(folder, real(gitDir))) return enclosing;
+  } else if (!roots.some((allowed) => within(gitDir, allowed)) && within(folder, gitDir)) return enclosing;
   const redirected = { kind: "redirected", reason: "client-git: the audited folder's git directory, its common directory or an object store it names lies outside the folder (a `.git` file or link, a linked worktree's pointer, or an alternates file points at another repository); Harvey reads no repository the delivery only points to, unless the run names it as a reviewed input" } as const;
-  const inside = (path: string): boolean => roots.some((allowed) => within(real(path), allowed));
+  const inside = (path: string): boolean => roots.some((allowed) => within(path, allowed));
   if (![gitDir, commonDir, objects].every(inside)) return redirected;
   // 390-S1-1: which other stores git reads is git's own answer, never a second reading of the alternates files: it
   // unquotes a line, stops at a NUL, follows a link before `..` and reads nested files by rules of its own. One
   // `alternate:` line per store, nested ones included; a path git had to quote, or one that is not a directory here,
   // is a store Harvey has not placed.
+  // git's warnings are dropped: one per stray file in the pack folder, each naming it, they passed the output limit.
   const stores: string[] = [];
-  for (const line of run(["--no-pager", "-C", root, "-c", "core.quotePath=true", "count-objects", "-v"], env).split("\n")) {
+  let counted: string;
+  try {
+    counted = run(["--no-pager", "-C", root, "count-objects", "-v"], env, { encoding: "latin1", stderr: "ignore" });
+  } catch {
+    return unplaced;
+  }
+  for (const line of counted.split("\n")) {
     if (!line.startsWith("alternate: ")) continue;
-    const store = line.slice("alternate: ".length);
-    let directory = false;
-    try {
-      directory = isAbsolute(store) && (statSafe(store)?.isDirectory() ?? false);
-    } catch {
-      directory = false;
-    }
-    if (!directory) return unplaced;
+    const named = line.slice("alternate: ".length);
+    const store = isAbsolute(named) ? realBytes(named) : undefined;
+    if (store === undefined) return unplaced;
     if (!inside(store)) return redirected;
     stores.push(store);
   }
-  const link = linkLeaving([gitDir, commonDir, objects, ...stores], roots);
-  if (link === "unplaced") return { kind: "redirected", reason: "client-git: the audited folder's git directory was not read to its end (a folder in it is unreadable, or it holds more entries than Harvey walks), so its links were not shown to stay inside the folder; Harvey reads no repository it has not placed" };
-  if (link === "outside") return { kind: "redirected", reason: "client-git: a link inside the audited folder's git directory or object store leads outside the folder (a pack folder, a pack or object file, a ref or `HEAD`); Harvey reads no repository the delivery only points to, unless the run names it as a reviewed input" };
+  const link = linkLeaving([gitDir, commonDir], [objects, ...stores], roots);
+  if (link === "index") return { kind: "redirected", reason: "client-git: a multi-pack index in the audited folder's object store names a pack by a path instead of a file name, so git would read a pack from another folder; Harvey reads no repository the delivery only points to" };
+  if (link === "unplaced") return { kind: "redirected", reason: "client-git: the audited folder's git directory was not read to its end (an entry in it is unreadable, or it holds more entries or deeper folders than Harvey walks), so its links were not shown to stay inside the folder; Harvey reads no repository it has not placed" };
+  if (link === "outside") return { kind: "redirected", reason: "client-git: a link inside the audited folder's git directory or object store leads outside the folder (for example a pack folder, a pack or object file, a ref or `HEAD`); Harvey reads no repository the delivery only points to, unless the run names it as a reviewed input" };
   return undefined;
 }
 

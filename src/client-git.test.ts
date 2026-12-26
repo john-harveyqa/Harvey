@@ -1,7 +1,8 @@
 // GitLab #2348: the client git launcher, the call sites that run git in a client's checkout, and the discovery ratchet
 // that keeps every other git child out of one.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, extname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +11,7 @@ import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { buildHtml } from "../report-template/render.mjs";
-import { buildFixCommit, checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync, storedObjectsGit } from "./client-git.js";
+import { buildFixCommit, checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, OVERRIDES, pushClientCommit, runClientGit, runClientGitAsync, storedObjectsGit } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
 import { executeFixDiff } from "./fix/execute.js";
 import { runGate } from "./fix/gate.js";
@@ -2009,6 +2010,38 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
   const ENCLOSING = /client-git: the audited folder is inside a git repository that starts above it/;
   const LINK = /client-git: a link inside the audited folder's git directory or object store leads outside the folder/;
   const UNPLACED = /client-git: git did not say where the audited folder's repository is kept/;
+  const INDEX = /client-git: a multi-pack index in the audited folder's object store names a pack by a path instead of a file name/;
+  /** `path` with `tail` as raw bytes: a name that is not UTF-8. */
+  const withBytes = (path: string, ...tail: number[]): Buffer => Buffer.concat([Buffer.from(path), Buffer.from(tail)]);
+  /** `index` (a multi-pack index) with its list of pack names replaced by the one name, and git's trailing checksum recomputed. */
+  const renamedPacks = (index: Buffer, name: string): Buffer => {
+    const chunks = index[6]!;
+    const rows = Array.from({ length: chunks }, (_, row) => ({ id: index.toString("latin1", 12 + row * 12, 16 + row * 12), start: Number(index.readBigUInt64BE(16 + row * 12)), end: Number(index.readBigUInt64BE(28 + row * 12)) }));
+    const header = Buffer.from(index.subarray(0, 12 + (chunks + 1) * 12));
+    const parts: Buffer[] = [];
+    let offset = header.length;
+    rows.forEach(({ id, start, end }, row) => {
+      const text = Buffer.from(`${name}\0`);
+      const part = id === "PNAM" ? Buffer.concat([text, Buffer.alloc((4 - (text.length % 4)) % 4)]) : index.subarray(start, end);
+      header.writeBigUInt64BE(BigInt(offset), 16 + row * 12);
+      parts.push(part);
+      offset += part.length;
+    });
+    header.writeBigUInt64BE(BigInt(offset), 16 + chunks * 12);
+    const body = Buffer.concat([header, ...parts]);
+    return Buffer.concat([body, createHash("sha1").update(body).digest()]);
+  };
+  /** 390-S2-2: a clone whose pack folder holds nothing but a multi-pack index naming the outer repository's pack by a relative path. */
+  const craftedIndex = (root: string, outer: string): string => {
+    const dir = packedCopy(root, outer, "midx");
+    setup(outer, "multi-pack-index", "write");
+    const theirs = join(outer, ".git", "objects", "pack");
+    const pack = join(dir, ".git", "objects", "pack");
+    for (const name of readNamesSafe(pack)) rmSync(join(pack, name));
+    const idx = readNamesSafe(theirs).find((name) => name.endsWith(".idx"))!;
+    writeFileSync(join(pack, "multi-pack-index"), renamedPacks(readFileSync(join(theirs, "multi-pack-index")), `../../../../outer/.git/objects/pack/${idx}`));
+    return dir;
+  };
   // A store git reads differently from a plain reading of the alternates file: outside, or one git had to quote.
   const STORE = /client-git: (?:the audited folder's git directory, its common directory or an object store it names lies outside the folder|git did not say where the audited folder's repository is kept)/;
   /** A repository of its own (one commit of its own) whose alternates file holds `line`, written as bytes. */
@@ -2115,6 +2148,17 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
       writeFileSync(join(dir, ".git"), `gitdir: ${gitDir}\n`);
       return dir;
     } },
+    "a multi-pack index that names a pack outside": { refusal: INDEX, build: craftedIndex },
+    "a pack folder linked to the git directory's own hooks folder, which holds the outside links": { refusal: LINK, build: (root, outer) => {
+      const dir = packedCopy(root, outer, "hooks-pack");
+      const hooks = join(dir, ".git", "hooks");
+      rmSync(hooks, { recursive: true, force: true });
+      mkdirSync(hooks);
+      for (const name of readNamesSafe(join(outer, ".git", "objects", "pack"))) symlinkSync(join(outer, ".git", "objects", "pack", name), join(hooks, name));
+      rmSync(join(dir, ".git", "objects", "pack"), { recursive: true, force: true });
+      symlinkSync("../hooks", join(dir, ".git", "objects", "pack"));
+      return dir;
+    } },
     "a folder inside a bare repository's directory": { refusal: ENCLOSING, build: (root, outer) => { setup(root, "clone", "-q", "--bare", outer, join(root, "bare.git")); return plainFolder(join(root, "bare.git"), "delivered"); } },
   };
 
@@ -2143,6 +2187,121 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     const history = gitHistoryInput(target);
     if (refusal === ENCLOSING) expect(history).toEqual({ state: "absent" });
     else expect(history).toMatchObject({ state: "refused", reason: expect.stringMatching(refusal) });
+  });
+
+  // 390-S2-1: a name that is not UTF-8 decodes to replacement characters, so a check on decoded names judges another file.
+  // APFS takes no such name, so the rows run where the file system does.
+  const BYTE_DELIVERIES: Record<string, (root: string, outer: string) => string> = {
+    "outside pack files linked under names that are not UTF-8, beside files with the replacement character": (root, outer) => {
+      const dir = packedCopy(root, outer, "bytes-files");
+      const pack = join(dir, ".git", "objects", "pack");
+      for (const name of readNamesSafe(pack)) rmSync(join(pack, name));
+      for (const name of readNamesSafe(join(outer, ".git", "objects", "pack")).filter((name) => /\.(?:pack|idx)$/.test(name))) {
+        const extension = name.slice(name.lastIndexOf("."));
+        symlinkSync(join(outer, ".git", "objects", "pack", name), Buffer.concat([withBytes(join(pack, "pack-"), 0xff), Buffer.from(extension)]));
+        writeFileSync(join(pack, `pack-\uFFFD${extension}`), "");
+      }
+      return dir;
+    },
+    "a pack folder linked to an inside folder whose name is not UTF-8, which holds the outside links": (root, outer) => {
+      const dir = packedCopy(root, outer, "bytes-folder");
+      const inside = withBytes(join(dir, "p"), 0xff);
+      mkdirSync(inside);
+      for (const name of readNamesSafe(join(outer, ".git", "objects", "pack"))) symlinkSync(join(outer, ".git", "objects", "pack", name), Buffer.concat([inside, Buffer.from(`/${name}`)]));
+      rmSync(join(dir, ".git", "objects", "pack"), { recursive: true, force: true });
+      symlinkSync(inside, join(dir, ".git", "objects", "pack"));
+      return dir;
+    },
+    "a .git file naming a git directory whose name is not UTF-8, beside a clean one with the replacement character": (root, outer) => {
+      const dir = packedCopy(root, outer, "bytes-gitdir");
+      const pack = join(dir, ".git", "objects", "pack");
+      cpSync(join(dir, ".git"), join(dir, "gd\uFFFD"), { recursive: true });
+      rmSync(pack, { recursive: true, force: true });
+      symlinkSync(join(outer, ".git", "objects", "pack"), pack);
+      renameSync(join(dir, ".git"), withBytes(join(dir, "gd"), 0xff));
+      writeFileSync(join(dir, ".git"), Buffer.concat([Buffer.from("gitdir: "), withBytes("gd", 0xff), Buffer.from("\n")]));
+      return dir;
+    },
+  };
+  it.skipIf(process.platform === "darwin").each(Object.entries(BYTE_DELIVERIES))("%s: refused, though plain git reads the other repository", (_name, build) => {
+    const { root, outer } = outerRepository();
+    const target = build(root, outer);
+    expect(setup(target, ...LOG)).toContain("theirs: generated");
+    expect(() => runClientGit(target, LOG)).toThrow(LINK);
+    expect(readAiAuthorshipHistory(target)).toMatchObject({ outcome: "not-read", cause: "refused", commitsExamined: 0 });
+    expect(gitHistoryInput(target)).toMatchObject({ state: "refused", reason: expect.stringMatching(LINK) });
+  });
+
+  it.skipIf(process.platform === "darwin")("reads a repository whose own names are not UTF-8, and does not clone one through a decoded path", () => {
+    const { root, outer } = outerRepository();
+    const dir = packedCopy(root, outer, "own-bytes");
+    writeFileSync(withBytes(join(dir, ".git", "refs", "heads", "b"), 0xff), readFileSync(join(dir, ".git", "refs", "heads", readNamesSafe(join(dir, ".git", "refs", "heads"))[0]!)));
+    expect(runClientGit(dir, LOG).trim().split("\n")).toHaveLength(2);
+    // The clean git directory's name is not UTF-8; the one its decoded name points at leads outside.
+    const pack = join(dir, "gd\uFFFD", "objects", "pack");
+    cpSync(join(dir, ".git"), join(dir, "gd\uFFFD"), { recursive: true });
+    rmSync(pack, { recursive: true, force: true });
+    symlinkSync(join(outer, ".git", "objects", "pack"), pack);
+    renameSync(join(dir, ".git"), withBytes(join(dir, "gd"), 0xff));
+    writeFileSync(join(dir, ".git"), Buffer.concat([Buffer.from("gitdir: "), withBytes("gd", 0xff), Buffer.from("\n")]));
+    expect(runClientGit(dir, LOG).trim().split("\n")).toHaveLength(2);
+    expect(() => cloneClientRepository(dir, join(root, "clone"))).toThrow(/is not UTF-8, so a clone would be made from another path/);
+    expect(existsSync(join(root, "clone"))).toBe(false);
+  });
+
+  // 390-S2-2: the check refuses the crafted index for the gits a clone or a scanner starts; the setting covers the launcher's own.
+  it("lets no launcher child read a multi-pack index, and reads a repository that has an ordinary one", () => {
+    const { root, outer } = outerRepository();
+    const crafted = craftedIndex(root, outer);
+    expect(setup(crafted, ...LOG)).toContain("theirs: generated");
+    const config = Object.fromEntries(OVERRIDES);
+    expect(config["core.multiPackIndex"]).toBe("false");
+    expect(() => setup(crafted, "-c", `core.multiPackIndex=${config["core.multiPackIndex"]}`, ...LOG)).toThrow(/bad object HEAD/);
+    // `outer` holds the ordinary index craftedIndex wrote.
+    expect(existsSync(join(outer, ".git", "objects", "pack", "multi-pack-index"))).toBe(true);
+    expect(runClientGit(outer, LOG).trim().split("\n")).toHaveLength(2);
+    // One that counts more names than it holds is refused: the bytes after the list read as names, or run out.
+    const path = join(outer, ".git", "objects", "pack", "multi-pack-index");
+    const cut = Buffer.from(readFileSync(path));
+    cut.writeUInt32BE(1_000_000, 8);
+    chmodSync(path, 0o644);
+    writeFileSync(path, cut);
+    expect(() => runClientGit(outer, LOG)).toThrow(/a multi-pack index in the audited folder's object store|git directory was not read to its end/);
+  });
+
+  // 390-R2-1: git reads no commit from the hooks or the LFS files, and an operator's template folder links hooks into every clone.
+  it.each([
+    ["a hook that is a link", (git: string, elsewhere: string) => { mkdirSync(join(git, "hooks"), { recursive: true }); symlinkSync(join(elsewhere, "pre-commit"), join(git, "hooks", "pre-commit")); }],
+    ["a hooks folder that is a link", (git: string, elsewhere: string) => { rmSync(join(git, "hooks"), { recursive: true, force: true }); symlinkSync(elsewhere, join(git, "hooks")); }],
+    ["an lfs folder that is a link", (git: string, elsewhere: string) => symlinkSync(elsewhere, join(git, "lfs"))],
+  ] as const)("reads a repository with %s to a place outside the folder, but not a folder of that name under refs", (_name, link) => {
+    const { root, outer } = outerRepository();
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, "pre-commit"), "#!/bin/sh\nexit 0\n");
+    link(join(outer, ".git"), elsewhere);
+    expect(runClientGit(outer, LOG).trim().split("\n")).toHaveLength(2);
+    expect(readAiAuthorshipHistory(outer)).toMatchObject({ outcome: "read", commitsExamined: 2 });
+    expect(gitHistoryInput(outer)).toEqual({ state: "root" });
+    for (const name of ["hooks", "lfs"]) {
+      const under = join(outer, ".git", "refs", "heads", name);
+      symlinkSync(elsewhere, under);
+      expect(() => runClientGit(outer, LOG), name).toThrow(LINK);
+      rmSync(under);
+    }
+  });
+
+  it("reads a repository in a folder with an accent that borrows from a store inside it, and one with thousands of stray pack files", () => {
+    const { root, outer } = outerRepository();
+    const accent = join(root, "caf\u00e9");
+    setup(root, "clone", "-q", "--no-hardlinks", outer, accent);
+    mkdirSync(join(accent, "spare"));
+    writeFileSync(join(accent, ".git", "objects", "info", "alternates"), `${join(accent, "spare")}\n`);
+    expect(runClientGit(accent, LOG).trim().split("\n")).toHaveLength(2);
+    // Each stray file is one warning of count-objects, over 1 MiB of them in all.
+    const pack = join(accent, ".git", "objects", "pack");
+    for (let index = 0; index < 6_000; index++) writeFileSync(join(pack, `stray-${"x".repeat(180)}-${index}`), "");
+    expect(runClientGit(accent, LOG).trim().split("\n")).toHaveLength(2);
   });
 
   it("M3's reduced-tier churn log stops with the reason and prints none of the other repository's files", () => {
