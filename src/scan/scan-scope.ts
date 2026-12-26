@@ -191,11 +191,13 @@ function stageLinkedMemberManifests(
   for (const step of steps) {
     if (budget.work <= 0) break;
     for (const name of declaredBelow.get(step.path) ?? []) {
-      const entry = listed(step.at).get(name);
-      const path = posix.join(step.path, name);
       budget.work -= STEP_WORK;
       if (budget.work <= 0) break;
-      if (!entry || !rule.named(path)) continue;
+      const entry = listed(step.at).get(name);
+      if (!entry) continue;
+      // Spelled from the listing: a declared name only picks the entry.
+      const path = posix.join(step.path, entry.name);
+      if (!rule.named(path)) continue;
       const here = posix.join(step.at, entry.name);
       const at = entry.isLink ? resolved(here) : here;
       if (at === undefined) continue;
