@@ -1274,11 +1274,11 @@ const SEMGREP_LANGUAGE_EXTENSIONS: Readonly<Record<string, readonly string[]>> =
 const SEMGREP_ALL_FILE_LANGUAGES = new Set(["generic", "regex"]);
 const SEMGREP_BASENAME_LANGUAGES: Readonly<Record<string, readonly string[]>> = { dockerfile: ["dockerfile", "containerfile"] };
 // GitLab#3721: whatever its name, Semgrep also runs a language on a file whose owner may read and execute it and whose first
-// line starts with "#!" and holds, in the file's first 255 bytes, a word ending in one of these names (MEASURED 2026-12-26 on
+// line starts with "#!" and holds, in the file's first 255 bytes, a word that ends as given here (MEASURED 2026-12-26 on
 // 1.173.0: "/bin/zsh" is bash, "ts-node" is JavaScript and TypeScript, "node22" and a quoted "'node'" are nothing).
-const SEMGREP_LANGUAGE_INTERPRETERS: Readonly<Record<string, readonly string[]>> = {
-  bash: ["bash", "sh"], javascript: ["node", "js", "nodejs"], ocaml: ["ocaml", "ocamlscript"], php: ["php"],
-  python: ["python", "python2", "python3"], ruby: ["ruby"], rust: ["run-cargo-script"], scala: ["scala"], typescript: ["ts-node"],
+const SEMGREP_LANGUAGE_INTERPRETERS: Readonly<Record<string, RegExp>> = {
+  bash: /sh$/, javascript: /(?:node|js)$/, ocaml: /ocaml(?:script)?$/, php: /php$/, python: /python[23]?$/, ruby: /ruby$/,
+  rust: /run-cargo-script$/, scala: /scala$/, typescript: /ts-node$/,
 };
 const SEMGREP_SHEBANG_BYTES = 255;
 
@@ -1288,7 +1288,7 @@ function shebangLanguages(targetRoot: string, path: string): string[] {
   const head = Buffer.from(readCitedTextInside(targetRoot, path, 1_000_000) ?? "").subarray(0, SEMGREP_SHEBANG_BYTES).toString("latin1");
   if (!head.startsWith("#!")) return [];
   const words = head.slice(2).split("\n", 1)[0]!.split(/[ \t\r]+/);
-  return Object.entries(SEMGREP_LANGUAGE_INTERPRETERS).filter(([, names]) => words.some((word) => names.some((name) => word.endsWith(name)))).map(([language]) => language);
+  return Object.entries(SEMGREP_LANGUAGE_INTERPRETERS).filter(([, interpreter]) => words.some((word) => interpreter.test(word))).map(([language]) => language);
 }
 
 function applicabilityPopulation(family: OwnedSemgrepFamily, files: readonly { relative: string; shebangLanguages: readonly string[] }[]): SemgrepApplicabilityPopulationReceipt {
