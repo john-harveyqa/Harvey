@@ -14,7 +14,10 @@
 // one is examined without an edit here. They are followed in a second program over all of src, apart from the first:
 // put in the first, their calls would join the trails of the parameters every src/scan producer shares. Each is the
 // only producer of its own analysis, so a parameter of its functions is followed to every call site and a helper in
-// any other file call by call; one analysis over all of them joins their trails and runs out of memory. A finding
+// any other file call by call; one analysis over all of them joins their trails and runs out of memory. There a read
+// of a finding's own text field (`f.evidence`) ends the trail: every module that writes one is a producer, here or
+// in the first program, so that text is judged where it is written and not again at each later reader. A finding
+// parsed back from a file (`JSON.parse(text) as Finding[]`) has no such write, and its text gives no row. A finding
 // such a module gets by handing file text to a parameter of a function under src/scan or src/detectors is written
 // there, not in the module, so the second program has no sink for it, and the first sees the call only when it loads
 // the module; that route gives no row. Modules that are not
@@ -241,8 +244,8 @@ function holdsString(checker: ts.TypeChecker, type: ts.Type): boolean {
     || (checker.isArrayType(part) && checker.getTypeArguments(part as ts.TypeReference).some((element) => holdsString(checker, element))));
 }
 
-/** The files among `fileNames` that build a finding (PRODUCERS ELSEWHERE, above). */
-function findingBuilders(program: ts.Program, fileNames: readonly string[]): string[] {
+/** mechanicalFinding, the Finding type, and the text fields of Finding and of mechanicalFinding's input. */
+function findingFields(program: ts.Program): { builder: ts.FunctionDeclaration; finding: ts.Type; names: Set<string>; declarations: Set<ts.Node> } {
   const checker = program.getTypeChecker();
   const builder = program.getSourceFile(COMMON_FILE)?.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === "mechanicalFinding");
   if (!builder?.parameters[0]) throw new Error("mechanicalFinding was not found in src/scan/common.ts");
@@ -250,8 +253,13 @@ function findingBuilders(program: ts.Program, fileNames: readonly string[]): str
   const finding = checker.getTypeAtLocation(declared.name);
   const fields = [finding, checker.getTypeAtLocation(builder.parameters[0])].flatMap((type) => type.getProperties())
     .filter((property) => holdsString(checker, checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(property, declared))));
-  const names = new Set(fields.map((field) => field.name));
-  const declarations = new Set(fields.flatMap((field) => field.declarations ?? []));
+  return { builder, finding, names: new Set(fields.map((field) => field.name)), declarations: new Set(fields.flatMap((field) => field.declarations ?? [])) };
+}
+
+/** The files among `fileNames` that build a finding (PRODUCERS ELSEWHERE, above). */
+function findingBuilders(program: ts.Program, fileNames: readonly string[]): string[] {
+  const checker = program.getTypeChecker();
+  const { builder, finding, names, declarations } = findingFields(program);
   const isField = (symbol: ts.Symbol | undefined): boolean => (symbol?.declarations ?? []).some((d) => declarations.has(d));
   const builds = (node: ts.Node): boolean => {
     if (ts.isIdentifier(node) && node.text === "mechanicalFinding" && !ts.isImportSpecifier(node.parent)) {
@@ -335,8 +343,9 @@ function writeIndex(program: ts.Program, files: readonly ts.SourceFile[]): Write
   return index;
 }
 
-/** Follows the sinks of `producerRoots`, file by file on request, in a program that holds at least them. */
-function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, string> = new Map(), by: "source" | "sink" = "source", program: ts.Program = programOver(producerRoots, overlay)): Analysis {
+/** Follows the sinks of `producerRoots`, file by file on request, in a program that holds at least them. A read of a
+ * property declared in `endedAt` ends its trail. */
+function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, string> = new Map(), by: "source" | "sink" = "source", program: ts.Program = programOver(producerRoots, overlay), endedAt: ReadonlySet<ts.Node> = new Set()): Analysis {
   const checker = program.getTypeChecker();
   const producers = new Set(producerRoots);
   const firstPartyFile = (fileName: string): boolean => (fileName.startsWith(SRC) || overlay.has(fileName)) && !fileName.endsWith(".d.ts");
@@ -587,7 +596,7 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
   // Every write to a declared property, wherever it is: a write inside a helper is reached without a
   // call that binds the helper, so it is escaped, bound to the calls the object read at `receiver` came from.
   const propertyDeps = (declaration: ts.Declaration, receiver?: ts.Node): Key[] => {
-    if (!firstParty(declaration)) return [];
+    if (!firstParty(declaration) || endedAt.has(declaration)) return [];
     const out: ts.Node[] = [];
     if (ts.isPropertyAssignment(declaration)) out.push(declaration.initializer);
     if (ts.isShorthandPropertyAssignment(declaration)) out.push(declaration.name);
@@ -609,7 +618,7 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
   const declaredWrites = (declarations: readonly ts.Declaration[], receiver?: ts.Node): { deps: Key[]; unwritten: boolean } => {
     const deps: Key[] = [];
     let unwritten = false;
-    for (const declaration of declarations.filter(firstParty)) {
+    for (const declaration of declarations.filter((d) => firstParty(d) && !endedAt.has(d))) {
       const writes = propertyDeps(declaration, receiver);
       if (writes.length === 0 || receiversNow) unwritten = true;
       deps.push(...writes);
@@ -1073,6 +1082,7 @@ function plantRows(order: "forward" | "reverse"): Map<string, string[]> {
 
 // GitLab #3333: plants outside src/detectors and src/scan. A `leaks-*` plant builds a finding in one of the ways
 // the population is derived from and quotes file text in it; `clean-fixed` builds one from fixed words;
+// `clean-reread` prints another finding's text, which the leaks-* plants filled and answer for;
 // `other-note` quotes file text into an object that is no finding, so it is no producer.
 const OUTSIDE_PLANT_DIRECTORY = join(ROOT, "src", "__evidence_source_outside_plants__");
 const OUTSIDE_PLANT_HEADER = `import { readFileSync } from "node:fs";\nimport type { Finding } from "../findings.js";\nimport { mechanicalFinding } from "../scan/common.js";\nconst fixed = { id: "PLANT-01", title: "t", severity: "Info", category: "c", taxonomy: "x", location: "l", impact: "i", fix: "f", precisionTier: "review" } as const;\nconst rest = { id: "PLANT-01", title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "x", location: "l", status: "Open", impact: "i", fix: "f", value: 1, ease: 1, safety: 1 } as const;\n`;
@@ -1081,6 +1091,7 @@ const OUTSIDE_PLANTS: Record<string, string> = {
   "leaks-return": `export const f = (path: string): Finding[] => [{ ...rest, evidence: readFileSync(path, "utf8") }];`,
   "leaks-untyped": `export function f(path: string) { const row = { ...rest, evidence: readFileSync(path, "utf8") }; return [row]; }`,
   "leaks-assignment": `export function f(path: string, row: Finding) { row.evidence = readFileSync(path, "utf8"); return row; }`,
+  "clean-reread": `export const f = (rows: Finding[]) => mechanicalFinding({ ...fixed, evidence: rows.map((row) => row.evidence).join(", ") });`,
   "clean-fixed": `export const f = () => mechanicalFinding({ ...fixed, evidence: "nothing was read" });`,
   "other-note": `export const f = (path: string) => ({ note: readFileSync(path, "utf8") });`,
 };
@@ -1098,12 +1109,12 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     const population = findingBuilders(program, [...overlay.keys()]);
     const plantNames = (files: Iterable<string>): string[] => [...files].map((file) => file.replace(/^.*[\\/]/, "").replace(/\.ts$/, "")).sort();
     const leaking = population.filter((file) => {
-      const analysis = analyse([file], overlay, "sink", program);
+      const analysis = analyse([file], overlay, "sink", program, findingFields(program).declarations);
       analysis.visit([file]);
       return analysis.rows().size > 0;
     });
     expect(plantNames(leaking), "each planted quote is a row").toEqual(["leaks-assignment", "leaks-call", "leaks-return", "leaks-untyped"]);
-    expect(plantNames(population), "only a module that builds a finding is a producer").toEqual(["clean-fixed", "leaks-assignment", "leaks-call", "leaks-return", "leaks-untyped"]);
+    expect(plantNames(population), "only a module that builds a finding is a producer").toEqual(["clean-fixed", "clean-reread", "leaks-assignment", "leaks-call", "leaks-return", "leaks-untyped"]);
   });
 
   it("finds every planted leak and nothing in the planted clean producers, in either file order", () => {
@@ -1250,7 +1261,7 @@ describe("source text in the finding text of producers outside src/detectors and
     tree = undefined;
     program ??= programOver(files, new Map());
     const file = join(ROOT, path);
-    const analysis = analyse([file], new Map(), "source", program);
+    const analysis = analyse([file], new Map(), "source", program, findingFields(program).declarations);
     analysis.visit([file]);
     const listed = listedRowsWhere((row) => row.startsWith(`${path}#`));
     const listedRows = new Set(Object.values(listed).flat());
