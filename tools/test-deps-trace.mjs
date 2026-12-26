@@ -64,9 +64,10 @@ function isPathText(text) {
 
 /**
  * Whether `path` may be an `absent` edge: repository-relative path or glob text whose match against one added path has a
- * small cost. MEASURED 2026-12-26 on Node 24.19.0 with node:path's matchesGlob: the slowest accepted pattern a search
- * found (two groups of five alternatives, 237 characters, five opening brackets, two stars) took 3.5 ms a path, 17 s for
- * 5,000 added paths. A third star took one path to 50 ms, and 2,000 opening brackets took it to 15.7 s.
+ * bounded cost. MEASURED 2026-12-26 on Node 24.19.0 with node:path's matchesGlob: the slowest accepted pattern found (two
+ * groups of five alternatives, eight opening brackets, one star, 256 characters) took about 10 ms a path, 48 s for 5,000
+ * added paths; the searches that found it prove no maximum. A third star took one path to 50 ms, and 2,000 opening
+ * brackets took it to 15.7 s.
  */
 function isAbsentEdge(path) {
   if (!isPathText(path) || /^[-/]/.test(path) || CLIMBS_OR_RANGES.test(path)) return false;

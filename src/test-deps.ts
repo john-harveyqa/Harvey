@@ -178,9 +178,10 @@ function isPathText(text: string): boolean {
 
 /**
  * Whether `path` may be an `absent` edge: repository-relative path or glob text whose match against one added path has a
- * small cost. MEASURED 2026-12-26 on Node 24.19.0 with node:path's matchesGlob: the slowest accepted pattern a search
- * found (two groups of five alternatives, 237 characters, five opening brackets, two stars) took 3.5 ms a path, 17 s for
- * 5,000 added paths. A third star took one path to 50 ms, and 2,000 opening brackets took it to 15.7 s.
+ * bounded cost. MEASURED 2026-12-26 on Node 24.19.0 with node:path's matchesGlob: the slowest accepted pattern found (two
+ * groups of five alternatives, eight opening brackets, one star, 256 characters) took about 10 ms a path, 48 s for 5,000
+ * added paths; the searches that found it prove no maximum. A third star took one path to 50 ms, and 2,000 opening
+ * brackets took it to 15.7 s.
  */
 function isAbsentEdge(path: string): boolean {
   if (!isPathText(path) || /^[-/]/.test(path) || CLIMBS_OR_RANGES.test(path)) return false;
@@ -635,8 +636,10 @@ const NEW_TEST = "a light-suite test with no manifest row: it runs";
  * commit, are held to the uncovered-path rule. A path main modified or deleted after the trace that
  * no test depends on forces nothing: it existed at the trace, so any test that read, probed or
  * listed it holds an edge to it, and the change under test leaves it as main has it. An added path
- * is different: a test that looked for it at the trace holds an `absent` edge (GitLab #3248) and is
- * selected, whoever else lists the directory. That edge never counts as covering the path: a path
+ * is different: a test whose look at it the trace recorded holds an `absent` edge (GitLab #3248) and is
+ * selected, whoever else lists the directory. Some looks leave no edge (isAbsentEdge, and the gaps
+ * named in ci/gitlab/README.txt), and such a test is not selected when only another test lists the
+ * directory. An `absent` edge never counts as covering the path: a path
  * only `absent` edges name is still FULL, because a program the tracer does not enter may have looked
  * for it too, and then no row says so. A toolchain path is FULL whoever changed it, because it
  * invalidates the edges themselves. Only rows of tests the suite still collects select or cover
