@@ -405,6 +405,27 @@ describe("executeFixDiff", () => {
     expect(result.abortReason).toContain("not found");
   });
 
+  // 390-R1-2: a linked worktree's baseline commit exists; what stops the run is the launcher's own-repository rule
+  // (GitLab #3114), and the reason says that instead of "not found". With the main repository named, the run goes on.
+  it("says the repository was not read, not that the commit is missing, for a linked worktree; and runs when its repository is named", async () => {
+    const { dir, commit } = clientRepo({ "src/a.ts": "export const a = 1;\n" });
+    const linked = join(mkdtempSync(join(tmpdir(), "harvey-fix-linked-")), "linked");
+    created.push(dirname(linked));
+    git(dir, ["worktree", "add", "-q", "--detach", linked, "HEAD"]);
+    const run = () => executeFixDiff("F-linked", diffFor("src/a.ts", "export const a = 1;", "export const a = 2;"), { targetDir: linked, baselineCommit: commit, allowlist });
+    const refused = await run();
+    expect(refused.outcome).toBe("aborted");
+    expect(refused.abortReason).toMatch(/^the baseline commit [0-9a-f]+ was not resolved, because the target's repository was not read: client-git: the audited folder's git directory, its common directory or an object store it names lies outside the folder/);
+    expect(refused.abortReason).not.toContain("not found");
+    expect(refused.abortReason).not.toContain(dirname(linked));
+    process.env.HARVEY_REVIEWED_REPOSITORY = dir;
+    try {
+      expect((await run()).outcome).toBe("diff-verified");
+    } finally {
+      delete process.env.HARVEY_REVIEWED_REPOSITORY;
+    }
+  });
+
   it("refuses to fix Harvey's own repository", async () => {
     const harvey = dirname(fileURLToPath(import.meta.url));
     const commit = git(harvey, ["rev-parse", "HEAD"]);

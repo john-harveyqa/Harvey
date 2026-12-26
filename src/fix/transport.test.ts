@@ -97,6 +97,13 @@ if (file === "git" && args[0] === "version") {
   process.stdout.write("Operator <operator@example.invalid> 0 +0000\\n");
 } else if (file === "git" && args.includes("commit-tree")) {
   process.stdout.write("w\\n");
+} else if (file === "git" && args.includes("--git-path")) {
+  // GitLab #3114: the launcher first asks where the repository is kept; this stand-in keeps it in the folder itself.
+  const at = args[args.indexOf("-C") + 1];
+  require("node:fs").mkdirSync(at + "/.git/objects", { recursive: true });
+  process.stdout.write([at + "/.git", at + "/.git", "false", "false", at + "/.git/objects"].join("\\n") + "\\n");
+} else if (file === "git" && args.includes("--show-toplevel")) {
+  process.stdout.write(args[args.indexOf("-C") + 1] + "\\n");
 } else if (file === "git" && args.includes("--absolute-git-dir")) {
   // 408-S1-1: the clone resolves the client checkout's git directory first, and clones only a top level.
   process.stdout.write(${JSON.stringify(targetCommon)} + "\\nfalse\\n");
