@@ -1137,7 +1137,9 @@ const printedSpec = (spec: unknown): string => typeof spec === "string" ? JSON.s
 // as it is, and anything else is stripped. The result is a fixed point of the function.
 const sharedVersionStrip = (raw: string): string => reportVersions([{ name: "next", raw, where: "package-lock.json" }])("next", raw);
 // The wordings the strip emits in place of a source's text, found by running it, not listed by hand.
-const STRIP_WORDINGS: ReadonlySet<string> = new Set(["", "ftp://example.com/x", "git@example.com:org/repo.git", "file:/abs/x", "words with spaces"].map(sharedVersionStrip));
+// Both wordings are built when first asked for: detectors/app-router.ts loads this module (GitLab #2355), and nothing here may run while it loads.
+let stripWordings: ReadonlySet<string> | undefined;
+const isStripWording = (value: string): boolean => (stripWordings ??= new Set(["", "ftp://example.com/x", "git@example.com:org/repo.git", "file:/abs/x", "words with spaces"].map(sharedVersionStrip))).has(value);
 // The one identifier rule: each pre-release and build identifier is under 20 characters, so a whole token written there
 // is never kept. Every form this function keeps (a plain release, a cut form, a value the strip helpers return) passes it.
 const PRE_RELEASE = String.raw`(?:-[\w-]{1,19}(?:\.[\w-]{1,19})*)`;
@@ -1148,12 +1150,12 @@ const CUT_NEXT_VERSION = new RegExp(`^${RELEASE_NUMBERS}(?:\\.\\d{1,9})*${PRE_RE
 // A value that reads as a release or a cut release, whatever its identifiers hold.
 const RELEASE_SHAPED = /^v?\d[\d.]*(?:[-+]\S*)?…?$/;
 const NEXT_DIST_TAGS: ReadonlySet<string> = new Set(["latest", "next", "canary", "beta", "alpha", "rc", "stable", "experimental", "nightly", "dev"]);
-const GENERIC_WORDING = lockfileSourceForReport("words with spaces");
+const genericWording = (): string => lockfileSourceForReport("words with spaces");
 const keptForm = (value: string): boolean => PLAIN_NEXT_VERSION.test(value) || CUT_NEXT_VERSION.test(value);
 // What a strip helper returned is printed only when it is not release-shaped, or is a kept form.
-const afterStrip = (value: string): string => (RELEASE_SHAPED.test(value) && !keptForm(value) ? GENERIC_WORDING : value);
+const afterStrip = (value: string): string => (RELEASE_SHAPED.test(value) && !keptForm(value) ? genericWording() : value);
 function printedNextVersion(version: string): string {
-  if (keptForm(version) || NEXT_DIST_TAGS.has(version) || STRIP_WORDINGS.has(version)) return version;
+  if (keptForm(version) || NEXT_DIST_TAGS.has(version) || isStripWording(version)) return version;
   const stripped = sharedVersionStrip(version);
   // A value the shared step keeps whole but that is not provably plain (a short word, a token after `+`) is not printed.
   return afterStrip(stripped === version ? lockfileSourceForReport(version) : stripped);
@@ -2148,7 +2150,7 @@ const unwrapValue = (e: ts.Expression): ts.Expression =>
   ts.isAwaitExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e) ? unwrapValue(e.expression) : e;
 
 // `cache(fn)` or `React.cache(fn)`, with `cache`/`React` imported from react.
-function isReactCache(sf: ts.SourceFile, callee: ts.Expression): boolean {
+export function isReactCache(sf: ts.SourceFile, callee: ts.Expression): boolean {
   if (ts.isIdentifier(callee)) {
     const from = packageImport(sf, callee.text);
     return from?.module === "react" && from.name === "cache";
@@ -2246,13 +2248,35 @@ function returnedExpressions(fn: ts.FunctionDeclaration | ts.FunctionExpression 
   return out;
 }
 
-class BindingReader {
+interface ModuleConst { path: string; initializer: ts.Expression; prefix: string[] }
+/** What a module's own statements declare a name to be; null when they declare it as something else. */
+type DeclarationFinder<T> = (path: string, sf: ts.SourceFile, name: string) => T | null | undefined;
+
+const constNamed: DeclarationFinder<ModuleConst> = (path, sf, name) => {
+  for (const s of sf.statements) {
+    if (!ts.isVariableStatement(s)) continue;
+    for (const d of s.declarationList.declarations) {
+      const prefix = bindingPath(d.name, name);
+      if (prefix === undefined) continue;
+      return prefix !== null && d.initializer && (s.declarationList.flags & ts.NodeFlags.Const) !== 0 ? { path, initializer: d.initializer, prefix } : null;
+    }
+  }
+  return undefined;
+};
+
+const classNamed: DeclarationFinder<ts.ClassDeclaration> = (_path, sf, name) => {
+  const alias = name === "default" ? sf.statements.find((s): s is ts.ExportAssignment => ts.isExportAssignment(s) && ts.isIdentifier(s.expression)) : undefined;
+  const wanted = alias && ts.isIdentifier(alias.expression) ? alias.expression.text : name;
+  return sf.statements.find((s): s is ts.ClassDeclaration => ts.isClassDeclaration(s) && (s.name?.text === wanted || (wanted === "default" && (ts.getCombinedModifierFlags(s) & ts.ModifierFlags.Default) !== 0)));
+};
+
+export class BindingReader {
   private readonly memo = new Map<string, Binding>();
   constructor(
     private readonly sources: Map<string, ts.SourceFile>,
     private readonly sourcePaths: Set<string>,
     private readonly aliases: PathAlias[],
-    private readonly packages: LibraryPackages,
+    private readonly packages: Pick<LibraryPackages, "isLibrary">,
   ) {}
 
   /** Whether a member call's callee is a known session API of the library it belongs to (GitLab #1968), and whether that API verifies the session (GitLab #2283). */
@@ -2326,7 +2350,7 @@ class BindingReader {
   // (a session read from the cookie alone is no check, by name or otherwise), never to grant one, so
   // reading further than the credit path clears no route. A `new GoTrueClient()` of @supabase/auth-js is
   // the auth client itself, so its `getSession` is the same read.
-  supabaseMember(path: string, expr: ts.Expression, target: readonly string[], clientParams: ReadonlySet<ts.Node>): boolean {
+  supabaseMember(path: string, expr: ts.Expression, target: readonly string[], clientParams: Pick<ReadonlySet<ts.Node>, "has">): boolean {
     let p = path;
     let s = this.sources.get(path);
     let e: ts.Expression = expr;
@@ -2370,22 +2394,20 @@ class BindingReader {
 
   // The module-level `const` a name reads, in `path` or through the import that binds it (renamed and
   // re-exported exports followed), with the property path a destructuring takes from its initializer.
-  private moduleConst(path: string, name: string, hops: number): { path: string; initializer: ts.Expression; prefix: string[] } | undefined {
-    const sf = this.sources.get(path);
-    if (!sf || hops <= 0) return undefined;
-    for (const s of sf.statements) {
-      if (!ts.isVariableStatement(s)) continue;
-      for (const d of s.declarationList.declarations) {
-        const prefix = bindingPath(d.name, name);
-        if (prefix === undefined) continue;
-        return prefix !== null && d.initializer && (s.declarationList.flags & ts.NodeFlags.Const) !== 0 ? { path, initializer: d.initializer, prefix } : undefined;
-      }
-    }
-    const imported = this.importedFrom(path, name);
-    return imported && imported.name !== "*" ? this.exportedConst(imported.path, imported.name, hops - 1) : undefined;
+  private moduleConst(path: string, name: string, hops: number): ModuleConst | undefined {
+    return this.moduleValue(path, name, hops, constNamed);
   }
 
-  private exportedConst(path: string, exported: string, hops: number): { path: string; initializer: ts.Expression; prefix: string[] } | undefined {
+  private moduleValue<T>(path: string, name: string, hops: number, find: DeclarationFinder<T>): T | undefined {
+    const sf = this.sources.get(path);
+    if (!sf || hops <= 0) return undefined;
+    const own = find(path, sf, name);
+    if (own !== undefined) return own ?? undefined;
+    const imported = this.importedFrom(path, name);
+    return imported && imported.name !== "*" ? this.exportedConst(imported.path, imported.name, hops - 1, find) : undefined;
+  }
+
+  private exportedConst<T>(path: string, exported: string, hops: number, find: DeclarationFinder<T>): T | undefined {
     const sf = this.sources.get(path);
     if (!sf || hops <= 0) return undefined;
     for (const s of sf.statements) {
@@ -2393,11 +2415,35 @@ class BindingReader {
       const el = s.exportClause.elements.find((x) => !x.isTypeOnly && x.name.text === exported);
       if (!el) continue;
       const local = (el.propertyName ?? el.name).text;
-      if (!s.moduleSpecifier) return this.moduleConst(path, local, hops - 1);
+      if (!s.moduleSpecifier) return this.moduleValue(path, local, hops - 1, find);
       const target = ts.isStringLiteral(s.moduleSpecifier) ? resolveImport(path, s.moduleSpecifier.text, this.sourcePaths, this.aliases) : undefined;
-      return target ? this.exportedConst(target, local, hops - 1) : undefined;
+      return target ? this.exportedConst(target, local, hops - 1, find) : undefined;
     }
-    return this.moduleConst(path, exported, hops - 1);
+    return this.moduleValue(path, exported, hops - 1, find);
+  }
+
+  // GitLab #2355: the class method a member call runs: a static one (`Auth.current()`), one on an
+  // instance (`new Auth().current()`, or a `const` holding one), or a sibling (`this.read()`). It only
+  // tells a route's finding which getSession a method makes; it credits and refuses nothing.
+  methodOf(path: string, callee: ts.PropertyAccessExpression): { path: string; node: ts.MethodDeclaration } | undefined {
+    const inClass = (owner: ts.ClassLikeDeclaration | undefined, isStatic: boolean | undefined) => {
+      const node = owner?.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && m.body !== undefined && ts.isIdentifier(m.name) && m.name.text === callee.name.text && (isStatic === undefined || isStatic === ((ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static) !== 0)));
+      return node && { path: node.getSourceFile().fileName, node };
+    };
+    const built = (at: string, e: ts.Expression) => {
+      const v = unwrapValue(e);
+      return ts.isNewExpression(v) && ts.isIdentifier(v.expression) ? inClass(this.moduleValue(at, v.expression.text, BINDING_HOPS, classNamed), false) : undefined;
+    };
+    const object = unwrapValue(callee.expression);
+    if (object.kind === ts.SyntaxKind.ThisKeyword) {
+      return inClass(ts.findAncestor(callee, ts.isClassLike), undefined);
+    }
+    if (!ts.isIdentifier(object)) return built(path, object);
+    const local = aliasOf(object);
+    if (local !== undefined) return local.kind === "const" && local.prefix.length === 0 ? built(path, local.initializer) : undefined;
+    const held = this.moduleConst(path, object.text, BINDING_HOPS);
+    if (held !== undefined) return held.prefix.length === 0 ? built(held.path, held.initializer) : undefined;
+    return inClass(this.moduleValue(path, object.text, BINDING_HOPS, classNamed), true);
   }
 
   /** The module and export a local name is imported from, when the scan loaded that module. */
@@ -2511,7 +2557,7 @@ class BindingReader {
 // The by-name label for a callee, built from identifiers alone (256-S1-1): the label lands in
 // client-facing evidence, so a call, `new` or element-access segment is a fixed placeholder and no
 // argument, literal or other source text (a connection string, a live key) is ever copied.
-function calleeLabel(e0: ts.Expression): string {
+export function calleeLabel(e0: ts.Expression): string {
   const e = strip(e0);
   if (ts.isIdentifier(e) || ts.isPrivateIdentifier(e)) return e.text;
   if (e.kind === ts.SyntaxKind.ThisKeyword) return "this";
@@ -2540,7 +2586,7 @@ interface InlineCheck {
 // GitLab #2283: a Supabase auth.getSession() (UNVERIFIED_SESSION_APIS, or a call `cookieSessionRead`
 // traces to one through an alias, a destructuring or a helper parameter) is no check at all: it is
 // neither credited nor named, and it is kept in `cookieRead` so the route's finding can say why.
-function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberSessionApi: (member: ts.PropertyAccessExpression) => SessionApi, cookieSessionRead: (callee: ts.Expression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, inputs: ReadonlySet<string>, entry = false): InlineCheck {
+function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberSessionApi: (member: ts.PropertyAccessExpression) => SessionApi, cookieSessionRead: (callee: ts.Expression) => boolean, methodCookieRead: (callee: ts.PropertyAccessExpression, call: ts.CallExpression) => string | undefined, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, inputs: ReadonlySet<string>, entry = false): InlineCheck {
   let hit = false;
   let byName: string | undefined;
   let cookieRead: string | undefined;
@@ -2550,6 +2596,7 @@ function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string
     // Any callee shape, an element access included: it is only recorded, and clears nothing.
     const refused = ts.isCallExpression(n) && cookieSessionRead(n.expression);
     if (refused) cookieRead ??= where(n);
+    else if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) cookieRead ??= methodCookieRead(n.expression, n);
     if (ts.isCallExpression(n) && (ts.isIdentifier(n.expression) || ts.isPropertyAccessExpression(n.expression))) {
       const callee = n.expression;
       const binding = ts.isIdentifier(callee) ? bindingOf(callee.text) : undefined;
@@ -2689,7 +2736,7 @@ const declaredIn = (n: ts.BindingName, text: string): ts.Identifier | undefined 
 // The declaration an identifier reads, found through the scopes that enclose it (a block's
 // declarations, then the function's parameters, outward to the module): 355-S1-1's shadowed name is
 // the inner declaration. Undefined for a global or a name nothing in the file declares.
-function declarationOf(id: ts.Identifier): Declaration | undefined {
+export function declarationOf(id: ts.Identifier): Declaration | undefined {
   const name = id.text;
   for (let n: ts.Node = id; !ts.isSourceFile(n); n = n.parent) {
     const p = n.parent;
@@ -2721,7 +2768,8 @@ function declarationOf(id: ts.Identifier): Declaration | undefined {
   return undefined;
 }
 
-class SecretJudge {
+// Exported for the Supabase session reader, which clears a debug/admin route on the same judgement (GitLab #2355).
+export class SecretJudge {
   private readonly pathOf: Map<ts.SourceFile, string>;
   private readonly memo = new Map<string, boolean | Sense | null>();
   private readonly written = new Map<ts.Node, { rhs: ts.Expression[]; opaque: boolean }>();
@@ -3691,9 +3739,16 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
     judged.set(key, { depth, r: { hit: false } }); // a recursive helper: the inner visit sees no check
     const bindingOf = (name: string) => params.get(name) ?? bindings.read(hpath, name);
     const own = (b: Binding & { kind: "body" }, call: ts.CallExpression) => helperCheck(b, call, node, depth - 1, hpath, hsf, bindingOf, inputs, clients);
-    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberSessionApi(hpath, member), cookieReadIn(hpath, clients), own, inputs);
+    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberSessionApi(hpath, member), cookieReadIn(hpath, clients), methodReadIn(hpath, node, depth - 1), own, inputs);
     judged.set(key, { depth, r });
     return r;
+  };
+  // GitLab #2355: the Supabase getSession a class method makes, under the same rule a function helper is
+  // read by (it can deny, or its caller uses its result). For the finding's words only.
+  const methodReadIn = (hpath: string, caller: ts.Node, depth: number) => (callee: ts.PropertyAccessExpression, call: ts.CallExpression): string | undefined => {
+    const method = bindings.methodOf(hpath, callee);
+    const msf = method && sources.get(method.path);
+    return method && msf && (canDeny(method.node) || resultIsConsumed(call, caller)) ? judge(method.path, msf, method.node, depth, NO_PARAMS, unboundInputs).cookieRead : undefined;
   };
   // GitLab #2279: a helper's parameter holds request input only when the call site passes request
   // input for it (an input of the caller, `headers()`/`cookies()`, or a value derived from them: an
@@ -3751,7 +3806,7 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   let byName: string | undefined;
   for (const root of routeRoots(sf)) {
     const rootInputs = entryParams(root);
-    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberSessionApi(path, member), cookieReadIn(path, NO_CLIENTS), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), rootInputs, true);
+    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberSessionApi(path, member), cookieReadIn(path, NO_CLIENTS), methodReadIn(path, root, HELPER_DEPTH), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), rootInputs, true);
     if (inline.hit || gates.gateWhere(structural, path, root) !== undefined) return { cleared: true };
     byName ??= inline.byName;
     cookieRead ??= inline.cookieRead;

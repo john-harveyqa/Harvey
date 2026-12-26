@@ -11,7 +11,7 @@ import { bindSemgrepRegistryInput, loadValidatedSemgrepRegistryReceipt, loadVali
 import { digestParts, executeMechanicalPhase, MECHANICAL_PHASES, type MechanicalPhaseCacheOptions } from "./mechanical-phase-cache.js";
 
 const calls = vi.hoisted(() => [] as string[][]);
-const effects = vi.hoisted(() => ({ onExecution: undefined as (() => void) | undefined }));
+const effects = vi.hoisted(() => ({ onExecution: undefined as (() => void) | undefined, results: [] as ({ path: string } & Record<string, unknown>)[] }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFileSync: vi.fn((file: string, args: string[]) => {
@@ -20,13 +20,13 @@ vi.mock("node:child_process", async (importOriginal) => ({
     calls.push(args);
     if (args.includes("--time")) effects.onExecution?.();
     if (args.includes("--version")) return "1.173.0";
-    return JSON.stringify({ version: "1.173.0", results: [], errors: [], skipped_rules: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } });
+    return JSON.stringify({ version: "1.173.0", results: effects.results, errors: [], skipped_rules: [], paths: { scanned: effects.results.map((r) => r.path), skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } });
   }),
 }));
 vi.mock("./secrets.js", async (importOriginal) => ({ ...await importOriginal<typeof import("./secrets.js")>(), scanSecrets: () => [], resolveBundleScan: () => ({}) }));
 
 const temporary: string[] = [];
-afterEach(() => { effects.onExecution = undefined; calls.length = 0; temporary.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true })); });
+afterEach(() => { effects.onExecution = undefined; effects.results = []; calls.length = 0; temporary.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true })); });
 
 function fixture(): { root: string; target: string } {
   const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-registry-input-"));
@@ -187,5 +187,20 @@ describe("explicit Semgrep registry inputs", () => {
     for (const [ordinal, pack] of REGISTRY_PACKS.entries()) {
       expect(result.executionPlan!.families.find((family) => family.sourceId === pack)?.sourceConfigSha256).toBe(a.receipt.files[ordinal]!.sha256);
     }
+  });
+
+  // GitLab #2355: discoverAuthGuards is handed the reader that knows a getSession-only helper is no guard.
+  it("reports a route whose guard helper only reads Supabase auth.getSession(), and clears its getUser twin", async () => {
+    const { root, target } = fixture();
+    const guard = (method: string) => `import { createServerClient } from "@supabase/ssr";\nexport async function mustBeMember() {\n  const { data } = await createServerClient("u", "k", { cookies: {} }).auth.${method}();\n  if (!data) throw new Error("no");\n}\n`;
+    const route = join(target, "handler.ts");
+    writeFileSync(route, `import { mustBeMember } from "./guard";\nexport async function DELETE() {\n  await mustBeMember();\n}\n`);
+    effects.results = [{ check_id: "src.scan.rules.semgrep.harvey-route-noauth", path: route, start: { line: 2, col: 1 }, end: { line: 4, col: 2 }, extra: { message: "m", severity: "WARNING", metadata: { confidence: "MEDIUM" } } }];
+    const reported = async (method: string) => {
+      writeFileSync(join(target, "guard.ts"), guard(method));
+      return (await direct(target, carrier(root, method))).findings.filter((f) => f.location.includes("handler.ts") && JSON.stringify(f).includes("route-noauth")).length;
+    };
+    expect(await reported("getSession")).toBe(1);
+    expect(await reported("getUser")).toBe(0);
   });
 });
