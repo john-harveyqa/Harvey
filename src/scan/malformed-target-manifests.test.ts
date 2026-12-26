@@ -5,10 +5,12 @@ import { describe, expect, it } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { conservationLedger } from "../conservation-ledger.js";
+import { readOpenApiRoutes } from "../pentest/openapi-routes.js";
 import type { Finding } from "../findings.js";
 import { renderFidelityBreaches } from "../render-fidelity.js";
 import { buildSbom, collectDependencies, licenseScope } from "../sbom.js";
-import { inventoryOsvInputs, osvUnavailableFinding } from "./dependencies.js";
+import { inventoryOsvInputs, osvUnavailableFinding, runOsvScanner } from "./dependencies.js";
+import { jscpdFailureReason, runJscpd } from "./duplication.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { observeOsvInputs, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 
@@ -190,5 +192,67 @@ describe("a manifest field holding a value that is not a string", () => {
   it.each([["a number", 5], ["an object", { a: 1 }]] as [string, unknown][])("%s in peerDependencies beside an aliased lockfile entry leaves the alias disclosed", async (_shape, range) => {
     const findings = await dependencyFindings({ "package.json": { name: "r", peerDependencies: { aliased: range } }, "package-lock.json": lock({ "node_modules/aliased": { version: "npm:other@1.0.0" } }) });
     expect(findings.find((f) => f.id === "SUP-LICENSE-00")?.evidence).toContain("aliased");
+  });
+});
+
+// GitLab#3712: a JSON parser's message quotes the file it failed on, a short file whole.
+describe("an unparseable file's content stays out of the report", () => {
+  const MARKER = "zq-walrus";
+  const BROKEN = `${MARKER} = 1`;
+  const LOCKED = JSON.stringify({ name: "r", dependencies: { a: "1.0.0" } });
+
+  it.each([
+    ["manifest", { "package.json": BROKEN }, "the manifest is not valid JSON"],
+    ["package-lock.json", { "package.json": LOCKED, "package-lock.json": BROKEN }, undefined],
+  ] as [string, Record<string, string>, string | undefined][])("from a %s, in the findings, the SBOM note and the rendered report", async (_shape, files, unassessed) => {
+    const dir = fixture(files);
+    try {
+      const context = new MechanicalScanContext(dir);
+      try {
+        const input = { context, pkg: null as never, osv: unassessed ? runOsvScanner(dir) : { failure: "offline fixture" }, skipNetworkChecks: true, manifestAdvisories: { provenance: "controlled test source", advisories: async () => [], dependencySpecs: async () => ({}) } };
+        const early = await runRegisteredDependencyDetectors(input, "early");
+        const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
+        const rows = [...early.findings, ...supply.findings, osvUnavailableFinding(observeOsvInputs(context).assessment)];
+        const findings = [...new Map(rows.map((row) => [row.id, row])).values()];
+        const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, findings, {
+          client: "Fixture", subtitle: "Audit", date: "2026-12-25", commit: "fixture", auditor: "Harvey", confidential: true,
+          overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Manifests", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+        });
+        const html = buildHtml(document) as string;
+        expect(renderFidelityBreaches(document, html)).toEqual([]);
+        if (unassessed) {
+          expect(findings.find((f) => f.id === "DEP-OSV-00")?.title).toContain("package.json: manifest is not valid JSON");
+          expect(findings.find((f) => f.id === "DEP-OSVQ-00")?.evidence).toContain(`package.json: ${unassessed}`);
+        }
+        else expect(findings.find((f) => f.id === "DEP-OSV-00")?.title).toContain(`${Object.keys(files)[1]}: could not be parsed`);
+        expect(findings.filter((f) => JSON.stringify(f).includes(MARKER)).map((f) => f.id)).toEqual([]);
+        expect(html).not.toContain(MARKER);
+        expect(collectDependencies(dir).note).not.toContain(MARKER);
+        expect(buildSbom(dir).warning ?? "").not.toContain(MARKER);
+      } finally { context.dispose(); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    [".jscpd.json", { ".jscpd.json": BROKEN }, "Invalid .jscpd.json: not valid JSON"],
+    ["package.json", { "package.json": BROKEN }, "Invalid package.json while reading jscpd configuration: not valid JSON"],
+  ] as [string, Record<string, string>, string][])("from a broken %s read for the duplication settings", (_file, files, problem) => {
+    const dir = fixture(files);
+    try {
+      let thrown: unknown;
+      try { runJscpd(dir, { jscpdBin: "/nonexistent-jscpd" } as never); } catch (error) { thrown = error; }
+      const reason = jscpdFailureReason(thrown, dir);
+      expect(reason).toContain(problem);
+      expect(reason).not.toContain(MARKER);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("from a broken OpenAPI document", () => {
+    const dir = fixture({ "openapi.json": BROKEN });
+    try {
+      const { notes } = readOpenApiRoutes(join(dir, "openapi.json"));
+      expect(notes.join(" ")).toContain("openapi.json as JSON. YAML specs");
+      expect(notes.join(" ")).not.toContain(MARKER);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

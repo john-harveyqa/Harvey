@@ -524,6 +524,12 @@ function reportedFiles(report: JscpdReport): string[] {
   ];
 }
 
+// A SyntaxError's message quotes the client's file (GitLab#3712).
+function configFailure(err: unknown): string {
+  if (err instanceof SyntaxError) return "not valid JSON";
+  return err instanceof Error ? err.message : String(err);
+}
+
 function readJscpdConfig(dir: string): Record<string, unknown> {
   let packageConfig: Record<string, unknown> = {};
   let fileConfig: Record<string, unknown> = {};
@@ -535,7 +541,7 @@ function readJscpdConfig(dir: string): Record<string, unknown> {
       packageConfig = pkg.jscpd as Record<string, unknown>;
     }
   } catch (err) {
-    if (existsSync(packagePath)) throw new Error(`Invalid package.json while reading jscpd configuration: ${err instanceof Error ? err.message : String(err)}`);
+    if (existsSync(packagePath)) throw new Error(`Invalid package.json while reading jscpd configuration: ${configFailure(err)}`);
   }
   const filePath = join(dir, ".jscpd.json");
   if (existsSync(filePath)) {
@@ -544,7 +550,7 @@ function readJscpdConfig(dir: string): Record<string, unknown> {
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("configuration root is not an object");
       fileConfig = parsed as Record<string, unknown>;
     } catch (err) {
-      throw new Error(`Invalid .jscpd.json: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Invalid .jscpd.json: ${configFailure(err)}`);
     }
   }
   return { ...packageConfig, ...fileConfig };
