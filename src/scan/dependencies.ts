@@ -1532,7 +1532,8 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
     if (source) return { ...base, disposition: "covered", selectedBy: source, reason: `Resolved package assessment uses ${source}; declared ranges are not counted as resolved packages.` };
     const notRead = (what: string): OsvInputInventory["inputs"][number] => ({ ...base, disposition: "missing-input", reason: `Not assessed: this manifest ${what}, so its dependency declarations could not be read and no dependency was checked against advisories. Fix the manifest and re-run.` });
     let pkg: unknown;
-    try { pkg = JSON.parse(text); } catch (error) { return notRead(`is not valid JSON (${error instanceof Error ? error.message : String(error)})`); }
+    // The parser's message quotes the file, so it is never carried into the row (GitLab#3712).
+    try { pkg = JSON.parse(text); } catch { return notRead("is not valid JSON"); }
     if (!record(pkg)) return notRead(`is valid JSON but not an object (${Array.isArray(pkg) ? "an array" : pkg === null ? "null" : `a ${typeof pkg}`})`);
     const sections = ["dependencies", "devDependencies", "optionalDependencies"];
     const malformed = sections.filter((section) => pkg[section] !== undefined && !record(pkg[section]));
@@ -1881,7 +1882,14 @@ export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)):
       const bytes = readBytesInside(dir, join(dir, input.path));
       if (inputHash(bytes) !== input.sha256) throw new Error("selected lockfile changed after input inventory");
       const text = bytes.toString("utf8");
-      const parsed = basename(input.path) === "pnpm-lock.yaml" ? parsePnpmLock(text) : basename(input.path) === "yarn.lock" ? parseYarnLock(text) : parsePackageLock(text);
+      let parsed: ReturnType<typeof parsePackageLock>;
+      try {
+        parsed = basename(input.path) === "pnpm-lock.yaml" ? parsePnpmLock(text) : basename(input.path) === "yarn.lock" ? parseYarnLock(text) : parsePackageLock(text);
+      } catch (error) {
+        // Only Harvey's own refusals are plain Errors; a parser's quotes the lockfile (GitLab#3712).
+        if ((error as Error).constructor === Error) throw error;
+        throw new Error("could not be parsed");
+      }
       const inputGap = input.unresolvedPackages?.length
         ? `selected lockfile contains unresolved package versions: ${input.unresolvedPackages.join(", ")}`
         : parsed.unmatched > 0 || parsed.sourceComponents > 0 || parsed.components.length === 0

@@ -491,8 +491,9 @@ export function lockfileLessManifests(scanDir: string, inventory: OsvInputInvent
       // A peer is not queried here, but one that is also a dev dependency (a library's usual layout) is not dev-only
       // (GitLab #3359).
       if (record(pkg.peerDependencies)) for (const name of Object.keys(pkg.peerDependencies)) notDevOnly.add(name);
-    } catch (error) {
-      unreadable = `the manifest is not valid JSON (${error instanceof Error ? error.message : String(error)})`;
+    } catch {
+      // The parser's message quotes the file (GitLab#3712).
+      unreadable = "the manifest is not valid JSON";
     }
     const devOnly = [...dev].filter((name) => !notDevOnly.has(name));
     manifests.push({ path: entry.path, ...(only ? { leftOut: true as const } : {}), dependencies: unreadable ? {} : dependencies, ...(devOnly.length && !unreadable ? { devOnly } : {}), ...(unreadable ? { unreadable } : {}) });
