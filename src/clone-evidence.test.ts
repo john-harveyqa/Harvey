@@ -2,8 +2,8 @@ import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { CLONE_FILE_LIMIT, cloneEvidence, quoteClones, quoteCodeClone, readCodeClone, type CloneSource } from "./clone-evidence.js";
+import { describe, expect, it, vi } from "vitest";
+import { CLONE_FILE_LIMIT, cloneEvidence, quoteClones, quoteCodeClone, readCodeClone, type CloneSource, type CredentialFileReadings } from "./clone-evidence.js";
 import { credentialFileName, credentialName, credentialPathName } from "./credential-name.js";
 import { jscpdToFindings } from "./quality-scan.js";
 
@@ -2778,6 +2778,42 @@ describe("(u) a credential file's value inside a longer literal (GitLab #3601)",
   it("finds a value over 64 characters by its first 64", () => {
     const value = `${"k7".repeat(40)}END`;
     expect(hiddenWith([value], [`a ${value} b`, `a ${value.slice(0, 64)}`, `a ${value.slice(0, 63)}`]).hidden).toEqual([true, true, false]);
+  });
+
+  // A skipped file is read twice, and the second reading gives the values looked for inside longer text. JSON.stringify is
+  // what only that reading calls on a value, inside the parser's `try`, so throwing there fails it and not the first.
+  it.each([
+    ["s.yml", "token: Zq81madeUpValue\n"],
+    ["s.json", `{"token": "Zq81madeUpValue"}`],
+  ])("hides every literal when only the second reading of a skipped %s fails (GitLab #3734)", (name, content) => {
+    const value = "Zq81madeUpValue";
+    const run = (fail: boolean, skipped: readonly string[]) => {
+      const clones = [`https://u:${value}@host`, "plain words"].map((copy, i) => cloneIn("typescript", "ts", `const one${i} = "${copy}";`, [""], [""], undefined, [`c${i}/a.ts`, `c${i}/b.ts`]));
+      const files = new Map([[name, content], ["ok.yml", "token: otherMadeUpValue\n"], ...clones.flatMap((clone) => [...clone.files])]);
+      const readings: CredentialFileReadings = { read: [], unread: [], otherFormat: [], noValue: [], cloneFiles: [] };
+      const real = JSON.stringify;
+      let failed = 0;
+      const spy = vi.spyOn(JSON, "stringify").mockImplementation(((given: unknown) => {
+        if (fail && given === value) { failed++; throw new RangeError("Maximum call stack size exceeded"); }
+        return real(given);
+      }) as typeof JSON.stringify);
+      try {
+        const quotes = quoteClones(clones.map((clone) => clone.duplicate), reading(files), undefined, skipped, [], undefined, readings);
+        return { texts: quotes.map((quote) => quote!.text), readings, failed };
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    for (const skipped of [[name, "ok.yml"], ["ok.yml", name]]) {
+      const whole = run(false, skipped);
+      expect(whole.texts).toEqual([`const one0 = [REDACTED];`, `const one1 = "plain words";`]);
+      expect(whole.readings.unread).toEqual([]);
+      const broken = run(true, skipped);
+      expect(broken.failed).toBe(1);
+      expect(broken.texts).toEqual([`const one0 = [REDACTED];`, `const one1 = [REDACTED];`]);
+      expect(broken.readings.unread).toEqual([{ name, why: "not-parsed" }]);
+      expect(broken.readings.read).toEqual(["ok.yml"]);
+    }
   });
 
   // A skipped file's values are held to the ownership rule too, so its keys are walked as a gitignored file's are.

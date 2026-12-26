@@ -2795,7 +2795,8 @@ function literalsOfSkippedCredentialFiles(
       }
     };
     if (!addFileLiteralHashes(name, got.text, isIgnored ? (text) => { whole(text); inside(text); } : whole, meter, keep)) { notRead(name, "not-parsed"); continue; }
-    if (!isIgnored) addFileLiteralHashes(name, got.text, inside, meter, isIgnoredFileValue);
+    // GitLab #3734: a skipped file is read a second time for those values, and that reading can fail when the first did not.
+    if (!isIgnored && !addFileLiteralHashes(name, got.text, inside, meter, isIgnoredFileValue)) { notRead(name, "not-parsed"); continue; }
     // 453-S5-1: a data file's parser can miss a value another reader of the format gives; the plain reading adds each line's.
     if (dataFile(name)) addPlainLineHashes(got.text, whole, meter, keep, readAsDotenv(name) ? inside : undefined);
     if (!isIgnored) found = own.size;
