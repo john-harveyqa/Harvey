@@ -39,6 +39,7 @@ import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepScopeFinding, semgrepSuppressionFinding } from "./scan/semgrep.js";
 import { checkColumnDrift } from "./scan/supabase-column-drift.js";
+import { detectPrismaTenantScopeFindings } from "./scan/prisma-tenant-scope.js";
 import { checkMigrationDrift } from "./scan/supabase-drift.js";
 import { egressFinding, egressSentences, egressSnapshot } from "./scan/egress.js";
 import { secretScanScopeFinding } from "./scan/secrets.js";
@@ -350,6 +351,10 @@ const SITES: Record<string, Check> = {
   "src/quality-scan.ts#knipReducedTierFinding": { factory: () => [knipReducedTierFinding("apps/web: dependencies not installed")] },
   "src/quality-scan.ts#knipNoJavaScriptSourceFinding": { factory: () => [knipNoJavaScriptSourceFinding({ python: 3, go: 1 }), knipNoJavaScriptSourceFinding({})] },
   "src/diverged-clones.ts#divergedLanguageScopeFinding": { factory: () => [divergedLanguageScopeFinding(0, { python: 3 })!, divergedLanguageScopeFinding(4, { go: 2, typescript: 4 })!] },
+  "src/scan/prisma-tenant-scope.ts#administratorFlagDisclosure": { factory: () => [1, 2].flatMap((count) => detectPrismaTenantScopeFindings(Array.from({ length: count }, (_, i) => [
+    { path: `src/${i}/trpc.ts`, text: "import { initTRPC } from \"@trpc/server\";\nconst t = initTRPC.create();\nconst mw = t.middleware(({ ctx, input, next }) => { if (!ctx.session.user.projectIds.includes(input.projectId) && !ctx.session.user.isAdmin) throw new TRPCError({ code: \"FORBIDDEN\" }); return next({ ctx }); });\nexport const protectedProjectProcedure = t.procedure.input(schema).use(mw);\n" },
+    { path: `src/${i}/router.ts`, text: "import { protectedProjectProcedure } from \"./trpc\";\nexport const r = protectedProjectProcedure.input(schema).mutation(({ ctx, input }) => ctx.prisma.project.delete({ where: { id: input.projectId } }));\n" },
+  ]).flat())) },
   "src/scan/cache-tenant-scope.ts#cacheScopeDisclosure": { dryRun: /^CACHE-SCOPE-00$/ },
   // Driven too, because the calibration Compose files resolve every include and extends and decide every value: the variable-written port is reached only here. The unresolved include and extends beside it are classed by cause in their own rows (GitLab#3175), so the method note must not speak of them.
   "src/scan/compose-config.ts#checkComposeFiles": {

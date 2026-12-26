@@ -2786,38 +2786,42 @@
   {
    "id": "A1-35",
    "detector": "prisma-tenant-scope",
-   "group": "residual",
-   "residual": "GitLab #1845: the membership middleware never rejects a non-member (257-R1-7)",
+   "group": "moves",
    "from": "2002-S-7, 2002-D-7 (N10)",
    "subject": "src/server/routers/docs.ts:4",
    "main": "clear",
-   "expected": "clear",
-   "locations": [],
+   "expected": "report",
+   "locations": [
+    "src/server/routers/docs.ts:4"
+   ],
    "files": {
     "package.json": "618f03b142497c56",
     "tsconfig.json": "755653efdc89786a",
     "src/lib/auth-options.ts": "5f334a61e9d3ac9f",
     "src/server/trpc.ts": "cb81d1048c66b377",
     "src/server/routers/docs.ts": "dbc2866c4afc3ce6"
-   }
+   },
+   "part": "GitLab #2214"
   },
   {
    "id": "A1-36",
    "detector": "prisma-tenant-scope",
-   "group": "residual",
-   "residual": "GitLab #1845: the membership middleware never rejects a non-member (257-R1-7)",
+   "group": "moves",
    "from": "2002-S-7",
    "subject": "src/server/routers/docs.ts:4",
    "main": "clear",
-   "expected": "clear",
-   "locations": [],
+   "expected": "report",
+   "locations": [
+    "src/server/routers/docs.ts:4"
+   ],
    "files": {
     "package.json": "618f03b142497c56",
     "tsconfig.json": "755653efdc89786a",
     "src/lib/auth-options.ts": "5f334a61e9d3ac9f",
     "src/server/trpc.ts": "464743a7310cdc23",
     "src/server/routers/docs.ts": "dbc2866c4afc3ce6"
-   }
+   },
+   "part": "GitLab #2214"
   },
   {
    "id": "A1-37",
