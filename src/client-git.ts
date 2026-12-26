@@ -640,6 +640,57 @@ export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "
   };
 }
 
+/** Where fetchOriginMain leaves main's tip: outside refs/heads, refs/tags and refs/remotes, so no short name resolves to it. */
+export const FETCHED_MAIN_REF = "refs/harvey/review-gate/main";
+/** What the fetch needs to reach a remote, beside the launcher's own environment: the ssh agent, the proxies and the certificate stores. No credential helper and no global configuration. */
+const FETCH_TRANSPORT = ["SSH_AUTH_SOCK", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR"] as const;
+/** Ranked after the launcher's overrides, which refuse every transport and ssh itself: https, ssh without a prompt, and a local path, and nothing a fetch does beside the one ref. */
+const FETCH_CONFIG: readonly (readonly [string, string])[] = [
+  ["protocol.https.allow", "always"],
+  ["protocol.ssh.allow", "always"],
+  ["protocol.file.allow", "always"],
+  ["core.sshCommand", "ssh -oBatchMode=yes"],
+  ["credential.interactive", "false"],
+  ["fetch.recurseSubmodules", "false"],
+  ["fetch.writeCommitGraph", "false"],
+  ["fetch.prune", "false"],
+  ["fetch.pruneTags", "false"],
+];
+const FETCH_TIMEOUT_MS = 120_000;
+
+/**
+ * GitLab #2614 (operator ruling 2026-12-07): fetch `refs/heads/main` from the one URL the remote "origin" of `repo`
+ * names into FETCHED_MAIN_REF, for the review gate, where `repo` is the checkout the gate runs from, never the one under
+ * review. The refspec is fixed and the remote is named by its URL, so no tag, no other ref and no remote-tracking branch
+ * is written, and no `remote.origin.*` setting but the URL (and the repository's `url.*.insteadOf`) is read. It runs
+ * under storedObjectsGit's environment (no hook, no credential helper, no prompt, no global configuration) with https,
+ * ssh in batch mode and a local path as the only transports, and stops after FETCH_TIMEOUT_MS. Throws when the remote
+ * names no single URL or the fetch fails, with git's reason summarised as every launcher error is; the caller then has
+ * no fetched main and must refuse.
+ */
+export function fetchOriginMain(repo: string): void {
+  const root = resolve(repo);
+  const env = storedObjectsEnv(repositoryEnv(root, GATE_NAMED_KEYS));
+  let urls: string[] = [];
+  try {
+    urls = run(["-C", root, "config", "--null", "--get-all", "remote.origin.url"], env).split("\0").filter(Boolean);
+  } catch (error) {
+    if ((error as { status?: number }).status !== 1) throw error;
+  }
+  if (urls.length !== 1 || urls[0]!.startsWith("-")) throw new Error(`client-git: the checkout's remote "origin" names ${urls.length === 0 ? "no" : urls.length === 1 ? "an option, not a" : "more than one"} URL, so there is no one place to fetch main from`);
+  for (const name of FETCH_TRANSPORT) {
+    const value = process.env[name];
+    if (value) env[name] = value;
+  }
+  const start = Number(env.GIT_CONFIG_COUNT);
+  FETCH_CONFIG.forEach(([key, value], offset) => {
+    env[`GIT_CONFIG_KEY_${start + offset}`] = key;
+    env[`GIT_CONFIG_VALUE_${start + offset}`] = value;
+  });
+  env.GIT_CONFIG_COUNT = String(start + FETCH_CONFIG.length);
+  run(["--no-pager", "-C", root, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", urls[0]!, `+refs/heads/main:${FETCHED_MAIN_REF}`], env, { timeout: FETCH_TIMEOUT_MS });
+}
+
 /**
  * GitLab #3495: how the commit `result` of `repo` differs from the merge git itself makes of `ours` and `theirs`:
  * `conflicts`, the paths git left unmerged, and `differing`, every path whose content or mode in `result` is not the
