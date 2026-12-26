@@ -1724,6 +1724,19 @@ function leaveOutUndecodableScanned(targetRoot: string, output: SemgrepOutput): 
   output.paths!.scanned = scanned.filter((path) => !path.includes("\uFFFD") || listed.has(relativeMonolithicPath(targetRoot, path)));
 }
 
+/**
+ * GitLab#3769: Semgrep names a file over its size limit as skipped in every command, whatever languages the command's rules
+ * cover. From a command that scanned nothing, such a row for a file that is no candidate of the family says nothing about the
+ * family (MEASURED 2026-12-26 with the registry packs: a Python-only tree with a 1.5 MB image failed the whole pass at
+ * registry-0-p-typescript). A row for a candidate stays: the receipt then reads the family as not assessed, and SEM-ERR-00
+ * names the file. A family whose language selection is unresolved has no list to judge by, so its rows stay.
+ */
+function leaveOutSizeSkipsOutsidePopulation(targetRoot: string, output: SemgrepOutput, population: SemgrepApplicabilityPopulationReceipt): void {
+  if (!output.paths?.skipped || (output.paths.scanned ?? []).length > 0 || population.resolution !== "resolved") return;
+  const candidates = new Set(population.candidatePaths);
+  output.paths.skipped = output.paths.skipped.filter((row) => row.reason !== "exceeded_size_limit" || (typeof row.path === "string" && candidates.has(relativeMonolithicPath(targetRoot, row.path))));
+}
+
 /** A shared monolithic command proves global diagnostics; family receipts retain only independently attributable rows. */
 function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, family: SemgrepPlannedFamilyReceipt, loadedRuleIds: readonly string[], unplacedTimeouts: ReadonlySet<string>): SemgrepOutput {
   const candidates = new Set(family.applicabilityPopulation.candidatePaths);
@@ -2074,6 +2087,7 @@ function runRoutedLocalInjection(
         routed.paths.scanned ??= [];
         routed.paths.skipped ??= [];
         leaveOutUndecodableScanned(dir, routed);
+        leaveOutSizeSkipsOutsidePopulation(dir, routed, planned.applicabilityPopulation);
         try {
           const rawTimeouts = canonicalizeSemgrepTime(routed.time).fixpoint_timeouts;
           telemetry.components.push({ id: partition.id, fixpointTimeouts: rawTimeouts });
@@ -2174,6 +2188,7 @@ function runSemgrepFamily(dir: string, family: OwnedSemgrepFamily, planned: Semg
     // whole output, and the receipt read it as output with no scanned path, which failed the pass (MEASURED 2026-12-26: a
     // node_modules folder in a target that is not a Git checkout, beside a family with no file of its languages).
     if (parsed.result.paths.scanned.length === 0) parsed.result.paths.skipped = parsed.result.paths.skipped.filter((row) => row.reason !== "cli_exclude_flags_match");
+    leaveOutSizeSkipsOutsidePopulation(dir, parsed.result, planned.applicabilityPopulation);
     try {
       const rawTimeouts = canonicalizeSemgrepTime(parsed.result.time).fixpoint_timeouts;
       const loadedRuleIds = executedRuleIds(planned, parsed.result);
