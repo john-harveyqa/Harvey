@@ -1010,8 +1010,10 @@ type Proof =
   | { call: string; args: readonly ArgShape[]; awaited: boolean; value?: ReadValue };
 // What a call site hands a helper in one argument: the signed-in caller, an input key, or an object
 // literal of those.
+// `held`: whether the caller's member at that path under it has a value in a request nobody signed (`[]`: itself).
 interface ArgShape {
   caller: boolean;
+  held?: (rest: readonly string[]) => boolean;
   key?: string;
   props?: ReadonlyMap<string, ArgShape>;
 }
@@ -1024,6 +1026,9 @@ interface HelperRead {
   pairs: readonly string[];
   value: ReadValue | "mixed";
   promise: boolean;
+  // The slots a lookup's object filter takes: undefined there drops the filter. `under`: the slot an optional
+  // chain in the helper steps over, which must have a value.
+  dropped: readonly { slot: string; under?: string }[];
 }
 const NOTHING: Proof = { keys: [] };
 const EVERY_KEY: Proof = { keys: ["*"] };
@@ -1072,19 +1077,25 @@ function checked(proof: Proof): Proof {
 // What one argument gives at a helper's parameter slot: `0.user.id` is member `user`, then `id`, of
 // argument 0. An object literal is followed by name; a member of the caller is still the caller; a
 // member of a key is not the key.
-function slotValue(args: readonly ArgShape[], slot: string): ArgShape | undefined {
+function slotValue(args: readonly ArgShape[], slot: string): (ArgShape & { rest: string[] }) | undefined {
   const [index, ...path] = slot.split(".");
   let a = args[Number(index)];
   while (a?.props && path.length > 0) a = a.props.get(path.shift()!);
-  if (!a || path.length === 0) return a;
-  return { caller: a.caller };
+  return a && (path.length === 0 ? { ...a, rest: path } : { caller: a.caller, held: a.held, rest: path });
 }
 function helperProves(h: HelperRead, c: Extract<Proof, { call: string }>, key: string): boolean {
   if (h.promise && !c.awaited) return false;
   if (c.value !== undefined && c.value !== h.value && !(c.value === "nullish" && (h.value === "row" || h.value === "undefined")) && !(c.value === "undefined" && h.value === "row")) return false;
+  // The caller's id may not be one the lookup drops. A member read with no `?.` throws when nobody is signed in.
+  const kept = (slot: string): boolean => h.dropped.every((d) => {
+    if (d.slot !== slot) return true;
+    const a = slotValue(c.args, d.under ?? slot);
+    return a?.held === undefined || (d.under === undefined && a.rest.length > 0) || a.held(d.under === undefined ? [] : [...a.rest, ""]);
+  });
   return h.pairs.some((pair) => {
-    const [a, b] = pair.split("|").map((slot) => slotValue(c.args, slot));
-    return (a?.caller === true && b?.key === key) || (b?.caller === true && a?.key === key);
+    const slots = pair.split("|");
+    const [a, b] = slots.map((slot) => slotValue(c.args, slot));
+    return (a?.caller === true && b?.key === key && kept(slots[0]!)) || (b?.caller === true && a?.key === key && kept(slots[1]!));
   });
 }
 
@@ -1488,9 +1499,21 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
   const readsCaller = (n: ts.Node): boolean => {
     let hit = false;
     const seen = new Set<string>();
+    const filters = new Set<ts.Node>(); // the object literals of a lookup, where an undefined value filters nothing
     const visit = (x: ts.Node, depth: number): void => {
       if (hit) return;
       if (isIdentity(x)) hit = true;
+      if (ts.isCallExpression(x) && dropsUndefined(x)) for (const a of x.arguments) filters.add(objectOf(a) ?? a);
+      if (ts.isObjectLiteralExpression(x) && filters.has(x)) {
+        for (const p of x.properties) {
+          const v = ts.isSpreadAssignment(p) ? objectOf(p.expression) : valueOf(p);
+          if (v && isAbsent(v)) continue;
+          if (v && objectOf(v) && (ts.isSpreadAssignment(p) || !isCompoundKey(p, objectOf(v)!))) filters.add(objectOf(v)!);
+          if (v && ts.isArrayLiteralExpression(unwrap(v))) for (const el of (unwrap(v) as ts.ArrayLiteralExpression).elements) filters.add(objectOf(el) ?? el);
+          visit(p, depth);
+        }
+        return;
+      }
       if (ts.isIdentifier(x) && depth < 4 && !seen.has(x.text) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x)) {
         const b = inits.get(x.text);
         if (b) {
@@ -1643,7 +1666,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
   // slots) and whether the caller's own id is one. Anything else in the filter only narrows it, except
   // an OR in a query's text, which voids the whole.
   // `seen`: the least depth each expression was read at, so a const named many times is read once a depth.
-  type Filter = { keys: string[]; caller: boolean; seen?: Map<ts.Node, number> };
+  type Filter = { keys: string[]; caller: boolean; seen?: Map<ts.Node, number>; builder?: boolean };
   const callerPart = (e0: ts.Expression, depth = 0): "id" | "object" | undefined => {
     const e = unwrap(e0);
     if (depth > 6) return undefined;
@@ -1654,48 +1677,180 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     return b ? (b.prop === undefined ? callerPart(b.init, depth + 1) : member(b.init, b.prop)) : undefined;
   };
   // The members `e` is read through from its root, consts followed. `sure`: how many of them must hold a value
-  // for `e` to have one: those an optional chain steps over.
-  const trail = (e0: ts.Expression, depth = 0): { path: string[]; sure: number } | undefined => {
+  // for `e` to have one: those an optional chain steps over. A const of anything else is a root of its own.
+  type Trail = { path: string[]; sure: number };
+  const trail = (e0: ts.Expression, depth = 0): Trail | undefined => {
     const e = unwrap(e0);
     if (depth > 12) return undefined;
-    const then = (of: ts.Expression, name: string | undefined, optional: boolean): { path: string[]; sure: number } | undefined => {
+    // `chained`: a missing `of` gives undefined; without it, reading a member of one throws.
+    const then = (of0: ts.Expression, name: string | undefined, chained: boolean, optional = false): Trail | undefined => {
+      const { of, empty } = orEmpty(of0);
       const t = trail(of, depth + 1);
-      return t && { path: name === undefined ? t.path : [...t.path, name], sure: optional ? t.path.length : t.sure };
+      return t && { path: name === undefined ? t.path : [...t.path, name], sure: optional || empty ? t.path.length : chained ? t.sure : 0 };
     };
-    if (ts.isPropertyAccessExpression(e)) return then(e.expression, e.name.text, e.questionDotToken !== undefined);
-    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) return then(e.expression.expression, undefined, e.expression.questionDotToken !== undefined);
+    const chained = ts.isOptionalChain(e);
+    if (ts.isPropertyAccessExpression(e)) return then(e.expression, e.name.text, chained, e.questionDotToken !== undefined);
+    if (ts.isElementAccessExpression(e)) return ts.isStringLiteralLike(e.argumentExpression) ? then(e.expression, e.argumentExpression.text, chained, e.questionDotToken !== undefined) : undefined;
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
+      const { name, expression, questionDotToken } = e.expression;
+      return then(expression, STRING_NORMALISER.test(name.text) ? undefined : `${name.text}(${e.arguments.map((a) => a.getText()).join()})`, chained, questionDotToken !== undefined);
+    }
     if (!ts.isIdentifier(e) || shadowed(e)) return undefined;
     const b = inits.get(e.text);
-    return b === undefined ? { path: [e.text], sure: 0 } : b === null ? undefined : then(b.init, b.prop, false);
+    const root = { path: [e.text], sure: 0 };
+    return b === undefined ? root : b === null ? undefined : ((b.prop === undefined ? trail(b.init, depth + 1) : then(b.init, b.prop, false)) ?? root);
   };
-  // `if (!<x>) throw …` of the middleware's own statements, with their positions.
-  let guards: { at: number; path: string[] }[] | undefined;
-  const guardsOf = (): { at: number; path: string[] }[] => {
-    if (!ts.isBlock(body)) return [];
-    const absent = (e0: ts.Expression): ts.Expression[] => {
-      const e = unwrap(e0);
-      if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) return [e.operand];
-      if (!ts.isBinaryExpression(e)) return [];
-      if (e.operatorToken.kind === K.BarBarToken) return [...absent(e.left), ...absent(e.right)];
-      return e.operatorToken.kind === K.EqualsEqualsToken && (literal(e.right) === "null" || literal(e.right) === "undefined") ? [e.left] : [];
+  // `x` for `x ?? {}`, a member of which is read as `x?.` reads it.
+  const orEmpty = (e0: ts.Expression): { of: ts.Expression; empty: boolean } => {
+    const e = unwrap(e0);
+    const right = ts.isBinaryExpression(e) && (e.operatorToken.kind === K.QuestionQuestionToken || e.operatorToken.kind === K.BarBarToken) ? unwrap(e.right) : undefined;
+    return right && ts.isObjectLiteralExpression(right) && right.properties.length === 0 ? { of: (e as ts.BinaryExpression).left, empty: true } : { of: e, empty: false };
+  };
+  // What a condition says of a value: it is not null, not undefined, or neither.
+  type Fact = { path: string[]; not: "null" | "undefined" | "either" };
+  const facts = new Map<string, Fact[]>();
+  // The facts that hold when `e` is true (`truth`) or false.
+  const factsOf = (e0: ts.Expression, truth: boolean): Fact[] => {
+    const e = unwrap(e0);
+    counters.steps += 1;
+    const of = (x: ts.Expression, not: Fact["not"]): Fact[] => {
+      const t = trail(x);
+      // A value that is not undefined has every member its optional chain steps over.
+      return t ? [{ path: t.path, not }, ...(not === "undefined" && t.sure > 0 ? [{ path: t.path.slice(0, t.sure), not: "either" as const }] : [])] : [];
     };
-    return body.statements.flatMap((s, at) => {
-      if (!ts.isIfStatement(s) || runsNext(s.expression) || runsNext(s.thenStatement) || holdsNode(s.thenStatement, ts.isReturnStatement)) return [];
-      const last = ts.isBlock(s.thenStatement) ? s.thenStatement.statements.at(-1) : s.thenStatement;
-      return last && ts.isThrowStatement(last) ? absent(s.expression).flatMap((x) => trail(x) ?? []).map(({ path }) => ({ at, path })) : [];
-    });
+    if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) return factsOf(e.operand, !truth);
+    const coerced = booleanArgument(e);
+    if (coerced) return factsOf(coerced, truth);
+    if (!ts.isBinaryExpression(e)) return truth ? of(e, "either") : [];
+    const op = e.operatorToken.kind;
+    if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) return (op === K.AmpersandAmpersandToken) === truth ? [...factsOf(e.left, truth), ...factsOf(e.right, truth)] : [];
+    if (!EQUALITY_OPS.has(op)) return [];
+    const [x, value] = literal(e.left) !== undefined || ts.isStringLiteralLike(unwrap(e.left)) ? [unwrap(e.right), unwrap(e.left)] : [unwrap(e.left), unwrap(e.right)];
+    const same = (op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken) === truth;
+    if (ts.isTypeOfExpression(x) && ts.isStringLiteralLike(value)) return value.text === "undefined" ? (same ? [] : of(x.expression, "undefined")) : same ? of(x.expression, value.text === "object" ? "undefined" : "either") : [];
+    const lit = literal(value);
+    if (lit === "true" || lit === "false") return isCoerced(x) ? factsOf(x, same === (lit === "true")) : [];
+    return same || (lit !== "null" && lit !== "undefined") ? [] : of(x, op === K.EqualsEqualsToken || op === K.ExclamationEqualsToken ? "either" : lit);
+  };
+  const factsWhen = (e: ts.Expression, truth: boolean): Fact[] => {
+    const at = `${e.pos}:${e.end}:${truth}`;
+    let r = facts.get(at);
+    if (r === undefined) facts.set(at, (r = factsOf(e, truth)));
+    return r;
+  };
+  // Whether `s` stops the function: a throw, or, in a helper, a falsy result.
+  const refuses = (s: ts.Statement | undefined): boolean => {
+    if (!s || runsNext(s) || returnsOf(s).some((x) => !helper || !isFalsyReturn(x))) return false;
+    const last = ts.isBlock(s) ? s.statements.at(-1) : s;
+    return last !== undefined && (ts.isThrowStatement(last) || ts.isReturnStatement(last));
+  };
+  const isFalsyReturn = (x: ts.ReturnStatement): boolean => {
+    const lit = x.expression ? literal(x.expression) : "undefined";
+    return lit !== undefined && !LITERAL_VALUE[lit];
+  };
+  // What holds after the statement `s`: `if (!<x>) throw …`, or a throw in its else branch.
+  const guardFacts = (s: ts.Statement): Fact[] => {
+    counters.steps += 1;
+    return !ts.isIfStatement(s) || runsNext(s.expression) ? [] : [...(refuses(s.thenStatement) ? factsWhen(s.expression, false) : []), ...(refuses(s.elseStatement) ? factsWhen(s.expression, true) : [])];
+  };
+  // The guards of the function's own statements that stand before anything runs `next` (in a helper: returns a
+  // value). They refuse the request wherever they stand among those, before the lookup or after it.
+  // A `try` around them counts when its catch refuses too.
+  let guards: Fact[] | undefined;
+  const guardsOf = (list: readonly ts.Statement[]): Fact[] => {
+    const found: Fact[] = [];
+    for (const s of list) {
+      const whole = ts.isTryStatement(s) && (!s.catchClause || refuses(s.catchClause.block)) && !(s.finallyBlock && (runsNext(s.finallyBlock) || returnsOf(s.finallyBlock).length > 0));
+      found.push(...(whole ? guardsOf(s.tryBlock.statements) : guardFacts(s)));
+      if (runsNext(s) || (helper && returnsOf(s).some((x) => !isFalsyReturn(x)))) break;
+    }
+    return found;
+  };
+  const before = new Map<ts.Node, Fact[]>();
+  const factsBefore = (block: ts.Block, s: ts.Statement): Fact[] => {
+    let r = before.get(s);
+    if (r === undefined) before.set(s, (r = block.statements.slice(0, block.statements.indexOf(s)).flatMap(guardFacts)));
+    return r;
+  };
+  // Whether a value is there at `n` for the first `need` members of `path`, or `path` itself is not undefined.
+  const holdsAt = (n: ts.Node, path: readonly string[], need: number): boolean => {
+    const missing = new Set(["null", "undefined"]);
+    const met = (f: Fact): boolean => {
+      let shared = 0;
+      while (shared < f.path.length && shared < path.length && f.path[shared] === path[shared]) shared += 1;
+      const whole = shared === f.path.length;
+      if (whole && shared === need && f.not !== "either") missing.delete(f.not);
+      if (missing.size === 0) return true;
+      if (f.not === "null") return false; // undefined is not null either
+      // A member that has a value has a value above it.
+      return (whole && shared === path.length) || (whole && f.not === "undefined" ? shared - 1 : shared) >= need;
+    };
+    if ((guards ??= ts.isBlock(body) ? guardsOf(body.statements) : []).some(met)) return true;
+    for (let at = n; at !== fn && at.parent; at = at.parent) {
+      const p = at.parent;
+      counters.steps += 1;
+      const given =
+        ts.isConditionalExpression(p) && at !== p.condition ? factsWhen(p.condition, at === p.whenTrue)
+        : ts.isBinaryExpression(p) && at === p.right && (p.operatorToken.kind === K.AmpersandAmpersandToken || p.operatorToken.kind === K.BarBarToken) ? factsWhen(p.left, p.operatorToken.kind === K.AmpersandAmpersandToken)
+        : ts.isIfStatement(p) && at !== p.expression ? factsWhen(p.expression, at === p.thenStatement)
+        : ts.isBlock(p) && p !== body ? factsBefore(p, at as ts.Statement)
+        : [];
+      if (given.some(met)) return true;
+    }
+    return false;
   };
   // 374-S3-2: whether the caller's id is there for every caller. Prisma drops a filter whose value is undefined,
   // so `ctx.session?.user?.id` finds any member when nobody is signed in. It is there when no `?.` stands in it
-  // and it is the id of a user object, or when an earlier statement throws without it.
+  // and it is the id of a user object, or when the middleware refuses the request without it.
   const isPresent = (v: ts.Expression): boolean => {
     const t = trail(v);
     if (!t) return false;
     const need = /^(?:id|sub)$/.test(t.path.at(-1)!) ? t.sure : t.path.length;
-    if (need === 0) return true;
-    let top: ts.Node = v;
-    while (top.parent !== body && top.parent !== fn) top = top.parent;
-    return (guards ??= guardsOf()).some((g) => g.path.length >= need && g.path.every((m, i) => m === t.path[i]) && body.getStart() < top.pos && (body as ts.Block).statements[g.at]!.end <= top.pos);
+    return need === 0 || holdsAt(v, t.path, need);
+  };
+  // GitLab #3754: whether `e` is undefined in a request nobody signed and that is not refused: read through `?.`,
+  // or a choice (`??`, `&&`, `? :`) that can give undefined. A name with no `?.` is taken to have a value.
+  const absent = new Map<ts.Node, boolean>();
+  const isAbsent = (e0: ts.Expression, depth = 0): boolean => {
+    const e = unwrap(e0);
+    let r = absent.get(e);
+    if (r !== undefined) return r;
+    absent.set(e, true); // a const that reads itself
+    r = depth > 12 || couldMiss(e, depth);
+    absent.set(e, r);
+    return r;
+  };
+  const couldMiss = (e: ts.Expression, depth: number): boolean => {
+    if (literal(e) === "undefined") return true;
+    if (ts.isConditionalExpression(e)) {
+      const t = trail(e.condition);
+      return isAbsent(e.whenTrue, depth + 1) || (isAbsent(e.whenFalse, depth + 1) && !(t && holdsAt(e, [...t.path, ""], t.path.length)));
+    }
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind;
+      if (op === K.QuestionQuestionToken || op === K.BarBarToken) return isAbsent(e.left, depth + 1) && isAbsent(e.right, depth + 1);
+      if (op !== K.AmpersandAmpersandToken) return false;
+      const t = trail(e.left);
+      return isAbsent(e.right, depth + 1) || (t !== undefined && !holdsAt(e, t.path, t.path.length));
+    }
+    const t = trail(e);
+    const b = ts.isIdentifier(e) && !shadowed(e) ? inits.get(e.text) : undefined;
+    if (t?.path.length === 1 && b && b.prop === undefined) return isAbsent(b.init, depth + 1) && !holdsAt(e, t.path, 1); // a const of a choice
+    if (t) return t.sure > 0 && !holdsAt(e, t.path, t.sure);
+    return ts.isOptionalChain(e);
+  };
+  // The value a property gives a filter.
+  const valueOf = (p: ts.ObjectLiteralElementLike): ts.Expression | undefined => (ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : undefined);
+  // `userId_projectId: { userId, projectId }`: Prisma refuses a unique key with a part undefined.
+  const isCompoundKey = (p: ts.ObjectLiteralElementLike, o: ts.ObjectLiteralExpression): boolean => {
+    const names = o.properties.map((q) => (q.name && !ts.isComputedPropertyName(q.name) ? keyText(q.name) : ""));
+    return names.length > 1 && p.name !== undefined && !ts.isComputedPropertyName(p.name) && [...names].sort().join() === keyText(p.name).split("_").sort().join();
+  };
+  // A lookup handed an object that filters it, where an undefined value is no filter. A builder's `.where({ … })`
+  // is not one: Knex refuses undefined.
+  const dropsUndefined = (call: ts.CallExpression): boolean => {
+    const verb = ts.isPropertyAccessExpression(call.expression) ? call.expression.name.text : "";
+    return LOOKUP_ROW.test(verb) || LOOKUP_NUMBER.test(verb) || /^(?:exists|existsBy|find|findMany)$/.test(verb);
   };
   const operandInto = (v: ts.Expression, into: Filter): boolean => {
     const k = inputKey(v);
@@ -1704,7 +1859,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     else return false;
     return true;
   };
-  const filterOf = (e0: ts.Expression, into: Filter, depth = 0): void => {
+  const filterOf = (e0: ts.Expression, into: Filter, depth = 0, required = false): void => {
     const o = objectOf(e0);
     let e = unwrap(e0);
     if (depth > 6) return;
@@ -1723,8 +1878,8 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
         const v = ts.isPropertyAssignment(p) ? unwrap(p.initializer) : ts.isShorthandPropertyAssignment(p) ? p.name : undefined;
         if (!v || NOT_A_FILTER.test(name)) continue;
         if (/^(?:AND|\$and)$/.test(name) && ts.isArrayLiteralExpression(v)) for (const el of v.elements) filterOf(el, into, depth + 1);
-        else if (cautious && callerPart(v) === "id" && !isPresent(v)) continue;
-        else if (!operandInto(v, into) && objectOf(v)) filterOf(v, into, depth + 1);
+        else if (callerPart(v) === "id" && !required && (cautious ? !isPresent(v) : !into.builder && isAbsent(v))) continue;
+        else if (!operandInto(v, into) && objectOf(v)) filterOf(v, into, depth + 1, isCompoundKey(p, objectOf(v)!));
       }
       return;
     }
@@ -1819,7 +1974,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
       return ts.isPropertyAccessExpression(a) && (!cautious || tables.has(chainName(a.expression)));
     };
     const text = (a: ts.Expression | undefined): string | undefined => (a && (ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a)) ? a.text : undefined);
-    const into: Filter = { keys: [], caller: false };
+    const into: Filter = { keys: [], caller: false, builder: !steps.some((s) => s.name === "createQueryBuilder") };
     const outer = steps.some((s) => /^(?:right|full|outer)Join/i.test(s.name));
     // A filter Drizzle's operators make names its tables, and is read by them, as is any join.
     const byTable = steps.some((s) => /join/i.test(s.name) || (s.name === "where" && s.args.length === 1 && text(s.args[0]) === undefined && !objectOf(s.args[0]!)));
@@ -2207,7 +2362,16 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
   // What an argument of a helper call is, by name for an object literal without a spread.
   const shapeOf = (e: ts.Expression, depth = 0): ArgShape => {
     const o = objectOf(e);
-    if (!o || depth > 1) return { caller: !o && readsCaller(e), key: inputKey(e) };
+    if (!o || depth > 1) {
+      // `rest`: the members the helper reads under it; an empty last one means the member before it.
+      const held = (rest: readonly string[]): boolean => {
+        if (rest.length === 0) return !isAbsent(e);
+        const t = trail(e);
+        const path = t && [...t.path, ...rest.slice(0, -1)];
+        return path !== undefined && holdsAt(e, [...path, ""], path.length);
+      };
+      return { caller: !o && readsCaller(e), held, key: inputKey(e) };
+    }
     const props = new Map<string, ArgShape>();
     if (!o.properties.some((p) => ts.isSpreadAssignment(p))) for (const p of o.properties) {
       if (ts.isPropertyAssignment(p)) props.set(keyText(p.name), shapeOf(p.initializer, depth + 1));
@@ -2466,6 +2630,35 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     if (values.size === 1) return [...values][0]!;
     return [...values].every((v) => v === "nullish" || v === "row" || v === "undefined") ? "nullish" : "mixed";
   };
+  // The slots the helper's lookups take in an object filter, but those it refuses to look up without.
+  const droppedSlots = (): HelperRead["dropped"] => {
+    const found: { slot: string; under?: string }[] = [];
+    const seen = new Set<ts.Node>();
+    const filter = (e: ts.Expression): void => {
+      const o = objectOf(e);
+      if (!o || seen.has(o)) return;
+      seen.add(o);
+      for (const p of o.properties) {
+        const v = valueOf(p);
+        if (!v || (objectOf(v) && isCompoundKey(p, objectOf(v)!))) continue;
+        const slot = inputKey(v);
+        const t = slot === undefined ? undefined : trail(v);
+        const root = t && slots.get(t.path[0]!);
+        if (slot !== undefined && t && !holdsAt(v, t.path, t.path.length)) {
+          found.push({ slot });
+          if (t.sure > 0 && root !== undefined && !holdsAt(v, t.path, t.sure)) found.push({ slot, under: [root, ...t.path.slice(1, t.sure)].join(".") });
+        }
+        filter(v);
+        if (ts.isArrayLiteralExpression(unwrap(v))) (unwrap(v) as ts.ArrayLiteralExpression).elements.forEach(filter);
+      }
+    };
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && dropsUndefined(n)) n.arguments.forEach(filter);
+      ts.forEachChild(n, visit);
+    };
+    visit(body);
+    return found;
+  };
   const returning = (): HelperRead | undefined => {
     const { refused: falsy } = ts.isBlock(body) ? sequence(body.statements) : { refused: returnedFalsy(body) };
     const candidates = new Set<string>();
@@ -2480,7 +2673,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     candidates.delete(ANY_INPUT_KEY);
     const pairs = [...candidates].filter((pair) => proves(falsy, pair, () => false));
     const isAsync = (ts.getCombinedModifierFlags(fn) & ts.ModifierFlags.Async) !== 0;
-    return pairs.length === 0 ? undefined : { pairs, value: returnedValue(), promise: isAsync || sawLookup };
+    return pairs.length === 0 ? undefined : { pairs, value: returnedValue(), promise: isAsync || sawLookup, dropped: droppedSlots() };
   };
   return { throwing, returning };
 }
