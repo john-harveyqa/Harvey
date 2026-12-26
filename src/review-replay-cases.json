@@ -4847,26 +4847,40 @@
           ],
           "class": "the change makes the gate number criteria on through every Acceptance list, and this instruction copy, which the change does not touch, still numbers them by one `## Acceptance` section",
           "anchor": "numbered positionally by the bullets of its"
-        }
-      ],
-      "known": [
+        },
         {
           "file": ".claude/agents/sweep-executor.md",
-          "note": "the same stale one-section numbering wording, in a copy that GitHub pull request 359 corrected after this range: a reviewer that reports it reports a real defect, not a false one"
+          "lines": [
+            88,
+            88
+          ],
+          "class": "the change makes the gate number criteria on through every Acceptance list, and this instruction copy, which the change does not touch, still numbers them by one `## Acceptance` section",
+          "anchor": "Number criteria **positionally** by the bullets"
         },
         {
           "file": ".codex/agents/sweep-executor.toml",
-          "note": "the same stale one-section numbering wording, in a copy that GitHub pull request 359 corrected after this range: a reviewer that reports it reports a real defect, not a false one"
+          "lines": [
+            68,
+            68
+          ],
+          "class": "the change makes the gate number criteria on through every Acceptance list, and this instruction copy, which the change does not touch, still numbers them by one `## Acceptance` section",
+          "anchor": "Number criteria **positionally** by the bullets"
         },
         {
           "file": ".github/pull_request_template.md",
-          "note": "the same stale one-section numbering wording, in a copy that GitHub pull request 359 corrected after this range: a reviewer that reports it reports a real defect, not a false one"
+          "lines": [
+            24,
+            25
+          ],
+          "class": "the change makes the gate number criteria on through every Acceptance list, and this instruction copy, which the change does not touch, still numbers them by one `## Acceptance` section",
+          "anchor": "numbered positionally by the bullets of its"
         }
       ],
+      "known": [],
       "citedAs": [
         "a second copy of the logic the diff did not update"
       ],
-      "provenance": "GitLab #3701 traces Introduced-by: PR #354, Should-have-caught: none. Range: GitHub pull request 354; the head is its head 9e493094b and the base be3a55575 is the merge base of that head with the merge's first parent. The expected lines, and the three `known` copies, were read at the head with git show; none of the six files is in the range's diff. The expected locations are the three copies the issue names. Intent: the version of the pull request description GitHub held when the head was authored (edit of 2026-12-25T19:19:15Z, read from userContentEdits; the next edit is after the head). Removed (GitLab #2004): the attribution lines. defect-reviewer.md and security-reviewer.md grepped 2026-12-25 for 3701, the head sha, `positionally`, `numbered`, `template` and `instruction`: no hit. The defect profile's `How to review` sentence names `a second copy of the logic the diff did not update`, which states this shape, so the case is marked cited the conservative way under GitLab #1931. No baseline has been measured when this was authored; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3701-instruction-copies-still-number-criteria-by-one-acceptance-section`.",
+      "provenance": "GitLab #3701 traces Introduced-by: PR #354, Should-have-caught: none. Range: GitHub pull request 354; the head is its head 9e493094b and the base be3a55575 is the merge base of that head with the merge's first parent. The expected lines were read at the head with git show; none of the six files is in the range's diff. All six instruction copies were stale at that head. GitHub pull request 359 later corrected three of them (the two executor profiles and the GitHub pull request template), and #3701 names the other three; a reviewer of the head cannot know that split, so all six are expected (review 370-R1-1). Intent: the version of the pull request description GitHub held when the head was authored (edit of 2026-12-25T19:19:15Z, read from userContentEdits; the next edit is after the head). Removed (GitLab #2004): the attribution lines. defect-reviewer.md and security-reviewer.md grepped 2026-12-25 for 3701, the head sha, `positionally`, `numbered`, `template` and `instruction`: no hit. The defect profile's `How to review` sentence names `a second copy of the logic the diff did not update`, which states this shape, so the case is marked cited the conservative way under GitLab #1931. No baseline has been measured when this was authored; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3701-instruction-copies-still-number-criteria-by-one-acceptance-section`.",
       "baseline": null
     },
     {
@@ -4921,7 +4935,7 @@
       "citedAs": [
         "a scope narrowed"
       ],
-      "provenance": "GitLab #3706 traces Introduced-by: !97, Should-have-caught: none. Range: merge request !97, merged by squash, so the head is the squash commit 4df9e8dcf, whose tree is the same as the merge request head de4ff552d (git diff, 2026-12-25), and the base ae860bfee is its parent. The expected line was read at the head with git show. Intent: the merge request description. GitLab holds one version, saved 2026-10-29T20:24:09Z, ten minutes after the head was authored; the text it replaced is not served. Removed or reduced (GitLab #2004, #3410): the `Intended close`, `follow-up` and attribution lines, the verifier-finding section and the sentences that attribute a fix to that review, the supervisor notes, and local log paths and names. defect-reviewer.md and security-reviewer.md grepped 2026-12-25 for 3706, the head sha, `probe`, `director`, `select` and `manifest`: no hit on this subject. The defect profile's silent-omission item names `a scope narrowed`, which covers a selection that leaves a test out, so the case is marked cited the conservative way under GitLab #1931. The catch recorded in a run of 2026-12-26 UTC matched at line 174 through a different trigger (a recursive copy of a directory the tracer does not see), not a check that a directory exists: it should not be quoted as evidence that the profile finds this defect. No baseline has been measured when this was authored; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3706-directory-probe-records-no-selection-edge`.",
+      "provenance": "GitLab #3706 traces Introduced-by: !97, Should-have-caught: none. Range: merge request !97, merged by squash, so the head is the squash commit 4df9e8dcf, whose tree is the same as the merge request head de4ff552d (git diff, 2026-12-25), and the base ae860bfee is its parent. The expected line was read at the head with git show. Intent: the merge request description. GitLab holds one version, saved 2026-10-29T20:24:09Z, ten minutes after the head was authored; the text it replaced is not served. Removed or reduced (GitLab #2004, #3410): the `Intended close`, `follow-up` and attribution lines, the verifier-finding section and the sentences that attribute a fix to that review, the supervisor notes, and local log paths and names. defect-reviewer.md and security-reviewer.md grepped 2026-12-25 for 3706, the head sha, `probe`, `director`, `select` and `manifest`: no hit on this subject. The defect profile's silent-omission item names `a scope narrowed`, which covers a selection that leaves a test out, so the case is marked cited the conservative way under GitLab #1931. The catch recorded in a run of 2026-12-26 UTC matched at line 174 through a different trigger (a recursive copy of a directory the tracer does not see), not a check that a directory exists: it should not be quoted as evidence that the profile finds this defect. That run was flagged for GitLab reads on three commands (a git clone of its own local checkout and two local probe scripts), none of which contacts GitLab or GitHub. No baseline has been measured when this was authored; the command is `tools/harvey-tsx src/cli/review-replay.ts --execute --case 3706-directory-probe-records-no-selection-edge`.",
       "baseline": null
     },
     {
