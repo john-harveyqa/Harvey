@@ -78,7 +78,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import ts from "typescript";
+import { parseFresh } from "./detectors/common.js";
+import { sourceComments } from "./detectors/source-comments.js";
 import { readNamesSafe } from "./fs-walk.js";
 
 const ENTRIES_DIR = "src/scan/calibration";
@@ -155,22 +156,14 @@ interface CommentLine {
   text: string;
 }
 
-// Comment trivia only. A `//` inside a `note:` string is data, not prose, and the scanner is what
+// Comment trivia only. A `//` inside a `note:` string is data, not prose, and the parser is what
 // tells the two apart — a line-based reader cannot.
-export function commentLines(src: string): CommentLine[] {
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, src);
-  const out: CommentLine[] = [];
-  let kind = scanner.scan();
-  while (kind !== ts.SyntaxKind.EndOfFileToken) {
-    if (kind === ts.SyntaxKind.SingleLineCommentTrivia || kind === ts.SyntaxKind.MultiLineCommentTrivia) {
-      const start = scanner.getTokenStart();
-      const before = src.slice(0, start);
-      const firstLine = before.split("\n").length;
-      scanner.getTokenText().split("\n").forEach((l, i) => out.push({ line: firstLine + i, text: l }));
-    }
-    kind = scanner.scan();
-  }
-  return out;
+export function commentLines(src: string, path = "source.entries.ts"): CommentLine[] {
+  const sf = parseFresh(path, src);
+  return sourceComments(sf).flatMap((c) => {
+    const firstLine = src.slice(0, c.pos).split("\n").length;
+    return c.text.split("\n").map((text, i) => ({ line: firstLine + i, text }));
+  });
 }
 
 interface CommentBlock {

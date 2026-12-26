@@ -3,6 +3,7 @@ import type { Finding } from "../findings.js";
 import { redactedSourceText } from "../scan/evidence-label.js";
 import { loc, parse, type SourceInput } from "./common.js";
 import { inWalkOrder, SOURCE_FILE } from "./load-sources.js";
+import { sourceComments } from "./source-comments.js";
 
 type ExceptionKind = "empty-catch" | "log-only-fallthrough" | "ambiguous-success";
 
@@ -42,15 +43,7 @@ function directChildren(node: ts.Node, visit: (node: ts.Node) => void): void {
 }
 
 function hasIntentionalIgnoreRationale(block: ts.Block, sf: ts.SourceFile): boolean {
-  const text = sf.text.slice(block.getStart(sf), block.end);
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
-  let token = scanner.scan();
-  while (token !== ts.SyntaxKind.EndOfFileToken) {
-    if ((token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia)
-      && INTENTIONAL_IGNORE.test(scanner.getTokenText())) return true;
-    token = scanner.scan();
-  }
-  return false;
+  return sourceComments(sf, block.getStart(sf), block.end).some((c) => INTENTIONAL_IGNORE.test(c.text));
 }
 
 function callName(call: ts.CallExpression): { object?: string; name: string } {
