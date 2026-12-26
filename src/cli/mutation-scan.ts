@@ -1000,8 +1000,9 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   let cfg: Record<string, unknown>;
   try {
     cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
-  } catch (err) {
-    return cannotRedirect(`${machinePath(cfgPath)} could not be parsed as JSON (${clientFailureExcerpt((err as Error).message, 200, [targetDir])})`);
+  } catch {
+    // The parser's message quotes the file (GitLab#3712).
+    return cannotRedirect(`${machinePath(cfgPath)} could not be parsed as JSON`);
   }
   const root = join(scratchRoot(), label);
   const stored = incrementalFileFor(dir);
@@ -2454,7 +2455,7 @@ function applyTs7BypassIfNeeded(cfgPath: string | undefined, cwd: string): strin
   try {
     cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
   } catch (err) {
-    degradeExit(`${incompatibility}, and ${machinePath(cfgPath!)} could not be read to patch around it (${(err as Error).message.slice(0, 200)})`);
+    degradeExit(`${incompatibility}, and ${machinePath(cfgPath!)} could not be read to patch around it (${err instanceof SyntaxError ? "not valid JSON" : (err as Error).message.slice(0, 200)})`);
   }
   const bypassDir = mkdtempSync(temporaryPrefix("harvey-stryker-ts7-bypass-"));
   const bypassPath = join(bypassDir, "stryker.ts7-bypass.config.json");
