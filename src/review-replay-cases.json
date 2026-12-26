@@ -4,6 +4,11 @@
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [
     {
+      "issue": 3724,
+      "reason": "MEASURED 2026-12-25 by a probe of the two path rules on made-up spellings: GitLab #3724 (Introduced-by: PR #280, Should-have-caught: defect-review) is a list of spellings of a user directory that the replay-case privacy rule has not counted since it was added. No case or output was shown to hold one. A replay case with its intent and anchor belongs to the change that fixes #3724.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 3724 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
       "issue": 3515,
       "reason": "MEASURED 2026-12-24 at function level: GitLab #3515 (Introduced-by: PR #119, Should-have-caught: defect-review) is the walkers' share of the shape GitLab #3489 records for the schema sources: a name printed percent-encoded, which hides a credential's shape from every later redactor. The issue reaches it with a file the client itself named after a credential, and it was not rendered through a report. A replay case with its intent and anchor belongs to the change that fixes #3515.",
       "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 3515 && c.kind === \"positive\") ? 0 : 1)'"
