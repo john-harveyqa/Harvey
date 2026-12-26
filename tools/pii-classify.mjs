@@ -62,7 +62,7 @@ import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection
 import { loadProtectionCatalog, protectionScopeClass, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
 import { loadProtectionEvidence } from "../src/pii-protection-review-evidence.js";
 import { parsePrismaSchema } from "../src/prisma-schema-parse.js";
-import { environmentCredentialValues, redactSecrets } from "../src/secret-redact.js";
+import { environmentCredentialValues, hideDottedPasswdThrough, redactSecrets } from "../src/secret-redact.js";
 import { isCliEntryPoint } from "../src/cli-entry-point.js";
 
 const RULES = [
@@ -1311,8 +1311,10 @@ async function columnsFromPrismaSchema(schemaPath) {
     // its paths made relative before the cut to 240 characters, so a window that starts inside a credential or a path
     // keeps none of it. terminal-text is loaded here, on the failure path only: its module setup reads the temp
     // directory, and the environment census holds this tool's import-time code to inert data.
-    const { childOutputExcerpt, stripTerminalControls } = await import("../src/terminal-text.js");
-    const tail = childOutputExcerpt(redactSecrets(stripTerminalControls(failure.stderr), environmentCredentialValues(process.env)), 240, prismaProjectRoot(schemaPath));
+    const { childOutputExcerpt, childOutputText, stripTerminalControls } = await import("../src/terminal-text.js");
+    // GitLab #2100: the audit redacts this line again, so that second pass runs here too, before a dotted key's value is hidden.
+    const held = environmentCredentialValues(process.env);
+    const tail = hideDottedPasswdThrough(() => childOutputText(redactSecrets(stripTerminalControls(failure.stderr), held), prismaProjectRoot(schemaPath)), (text) => childOutputExcerpt(text, 240), (text) => redactSecrets(text, held));
     console.error(`${DATA_MAP_SOURCE_PREFIX}the data map for ${basename(schemaPath)} was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: ${tail ? `${failure.how}: ${tail}` : failure.how}. That CLI runs with an allowlisted environment (GitLab #2391) from a folder Harvey made, so it reads no prisma.config.ts or .env of the project; the schema diff connects to nothing and needs no database URL or other credential, so do not pass one: what the CLI reads can reach this report. A setting that is not a credential, such as an engine path, can be passed by naming it in HARVEY_CLIENT_ENV_PASSTHROUGH. ${failure.sandboxed ? "It also runs under the client-code sandbox (GitLab #2523): it reads the project folder (not its .git folder or .env files), the Prisma packages and the toolchain, writes only its own run folder and has no network." : ""}`.trimEnd());
   }
   return { columns: parsePrismaSchema(readFileInside(root, schemaPath)), unknownType: [] };
@@ -1479,7 +1481,8 @@ function assessmentFailureLines(error) {
   const frame = frames.find((m) => basename(m[2]) === ownFile) ?? frames.find((m) => !m[2].startsWith("node:"));
   const fn = frame?.[1];
   const where = frame ? `${fn} ${basename(frame[2]).replace(/[?#].*$/, "")}:${frame[3]}` : undefined;
-  const full = redactSecrets(`${message}${where ? ` (at ${where})` : ""}`).replace(/\s+/g, " ");
+  // GitLab #2100: the audit redacts this line again (see the data-map line above).
+  const full = hideDottedPasswdThrough(() => redactSecrets(`${message}${where ? ` (at ${where})` : ""}`), (text) => text.replace(/\s+/g, " "), (text) => redactSecrets(text));
   // A session TLS refusal (GitLab #2344) carries its cause as `errorCode`.
   const code = error instanceof Error ? (error.code ?? error.errorCode ?? error.name) : "Error";
   const file = typeof error?.path === "string" ? basename(error.path) : undefined;
