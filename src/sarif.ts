@@ -27,6 +27,8 @@
 // way to export without one is to state IN THE OUTPUT why there isn't one (`coverageAbsent`),
 // which becomes its own warning notification. There is no silent path.
 
+import { WITHHELD_META_TEXT, WITHHELD_PATH, withholdReportMachinePaths } from "./machine-paths.js";
+import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createReadinessDisclosureV1, validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
 import { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, resolveReadinessBuiltBundleSourceV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
@@ -336,6 +338,9 @@ const OCCURRENCE_KEY = `harveyOccurrence/v${FINDING_IDENTITY_VERSION}`;
 /** One result whose fingerprints differ between the superseded identity version and the current one. */
 type IdentityChange = { location: string } & Record<string, string>;
 
+/** GitLab #3536: what the export prints, under the report's machine-path policy; `baseUri` is the audited tree. */
+const forClient = <T>(value: T, opts: Pick<SarifOptions, "baseUri">): T => withholdReportMachinePaths(value, { treeRoots: opts.baseUri ? [opts.baseUri, resolve(opts.baseUri)] : [] }).document;
+
 function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" | "caseSensitive">) {
   const rules = new Map<string, SarifRule>();
   const nonFileLocations: string[] = [];
@@ -343,19 +348,23 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
   const supersededOccurrences = new Map<string, number>();
   const identityChanges: IdentityChange[] = [];
 
-  const results = prepareFindings(findings).map((f) => {
+  // Fingerprints are computed from the finding as held; everything printed comes from the client copy `f`.
+  const prepared = prepareFindings(findings);
+  const printed = forClient({ findings: prepared }, opts).findings;
+  const results = prepared.map((held, index) => {
+    const f = printed[index]!;
     const notAssessed = notAssessedCwe(f);
     const presentation = coveragePresentation(f.coverageClass);
     const ruleId = notAssessed ? `${ruleIdOf(f)}${presentation.sarif.ruleSuffix}` : ruleIdOf(f);
     const asserted = assertsFinding(f);
     // SARIF 2.1.0 §3.27.9–10 requires level=none for review/informational results.
     const level: SarifLevel = asserted ? LEVEL[f.severity] : "none";
-    const semantic = semanticFindingIdentity(f, { root: opts.baseUri, caseSensitive: opts.caseSensitive });
+    const semantic = semanticFindingIdentity(held, { root: opts.baseUri, caseSensitive: opts.caseSensitive });
     const occurrence = (occurrences.get(semantic) ?? 0) + 1;
     occurrences.set(semantic, occurrence);
     // GitLab #1471: what version 2 printed for this result, so a consumer holding version-2 fingerprints can carry them over.
     // Computed for every result: a location with no backslash can resolve through a link to a name that holds one.
-    const superseded = semanticFindingIdentity(f, { root: opts.baseUri, caseSensitive: opts.caseSensitive, identityVersion: 2 });
+    const superseded = semanticFindingIdentity(held, { root: opts.baseUri, caseSensitive: opts.caseSensitive, identityVersion: 2 });
     const supersededOccurrence = (supersededOccurrences.get(superseded) ?? 0) + 1;
     supersededOccurrences.set(superseded, supersededOccurrence);
     if (superseded !== semantic || supersededOccurrence !== occurrence) {
@@ -399,7 +408,8 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
       rule.defaultConfiguration.level = level;
     }
 
-    const parsed = parseLocation(f.location);
+    // A withheld location names no file a reader could open, so the result carries none.
+    const parsed = f.location.includes(WITHHELD_PATH) || f.location.includes(WITHHELD_META_TEXT) ? null : parseLocation(f.location);
     if (!parsed) nonFileLocations.push(f.location);
     // A backslash is a literal filename byte under the target-path identity contract (GitLab #1373);
     // rewriting it to "/" would alias `src/a\b.ts` onto `src/a/b.ts`. encodeURIComponent keeps it.
@@ -518,7 +528,7 @@ export function reconcileBuiltBundleSarif(
     results[findingIndex] = { ...result, properties: { ...result.properties, harveyBuiltBundleCandidate: association } };
   }
   if (!isDeepStrictEqual(run.results, jsonValue(results))) errors.push("built bundle: actual normal finding results changed, missing or duplicated");
-  const prepared = prepareFindings(findings);
+  const prepared = forClient({ findings: prepareFindings(findings) }, opts).findings;
   for (const { findingIndex } of associations) {
     const finding = prepared[findingIndex]!;
     const result = record(Array.isArray(run.results) ? run.results[findingIndex] : undefined);
@@ -547,7 +557,8 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
   }
 
   const readiness = validateReadinessDeliveryV1(opts.readiness === undefined ? createReadinessDisclosureV1("readiness-field-absent") : opts.readiness);
-  const notifications = [...coverageNotifications(coverage), ...readinessNotifications(readiness), ...builtBundleNotifications(builtBundle.delivery)];
+  const sections = forClient({ coverage, auditContext: opts.auditContext, baseline: opts.baseline, conservation: opts.conservation, readinessDiff: opts.readinessDiff === undefined ? undefined : validateReadinessDiffV1(opts.readinessDiff, readiness) }, opts);
+  const notifications = [...coverageNotifications(sections.coverage), ...readinessNotifications(readiness), ...builtBundleNotifications(builtBundle.delivery)];
   if (nonFileLocations.length > 0) {
     notifications.push({
       descriptor: { id: "harvey/location/non-file" },
@@ -580,13 +591,13 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
       }],
       results,
       properties: {
-        ...("coverage" in coverage ? { harveyCoverage: coverage.coverage } : { harveyCoverageAbsent: coverage.coverageAbsent }),
+        ...("coverage" in sections.coverage ? { harveyCoverage: sections.coverage.coverage } : { harveyCoverageAbsent: sections.coverage.coverageAbsent }),
         harveyPopulations: populationSummary(findings),
         harveyReadiness: readiness,
         harveyBuiltBundle: builtBundle.delivery,
         harveyBuiltBundleSource: builtBundle.source,
         harveyBuiltBundleConfiguredBounds: configuredBundleBounds(builtBundle, readiness),
-        ...(opts.readinessDiff !== undefined ? { harveyReadinessDiff: validateReadinessDiffV1(opts.readinessDiff, readiness) } : {}),
+        ...(opts.readinessDiff !== undefined ? { harveyReadinessDiff: sections.readinessDiff } : {}),
         harveyIdentitySchema: `semantic-occurrence/v${FINDING_IDENTITY_VERSION}`,
         // GitLab #1471: the map from the version-2 fingerprints to these. A result it does not list has the same values under both.
         harveyIdentityMigrationMap: {
@@ -596,9 +607,9 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
           changed: identityChanges,
         },
         harveyIdentityMigration: "Legacy taxonomy/location fingerprints require explicit reviewed mapping; identity changes are not source regressions or resolutions.",
-        ...(opts.auditContext ? { harveyAuditContext: opts.auditContext } : {}),
-        ...(opts.baseline ? { harveyBaseline: opts.baseline } : {}),
-        ...(opts.conservation ? { harveyConservation: opts.conservation } : {}),
+        ...(sections.auditContext ? { harveyAuditContext: sections.auditContext } : {}),
+        ...(sections.baseline ? { harveyBaseline: sections.baseline } : {}),
+        ...(sections.conservation ? { harveyConservation: sections.conservation } : {}),
       },
     }],
   };

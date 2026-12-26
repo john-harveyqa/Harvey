@@ -6,12 +6,12 @@ import type { CoverageRow, Finding, FindingsDocument, FindingsValidationContext,
 import type { ReadinessBuiltBundleDocumentV1 } from "../src/audit-built-bundle-evidence.js";
 import type { ReadinessDeliveryV1 } from "../src/audit-readiness-delivery.js";
 
-export declare function buildHtml(data: FindingsDocument, validationContext?: FindingsValidationContext, options?: { publicSample?: boolean }): string;
+export declare function buildHtml(data: FindingsDocument, validationContext?: FindingsValidationContext, options?: { publicSample?: boolean; treeRoots?: readonly string[] }): string;
 export declare function admitStoredReport(raw: unknown): Promise<{ ok: boolean; errors: string[]; document: unknown; changed: number; notice?: string; data?: FindingsDocument }>;
-export declare function renderReport(data: FindingsDocument, options?: { htmlPath?: string; pdfPath?: string; screenshotPath?: string; validationContext?: FindingsValidationContext; publicSample?: boolean }): Promise<void>;
+export declare function renderReport(data: FindingsDocument, options?: { htmlPath?: string; pdfPath?: string; screenshotPath?: string; validationContext?: FindingsValidationContext; publicSample?: boolean; treeRoots?: readonly string[] }): Promise<void>;
 /** `footer` is HTML: escape it before passing it, as footerLabel does. */
 export declare function printHtml(html: string, options: { pdfPath?: string; screenshotPath?: string; footer: string }): Promise<void>;
-export declare function reconcileBuiltBundleFindingsHtml(original: ReadinessBuiltBundleDocumentV1, readiness: ReadinessDeliveryV1 | undefined, findings: Finding[], html: string): { ok: boolean; errors: string[] };
+export declare function reconcileBuiltBundleFindingsHtml(original: ReadinessBuiltBundleDocumentV1, readiness: ReadinessDeliveryV1 | undefined, findings: Finding[], html: string, options?: { treeRoots?: readonly string[] }): { ok: boolean; errors: string[] };
 export declare function conservationSection(ledger: FindingsDocument["conservation"], options?: { publicSample?: boolean }): string;
 export declare function healthGauge(v: number): string;
 export declare function severityDonut(counts: Record<string, number>): string;

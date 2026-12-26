@@ -4,6 +4,7 @@
 // silent omission is worse than a wrong status). It carries the merge-order advisory (§4) alongside, so
 // the client gets finding id → status → PR link → verification → recommended merge order in one place.
 
+import { withholdReportMachinePaths } from "../machine-paths.js";
 import type { HANDOFF_STATUSES, Severity } from "../findings.js";
 import { emitMergeOrder, scheduleFixes, type MergeOrder, type ScheduleNode } from "./schedule.js";
 
@@ -49,6 +50,7 @@ interface HandoffInputs {
   baselineCommit: string;
   outcomes: FixOutcomeSummary[]; // every approved finding, each already resolved to a status
   notApproved?: string[]; // findings present but not client-approved — listed for transparency
+  targetDir?: string; // the audited tree: a path inside it is written from its root
 }
 
 export function assembleHandoff(input: HandoffInputs): FixHandoff {
@@ -69,5 +71,7 @@ export function assembleHandoff(input: HandoffInputs): FixHandoff {
   for (const id of input.notApproved ?? []) {
     rows.push({ findingId: id, status: "not-approved", reason: "present in findings but not client-approved for this engagement" });
   }
-  return { client: input.client, baselineCommit: input.baselineCommit, rows, mergeOrder };
+  const fixHandoff: FixHandoff = { client: input.client, baselineCommit: input.baselineCommit, rows, mergeOrder };
+  // GitLab #3536: the handoff is the client's document, so it takes the report's machine-path policy.
+  return withholdReportMachinePaths({ fixHandoff }, { treeRoots: input.targetDir ? [input.targetDir] : [] }).document.fixHandoff;
 }

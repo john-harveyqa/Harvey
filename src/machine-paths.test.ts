@@ -8,7 +8,7 @@ import { applyBaseline } from "./audit-diff.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import type { FindingsDocument, ReportMeta } from "./findings.js";
 import { buildInvestorSummaryHtml } from "./investor-summary.js";
-import { namesMachinePath, WITHHELD_META_TEXT, withheldNotice, withholdMetaMachinePaths } from "./machine-paths.js";
+import { namesMachinePath, WITHHELD_META_TEXT, withheldNotice, withholdReportMachinePaths } from "./machine-paths.js";
 import { buildHtml } from "../report-template/render.mjs";
 import { footerLabel } from "../report-template/sections.mjs";
 
@@ -90,15 +90,15 @@ describe("a machine path in document metadata does not reach a client document",
   });
 
   it("names each withheld field, and a field nobody declared is read too", () => {
-    const { document, withheld } = withholdMetaMachinePaths({ meta: { headline: PATH, later: { note: [`see ${PATH}`] }, client: "Acme" } });
+    const { document, withheld } = withholdReportMachinePaths({ meta: { headline: PATH, later: { note: [`see ${PATH}`] }, client: "Acme" } });
     expect(withheld).toEqual(["meta.headline", "meta.later.note.0"]);
     expect(document.meta).toEqual({ headline: WITHHELD_META_TEXT, later: { note: [WITHHELD_META_TEXT] }, client: "Acme" });
   });
 
   it("leaves a document with no machine path as the same object", () => {
-    for (const document of [dryRun(), investorSample()]) expect(withholdMetaMachinePaths(document)).toEqual({ document, withheld: [] });
+    for (const document of [dryRun(), investorSample()]) expect(withholdReportMachinePaths(document)).toEqual({ document, withheld: [] });
     const unchanged = dryRun();
-    expect(withholdMetaMachinePaths(unchanged).document).toBe(unchanged);
+    expect(withholdReportMachinePaths(unchanged).document).toBe(unchanged);
   });
 
   it.each(["/etc/harvey/engagement.env", "kept in /var/lib/audit", "/usr/local/audit", "C:\\Users\\operator\\report", "file:///home/operator/x", "~operator/engagements", "%2FUsers%2Foperator", "(/tmp/harvey-x/target)", "PATH=/opt/a:/home/b", "/System/Volumes/Data/Users/operator", "\\\\server\\share\\x",
@@ -127,7 +127,7 @@ describe("a machine path in document metadata does not reach a client document",
   });
 
   it("keeps what a withheld scope limitation is about", () => {
-    const { document, withheld } = withholdMetaMachinePaths({ auditContext: { limitations: [`M4 (.): spawn ${PATH}`, `Source configuration tsconfig.json is unresolved: ${PATH}`] } });
+    const { document, withheld } = withholdReportMachinePaths({ auditContext: { limitations: [`M4 (.): spawn ${PATH}`, `Source configuration tsconfig.json is unresolved: ${PATH}`] } });
     expect(document.auditContext.limitations).toEqual([`M4 (.): ${WITHHELD_META_TEXT}`, `Source configuration tsconfig.json is unresolved: ${WITHHELD_META_TEXT}`]);
     expect(withheldNotice(withheld)).toContain("The run wrote the auditContext text");
     expect(withheldNotice(["meta.headline"])).not.toContain("auditContext text");
