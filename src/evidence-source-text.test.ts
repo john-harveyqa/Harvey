@@ -14,9 +14,10 @@
 // one is examined without an edit here. They are followed in a second program over all of src, apart from the first:
 // put in the first, their calls would join the trails of the parameters every src/scan producer shares. Each is the
 // only producer of its own analysis, so a parameter of its functions is followed to every call site and a helper in
-// any other file call by call; one analysis over all of them joins their trails and runs out of memory. There a read
-// of a finding's own text field (`f.evidence`) ends the trail: every module that writes one is a producer, here or
-// in the first program, so that text is judged where it is written and not again at each later reader. A finding
+// any other file call by call; one analysis over all of them joins their trails and runs out of memory. There a
+// finding, an array of them and a read of a finding's own text field (`f.evidence`) end the trail: every module that
+// writes one is a producer, here or in the first program, so that text is judged where it is written and not again at
+// each later reader. A finding
 // parsed back from a file (`JSON.parse(text) as Finding[]`) has no such write, and its text gives no row. A finding
 // such a module gets by handing file text to a parameter of a function under src/scan or src/detectors is written
 // there, not in the module, so the second program has no sink for it, and the first sees the call only when it loads
@@ -245,7 +246,8 @@ function holdsString(checker: ts.TypeChecker, type: ts.Type): boolean {
 }
 
 /** mechanicalFinding, the Finding type, and the text fields of Finding and of mechanicalFinding's input. */
-function findingFields(program: ts.Program): { builder: ts.FunctionDeclaration; finding: ts.Type; names: Set<string>; declarations: Set<ts.Node> } {
+interface FindingFields { builder: ts.FunctionDeclaration; finding: ts.Type; names: Set<string>; declarations: Set<ts.Node> }
+function findingFields(program: ts.Program): FindingFields {
   const checker = program.getTypeChecker();
   const builder = program.getSourceFile(COMMON_FILE)?.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === "mechanicalFinding");
   if (!builder?.parameters[0]) throw new Error("mechanicalFinding was not found in src/scan/common.ts");
@@ -343,9 +345,9 @@ function writeIndex(program: ts.Program, files: readonly ts.SourceFile[]): Write
   return index;
 }
 
-/** Follows the sinks of `producerRoots`, file by file on request, in a program that holds at least them. A read of a
- * property declared in `endedAt` ends its trail. */
-function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, string> = new Map(), by: "source" | "sink" = "source", program: ts.Program = programOver(producerRoots, overlay), endedAt: ReadonlySet<ts.Node> = new Set()): Analysis {
+/** Follows the sinks of `producerRoots`, file by file on request, in a program that holds at least them. With
+ * `judgedAtWrite`, a finding and a read of one of its text fields end the trail (PRODUCERS ELSEWHERE, above). */
+function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, string> = new Map(), by: "source" | "sink" = "source", program: ts.Program = programOver(producerRoots, overlay), judgedAtWrite?: FindingFields): Analysis {
   const checker = program.getTypeChecker();
   const producers = new Set(producerRoots);
   const firstPartyFile = (fileName: string): boolean => (fileName.startsWith(SRC) || overlay.has(fileName)) && !fileName.endsWith(".d.ts");
@@ -360,6 +362,11 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
     return name !== undefined && IDENTIFIER_LIKE.has(name);
   });
   const textless = (type: ts.Type): boolean => !opaque(type) && (type.isUnion() ? type.types : [type]).every((part) => (part.flags & TEXTLESS) !== 0 || part.symbol?.name === "RegExp" || isNode(part));
+  // A finding, or an array of them.
+  const holdsFindings = (type: ts.Type): boolean => judgedAtWrite !== undefined && (type.isUnion() ? type.types : [type]).every((part) => {
+    const element = checker.isArrayType(part) ? checker.getTypeArguments(part as ts.TypeReference)[0]! : part;
+    return element === judgedAtWrite.finding || (part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0;
+  });
   const stringy = (type: ts.Type): boolean => holdsString(checker, type);
   const declaredIn = (symbol: ts.Symbol | undefined, test: (fileName: string) => boolean): boolean => (symbol?.declarations ?? []).some((d) => test(d.getSourceFile().fileName.split(sep).join("/")));
   // The receiver a member is read from, as typed and as written under any casts: source text when either
@@ -596,7 +603,7 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
   // Every write to a declared property, wherever it is: a write inside a helper is reached without a
   // call that binds the helper, so it is escaped, bound to the calls the object read at `receiver` came from.
   const propertyDeps = (declaration: ts.Declaration, receiver?: ts.Node): Key[] => {
-    if (!firstParty(declaration) || endedAt.has(declaration)) return [];
+    if (!firstParty(declaration) || judgedAtWrite?.declarations.has(declaration)) return [];
     const out: ts.Node[] = [];
     if (ts.isPropertyAssignment(declaration)) out.push(declaration.initializer);
     if (ts.isShorthandPropertyAssignment(declaration)) out.push(declaration.name);
@@ -618,7 +625,7 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
   const declaredWrites = (declarations: readonly ts.Declaration[], receiver?: ts.Node): { deps: Key[]; unwritten: boolean } => {
     const deps: Key[] = [];
     let unwritten = false;
-    for (const declaration of declarations.filter((d) => firstParty(d) && !endedAt.has(d))) {
+    for (const declaration of declarations.filter((d) => firstParty(d) && !judgedAtWrite?.declarations.has(d))) {
       const writes = propertyDeps(declaration, receiver);
       if (writes.length === 0 || receiversNow) unwritten = true;
       deps.push(...writes);
@@ -680,7 +687,7 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
       // text into every entry name (the strict walk keeps the old reading).
       if (!strictNow && read && DIRECTORY_LISTING.has(read.name) && declaredIn(read, (f) => f.includes("/@types/node/"))) return NONE;
     }
-    if (textless(checker.getTypeAtLocation(node))) return NONE;
+    if (textless(checker.getTypeAtLocation(node)) || holdsFindings(checker.getTypeAtLocation(node))) return NONE;
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node) || ts.isAwaitExpression(node) || ts.isTypeAssertionExpression(node) || ts.isSpreadElement(node)) return from(node.expression);
     if (ts.isTemplateExpression(node)) return from(...node.templateSpans.map((span) => span.expression));
     if (ts.isTaggedTemplateExpression(node)) return from(node.template);
@@ -1091,7 +1098,7 @@ const OUTSIDE_PLANTS: Record<string, string> = {
   "leaks-return": `export const f = (path: string): Finding[] => [{ ...rest, evidence: readFileSync(path, "utf8") }];`,
   "leaks-untyped": `export function f(path: string) { const row = { ...rest, evidence: readFileSync(path, "utf8") }; return [row]; }`,
   "leaks-assignment": `export function f(path: string, row: Finding) { row.evidence = readFileSync(path, "utf8"); return row; }`,
-  "clean-reread": `export const f = (rows: Finding[]) => mechanicalFinding({ ...fixed, evidence: rows.map((row) => row.evidence).join(", ") });`,
+  "clean-reread": `export const f = (rows: Finding[]) => mechanicalFinding({ ...fixed, evidence: rows.map((row) => row.evidence + JSON.stringify(row)).join(", ") });`,
   "clean-fixed": `export const f = () => mechanicalFinding({ ...fixed, evidence: "nothing was read" });`,
   "other-note": `export const f = (path: string) => ({ note: readFileSync(path, "utf8") });`,
 };
@@ -1109,7 +1116,7 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     const population = findingBuilders(program, [...overlay.keys()]);
     const plantNames = (files: Iterable<string>): string[] => [...files].map((file) => file.replace(/^.*[\\/]/, "").replace(/\.ts$/, "")).sort();
     const leaking = population.filter((file) => {
-      const analysis = analyse([file], overlay, "sink", program, findingFields(program).declarations);
+      const analysis = analyse([file], overlay, "sink", program, findingFields(program));
       analysis.visit([file]);
       return analysis.rows().size > 0;
     });
@@ -1261,7 +1268,7 @@ describe("source text in the finding text of producers outside src/detectors and
     tree = undefined;
     program ??= programOver(files, new Map());
     const file = join(ROOT, path);
-    const analysis = analyse([file], new Map(), "source", program, findingFields(program).declarations);
+    const analysis = analyse([file], new Map(), "source", program, findingFields(program));
     analysis.visit([file]);
     const listed = listedRowsWhere((row) => row.startsWith(`${path}#`));
     const listedRows = new Set(Object.values(listed).flat());
