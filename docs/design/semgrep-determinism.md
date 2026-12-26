@@ -109,10 +109,7 @@ rules, config and ownership hashes, argv, topology, component boundaries, and me
 exact and cache/readiness-significant. `time.fixpoint_timeouts` rows are not semantic equality rows:
 retained identical-input runs moved their message summaries and row populations without moving any
 of those strict fields. A non-empty timeout population instead deterministically marks the owning
-family's complete loaded taint-rule subset **NotAssessed**. In the shared command that `runSemgrep`
-uses for single-execution families, a timeout on an owner-executable file with a shebang line, or on
-a path no resolved family lists, goes to every family that loaded a taint rule, and a family whose
-file list is unresolved takes every timeout (GitLab #3697). Harvey derives that candidate subset
+family's complete loaded taint-rule subset **NotAssessed**. Harvey derives that candidate subset
 from the pinned rule objects and actual loaded-rule receipt; it never attributes coverage from the
 volatile message's count or first-rule summary. If paired attempts disagree on whether that family
 is NotAssessed, the pair fails closed.
@@ -130,9 +127,9 @@ Fixpoint telemetry is no longer folded into `SEM-ERR-00`; that finding reports t
 `errors[]` and `paths.skipped` populations. Each affected family instead emits one stable repo-wide
 `SEM-TAINT-NA-<family>` coverage finding whose taxonomy is explicitly `not assessed`. It names the
 family, exact loaded candidate taint-rule IDs, and examined scope (stated as not established for a
-single-execution family of that shared command whose own file list is incomplete or empty), and
-explains that emitted findings remain valid while the absence of additional taint matches is not clearance. This is disclosure,
-not suppression: ordinary findings are preserved and each NotAssessed row is produced and delivered
+single-execution family of the shared `runSemgrep` command whose own file list is incomplete or
+empty), and explains that emitted findings remain valid while the absence of additional taint matches
+is not clearance. This is disclosure, not suppression: ordinary findings are preserved and each NotAssessed row is produced and delivered
 through the conservation ledger.
 
 The successful execution-plan and family-cache schema is 8; diagnostic evidence is schema 4 and the
