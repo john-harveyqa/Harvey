@@ -969,10 +969,11 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
  * scan's copy holds nothing under `node_modules`, so it asks the target which manifests it has to carry across.
  */
 export function linkedWorkspaceMembers(repoRoot: string, budget: WorkBudget): { path: string; dir: string }[] {
-  const { linked, inventory, searchGaps } = discoverWorkspaceRecords(repoRoot, budget);
-  const unexpanded = inventory.observations.some((row) => row.kind === "invalid-glob" && UNEXPANDED_REASONS.has(row.reason));
-  if (budget.work <= 0 || unexpanded || searchGaps?.stopped !== undefined) budget.incomplete = true;
-  return linked;
+  const found = discoverWorkspaceRecords(repoRoot, budget);
+  const unexpanded = found.inventory.observations.some((row) => row.kind === "invalid-glob" && UNEXPANDED_REASONS.has(row.reason));
+  if (budget.work <= 0 || unexpanded || found.searchGaps?.stopped !== undefined) budget.incomplete = true;
+  // Returned as a property of the call's result: the finding-text guard follows a value by its write.
+  return found.linked;
 }
 
 export function discoverWorkspaceInventory(repoRoot: string): WorkspaceInventoryV1 {
