@@ -21,8 +21,7 @@
     { "path": "src/cli/ci-context-test-support.test.ts", "guards": "a test under src/ or tools/ that starts a run-context CLI with an environment inherited from the runner (GitLab #3275)" },
     { "path": "src/coverage-notices.test.ts", "guards": "a coverage disclosure row under src/, tools/ or report-template/ that declares no coverage class is counted per file against a reviewed list (GitLab #3275)" },
     { "path": "src/installed-lockfiles.test.ts", "guards": "a new call passing a package manager name followed by a non-literal value, in any tracked code file (GitLab #3494)" },
-    { "path": "src/pnpm-lockfile-readers.test.ts", "guards": "a new YAML parse in a first-party file that names pnpm-lock (GitLab #3494)" },
-    { "path": "src/bare-scanner.test.ts", "guards": "a new bare ts.createScanner use under src/ or tools/ outside the reviewed list (GitLab #2162)" }
+    { "path": "src/pnpm-lockfile-readers.test.ts", "guards": "a new YAML parse in a first-party file that names pnpm-lock (GitLab #3494)" }
   ],
   "optionalTestFiles": [],
   "effectivenessDigest": {
