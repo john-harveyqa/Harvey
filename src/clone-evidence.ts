@@ -2593,8 +2593,8 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       const id = copy[t + 4]!, cut = (copy[t]! & LITERAL_PARTIAL) !== 0;
       if (!cut && looked[id] !== 0) return looked[id] === 2;
       const text = file.src.slice(at + copy[t + 2]!, at + copy[t + 3]!);
-      // A string in each of its readings, quote marks off as literalHashes has them; anything else (a comment, a piece of a
-      // template, markup text that starts `can't`) as written and with its escapes read too.
+      // A string in each of its readings, quote marks off as literalHashes has them. A comment, a piece of a template or markup
+      // text with an apostrophe near its start is also taken as written and with its escapes read.
       const texts = [...literalTexts(copy[t]! & KIND, text), ...(/^[^"'`]{0,4}["'`][^]*["'`]#*$/.test(text) ? [] : [text.toLowerCase(), decodeEscapes(text).toLowerCase()])];
       const found = [...new Set(texts)].some(holds);
       if (!cut) looked[id] = found ? 2 : 1;
