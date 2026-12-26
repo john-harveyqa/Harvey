@@ -234,7 +234,9 @@ function buildReducedReport(): { report: VitalsReport; qualifying: number; unrea
   } catch (err) {
     // GitLab #2494: git echoes a client's configuration value in its refusal, so its text is quoted only as the redacted summary every git probe uses.
     const reason = gitRefusalSummary(gitProbeRefusal(err) ?? "git is missing, or the target is not a git repository", targetDir);
-    console.error(`✗ M3 reduced tier: vitals plugin unavailable AND \`git log\` failed in ${targetDir} (not a git checkout, or git missing): ${reason}`);
+    // GitLab #3114: a launcher refusal (the repository git finds is not the target's own) ran no `git log`, and says so.
+    const what = reason.startsWith("client-git: ") ? `the target's git history was not read in ${targetDir}` : `\`git log\` failed in ${targetDir} (not a git checkout, or git missing)`;
+    console.error(`✗ M3 reduced tier: vitals plugin unavailable AND ${what}: ${reason}`);
     console.error(`  M3 cannot produce a hotspot ranking with neither vitals nor git history. Install the vitals plugin, or run against a git checkout.`);
     process.exit(1);
   }

@@ -79,7 +79,8 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 
 async function gitCommonDir(dir: string): Promise<string> {
-  const out = await git(dir, ["rev-parse", "--git-common-dir"]);
+  // GitLab #3114: which repository holds a folder is asked of whatever repository does, Harvey's own included; no history is read.
+  const out = (await runClientGitAsync(dir, ["rev-parse", "--git-common-dir"], { repository: "work-tree-inventory" })).trim();
   return realpathSync.native(isAbsolute(out) ? out : join(dir, out));
 }
 

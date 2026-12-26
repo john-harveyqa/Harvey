@@ -23,6 +23,9 @@
 //        configuration (with its includes, read in the same repository context the command runs in, by `git config`,
 //        which runs none of them) names: an empty filter, diff or merge command, a disabled hook, a refused protocol;
 //      - is refused when the client's core.worktree moves the working tree away from the checkout;
+//      - in a client checkout, is refused unless the repository git resolves is the audited folder's own (GitLab #3114,
+//        ownRepositoryRefusal): its top level is the folder, and its git directory, common directory, object store and
+//        every alternate object store lie inside it, or inside the one repository the operator named as reviewed;
 //      - runs only a reviewed subcommand, with the flags that keep a diff from an external diff or textconv and
 //        diff-index out of submodules;
 //      - gets an environment built here, never the parent's, so no HARVEY_* or engagement variable and no GIT_DIR,
@@ -37,6 +40,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
+import { statSafe } from "./fs-walk.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
 import { stripTerminalControls } from "./terminal-controls.js";
 
@@ -505,10 +509,101 @@ function reviewedArgv(root: string, args: readonly string[], reads: Readonly<Rec
 }
 
 /** Everything a command needs before it starts: the refusals, then its argv and environment. Runs nothing it reads. */
-function prepare(repo: string, args: readonly string[]): { argv: string[]; env: Record<string, string> } {
+function prepare(repo: string, args: readonly string[], repository?: ClientGitOptions["repository"]): { argv: string[]; env: Record<string, string> } {
   const root = resolve(repo);
   const argv = reviewedArgv(root, args);
-  return { argv, env: repositoryEnv(root) };
+  if (repository === "work-tree-inventory" && !INVENTORY_READS.includes(args.join(" ").replace(/^ls-files( .*)?$/, "ls-files"))) throw new Error(`client-git: \`${args.slice(0, 2).join(" ")}\` is not a work-tree inventory read (the \`repository\` option): only ${INVENTORY_READS.join(", ")} run in a repository that is not the audited folder's own, so that no commit of it is read`);
+  const env = repositoryEnv(root);
+  if (repository !== "work-tree-inventory") {
+    const refused = ownRepositoryRefusal(root, env);
+    if (refused) throw Object.assign(new Error(refused.reason), { ownRepository: refused.kind });
+  }
+  return { argv, env };
+}
+
+/**
+ * GitLab #3114: the commands a caller may run in whatever repository holds the folder (`repository:
+ * "work-tree-inventory"`): where the repository is, and which files its index lists. None names a commit, so no
+ * history and no commit id is read from a repository that is not the audited folder's own.
+ */
+const INVENTORY_READS: readonly string[] = ["rev-parse --is-inside-work-tree", "rev-parse --show-toplevel", "rev-parse --git-common-dir", "ls-files"];
+
+/** The operator names here the one repository, by its top level, that a run may read although the audited folder does not hold it: the repository above a sub-folder target, or the main repository of a linked worktree. */
+const REVIEWED_REPOSITORY_VARIABLE = "HARVEY_REVIEWED_REPOSITORY";
+
+const sameDirectory = (a: string, b: string): boolean => {
+  if (real(a) === real(b)) return true;
+  // By device and inode as well (the rule of gitRepoRootStatus): git prints the case it recorded on a case-insensitive disk.
+  const [x, y] = [statSafe(a), statSafe(b)];
+  return x !== undefined && y !== undefined && x.dev === y.dev && x.ino === y.ino;
+};
+
+/** Whether an object store, and every alternate store it names in turn, lies inside one of `roots`. An entry that is not there is no store and is passed over, as git does. */
+function objectStoresInside(objects: string, roots: readonly string[], seen = new Set<string>()): boolean {
+  const store = real(objects);
+  if (seen.has(store)) return true;
+  seen.add(store);
+  if (seen.size > 64 || !roots.some((root) => within(store, root))) return false;
+  let listed: string;
+  try {
+    listed = readFileSync(join(store, "info", "alternates"), "utf8");
+  } catch {
+    return true;
+  }
+  return listed.split("\n").filter((line) => line !== "" && !line.startsWith("#"))
+    .every((line) => !existsSync(resolve(store, line)) || objectStoresInside(resolve(store, line), roots, seen));
+}
+
+/**
+ * GitLab #3114: why the repository git resolves from the audited folder `root` is not that folder's own, or undefined
+ * when it is. `git -C <folder>` reads whatever repository it finds: one above the folder, one a `.git` file or link
+ * points at, the main repository of a linked worktree, or objects borrowed through an alternates file. Its history is
+ * then another repository's, and a report built on it states that repository's commits, paths and authors as the
+ * client's. So before a command runs:
+ *   - the repository's top level is the folder (`enclosing` when it is above it);
+ *   - its git directory, its common directory (a worktree's `commondir`), its object store and every alternate store
+ *     that store names lie inside the folder (`redirected` otherwise).
+ * The one exception is a repository the operator names by its top level in REVIEWED_REPOSITORY_VARIABLE: it may be the
+ * top level, and may hold those directories. The parent's GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_OBJECT_DIRECTORY
+ * and GIT_ALTERNATE_OBJECT_DIRECTORIES never reach a child (gitEnv builds its environment), and a moved core.worktree is
+ * refused in repositoryEnv. A repository this process cloned borrows the client's objects on purpose and is not judged.
+ * A folder that is no repository at all throws git's own answer, as before. The reasons name no path.
+ */
+function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind: "enclosing" | "redirected"; reason: string } | undefined {
+  const folder = real(root);
+  if (OWN_CLONES.some((clone) => within(folder, clone))) return undefined;
+  let resolved: string;
+  try {
+    resolved = run(["--no-pager", "-C", root, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--is-bare-repository", "--is-inside-git-dir", "--git-path", "objects"], env);
+  } catch (error) {
+    // No repository: the caller's own command says so, under its own name. Any other failure is no answer, and nothing runs.
+    const { status, stderr } = error as { status?: unknown; stderr?: unknown };
+    if (status === 128 && String(stderr ?? "").trimStart().startsWith("fatal: not a git repository")) return undefined;
+    throw error;
+  }
+  const [gitDir = "", commonDir = "", bare, insideGitDir, objects = ""] = resolved.split("\n");
+  if (![gitDir, commonDir, objects].every((path) => isAbsolute(path)) || ![bare, insideGitDir].every((flag) => flag === "true" || flag === "false")) {
+    return { kind: "redirected", reason: "client-git: git did not say where the audited folder's repository is kept, so it was not shown to be the folder's own; Harvey reads no repository it has not placed" };
+  }
+  const named = process.env[REVIEWED_REPOSITORY_VARIABLE];
+  const roots = [folder, ...(named && isAbsolute(named) ? [real(named)] : [])];
+  // No path and no variable name in a reason: it reaches the client deliverable (398-S2-2).
+  const enclosing = { kind: "enclosing", reason: "client-git: the audited folder is inside a git repository that starts above it; Harvey reads no repository above the folder it was given unless the run names that repository as a reviewed input" } as const;
+  if (bare !== "true" && insideGitDir !== "true") {
+    const top = run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env).trim();
+    if (!roots.some((allowed) => sameDirectory(top, allowed))) {
+      if (isAbsolute(top) && within(folder, real(top))) return enclosing;
+      return { kind: "redirected", reason: "client-git: git's working tree for the audited folder is another directory; Harvey reads no repository the delivery only points to" };
+    }
+  } else if (!roots.some((allowed) => within(real(gitDir), allowed)) && within(folder, real(gitDir))) return enclosing;
+  if ([gitDir, commonDir].every((dir) => roots.some((allowed) => within(real(dir), allowed))) && objectStoresInside(objects, roots)) return undefined;
+  return { kind: "redirected", reason: `client-git: the audited folder's git directory, its common directory or an object store it names lies outside the folder (a \`.git\` file or link, a linked worktree's pointer, or an alternates file points at another repository); Harvey reads no repository the delivery only points to, unless the run names it as a reviewed input` };
+}
+
+/** Which kind of ownRepositoryRefusal `error` is, when the launcher threw it: `enclosing` is a folder with no repository of its own. */
+export function ownRepositoryRefusalKind(error: unknown): "enclosing" | "redirected" | undefined {
+  const kind = (error as { ownRepository?: unknown } | null)?.ownRepository;
+  return kind === "enclosing" || kind === "redirected" ? kind : undefined;
 }
 
 /** The environment of a command in the repository at `root`, after the refusals that depend on its git and configuration. Runs nothing it reads. */
@@ -540,6 +635,11 @@ interface ClientGitOptions {
   stderr?: "pipe" | "ignore";
   /** GitLab #2665: "latin1" returns each byte of stdout as one character, so output that is not UTF-8 compares byte for byte. */
   encoding?: "latin1";
+  /**
+   * GitLab #3114: "work-tree-inventory" runs one of INVENTORY_READS (where the repository is, which files its index lists) in whatever repository holds
+   * the folder, without the own-repository check. src/client-git.test.ts lists every caller that passes it.
+   */
+  repository?: "work-tree-inventory";
 }
 
 /**
@@ -548,7 +648,7 @@ interface ClientGitOptions {
  * with a plain Error naming the reason when it refuses. `args` starts with the subcommand.
  */
 export function runClientGit(repo: string, args: readonly string[], options: ClientGitOptions = {}): string {
-  const { argv, env } = prepare(repo, args);
+  const { argv, env } = prepare(repo, args, options.repository);
   return run(argv, env, options);
 }
 
@@ -684,9 +784,9 @@ export function automaticMergeDifference(repo: string, ours: string, theirs: str
  * runClientGit for a caller that must not block on the command itself. It rejects with an Error carrying `code` (the exit
  * status, or the signal's name), `stdout` and `stderr`, or with the spawn error (ENOENT when git is absent).
  */
-export function runClientGitAsync(repo: string, args: readonly string[], options: Pick<ClientGitOptions, "input" | "maxBuffer" | "timeout"> = {}): Promise<string> {
+export function runClientGitAsync(repo: string, args: readonly string[], options: Pick<ClientGitOptions, "input" | "maxBuffer" | "timeout" | "repository"> = {}): Promise<string> {
   return new Promise((done, fail) => {
-    const { argv, env } = prepare(repo, args);
+    const { argv, env } = prepare(repo, args, options.repository);
     // spawn, not execFile, which always opens a stdin pipe: with no input the child gets none (the hosted run of !398
     // crashed ending the stdin of a git that had already exited). With input, a child that exits before reading all of
     // it makes the write fail (EPIPE); that must not end this process, and the child's exit status decides the result.
