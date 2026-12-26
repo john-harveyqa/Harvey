@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -97,6 +97,14 @@ describe("classifyTrace", () => {
     for (const kind of ["probe", "read", "list", "content"] as const) {
       expect(classifyTrace([{ test: "src/a.test.ts", kind, path }, { test: "src/a.test.ts", kind, path: "src/nope.json" }], UNIVERSE, SUITE)["src/a.test.ts"]!.absent).toEqual(["src/nope.json"]);
     }
+  });
+
+  it("the tracer and the selector hold the same rule for what an absent edge may be", () => {
+    const rule = (text: string) => text.slice(text.indexOf("// The absent-edge rule"), text.indexOf("// End of the absent-edge rule."));
+    const selector = rule(readFileSync("src/test-deps.ts", "utf8"));
+    const tracer = rule(readFileSync("tools/test-deps-trace.mjs", "utf8"));
+    expect(selector).toContain("function isAbsentEdge(");
+    expect(selector.replace(/(?<=[\w)]): (?:string|boolean)\b/g, "")).toBe(tracer);
   });
 
   it("ordinary missing paths and globs stay absent edges, and a tracked path keeps its edge whatever its name", () => {

@@ -46,7 +46,7 @@ const GIT_METADATA = new Set([
 // path would otherwise be published. A dropped look leaves no edge, which is what the manifest held before #3248.
 // This block stands in src/test-deps.ts and tools/test-deps-trace.mjs, the same but for the types: the tracer runs in a
 // bare `node` and loads nothing from src/, and the review tooling follows the selector's imports only inside src/.
-// src/test-deps-trace.test.ts compares the two.
+// src/test-deps.test.ts compares the two.
 const ABSENT_MAX_LENGTH = 4096;
 /** Letters, digits and the punctuation of ordinary file names and globs. No whitespace, control character, quote, colon, semicolon, parenthesis, equals sign or backslash. */
 const PATH_TEXT = /^[\p{L}\p{N}_.\-@+~$/[\]{},*?]+$/u;

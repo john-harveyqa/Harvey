@@ -149,15 +149,6 @@ describe("test-deps tracer records a look for an absent path", () => {
     expect(paths.filter((path) => !["main.mjs", "a (b).txt", "cfg/flag.sh"].includes(path))).toEqual([]);
   });
 
-  it("the tracer and the selector hold the same rule for what an absent edge may be", () => {
-    const rule = (file: string) => {
-      const text = readFileSync(join(repo, file), "utf8");
-      return text.slice(text.indexOf("// The absent-edge rule"), text.indexOf("// End of the absent-edge rule."));
-    };
-    expect(rule("src/test-deps.ts")).toContain("function isAbsentEdge(");
-    expect(rule("src/test-deps.ts").replace(/(?<=[\w)]): (?:string|boolean)\b/g, "")).toBe(rule("tools/test-deps-trace.mjs"));
-  });
-
   it("a package that is not installed is not a repository path", () => {
     expect(looksFor('await import("no-such-package").catch(() => {});').filter((path) => path.includes("no-such-package"))).toEqual([]);
   });
