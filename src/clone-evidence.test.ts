@@ -2846,3 +2846,113 @@ describe("(u) a credential file's value inside a longer literal (GitLab #3601)",
     expect(small - none).toBeLessThanOrEqual(11 * 2 * 40_000 + 40 * 1000);
   });
 });
+
+describe("(v) a credential in an assignment-shaped text of a left-out data file (GitLab #3728)", () => {
+  const VALUE = "Zq81madeUpValue";
+  type How = "skipped" | "gitignored";
+  /** quoteClones over one two-file clone per copy (a statement each), beside the left-out files: each preview's text. */
+  const previews = (held: ReadonlyArray<readonly [name: string, text: string, how: How]>, copies: readonly string[]): string[] => {
+    const clones = copies.map((copy, i) => cloneIn("typescript", "ts", copy, [""], [""], undefined, [`c${i}/a.ts`, `c${i}/b.ts`]));
+    const files = new Map([...held.map(([name, text]): [string, string] => [name, text]), ...clones.flatMap((clone) => [...clone.files])]);
+    const readings: CredentialFileReadings = { read: [], unread: [], otherFormat: [], noValue: [], cloneFiles: [] };
+    const quotes = quoteClones(clones.map((clone) => clone.duplicate), reading(files), undefined, held.filter(([, , how]) => how === "skipped").map(([name]) => name), held.filter(([, , how]) => how === "gitignored").map(([name]) => name), undefined, readings);
+    expect(readings.unread).toEqual([]);
+    return quotes.map((quote) => quote!.text!);
+  };
+  const inString = (text: string, i = 0): string => `const one${i} = "${text}";`;
+
+  // Each form is one text to its parser (a list item, a block, a plain scalar, a comment), so the value after the name was looked
+  // for only as that whole text. [the file, its text around the value]
+  const FORMS: Record<string, [name: string, text: (value: string, name?: string) => string]> = {
+    "a Compose environment list item": ["secrets.yml", (value, name = "DB_PASSWORD") => `services:\n  db:\n    environment:\n      - POSTGRES_USER=app\n      - ${name}=${value}\n`],
+    "a quoted Compose environment list item": ["secrets.yaml", (value, name = "DB_PASSWORD") => `services:\n  db:\n    environment:\n      - "${name}=${value}"\n`],
+    "a line of a ConfigMap literal block": ["secrets.yml", (value, name = "DB_PASSWORD") => `kind: ConfigMap\ndata:\n  app.env: |\n    DB_HOST=db\n    ${name}=${value}\n    DB_PORT=5432\n`],
+    "a quoted line of a ConfigMap block with a note": ["secrets.yml", (value, name = "DB_PASSWORD") => `data:\n  app.env: |-\n    export ${name}="${value}" # production\n`],
+    "a line of a ConfigMap folded block": ["secrets.yml", (value, name = "DB_PASSWORD") => `data:\n  app.env: >\n    DB_HOST=db\n    ${name}=${value}\n`],
+    "a `key: value` line of a ConfigMap block": ["secrets.yml", (value, name = "password") => `data:\n  application.yml: |\n    spring:\n      ${name}: ${value}\n`],
+    "a YAML line with no space after its colon": ["secrets.yml", (value, name = "password") => `db:\n  ${name}:${value}\nuser: app\n`],
+    "a dotenv line whose name has brackets": [".env", (value, name = "DB_PASSWORD") => `HOST=db\n${name}[primary]=${value}\n`],
+    "a commented-out dotenv assignment": [".env", (value, name = "DB_PASSWORD") => `HOST=db\n# ${name}=${value}\n`],
+    "a dotenv assignment commented out after a value": ["production.env", (value, name = "DB_PASSWORD") => `HOST=db # ${name}=${value}\n`],
+    "a commented-out YAML entry": ["secrets.yml", (value, name = "password") => `db:\n  # ${name}: ${value}\n  user: app\n`],
+    "a commented-out YAML list item": ["secrets.yml", (value, name = "DB_PASSWORD") => `environment:\n  - A=1\n#  - ${name}=${value}\n`],
+    "a YAML entry commented out after a value": ["secrets.yml", (value, name = "password") => `db:\n  user: app # ${name}: "${value}"\n`],
+    "a commented-out JSONC entry": ["secrets.jsonc", (value, name = "password") => `{\n  // "${name}": "${value}",\n  "user": "app"\n}`],
+    "a JSONC entry in a block comment": ["secrets.jsonc", (value, name = "password") => `{\n  /* "${name}": "${value}" */\n  "user": "app"\n}`],
+    "a JSONC string shaped as an assignment": ["secrets.jsonc", (value, name = "DB_PASSWORD") => `{ "environment": ["${name}=${value}"] }`],
+    "a JSON5 string shaped as an assignment": ["secrets.json5", (value, name = "DB_PASSWORD") => `{ environment: ['${name}=${value}'] }`],
+    "a JSON string shaped as an assignment": ["secrets.json", (value, name = "DB_PASSWORD") => `{ "environment": ["${name}=${value}"] }`],
+  };
+  const ROWS = Object.keys(FORMS).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const));
+
+  it.each(ROWS)("hides a value of %s (%s) inside a longer string and a comment, and quotes a copy that holds none", (what, how) => {
+    const [name, text] = FORMS[what]!;
+    expect(previews([[name, text(VALUE), how]], [inString(`postgres://app:${VALUE}@db:5432/app`), `const two = call(k); // was ${VALUE.toUpperCase()} before`, inString("plain words"), inString(VALUE)])).toEqual([
+      "const one0 = [REDACTED];", "const two = call(k); [REDACTED]", `const one0 = "plain words";`, "const one0 = [REDACTED];",
+    ]);
+    // Without the file the copy prints, so what hides it above is the file.
+    expect(previews([], [inString(`postgres://app:${VALUE}@db:5432/app`)])).toEqual([`const one0 = "postgres://app:${VALUE}@db:5432/app";`]);
+  });
+
+  // The length rule the values of such a file have: 8 characters, or shorter under a credential name, its own or a key's around it.
+  it.each(ROWS)("holds a value of %s (%s) to the length rule", (what, how) => {
+    const [name, text] = FORMS[what]!;
+    const ordinary = name.endsWith(".env") || what.includes("ConfigMap") || /Compose|list item|shaped/.test(what) ? "DB_HOST" : "host";
+    const hidden = (value: string, under?: string): boolean => previews([[name, text(value, under), how]], [inString(`/files/${value}/part`)])[0]!.includes("[REDACTED]");
+    expect(hidden("Qw7zzza", ordinary)).toBe(false);
+    expect(hidden("Qw7zzzab", ordinary)).toBe(true);
+    expect(hidden("Qw7zzza")).toBe(true);
+  });
+
+  it.each(["skipped", "gitignored"] as const)("counts a short value of a %s file under a credential key around its text, and not under an ordinary one", (how) => {
+    const hidden = (name: string, text: string): boolean => previews([[name, text, how]], [inString("/files/Qw7zzza/part")])[0]!.includes("[REDACTED]");
+    expect(hidden("secrets.yml", "passwords:\n  - db=Qw7zzza\n")).toBe(true);
+    expect(hidden("secrets.yml", "hosts:\n  - db=Qw7zzza\n")).toBe(false);
+    expect(hidden("secrets.json", `{ "passwords": { "list": ["db=Qw7zzza"] } }`)).toBe(true);
+    expect(hidden("secrets.json", `{ "hosts": { "list": ["db=Qw7zzza"] } }`)).toBe(false);
+  });
+
+  // 369-R1-1: what follows a name is often a piece of the file's syntax, and looked for inside every literal it hid most code.
+  // Each file here holds such pieces under credential names, where a short value counts, beside one real value.
+  const SYNTAX: Record<string, [name: string, text: string]> = {
+    "a Compose file": ["secrets.yml", `environment:\n  - DB_PASSWORD={\n  - API_TOKEN=|\n  - "SECRET=>"\n  - PASSWORD==\n  - TOKEN=[\n  - password:"\n  - DB_PASSWORD=${VALUE}\n`],
+    "a ConfigMap block": ["secrets.yml", `data:\n  app.env: |\n    PASSWORD="{#"\n    TOKEN=\n    SECRET: |\n    API_KEY=[]\n    PASSWORD: >-\n    DB_PASSWORD=${VALUE}\n  key: RkFLRQ==\n`],
+    "a YAML file with comments": ["secrets.yml", `db:\n  # password: |\n  # token: {\n  # secret: =\n  # api_key: "[",\n  # password: ${VALUE}\n  user: app\n`],
+    "a dotenv file": [".env", `# PASSWORD="{#"\n# TOKEN=\nSECRET[0]={\nAPI_KEY[x]==\nA=1 # PASSWORD=|\nDB_PASSWORD[0]=${VALUE}\n`],
+    "a JSONC file": ["secrets.jsonc", `{\n  // "password": {\n  // "token": [\n  /* "secret": "=" */\n  "list": ["PASSWORD={", "TOKEN==", "SECRET=|"],\n  // "password": "${VALUE}",\n  "user": "app"\n}`],
+    "a JSON file": ["secrets.json", `{ "list": ["PASSWORD={", "TOKEN==", "SECRET=|", "API_KEY=>", "DB_PASSWORD=${VALUE}"] }`],
+  };
+  it.each(Object.keys(SYNTAX).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const)))("quotes copies that hold only the syntax of %s (%s), and hides one that holds its value (369-R1-1)", (what, how) => {
+    const plain = ["`{ ${q} }`", '"{ x: [1] }"', '"a[b]"', '"x => y | z"', '"?p=5&q=6"', "'<a href=\"#\">'", '"a == b"', '"# note"'];
+    const copies = [...plain.map((text, i) => `const p${i} = ${text}; // => { ${i} } | = [ ] # "`), inString(`/files/${VALUE}/part`)];
+    const [name, text] = SYNTAX[what]!;
+    expect(previews([[name, text, how]], copies)).toEqual([...copies.slice(0, -1), "const one0 = [REDACTED];"]);
+  });
+
+  // Generated rows, several files and clones in one run: every form at once, each with a value of its own under an ordinary or a
+  // credential name, and copies that hold one of the values or none. What must be hidden is known from how each file was built.
+  it("hides exactly the copies that hold a counted value when every form shares the run, in either order of the files", () => {
+    let seed = 3728;
+    const pick = (below: number): number => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >> 8) % below; };
+    const word = (length: number, letters: string): string => Array.from({ length }, () => letters[pick(letters.length)]).join("");
+    let hits = 0, misses = 0;
+    for (let round = 0; round < 12; round++) {
+      const built = Object.entries(FORMS).map(([what, [name, text]], f) => {
+        const credential = pick(2) === 0;
+        // A short value of one form may start a longer value of another; it counts only under a credential name.
+        const value = `${word(5, "QwX")}${f.toString(36)}${word(1 + pick(6), "z7K")}`;
+        const ordinary = name.endsWith(".env") || what.includes("ConfigMap") || /Compose|list item|shaped/.test(what) ? "DB_HOST" : "host";
+        const how: How = pick(2) === 0 ? "skipped" : "gitignored";
+        return { held: [`f${f}/${name}`, text(value, credential ? undefined : ordinary), how] as const, value, counts: credential || value.length >= 8 };
+      });
+      const copies = Array.from({ length: 24 }, (_, i) => i % 4 === 3 ? word(12 + pick(20), "abc-/") : `${word(pick(6), "abc/")}${built[pick(built.length)]!.value}${word(pick(6), "abc/")}`);
+      const expected = copies.map((copy) => built.some(({ value, counts }) => counts && copy.toLowerCase().includes(value.toLowerCase())));
+      for (const one of expected) if (one) hits++; else misses++;
+      const files = built.map(({ held }) => held);
+      for (const order of [files, [...files].reverse()]) {
+        expect(previews(order, copies.map((copy, i) => inString(copy, i))).map((text) => text.includes("[REDACTED]"))).toEqual(expected);
+      }
+    }
+    expect(Math.min(hits, misses)).toBeGreaterThan(40);
+  });
+});
