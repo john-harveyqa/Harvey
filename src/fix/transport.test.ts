@@ -77,7 +77,7 @@ function recordingExecutables(opts: { selfTarget?: boolean; fail?: boolean; resp
   const log = join(root, "calls.jsonl");
   writeFileSync(log, "");
   const script = `#!${process.execPath}
-const { appendFileSync, readFileSync } = require("node:fs");
+const { appendFileSync, mkdirSync, readFileSync } = require("node:fs");
 const { basename } = require("node:path");
 const file = basename(process.argv[1]);
 const args = process.argv.slice(2);
@@ -95,6 +95,9 @@ if (file === "git" && args[0] === "version") {
 } else if (file === "git" && args.includes("var")) {
   // GitLab #2442: the push rebuilds the fix commit with the operator's identity, and pushes it only if it is the verified one.
   process.stdout.write("Operator <operator@example.invalid> 0 +0000\\n");
+} else if (file === "git" && args.includes("clone")) {
+  // Commands after the clone run in it as their working directory, so it has to exist.
+  mkdirSync(args.at(-1), { recursive: true });
 } else if (file === "git" && args.includes("commit-tree")) {
   process.stdout.write("w\\n");
 } else if (file === "git" && args.includes("--absolute-git-dir")) {
@@ -103,8 +106,8 @@ if (file === "git" && args[0] === "version") {
 } else if (file === "git" && args.includes("--show-cdup")) {
   process.stdout.write("\\n");
 } else if (file === "git" && args.includes("rev-parse")) {
-  // GitLab #2348: src/client-git.ts names the repository with -C after its own global options.
-  process.stdout.write(args[args.indexOf("-C") + 1] === ${JSON.stringify(targetDir)} ? ${JSON.stringify(opts.selfTarget ? selfCommon : targetCommon)} : ${JSON.stringify(selfCommon)});
+  // GitLab #3660: src/client-git.ts runs git with the repository as its working directory.
+  process.stdout.write(process.cwd() === ${JSON.stringify(targetDir)} ? ${JSON.stringify(opts.selfTarget ? selfCommon : targetCommon)} : ${JSON.stringify(selfCommon)});
 } else if (file === "git" && args.includes("--get-regexp")) {
   process.exitCode = 1;
 } else if (file === "git" && args.includes("remote.origin.url")) {

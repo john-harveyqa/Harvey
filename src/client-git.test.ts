@@ -10,7 +10,7 @@ import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { buildHtml } from "../report-template/render.mjs";
-import { buildFixCommit, checkoutClientCommit, cloneClientRepository, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync, storedObjectsGit } from "./client-git.js";
+import { buildFixCommit, checkoutClientCommit, cloneClientRepository, gitNotInstalled, lazyFetchRefusal, pushClientCommit, runClientGit, runClientGitAsync, storedObjectsGit } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
 import { executeFixDiff } from "./fix/execute.js";
 import { runGate } from "./fix/gate.js";
@@ -466,28 +466,30 @@ describe("the client git launcher runs nothing a client checkout's configuration
     expect(client.ran()).toEqual([]);
   });
 
-  it("hands git only the environment it builds, starts it in the filesystem root and names the repository by its absolute path", () => {
+  it("hands git only the environment it builds, and the repository as its working directory, in no argv (GitLab #3660)", () => {
     const root = scratch();
     const log = join(root, "calls.jsonl");
+    mkdirSync(join(root, "made-up-folder-3660"));
     writeFileSync(join(root, "git"), fakeGit(log, "2.54.0", true));
     chmodSync(join(root, "git"), 0o755);
     const calls = withEnv({ PATH: `.:${root}${delimiter}${process.env.PATH ?? ""}`, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-credential-2348", GIT_DIR: "/elsewhere/.git" }, () => {
       const cwd = process.cwd();
       try {
         process.chdir(root);
-        runClientGit("repo", ["status", "--porcelain"]);
+        runClientGit("made-up-folder-3660", ["status", "--porcelain"]);
       } finally {
         process.chdir(cwd);
       }
       return readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; cwd: string; env: Record<string, string> });
     });
     const command = calls.find((call) => call.argv.includes("status"))!;
-    expect(command.argv.slice(0, 4)).toEqual(["--no-pager", "-C", join(root, "repo"), "status"]);
+    expect(command.argv.slice(0, 2)).toEqual(["--no-pager", "status"]);
     // Every child the launcher starts in a repository; the operator's own reads (its safe.directory, version) are not one.
-    const children = calls.filter((call) => call.argv.includes("-C"));
+    const repo = realpathSync(join(root, "made-up-folder-3660"));
+    const children = calls.filter((call) => call.cwd === repo);
     expect(children.length).toBe(2);
+    expect(calls.filter((call) => JSON.stringify(call.argv).includes("made-up-folder-3660"))).toEqual([]);
     for (const call of children) {
-      expect(call.cwd).toBe("/");
       const names = Object.keys(call.env).filter((name) => name !== "__CF_USER_TEXT_ENCODING");
       expect(names.filter((name) => !/^(?:PATH|HOME|TMPDIR|TZ|LC_ALL|GIT_(?:CONFIG_(?:NOSYSTEM|GLOBAL|COUNT|KEY_\d+|VALUE_\d+)|ATTR_NOSYSTEM|TERMINAL_PROMPT|ASKPASS|OPTIONAL_LOCKS|NO_LAZY_FETCH|PROTOCOL_FROM_USER|PAGER|EDITOR|SEQUENCE_EDITOR|CEILING_DIRECTORIES|TEST_ASSUME_DIFFERENT_OWNER))$/.test(name)), call.argv.join(" ")).toEqual([]);
       expect((call.env.PATH ?? "").split(delimiter)).not.toContain(".");
@@ -497,6 +499,40 @@ describe("the client git launcher runs nothing a client checkout's configuration
     }
     const config = Object.fromEntries(Array.from({ length: Number(command.env.GIT_CONFIG_COUNT) }, (_, index) => [command.env[`GIT_CONFIG_KEY_${index}`], command.env[`GIT_CONFIG_VALUE_${index}`]]));
     expect(config).toMatchObject({ "core.fsmonitor": "false", "core.hooksPath": "/dev/null", "protocol.allow": "never", "log.showSignature": "false", "credential.helper": "", "core.sshCommand": "false" });
+  });
+
+  // GitLab #3660: a repository is the child's working directory, so what git's `-C` refused is refused here in git's words,
+  // never as Node's `spawn git ENOENT` for a missing directory, which reads as no git installed.
+  it("reads a repository folder that is missing, or is a file, as git's refusal and never as no git installed", () => {
+    const root = scratch();
+    writeFileSync(join(root, "file"), "");
+    for (const [path, why] of [[join(root, "absent"), "No such file or directory"], [join(root, "file"), "Not a directory"]] as const) {
+      let caught: unknown;
+      try {
+        runClientGit(path, ["rev-parse", "HEAD"]);
+      } catch (error) {
+        caught = error;
+      }
+      expect(gitNotInstalled(caught)).toBe(false);
+      expect(caught).toMatchObject({ status: 128 });
+      expect(String((caught as { stderr?: unknown }).stderr)).toContain(`cannot change to '${path}': ${why}`);
+    }
+  });
+
+  // GitLab #3660: with no PATH the child's PATH was empty, and an empty entry names the working directory, now the client's.
+  it("runs no `git` the client's folder holds, when the parent has no PATH", () => {
+    const client = plantClient();
+    const marker = join(client.repo, "..", "planted-git-ran");
+    writeFileSync(join(client.repo, "git"), `#!/bin/sh\necho ran >> '${marker}'\nexit 1\n`);
+    chmodSync(join(client.repo, "git"), 0o755);
+    const saved = process.env.PATH;
+    delete process.env.PATH;
+    try {
+      expect(runClientGit(client.repo, ["rev-parse", "HEAD"]).trim()).toMatch(/^[0-9a-f]{40}$/);
+    } finally {
+      process.env.PATH = saved;
+    }
+    expect(existsSync(marker)).toBe(false);
   });
 
   // The hosted light:verify of !398 (Linux): runClientGitAsync ended the stdin of a git child that had already exited,
@@ -588,8 +624,8 @@ else {
         expect(() => runClientGit(root, ["status"])).toThrow(refusal);
         expect(() => cloneClientRepository(root, join(root, "clone"))).toThrow(refusal);
       });
-      const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[] });
-      expect(calls.filter((call) => call.argv.includes("-C") || call.argv.includes("clone"))).toEqual([]);
+      const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
+      expect(calls.filter((call) => call.cwd === realpathSync(root) || call.argv.includes("clone"))).toEqual([]);
     }
   });
 
@@ -906,7 +942,7 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
         storedObjectsGit(repo)(["diff", "--text", "--unified=0", `${"1".repeat(40)}...${"2".repeat(40)}`]);
       });
       const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; env: Record<string, string> });
-      const diff = calls.find((call) => call.argv[3] === "diff")!;
+      const diff = calls.find((call) => call.argv[1] === "diff")!;
       const config = Object.fromEntries(Array.from({ length: Number(diff.env.GIT_CONFIG_COUNT) }, (_, index) => [diff.env[`GIT_CONFIG_KEY_${index}`], diff.env[`GIT_CONFIG_VALUE_${index}`]]));
       expect(config).toMatchObject({ "diff.srcPrefix": "a/", "diff.dstPrefix": "b/" });
     });
@@ -949,7 +985,7 @@ describe("storedObjectsGit reads each object as stored (GitLab #2639)", () => {
         runClientGit(repo, ["status", "--porcelain"]);
       });
       const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[] });
-      const diff = calls.find((call) => call.argv[3] === "diff")!;
+      const diff = calls.find((call) => call.argv[1] === "diff")!;
       expect(diff.argv).toContain("--diff-algorithm=myers");
       const keyReads = calls.filter((call) => call.argv.includes("--name-only") && call.argv.at(-1)!.startsWith("^((filter|diff|merge)")).map((call) => new RegExp(call.argv.at(-1)!));
       expect(keyReads).toHaveLength(2);
