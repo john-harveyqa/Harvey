@@ -82,14 +82,32 @@ const isTextValue = (node: ts.Node): boolean =>
   (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "join" && ts.isArrayLiteralExpression(node.expression.expression)) ||
   plus(node) || ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isJsxText(node);
 
+function parseScript(path: string, text: string): ts.SourceFile {
+  try {
+    return ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false);
+  } catch (error) {
+    // Text nested past the parser's stack. A parse that throws leaves parser state behind; a complete parse clears it.
+    ts.createSourceFile("reset.ts", "", ts.ScriptTarget.Latest);
+    throw error;
+  }
+}
+
 /**
  * The lines (1-based) of a script that hold one whole property of an object literal and nothing else: no comment, no part of
- * a longer value, nothing inside a text value. None for a file that is not a script or that the parser reports an error in.
+ * a longer value, nothing inside a text value. None for a file that is not a script, that the parser reports an error in, or
+ * that nests too deep to parse.
  */
 export function wholePropertyLines(path: string, text: string): Set<number> {
+  if (!SCRIPT.test(path)) return new Set();
+  try {
+    return propertyLinesOf(parseScript(path, text), text);
+  } catch {
+    return new Set();
+  }
+}
+
+function propertyLinesOf(file: ts.SourceFile, text: string): Set<number> {
   const found = new Set<number>();
-  if (!SCRIPT.test(path)) return found;
-  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false);
   // `parseDiagnostics` is set by the parser and is not in TypeScript's public type.
   if ((file as ts.SourceFile & { parseDiagnostics: readonly unknown[] }).parseDiagnostics.length > 0) return found;
   const lineStarts = new Map([[0, 1]]);
@@ -113,7 +131,7 @@ export function wholePropertyLines(path: string, text: string): Set<number> {
 
 /** The multi-line text values of a script. */
 function scriptValues(path: string, text: string, value: (from: number, to: number) => void): void {
-  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false);
+  const file = parseScript(path, text);
   const stack: ts.Node[] = [file];
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
     if (isTextValue(node)) value(node.getStart(file), node.end);

@@ -238,6 +238,19 @@ describe("an option line of a credential match that holds no credential", () => 
     expect(row!.sourceSnippet!.lines).toEqual(row!.sourceSnippet!.lines.map(() => WITHHELD_LINE));
   });
 
+  it.each([
+    ["arrays", "[", "]"], ["object literals", "{a:", "}"], ["object literals passed to calls", "f({a:", "})"], ["parentheses", "(", ")"],
+  ])("stays withheld in a file whose %s nest too deep to parse, and prints in the ordinary file read after it", (_label, open, close) => {
+    // Both files hold `(q)` at one place.
+    const deep = ["const p = (q); export const ai = new Client({", OPTION, "});", `export const nested = ${open.repeat(20_000)}1${close.repeat(20_000)};`];
+    const ordinary = ["const p = (q) => q; export const ai = new Client({", OPTION, "});"];
+    const texts: Record<string, string> = { "deep.ts": deep.join("\n"), "ordinary.ts": ordinary.join("\n") };
+    const parsed = parseSemgrepFindings({ results: annotateSemgrepResults("/scan", [matchOf("deep.ts", 1, 3), matchOf("ordinary.ts", 1, 3)]) });
+    const out = attachSourceExcerpts(parsed, (path) => texts[path]);
+    expect(out[0]!.sourceSnippet!.lines).toEqual([WITHHELD_LINE, WITHHELD_LINE, WITHHELD_LINE]);
+    expect(out[1]!.sourceSnippet!.lines).toEqual([WITHHELD_LINE, OPTION, WITHHELD_LINE]);
+  });
+
   it("stays withheld where another credential finding names the line, and in every other finding's excerpt", () => {
     const [file, lines] = SAFE[0]!;
     const named = excerpts([[file, lines]], secretRow([file, 3, [3, 3], lines]));
@@ -289,6 +302,17 @@ describe("credentialValueLines keeps to the value", () => {
 
   it("withholds from the reported line on when the file nests too deep to parse", () => {
     expect(extra("a.ts", `const a = 1;\nconst key = "x";\nconst b = ${"(".repeat(200_000)};\n`, 2)).toEqual([3, 4]);
+  });
+
+  it("a file that nests too deep leaves the reader clean for the next file", () => {
+    // Both files hold `(q)` at one place.
+    const deep = ["const key = `${(q)}`;", `const nested = ${"[".repeat(20_000)}1${"]".repeat(20_000)};`];
+    const next = [`const key = \`\${(q) => q}${A}`, B, `${C}\`;`, "export const z = 1;"];
+    const texts: Record<string, string> = { "deep.ts": deep.join("\n"), "next.ts": next.join("\n") };
+    const rows = [secretRow(["deep.ts", 1, [1, 2], deep]), secretRow(["next.ts", 1, [1, 3], next]), neighbour("next.ts", 3)];
+    const out = attachSourceExcerpts(rows, (path) => texts[path]);
+    expect(out[1]!.sourceSnippet!.lines).toEqual([WITHHELD_LINE, WITHHELD_VALUE_LINE, WITHHELD_VALUE_LINE]);
+    expect(out[2]!.sourceSnippet!.lines).toEqual([WITHHELD_LINE, WITHHELD_VALUE_LINE, WITHHELD_VALUE_LINE, "export const z = 1;"]);
   });
 
   it("reads a value in a run of commented-out lines", () => {
