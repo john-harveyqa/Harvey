@@ -28,7 +28,7 @@ import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { childOutputExcerpt, relativizeChildOutput, stripTerminalControls } from "./terminal-text.js";
+import { childOutputExcerpt, relativizeChildOutput, stripTerminalControls, pathSpellings } from "./terminal-text.js";
 import { environmentCredentialValues, isOrdinaryHeld, redactSecretsKeepingNames, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { redactArtifact } from "./pentest/report.js";
@@ -1013,7 +1013,7 @@ interface PrintedProject {
 // printed it. Decided once every project's stand-up has run, because one project's value can be another's folder. A
 // name that holds a word-shaped value inside a longer name is kept (GitLab #2416). `hide` rewrites the paths to a
 // withheld folder inside text a project's own run wrote.
-function printedProjects(tree: string, projects: readonly ProjectLayout[], credentialValues: readonly string[]): { printed: PrintedProject[]; hide: (text: string) => string } {
+function printedProjects(tree: string, targetDir: string, projects: readonly ProjectLayout[], credentialValues: readonly string[]): { printed: PrintedProject[]; hide: (text: string) => string } {
   const held = [...credentialValues, ...environmentCredentialValues(process.env)];
   const isHeld = (name: string): boolean => {
     const written = stripTerminalControls(name);
@@ -1049,7 +1049,8 @@ function printedProjects(tree: string, projects: readonly ProjectLayout[], crede
     }
     return { label, folder, slug };
   });
-  const rules = [...paths].sort(([a], [b]) => b.length - a.length).map(([path, shown]) => [pathRule(path), shown] as const);
+  const tops = ["<target>", "<checkout>", ...pathSpellings(tree), ...pathSpellings(targetDir)];
+  const rules = [...paths].sort(([a], [b]) => b.length - a.length).map(([path, shown]) => [pathRule(path, tops), shown] as const);
   return { printed, hide: (text) => paths.get(text) ?? rules.reduce((out, [rule, shown]) => out.replace(rule, () => shown), text) };
 }
 
@@ -1058,14 +1059,18 @@ function printedProjects(tree: string, projects: readonly ProjectLayout[], crede
 const HARVEY_NAMES_FOLDER = "(?<=^  target:     |the target's folder |the checkout's folder )";
 
 // Finds a withheld folder's path inside text. A folder directly under the tree is one segment, and one that is a word
-// (isOrdinaryHeld, `postgres`) is also a word of prose, the client's and Harvey's, so it is rewritten only beside a `/`
+// (isOrdinaryHeld, `postgres`) also names tables, packages, files and routes. So it is rewritten only at the top of one
+// of `tops` (the tree, the target, as written or as relativizeChildOutput writes them), at the start of a relative path,
 // or where HARVEY_NAMES_FOLDER puts it (a whole field Harvey composed from it is matched by `hide` itself). Any other
 // name is rewritten wherever it stands.
-function pathRule(path: string): RegExp {
-  const name = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function pathRule(path: string, tops: readonly string[]): RegExp {
+  const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const name = literal(path);
   const [start, end] = ["(?<![A-Za-z0-9_-])", "(?![A-Za-z0-9_-])"];
   const word = !path.includes("/") && isOrdinaryHeld(path);
-  return new RegExp(word ? `(?<=/)${name}${end}|${start}${name}(?=/)|${HARVEY_NAMES_FOLDER}${name}${end}` : `${start}${name}${end}`, "gm");
+  // A sandboxed install or build runs in a copy of the tree, in a scratch folder of Harvey's own.
+  const anchored = `(?<=(?:${[...tops.map(literal), "<tmp>/harvey-[^/\\s]+"].join("|")})/)${name}${end}|(?<![A-Za-z0-9_./-])${name}(?=/)|${HARVEY_NAMES_FOLDER}${name}${end}`;
+  return new RegExp(word ? anchored : `${start}${name}${end}`, "gm");
 }
 
 // A finding's own text with each path to a withheld folder rewritten; its id is Harvey's and stays.
@@ -1170,7 +1175,7 @@ export function runMultiProjectDynamicValidation(opts: {
     results.push(r);
   }
 
-  const { printed, hide } = printedProjects(tree, projects, credentialValues);
+  const { printed, hide } = printedProjects(tree, targetDir, projects, credentialValues);
   for (const [i, project] of printed.entries()) {
     const probed = results[i]!;
     const r = { ...probed, reason: hide(probed.reason), limitations: probed.limitations.map(hide), notes: probed.notes.map(hide), findings: probed.findings.map((finding) => hideInFinding(finding, hide)) };

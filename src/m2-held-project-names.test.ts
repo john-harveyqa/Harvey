@@ -44,7 +44,7 @@ const finding = (project: string): Finding => ({
 interface Delivered { documents: Record<string, string>; findings: Finding[]; record: string }
 
 // `holds` names, per project, the values that project's stand-up holds; `fails` are projects whose migrations do not apply.
-async function deliver(projects: readonly string[], holds: Readonly<Record<string, readonly string[]>>, options: { reversed?: boolean; fails?: readonly string[]; down?: boolean; says?: Readonly<Record<string, string>>; lockedIn?: string; linkOut?: string } = {}): Promise<Delivered> {
+async function deliver(projects: readonly string[], holds: Readonly<Record<string, readonly string[]>>, options: { reversed?: boolean; fails?: readonly string[]; down?: boolean; says?: Readonly<Record<string, string>>; at?: Readonly<Record<string, string>>; appSays?: Readonly<Record<string, string>>; lockedIn?: string; linkOut?: string } = {}): Promise<Delivered> {
   const target = monorepo(projects);
   if (options.lockedIn !== undefined) writeFileSync(join(target, options.lockedIn, "package-lock.json"), "{}");
   if (options.linkOut !== undefined) {
@@ -66,6 +66,7 @@ async function deliver(projects: readonly string[], holds: Readonly<Record<strin
         standUpDb: () => options.down ? { ok: false, output: `no stack for ${join(project.appDir, "supabase")}` } : options.fails?.includes(name) ? { ok: false, migrationApplyFailed: true, output: `error in ${name}/supabase/migrations/0001.sql` } : { ok: true, output: "" },
         // The real install rule's refusal, which names the app's folder in Harvey's own words.
         runApp: () => {
+          if (options.appSays?.[name]) return { ok: false, output: options.appSays[name] };
           try {
             if (options.lockedIn !== undefined) installRoot(project.appDir, { target, checkoutRoot: undefined });
           } catch (error) {
@@ -73,7 +74,7 @@ async function deliver(projects: readonly string[], holds: Readonly<Record<strin
           }
           return { ok: true, output: "" };
         },
-        pentest: () => ({ ok: true, findings: [{ ...finding(name), ...(options.says?.[name] ? { evidence: options.says[name] } : {}) }], output: "" }),
+        pentest: () => ({ ok: true, findings: [{ ...finding(name), ...(options.says?.[name] ? { evidence: options.says[name] } : {}), ...(options.at?.[name] ? { location: options.at[name] } : {}) }], output: "" }),
       };
       return { runner, stop: () => {} };
     },
@@ -197,6 +198,27 @@ describe("a project folder named after a value a stand-up holds is withheld (Git
     const delivered = await deliver(["postgres/web", "other"], { other: ["postgres"] }, { says: { other: role }, linkOut: "postgres/shared" });
     expect(delivered.findings.find((f) => f.id === "M2-STUB-other")!.evidence).toBe(role);
     expectAbsent(delivered, ["postgres/"]);
+  });
+
+  // The word also names a table, a library file, a package and a database: none of these is the folder at the top of the
+  // tree, so another project's finding keeps them.
+  it.each([["top-level", "customers"], ["parent", "customers/api"]])("a plain-word %s folder is left where the same word sits inside another path", async (_kind, held) => {
+    const location = "PostgREST /rest/v1/customers";
+    const evidence = "GET http://127.0.0.1:54321/rest/v1/customers returned rows read by web/src/lib/customers.ts and node_modules/customers/index.js from postgresql://127.0.0.1:54322/customers through /api/customers/health";
+    const delivered = await deliver([held, "web"], { web: ["customers"] }, { at: { web: location }, says: { web: evidence } });
+    const other = delivered.findings.find((f) => f.id === "M2-STUB-web")!;
+    expect({ location: other.location, evidence: other.evidence }).toEqual({ location: `web: ${location}`, evidence });
+    expect(delivered.documents.html).toContain(evidence);
+    expect(delivered.documents.coverage).toContain("Project (name-withheld)");
+    expect(delivered.findings.find((f) => f.id.startsWith("M2-STUB-[REDACTED]"))!.location).toMatch(/^\(name-withheld\)/);
+  });
+
+  // A sandboxed install and build run in a copy under the temp folder, which keeps the project's folder name.
+  it("a plain-word folder another project holds is withheld where a child names it inside Harvey's copy", async () => {
+    const copied = join(tmpdir(), "harvey-standup-app-abc123-Zz9yX1", "zebraword", "app", "page.tsx");
+    const delivered = await deliver(["zebraword", "web"], { web: ["zebraword"] }, { appSays: { zebraword: `build failed in ${copied}` } });
+    expect(delivered.documents.findings).toContain("/(name-withheld)/app/page.tsx");
+    expectAbsent(delivered, ["zebraword/"]);
   });
 
   it("a top-level folder's path is withheld from the not-assessed record", async () => {
