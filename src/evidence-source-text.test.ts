@@ -21,7 +21,7 @@
 // parsed back from a file (`JSON.parse(text) as Finding[]`) has no such write, and its text gives no row. A finding
 // such a module gets by handing file text to a parameter of a function under src/scan or src/detectors is written
 // there, not in the module, so the second program has no sink for it, and the first sees the call only when it loads
-// the module; that route gives no row. Modules that are not
+// the module; that route gives no row (GitLab #3122). Modules that are not
 // TypeScript (`.mjs`) and code outside src are not read.
 //
 // SINKS. Every string field of the Finding type in src/findings.ts, read from the type, so a new field is a
