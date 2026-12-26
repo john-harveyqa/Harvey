@@ -5,7 +5,9 @@
 //
 //   ALWAYS_FULL      a change here invalidates the measurement itself (what the suite collects, how
 //                    it runs, how children are launched, the tracer and the selector) or is the
-//                    #1105 shape (CI configuration), so the whole suite runs.
+//                    #1105 shape (CI configuration), so the whole suite runs when the change under
+//                    test edits one. One that only main moved after the trace is named in the output
+//                    and forces nothing by this list (GitLab #3783).
 //   AFFECTS_NOTHING  a change here is known to be read by no test, so an MR touching only these
 //                    files is not forced to the full suite by the uncovered-path rule. Every entry
 //                    names why; an entry without a measured reason is a guess, and a guess here is
