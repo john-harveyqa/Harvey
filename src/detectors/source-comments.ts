@@ -43,9 +43,7 @@ function cleanTree(sf: ts.SourceFile): ts.SourceFile | undefined {
   if (!JS_FAMILY.test(sf.fileName)) return undefined;
   try {
     const plain = ts.createSourceFile(sf.fileName, sf.text, ts.ScriptTarget.Latest, /* setParentNodes */ true, ts.ScriptKind.TS);
-    // Without JSX the `/` of a closing tag can open a regular expression with no diagnostic, which moves
-    // where the strings and comments after it start.
-    return parsesCleanly(plain) && !literalSpans(plain).some(([pos]) => sf.text[pos] === "/" && sf.text[pos - 1] === "<") ? plain : undefined;
+    return parsesCleanly(plain) && !literals(plain).some(mayBeClosingTag) ? plain : undefined;
   } catch (error) {
     // Text the TSX parse held as JSX text can nest past the parser's stack as code.
     if (!(error instanceof RangeError)) throw error;
@@ -55,29 +53,38 @@ function cleanTree(sf: ts.SourceFile): ts.SourceFile | undefined {
   }
 }
 
-function literalSpans(sf: ts.SourceFile): [number, number][] {
-  const spans: [number, number][] = [];
+// Without JSX the `/` of a closing tag can open a regular expression with no diagnostic, which moves
+// where the strings and comments after it start. JSX allows space and comments before that `/`, so this
+// looks at the previous token, which ends where the node's full start is: `<`, or a `>` that is not an arrow's.
+function mayBeClosingTag(node: ts.Node): boolean {
+  if (node.kind !== ts.SyntaxKind.RegularExpressionLiteral) return false;
+  const { text } = node.getSourceFile();
+  return text[node.pos - 1] === "<" || (text[node.pos - 1] === ">" && text[node.pos - 2] !== "=");
+}
+
+function literals(sf: ts.SourceFile): ts.Node[] {
+  const found: ts.Node[] = [];
   const pending: ts.Node[] = [sf];
   const push = (child: ts.Node): void => void pending.push(child);
   while (pending.length > 0) {
     const node = pending.pop()!;
-    // JSX text owns its leading whitespace and anything that looks like a comment in it.
-    if (LITERALS.has(node.kind)) spans.push([node.kind === ts.SyntaxKind.JsxText ? node.pos : node.getStart(sf), node.end]);
+    if (LITERALS.has(node.kind)) found.push(node);
     ts.forEachChild(node, push);
   }
-  return spans.sort((a, b) => a[0] - b[0]);
+  return found;
 }
 
 function parsedSpans(sf: ts.SourceFile): [number, number][] {
   const { text } = sf;
-  const literals = literalSpans(sf);
+  // JSX text owns its leading whitespace and anything that looks like a comment in it.
+  const spans = literals(sf).map((node): [number, number] => [node.kind === ts.SyntaxKind.JsxText ? node.pos : node.getStart(sf), node.end]).sort((a, b) => a[0] - b[0]);
   const out: [number, number][] = [];
   let next = 0;
   COMMENT_OPEN.lastIndex = ts.getShebang(text)?.length ?? 0;
   for (let open = COMMENT_OPEN.exec(text); open; open = COMMENT_OPEN.exec(text)) {
     const pos = open.index;
-    while (next < literals.length && literals[next]![1] <= pos) next++;
-    const literal = literals[next];
+    while (next < spans.length && spans[next]![1] <= pos) next++;
+    const literal = spans[next];
     if (literal && literal[0] <= pos) {
       COMMENT_OPEN.lastIndex = literal[1];
       continue;

@@ -125,13 +125,21 @@ describe("a file the parser recovers from (GitLab #2162, 360-R1-1 and 360-S1-1)"
 
   const FLOW = "export const id = <T>(x: T): T => x;";
 
-  it("quotes no string that a closing tag read as a regular expression would expose", () => {
-    const rows = todoRows("src/list.js", `${FLOW}\nconst a = [<b>x</b>, "https://example.invalid/" + "//example.invalid/literal-marker (TODO)",\n];\n`);
+  const CLOSERS = [
+    ["", "</b>"],
+    [" with a space before its slash", "< /b>"],
+    [" with a line break before its slash", "<\n/b>"],
+    [" with a comment before its slash", "</* c */ /b>"],
+  ] as const;
+
+  it.each(CLOSERS)("quotes no string that a closing tag%s, read as a regular expression, would expose", (_name, close) => {
+    const rows = todoRows("src/list.js", `${FLOW}\nconst a = [<b>x${close}, "https://example.invalid/" + "//example.invalid/literal-marker (TODO)",\n];\n`);
     expect(JSON.stringify(rows)).not.toContain("literal-marker");
   });
 
-  it("reads a one-word TODO after a closing tag", () => {
-    expect(todoRows("src/tag.js", `${FLOW}\nconst e = <b>x</b>; // TODO\n`).map((f) => f.location)).toEqual(["src/tag.js:2"]);
+  it.each(CLOSERS)("reads a one-word TODO after a closing tag%s", (_name, close) => {
+    const line = 2 + close.split("\n").length - 1;
+    expect(todoRows("src/tag.js", `${FLOW}\nconst e = <b>x${close}; // TODO\n`).map((f) => f.location)).toEqual([`src/tag.js:${line}`]);
   });
 
   it("holds through the detect-static CLI", async () => {
