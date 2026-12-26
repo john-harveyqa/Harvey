@@ -100,8 +100,9 @@ describe("the local-path rule reads what the public-post rule replaces", () => {
       ...roots.map((root) => `${open}${slash}${[...root, "somebody", "run.log"].join(slash)}`),
       `${open}~${slash}somebody${slash}run.log`,
       `${open}${slash}home${slash}ém-some${slash}run.log`,
+      ...["@some", "+some", "\\u00e9mile", ".."].map((name) => `${open}${slash}Users${slash}${name}${slash}run.log`),
     ]);
-    expect(rows).toHaveLength(openings.length * (roots.length + 2));
+    expect(rows).toHaveLength(openings.length * (roots.length + 6));
     expect(rows.filter((text) => !shared(text)), "not replaced by the public-post rule").toEqual([]);
     expect(rows.filter((text) => privacyHits(text)["local-path"] !== 1), "not counted once by the privacy rule").toEqual([]);
   });

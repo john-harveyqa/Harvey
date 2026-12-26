@@ -21,8 +21,13 @@ const MEASURE = "(?:\\d+\\s?/\\s?\\d+|\\d+\\s+of\\s+\\d+|\\d{1,3}(?:,\\d{3})+|\\
 const SLASH = String.raw`\\{0,8}\/`;
 const PATH_OPENS = String.raw`(?:(?<![\w.~-])|(?<=\\(?:[nrtbfv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}))|(?<=(?:\x1b|\\(?:u001[bB]|x1[bB]|033|e))\[[0-9;:?]*[A-Za-z]))`;
 // The roots src/review-threads-github.ts replaces in a public post. A root with nothing under it names no one's machine.
-const LOCAL_ROOTS = ["Users", "home", "Volumes", "root", `private${SLASH}(?:tmp|var)`, `var${SLASH}(?:folders|tmp)`, "tmp"].join("|");
-const LOCAL_PATH_SHAPE = `${PATH_OPENS}(?:${SLASH}(?:${LOCAL_ROOTS})|~)${SLASH}\\.?[\\p{L}\\p{N}_-][^\\s"'\`()<>[\\]{},;|]*|(?<![\\w])[A-Za-z]:\\\\{1,2}Users\\\\{1,2}[\\w.-]+`;
+// Under a users' root any directory name counts, as there (366-R1-2); under the others it opens with a letter, digit,
+// `_` or `-`, after a dot or not.
+const PATH_STOPS = "\\s\"'`()<>[\\]{},;|";
+const USER_ROOTS = "Users|home|Volumes";
+const OTHER_ROOTS = ["root", `private${SLASH}(?:tmp|var)`, `var${SLASH}(?:folders|tmp)`, "tmp"].join("|");
+const UNDER_A_ROOT = `(?:${SLASH}(?:${USER_ROOTS})${SLASH}[^/${PATH_STOPS}]|(?:${SLASH}(?:${OTHER_ROOTS})|~)${SLASH}\\.?[\\p{L}\\p{N}_-])`;
+const LOCAL_PATH_SHAPE = `${PATH_OPENS}${UNDER_A_ROOT}[^${PATH_STOPS}]*|(?<![\\w])[A-Za-z]:\\\\{1,2}Users\\\\{1,2}[\\w.-]+`;
 
 const PATTERNS: Record<Exclude<PrivacyRule, "foreign-revision" | "credential">, RegExp> = {
   // A GitLab note id has seven digits or more, so `note 8` and `note, 2026-10-01` are not one. Each id in
