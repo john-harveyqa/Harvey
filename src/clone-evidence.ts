@@ -2887,8 +2887,8 @@ function addFileLiteralHashes(name: string, text: string, into: TakeText, meter:
     if (script && keep !== undefined && (k[t] === STR || k[t] === COMMENT)) {
       const written = file.src.slice(s[t], e[t]);
       const around = k[t] === STR && file.segOf[t]! >= 0 && (owned!(file.segOf[t]!) & 1) !== 0;
-      for (const [name, value] of assignedValues(k[t] === STR ? stringBodies(written)?.decoded ?? written : written, meter)) {
-        if (keep(STR, JSON.stringify(value), around || credentialName(name))) addValueHashes(into, STR, value);
+      for (const [name, value, later] of assignedValues(k[t] === STR ? stringBodies(written)?.decoded ?? written : written, meter)) {
+        if (keep(STR, JSON.stringify(value), (around && !later) || credentialName(name))) addValueHashes(into, STR, value);
       }
     }
     if (k[t] === NL || file.segOf[t]! < 0) continue;
@@ -2913,33 +2913,152 @@ const ASSIGNED = /^[#/* \t]*(?:-[ \t]+)?(?:export[ \t]+)?["'`]?([\w.-]+(?:\[[^\]
  * quote mark that has no partner (the pair is around the whole assignment, `"NAME=value"`, or the mark is the value's own).
  * 369-R1-1: only a value that holds a letter or digit, so a piece of syntax after a name (`{`, `|`, the `=` that ends a base64 text) is none. The caller holds each value to the length rule
  * (isIgnoredFileValue) before it is looked for inside longer text.
+ * GitLab #3743: and, marked `later`, the value after every name on the line (laterValues) and the parts of an address's
+ * user-info (addressValues). A key around the text owns the first value alone: a later one has a name of its own.
  */
-function assignedValues(text: string, meter: { steps: number }): Array<[name: string, value: string]> {
-  const out: Array<[string, string]> = [];
+function assignedValues(text: string, meter: { steps: number }): Array<[name: string, value: string, later: boolean]> {
+  const out: Array<[string, string, boolean]> = [];
   for (const line of text.split(/\r\n?|\n/)) {
     meter.steps++;
     const match = ASSIGNED.exec(line);
+    // The place of the sign the pattern reads: the line's first value, which a key around the text can own (387-S1-1).
+    laterValues(line, match === null ? -1 : line.length - match[2]!.length - 1, meter, out);
+    addressValues(line, meter, out);
     if (match === null) continue;
     const rest = match[2]!.trim();
     const cuts = [rest, rest.split(/[ \t]#/, 1)[0]!, rest.split(/[ \t]\/[/*]/, 1)[0]!];
     const partner = /^["'`]/.test(rest) ? rest.indexOf(rest[0]!, 1) : -1;
     if (partner > 0) cuts.push(rest.slice(0, partner + 1));
-    const values = new Set<string>();
-    for (const cut of cuts) {
-      // A comment's closing mark by its two characters: a pattern with `\*+` tries every start of a long run of stars.
-      const closed = cut.trim();
-      const bare = (closed.endsWith("*/") ? closed.slice(0, -2) : closed).trim().replace(/,$/, "").trim();
-      const last = bare.at(-1) ?? "";
-      // 382-S2-1: a closing quote mark with no partner can be the value's own last character, so the text with it is kept too.
-      const unpaired = bare.length > 1 && /^["'`]$/.test(last) && !bare.startsWith(last) && bare.indexOf(last) === bare.length - 1;
-      const value = unpaired ? bare.slice(0, -1) : bare.length > 1 && /^["'`]$/.test(last) && bare.startsWith(last) ? bare.slice(1, -1) : bare;
-      values.add(value);
-      if (unpaired) values.add(bare);
-      if (/^[-+]\d/.test(value)) values.add(value.slice(1));
-    }
-    for (const value of values) if (/[\p{L}\p{N}]/u.test(value)) out.push([match[1]!, value]);
+    for (const value of cleanedValues(cuts)) out.push([match[1]!, value, false]);
   }
   return out;
+}
+
+/**
+ * The values of `cuts`, each one reading of where a value ends: without a block comment's closing mark, a trailing comma, one
+ * pair of quote marks around it or a number's sign, and both with and without a closing quote mark that has no partner.
+ * 369-R1-1: only a value that holds a letter or digit.
+ */
+function cleanedValues(cuts: readonly string[]): Set<string> {
+  const values = new Set<string>();
+  for (const cut of cuts) {
+    // A comment's closing mark by its two characters: a pattern with `\*+` tries every start of a long run of stars.
+    const closed = cut.trim();
+    const bare = (closed.endsWith("*/") ? closed.slice(0, -2) : closed).trim().replace(/,$/, "").trim();
+    const last = bare.at(-1) ?? "";
+    // 382-S2-1: a closing quote mark with no partner can be the value's own last character, so the text with it is kept too.
+    const unpaired = bare.length > 1 && /^["'`]$/.test(last) && !bare.startsWith(last) && bare.indexOf(last) === bare.length - 1;
+    const value = unpaired ? bare.slice(0, -1) : bare.length > 1 && /^["'`]$/.test(last) && bare.startsWith(last) ? bare.slice(1, -1) : bare;
+    values.add(value);
+    if (unpaired) values.add(bare);
+    if (/^[-+]\d/.test(value)) values.add(value.slice(1));
+  }
+  for (const value of values) if (!/[\p{L}\p{N}]/u.test(value)) values.delete(value);
+  return values;
+}
+
+/** GitLab #3743: a sign that assigns: an equals sign or a colon, a colon-equals sign, or an arrow. */
+const ASSIGNS = /=>|->|:=|[=:]/g;
+/** GitLab #3743: a character of a name anywhere on a line: a letter of any script, a digit, or one of `_ . / -`. */
+const NAME_CHARACTER = /[\p{L}\p{N}_./-]/u;
+/** GitLab #3743: the most characters read back for a name, and (past INSIDE_LENGTH, which is all the search uses) on for a value. */
+const NAME_WINDOW = 64;
+const VALUE_WINDOW = INSIDE_LENGTH + 16;
+/** GitLab #3743: where the value after a name can end, beside a `#` and the partner of an opening quote mark: at a space, a `;`, a `,` or a `&`. */
+const VALUE_ENDS: readonly RegExp[] = [/\s/, /;/, /,/, /&/];
+/** 387-R1-1: the text after a value's end mark starts another name and its sign (one or two words; a scheme's colon is no sign). */
+const NEXT_NAME = /^["'`]?(?:[\p{L}\p{N}_.$/-]+ )?[\p{L}\p{N}_.$/-]+(?:\[[^\]]*\])?["'`]?[ \t]*(?:=>|->|:=|=|:(?!\/\/))/u;
+
+/**
+ * GitLab #3743: every name on a line with the value after it, not only the first: `-Dhost=db -Dpassword=...`, a connection
+ * string's `Server=db;Password=...;`, a name after other words (`set NAME=...`, a long option after a program name), a name
+ * of two words or with a slash or a letter outside ASCII, and one assigned with `:=`, `=>` or `->`. The name is the run of
+ * name characters before the sign (quote marks or brackets after it or not), with one word before it when a single space
+ * parts them (`api key`); the value is read to the end of the line, to a `#`, to the partner of an opening quote mark and
+ * to each mark a value can end at (VALUE_ENDS), each reading kept beside the others. A scheme's colon (`https://`) assigns
+ * nothing. Each name and value is read within a fixed window, so the work on a line grows with its length alone.
+ *
+ * 387-R1-1: a line of prose is shaped the same way (`the token: change it, then restart`), and its first word is no value.
+ * A reading that ends at a space, `;`, `,` or `&` is one of a list when the line ends there or another name and sign
+ * follows (NEXT_NAME); then it counts as any value does. When neither holds but the sign has no space on either side
+ * (`--password=ab now`), it counts under its own name. Otherwise it is a word of a sentence: after a credential name it
+ * counts only at 8 characters or more (given with no name), and after any other name it is no value.
+ *
+ * 387-S1-1: `first` is the place of the sign the anchored pattern reads. Its readings to the end of the line, to a `#`, to a
+ * quote mark's partner and as one of a list are marked not later, so a credential key around the text owns them as it owns
+ * the uncut value; every other reading is marked later and has its own name alone.
+ */
+function laterValues(line: string, first: number, meter: { steps: number }, out: Array<[string, string, boolean]>): void {
+  ASSIGNS.lastIndex = 0;
+  for (let sign = ASSIGNS.exec(line); sign !== null; sign = ASSIGNS.exec(line)) {
+    meter.steps++;
+    let end = sign.index;
+    while (end > 0 && sign.index - end < 16 && (line[end - 1] === " " || line[end - 1] === "\t")) end--;
+    if (end > 0 && (line[end - 1] === '"' || line[end - 1] === "'" || line[end - 1] === "`")) end--;
+    if (end > 0 && line[end - 1] === "]") {
+      const open = line.slice(Math.max(0, end - 32), end).lastIndexOf("[");
+      if (open >= 0) end = Math.max(0, end - 32) + open;
+    }
+    let start = end;
+    while (start > 0 && end - start < NAME_WINDOW && NAME_CHARACTER.test(line[start - 1]!)) start--;
+    if (start === end) continue;
+    let wide = start;
+    if (start > 1 && line[start - 1] === " " && NAME_CHARACTER.test(line[start - 2]!)) {
+      wide = start - 1;
+      while (wide > 0 && end - wide < NAME_WINDOW && NAME_CHARACTER.test(line[wide - 1]!)) wide--;
+    }
+    let from = sign.index + sign[0].length;
+    if (sign[0] === ":" && line.startsWith("//", from)) continue;
+    while (from < line.length && (line[from] === " " || line[from] === "\t")) from++;
+    const rest = line.slice(from, from + VALUE_WINDOW);
+    if (rest === "") continue;
+    const cuts = [rest, rest.split("#", 1)[0]!];
+    const partner = rest[0] === '"' || rest[0] === "'" || rest[0] === "`" ? rest.indexOf(rest[0], 1) : -1;
+    if (partner > 0) cuts.push(rest.slice(0, partner + 1));
+    const name = line.slice(start, end);
+    const owner = credentialName(name) || credentialName(line.slice(wide, end));
+    const named = credentialName(name) ? name : line.slice(wide, end);
+    const later = sign.index !== first;
+    // A reading that ends at a scheme (`https://` before a `,`) is the start of every address, and no value.
+    const give = (values: Set<string>, under: string, asLater: boolean): void => {
+      for (const value of values) if (!value.endsWith("://")) out.push([under, value, asLater]);
+    };
+    give(cleanedValues(cuts), named, later);
+    const before = line[sign.index - 1], behind = line[sign.index + sign[0].length];
+    const tight = before !== undefined && before !== " " && before !== "\t" && behind !== undefined && behind !== " " && behind !== "\t";
+    for (const mark of VALUE_ENDS) {
+      const at = rest.search(mark);
+      if (at < 0) continue;
+      const after = rest.slice(at + 1).trimStart();
+      const values = cleanedValues([rest.slice(0, at)]);
+      if (after === "" || NEXT_NAME.test(after)) give(values, named, later);
+      else if (tight) give(values, named, true);
+      else if (owner) give(values, "", true);
+    }
+  }
+}
+
+/**
+ * GitLab #3743: the user-info part of an address on a line (`scheme://user:password@host`): the part whole and its user
+ * under the length rule, and the password (as written and percent-decoded) as a value a credential name owns, which the
+ * place before the `@` is.
+ */
+function addressValues(line: string, meter: { steps: number }, out: Array<[string, string, boolean]>): void {
+  for (let at = line.indexOf("://"); at >= 0; at = line.indexOf("://", at + 3)) {
+    meter.steps++;
+    const authority = line.slice(at + 3, at + 3 + 4 * INSIDE_LENGTH).split(/[/?#\s"'`]/, 1)[0]!;
+    const mark = authority.lastIndexOf("@");
+    if (mark <= 0) continue;
+    const info = authority.slice(0, mark);
+    const colon = info.indexOf(":");
+    const plain = colon < 0 ? [info] : [info, info.slice(0, colon)];
+    for (const value of plain) if (/[\p{L}\p{N}]/u.test(value)) out.push(["", value, true]);
+    if (colon < 0) continue;
+    const password = info.slice(colon + 1);
+    let decoded = password;
+    try { decoded = decodeURIComponent(password); } catch { /* not percent-encoded text: as written alone */ }
+    for (const value of new Set([password, decoded])) if (/[\p{L}\p{N}]/u.test(value)) out.push(["password", value, true]);
+  }
 }
 
 const JSON5_CONSTANTS: ReadonlySet<string> = new Set(["true", "false", "null", "Infinity", "NaN"]);
@@ -2998,7 +3117,7 @@ function addYamlLiteralHashes(text: string, into: TakeText, meter: { steps: numb
             // one line in its value, so they are read as written too.
             if (keep !== undefined) {
               for (const lines of written !== undefined && /[\r\n]/.test(written) ? [node.value, written] : [node.value]) {
-                for (const [name, value] of assignedValues(lines, meter)) if (keep(STR, JSON.stringify(value), owned || credentialName(name))) addValueHashes(into, STR, value);
+                for (const [name, value, later] of assignedValues(lines, meter)) if (keep(STR, JSON.stringify(value), (owned && !later) || credentialName(name))) addValueHashes(into, STR, value);
               }
             }
             if (keep !== undefined && !keep(STR, JSON.stringify(node.value), owned)) return;
@@ -3124,6 +3243,8 @@ function addPlainLineHashes(text: string, into: TakeText, meter: { steps: number
       for (const piece of tail > 0 ? [whole.slice(tail), ...whole.slice(tail).split(/[ \t]#/).slice(2)] : []) {
         for (const [name, value] of assignedValues(piece, meter)) if (isIgnoredFileValue(STR, JSON.stringify(value), credentialName(name))) addValueHashes(inside, STR, value);
       }
+      // GitLab #3743: and the line whole, for each name on it, an address in it, and a commented line's second note or quote marks.
+      for (const [name, value] of assignedValues(whole, meter)) if (isIgnoredFileValue(STR, JSON.stringify(value), credentialName(name))) addValueHashes(inside, STR, value);
     }
     const sides: Array<[name: string, value: string]> = [["", whole]];
     for (const separator of ["=", ":"]) {
@@ -3203,9 +3324,9 @@ function addJsonLiteralHashes(text: string, into: TakeText, meter: { steps: numb
       if (typeof value === "string") {
         // GitLab #3728: a string shaped as an assignment gives the value assigned too, under its own name or a key around it.
         if (keep !== undefined) {
-          for (const [name, part] of assignedValues(value, meter)) {
+          for (const [name, part, later] of assignedValues(value, meter)) {
             if (keep(STR, JSON.stringify(part), credentialName(name))) add(STR, part, undefined);
-            else if (keep(STR, JSON.stringify(part), true)) waiting.push([this, key, STR, part, undefined]);
+            else if (!later && keep(STR, JSON.stringify(part), true)) waiting.push([this, key, STR, part, undefined]);
           }
         }
         if (keep === undefined || keep(STR, JSON.stringify(value), false)) add(STR, value, context?.source);
