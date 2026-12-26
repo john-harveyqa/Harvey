@@ -42,7 +42,7 @@ export const TENANT_SCOPING_STEPS = Object.freeze([
     "SEM-00", "SEM-SCOPE-00", "SEM-ERR-00", "SEM-TAINT-NA-local-auth", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-*",
     "SEM-TAINT-NA-local-injection", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-INJECTION-*",
   ]),
-  step("detector:app-router", "names the client-supplied owner id writes it set aside without judging them", ["M1-OWNERID-SCOPE-*"]),
+  step("detector:app-router", "names the client-supplied owner id writes it set aside without judging them", ["M1-OWNERID-SCOPE-*", "M1-SAFEACTION-SCOPE-*"]),
   step("configuration:architecture-router", "names data layers whose tenant-scope checks did not run", [
     "M1-ARCH-DRIZZLE", "M1-ARCH-KNEX", "M1-ARCH-KYSELY", "M1-ARCH-TYPEORM", "M1-ARCH-SEQUELIZE", "M1-ARCH-MONGOOSE", "M1-ARCH-RAW-SQL",
   ]),

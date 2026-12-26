@@ -1,4 +1,4 @@
-// GitLab #2394, #2756 (31-R1-3, 31-S1-2): the six shapes whose redaction work is a character loop, a copied array or a
+// GitLab #2394, #2756 (31-R1-3, 31-S1-2): the shapes whose redaction work is a character loop, a copied array or a
 // regular expression that the search counter of src/secret-redact-wide-shapes.test.ts does not follow step by step. One list
 // for the counter rows there, the counted-work rows of src/secret-redact-work-growth.test.ts and the CPU-time ceilings of
 // src/secret-redact-cpu-ceiling.test.ts, so a shape added to one is held by all three. It lives in src/cli beside
@@ -13,4 +13,9 @@ export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   ["a credential heredoc and identical word-only lines", (n) => "password=$(cat <<EOF\n" + fillTo("end\n", n) + "EOF\n)"],
   ["an unterminated credential heredoc and identical word-only lines", (n) => "password <<EOF\n" + fillTo("x\n", n)],
   ["long flags that are each other's values", (n) => fillTo("--secret-key=", n)],
+  // GitLab #2554: the cookie rule's quote search, its line folding and its list are character loops.
+  ["cookies with open and escaped quotes in one header", (n) => "Cookie: " + fillTo("a=\"x\\\\'; b='y; ", n)],
+  ["folded cookie headers", (n) => fillTo("Set-Cookie: a=x;\n b=\n y;\n", n)],
+  ["headers already redacted, joined on one line", (n) => "Cookie: a=[REDACTED] | ".repeat(Math.floor(n / 23)) + "Cookie: a=b"],
+  ["cookie header names with no cookie", (n) => fillTo("cookie:x; cookie: [", n)],
 ];

@@ -466,10 +466,14 @@ const NAMED_ENTRY_WALK_LIMIT = 500_000;
 interface NamedEntryWalk {
   /** Target-relative POSIX paths of every entry called `name`, of any kind (a link included), in walk order. */
   found: string[];
-  /** False when the walk stopped before it had met every entry: `found` may then be missing some. */
+  /** False when the walk did not meet every entry: `found` may then be missing some. */
   complete: boolean;
   /** Why the walk stopped: a raw target-relative folder, then ": " and the cause (a caller prints the folder encoded). */
   stopped?: string;
+  /** With `keepGoing`: the folders the walk passed over, each written as `stopped` is. */
+  skipped: string[];
+  /** Target-relative POSIX paths of the links met that match no name and no skipped folder name. */
+  links: string[];
 }
 
 /**
@@ -481,14 +485,26 @@ interface NamedEntryWalk {
  * A folder the process is refused a listing of, a folder wider than the per-directory bound or a tree past `limit` entries ends the walk as
  * incomplete instead of being skipped, so "none found" is only read from a walk that finished. A folder called one of `skipFolders` is
  * not entered (its own name still matches when it is one of `names`).
+ * With `keepGoing` (GitLab #3554), an unlisted or over-wide folder is named in `skipped` and the walk goes on; an over-wide folder
+ * is still asked for each of `names`. Only the `limit` then ends the walk.
  */
-export function findEntriesNamed(root: string, names: readonly string[], options: { limit?: number; skipFolders?: readonly string[] } = {}): NamedEntryWalk {
+export function findEntriesNamed(root: string, names: readonly string[], options: { limit?: number; width?: number; skipFolders?: readonly string[]; keepGoing?: boolean } = {}): NamedEntryWalk {
   const limit = options.limit ?? NAMED_ENTRY_WALK_LIMIT;
+  const width = options.width ?? DIRECTORY_ENTRY_LIMIT;
   const skip = new Set(options.skipFolders ?? []);
   const found: string[] = [];
   const wanted = new Set(names.map((name) => name.toLowerCase()));
   let visited = 0;
   const pending: string[] = [""];
+  const skipped: string[] = [];
+  const links: string[] = [];
+  const ended = (stopped?: string): NamedEntryWalk => ({ found, complete: stopped === undefined && skipped.length === 0, stopped, skipped, links });
+  // The reason to end the walk on, or nothing when the folder is named and passed over.
+  const passOver = (gap: string): string | undefined => {
+    if (!options.keepGoing) return gap;
+    skipped.push(gap);
+    return undefined;
+  };
   while (pending.length > 0) {
     const prefix = pending.pop()!;
     const dir = prefix === "" ? root : join(root, prefix);
@@ -497,13 +513,19 @@ export function findEntriesNamed(root: string, names: readonly string[], options
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch (error) {
-      return { found, complete: false, stopped: `${where}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}` };
+      const stopped = passOver(`${where}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}`);
+      if (stopped) return ended(stopped);
+      continue;
     }
-    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: `${where}: wider than ${DIRECTORY_ENTRY_LIMIT} entries` };
+    if (entries.length > width) {
+      const stopped = passOver(`${where}: wider than ${width} entries`);
+      if (stopped) return ended(stopped);
+      entries = [];
+    }
     const listed = new Set<string>();
     for (const entry of entries) {
       visited += 1;
-      if (visited > limit) return { found, complete: false, stopped: `${where}: more than ${limit} entries` };
+      if (visited > limit) return ended(`${where}: more than ${limit} entries`);
       const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
       const lower = entry.name.toLowerCase();
       if (wanted.has(lower)) {
@@ -514,15 +536,19 @@ export function findEntriesNamed(root: string, names: readonly string[], options
       }
       // A link is not entered, whether or not it resolves: the type comes from the entry itself, not from following it.
       if (entry.isDirectory() && !skip.has(entry.name)) pending.push(path);
+      else if (entry.isSymbolicLink() && !skip.has(entry.name)) links.push(path);
     }
     for (const name of names) {
       if (listed.has(name.toLowerCase())) continue;
       try {
         if (lstatSync(join(dir, name), { throwIfNoEntry: false }) !== undefined) found.push(prefix === "" ? name : `${prefix}/${name}`);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { found, complete: false, stopped: `${where}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}` };
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        const stopped = passOver(`${where}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}`);
+        if (stopped) return ended(stopped);
+        break;
       }
     }
   }
-  return { found, complete: true };
+  return ended();
 }

@@ -96,6 +96,12 @@ function pageCriteria(page: string): string[] {
 }
 
 const CODE_BLOCK = "(a code block)";
+// The recorded main readings hold one Acceptance list: the reader before GitLab #3573 read no later one. The list it
+// read is compared with them unchanged; the later lists' rows are in acceptance-conservation.test.ts (#3573).
+const firstList = (body: string): string[] => {
+  const r = parseAcceptanceCriteria(body);
+  return r.criteria.slice(0, r.lists?.[0]).map((c) => c.text);
+};
 const readerCriteria = (body: string): string[] => parseAcceptanceCriteria(body).criteria.map((c) => c.text);
 
 const matches = (page: string, reader: string): boolean => page === reader || page === CODE_BLOCK;
@@ -322,8 +328,9 @@ function differentialBodies(seed: number, count: number, plain: number, shape: "
 describe("the reader departs from main only where GitLab's page does (!514 round 2)", () => {
   const recorded = new Map(differential.departures.map((d) => [d.body, d]));
   const reading = (body: string): string => {
-    const r = parseAcceptanceCriteria(body);
-    return JSON.stringify({ source: r.source, criteria: r.criteria.map((c) => c.text) });
+    const criteria = firstList(body);
+    // A body whose first Acceptance section has no bullet read as `none` on main.
+    return JSON.stringify({ source: criteria.length === 0 ? "none" : parseAcceptanceCriteria(body).source, criteria });
   };
 
   for (const p of differential.profiles) {
@@ -406,7 +413,7 @@ const row = (name: string): PageRow => pageFixture.rows.find((r) => r.name.start
 const MISSED = [
   "A1", "A2", "A3", "A4", "A5", "A6", "A8", "A9", "A10", "A11", "A12", "A13", "A14", "A15", "A16", "A17", "A18", "A19", "A20",
   "B9", "N1", "N2", "N3", "N4", "N7", "N20", "N21", "N31", "N39", "N40", "N48", "C2", "C7", "R1", "R2", "R3",
-  "L1", "L2", "L3", "L5", "R4",
+  "L1", "L2", "L3", "L5", "R4", "L6", "L7", "L8", "L9", "L10",
 ];
 
 describe("with GitLab's rendered page, the reader lists every criterion main lists and every one the page shows (#2716)", () => {
@@ -418,8 +425,8 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
       // 19-R1-1: a row in the Markdown API's raw-LF serialisation is not the page the gate reads.
       expect(r.endpoint, r.name).toBe(ISSUE_PAGE_ENDPOINT);
       expect(r.html.includes("\n"), `${r.name} carries a raw LF; the issue page writes &#x000A;`).toBe(false);
-      // The reader without a page is main's, unchanged.
-      expect(readerCriteria(r.body), r.name).toEqual(r.main);
+      // The reader without a page is main's, unchanged, on the list main reads.
+      expect(firstList(r.body), r.name).toEqual(r.main);
     }
     const missed = pageFixture.rows.filter((r) => !within(pageCriteria(r.html), r.main, names)).map((r) => r.name.split(" ")[0]);
     expect(missed).toEqual(MISSED);
@@ -479,8 +486,8 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
     ["C1", ["m1", "m2"]],
     ["C2", ["one", "two"]],
     ["C3", []],
-    ["C4", ["d1"]],
-    ["C5", ["t1"]],
+    ["C4", ["d1", "one", "two"]],
+    ["C5", ["t1", "one", "two"]],
     ["C6", ["one", "two"]],
     ["C7", ["one", "two"]],
     ["C8", ["one", "two"]],
@@ -489,9 +496,54 @@ describe("with GitLab's rendered page, the reader lists every criterion main lis
     ["L3", ["one", "two"]],
     ["L4", ["a"]],
     ["L5", ["one", "two"]],
+    // 354-S1-1: the heading in the block starts its own section while the label's or bold line's is open.
+    ["L6", ["one", "two", "three"]],
+    ["L7", ["one", "two", "three"]],
+    ["L8", ["one", "two", "three"]],
+    ["L9", ["one", "two", "three"]],
+    ["L10", ["two", "three"]],
   ] as const)("%s: a quoted heading or label neither starts nor ends the page's section; one in the author's layout does", (name, expected) => {
     const r = row(name);
     expect(withPage(r.body, r.html)).toEqual(expected);
+  });
+
+  // GitLab #3573: a second list whose heading only the page shows (raw HTML) is read as the first is. Rendered with the
+  // fixture's command.
+  it("reads every Acceptance list the page shows, and stops each at its own end", () => {
+    const body = "## Acceptance\n\n- one\n\n## Part two\n\n<h3>Acceptance</h3>\n\n- two\n- three\n\n## Notes\n\n- outside\n";
+    const html = "<h2 id=\"user-content-acceptance\" data-sourcepos=\"1:1-1:13\" dir=\"auto\">Acceptance<a href=\"#acceptance\" aria-label=\"Link to heading 'Acceptance'\" data-heading-content=\"Acceptance\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"3:1-3:5\" dir=\"auto\">\n<li data-sourcepos=\"3:1-3:5\">one</li>\n</ul>\n<h2 id=\"user-content-part-two\" data-sourcepos=\"5:1-5:11\" dir=\"auto\">Part two<a href=\"#part-two\" aria-label=\"Link to heading 'Part two'\" data-heading-content=\"Part two\" class=\"anchor\"></a></h2>\n<h3 dir=\"auto\">Acceptance</h3>\n<ul data-sourcepos=\"9:1-10:7\" dir=\"auto\">\n<li data-sourcepos=\"9:1-9:5\">two</li>\n<li data-sourcepos=\"10:1-10:7\">three</li>\n</ul>\n<h2 id=\"user-content-notes\" data-sourcepos=\"12:1-12:8\" dir=\"auto\">Notes<a href=\"#notes\" aria-label=\"Link to heading 'Notes'\" data-heading-content=\"Notes\" class=\"anchor\"></a></h2>\n<ul data-sourcepos=\"14:1-14:9\" dir=\"auto\">\n<li data-sourcepos=\"14:1-14:9\">outside</li>\n</ul>";
+    expect(readerCriteria(body)).toEqual(["one"]);
+    expect(withPage(body, html)).toEqual(["one", "two", "three"]);
+  });
+
+  // 354-S1-1: reading further sections must not lose an item of the one section the reader took before GitLab #3573,
+  // the first Acceptance heading's wherever it stands. The page oracle above still reads that one section, so its items
+  // are the floor, held over generated pages that mix label, bold and heading starts in and out of layout and quotes.
+  it("never lists fewer items than the first Acceptance heading's section, over generated pages", () => {
+    let seed = 3541;
+    const pick = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    const list = (k: number): string => `<ul><li>item ${k}</li></ul>`;
+    const starts = ["<p>Acceptance:</p>", "<p><strong>Acceptance</strong></p>", "<h2>Acceptance</h2>", "<h3>Acceptance</h3>", "<h4>Acceptance tests</h4>"];
+    const others = ["<h1>Top</h1>", "<h2>Notes</h2>", "<h3>Detail</h3>", "<h4>Small</h4>", "<p><strong>Detail</strong></p>", "<p>Notes:</p>", "<p>prose</p>"];
+    const wraps: [string, string][] = [["<details>", "</details>"], ["<table><tr><td>", "</td></tr></table>"], ["<blockquote>", "</blockquote>"]];
+    const lost: string[] = [];
+    let floors = 0;
+    for (let n = 0; n < 20000; n++) {
+      let k = 0;
+      const block = (): string => [starts, others][pick(2)]!.at(pick(5) - pick(3))! + (pick(3) > 0 ? list(++k) : "");
+      const page = Array.from({ length: 2 + pick(5) }, () => {
+        const wrap = wraps[pick(6)];
+        return wrap ? `${wrap[0]}${block()}${pick(2) ? block() : ""}${wrap[1]}` : block();
+      }).join("\n");
+      // With no Acceptance heading outside a quote the oracle's label rule is looser than the reader's (a bold line ends
+      // the reader's section), so only a heading gives a floor.
+      if (!/<h[1-6]>Acceptance/.test(page.replace(/<blockquote>.*?<\/blockquote>/g, ""))) continue;
+      const floor = pageCriteria(page);
+      if (floor.length > 0) floors++;
+      if (!isSubsequence(floor, withPage("", page))) lost.push(page);
+    }
+    expect(floors).toBeGreaterThan(5000);
+    expect(lost).toEqual([]);
   });
 
   // 19-R1-3: a page item main does not list follows main's criteria, so `#N.k` keeps pointing at the criterion the body

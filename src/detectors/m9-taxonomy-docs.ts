@@ -57,6 +57,7 @@ const DOCUMENTED_TAXONOMY_ALIASES = new Map<string, string>([
 
 const EXCLUDED_TAXONOMY_LITERALS = new Map<string, TaxonomyExclusion["kind"]>([
   ["M1 — Client-supplied owner id — scope", "scope"],
+  ["M1 — next-safe-action Server Actions — scope", "scope"],
   ["M9 — Cross-user cache bleed — not assessed", "not-assessed"],
   ["M9 — Data-fetching waterfall — scope", "scope"],
   ["M9 — Not applicable (non-Next SPA)", "not-applicable"],

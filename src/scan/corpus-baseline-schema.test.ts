@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { EXTERNAL_CORPUS, FLOOR_CLAIM_TRIAGE, floorClaimingNotes, fpFloorViolations, FREE_TIER_EXPECTATIONS } from "./external-corpus.js";
+import { SCHEDULED_ONLY_MODULES } from "./corpus-module-classification.js";
 import { CORPUS_MODULE_KEYS, loadCorpusBaselines, renderCorpusBaselineTable, scorerModules, type CorpusBaselineFile } from "./corpus-baseline-schema.js";
 
 // The real files are loaded with the future-date check on, as `corpus-baselines.ts check` loads
@@ -130,7 +131,7 @@ describe("the generated table is the data, not a second copy of it", () => {
     }));
     for (const { slug, module, entry } of assessed) {
       const date = typeof entry.measuredOn === "string" ? entry.measuredOn : "not recorded (undated-note)";
-      expect(table).toContain(`| ${slug} | ${module} | ${entry.counted}/${entry.total}${entry.fpFloor ? " floor" : ""} | ${date} |`);
+      expect(table).toContain(`| ${slug} | ${module} | ${entry.counted}/${entry.total}${entry.fpFloor ? " floor" : ""}${entry.unitsExamined === undefined ? "" : ` over ${entry.unitsExamined} files`} | ${date} |`);
     }
     expect(assessed.length).toBeGreaterThan(100);
     const notRun = firstRow(files, "not-assessed");
@@ -172,7 +173,7 @@ function validFile(slug = "acme"): Loose {
     slug,
     pin: { ...PIN },
     target: { license: "MIT", provenance: "professional", provenanceNote: "An organisation's product.", securityVerdict: "No finding." },
-    modules: Object.fromEntries(CORPUS_MODULE_KEYS.map((module) => [module, count()])),
+    modules: Object.fromEntries(CORPUS_MODULE_KEYS.map((module) => [module, { ...count(), ...(Object.hasOwn(SCHEDULED_ONLY_MODULES, module) ? { unitsExamined: 4 } : {}) }])),
   };
 }
 
@@ -311,6 +312,17 @@ describe("a baseline file loads only when the schema and the registry both accep
     expect(() => acme((file) => { file.modules.M4.toolchain = { notRecorded: "undated-note" }; })).toThrow('modules.M4.toolchain: expected { "notRecorded": "no-stability-record" }');
     expect(() => acme((file) => { file.modules.M4.toolchain = "node 24"; })).toThrow("modules.M4.toolchain: expected an object");
     expect(acme((file) => { file.modules.M4.measuredOn = { notRecorded: "undated-note" }; }).size).toBe(1);
+  });
+
+  it("holds the examined-file count on a scheduled-only row, and refuses it on any other (GitLab #1769)", () => {
+    for (const module of Object.keys(SCHEDULED_ONLY_MODULES)) {
+      expect(scorerModules(acme().get("acme")!)[module as Module]).toMatchObject({ unitsExamined: 4 });
+      expect(() => acme((file) => { delete file.modules[module].unitsExamined; })).toThrow(`modules.${module}.unitsExamined: expected a non-negative integer`);
+      // Over 0 files nothing was judged: neither a counted finding nor a bare 0/0 can be the result.
+      for (const row of [{ counted: 1, total: 2 }, { counted: 0, total: 0 }]) expect(() => acme((file) => { Object.assign(file.modules[module], row, { unitsExamined: 0 }); })).toThrow(`modules.${module}: a detector that read no file`);
+      expect(acme((file) => { Object.assign(file.modules[module], { counted: 0, total: 1, unitsExamined: 0 }); }).size).toBe(1);
+    }
+    expect(() => acme((file) => { file.modules.M4.unitsExamined = 4; })).toThrow("modules.M4.unitsExamined: only a scheduled-only module");
   });
 
   it("refuses a target that does not account for every module", () => {

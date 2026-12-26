@@ -13,6 +13,28 @@
     "securityVerdict": "NOT ASSESSED — #1276 is an ADAPTER-COVERAGE measurement, not an audit. Only the source/mechanical tier ran (detect-static); no M1 semantic pass, no dynamic tier, no free-tier grade, and no disclosure filed or warranted from this pass. The 12 `M1 — server function missing authorization check` rows this target produces were triaged and are false positives (see #1462 above) — recorded here so that triage is not mistaken for a security verdict in either direction."
   },
   "modules": {
+    "M1-bola-owner": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "unitsExamined": 0,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The bola-owner detector read 0 files: this target has no Pages Router API file (`pages/api/**`). NOT ASSESSED here, not clean; the 1 Info row in `total` is its M1-PATHSCOPE-BOLA-00 disclosure."
+    },
+    "M1-job-tenant-scope": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "unitsExamined": 0,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The job-tenant-scope detector read 0 files: this target has no file in a background-job directory (`inngest/`, `jobs/`, `queues/`, `workers/`, `app/api/cron/`). NOT ASSESSED here, not clean; the 1 Info row in `total` is its M1-PATHSCOPE-JOB-00 disclosure."
+    },
     "M1-boundary": {
       "kind": "finding-count",
       "counted": 0,

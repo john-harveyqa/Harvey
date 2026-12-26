@@ -13,6 +13,28 @@
     "securityVerdict": "NOT ASSESSED — #894 baselines the source-tier QUALITY modules only. No M1 semantic pass, no dynamic tier, and no disclosure has been filed. This field is deliberately not a clean bill of health."
   },
   "modules": {
+    "M1-bola-owner": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "unitsExamined": 2,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The bola-owner detector read 2 files and reported 0. None of those files contains a Supabase `.from(...)` query, the only query shape this detector reads, so 0 findings says nothing about how their own data access is scoped."
+    },
+    "M1-job-tenant-scope": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "unitsExamined": 12,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The job-tenant-scope detector read 12 files and reported 0. None of those files contains a Supabase `.from(...)` query, the only query shape this detector reads, so 0 findings says nothing about how their own data access is scoped."
+    },
     "M1-boundary": {
       "kind": "finding-count",
       "counted": 0,
