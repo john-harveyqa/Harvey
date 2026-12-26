@@ -207,6 +207,18 @@ export const owner = c.inputSchema(S).action(async ({ parsedInput }) => { const 
     expect(scopeOf(f).map((r) => r.title)).toEqual([expect.stringContaining("(1 of 4 set aside")]);
   });
 
+  // GitLab #3730, 324-R7-3: main reports the first two, whether the callback takes `ctx` or not.
+  it.each([
+    ["reads the claims after `next`", `const r = await next(); ${get.getClaims}console.log(v); return r;`],
+    ["reads the claims after `next` and uses nothing", `const r = await next(); ${get.getClaims}return r;`],
+    ["only logs the claims", `${get.getClaims}console.log(v); return next();`],
+  ])("reports a callback that takes ctx behind a middleware that %s", (_name, body) => {
+    const f = files(use(body), `"use server";\nimport { c } from "@/lib/c";\nexport const write = c.inputSchema(S).action(${WRITE.replace("{ parsedInput", "{ ctx, parsedInput")});\n`);
+    expect(f["app/a.ts"]).toContain("{ ctx, parsedInput");
+    expect(judged(f)).toEqual([`${AUTH} @ app/a.ts:3`]);
+    expect(scopeOf(f)).toEqual([]);
+  });
+
   it("gives clients that share a run their own verdict, in either order", () => {
     const lines = [`export const a = pass.action(${WRITE});`, `export const b = denies.action(${WRITE});`, `export const d = verified.action(${WRITE});`];
     const lib = `${LIB}export const pass = createSafeActionClient()${use(`${get.getSession}return next({ ctx: { v } });`)};\nexport const denies = createSafeActionClient()${use(`${get.getSession}if (!v) throw new Error('no'); return next();`)};\nexport const verified = createSafeActionClient()${use(`${get.getUser}if (!v) throw new Error('no'); return next();`)};\n`;
