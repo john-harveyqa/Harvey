@@ -197,7 +197,8 @@ describe("prisma-tenant-scope (#760 — Prisma query filtered by primary key alo
         gated("protectedProjectProcedure", "ctx.prisma.project.findUnique({ where: { id: input.projectId } })"),
         gated("protectedOrganizationProcedure", "ctx.prisma.organization.update({ where: { id: input.orgId }, data: {} })"),
       ]) {
-        expect(detectPrismaTenantScopeFindings(withTrpc(text)), text).toHaveLength(0);
+        // The project middleware lets a platform administrator through, which is told in a row of its own (GitLab #3646).
+        expect(detectPrismaTenantScopeFindings(withTrpc(text)).filter((f) => f.id !== "M1-ADMIN-FLAG-00"), text).toHaveLength(0);
       }
       for (const text of [
         "export const f = (ctx) => ctx.prisma.organization.delete({ where: { id: ctx.session.orgId } });",
@@ -603,6 +604,114 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
     });
   });
 
+  const THROW = `if (!${MEMBER}) ${T3};`;
+  const flow = (body: string, head = P3) => gate(`${head} ${body} }`);
+
+  it("credits a deny only when no non-member gets past it, whatever control flow stands around it (GitLab #3646)", () => {
+    const NEXT = "return next();";
+    both({
+      "a request flag inside the deny": flow(`if (!${MEMBER}) { if (input.force) ${T3}; } ${NEXT}`),
+      "a request flag around the deny": flow(`if (input.strict) { ${THROW} } ${NEXT}`),
+      "a request flag that returns first": flow(`if (input.skip) ${NEXT} ${THROW} ${NEXT}`),
+      "a request flag that returns inside the deny": flow(`if (!${MEMBER}) { if (input.force) ${NEXT} ${T3}; } ${NEXT}`),
+      "a deny that is caught": flow(`try { ${THROW} } catch {} ${NEXT}`),
+      "a deny whose catch returns next": flow(`try { ${THROW} ${NEXT} } catch { ${NEXT} }`),
+      "a deny whose catch rethrows only some": flow(`try { ${THROW} } catch (e) { if (e.code) throw e; } ${NEXT}`),
+      "a deny whose finally returns next": flow(`try { ${THROW} } finally { ${NEXT} }`),
+      "a flag in an else": flow(`if (input.open) { log(input); } else ${THROW} ${NEXT}`),
+      "a flag beside an administrator's return": flow(`if (ctx.session.user.isAdmin || input.force) ${NEXT} ${THROW} ${NEXT}`),
+      "a request without the key returns first": flow(`if (!input.projectId) ${NEXT} ${THROW} ${NEXT}`),
+      "a caller without a session returns first": flow(`if (!ctx.session) ${NEXT} ${THROW} ${NEXT}`),
+      "a loop that may run no round": flow(`for (const mode of input.modes) { ${THROW} } ${NEXT}`),
+      "a label left early": flow(`check: { if (input.skip) break check; ${THROW} } ${NEXT}`),
+      "a switch case": flow(`switch (input.mode) { case "strict": ${THROW} } ${NEXT}`),
+      "a switch left by a break": flow(`switch (input.mode) { case "open": break; default: ${THROW} ${NEXT} } ${NEXT}`),
+      "next run before the check": flow(`const result = await next(); ${THROW} return result;`),
+      "next run before the check, through opts": flow(`const { ctx, input } = opts; const result = await opts.next({ ctx }); ${THROW} return result;`, "async (opts) => {"),
+      "next run before the check, renamed": flow(`const result = await proceed(); ${THROW} return result;`, "async ({ ctx, input, next: proceed }) => {"),
+      "next run before the check, by a local function": flow(`const run = () => next(); const result = await run(); ${THROW} return result;`),
+      "next run before the check, by a function declaration": flow(`const result = await run(); ${THROW} return result; async function run() { return next(); }`),
+      "next run before the check, by a callback": flow(`const result = await tracer.span("x", () => next()); ${THROW} return result;`),
+      "next run in a condition before the check": flow(`if (!(await next()).ok) log(input); ${THROW} ${NEXT}`),
+      "next run in a loop's header before the check": flow(`for (const r of [await next()]) log(r); ${THROW} ${NEXT}`),
+      "next run in what the deny throws": flow(`if (!${MEMBER}) throw await next(); ${NEXT}`),
+      "a throw for everyone": flow(T3 + ";"),
+    }, {
+      "the check alone": flow(`${THROW} ${NEXT}`),
+      "a throw for the flag as well": flow(`if (!${MEMBER}) { if (input.force) ${T3}; ${T3}; } ${NEXT}`),
+      "a check in both branches of a flag": flow(`if (input.strict) { ${THROW} } else { ${THROW} } ${NEXT}`),
+      "steps before the check that do not run next": flow(`const started = Date.now(); log.info("check", { next: 1, path: input.path }); if (!ctx.session) ${T3}; for (const h of ctx.hooks) h(); ${THROW} ${NEXT}`),
+      "a flag that does not return": flow(`if (input.verbose) { log(input); } ${THROW} ${NEXT}`),
+      "a deny whose catch rethrows": flow(`try { ${THROW} ${NEXT} } catch (e) { log(e); throw e; }`),
+      "a deny whose catch throws another error": flow(`try { ${THROW} } catch (e) { if (e.code) throw e; throw new Error("y"); } ${NEXT}`),
+      "a deny with a finally": flow(`try { ${THROW} ${NEXT} } finally { log(input); }`),
+      "a caught step before the check": flow(`try { await touch(ctx); } catch {} ${THROW} ${NEXT}`),
+      "a member returns, everyone else is thrown out": flow(`if (${MEMBER}) ${NEXT} ${T3};`),
+      "a member in the then, a throw in the else": flow(`if (${MEMBER}) { ${NEXT} } else { ${T3}; }`),
+      "a switch whose every way out checks": flow(`switch (input.mode) { case "a": ${THROW} ${NEXT} default: ${THROW} ${NEXT} }`),
+      "a local function that runs next after the check": flow(`const run = () => next(); ${THROW} return run();`),
+    });
+  });
+
+  // The operator's ruling of 2026-12-25 for the flag in one condition, held to the same flag in control flow.
+  it("counts a check whose administrator bypass is written as control flow, and refuses any other bypass (GitLab #3646)", () => {
+    const NEXT = "return next();";
+    const ADMIN = "ctx.session.user.isAdmin";
+    const told = (files: Record<string, string>) => run(files).filter((f) => f.id === ADMIN_ROW).map((f) => `${f.title.match(/^\d+/)?.[0]} checks, ${f.evidence.match(/(\d+) Prisma quer/)?.[1]} queries`);
+    const ONE = "1 checks, 1 queries";
+    const GUEST = `if (!ctx.session.user.guestIds.includes(input.projectId)) ${T3};`;
+    const present: Record<string, [string, string]> = {
+      "an administrator's return inside the deny (Langfuse's project middleware)": [`if (!${MEMBER}) { if (ctx.session.user.admin === true) { const row = await loadProject(input.projectId); if (!row) ${T3}; ${NEXT} } ${T3}; } ${NEXT}`, ONE],
+      "an administrator's return before the deny": [`if (${ADMIN}) ${NEXT} ${THROW} ${NEXT}`, ONE],
+      "an enclosing administrator condition": [`if (!${ADMIN}) { ${THROW} } ${NEXT}`, ONE],
+      "the else if form": [`if (${ADMIN}) { log(input); } else if (!${MEMBER}) { ${T3}; } ${NEXT}`, ONE],
+      "the else if form, returning": [`if (${ADMIN}) { ${NEXT} } else if (!${MEMBER}) ${T3}; ${NEXT}`, ONE],
+      "an enclosed administrator condition": [`if (!${MEMBER}) { if (!${ADMIN}) ${T3}; } ${NEXT}`, ONE],
+      "an administrator who asks for it": [`if (${ADMIN} && input.impersonate) ${NEXT} ${THROW} ${NEXT}`, ONE],
+      "an enclosing condition, negated as a whole": [`if (!(${ADMIN} && input.impersonate)) { ${THROW} } ${NEXT}`, ONE],
+      "a member or an administrator returns": [`if (${MEMBER} || ${ADMIN}) ${NEXT} ${T3};`, ONE],
+      "two administrator returns before one check": [`if (${ADMIN}) ${NEXT} if (ctx.session.user.isSuperAdmin) ${NEXT} ${THROW} ${NEXT}`, ONE],
+      "a bypass in the flow and in the condition": [`if (${ADMIN}) ${NEXT} if (!${MEMBER} && !ctx.session.user.isSuperAdmin) ${T3}; ${NEXT}`, ONE],
+      "one administrator return before two checks": [`if (${ADMIN}) ${NEXT} ${THROW} ${GUEST} ${NEXT}`, "2 checks, 1 queries"],
+      "beside a check of another key": [`if (${ADMIN}) ${NEXT} if (!ctx.session.user.orgIds.includes(input.orgId)) ${T3}; ${THROW} ${NEXT}`, ONE],
+      "a key that reaches the lookup by a spread": [`if (${ADMIN}) ${NEXT} const m = await db.member.findFirst({ where: { ...input, userId: ctx.session.user.id } }); if (!m) ${T3}; ${NEXT}`, ONE],
+    };
+    for (const [name, [body, want]] of Object.entries(present)) {
+      expect.soft(scan(flow(body)), name).toBe(0);
+      expect.soft(told(flow(body)), name).toEqual([want]);
+    }
+    const absent: Record<string, [string, number]> = {
+      "an administrator's steps that let nobody through": [`${THROW} if (${ADMIN}) { await notify(ctx); } ${NEXT}`, 0],
+      "a check outside the enclosing condition as well": [`if (!${ADMIN}) { ${GUEST} } ${THROW} ${NEXT}`, 0],
+      "a role name": [`if (ctx.session.user.role === "ADMIN") ${NEXT} ${THROW} ${NEXT}`, 1],
+      "a flag the request sends": [`if (input.isAdmin) ${NEXT} ${THROW} ${NEXT}`, 1],
+      "a flag of the request's own ctx": [`if (input.ctx.session.user.isAdmin) ${NEXT} ${THROW} ${NEXT}`, 1],
+      "a flag of the session's organization": [`if (ctx.session.org.isAdmin) ${NEXT} ${THROW} ${NEXT}`, 1],
+      "the flag the wrong way round": [`if (!${ADMIN}) ${NEXT} ${THROW} ${NEXT}`, 1],
+      "a flag compared with false": [`if (${ADMIN} === false) { ${THROW} } ${NEXT}`, 1],
+      "administrators only, no membership check": [`if (${ADMIN}) ${NEXT} ${T3};`, 1],
+      "administrators only, enclosing": [`if (!${ADMIN}) { ${T3}; } ${NEXT}`, 1],
+      "a check of another key only": [`if (${ADMIN}) ${NEXT} if (!ctx.session.user.orgIds.includes(input.orgId)) ${T3}; ${NEXT}`, 1],
+    };
+    for (const [name, [body, findings]] of Object.entries(absent)) {
+      expect.soft(scan(flow(body)), name).toBe(findings);
+      expect.soft(told(flow(body)), name).toEqual([]);
+    }
+  });
+
+  // One run over several procedures: each keeps its own answer, in either order.
+  it("judges each middleware's control flow on its own in one run (GitLab #3646)", () => {
+    const mw = (name: string, body: string) => `const ${name} = t.middleware(${P3} ${body} });\n`;
+    const trpc = `${TRPC}${mw("skipped", `if (input.skip) return next(); ${THROW} return next();`)}${mw("checked", `${THROW} return next();`)}${mw("flagged", `if (ctx.session.user.isAdmin) return next(); ${THROW} return next();`)}export const protectedSkippedProjectProcedure = t.procedure.use(skipped);\nexport const protectedCheckedProjectProcedure = t.procedure.use(checked);\nexport const protectedFlaggedProjectProcedure = t.procedure.use(flagged);\n`;
+    const names = ["Skipped", "Checked", "Flagged"];
+    const routers = names.map((n) => [`src/server/routers/${n}.ts`, router(`import { protected${n}ProjectProcedure } from "../trpc";`).replace("protectedProjectProcedure", `protected${n}ProjectProcedure`)] as const);
+    for (const order of [routers, [...routers].reverse()]) {
+      const rows = run(Object.fromEntries([...order, ["src/server/trpc.ts", trpc]]));
+      expect(rows.filter((f) => f.id !== ADMIN_ROW).map((f) => f.location)).toEqual(["src/server/routers/Skipped.ts:3"]);
+      expect(rows.filter((f) => f.id === ADMIN_ROW).map((f) => f.title)).toEqual(["1 membership check credited although a platform-administrator flag lets a caller through"]);
+    }
+  });
+
   // Operator ruling 2026-12-25: the exception stays, and the client is told what it credited.
   it("counts the membership checks and queries only the administrator exception cleared (GitLab #2214)", () => {
     const FLAG = "ctx.session.user.admin";
@@ -659,7 +768,7 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
     expect(rest).toEqual([]);
     expect(row).toMatchObject({ id: ADMIN_ROW, severity: "Info", confidence: "N/A", coverageClass: "method-limit", location: "(repo-wide)" });
     expect(row!.title).toBe("1 membership check credited although a platform-administrator flag lets a caller through");
-    expect(row!.evidence).toBe("1 membership check was credited although it lets a caller who is not a member through when a platform-administrator flag is set on the signed-in user's own session record. On that basis 1 Prisma query that filters by `id` alone is not reported as a finding. Confirm that the flag marks an administrator of the whole platform and not an administrator of one tenant: this check cannot tell the two apart. Only a flag joined to the membership check in the same condition is counted here: look also for an administrator bypass written as a separate return or as an enclosing condition.");
+    expect(row!.evidence).toBe("1 membership check was credited although it lets a caller who is not a member through when a platform-administrator flag is set on the signed-in user's own session record. On that basis 1 Prisma query that filters by `id` alone is not reported as a finding. Confirm that the flag marks an administrator of the whole platform and not an administrator of one tenant: this check cannot tell the two apart.");
     for (const name of ["isSuperAdmin", "projectId", "src/", "protectedProjectProcedure"]) expect(JSON.stringify(row)).not.toContain(name);
     // A target the wrapper gate withholds still says it: the withheld count leaves the credited queries out.
     const gated = run({ ...files, "package.json": JSON.stringify({ dependencies: { zenstack: "^2.0.0" } }) });

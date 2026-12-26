@@ -953,17 +953,17 @@ const MAX_ALIAS_HOPS = 8;
 // does something else or is not read, an import it does not place, a `let`, a cycle) reports, with
 // procedureNote's reason in the row's evidence.
 //
-// A middleware checks membership of `projectId` when its function has an `if` whose then-branch
-// throws (outside nested functions) and whose condition, following the function's own `const`
-// bindings, holds a comparison (`===`, `!==`, `==`, `!=`) or a call that reads BOTH the signed-in
-// caller (`ctx.session…`, `ctx.user…`, `ctx.auth…`, through `opts.ctx` or a destructured `ctx`) and
-// a value named `projectId`. Langfuse's `enforceUserIsAuthedAndProjectMember` is the shape: `if
-// (!sessionProject) { …; throw }` where `sessionProject = ctx.session.user.organizations…find((p) =>
-// p.id === projectId)`. So is a membership query keyed by both (`prisma.membership.findFirst({ where:
-// { projectId, userId: ctx.session.user.id } })` then `if (!m) throw`). A helper handed both values
-// (`isMember(ctx.session.user.id, input.projectId)`) counts only when its own body, read one call
-// deep, is such a read (GitLab #2214). A middleware that only checks a session exists
-// (`if (!ctx.session) throw`) checks no membership.
+// A middleware checks membership of `projectId` when no caller who is not a member gets past its throws to
+// `next` (GitLab #3646, `throwing` below), judged by `if` conditions that, following the function's own
+// `const` bindings, hold a comparison (`===`, `!==`, `==`, `!=`) or a call that reads BOTH the signed-in
+// caller (`ctx.session…`, `ctx.user…`, `ctx.auth…`, through `opts.ctx` or a destructured `ctx`) and a
+// value named `projectId`. Langfuse's `enforceUserIsAuthedAndProjectMember` is the shape: `if
+// (!sessionProject) { …; throw }` where `sessionProject = ctx.session.user.organizations…find((p) => p.id
+// === projectId)`. So is a membership query keyed by both (`prisma.membership.findFirst({ where: {
+// projectId, userId: ctx.session.user.id } })` then `if (!m) throw`). A helper handed both values
+// (`isMember(ctx.session.user.id, input.projectId)`) counts only when its own body, read one call deep, is
+// such a read (GitLab #2214). A middleware that only checks a session exists (`if (!ctx.session) throw`)
+// checks no membership.
 type Use = { name: string } | { proof: Proof };
 const IDENTITY_MEMBER = /^(?:session|user|auth|userId|currentUser)$/;
 
@@ -994,22 +994,18 @@ function middlewareOfName(e: ts.Expression): string | undefined {
   return ts.isIdentifier(arg) ? arg.text : undefined;
 }
 
-function insideNestedFunction(n: ts.Node, fn: ts.Node): boolean {
-  for (let p = n.parent; p && p !== fn; p = p.parent) if (ts.isFunctionLike(p)) return true;
-  return false;
-}
-
 // Which keys a condition proves (GitLab #2214). `keys`: these, ANY_INPUT_KEY standing for every key.
 // `any`: a key one part proves; `all`: a key every part proves. `call`: the keys a call to the
 // module-level helper `call` proves, known once ProcedureResolver has found that helper; `value` is
 // what the helper must return for the literal it was compared with to mean anything. `admin`: `but`,
-// for every caller except one the session marks as the platform's administrator; its text is where the
-// condition stands.
+// for every caller except one the session marks as the platform's administrator. `check`: what the
+// membership check at that place in the source proves.
 type Proof =
   | { keys: readonly string[] }
   | { any: readonly Proof[] }
   | { all: readonly Proof[] }
-  | { admin: string; but: Proof }
+  | { admin: true; but: Proof }
+  | { check: string; of: Proof }
   | { call: string; args: readonly ArgShape[]; awaited: boolean; value?: ReadValue };
 // What a call site hands a helper in one argument: the signed-in caller, an input key, or an object
 // literal of those.
@@ -1045,17 +1041,31 @@ function allOf(parts: readonly Proof[]): Proof {
 function proves(proof: Proof, key: string, call: (c: Extract<Proof, { call: string }>) => boolean, exception = true, seen = new Map<Proof, boolean>()): boolean {
   let r = seen.get(proof);
   if (r === undefined) {
-    r = "keys" in proof ? checksKey(proof.keys, key) : "any" in proof ? proof.any.some((p) => proves(p, key, call, exception, seen)) : "all" in proof ? proof.all.every((p) => proves(p, key, call, exception, seen)) : "admin" in proof ? exception && proves(proof.but, key, call, exception, seen) : call(proof);
+    r = "keys" in proof ? checksKey(proof.keys, key) : "any" in proof ? proof.any.some((p) => proves(p, key, call, exception, seen)) : "all" in proof ? proof.all.every((p) => proves(p, key, call, exception, seen)) : "admin" in proof ? exception && proves(proof.but, key, call, exception, seen) : "check" in proof ? proves(proof.of, key, call, exception, seen) : call(proof);
     seen.set(proof, r);
   }
   return r;
 }
-// Where the parts of `proof` stand that prove a key only with the exception (`counts`).
-function exceptionsIn(proof: Proof, counts: (p: Proof) => boolean, into: Set<string>, seen = new Set<Proof>()): void {
-  if (seen.has(proof) || !counts(proof)) return;
-  seen.add(proof);
-  if ("admin" in proof) into.add(proof.admin);
-  else if ("any" in proof || "all" in proof) for (const p of "any" in proof ? proof.any : proof.all) exceptionsIn(p, counts, into, seen);
+// Where the checks of `proof` stand that prove a key only with the exception (`counts`). When it is the
+// control flow around them that lets the administrator past, each check that proves the key (`holds`).
+function exceptionsIn(proof: Proof, counts: (p: Proof) => boolean, holds: (p: Proof) => boolean, into: Set<string>): void {
+  let bypassed = false;
+  const visit = (p: Proof, keep: (p: Proof) => boolean, seen: Set<Proof>): void => {
+    if (seen.has(p) || !keep(p)) return;
+    seen.add(p);
+    if ("check" in p) into.add(p.check);
+    else if ("admin" in p) bypassed = true;
+    else if ("any" in p || "all" in p) for (const q of "any" in p ? p.any : p.all) visit(q, keep, seen);
+  };
+  visit(proof, counts, new Set());
+  if (bypassed) visit(proof, holds, new Set());
+}
+// `proof` without the parts that hold no membership check: a function that throws for everyone, or for
+// everyone but the platform's administrator, checks no membership.
+function checked(proof: Proof): Proof {
+  const empty = (p: Proof): boolean => p === EVERY_KEY || ("admin" in p ? empty(p.but) : "any" in p ? p.any.some(empty) : "all" in p && p.all.every(empty));
+  if ("any" in proof) return anyOf(proof.any.map(checked));
+  return empty(proof) ? NOTHING : proof;
 }
 
 // What one argument gives at a helper's parameter slot: `0.user.id` is member `user`, then `id`, of
@@ -1165,6 +1175,10 @@ function alwaysEnds(s: ts.Statement | undefined): boolean {
   if (ts.isIfStatement(s)) return alwaysEnds(s.thenStatement) && alwaysEnds(s.elseStatement);
   return ts.isTryStatement(s) && alwaysEnds(s.tryBlock) && (!s.catchClause || alwaysEnds(s.catchClause.block));
 }
+// Whether `n` holds a node `is` accepts, outside nested functions.
+function holdsNode(n: ts.Node, is: (n: ts.Node) => boolean): boolean {
+  return is(n) || ts.forEachChild(n, (c) => !ts.isFunctionLike(c) && holdsNode(c, is)) === true;
+}
 // JavaScript's own answer to `a op b`, for the plain values a read and a literal can have.
 function compares(op: ts.SyntaxKind, a: unknown, b: unknown): boolean {
   const loose = a == null || b == null ? a == null && b == null : a === b || (typeof a !== "object" && typeof b !== "object" && Number(a) === Number(b));
@@ -1205,8 +1219,13 @@ function compares(op: ts.SyntaxKind, a: unknown, b: unknown): boolean {
 // lets through only an account the session itself marks as the platform's administrator, as Langfuse's
 // organization middleware does. The flag is session data, never the request's. The operator kept the
 // exception on 2026-12-25 on condition that the client is told: M1-ADMIN-FLAG-00 counts the checks and
-// the queries it credited. It is that function and its one call in `denies`; without the call, such a
-// conjunct proves nothing.
+// the queries it credited. It is that function and its calls in `denies` and `onlyAdminFails`; without
+// them, such a conjunct proves nothing.
+// GitLab #3646, the control flow around the conditions: the function's statements are followed in order,
+// and a key counts only when every caller who is not a member of it reaches a `throw` that nothing
+// catches, before `next` runs and before any `return`. A condition says nothing about a caller it does not
+// deny, so a request flag that skips the check, by a nested or an enclosing `if` or an early return,
+// leaves the row reported. The administrator flag is set aside here as in one condition.
 function membershipProof(fn: ts.FunctionLikeDeclaration): Proof {
   return reader(fn, false).throwing();
 }
@@ -1992,7 +2011,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
       if ((e.operatorToken.kind === K.BarBarToken) !== negated) return anyOf(sides.map((x) => denies(x, negated, depth + 1)));
       const judged = sides.filter((x) => !platformAdmin(x, negated));
       const but = judged.length === 0 ? NOTHING : allOf(judged.map((x) => denies(x, negated, depth + 1)));
-      return judged.length === sides.length || isNothing(but) ? but : { admin: `${e.getSourceFile().fileName}:${e.getStart()}`, but };
+      return judged.length === sides.length || isNothing(but) ? but : { admin: true, but };
     }
     // A helper's own `return false`: falsy whoever calls. A middleware's constant condition is no check.
     const constant = (x: ts.Expression): Proof | undefined => {
@@ -2052,58 +2071,105 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
   };
   // A condition denies when it is true for every value the read has for a non-member, and not for all it has.
   const provenBy = (r: Read, denied: (v: unknown) => boolean): Proof => (r.misses.some((m) => m.every(denied)) && !r.hits.every(denied) ? { keys: r.keys } : NOTHING);
-  const throwing = (): Proof => {
-    const proofs: Proof[] = [];
-    const visitIfs = (n: ts.Node): void => {
-      if (ts.isIfStatement(n) && !insideNestedFunction(n, fn)) {
-        let throws = false;
-        const findThrow = (x: ts.Node): void => {
-          if (throws || ts.isFunctionLike(x)) return;
-          if (ts.isThrowStatement(x)) throws = true;
-          else ts.forEachChild(x, findThrow);
-        };
-        findThrow(n.thenStatement);
-        if (throws) proofs.push(denies(n.expression, false));
-      }
-      ts.forEachChild(n, visitIfs);
-    };
-    visitIfs(body);
-    return anyOf(proofs);
+  // Whether `e` (with `negated`, `!e`) is false only for the platform's administrator, `&&` and `||` followed.
+  const onlyAdminFails = (e0: ts.Expression, negated: boolean): boolean => {
+    const e = unwrap(e0);
+    if (platformAdmin(e, negated)) return true;
+    if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) return onlyAdminFails(e.operand, !negated);
+    if (!ts.isBinaryExpression(e) || (e.operatorToken.kind !== K.AmpersandAmpersandToken && e.operatorToken.kind !== K.BarBarToken)) return false;
+    const [l, r] = [onlyAdminFails(e.left, negated), onlyAdminFails(e.right, negated)];
+    return (e.operatorToken.kind === K.BarBarToken) !== negated ? l || r : l && r;
   };
-  // What a helper's statements do for a caller who is not a member: `falsy`, every value they return is
-  // falsy (or they throw); `ends`, they do not run on into the next statement.
-  type Outcome = { falsy: Proof; ends: Proof };
+  // The keys for which an `if` on `e` goes one way (`negated`: the other) for every caller who is not a member.
+  const goes = (e: ts.Expression, negated: boolean): Proof => {
+    const of = denies(e, negated);
+    if (helper) return of;
+    return anyOf([isNothing(of) ? NOTHING : { check: `${e.getSourceFile().fileName}:${e.getStart()}`, of }, onlyAdminFails(e, negated) ? { admin: true, but: EVERY_KEY } : NOTHING]);
+  };
+  // The names that stand for the middleware's `next`, or for a function of the body that runs it.
+  const nexts = new Set<string>();
+  const mentionsNext = (n: ts.Node): boolean => {
+    if (ts.isIdentifier(n)) return nexts.has(n.text) && isReference(n) && !shadowed(n);
+    const member = ts.isPropertyAccessExpression(n) ? n.name.text : ts.isElementAccessExpression(n) ? literalKey(n.argumentExpression) : undefined;
+    if (member === "next" && ((ts.isCallExpression(n.parent) && n.parent.expression === n) || holds((n as ts.PropertyAccessExpression).expression))) return true;
+    return ts.forEachChild(n, mentionsNext) === true;
+  };
+  const visitNexts = (n: ts.Node): void => {
+    if (ts.isBindingElement(n) && ts.isIdentifier(n.name) && keyText(n.propertyName ?? n.name) === "next") nexts.add(n.name.text);
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && mentionsNext(n.initializer)) nexts.add(n.name.text);
+    if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind) && ts.isIdentifier(n.left) && mentionsNext(n.right)) nexts.add(n.left.text);
+    if (ts.isFunctionDeclaration(n) && n.name && n.body && mentionsNext(n.body)) nexts.add(n.name.text);
+    ts.forEachChild(n, visitNexts);
+  };
+  // Whether evaluating `n` may run `next`: a call of it, or one handed it or a callback that calls it.
+  const runsNext = (n: ts.Node): boolean => !ts.isFunctionLike(n) && (ts.isCallExpression(n) || ts.isNewExpression(n) ? mentionsNext(n) : ts.forEachChild(n, runsNext) === true);
+  const throwing = (): Proof => {
+    if (!ts.isBlock(body) || !holdsNode(body, ts.isThrowStatement)) return NOTHING;
+    for (const p of fn.parameters) {
+      if (ts.isIdentifier(p.name) && p.name.text === "next") nexts.add("next");
+      visitNexts(p);
+    }
+    for (let size = -1; size !== nexts.size; ) {
+      size = nexts.size;
+      visitNexts(body);
+    }
+    const { refused, ends } = sequence(body.statements);
+    return checked(allOf([refused, ends]));
+  };
+  // What a function's statements do for a caller who is not a member. `refused`: in a helper, every value
+  // they return is falsy (or they throw); in a middleware, they neither run `next` nor return. `ends`: they
+  // do not run on into the next statement.
+  type Outcome = { refused: Proof; ends: Proof };
   const returned: (ts.Expression | undefined)[] = []; // undefined: a bare `return;`
-  const RUNS_ON: Outcome = { falsy: EVERY_KEY, ends: NOTHING };
+  const RUNS_ON: Outcome = { refused: EVERY_KEY, ends: NOTHING };
   const returnedFalsy = (e: ts.Expression): Proof => {
     returned.push(e);
     return denies(e, true, 0, true); // the call site awaits what is returned
   };
   const sequence = (list: readonly ts.Statement[]): Outcome =>
-    list.map(outcome).reduceRight((rest, s) => ({ falsy: allOf([s.falsy, anyOf([s.ends, rest.falsy])]), ends: anyOf([s.ends, rest.ends]) }), RUNS_ON);
+    list.map(outcome).reduceRight((rest, s) => ({ refused: allOf([s.refused, anyOf([s.ends, rest.refused])]), ends: anyOf([s.ends, rest.ends]) }), RUNS_ON);
   const outcome = (s: ts.Statement): Outcome => {
-    if (ts.isThrowStatement(s)) return { falsy: EVERY_KEY, ends: EVERY_KEY };
+    if (ts.isThrowStatement(s)) return { refused: !helper && runsNext(s) ? NOTHING : EVERY_KEY, ends: EVERY_KEY };
     if (ts.isReturnStatement(s)) {
+      if (!helper) return { refused: NOTHING, ends: EVERY_KEY };
       if (!s.expression) returned.push(undefined);
-      return { falsy: s.expression ? returnedFalsy(s.expression) : EVERY_KEY, ends: EVERY_KEY };
+      return { refused: s.expression ? returnedFalsy(s.expression) : EVERY_KEY, ends: EVERY_KEY };
     }
     if (ts.isBlock(s)) return sequence(s.statements);
     if (ts.isIfStatement(s)) {
-      const [skipped, taken] = [denies(s.expression, true), denies(s.expression, false)];
+      const [skipped, taken] = [goes(s.expression, true), goes(s.expression, false)];
       const [then, other] = [outcome(s.thenStatement), s.elseStatement ? outcome(s.elseStatement) : RUNS_ON];
-      return { falsy: allOf([anyOf([skipped, then.falsy]), anyOf([taken, other.falsy])]), ends: allOf([anyOf([skipped, then.ends]), anyOf([taken, other.ends])]) };
+      const refused = !helper && runsNext(s.expression) ? NOTHING : allOf([anyOf([skipped, then.refused]), anyOf([taken, other.refused])]);
+      return { refused, ends: allOf([anyOf([skipped, then.ends]), anyOf([taken, other.ends])]) };
     }
     if (ts.isTryStatement(s)) {
       const parts = [s.tryBlock, ...(s.catchClause ? [s.catchClause.block] : [])].map(outcome);
       const last = s.finallyBlock ? outcome(s.finallyBlock) : RUNS_ON;
-      return { falsy: allOf([...parts, last].map((p) => p.falsy)), ends: allOf(parts.map((p) => p.ends)) };
+      return { refused: allOf([...parts, last].map((p) => p.refused)), ends: allOf(parts.map((p) => p.ends)) };
     }
+    if (!helper) return step(s);
     // A loop or a switch: every value it can return, in whatever order.
     const found = returnsOf(s).map((r) => {
       if (!r.expression) returned.push(undefined);
       return r.expression ? returnedFalsy(r.expression) : EVERY_KEY;
     });
-    return { falsy: allOf(found), ends: NOTHING };
+    return { refused: allOf(found), ends: NOTHING };
+  };
+  // A middleware's other statements. A loop may run no round and a label may be left early, so neither
+  // ends; a switch does when it has a default, no `break`, and a last clause that ends.
+  const step = (s: ts.Statement): Outcome => {
+    if (ts.isIterationStatement(s, false) || ts.isLabeledStatement(s)) {
+      const header = ts.forEachChild(s, (c) => c !== s.statement && runsNext(c)) === true;
+      return { refused: header ? NOTHING : outcome(s.statement).refused, ends: NOTHING };
+    }
+    if (ts.isSwitchStatement(s)) {
+      const { clauses } = s.caseBlock;
+      const each = clauses.map((c) => sequence(c.statements));
+      const header = runsNext(s.expression) || clauses.some((c) => ts.isCaseClause(c) && runsNext(c.expression));
+      const whole = clauses.some(ts.isDefaultClause) && !holdsNode(s, ts.isBreakStatement);
+      return { refused: header ? NOTHING : allOf(each.map((o) => o.refused)), ends: whole ? each[each.length - 1]!.ends : NOTHING };
+    }
+    return { refused: runsNext(s) ? NOTHING : EVERY_KEY, ends: NOTHING };
   };
   // What every return gives a non-member, so a call site that compares the result with a literal can be
   // judged. A path that runs off the end gives undefined, and is not followed further than that.
@@ -2124,7 +2190,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean): { throwing: ()
     return [...values].every((v) => v === "nullish" || v === "row" || v === "undefined") ? "nullish" : "mixed";
   };
   const returning = (): HelperRead | undefined => {
-    const { falsy } = ts.isBlock(body) ? sequence(body.statements) : { falsy: returnedFalsy(body) };
+    const { refused: falsy } = ts.isBlock(body) ? sequence(body.statements) : { refused: returnedFalsy(body) };
     const candidates = new Set<string>();
     const visited = new Set<Proof>();
     const collect = (p: Proof): void => {
@@ -2436,7 +2502,7 @@ class ProcedureResolver {
       return h !== undefined && helperProves(h, c, key);
     };
     if (!proves(proof, key, call, this.exception)) return false;
-    if (this.exception && !proves(proof, key, call, false)) exceptionsIn(proof, (p) => proves(p, key, call) && !proves(p, key, call, false), this.exceptions);
+    if (this.exception && !proves(proof, key, call, false)) exceptionsIn(proof, (p) => proves(p, key, call) && !proves(p, key, call, false), (p) => proves(p, key, call), this.exceptions);
     return true;
   }
 
@@ -2926,7 +2992,7 @@ function administratorFlagDisclosure(checks: number, queries: number): Finding[]
       coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `${s(checks, "membership check was", "membership checks were")} credited although ${checks === 1 ? "it lets" : "they let"} a caller who is not a member through when a platform-administrator flag is set on the signed-in user's own session record. On that basis ${s(queries, "Prisma query that filters", "Prisma queries that filter")} by \`id\` alone ${queries === 1 ? "is" : "are"} not reported as a finding. Confirm that the flag marks an administrator of the whole platform and not an administrator of one tenant: this check cannot tell the two apart. Only a flag joined to the membership check in the same condition is counted here: look also for an administrator bypass written as a separate return or as an enclosing condition.`,
+      evidence: `${s(checks, "membership check was", "membership checks were")} credited although ${checks === 1 ? "it lets" : "they let"} a caller who is not a member through when a platform-administrator flag is set on the signed-in user's own session record. On that basis ${s(queries, "Prisma query that filters", "Prisma queries that filter")} by \`id\` alone ${queries === 1 ? "is" : "are"} not reported as a finding. Confirm that the flag marks an administrator of the whole platform and not an administrator of one tenant: this check cannot tell the two apart.`,
       impact: "If the flag marks an administrator of one tenant, that account can pass the membership check for every other tenant and read or change its rows through these queries.",
       fix: "Confirm who can set the flag and what it grants. If it is given to an administrator of one tenant, remove it from the membership check, or compare the tenant it applies to with the tenant the request names.",
       value: 1,
