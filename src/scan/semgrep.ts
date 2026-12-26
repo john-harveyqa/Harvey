@@ -1263,32 +1263,37 @@ interface OwnedSemgrepFamily extends SemgrepFamily {
 }
 
 // GitLab#3721: held to what Semgrep 1.173.0 selects (MEASURED 2026-12-26, one rule per language over every extension it knows),
-// except that the comparison here ignores case and lists a few files Semgrep passes over. ".C" is C++ to Semgrep and C here.
+// except that the comparison here ignores case and lists a few files Semgrep passes over. ".C" is compared as written.
 const SEMGREP_LANGUAGE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
-  apex: [".cls", ".trigger"], bash: [".bash", ".sh"], c: [".c", ".h"], cpp: [".c++", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".pcc", ".tpp"],
-  csharp: [".cs"], dockerfile: [".dockerfile"], elixir: [".ex", ".exs"], go: [".go"], html: [".htm", ".html"], java: [".java"],
+  apex: [".cls", ".trigger"], bash: [".bash", ".sh"], c: [".c", ".h"], cpp: [".C", ".c++", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".pcc", ".tpp"],
+  csharp: [".cs"], dockerfile: ["dockerfile"], elixir: [".ex", ".exs"], go: [".go"], html: [".htm", ".html"], java: [".java"],
   javascript: [".cjs", ".js", ".jsx", ".mjs", ".ts", ".tsx"], json: [".ipynb", ".json"], kotlin: [".kt", ".ktm", ".kts"], ocaml: [".ml", ".mli"],
   php: [".php", ".phtml", ".tpl"], python: [".py", ".pyi"], r: [".r"], ruby: [".rb"], rust: [".rs"], scala: [".scala"],
   solidity: [".sol"], swift: [".swift"], terraform: [".hcl", ".tf", ".tfvars", ".tofu"], typescript: [".ts", ".tsx"], yaml: [".yaml", ".yml"],
 };
 const SEMGREP_ALL_FILE_LANGUAGES = new Set(["generic", "regex"]);
-const SEMGREP_BASENAME_LANGUAGES: Readonly<Record<string, readonly string[]>> = { dockerfile: ["dockerfile", "containerfile"] };
-// GitLab#3721: whatever its name, Semgrep also runs a language on a file whose owner may read and execute it and whose first
-// line starts with "#!" and holds, in the file's first 255 bytes, a word that ends as given here (MEASURED 2026-12-26 on
-// 1.173.0: "/bin/zsh" is bash, "ts-node" is JavaScript and TypeScript, "node22" and a quoted "'node'" are nothing).
+const SEMGREP_BASENAME_LANGUAGES: Readonly<Record<string, readonly string[]>> = { dockerfile: ["containerfile"] };
+// GitLab#3721: whatever its name, Semgrep also runs a language on a file whose owner may read and execute it and whose first line
+// starts with "#!" and holds one of these names with a space or the end of the line after it (get_shebang_line in Semgrep
+// 1.173.0's target_manager.py: 255 characters, cut at a line feed or carriage return, Python's white space stripped from the end).
 const SEMGREP_LANGUAGE_INTERPRETERS: Readonly<Record<string, RegExp>> = {
-  bash: /sh$/, javascript: /(?:node|js)$/, ocaml: /ocaml(?:script)?$/, php: /php$/, python: /python[23]?$/, ruby: /ruby$/,
-  rust: /run-cargo-script$/, scala: /scala$/, typescript: /ts-node$/,
+  bash: /sh(?: |$)/, javascript: /(?:node|js)(?: |$)/, ocaml: /ocaml(?:script)?(?: |$)/, php: /php(?: |$)/, python: /python[23]?(?: |$)/,
+  ruby: /ruby(?: |$)/, rust: /run-cargo-script(?: |$)/, scala: /scala(?: |$)/, typescript: /ts-node(?: |$)/,
 };
-const SEMGREP_SHEBANG_BYTES = 255;
+const SEMGREP_SHEBANG_CHARACTERS = 255;
+// What Python's str.rstrip removes. trimEnd leaves U+001C to U+001F and U+0085, and removes U+FEFF, which Python keeps.
+// eslint-disable-next-line no-control-regex -- the control characters are the ones to strip
+const PYTHON_WHITE_SPACE_END = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/;
 
 /** The languages Semgrep runs on the file because of its first line. Semgrep skips a file over 1,000,000 bytes, so one is not read. */
 function shebangLanguages(targetRoot: string, path: string): string[] {
   if (((statSafe(join(targetRoot, path))?.mode ?? 0) & 0o500) !== 0o500) return [];
-  const head = Buffer.from(readCitedTextInside(targetRoot, path, 1_000_000) ?? "").subarray(0, SEMGREP_SHEBANG_BYTES).toString("latin1");
-  if (!head.startsWith("#!")) return [];
-  const words = head.slice(2).split("\n", 1)[0]!.split(/[ \t\r]+/);
-  return Object.entries(SEMGREP_LANGUAGE_INTERPRETERS).filter(([, interpreter]) => words.some((word) => interpreter.test(word))).map(([language]) => language);
+  const text = readCitedTextInside(targetRoot, path, 1_000_000) ?? "";
+  if (!text.startsWith("#!")) return [];
+  // A character outside the basic plane is two code units, so twice the limit holds every character that counts.
+  const head = [...text.slice(0, 2 * SEMGREP_SHEBANG_CHARACTERS)].slice(0, SEMGREP_SHEBANG_CHARACTERS).join("");
+  const line = head.split(/[\r\n]/, 1)[0]!.replace(PYTHON_WHITE_SPACE_END, "");
+  return Object.entries(SEMGREP_LANGUAGE_INTERPRETERS).filter(([, interpreter]) => interpreter.test(line)).map(([language]) => language);
 }
 
 function applicabilityPopulation(family: OwnedSemgrepFamily, files: readonly { relative: string; shebangLanguages: readonly string[] }[]): SemgrepApplicabilityPopulationReceipt {
@@ -1313,7 +1318,7 @@ function applicabilityPopulation(family: OwnedSemgrepFamily, files: readonly { r
   const candidatePaths = files.filter((file) => languages.some((language) => {
     if (SEMGREP_ALL_FILE_LANGUAGES.has(language) || file.shebangLanguages.includes(language)) return true;
     const name = file.relative.toLowerCase();
-    if (SEMGREP_LANGUAGE_EXTENSIONS[language]?.some((extension) => name.endsWith(extension))) return true;
+    if (SEMGREP_LANGUAGE_EXTENSIONS[language]?.some((extension) => name.endsWith(extension) || file.relative.endsWith(extension))) return true;
     const basenames = SEMGREP_BASENAME_LANGUAGES[language];
     return basenames?.includes(name.split("/").at(-1)!) ?? false;
   })).map((file) => file.relative).sort(comparePosixRelativePaths);

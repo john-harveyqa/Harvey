@@ -2706,8 +2706,8 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       expect(rows.some((title) => title.includes("registry-4-"))).toBe(true);
     });
 
-    // Each row was measured against Semgrep 1.173.0 with one rule per language: a word of the first line that ends with an
-    // interpreter's name selects the file, wherever it stands in the line.
+    // Each row was measured against Semgrep 1.173.0 with one rule per language: an interpreter's name anywhere in the first line
+    // selects the file when a space or the end of the line follows it.
     it.each([
       ["#!/usr/bin/env node", ["javascript"]],
       ["#!/usr/bin/env -S node --flag", ["javascript"]],
@@ -2727,6 +2727,15 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       ["#!/bin/sh\n# run with node", ["bash"]],
       [`#!${" ".repeat(249)}node`, ["javascript"]],
       [`#!${" ".repeat(250)}node`, []],
+      // Semgrep counts characters, not bytes, and a character outside the basic plane is one.
+      [`#!/${"\u00e9".repeat(200)}/node`, ["javascript"]],
+      [`#!/${"\u{1F600}".repeat(240)}/node`, ["javascript"]],
+      [`#!${"\u00e9".repeat(249)}node`, ["javascript"]],
+      [`#!${"\u00e9".repeat(250)}node`, []],
+      ["#!/usr/bin/env node\tx", []],
+      ["#!/usr/bin/env node\u00a0 ", ["javascript"]],
+      ["#!/usr/bin/env node\uFEFF", []],
+      ["#!/usr/bin/env node\r# python", ["javascript"]],
       ["#!/usr/bin/env node22", []],
       ["#!/usr/bin/env Node", []],
       ["#!/usr/bin/env -S 'node' x", []],
@@ -2743,6 +2752,20 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       expect(languagesOf({ text: `${line}\nx\n` })).toEqual(languages);
     });
 
+    // Semgrep strips what Python calls white space from the end of the line; the four control bytes and U+0085 are not in JavaScript's set.
+    it.each([
+      "\t", "\v", "\f", " ", "\x1c", "\x1d", "\x1e", "\x1f", "\x85", "\xa0", "\u1680", "\u2000", "\u2003", "\u200a", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000",
+    ].map((character) => [character.codePointAt(0)!.toString(16), character]))("lists a script whose first line ends in the white space character U+%s", (_code, character) => {
+      expect(languagesOf({ text: `#!/usr/bin/env node${character}\nx\n` })).toEqual(["javascript"]);
+      expect(languagesOf({ text: `#!/usr/bin/env node${character}${character}` })).toEqual(["javascript"]);
+    });
+
+    it("keeps the result of a script whose first line ends in a no-break space", () => {
+      const run = scan([{ path: "bin/run", text: "#!/usr/bin/env node\u00a0\nx\n" }], [["bin/run", 1]]);
+      expect(run.failure).toBeUndefined();
+      expect(run.result.results).toHaveLength(1);
+    });
+
     it.each([[0o755, true], [0o744, true], [0o500, true], [0o644, false], [0o655, false], [0o611, false], [0o100, false]])("requires the owner's read and execute permission: %o", (mode, listed) => {
       expect(languagesOf({ mode })).toEqual(listed ? ["javascript"] : []);
     });
@@ -2752,6 +2775,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       ["a.ts", ["typescript", "javascript"]], ["a.tsx", ["typescript", "javascript"]], ["a.mjs", ["javascript"]], ["a.mts", []],
       [".js", ["javascript"]], ["ajs", []], ["a.phtml", ["php"]], ["a.tpl", ["php"]], ["a.pyi", ["python"]],
       ["a.ipynb", ["json"]], ["api.Dockerfile", ["dockerfile"]], ["Dockerfile", ["dockerfile"]], ["Dockerfile.dev", []],
+      ["prod-Dockerfile", ["dockerfile"]], ["Dockerfile/a.txt", []], ["a.C", ["cpp"]], ["a.c", []],
       ["a.ktm", ["kotlin"]], ["a.hcl", ["terraform"]], ["a.tofu", ["terraform"]], ["a.hxx", ["cpp"]], ["a.tpp", ["cpp"]],
     ])("lists a file under the languages Semgrep runs on its name: %s", (path, expected) => {
       const file = { text: "x\n", mode: 0o644 };
