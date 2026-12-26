@@ -131,8 +131,9 @@ const NOT_ENTERED = "That search did not enter `node_modules` or `.git` folders.
 const NOT_READ = "Folders that search could not read in full, so a package inside them may not be a target:";
 // GitLab#3554 (M4), GitLab#3678 (M5): the operator-approved wording, byte for byte.
 const REPEATS = [
-  { module: "M4", title: "Duplicate block", category: "Duplication", says: "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name." },
-  { module: "M5", title: "Unused file", category: "Dead code", says: "The `root` pass also reads the other targets' folders, so unused code inside one of them can be listed more than once: under an id ending `@root` and under one ending `@` and that folder's name." },
+  { module: "M4", id: "M4-01", title: "Duplicate block", category: "Duplication", says: "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name." },
+  { module: "M5", id: "M5-01", title: "Unused file", category: "Dead code", says: "The `root` pass also reads the other targets' folders, so a finding inside one of them can be listed more than once: under an id ending `@root` and under one ending `@` and that folder's name." },
+  { module: "M5", id: "M5TYPE-01", title: "Unjustified `as any`", category: "Type safety", says: "The `root` pass also reads the other targets' folders, so a finding inside one of them can be listed more than once: under an id ending `@root` and under one ending `@` and that folder's name." },
 ] as const;
 
 // A valid pnpm monorepo whose declaration is over the bound, with members under folders other searches skip by name.
@@ -190,8 +191,8 @@ describe("a refused workspace declaration is unknown, not empty (GitLab #3428)",
     expect(discoverTargets(target({ "pnpm-workspace.yaml": oversizeWorkspace })).apps.map((app) => app.name)).toEqual(["root"]);
   });
 
-  describe.each(REPEATS)("the $module sentence on the root row", ({ module, title, category, says }) => {
-    const finding = (location: string) => mechanicalFinding({ id: `${module}-01`, title, severity: "Low", category, taxonomy: category, location, evidence: "e", impact: "i", fix: "f", precisionTier: "review" });
+  describe.each(REPEATS)("the $module sentence on the root row ($id)", ({ module, id, title, category, says }) => {
+    const finding = (location: string) => mechanicalFinding({ id, title, severity: "Low", category, taxonomy: category, location, evidence: "e", impact: "i", fix: "f", precisionTier: "review" });
     const passes = (answer: (instance: string) => ProbeResult): ModuleRunner => ({ module, producers: [], typed: true, run: async (ctx: RunContext) => (ctx.apps ?? []).map((app) => answer(app.name)) });
     const examined = (instance: string, findings: ReturnType<typeof finding>[]): ProbeResult => ({ kind: "examined", unitsExamined: 1, scope: "files", detail: "probe", instance, findings });
     const saying = (rows: readonly unknown[]) => (rows as { module: string; instance?: string }[]).filter((row) => JSON.stringify(row).includes(says)).map((row) => [row.module, row.instance]);
@@ -199,7 +200,7 @@ describe("a refused workspace declaration is unknown, not empty (GitLab #3428)",
     it("delivers a finding the root pass and a member pass both report twice, and says why, with the ledger balanced", async () => {
       const { recorded, findings, findingsByModule } = await run(target(monorepo(oversizeWorkspace)), [passes((instance) => examined(instance, [finding("a.ts:1")]))]);
       const document = assembleEngagementDocument(recorded, ENV, findings, meta);
-      expect(document.findings.map((row) => row.id)).toEqual(expect.arrayContaining([`${module}-01@root`, `${module}-01@apps/web`]));
+      expect(document.findings.map((row) => row.id)).toEqual(expect.arrayContaining([`${id}@root`, `${id}@apps/web`]));
       const ledger = conservationLedger(findings, document.findings, findingsByModule);
       expect(ledger).toMatchObject({ produced: 5, deliveredFromProduced: 5, deduped: 0, unaccounted: 0 });
       // The report says why, on the root pass's row only.
