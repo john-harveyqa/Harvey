@@ -7,9 +7,10 @@
 // file's import graph (externalized modules are node_modules, which the tracer drops anyway).
 import { relative } from "node:path";
 import { afterAll } from "vitest";
-import { installTestDepsTrace, recordModule } from "./test-deps-trace.mjs";
+import { installTestDepsTrace, recordMissingModule, recordModule } from "./test-deps-trace.mjs";
 
-interface WorkerState { filepath?: string; moduleCache?: Map<string, unknown>; ctx?: { files?: string[] } }
+type ResolveId = (id: string, importer?: string, ...rest: unknown[]) => Promise<{ id: string } | null>;
+interface WorkerState { rpc?: { resolveId: ResolveId }; filepath?: string; moduleCache?: Map<string, unknown>; ctx?: { files?: string[] } }
 
 const root = process.env.HARVEY_TEST_DEPS_ROOT;
 const out = process.env.HARVEY_TEST_DEPS_OUT;
@@ -23,6 +24,23 @@ const currentTest = (): string | null => {
 };
 
 installTestDepsTrace({ root, out, test: currentTest });
+
+// GitLab #3248: an import that resolves to nothing leaves no entry in vite-node's cache; vitest's main process looks for
+// the file and answers null here. `rpc` is itself a proxy that ignores assignment, so it is wrapped, once per test file.
+const state = worker();
+if (state?.rpc) {
+  state.rpc = new Proxy(state.rpc, {
+    get(rpc, name) {
+      if (name !== "resolveId") return Reflect.get(rpc, name) as unknown;
+      const resolveId: ResolveId = async (id, importer, ...rest) => {
+        const found = await rpc.resolveId(id, importer, ...rest);
+        if (!found) recordMissingModule(id, importer);
+        return found;
+      };
+      return resolveId;
+    },
+  });
+}
 
 afterAll(() => {
   const cache = worker()?.moduleCache;

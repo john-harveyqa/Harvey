@@ -23,7 +23,8 @@
     { "path": "src/installed-lockfiles.test.ts", "guards": "a new call passing a package manager name followed by a non-literal value, in any tracked code file (GitLab #3494)" },
     { "path": "src/pnpm-lockfile-readers.test.ts", "guards": "a new YAML parse in a first-party file that names pnpm-lock (GitLab #3494)" },
     { "path": "src/guard-collection-shape.test.ts", "guards": "a test that covers a declared guard evaluates production code while it is collected (GitLab #3582)" },
-    { "path": "src/gitlab-read-sites.test.ts", "guards": "a GitLab read in src/ or tools/ outside the shared reader, or an unlisted use of the reader that does not retry (GitLab #3582)" }
+    { "path": "src/gitlab-read-sites.test.ts", "guards": "a GitLab read in src/ or tools/ outside the shared reader, or an unlisted use of the reader that does not retry (GitLab #3582)" },
+    { "path": "src/bare-scanner.test.ts", "guards": "a new bare ts.createScanner use under src/ or tools/ outside the reviewed list (GitLab #2162)" }
   ],
   "optionalTestFiles": [],
   "effectivenessDigest": {

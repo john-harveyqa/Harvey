@@ -2,6 +2,7 @@
 // this shape; validate an engagement's findings.json here before rendering.
 
 import { brokenSourceHoldsCredential, maskSourceTokens, sourcePartTokenLike, TOKEN_MASK } from "./sbom.js";
+import { hideDottedPasswdUntilStable } from "./secret-redact.js";
 import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
@@ -346,6 +347,10 @@ const WHOLE_SOURCE_SPEC = /^(?:(?:git\+|git:|git@|ssh:|https?:|file:|link:|porta
  * empty query, an address a mask uncovers) is printed again until it stays the same.
  */
 export function redactDependencyRange(range: string): string {
+  return hideDottedPasswdUntilStable(range, printUntilStable, TOKEN_MASK);
+}
+
+function printUntilStable(range: string): string {
   let printed = printDependencyRange(range);
   for (let round = 0; round < MAX_PRINT_ROUNDS; round++) {
     const again = printDependencyRange(printed);

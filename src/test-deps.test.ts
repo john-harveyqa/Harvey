@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -25,7 +25,7 @@ const UNIVERSE = new Set([
 ]);
 
 function row(edges: Partial<Omit<TestRow, "digest">>): TestRow {
-  const full = { imports: [], reads: [], children: [], lists: [], content: [], repo: [], opaque: [], ...edges };
+  const full = { imports: [], reads: [], children: [], lists: [], content: [], repo: [], opaque: [], absent: [], ...edges };
   return { ...full, digest: rowDigest(full) };
 }
 
@@ -45,7 +45,7 @@ const isSuite = (path: string): boolean => SUITE.includes(path);
 const changed = (...entries: Array<[string, ChangedPath["status"]]>): ChangedPath[] => entries.map(([path, status]) => ({ path, status }));
 
 describe("classifyTrace", () => {
-  it("files become import/read/child edges, directories become pruned listing edges, absent probes are dropped, and a test always imports itself", () => {
+  it("files become import/read/child edges, directories become pruned listing edges, absent paths become absent edges, and a test always imports itself", () => {
     const records: TraceRecord[] = [
       { test: "src/a.test.ts", kind: "import", path: "src/a.ts" },
       { test: "src/a.test.ts", kind: "read", path: "src/data.json" },
@@ -70,9 +70,53 @@ describe("classifyTrace", () => {
       content: ["docs"],
       repo: ["git diff"],
       opaque: ["python3"],
+      absent: ["scratch/output.json", "src/nope.json"],
     });
     expect(rows["src/b.test.ts"]).toMatchObject({ imports: ["src/b.test.ts"], reads: [], children: [] });
     expect(rows["src/a.test.ts"]!.digest).toBe(rowDigest(rows["src/a.test.ts"]!));
+  });
+
+  // The manifest is a public artifact, and the tracer sees every argument of a child process.
+  it.each([
+    ["an inline program on one line", "const x = 1; require('node:fs')"],
+    ["an inline program of several lines", "const a\nconst b"],
+    ["an absolute path", "/home/someone/checkout/x.ts"],
+    ["an absolute path inside a list", "a,/home/someone/x.ts"],
+    ["an absolute path after a scheme", "file:/home/someone/x.ts"],
+    ["a path that leaves the repository", "../other/x.ts"],
+    ["a flag with an absolute path", "-I/home/someone/include"],
+    ["text with a space", "some message"],
+    ["an assignment", "TOKEN=abc"],
+    ["a control character", "src/a\u0007.ts"],
+    ["a call", "main(x)"],
+    ["an over-long path", "a".repeat(5000)],
+    ["a glob of sixteen brace groups", "src/" + "{a,b}".repeat(16) + ".ts"],
+    ["a glob of a numeric range", "src/{1..100000}.ts"],
+    ["a glob of three stars in one name", "src/*a*a*b.ts"],
+    ["a path of nine opening brackets", "src/" + "[".repeat(9) + "a.ts"],
+    ["a glob of two thousand opening brackets", "{a,b,c,d,e}{a,b,c,d,e}" + "[".repeat(2000)],
+    ["a glob of 257 characters", "src/" + "a".repeat(249) + "*.ts"],
+  ])("%s is no absent edge", (_what, path) => {
+    for (const kind of ["probe", "read", "list", "content"] as const) {
+      expect(classifyTrace([{ test: "src/a.test.ts", kind, path }, { test: "src/a.test.ts", kind, path: "src/nope.json" }], UNIVERSE, SUITE)["src/a.test.ts"]!.absent).toEqual(["src/nope.json"]);
+    }
+  });
+
+  it("the tracer and the selector hold the same rule for what an absent edge may be", () => {
+    const rule = (text: string) => text.slice(text.indexOf("// The absent-edge rule"), text.indexOf("// End of the absent-edge rule."));
+    const selector = rule(readFileSync("src/test-deps.ts", "utf8"));
+    const tracer = rule(readFileSync("tools/test-deps-trace.mjs", "utf8"));
+    expect(selector).toContain("function isAbsentEdge(");
+    for (const bound of ["ABSENT_MAX_LENGTH = 4096", "ABSENT_MAX_GLOB_LENGTH = 256", 'count("[") <= 8']) expect(tracer).toContain(bound);
+    expect(selector.replace(/(?<=[\w)]): (?:string|boolean)\b/g, "")).toBe(tracer);
+  });
+
+  it("ordinary missing paths and globs stay absent edges, and a tracked path keeps its edge whatever its name", () => {
+    const looked = ["Makefile", "app/[...rest]/page.tsx", "app/[slug]/page.tsx", "cfg/" + "a".repeat(300) + ".json", "cfg/**/*.{ts,json}", "docs/caf\u00e9.md", "src/routes/$id.tsx", "src/routes/+page.ts", "packages/@scope/x.ts", "src/" + "[".repeat(8) + "a.ts", "src/" + "a".repeat(248) + "*.ts", "src/*a*b.ts"];
+    const odd = "app/(auth)/my page.tsx";
+    const rows = classifyTrace([...looked, odd].map((path): TraceRecord => ({ test: "src/a.test.ts", kind: "read", path })), new Set([...UNIVERSE, odd]), SUITE);
+    expect(rows["src/a.test.ts"]!.absent).toEqual([...looked].sort());
+    expect(rows["src/a.test.ts"]!.reads).toEqual([odd]);
   });
 
   it("prunes listed prefixes to their outermost ancestor, including the repo root", () => {
@@ -80,13 +124,13 @@ describe("classifyTrace", () => {
     expect(pruneToAncestors(["", "src", "briefs"])).toEqual([""]);
   });
 
-  it("a read of a generated artifact under the ignored directory is outside the universe and records no edge (GitLab #1688)", () => {
+  it("a read of a generated artifact under the ignored directory is outside the universe and records no file or listing edge (GitLab #1688)", () => {
     // The artifacts are ignored, so git's tracked-plus-unignored universe never holds them; a test
     // that reads one depends on nothing a diff can name, and regenerating one stales no receipt.
     const generated = `${VERIFY_ARTIFACT_DIR}/test-deps-manifest.json`;
     const universe = new Set(["src/a.test.ts"]);
     const rows = classifyTrace([{ test: "src/a.test.ts", kind: "read", path: generated }], universe, ["src/a.test.ts"]);
-    expect(rows["src/a.test.ts"]).toMatchObject({ imports: ["src/a.test.ts"], reads: [], lists: [] });
+    expect(rows["src/a.test.ts"]).toMatchObject({ imports: ["src/a.test.ts"], reads: [], lists: [], absent: [generated] });
   });
 
   it("coarsens a near-complete directory read into one content edge and leaves partial reads alone", () => {
@@ -435,6 +479,42 @@ describe("checkManifest against a real tree", () => {
     expect(unexplainedStaleness(check, changed(["src/b.test.ts", "A"]))).toBe("manifest row for a test the suite does not collect: src/a.test.ts, which the diff does not remove");
   });
 
+  // GitLab #3248: a row's absent paths have no hash; the receipt is that git still holds nothing there.
+  it("an absent path that is now tracked marks the rows that looked for it stale, explained only by a diff that adds it", () => {
+    const f = fixture();
+    const rows = classifyTrace([{ test: "src/a.test.ts", kind: "probe", path: "cfg" }, { test: "src/a.test.ts", kind: "read", path: "src/nope.json" }], f.universe, f.suite);
+    const built = buildManifest(rows, f.root, f.universe, "fixture", COMMIT);
+    expect(checkManifest(built, f.root, f.universe, f.suite)).toMatchObject({ ok: true, problems: [] });
+    const check = checkManifest(built, f.root, new Set([...f.universe, "cfg/flag.json"]), f.suite);
+    expect(check.problems).toEqual(["absent path now tracked: cfg"]);
+    expect([...check.stale]).toEqual(["src/a.test.ts"]);
+    expect(unexplainedStaleness(check, changed(["cfg/flag.json", "A"]))).toBeNull();
+    expect(unexplainedStaleness(check, changed(["briefs/one.md", "M"]))).toBe("absent path now tracked: cfg, at or under which the diff adds nothing");
+  });
+
+  it("a manifest published before absent edges existed still parses with its digests intact, so its edges are carried", () => {
+    const f = fixture();
+    const old = JSON.parse(JSON.stringify(f.manifest)) as { tests: Record<string, Partial<TestRow>> };
+    delete old.tests["src/a.test.ts"]!.absent;
+    const parsed = parseManifest(JSON.stringify(old));
+    expect(checkManifest(parsed, f.root, f.universe, f.suite)).toMatchObject({ ok: true, problems: [] });
+    const { rows, dropped } = retraceRows(parsed, [{ test: "src/a.test.ts", kind: "probe", path: "src/nope.json" }], f.root, f.universe, f.suite);
+    expect(dropped).toEqual({});
+    expect(rows["src/a.test.ts"]).toMatchObject({ reads: ["src/data.json"], lists: ["briefs"], absent: ["src/nope.json"] });
+    // Removing a recorded absent edge by hand is still caught.
+    const edited = parseManifest(JSON.stringify(buildManifest(rows, f.root, f.universe, "fixture", COMMIT)));
+    edited.tests["src/a.test.ts"]!.absent = [];
+    expect(checkManifest(edited, f.root, f.universe, f.suite).problems).toContain("row digest mismatch (edited by hand?): src/a.test.ts");
+  });
+
+  // Some absent paths carry a random name, so carrying them would grow the published manifest on every run of main.
+  it("a re-trace keeps only the absent edges it saw itself, and names the others", () => {
+    const f = fixture();
+    const out = unionRetrace(row({ absent: ["run-Ab12", "src/nope.json"] }), row({ absent: ["run-Cd34", "src/nope.json"] }), f.root, f.universe);
+    expect(out.row.absent).toEqual(["run-Cd34", "src/nope.json"]);
+    expect(out.dropped).toEqual(["absent:run-Ab12 (not looked for in this trace)"]);
+  });
+
   it("a row that names a path or listing with no recorded receipt is stale", () => {
     const f = fixture();
     const edited = parseManifest(JSON.stringify(f.manifest));
@@ -609,12 +689,10 @@ describe("selectTests against a manifest older than the base: the change's own p
   });
 });
 
-// 212 round 1, item 3: what the tracer (tools/test-deps-trace.mjs) records for each way a test can look at a path that
-// is absent when it is traced, classified the way the publishing run classifies it, and what the selection does when
-// main later adds that path. classifyTrace drops a probe or read of an absent path and a listing of an absent directory,
-// fs.glob records its pattern verbatim (no file matches it, so it is dropped), and a dynamic import that fails to resolve
-// loads no module, so records nothing: in every such case no row names the new file, and FULL is the safe answer.
-describe("a path main adds after the trace, by how a test looked for it", () => {
+// GitLab #3248 (212 round 1, item 3): what the tracer (tools/test-deps-trace.mjs) records for each way a test can look at
+// a path that is absent when it is traced, classified the way the publishing run classifies it, and what the selection does
+// when the change or main later adds that path. src/test-deps-trace.test.ts shows the tracer writes these records.
+describe("a path added after the trace, by how a test looked for it", () => {
   const suite = ["src/p.test.ts", "src/l.test.ts", "src/o.test.ts", "src/s.test.ts"];
   const inSuite = (path: string): boolean => suite.includes(path);
   const universe = new Set([...suite, "SESSION.md", "fixtures/a.json", "src/s.ts"]);
@@ -623,20 +701,69 @@ describe("a path main adds after the trace, by how a test looked for it", () => 
     const rows = classifyTrace([{ test: "src/s.test.ts", kind: "read", path: "SESSION.md" }, ...records], universe, suite);
     return manifest(Object.fromEntries(Object.entries(rows).map(([test, r]) => [test, row(r)])));
   };
-  const added = "FULL: cfg/flag.json was added since the manifest's commit, though not in this change, and no light-suite test depends on it or lists its directory: a test that probed for it while it was absent recorded no edge";
+  const own = new Set(["SESSION.md"]);
+  const since = changed(["SESSION.md", "M"], ["src/cfg/flag.json", "A"]);
+  const added = "FULL: src/cfg/flag.json was added since the manifest's commit, though not in this change, and no light-suite test depends on it or lists its directory: a test the trace did not see look for it while it was absent would not be selected";
+  const kinds: Array<[string, TraceRecord[]]> = [
+    ["existsSync, statSync or accessSync of the missing file (a probe)", [{ test: "src/p.test.ts", kind: "probe", path: "src/cfg/flag.json" }]],
+    ["existsSync of a missing directory above it", [{ test: "src/p.test.ts", kind: "probe", path: "src/cfg" }]],
+    ["readFileSync of the missing file inside try/catch", [{ test: "src/p.test.ts", kind: "read", path: "src/cfg/flag.json" }]],
+    ["readdirSync of the missing directory", [{ test: "src/p.test.ts", kind: "list", path: "src/cfg" }]],
+    ["fs.globSync('src/cfg/**/*.json'), recorded as its pattern", [{ test: "src/p.test.ts", kind: "list", path: "src/cfg/**/*.json" }]],
+    ["git grep under the missing directory", [{ test: "src/p.test.ts", kind: "content", path: "src/cfg" }]],
+    ["a module import that resolved to nothing", [{ test: "src/p.test.ts", kind: "import", path: "src/cfg/flag.json" }]],
+    ["a Node child's existsSync of it", [{ test: "src/p.test.ts", kind: "probe", path: "src/cfg/flag.json", child: true }]],
+  ];
 
-  it.each<[string, TraceRecord[]]>([
-    ["existsSync, statSync or accessSync of the missing file (a probe)", [{ test: "src/p.test.ts", kind: "probe", path: "cfg/flag.json" }]],
-    ["readFileSync of the missing file inside try/catch", [{ test: "src/p.test.ts", kind: "read", path: "cfg/flag.json" }]],
-    ["readdirSync of the missing directory", [{ test: "src/p.test.ts", kind: "list", path: "cfg" }]],
-    ["fs.globSync('cfg/**/*.json'), recorded as its pattern", [{ test: "src/p.test.ts", kind: "list", path: "cfg/**/*.json" }]],
-    ["a dynamic import of it inside try/catch, which loads nothing and so records nothing", []],
-    ["a Node child's existsSync of it", [{ test: "src/p.test.ts", kind: "probe", path: "cfg/flag.json", child: true }]],
-  ])("%s records no edge, so main adding the file is FULL", (_kind, records) => {
+  // src/l.test.ts lists src, so the added file is covered and the run is not FULL.
+  it.each(kinds)("%s: the test is selected beside the lister of a directory above it, whoever adds the file", (_kind, records) => {
+    const M = traced([{ test: "src/l.test.ts", kind: "list", path: "src" }, ...records]);
+    for (const change of [own, new Set([...own, "src/cfg/flag.json"])]) {
+      expect(selected(selectTests(M, since, inSuite, undefined, change))).toEqual(["src/l.test.ts", "src/p.test.ts", "src/s.test.ts"]);
+    }
+    expect(selected(selectTests(M, changed(["SESSION.md", "M"], ["src/cfgs/flag.json", "A"]), inSuite, undefined, own))).toEqual(["src/l.test.ts", "src/s.test.ts"]);
+  });
+
+  it.each(kinds)("%s: with no lister the edge does not cover the added file, so the run is still FULL", (_kind, records) => {
     const M = traced(records);
-    expect(Object.values(M.tests).some((r) => [...r.imports, ...r.reads, ...r.children, ...r.lists, ...r.content].some((p) => p.startsWith("cfg")))).toBe(false);
-    expect(selected(selectTests(M, changed(["SESSION.md", "M"], ["cfg/flag.json", "A"]), inSuite, undefined, new Set(["SESSION.md"])))).toBe(added);
-    expect(selected(selectTests(M, changed(["SESSION.md", "M"], ["cfg/flag.json", "A"]), inSuite, undefined, new Set(["SESSION.md", "cfg/flag.json"])))).toBe("FULL: cfg/flag.json changed and no light-suite test depends on it (not on the reviewed affects-nothing list)");
+    expect(M.tests["src/p.test.ts"]!.absent).toHaveLength(1);
+    expect(selected(selectTests(M, since, inSuite, undefined, own))).toBe(added);
+    expect(selected(selectTests(M, since, inSuite, undefined, new Set([...own, "src/cfg/flag.json"])))).toBe("FULL: src/cfg/flag.json changed and no light-suite test depends on it (not on the reviewed affects-nothing list)");
+  });
+
+  it("a module specifier selects its test when any file a loader would try for it is added, and for no other file", () => {
+    const M = traced([{ test: "src/l.test.ts", kind: "list", path: "src" }, { test: "src/p.test.ts", kind: "probe", path: "src/new.js" }, { test: "src/o.test.ts", kind: "probe", path: "src/new" }]);
+    const runs = (path: string): string[] | string => selected(selectTests(M, changed([path, "A"]), inSuite));
+    for (const path of ["src/new.ts", "src/new.tsx", "src/new.mts", "src/new.js"]) expect(runs(path), path).toEqual(["src/l.test.ts", "src/o.test.ts", "src/p.test.ts"]);
+    expect(runs("src/new/index.ts")).toEqual(["src/l.test.ts", "src/o.test.ts"]);
+    for (const path of ["src/new.md", "src/news.ts", "src/deep/new.ts"]) expect(runs(path), path).toEqual(["src/l.test.ts"]);
+  });
+
+  // classifyTrace writes none of these, so a manifest that holds one is not one this code can read for added paths.
+  it.each([
+    ["over-long", "*".repeat(70_000)],
+    ["of two thousand opening brackets", "{a,b,c,d,e}{a,b,c,d,e}" + "[".repeat(2000)],
+    ["of sixteen brace groups", "src/" + "{a,b}".repeat(16) + ".ts"],
+    ["an inline program", "const x = 1; f()"],
+    ["an absolute path", "/home/someone/x.ts"],
+  ])("a manifest row with an absent edge that is %s gives FULL when a path was added, without an error, a wait or the edge's text", (_what, edge) => {
+    const M = traced([{ test: "src/l.test.ts", kind: "list", path: "src" }]);
+    M.tests["src/p.test.ts"] = row({ imports: ["src/p.test.ts"], absent: [edge] });
+    const started = performance.now();
+    expect(selected(selectTests(M, changed(["src/new.ts", "A"]), inSuite))).toBe("FULL: src/p.test.ts holds an absent edge that cannot be matched against the added paths, so nothing shows which of them it looked for");
+    expect(testReaders(M, "src/new.ts").get("src/p.test.ts")).toEqual(["added, and the test's row holds an absent edge that cannot be matched"]);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(selected(selectTests(M, changed(["SESSION.md", "M"]), inSuite))).toEqual(["src/s.test.ts"]);
+  });
+
+  // The reported shape: one test lists src, another looked for a file deep under it, and the row order must not matter.
+  it("a file added deep under a listed src selects the test that looked for it, in either record order", () => {
+    const records: TraceRecord[] = [{ test: "src/l.test.ts", kind: "list", path: "src" }, { test: "src/p.test.ts", kind: "probe", path: "src/deep/new.ts" }];
+    for (const order of [records, [...records].reverse()]) {
+      const sel = selectTests(traced(order), changed(["src/deep/new.ts", "A"]), inSuite);
+      expect(selected(sel)).toEqual(["src/l.test.ts", "src/p.test.ts"]);
+      expect(sel.kind === "selected" && sel.files.get("src/p.test.ts")).toEqual([{ path: "src/deep/new.ts", why: "added where the test looked for src/deep/new.ts" }]);
+    }
   });
 
   it("readdirSync of a directory that existed at the trace selects its lister when main adds a file there", () => {
