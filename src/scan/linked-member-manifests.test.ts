@@ -291,7 +291,35 @@ describe("a workspace member linked into node_modules (GitLab #3669)", () => {
     commit();
     const { cleanup, unassessedAliases } = scope();
     cleanup();
-    expect(unassessedAliases.map((alias) => alias.path)).toEqual(["second/linked"]);
+    expect(unassessedAliases.map((alias) => alias.path)).toEqual(["second"]);
+  });
+
+  it("names the link when two folder links lead to a scope folder and only the unread one is in scope", () => {
+    put("package.json", { name: "root", private: true, workspaces: ["*/*"] });
+    put("node_modules/.pnpm/linked@1.0.0/node_modules/@acme/linked/package.json", member);
+    link("node_modules/@acme/linked", "../.pnpm/linked@1.0.0/node_modules/@acme/linked");
+    put(".gitignore", "node_modules\nfirst\n");
+    link("first", "node_modules/@acme");
+    link("second", "node_modules/@acme");
+    commit();
+    const { cleanup, unassessedAliases } = scope();
+    cleanup();
+    expect(unassessedAliases.map((alias) => alias.path)).toEqual(["second"]);
+  });
+
+  it("takes no member through a folder link the scan leaves out", () => {
+    put("package.json", { name: "root", private: true, workspaces: ["dist/*"] });
+    put("tsconfig.json", { compilerOptions: { outDir: "dist" }, include: ["code"] });
+    put(MANIFEST, member);
+    link("code/apps/linked", "../../node_modules/linked");
+    link("dist", "code/apps");
+    const { scanDir, cleanup } = scope();
+    try {
+      expect(existsSync(join(scanDir, "code/apps/linked/package.json"))).toBe(false);
+      expect(existsSync(join(scanDir, "dist/linked/package.json"))).toBe(false);
+    } finally {
+      cleanup();
+    }
   });
 
   it("carries one manifest for a declared member and nothing for any other link into node_modules", () => {

@@ -32,7 +32,7 @@ import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
-import { findEntriesNamed, isUnreadablePathError } from "../fs-walk.js";
+import { findEntriesNamed, isUnreadablePathError, readEntriesSafe, type SafeDirEntry } from "../fs-walk.js";
 import { linkedWorkspaceMembers } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
@@ -113,16 +113,11 @@ interface CopyRule {
 /** A target-relative path and each folder above it, the root left out. */
 const prefixes = (path: string): string[] => path.split("/").map((_, index, parts) => parts.slice(0, index + 1).join("/"));
 
-/** A path into a linked package, spelled from folder listings, and the links of the target it goes through. */
-interface Reach {
-  readonly path: string;
-  readonly links: readonly string[];
-}
-
 // GitLab #3669: the copy holds nothing under node_modules, so a workspace member linked into it lost its manifest and the
 // dependency checks never read it. That one manifest is copied to the first path in scope that the declaration reaches the
 // member by, which is where a lockfile records it. Every folder of the copy that could declare members is asked, nested
-// roots too. The paths a row can print come from folder listings; the declarations only say which of them are members.
+// roots too. Only declared paths are followed, a step at a time: folders under node_modules can link to each other, so
+// listing the paths that lead into them has no practical end (364-R2-1).
 function stageLinkedMemberManifests(
   target: string, scratch: string, rule: CopyRule,
   onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[],
@@ -139,64 +134,80 @@ function stageLinkedMemberManifests(
     const rel = relative(root, real);
     return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? undefined : rel.split(sep).join("/");
   };
-  const installed = (path: string): boolean => resolved(path)?.split("/").includes("node_modules") === true;
-  // A link into node_modules is left out of the inventory for where it points, so only the folders above it are asked.
-  const linkInScope = (link: string): boolean => (rule.tracked?.has(link) ?? true) && rule.named(link) && prefixes(link).slice(0, -1).every(rule.include);
-  const links = walk(root, []).links.filter(linkInScope);
-  const dependencyLinks = links.filter(installed);
+  const installed = (path: string): boolean => path.split("/").includes("node_modules");
+  const listings = new Map<string, readonly SafeDirEntry[]>();
+  const listed = (folder: string): readonly SafeDirEntry[] => {
+    let entries = listings.get(folder);
+    if (!entries) {
+      try {
+        entries = readEntriesSafe(join(root, folder)).entries;
+      } catch {
+        entries = [];
+      }
+      listings.set(folder, entries);
+    }
+    return entries;
+  };
+  // A declared path as folder listings spell it, when every step of it that is the target's own is in scope. A link into
+  // node_modules is left out of the inventory for where it points, so only the folders above it are asked about it.
+  const inScope = (path: string): string | undefined => {
+    let at = "";
+    const spelled: string[] = [];
+    for (const segment of path.split("/")) {
+      const entries = listed(at);
+      const entry = entries.find((candidate) => candidate.name === segment) ?? entries.find((candidate) => candidate.name.toLowerCase() === segment.toLowerCase());
+      if (!entry) return undefined;
+      spelled.push(entry.name);
+      const here = posix.join(at, entry.name);
+      const next = entry.isLink ? resolved(here) : here;
+      if (next === undefined || !rule.named(spelled.join("/"))) return undefined;
+      if (!installed(at)) {
+        const linkInScope = (): boolean => (rule.tracked?.has(here) ?? true)
+          && (installed(next) ? prefixes(here).slice(0, -1).every(rule.include) : rule.include(here));
+        if (!(entry.isLink ? linkInScope() : rule.include(here))) return undefined;
+      }
+      at = next;
+    }
+    return spelled.join("/");
+  };
+
+  const dependencyLinks = walk(root, []).links.flatMap((link) => {
+    const real = resolved(link);
+    return real !== undefined && installed(real) && inScope(link) !== undefined ? [{ link, real }] : [];
+  });
   if (dependencyLinks.length === 0) return;
   const declarers = new Set([".", ...walk(scratch, ["package.json", "pnpm-workspace.yaml"]).found.map((path) => posix.dirname(path))]);
-  const members = [...declarers].flatMap((declarer) => linkedWorkspaceMembers(join(root, declarer))
-    .map((member) => ({ path: posix.join(declarer, member.path), dir: posix.join(declarer, member.dir) })));
-  if (members.length === 0) return;
+  const members = new Map<string, Set<string>>();
+  for (const declarer of declarers) {
+    for (const member of linkedWorkspaceMembers(join(root, declarer))) {
+      const dir = posix.join(declarer, member.dir);
+      members.set(dir, (members.get(dir) ?? new Set()).add(posix.join(declarer, member.path)));
+    }
+  }
 
-  const folderLinks = links.filter((link) => !installed(link) && rule.include(link))
-    .flatMap((link) => { const real = resolved(link); return real && !link.startsWith(`${real}/`) ? [{ link, real }] : []; });
-  const reaches: Reach[] = dependencyLinks.map((link) => ({ path: link, links: [link] }));
-  const met = new Set(dependencyLinks);
-  const listed = new Map<string, ReturnType<typeof walk>>();
-  const meet = (path: string, through: readonly string[]): void => {
-    if (met.has(path) || !prefixes(path).every(rule.named)) return;
-    met.add(path);
-    reaches.push({ path, links: through });
+  // What an in-scope link reaches in one step, for naming a member that no declared path in scope leads to.
+  let reached: Map<string, string> | undefined;
+  const reachedBy = (dir: string): string | undefined => {
+    if (!reached) {
+      reached = new Map();
+      for (const { link, real } of dependencyLinks) {
+        for (const entry of listed(real)) {
+          const inner = entry.isLink ? resolved(posix.join(real, entry.name)) : undefined;
+          if (inner !== undefined) reached.set(inner, link);
+        }
+      }
+    }
+    return dependencyLinks.find(({ real }) => dir === real || dir.startsWith(`${real}/`))?.link ?? reached.get(dir);
   };
-  // The list grows as it is read: a folder of members can hold links of its own, as a pnpm scope folder does.
-  for (const reach of reaches) {
-    const real = resolved(reach.path);
-    if (real === undefined) continue;
-    if (real.split("/").includes("node_modules")) {
-      let inside = listed.get(real);
-      if (!inside) listed.set(real, (inside = walk(join(root, real), ["package.json"])));
-      for (const found of inside.found) meet(posix.join(reach.path, posix.dirname(found)), reach.links);
-      for (const inner of inside.links) {
-        const path = posix.join(reach.path, inner);
-        // A link that climbs back above itself would be listed for ever.
-        if (installed(path) && !`${real}/`.startsWith(`${resolved(path)}/`)) meet(path, reach.links);
-      }
-    }
-    for (const folder of folderLinks) {
-      if (!reach.links.includes(folder.link) && reach.path.startsWith(`${folder.real}/`)) {
-        meet(`${folder.link}${reach.path.slice(folder.real.length)}`, [...reach.links, folder.link]);
-      }
-    }
-  }
-
-  const declared = new Set(members.map((member) => member.path));
-  const memberDirs = new Set(members.map((member) => member.dir));
-  const byDir = new Map<string, string[]>();
-  for (const { path } of reaches.sort((a, b) => (a.path < b.path ? -1 : 1))) {
-    const real = resolved(path);
-    if (real !== undefined && memberDirs.has(real)) byDir.set(real, [...(byDir.get(real) ?? []), path]);
-  }
-  for (const paths of byDir.values()) {
-    const at = paths.find((path) => declared.has(path));
-    // An in-scope link reaches the member, but not by a path the declaration was read to reach it by.
-    if (at === undefined) {
-      const link = paths[0]!;
-      refused.push({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
+  for (const [dir, paths] of members) {
+    let at: string | undefined;
+    for (const path of [...paths].sort()) if ((at = inScope(path)) !== undefined) break;
+    if (at !== undefined) {
+      stageManifest(root, scratch, `${at}/package.json`, rule, onUnreadable, refused);
       continue;
     }
-    stageManifest(root, scratch, `${at}/package.json`, rule, onUnreadable, refused);
+    const link = reachedBy(dir);
+    if (link !== undefined) refused.push({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
   }
 }
 
