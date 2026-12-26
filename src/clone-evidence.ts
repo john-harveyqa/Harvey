@@ -2883,11 +2883,63 @@ function addFileLiteralHashes(name: string, text: string, into: TakeText, meter:
       if (keep === undefined || keep(STR, JSON.stringify(key), !credentialName(key) && (owned!(file.stmtOf[t]!) & 1) !== 0)) addValueHashes(into, STR, key);
       continue;
     }
+    // GitLab #3728: a JSONC or JSON5 string shaped as an assignment, and a commented-out entry, give the value assigned too.
+    if (script && keep !== undefined && (k[t] === STR || k[t] === COMMENT)) {
+      const written = file.src.slice(s[t], e[t]);
+      const around = k[t] === STR && file.segOf[t]! >= 0 && (owned!(file.segOf[t]!) & 1) !== 0;
+      for (const [name, value] of assignedValues(k[t] === STR ? stringBodies(written)?.decoded ?? written : written, meter)) {
+        if (keep(STR, JSON.stringify(value), around || credentialName(name))) addValueHashes(into, STR, value);
+      }
+    }
     if (k[t] === NL || file.segOf[t]! < 0) continue;
     if (keep !== undefined && !keep(k[t]!, file.src.slice(s[t], e[t]), (owned!(file.segOf[t]!) & 1) !== 0)) continue;
     for (const one of literalTexts(k[t]!, file.src.slice(s[t], e[t]))) into(one);
   }
   return true;
+}
+
+/**
+ * GitLab #3728: a line shaped as an assignment: a name (after a comment mark, a list dash or `export`, in quote marks or with
+ * brackets after it), an equals sign or a colon, and the rest of the line. A Compose `environment` item, a line of a ConfigMap
+ * block, a YAML line with no space after its colon and a commented-out entry are each one text to their parser, and the
+ * credential is the part after the name.
+ */
+const ASSIGNED = /^[#/* \t]*(?:-[ \t]+)?(?:export[ \t]+)?["'`]?([\w.-]+(?:\[[^\]]*\])*)["'`]?[ \t]*[=:]([^]*)$/;
+
+/**
+ * GitLab #3728: for each line of `text` shaped as an assignment (ASSIGNED), its name and the value assigned: whole, up to a
+ * ` #`, ` //` or ` /*` tail, and (when it starts with a quote mark) up to that mark's partner; each without a block comment's
+ * closing mark, a trailing comma, one pair of quote marks around it or a number's sign, and both with and without a closing
+ * quote mark that has no partner (the pair is around the whole assignment, `"NAME=value"`, or the mark is the value's own).
+ * 369-R1-1: only a value that holds a letter or digit, so a piece of syntax after a name (`{`, `|`, the `=` that ends a base64 text) is none. The caller holds each value to the length rule
+ * (isIgnoredFileValue) before it is looked for inside longer text.
+ */
+function assignedValues(text: string, meter: { steps: number }): Array<[name: string, value: string]> {
+  const out: Array<[string, string]> = [];
+  for (const line of text.split(/\r\n?|\n/)) {
+    meter.steps++;
+    const match = ASSIGNED.exec(line);
+    if (match === null) continue;
+    const rest = match[2]!.trim();
+    const cuts = [rest, rest.split(/[ \t]#/, 1)[0]!, rest.split(/[ \t]\/[/*]/, 1)[0]!];
+    const partner = /^["'`]/.test(rest) ? rest.indexOf(rest[0]!, 1) : -1;
+    if (partner > 0) cuts.push(rest.slice(0, partner + 1));
+    const values = new Set<string>();
+    for (const cut of cuts) {
+      // A comment's closing mark by its two characters: a pattern with `\*+` tries every start of a long run of stars.
+      const closed = cut.trim();
+      const bare = (closed.endsWith("*/") ? closed.slice(0, -2) : closed).trim().replace(/,$/, "").trim();
+      const last = bare.at(-1) ?? "";
+      // 382-S2-1: a closing quote mark with no partner can be the value's own last character, so the text with it is kept too.
+      const unpaired = bare.length > 1 && /^["'`]$/.test(last) && !bare.startsWith(last) && bare.indexOf(last) === bare.length - 1;
+      const value = unpaired ? bare.slice(0, -1) : bare.length > 1 && /^["'`]$/.test(last) && bare.startsWith(last) ? bare.slice(1, -1) : bare;
+      values.add(value);
+      if (unpaired) values.add(bare);
+      if (/^[-+]\d/.test(value)) values.add(value.slice(1));
+    }
+    for (const value of values) if (/[\p{L}\p{N}]/u.test(value)) out.push([match[1]!, value]);
+  }
+  return out;
 }
 
 const JSON5_CONSTANTS: ReadonlySet<string> = new Set(["true", "false", "null", "Infinity", "NaN"]);
@@ -2906,7 +2958,8 @@ function addValueHashes(into: TakeText, kind: number, value: string, written?: s
 /**
  * GitLab #2498: the values of a YAML file, every document of it: each string and number scalar, the string decoded and as
  * written inside its quote marks, the number by its text. GitLab #2615: a key is read as a value is, as a secret can be one,
- * and each comment is read as written (addPlainLineHashes takes only one on a line of its own); with `keep` no comment counts.
+ * and each comment is read as written (addPlainLineHashes takes only one on a line of its own); with `keep` a comment counts
+ * only for the value of an entry commented out in it, and a string shaped as an assignment for the value assigned too (GitLab #3728).
  * With `keep`, a value is owned when the key of the pair it is in, or of a pair around it, names a credential; a key, only
  * when the key of a pair around its own does. False when the text does not parse; an alias is not followed.
  */
@@ -2940,6 +2993,14 @@ function addYamlLiteralHashes(text: string, into: TakeText, meter: { steps: numb
           if (key === "key" && node.value === "") return;
           const owned = keep !== undefined && namedAt(path, key === "key" ? path.length - 2 : path.length - 1);
           if (typeof node.value === "string") {
+            // GitLab #3728: before the whole text is judged, as `PIN=1234` is short where its value under that name counts. The
+            // lines of a `>` block, and of an unquoted or quoted value over several lines (`user:app` above `password:...`), are
+            // one line in its value, so they are read as written too.
+            if (keep !== undefined) {
+              for (const lines of written !== undefined && /[\r\n]/.test(written) ? [node.value, written] : [node.value]) {
+                for (const [name, value] of assignedValues(lines, meter)) if (keep(STR, JSON.stringify(value), owned || credentialName(name))) addValueHashes(into, STR, value);
+              }
+            }
             if (keep !== undefined && !keep(STR, JSON.stringify(node.value), owned)) return;
             addValueHashes(into, STR, node.value, written !== undefined && (node.type === "QUOTE_DOUBLE" || node.type === "QUOTE_SINGLE") ? written.slice(1, -1) : undefined);
             // 369-R1-1: a `>` block or an unquoted value over several lines is folded into one, and its lines are given as written.
@@ -2959,14 +3020,16 @@ function addYamlLiteralHashes(text: string, into: TakeText, meter: { steps: numb
         },
       });
     }
-    if (keep === undefined) {
-      // The lexer gives a comment as one lexeme from its `#`, and marks a scalar that could start with one by the lexeme before it.
-      let before = "";
-      for (const lexeme of new Lexer().lex(text)) {
-        meter.steps++;
-        if (lexeme.startsWith("#") && before !== YAML_SCALAR_MARK) { into(lexeme.toLowerCase()); into(lexeme.trimEnd().toLowerCase()); }
-        before = lexeme;
+    // The lexer gives a comment as one lexeme from its `#`, and marks a scalar that could start with one by the lexeme before it.
+    let before = "";
+    for (const lexeme of new Lexer().lex(text)) {
+      meter.steps++;
+      if (lexeme.startsWith("#") && before !== YAML_SCALAR_MARK) {
+        if (keep === undefined) { into(lexeme.toLowerCase()); into(lexeme.trimEnd().toLowerCase()); }
+        // GitLab #3728: with `keep` a comment is no value, and the value of an entry commented out is one all the same.
+        else for (const [name, value] of assignedValues(lexeme, meter)) if (keep(STR, JSON.stringify(value), credentialName(name))) addValueHashes(into, STR, value);
       }
+      before = lexeme;
     }
   } catch {
     return false;
@@ -3042,20 +3105,33 @@ function dataFile(name: string): boolean {
  * base64 text, a line's `version:`), which hides nothing it need not when matched whole and most code when looked for inside a
  * literal. So `inside` is given for a dotenv file alone, whose `K=v#note` has two readings, and takes only a text
  * right after the line's name that holds a letter or digit before any quote mark (the parser gives a quoted value). Any
- * other data file's values come to that search from its parser.
+ * other data file's values come to that search from its parser. GitLab #3728: the name may be commented out or have brackets
+ * after it (DOTENV_LINE_NAME), which the dotenv parser reads as no assignment.
  */
+/** GitLab #3728: the name of a dotenv line whose value is looked for inside longer text: commented out or not, brackets after it or not. */
+const DOTENV_LINE_NAME = /^(?:#[#\s]*)?(?:export\s+)?[\w.-]+(?:\[[^\]]*\])*$/;
+
 function addPlainLineHashes(text: string, into: TakeText, meter: { steps: number }, keep: ((kind: number, text: string, owned: boolean) => boolean) | undefined, inside: TakeText | undefined): void {
   for (const line of text.replace(/^\uFEFF/, "").split(/\r\n?|\n/)) {
     meter.steps++;
     const whole = line.trim();
     if (whole === "") continue;
+    // GitLab #3728: an assignment commented out after a value (`A=1 # OLD_KEY=...`) is read as one on a line of its own is.
+    // And each text after a later ` #`, as the first one can be inside a quoted value (`A="x #y" # OLD_KEY=...`). 382-S2-1: the
+    // whole text from the first is read as well, as the value commented out can hold a ` #` itself.
+    if (inside !== undefined) {
+      const tail = whole.search(/[ \t]#/);
+      for (const piece of tail > 0 ? [whole.slice(tail), ...whole.slice(tail).split(/[ \t]#/).slice(2)] : []) {
+        for (const [name, value] of assignedValues(piece, meter)) if (isIgnoredFileValue(STR, JSON.stringify(value), credentialName(name))) addValueHashes(inside, STR, value);
+      }
+    }
     const sides: Array<[name: string, value: string]> = [["", whole]];
     for (const separator of ["=", ":"]) {
       const at = whole.indexOf(separator);
       if (at > 0) sides.push([whole.slice(0, at).trim(), whole.slice(at + 1)]);
     }
     for (const [name, side] of sides) {
-      const owned = credentialName(name.replace(/^export\s+/, "").replace(/^["'`]|["'`]$/g, ""));
+      const owned = credentialName(name.replace(/^[#\s]+/, "").replace(/^export\s+/, "").replace(/^["'`]|["'`]$/g, ""));
       const cuts = [side, side.split("#")[0]!, side.split(/[ \t]#/)[0]!];
       for (const cut of cuts) {
         const trimmed = cut.trim().replace(/,$/, "").trim().replace(/^- /, "").replace(/^!\S*\s+/, "").trim();
@@ -3064,7 +3140,7 @@ function addPlainLineHashes(text: string, into: TakeText, meter: { steps: number
           if (value === "" || (keep !== undefined && !keep(STR, JSON.stringify(value), owned))) continue;
           addValueHashes(into, STR, value);
           if (/^[-+]?\d/.test(value)) addValueHashes(into, NUM, value);
-          if (inside !== undefined && /^(?:export\s+)?[\w.-]+$/.test(name) && /^[^"'`]*[\p{L}\p{N}]/u.test(value) && isIgnoredFileValue(STR, JSON.stringify(value), owned)) addValueHashes(inside, STR, value);
+          if (inside !== undefined && DOTENV_LINE_NAME.test(name) && /^[^"'`]*[\p{L}\p{N}]/u.test(value) && isIgnoredFileValue(STR, JSON.stringify(value), owned)) addValueHashes(inside, STR, value);
         }
       }
     }
@@ -3125,6 +3201,13 @@ function addJsonLiteralHashes(text: string, into: TakeText, meter: { steps: numb
     JSON.parse(text, function (this: object, key: string, value: unknown, context?: { source?: string }) {
       meter.steps++;
       if (typeof value === "string") {
+        // GitLab #3728: a string shaped as an assignment gives the value assigned too, under its own name or a key around it.
+        if (keep !== undefined) {
+          for (const [name, part] of assignedValues(value, meter)) {
+            if (keep(STR, JSON.stringify(part), credentialName(name))) add(STR, part, undefined);
+            else if (keep(STR, JSON.stringify(part), true)) waiting.push([this, key, STR, part, undefined]);
+          }
+        }
         if (keep === undefined || keep(STR, JSON.stringify(value), false)) add(STR, value, context?.source);
         else if (keep(STR, JSON.stringify(value), true)) waiting.push([this, key, STR, value, context?.source]);
       } else if (typeof value === "number" && context?.source !== undefined) {
@@ -3206,7 +3289,10 @@ function addJsonKeyHashes(text: string, into: TakeText, meter: { steps: number }
 // shorter ones, not empty, that a credential name in its code or JSON keys owns (isIgnoredFileValue); a short value under
 // no such name, or under one written only in a comment, prints. GitLab #3601: a value under that same length rule, of either
 // kind of file, is found inside a longer string, number or comment of a copy too (valueFinder), so a shorter one of a skipped
-// file, or a comment of it, prints when the copy has more text around it. GitLab #2488: a dotenv-style JSON file (`.env.json`,
+// file, or a comment of it, prints when the copy has more text around it. GitLab #3728: in a JSON, JSONC, JSON5, YAML or dotenv
+// file, a string, a line of a block or a comment shaped as an assignment (assignedValues: a Compose `environment` item, a line of
+// a ConfigMap block, `key:value`, an entry commented out, a dotenv name with brackets) gives the value after its name to that
+// search as well, under the same length rule, the name being the credential name that can own a shorter one. GitLab #2488: a dotenv-style JSON file (`.env.json`,
 // `.env.<name>.json`) counts as credential-named for both of those readings (credentialFileName). GitLab #2498: such a
 // file is read in YAML, JSONC, JSON5 and a plain dotenv file (`.env`, `.env.local`, `production.env`) too, a gitignored
 // dotenv file being listed although jscpd has no format for it (dotenvFileName); one of those that could not be read
