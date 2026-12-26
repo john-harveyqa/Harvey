@@ -2882,6 +2882,22 @@ describe("(v) a credential in an assignment-shaped text of a left-out data file 
     "a JSONC string shaped as an assignment": ["secrets.jsonc", (value, name = "DB_PASSWORD") => `{ "environment": ["${name}=${value}"] }`],
     "a JSON5 string shaped as an assignment": ["secrets.json5", (value, name = "DB_PASSWORD") => `{ environment: ['${name}=${value}'] }`],
     "a JSON string shaped as an assignment": ["secrets.json", (value, name = "DB_PASSWORD") => `{ "environment": ["${name}=${value}"] }`],
+    // A quote mark around the whole assignment of a commented-out item, and a second note after a commented-out entry.
+    "a commented-out quoted YAML list item": ["secrets.yml", (value, name = "DB_PASSWORD") => `environment:\n  - A=1\n#  - "${name}=${value}"\n`],
+    "a commented-out single-quoted YAML list item": ["secrets.yml", (value, name = "DB_PASSWORD") => `environment:\n  - A=1\n  # - '${name}=${value}'\n`],
+    "a commented-out quoted list item in a ConfigMap block": ["secrets.yml", (value, name = "DB_PASSWORD") => `data:\n  compose.yml: |\n    environment:\n      # - "${name}=${value}"\n`],
+    "a commented-out quoted string in a JSONC array": ["secrets.jsonc", (value, name = "DB_PASSWORD") => `{ "environment": [\n  // "${name}=${value}",\n  "A=1"\n] }`],
+    "a commented-out quoted string in a JSON5 array": ["secrets.json5", (value, name = "DB_PASSWORD") => `{ environment: [\n  // '${name}=${value}',\n  'A=1'\n] }`],
+    "a commented-out JSONC entry followed by a line note": ["secrets.jsonc", (value, name = "password") => `{\n  // "${name}": "${value}", // old\n  "user": "app"\n}`],
+    "a commented-out JSONC entry followed by a block note": ["secrets.jsonc", (value, name = "password") => `{\n  // "${name}": "${value}" /* old */\n  "user": "app"\n}`],
+    "a commented-out unquoted JSON5 entry followed by a line note": ["secrets.json5", (value, name = "password") => `{\n  // ${name}: ${value} // old\n  user: 'app'\n}`],
+    "a dotenv assignment commented out after a quoted value with a hash": [".env", (value, name = "DB_PASSWORD") => `A="x #y" # ${name}=${value}\n`],
+    // Lines YAML reads as one unquoted value over several lines.
+    "the second of two YAML lines with no space after their colons": ["secrets.yml", (value, name = "password") => `db:\n  user:app\n  ${name}:${value}\n`],
+    "the first of two YAML lines with no space after their colons": ["secrets.yml", (value, name = "password") => `db:\n  ${name}:${value}\n  user:app\n`],
+    "the second of two such YAML lines at the top level": ["secrets.yml", (value, name = "password") => `user:app\n${name}:${value}\n`],
+    "a YAML list item continued onto a second line": ["secrets.yml", (value, name = "DB_PASSWORD") => `environment:\n  - A=1\n    ${name}=${value}\n`],
+    "the second line of a quoted YAML value over two lines": ["secrets.yml", (value, name = "DB_PASSWORD") => `env: "A=1\n  ${name}=${value}"\n`],
   };
   const ROWS = Object.keys(FORMS).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const));
 
@@ -2919,6 +2935,7 @@ describe("(v) a credential in an assignment-shaped text of a left-out data file 
     "a ConfigMap block": ["secrets.yml", `data:\n  app.env: |\n    PASSWORD="{#"\n    TOKEN=\n    SECRET: |\n    API_KEY=[]\n    PASSWORD: >-\n    DB_PASSWORD=${VALUE}\n  key: RkFLRQ==\n`],
     "a YAML file with comments": ["secrets.yml", `db:\n  # password: |\n  # token: {\n  # secret: =\n  # api_key: "[",\n  # password: ${VALUE}\n  user: app\n`],
     "a dotenv file": [".env", `# PASSWORD="{#"\n# TOKEN=\nSECRET[0]={\nAPI_KEY[x]==\nA=1 # PASSWORD=|\nDB_PASSWORD[0]=${VALUE}\n`],
+    "a file of quote marks and notes": ["secrets.yml", `environment:\n  # - "PASSWORD="\n  # - 'TOKEN={'\n  # - "SECRET=|", // {\n  # password: "[" /* = */\n  # token: " # {\n  - "API_KEY=' //"\ndb:\n  password:"\n  secret:{\n  token:|\nkeys: "PASSWORD={\n  TOKEN=["\nlast:\n  # - "DB_PASSWORD=${VALUE}"\n`],
     "a JSONC file": ["secrets.jsonc", `{\n  // "password": {\n  // "token": [\n  /* "secret": "=" */\n  "list": ["PASSWORD={", "TOKEN==", "SECRET=|"],\n  // "password": "${VALUE}",\n  "user": "app"\n}`],
     "a JSON file": ["secrets.json", `{ "list": ["PASSWORD={", "TOKEN==", "SECRET=|", "API_KEY=>", "DB_PASSWORD=${VALUE}"] }`],
   };

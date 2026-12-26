@@ -2907,10 +2907,12 @@ function addFileLiteralHashes(name: string, text: string, into: TakeText, meter:
 const ASSIGNED = /^[#/* \t]*(?:-[ \t]+)?(?:export[ \t]+)?["'`]?([\w.-]+(?:\[[^\]]*\])*)["'`]?[ \t]*[=:]([^]*)$/;
 
 /**
- * GitLab #3728: for each line of `text` shaped as an assignment (ASSIGNED), its name and the value assigned: whole and up to a
- * ` #` tail, without a block comment's closing mark, a trailing comma, one pair of quote marks around it or a number's sign. 369-R1-1:
- * only a value that holds a letter or digit, so a piece of syntax after a name (`{`, `|`, the `=` that ends a base64 text)
- * is none. The caller holds each value to the length rule (isIgnoredFileValue) before it is looked for inside longer text.
+ * GitLab #3728: for each line of `text` shaped as an assignment (ASSIGNED), its name and the value assigned: whole, up to a
+ * ` #`, ` //` or ` /*` tail, and (when it starts with a quote mark) up to that mark's partner; each without a block comment's
+ * closing mark, a trailing comma, one pair of quote marks around it, a closing quote mark with no partner (the pair is around
+ * the whole assignment, `"NAME=value"`) or a number's sign. 369-R1-1: only a value that holds a letter or digit, so a piece of
+ * syntax after a name (`{`, `|`, the `=` that ends a base64 text) is none. The caller holds each value to the length rule
+ * (isIgnoredFileValue) before it is looked for inside longer text.
  */
 function assignedValues(text: string, meter: { steps: number }): Array<[name: string, value: string]> {
   const out: Array<[string, string]> = [];
@@ -2918,12 +2920,17 @@ function assignedValues(text: string, meter: { steps: number }): Array<[name: st
     meter.steps++;
     const match = ASSIGNED.exec(line);
     if (match === null) continue;
+    const rest = match[2]!.trim();
+    const cuts = [rest, rest.split(/[ \t]#/, 1)[0]!, rest.split(/[ \t]\/[/*]/, 1)[0]!];
+    const partner = /^["'`]/.test(rest) ? rest.indexOf(rest[0]!, 1) : -1;
+    if (partner > 0) cuts.push(rest.slice(0, partner + 1));
     const values = new Set<string>();
-    for (const cut of [match[2]!, match[2]!.split(/[ \t]#/, 1)[0]!]) {
+    for (const cut of cuts) {
       // A comment's closing mark by its two characters: a pattern with `\*+` tries every start of a long run of stars.
       const closed = cut.trim();
       const bare = (closed.endsWith("*/") ? closed.slice(0, -2) : closed).trim().replace(/,$/, "").trim();
-      const value = /^(["'`])[^]*\1$/.test(bare) && bare.length > 1 ? bare.slice(1, -1) : bare;
+      const last = bare.at(-1) ?? "";
+      const value = bare.length > 1 && /^["'`]$/.test(last) ? (bare.startsWith(last) ? bare.slice(1, -1) : bare.indexOf(last) === bare.length - 1 ? bare.slice(0, -1) : bare) : bare;
       values.add(value);
       if (/^[-+]\d/.test(value)) values.add(value.slice(1));
     }
@@ -2983,10 +2990,11 @@ function addYamlLiteralHashes(text: string, into: TakeText, meter: { steps: numb
           if (key === "key" && node.value === "") return;
           const owned = keep !== undefined && namedAt(path, key === "key" ? path.length - 2 : path.length - 1);
           if (typeof node.value === "string") {
-            // GitLab #3728: before the whole text is judged, as `PIN=1234` is short where its value under that name counts. A `>`
-            // block's lines are one line in its value, so they are read as written too.
+            // GitLab #3728: before the whole text is judged, as `PIN=1234` is short where its value under that name counts. The
+            // lines of a `>` block, and of an unquoted or quoted value over several lines (`user:app` above `password:...`), are
+            // one line in its value, so they are read as written too.
             if (keep !== undefined) {
-              for (const lines of node.type === "BLOCK_FOLDED" && written !== undefined ? [node.value, written] : [node.value]) {
+              for (const lines of written !== undefined && /[\r\n]/.test(written) ? [node.value, written] : [node.value]) {
                 for (const [name, value] of assignedValues(lines, meter)) if (keep(STR, JSON.stringify(value), owned || credentialName(name))) addValueHashes(into, STR, value);
               }
             }
@@ -3106,8 +3114,12 @@ function addPlainLineHashes(text: string, into: TakeText, meter: { steps: number
     const whole = line.trim();
     if (whole === "") continue;
     // GitLab #3728: an assignment commented out after a value (`A=1 # OLD_KEY=...`) is read as one on a line of its own is.
-    const tail = inside === undefined ? -1 : whole.search(/[ \t]#/);
-    if (tail > 0) for (const [name, value] of assignedValues(whole.slice(tail), meter)) if (isIgnoredFileValue(STR, JSON.stringify(value), credentialName(name))) addValueHashes(inside!, STR, value);
+    // Each text after a ` #`, as the first one can be inside a quoted value (`A="x #y" # OLD_KEY=...`).
+    if (inside !== undefined) {
+      for (const piece of whole.split(/[ \t]#/).slice(1)) {
+        for (const [name, value] of assignedValues(piece, meter)) if (isIgnoredFileValue(STR, JSON.stringify(value), credentialName(name))) addValueHashes(inside, STR, value);
+      }
+    }
     const sides: Array<[name: string, value: string]> = [["", whole]];
     for (const separator of ["=", ":"]) {
       const at = whole.indexOf(separator);
