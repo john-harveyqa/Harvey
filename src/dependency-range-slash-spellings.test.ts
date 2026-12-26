@@ -86,13 +86,19 @@ function rows(seed: number, perShape: number, shapes = SHAPES): Row[] {
 }
 
 describe("GitLab#3756: every spelling of an address is judged as the address is", () => {
-  it("hides distinct random bodies in the helper, the finding, the HTML and the SARIF, and printing twice changes nothing", () => {
-    const all = rows(3756, 30);
-    expect(all).toHaveLength(SHAPES.length * 30);
-    expect(new Set(all.map((row) => row.body)).size).toBe(all.length);
-    expect(redrawn).toBeLessThan(all.length / 100);
+  // Every shape with 30 bodies of its own, drawn once; checked a group of shapes at a time so no one test holds them all.
+  const ALL = rows(3756, 30);
+  const GROUP = 28 * 30;
+  it("draws 30 distinct bodies a shape", () => {
+    expect(ALL).toHaveLength(SHAPES.length * 30);
+    expect(new Set(ALL.map((row) => row.body)).size).toBe(ALL.length);
+    expect(redrawn).toBeLessThan(ALL.length / 100);
+    expect(Math.ceil(ALL.length / GROUP)).toBe(7);
+  });
+
+  it.each([0, 1, 2, 3, 4, 5, 6])("hides distinct random bodies in the helper, the finding, the HTML and the SARIF, and printing twice changes nothing (shapes group %i of 7)", (group) => {
     const printed: string[] = [];
-    for (const row of all) {
+    for (const row of ALL.slice(group * GROUP, (group + 1) * GROUP)) {
       const once = redactDependencyRange(row.range);
       if (once.includes(row.body)) printed.push(`helper: ${row.shape}`);
       if (redactDependencyRange(once) !== once) printed.push(`printed twice differs: ${row.shape}`);
