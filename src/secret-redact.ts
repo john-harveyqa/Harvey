@@ -1300,12 +1300,13 @@ export function hideDottedPasswdAfter(build: () => string): string {
 export function hideDottedPasswdUntilStable<T extends string | undefined>(text: T, print: (text: NoInfer<T> | string) => string, otherwise: string): string {
   let plain = "";
   let shown = hideDottedPasswdAfter(() => (plain = print(text)));
-  for (let round = 0; shown !== plain; round++) {
-    if (round === 5) return otherwise;
-    const again = shown;
-    shown = hideDottedPasswdAfter(() => (plain = print(again)));
+  if (shown === plain) return shown;
+  for (let round = 0; round < 5; round++) {
+    const before = shown;
+    shown = hideDottedPasswdAfter(() => print(before));
+    if (shown === before) return shown;
   }
-  return shown;
+  return otherwise;
 }
 
 // GitLab #2188 fix round 1 (342-R1-2, 342-S1-2): `carried` are values the after-pass would have collected from text the
@@ -2167,7 +2168,8 @@ const VARIABLE_REFERENCE = /^(?:\$[A-Z_]+|\$\{[\w.]+\}|\$\([\w./-]*\)?|\{\{[\w.]
 const CODE_REFERENCE = /^(?:[$@][A-Za-z_]+|[A-Za-z_$]+(?=[[(.?:-]))(?:(?:\??\.|->|::)[A-Za-z_$]+|\[[\w$]*\]?)*(?:\([\w$.,&*[\]()>-]*)?$/;
 // Where a value runs into a folder path of this machine (`nginx.htpasswd: /Users/a b/app`). The run rewrites its folders after
 // redaction in several steps, and one hidden up to a blank in its name would leave the names after it, so the path is left as it is.
-const MACHINE_FOLDER = /(?<![\w.~/\\-])(?:file:\/\/)?(?:~|\/(?:Users|home|root|private|var|tmp|Volumes|mnt|media|opt|srv|workspaces?|builds?))\//;
+// At the start of the value and after a separator any absolute path of two names or more counts, elsewhere one under a usual root.
+const MACHINE_FOLDER = /(?:^|(?<=[:=,;]))\/[\w.@-]+\/|file:\/\/\/|(?<![\w.~/\\-])(?:~|\/(?:Users|home|root|private|var|tmp|Volumes|mnt|media|opt|srv|workspaces?|builds?))\//;
 // The longest triple-quoted value read over several lines.
 const TRIPLE_QUOTED_MAX = 4_096;
 function dottedPasswdRanges(text: string): [number, number][] {

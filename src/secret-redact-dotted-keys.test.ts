@@ -192,3 +192,14 @@ describe("the dotted keys widen what main hides and change nothing else (GitLab 
     expect(wrong.length, wrong.slice(0, 5).join("\n")).toBe(0);
   });
 });
+
+// A parent process rewrites its folders in text a child already redacted, so a path whose names can hold a blank keeps its place.
+describe("a folder path after a dotted key is left for the path rewrite (GitLab #2100)", () => {
+  it.each(["/Users/x/Quill Orchard/app", "/data7/Quill Orchard/app", "~/Quill Orchard/app", "file:///home/x/Quill Orchard/app", "file:///data7/Quill Orchard/app"])("%s", (path) => {
+    for (const key of ["nginx.htpasswd: ", "db.passwd="]) expect(redactSecrets(`cannot read ${key}${path}/users`)).toBe(`cannot read ${key}${path}/users`);
+  });
+  it("the value before the path is hidden, and so is a value that only starts with a slash", () => {
+    expect(redactSecrets(`db.passwd=${V},/Users/x/Quill Orchard/app`)).toBe(`db.passwd=${H}/Users/x/Quill Orchard/app`);
+    expect(redactSecrets(`db.passwd=/${V} next`)).toBe(`db.passwd=${H} next`);
+  });
+});

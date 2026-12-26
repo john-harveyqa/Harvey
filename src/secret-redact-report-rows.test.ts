@@ -11,6 +11,7 @@ import { copyFailureText, detectDryRunFailure } from "./mutation-scan.js";
 import { declaredSpecForReport, lockfileSourceForReport, maskSourceTokens } from "./sbom.js";
 import { clientFailureText } from "./scan/semgrep.js";
 import { checkInstallScripts } from "./scan/supply-chain.js";
+import { redactSecrets } from "./secret-redact.js";
 import { stubRunReceipt } from "./stub-check.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 
@@ -91,6 +92,13 @@ describe("a dependency range with a blank after the separator and an empty query
   });
 });
 
+describe("a lockfile source a hidden value turns into another kind (GitLab #2100)", () => {
+  it("prints again unchanged", () => {
+    const row = now.lockfile(`file:../a/b/db.passwd:\tJnbzssngjBPNQ%22Authorization:  Lzdtwsbkhd6TRform.name="Qhpkwrcvrv'`);
+    expect(now.lockfile(row)).toBe(row);
+  });
+});
+
 // A folder whose names hold blanks: hidden up to the first blank, it would leave the names after it where main writes a placeholder.
 describe("a client text names no part of the audited folder after a dotted key (GitLab #2100)", () => {
   const FOLDERS = ["/data7/Quill Orchard/Maple Lantern", "/home/user7/Quill Orchard/Maple Lantern"];
@@ -116,7 +124,12 @@ describe("a client text names no part of the audited folder after a dotted key (
 });
 
 describe("a failing suite's tail keeps the label its second redaction reads (GitLab #2100)", () => {
-  it("a value on the line after a hidden one", () => {
+  it("a value on the next line, which the second pass hides on main", () => {
+    const stderr = `log conf/x.userpasswd="""${A}b more db.password="""/data7/Quill\nlog error:= ${Z}9 more`;
+    const tail = stubRunReceipt({ status: 1, signal: null, stderr }).stderrTail!;
+    for (const value of [A, Z]) expect(redactSecrets(tail)).not.toContain(value);
+  });
+  it("a value on the line after its key", () => {
     const stderr = `Error: nginx.htpasswd:\n  F9jmqjsg)passwd\\": \\"${A}x\nnext db_passwd:= ${Z}9"`;
     const tail = stubRunReceipt({ status: 1, signal: null, stderr }).stderrTail!;
     for (const value of [A, Z, "F9jmqjsg"]) expect(tail).not.toContain(value);
