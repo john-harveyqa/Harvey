@@ -7,6 +7,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { installHook, planChecks, prepush, type Run, runCommand } from "./prepush.js";
+import { FAST_GATE_FILES, loadPushTimeGates } from "./push-time-gates.js";
 
 const HOOK = fileURLToPath(new URL("../tools/git-hooks/pre-push", import.meta.url));
 
@@ -37,6 +38,8 @@ function gateTree(): string {
   return root;
 }
 const HEAVY = ["src/zz-heavy.test.ts"];
+const FULL = { full: true, heavyRegistry: HEAVY, fast: ["src/zz-one.test.ts"] };
+const REPO = fileURLToPath(new URL("..", import.meta.url));
 
 function runner(failing: Record<string, string>): { run: Run; calls: { command: string; env: NodeJS.ProcessEnv }[] } {
   const calls: { command: string; env: NodeJS.ProcessEnv }[] = [];
@@ -51,8 +54,38 @@ function runner(failing: Record<string, string>): { run: Run; calls: { command: 
 }
 
 describe("pnpm prepush", () => {
-  it("runs the files ci/gitlab/push-time-gates.json lists, the heavy ones last in heavy mode, then digest, census and knip", () => {
-    const { checks, problems } = planChecks(gateTree(), "abc123", HEAVY);
+  it("runs the fast set by default: its three files, the census and knip, and no digest", () => {
+    const { checks, problems, leftOut } = planChecks(REPO, "abc123");
+    expect(problems).toEqual([]);
+    expect(checks.map((check) => check.name)).toEqual(["src/secret-spawn-guard.test.ts", "src/recorded-reasons.test.ts", "src/evidence-source-text.test.ts", "environment census", "knip"]);
+    expect(checks[2]!.env).toEqual({ HARVEY_HEAVY_CLI_TESTS: "1" });
+    expect(leftOut.join()).toContain("the effectiveness digest");
+  });
+
+  it("names only fast files that ci/gitlab/push-time-gates.json lists as required", () => {
+    const listed = loadPushTimeGates(REPO).wholeTreeTestFiles.map((file) => file.path);
+    expect(FAST_GATE_FILES.filter((path) => !listed.includes(path))).toEqual([]);
+  });
+
+  it("fails on a fast file the gate list does not run", () => {
+    const lines: string[] = [];
+    expect(prepush(gateTree(), {}, (line) => lines.push(line), { run: runner({}).run, fast: ["src/zz-gone.test.ts"] })).toBe(1);
+    expect(lines.join("\n")).toContain("FAIL gate list: src/zz-gone.test.ts is in the fast set");
+  });
+
+  it("says what the fast set leaves to --full, and says nothing of it under --full", () => {
+    const root = gateTree();
+    const fast: string[] = [];
+    expect(prepush(root, {}, (line) => fast.push(line), { run: runner({}).run, heavyRegistry: HEAVY, fast: ["src/zz-one.test.ts"] })).toBe(0);
+    expect(fast[0]).toContain("Not run here: 2 other gate file(s) and the effectiveness digest");
+    expect(fast.join("\n")).not.toContain("PASS src/zz-two.test.ts");
+    const full: string[] = [];
+    expect(prepush(root, {}, (line) => full.push(line), { run: runner({}).run, ...FULL })).toBe(0);
+    expect(full.join("\n")).not.toContain("Not run here");
+  });
+
+  it("under --full runs every file ci/gitlab/push-time-gates.json lists, the heavy ones last, then digest, census and knip", () => {
+    const { checks, problems } = planChecks(gateTree(), "abc123", FULL);
     expect(problems).toEqual([]);
     expect(checks.map((check) => check.name)).toEqual(["src/zz-one.test.ts", "src/zz-two.test.ts", "src/zz-heavy.test.ts", "effectiveness digest", "environment census", "knip"]);
     expect(checks.map((check) => check.env?.HARVEY_HEAVY_CLI_TESTS)).toEqual([undefined, undefined, "1", undefined, undefined, undefined]);
@@ -63,7 +96,7 @@ describe("pnpm prepush", () => {
     const root = gateTree();
     const { run, calls } = runner({ "src/zz-one.test.ts": "AssertionError: nope\n", "validate:env-census": "gate failed:\n  Census-Ack: src/x.ts#env-read:a:B\n" });
     const lines: string[] = [];
-    expect(prepush(root, {}, (line) => lines.push(line), { run, heavyRegistry: HEAVY })).toBe(1);
+    expect(prepush(root, {}, (line) => lines.push(line), { run, ...FULL })).toBe(1);
     expect(calls.map((call) => call.command).at(-1)).toBe("pnpm knip");
     expect(calls).toHaveLength(6);
     const text = lines.join("\n");
@@ -75,22 +108,33 @@ describe("pnpm prepush", () => {
     expect(readFileSync(join(root, ".harvey-verify/prepush/src-zz-one.test.ts.log"), "utf8")).toBe("AssertionError: nope\n");
   });
 
-  it("leaves out only the heavy file under --skip-heavy, and says so", () => {
-    const { run, calls } = runner({});
-    const lines: string[] = [];
-    expect(prepush(gateTree(), {}, (line) => lines.push(line), { run, heavyRegistry: HEAVY, skipHeavy: true })).toBe(0);
-    expect(calls).toHaveLength(5);
-    expect(calls.map((call) => call.command)).not.toContain("pnpm exec vitest run src/zz-heavy.test.ts");
-    expect(lines).toContain("SKIP src/zz-heavy.test.ts: --skip-heavy; the hosted push-gates job still runs it");
-  });
-
   it("exits 0 when every check passes, and 1 when a listed file is missing", () => {
     const root = gateTree();
-    expect(prepush(root, {}, () => {}, { run: runner({}).run, heavyRegistry: HEAVY })).toBe(0);
+    expect(prepush(root, {}, () => {}, { run: runner({}).run, ...FULL })).toBe(0);
     rmSync(join(root, "src/zz-two.test.ts"));
     const lines: string[] = [];
-    expect(prepush(root, {}, (line) => lines.push(line), { run: runner({}).run, heavyRegistry: HEAVY })).toBe(1);
+    expect(prepush(root, {}, (line) => lines.push(line), { run: runner({}).run, ...FULL })).toBe(1);
     expect(lines.join("\n")).toContain("FAIL gate list: src/zz-two.test.ts is listed as required but does not exist");
+  });
+});
+
+describe("the prepush CLI", () => {
+  // The flag's wiring, through the real entry point, in a scratch tree where `pnpm` only records.
+  it("runs the fast files by default and every listed file under --full", () => {
+    const root = scratch();
+    const calls = join(root, "calls");
+    put(join(root, "bin/pnpm"), `#!/bin/sh\necho "$*" >> '${calls}'\n`);
+    chmodSync(join(root, "bin/pnpm"), 0o755);
+    const listed = [...FAST_GATE_FILES, "src/zz-other.test.ts"];
+    put(join(root, "ci/gitlab/push-time-gates.json"), JSON.stringify({ purpose: "test", wholeTreeTestFiles: listed.map((path) => ({ path, guards: "g" })), optionalTestFiles: [], effectivenessDigest: { command: "c", pin: "p", pinField: "sha256", repin: "r", skipOnlyWhenEveryChangedPathIsUnder: [], skipOnlyWhenEveryChangedPathIsFile: [] } }));
+    for (const path of listed) put(join(root, path), "");
+    const ran = (...flags: string[]): string[] => {
+      rmSync(calls, { force: true });
+      spawnSync(join(REPO, "tools/harvey-tsx"), [join(REPO, "src/cli/prepush.ts"), ...flags], { cwd: root, env: { PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}`, HOME: root }, encoding: "utf8" });
+      return readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith("exec vitest"));
+    };
+    expect(ran()).toHaveLength(FAST_GATE_FILES.length);
+    expect(ran("--full")).toHaveLength(listed.length);
   });
 });
 

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readNamesSafe } from "./fs-walk.js";
-import { loadPushTimeGates, planFiles, PUSH_TIME_GATES_FILE } from "./push-time-gates.js";
+import { FAST_GATE_FILES, loadPushTimeGates, planFiles, PUSH_TIME_GATES_FILE } from "./push-time-gates.js";
 
 interface Ran {
   status: number;
@@ -36,39 +36,51 @@ function censusFix(output: string): string[] {
   return ["read each row, then put these lines in the FINAL paragraph of a commit message on this branch:", ...acks];
 }
 
-/** The checks in the order they run. `problems` are faults in the gate list itself. */
-export function planChecks(root: string, base: string | undefined, heavyRegistry?: readonly string[]): { checks: Check[]; problems: string[] } {
+export interface Selection {
+  /** Every gate file and the effectiveness digest, not the fast set alone. */
+  full?: boolean;
+  heavyRegistry?: readonly string[];
+  fast?: readonly string[];
+}
+
+/** The checks in the order they run. `problems` are faults in the gate list; `leftOut` is what only --full runs. */
+export function planChecks(root: string, base: string | undefined, { full = false, heavyRegistry, fast = FAST_GATE_FILES }: Selection = {}): { checks: Check[]; problems: string[]; leftOut: string[] } {
   const gates = loadPushTimeGates(root);
   const { plan, problems } = planFiles(gates, root, heavyRegistry);
+  for (const path of fast) if (!plan.run.includes(path)) problems.push(`${path} is in the fast set (FAST_GATE_FILES, src/push-time-gates.ts) but the gate list does not run it`);
   const heavy = new Set(plan.heavy);
+  const files = full ? plan.run : fast.filter((path) => plan.run.includes(path));
+  const leftOut = full ? [] : [`${plan.run.length - files.length} other gate file(s)`, "the effectiveness digest"];
   const test = (path: string): Check => ({
     name: path,
     argv: ["pnpm", "exec", "vitest", "run", path],
     ...(heavy.has(path) ? { env: { HARVEY_HEAVY_CLI_TESTS: "1" } } : {}),
     fix: testFix(path),
   });
+  const digest: Check = {
+    name: "effectiveness digest",
+    argv: ["bash", "ci/gitlab/effectiveness-digest-gate.sh"],
+    // Without a base the script builds the digest, which is the safe direction.
+    ...(base === undefined ? {} : { env: { CI_MERGE_REQUEST_DIFF_BASE_SHA: base } }),
+    fix: () => [`if the inventory moved, re-pin it with \`${gates.effectivenessDigest.repin}\` and record the row-level diff in movedBy`],
+  };
   const checks: Check[] = [
-    ...plan.run.filter((path) => !heavy.has(path)).map(test),
-    ...plan.run.filter((path) => heavy.has(path)).map(test),
-    {
-      name: "effectiveness digest",
-      argv: ["bash", "ci/gitlab/effectiveness-digest-gate.sh"],
-      // Without a base the script builds the digest, which is the safe direction.
-      ...(base === undefined ? {} : { env: { CI_MERGE_REQUEST_DIFF_BASE_SHA: base } }),
-      fix: () => [`if the inventory moved, re-pin it with \`${gates.effectivenessDigest.repin}\` and record the row-level diff in movedBy`],
-    },
+    ...files.filter((path) => !heavy.has(path)).map(test),
+    ...files.filter((path) => heavy.has(path)).map(test),
+    ...(full ? [digest] : []),
     { name: "environment census", argv: ["pnpm", "validate:env-census"], fix: censusFix },
     { name: "knip", argv: ["pnpm", "knip"], fix: () => ["remove the unused file, export or dependency knip names above"] },
   ];
-  return { checks, problems };
+  return { checks, problems, leftOut };
 }
 
 const TAIL_LINES = 40;
 
 /** Runs every check, whatever failed before it, and returns the exit status: 1 when anything failed. */
-export function prepush(root: string, env: NodeJS.ProcessEnv, log: (line: string) => void, { run = runCommand, heavyRegistry, skipHeavy = false }: { run?: Run; heavyRegistry?: readonly string[]; skipHeavy?: boolean } = {}): number {
+export function prepush(root: string, env: NodeJS.ProcessEnv, log: (line: string) => void, { run = runCommand, ...selection }: Selection & { run?: Run } = {}): number {
   const base = git(run, root, env, "merge-base", "origin/main", "HEAD");
-  const { checks, problems } = planChecks(root, base.status === 0 ? base.output.trim() : undefined, heavyRegistry);
+  const { checks, problems, leftOut } = planChecks(root, base.status === 0 ? base.output.trim() : undefined, selection);
+  if (leftOut.length > 0) log(`prepush: fast set. Not run here: ${leftOut.join(" and ")}. Hosted push-gates and push-digest run them; \`pnpm prepush --full\` runs them here.`);
   const failed: string[] = [];
   for (const problem of problems) {
     failed.push("gate list");
@@ -78,10 +90,6 @@ export function prepush(root: string, env: NodeJS.ProcessEnv, log: (line: string
   const logs = join(root, ".harvey-verify", "prepush");
   mkdirSync(logs, { recursive: true });
   for (const check of checks) {
-    if (skipHeavy && check.env?.HARVEY_HEAVY_CLI_TESTS) {
-      log(`SKIP ${check.name}: --skip-heavy; the hosted push-gates job still runs it`);
-      continue;
-    }
     const started = Date.now();
     const ran = run(check.argv, root, { ...env, ...check.env });
     const took = `${Math.round((Date.now() - started) / 1000)}s`;
@@ -96,7 +104,7 @@ export function prepush(root: string, env: NodeJS.ProcessEnv, log: (line: string
     log(`FAIL ${check.name} (${took}, exit ${ran.status}; full output: ${file})`);
     for (const line of check.fix(ran.output)) log(`  fix: ${line}`);
   }
-  log(failed.length === 0 ? "prepush: every check that ran passed." : `prepush: ${failed.length} failed: ${failed.join(", ")}.`);
+  log(failed.length === 0 ? `prepush: all ${checks.length} checks passed.` : `prepush: ${failed.length} failed: ${failed.join(", ")}.`);
   return failed.length === 0 ? 0 : 1;
 }
 
