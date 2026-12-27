@@ -2979,6 +2979,110 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       });
     });
 
+    // GitLab#3769. MEASURED 2026-12-26 with Semgrep 1.173.0 and the six registry packs, before the change, in the shared run
+    // and in the per-family run: `app/main.py` beside a 1.5 MB `logo.png` failed the whole pass with 0 results
+    // ("registry-0-p-typescript: Semgrep reported examined output without scanned-path evidence"), and so did a Go file beside
+    // the image, a Python file beside a 1.5 MB `.ts` or `.py`, and a lone 1.5 MB `.py`. The same trees with one `.ts` or `.js`
+    // file completed. The replies below are the ones Semgrep gave: every command names the oversized file as skipped, whatever
+    // its rules cover, and scans the files of its own languages.
+    describe("a file over Semgrep's size limit beside a family that scanned nothing (GitLab#3769)", () => {
+      const READS: Record<string, (path: string) => boolean> = {
+        typescript: (path) => path.endsWith(".ts"), javascript: (path) => path.endsWith(".js"), python: (path) => path.endsWith(".py"),
+        bash: (path) => path.endsWith(".sh"), generic: () => true, php: (path) => path.endsWith(".php"),
+      };
+      const sized = (tree: readonly string[], big: readonly string[], found: readonly (readonly [string, number])[], extra: readonly (readonly [string, string])[] = []) => ({ rules }: Command): Reply => {
+        const languages = LANGUAGES.filter((_language, index) => rules.includes(`fixture-${index}`));
+        const scanned = tree.filter((path) => !big.includes(path) && languages.some((language) => READS[language]!(path)));
+        return { results: found, scanned, skipped: [...big.map((path) => [path, "exceeded_size_limit"] as const), ...(scanned.length === 0 ? extra : [])] };
+      };
+      const family = (run: { executionPlan?: ReturnType<typeof runSemgrep>["executionPlan"] }, language: string) => run.executionPlan!.families.find((row) => row.sourceId === CACHE_REGISTRY_PACKS[LANGUAGES.indexOf(language)])!;
+      const both = async (tree: readonly string[], big: readonly string[], found: readonly (readonly [string, number])[], extra: readonly (readonly [string, string])[] = []) => {
+        const shared = inTarget((target) => write(target, tree), (target, registry) => {
+          answer(target, sized(tree, big, found, extra));
+          const run = runSemgrep(target, registry);
+          return { run, passedOver: run.failure ? undefined : semgrepErrorFinding(target, run.result)[0] };
+        });
+        const partitioned = await inTarget((target) => write(target, tree), async (target, registry, dir) => {
+          answer(target, sized(tree, big, found, extra));
+          const run = await runSemgrepPartitioned(target, registry, partitionedOptions(dir));
+          return { run, passedOver: run.failure ? undefined : semgrepErrorFinding(target, run.result)[0] };
+        });
+        return [shared, partitioned] as const;
+      };
+      const found = (run: { result: ReturnType<typeof runSemgrep>["result"] }): string[] => [...new Set(parseSemgrepFindings(run.result).map((finding) => finding.location.replace(/^.*\/target\//, "")))].sort();
+
+      it.each([
+        ["an image", "logo.png"],
+        ["a source file of a language the tree has no rule family for", "vendor/big.rb"],
+      ])("keeps every result of the other families when the oversized file is %s, in both runs", async (_label, big) => {
+        const tree = ["app/main.py", big];
+        for (const { run, passedOver } of await both(tree, [big], [["app/main.py", 2]])) {
+          expect(run.failure).toBeUndefined();
+          expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+          expect(found(run)).toEqual(["app/main.py:1"]);
+          // The paired family has no file of its language: no applicable file, and the image is no evidence about it.
+          expect(family(run, "typescript")).toMatchObject({ id: "registry-0-p-typescript", status: "not-applicable", verification: "paired-cold-exact" });
+          expect(family(run, "python").status).toBe("succeeded");
+          // The file is still named, by the families whose commands scanned something.
+          expect(passedOver?.evidence).toContain(`${big} (skipped: exceeded_size_limit)`);
+        }
+      });
+
+      it("reads a family as not assessed, never as clean, when the oversized file is its only candidate, and the client reads both rows", async () => {
+        const tree = ["app/main.py", "src/big.ts", "lib/big.php"];
+        for (const { run, passedOver } of await both(tree, ["src/big.ts", "lib/big.php"], [["app/main.py", 2]])) {
+          expect(run.failure).toBeUndefined();
+          expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+          expect(found(run)).toEqual(["app/main.py:1"]);
+          for (const language of ["typescript", "php"]) {
+            expect(family(run, language)).toMatchObject({ status: "not-assessed", reusable: false, applicability: { status: "not-assessed", evidence: "engine-empty-with-candidates" } });
+          }
+          expect(family(run, "typescript").applicabilityPopulation.candidatePaths).toEqual(["src/big.ts"]);
+          expect(passedOver?.id).toBe("SEM-ERR-00");
+          expect(passedOver?.evidence).toContain("src/big.ts (skipped: exceeded_size_limit)");
+          expect(passedOver?.evidence).toContain("lib/big.php (skipped: exceeded_size_limit)");
+          const notAssessed = semgrepApplicabilityFindings(run.executionPlan!).filter((row) => row.title === "Semgrep family registry-0-p-typescript applicability was not assessed");
+          expect(notAssessed).toHaveLength(1);
+          expect(notAssessed[0]).toMatchObject({ coverageClass: "core-not-run" });
+          expect(notAssessed[0]!.evidence).toContain("Candidate paths: src/big.ts");
+          const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [passedOver!, notAssessed[0]!], {
+            client: "Semgrep size fixture", subtitle: "Client report", date: "2026-12-27", commit: "0a1b2c3d", auditor: "Harvey",
+            confidential: true, overallHealth: 0, tenantIsolation: "Not assessed", authModel: "Not assessed", headline: "Controlled sizes",
+            scope: "controlled source fixture", methodology: "producer through report assembly", outOfScope: "No live target or browser export",
+          }, [], {});
+          const html = buildHtml(document);
+          for (const row of [passedOver!, notAssessed[0]!]) {
+            expect(html.split(`data-finding-id="${findingIdAttribute(row.id)}"`).length - 1).toBe(1);
+            expect(html).toContain(esc(row.evidence));
+          }
+        }
+      });
+
+      // With these one-rule families the tree failed before the change too (the Python, shell and PHP families have no file).
+      it("gives a JavaScript and TypeScript tree the same results and family outcomes with the oversized file as without it", async () => {
+        const outcomes = (run: { executionPlan?: ReturnType<typeof runSemgrep>["executionPlan"] }) => run.executionPlan!.families.map((row) => `${row.id}:${row.status}`);
+        const without = await both(["src/a.js", "src/b.ts"], [], [["src/a.js", 1], ["src/b.ts", 0]]);
+        const withImage = await both(["src/a.js", "src/b.ts", "logo.png"], ["logo.png"], [["src/a.js", 1], ["src/b.ts", 0]]);
+        for (const [index, { run }] of withImage.entries()) {
+          expect(run.failure).toBeUndefined();
+          expect(found(run)).toEqual(["src/a.js:1", "src/b.ts:1"]);
+          expect(found(run)).toEqual(found(without[index]!.run));
+          expect(outcomes(run)).toEqual(outcomes(without[index]!.run));
+        }
+      });
+
+      it.each([
+        ["a file it skipped for a reason other than its size", [["notes.bin", "binary_or_unreadable"]] as const],
+        ["an oversized file and a file skipped for another reason", [["logo.png", "too_big"]] as const],
+      ])("still fails loudly when a command that scanned nothing also names %s, in both runs", async (_label, extra) => {
+        const [shared, partitioned] = await both(["app/main.py", "logo.png", "notes.bin"], ["logo.png"], [["app/main.py", 2]], extra);
+        expect(shared.run.result).toEqual({});
+        expect(shared.run.failure).toMatch(/Semgrep reported examined output without scanned-path evidence$/);
+        expect(partitioned.run.result).toEqual({});
+        expect(partitioned.run.failure).toMatch(/^partitioned Semgrep did not complete: .*Semgrep reported examined output without scanned-path evidence$/);
+      });
+    });
+
     // A file system that holds names as bytes (Linux) takes these; one that requires UTF-8 (macOS) refuses to create them.
     const bytes = (target: string, name: Buffer): Buffer => Buffer.concat([Buffer.from(`${target}/`), name]);
     const BAD_FILE = Buffer.from([0x62, 0x61, 0x64, 0xff, 0x2e, 0x6a, 0x73]);
