@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { supabaseSessionReads } from "../detectors/unverified-session.js";
 import type { ProducerPopulationClass } from "../effectiveness-schema.js";
 import type { Finding } from "../findings.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
@@ -159,7 +160,8 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     prerequisites: ["shared path-alias inventory"],
     invoke: (context, selected) => {
       const authModule = authModuleCheck(context.sourceFiles, [...context.pathAliases]);
-      return selected.flatMap((file) => classifyLeftoverAuth({ path: file.path, content: file.text }, authModule));
+      const reads = supabaseSessionReads(context.sourceFiles, context.pathAliases, /getSession|createServerClient/);
+      return selected.flatMap((file) => classifyLeftoverAuth({ path: file.path, content: file.text }, authModule, reads));
     },
   }),
   detector({ id: "counter-race", order: 20, module: "M1", implementation: { file: "src/scan/counter-race.ts", exportName: "detectCounterRaceFindings" }, findingIds: ["RACE-read-modify-write-*"], taxonomies: ["Non-atomic read-modify-write race condition"], invoke: (_context, selected) => detectCounterRaceFindings([...selected]) }),
