@@ -7,7 +7,8 @@ Run this before opening a GitHub pull request (PR). It does not replace the pipe
 ```bash
 git remote get-url origin              # must name github.com/john-harveyqa/Harvey (CLAUDE.md, "Hosting")
 git fetch origin
-pnpm typecheck:measured && pnpm lint   # the only verify steps that run on this Mac
+pnpm typecheck:measured && pnpm lint
+pnpm prepush                         # the fast push-time checks, also run by the pre-push hook; --full runs every gate
 git diff origin/main...HEAD            # read the whole diff once, against the list below
 ```
 

@@ -5528,5 +5528,37 @@
     "approvedAt": "2026-12-26",
     "appliedAt": "2026-12-26",
     "appliedHash": "b13e7d704c93c6f06cdaccc11749ac9b6114955fc80c8e32bb83828ddd916886"
+  },
+  {
+    "id": "DD-0349",
+    "file": "CLAUDE.md",
+    "anchor": "The typecheck and lint may run locally (`pnpm typecheck:measured`, `pnpm lint`).",
+    "recommended": "The typecheck and lint may run locally (`pnpm typecheck:measured`, `pnpm lint`). `pnpm prepush` runs the fast push-time checks locally (`--full` runs every push-time gate), and `pnpm prepush:install` makes git run the fast set before every push; a failing check refuses the push (GitLab#3779).",
+    "claim": "pnpm prepush and pnpm prepush:install exist on main since PR 399 and a failing check refuses the push",
+    "provenance": "MEASURED: package.json scripts prepush and prepush:install, src/prepush.ts, tools/git-hooks/pre-push at main 773f94a49; operator John approved the sentence verbatim 2026-12-26 (GitLab#3779 note)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-27",
+    "status": "applied",
+    "approvedWording": "The typecheck and lint may run locally (`pnpm typecheck:measured`, `pnpm lint`). `pnpm prepush` runs the fast push-time checks locally (`--full` runs every push-time gate), and `pnpm prepush:install` makes git run the fast set before every push; a failing check refuses the push (GitLab#3779).",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-27",
+    "appliedAt": "2026-12-27",
+    "appliedHash": "acd03ca9e650713789a432f53b74022d8b90fac83d41bc0a3fb11fbb1e8dbf36"
+  },
+  {
+    "id": "DD-0350",
+    "file": "docs/runbooks/pr-self-review.md",
+    "anchor": "pnpm typecheck:measured && pnpm lint   # the only verify steps that run on this Mac",
+    "recommended": "pnpm typecheck:measured && pnpm lint\npnpm prepush                         # the fast push-time checks, also run by the pre-push hook; --full runs every gate",
+    "claim": "pnpm prepush runs the fast push-time checks and --full runs every gate",
+    "provenance": "MEASURED: package.json script prepush and src/cli/prepush.ts at main 773f94a49; operator John approved the replacement verbatim 2026-12-26 (GitLab#3779 note)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-27",
+    "status": "applied",
+    "approvedWording": "pnpm typecheck:measured && pnpm lint\npnpm prepush                         # the fast push-time checks, also run by the pre-push hook; --full runs every gate",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-27",
+    "appliedAt": "2026-12-27",
+    "appliedHash": "53909ec008f27e669cef5d80e57262f89181db7a63be6856bd83d409d06bea40"
   }
 ]
