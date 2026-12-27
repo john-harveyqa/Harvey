@@ -103,7 +103,7 @@ describe("the authorization checks keep main's answer except where the #2281 rul
   it("clears no probe main reports except real checks, and reports a new probe only for the ruling's shapes", () => {
     const counts = { unacted: 0, late: 0, unsettled: 0, "write verb": 0, "real check": 0 } as Record<string, number>;
     for (const a of allowed.values()) counts[a.reason.split(":")[0]!]! += 1;
-    expect(counts).toEqual({ unacted: 79, late: 25, unsettled: 3, "write verb": 1, "real check": 31 });
+    expect(counts).toEqual({ unacted: 80, late: 25, unsettled: 3, "write verb": 1, "real check": 31 });
     for (const a of allowed.values()) expect(a.head === "clears", a.name).toBe(a.reason.startsWith("real check:"));
   });
 });

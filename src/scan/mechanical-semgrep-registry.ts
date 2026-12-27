@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { Finding } from "../findings.js";
 import { NON_PRODUCT } from "../detectors/load-sources.js";
+import { supabaseSessionReads } from "../detectors/unverified-session.js";
 import { discoverAuthGuards } from "./auth-guard-discovery.js";
 import { checkHostingConfigHeaders } from "./hosting-headers.js";
 import { annotateSemgrepResults } from "./semgrep-evidence.js";
@@ -35,6 +36,7 @@ import {
   semgrepApplicabilityFindings,
   semgrepErrorFinding,
   semgrepPinnedRuleExclusionFindings,
+  semgrepUndecodableNameFinding,
   semgrepScopeFinding,
   semgrepSuppressionFinding,
   semgrepTaintNotAssessedFindings,
@@ -94,6 +96,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep-family-cache.ts", exportName: "canonicalizeSemgrepOutput" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "semgrepDiagnosticEvidence" },
     { file: "src/scan/auth-guard-discovery.ts", exportName: "discoverAuthGuards" },
+    { file: "src/detectors/unverified-session.ts", exportName: "supabaseSessionReads" },
     { file: "src/scan/semgrep.ts", exportName: "parseSemgrepFindings" },
     { file: "src/scan/semgrep.ts", exportName: "partitionGuardTokenSuppressed" },
     { file: "src/scan/semgrep.ts", exportName: "partitionMarkerSuppressed" },
@@ -104,6 +107,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "semgrepApplicabilityFindings" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepTaintNotAssessedFindings" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepPinnedRuleExclusionFindings" },
+    { file: "src/scan/semgrep.ts", exportName: "semgrepUndecodableNameFinding" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepUnavailableFinding" },
     { file: "src/scan/semgrep.ts", exportName: "checkMissingCsp" },
     { file: "src/scan/hosting-headers.ts", exportName: "checkHostingConfigHeaders" },
@@ -179,7 +183,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       findings.push(semgrepUnavailableFinding(semgrep.failure));
     } else {
       const projectGuards = [
-        ...discoverAuthGuards(context.loadedSources.filter((file) => !NON_PRODUCT.test(file.path))),
+        ...discoverAuthGuards(context.loadedSources.filter((file) => !NON_PRODUCT.test(file.path)), supabaseSessionReads(context.sourceFiles, context.pathAliases)),
         ...(authGuards ?? []),
       ];
       // GitLab #1628: Semgrep's directory walk skips .mts/.cts, so a Vite config in either is read here.
@@ -235,6 +239,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
         ...(semgrep.executionPlan ? semgrepApplicabilityFindings(semgrep.executionPlan, "monolithicScanned" in semgrep ? semgrep.monolithicScanned : undefined) : []),
         ...(semgrep.executionPlan ? semgrepTaintNotAssessedFindings(semgrep.executionPlan) : []),
         ...semgrepPinnedRuleExclusionFindings(semgrep.pinnedExclusions ?? []),
+        ...semgrepUndecodableNameFinding(scanDir),
       ];
       findings.push(...partitionedFindings);
       if (phaseCache?.semgrepFamilies?.mode === "verify") {

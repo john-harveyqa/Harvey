@@ -723,6 +723,22 @@ describe("the verify cadence survives a wrapper, and still catches a removed ste
     expect(parts.some((p) => p.endsWith("validate:precision"))).toBe(false);
   });
 
+  // GitLab #1598: the steps are handed to one runner, each after its own `--`, instead of chained with `&&`.
+  const RUNNER = { ...SCRIPTS, "verify:steps": "node tools/local-yield.mjs --notice verify:steps && node tools/verify-steps.mjs -- pnpm typecheck -- pnpm validate:precision -- pnpm validate:doctrine" };
+
+  it("reads each step a runner is handed after `--` as a part, wherever it stands in the list", () => {
+    const parts = verifyChain(RUNNER).parts;
+    expect(parts).toEqual(expect.arrayContaining(["node tools/verify-steps.mjs", "pnpm typecheck", "pnpm validate:precision", "pnpm validate:doctrine", "tsc --noEmit", "tools/harvey-tsx src/cli/validate-precision.ts", "tools/harvey-tsx src/cli/doctrine.ts check"]));
+    expect(parts.some((p) => p.endsWith("validate:precision"))).toBe(true);
+  });
+
+  it("still reports a step removed from the runner's list, first, middle or last", () => {
+    for (const step of ["typecheck", "validate:precision", "validate:doctrine"]) {
+      const parts = verifyChain({ ...RUNNER, "verify:steps": RUNNER["verify:steps"].replace(` -- pnpm ${step}`, "") }).parts;
+      expect(parts.some((p) => p.endsWith(step)), step).toBe(false);
+    }
+  });
+
   it("keeps both the written form and the expansion, so either can be matched", () => {
     const parts = verifyChain(SCRIPTS).parts;
     expect(parts).toContain("pnpm validate:precision");

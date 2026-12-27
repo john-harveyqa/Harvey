@@ -374,6 +374,30 @@ describe("test-deps CLI (GitLab #1603)", () => {
       }
     });
 
+    // GitLab #3783: main edits an always-full path and a file after the trace, the pull request edits data.txt,
+    // and the checkout merges the two while the payload still records the base from before main moved.
+    it("takes the change's own paths from the merge commit's first parent, not the payload's older base", async () => {
+      const u = uploaded();
+      const git = (...args: string[]): string => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: u.root, encoding: "utf8" }).stdout.trim();
+      const commitAll = (): string => { git("add", "-A"); git("commit", "-qm", "c"); return git("rev-parse", "HEAD"); };
+      git("checkout", "-qb", "pr");
+      appendFileSync(join(u.root, "data.txt"), "two\n");
+      const head = commitAll();
+      git("checkout", "-qb", "moved", u.commit);
+      appendFileSync(join(u.root, ".gitignore"), "# main\n");
+      commitAll();
+      git("merge", "-q", "--no-ff", "-m", "merge", head);
+      for (const [recordedHead, expected] of [
+        [head, /in 2 path\(s\), 1 of them in this change[^]*a\.test\.ts <- data\.txt \(read at runtime\)[^]*\.gitignore changed since the manifest's commit but not in this change, so it does not force the full suite/],
+        [u.commit, /in 2 path\(s\), 2 of them in this change[^]*test selection: FULL: \.gitignore changed \(/],
+      ] as const) {
+        writeFileSync(u.pr.GITHUB_EVENT_PATH, JSON.stringify({ repository: { default_branch: "main" }, pull_request: { base: { sha: u.commit }, head: { sha: recordedHead } } }));
+        rmSync(u.manifest, { force: true });
+        const run = await githubThrough(u.fake, u.root, u.manifest, ["select"], u.pr);
+        expect(run.stdout, run.stderr).toMatch(expected);
+      }
+    });
+
     it("refuses an artifact whose run GitHub records as a pull request's, though it claims main: FULL, loudly, nothing written", async () => {
       const u = uploaded();
       // The forgery is listed as main's (a fork's own main looks the same in the list) but its run is a pull request's.
@@ -647,6 +671,15 @@ describe("test-deps CLI (GitLab #1603)", () => {
     const after = selectOnHead(r);
     expect(after).toContain(`test selection: 3 of 4 light-suite files (base ${r.traced}, 4 changed paths)`);
     expect(after).not.toContain("d.test.ts");
+  });
+
+  // data.txt ends as the manifest traced it, so only the diff against the base names it.
+  it("a change that puts a file main moved back to the manifest's content still selects its reader (GitLab#3783)", () => {
+    const r = laggingRepo();
+    r.git(["checkout", "-qb", "restore"]);
+    writeFileSync(join(r.root, "data.txt"), "one\n");
+    r.git(["commit", "-qam", "restore data"]);
+    expect(selectOnHead(r)).toContain("  a.test.ts <- data.txt (read at runtime)");
   });
 
   // 212-S1-1: the base is a revision, never an option, whatever the environment or the flag hands in.
@@ -926,6 +959,156 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(pools).toEqual(["default"]);
     expect(run.stdout).not.toContain("memory kill");
     expect(run.stderr).toContain("exited 143 without naming a failed file");
+  });
+});
+
+// GitLab #3782: the main-only list, driven through `run` so what is asserted is which fixture files vitest
+// executed. The fixture holds three listed paths and two unlisted tests; two listed rows and one unlisted
+// row carry a marker, which normally selects a test on every change.
+describe("test-deps run leaves main-only files out of pull request runs only (GitLab #3782)", () => {
+  const INVENTORY = "src/source-inventory.test.ts";
+  const OBSERVE = "src/cli/dry-run-observe-cli.test.ts";
+  const REGISTRY = "src/cli/dry-run-registry-input-cli.test.ts";
+  const LISTED = [REGISTRY, OBSERVE, INVENTORY];
+  const UNLISTED = ["a.test.ts", "marked.test.ts"];
+  const ALL = [...UNLISTED, ...LISTED].sort();
+  const ROWS: Record<string, { reads: string[]; repo?: string[]; opaque?: string[] }> = {
+    "a.test.ts": { reads: ["data.txt"] },
+    "marked.test.ts": { reads: ["data.txt"], repo: ["git status"] },
+    [INVENTORY]: { reads: ["inventory.txt"] },
+    [OBSERVE]: { reads: ["observe.txt"], opaque: ["semgrep"] },
+    [REGISTRY]: { reads: ["observe.txt"], repo: ["git diff"] },
+  };
+
+  function listedRepo(): { root: string; manifest: string; ran: () => string[]; pr: Record<string, string>; main: Record<string, string>; run: (env: Record<string, string>, extra?: string[]) => ReturnType<typeof cli> } {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-test-deps-main-only-")));
+    created.push(root);
+    symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
+    const log = join(root, "ran.log");
+    mkdirSync(join(root, "src", "cli"), { recursive: true });
+    writeFileSync(join(root, ".gitignore"), "node_modules\nmanifest.json\nran.log\nevent-*.json\n.harvey-verify/\n");
+    writeFileSync(join(root, "package.json"), '{ "type": "module" }\n');
+    for (const data of ["data.txt", "inventory.txt", "observe.txt", "notes.txt"]) writeFileSync(join(root, data), "one\n");
+    for (const test of ALL) writeFileSync(join(root, test), `import { appendFileSync } from "node:fs";\nimport { it } from "vitest";\nit("records itself", () => { appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(`${test}\n`)}); });\n`);
+    for (const args of [["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]]) {
+      const result = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: root, encoding: "utf8" });
+      if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr}`);
+    }
+    const commit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+    const rows = Object.fromEntries(Object.entries(ROWS).map(([test, edges]) => [test, { ...emptyEdges(), imports: [test], ...edges, digest: "" }]));
+    const universe = new Set([".gitignore", "package.json", "data.txt", "inventory.txt", "observe.txt", "notes.txt", ...ALL]);
+    const manifest = join(root, "manifest.json");
+    writeFileSync(manifest, manifestJson(buildManifest(rows, root, universe, "fixture", commit)));
+    const event = (name: string, extra: Record<string, unknown>): string => {
+      const path = join(root, `event-${name}.json`);
+      writeFileSync(path, JSON.stringify({ repository: { default_branch: "main" }, ...extra }));
+      return path;
+    };
+    const pr = { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_PATH: event("pr", { pull_request: { base: { sha: commit } } }) };
+    const main = { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_PATH: event("push", {}) };
+    const ran = (): string[] => (existsSync(log) ? [...new Set(readFileSync(log, "utf8").split("\n").filter(Boolean))].sort() : []);
+    const run = (env: Record<string, string>, extra: string[] = []): ReturnType<typeof cli> => {
+      rmSync(log, { force: true });
+      return cli(["run", "--root", root, "--manifest", manifest, ...extra], env, root);
+    };
+    return { root, manifest, ran, pr, main, run };
+  }
+
+  const leftOut = (stdout: string): string[] => [...stdout.matchAll(/^test selection: left out on this pull request run: (\S+) \(/gm)].map((m) => m[1]!).sort();
+  const touch = (root: string, ...paths: string[]): void => { for (const path of paths) appendFileSync(join(root, path), "// changed\n"); };
+
+  it("a FULL pull request run on an unrelated change runs every test but the listed ones, naming each", () => {
+    const f = listedRepo();
+    touch(f.root, "notes.txt");
+    const result = f.run(f.pr);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("test selection: FULL: notes.txt changed and no light-suite test depends on it");
+    expect(f.ran(), result.stdout).toEqual(UNLISTED);
+    expect(leftOut(result.stdout)).toEqual([...LISTED].sort());
+  });
+
+  it("a FULL pull request run still runs a listed file whose input the change touches, or that the change edits", () => {
+    const f = listedRepo();
+    touch(f.root, "notes.txt");
+    touch(f.root, "inventory.txt", OBSERVE);
+    const result = f.run(f.pr);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(f.ran(), result.stdout).toEqual([...UNLISTED, INVENTORY, OBSERVE].sort());
+    expect(result.stdout).toContain(`test selection: main-only file runs: ${INVENTORY} (this change touches inventory.txt (read at runtime))`);
+    expect(result.stdout).toContain(`test selection: main-only file runs: ${OBSERVE} (this change touches ${OBSERVE} (the test file itself))`);
+    expect(leftOut(result.stdout)).toEqual([REGISTRY]);
+  });
+
+  it.each(["pnpm-lock.yaml", "vitest.config.ts"])("a pull request run that changes %s runs every listed file, naming the path", (path) => {
+    const f = listedRepo();
+    writeFileSync(join(f.root, path), "export default {};\n");
+    const result = f.run(f.pr);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(f.ran(), result.stdout).toEqual(ALL);
+    expect(leftOut(result.stdout)).toEqual([]);
+    for (const test of LISTED) expect(result.stdout).toContain(`test selection: main-only file runs: ${test} (this change touches ${path} (`);
+  });
+
+  it("an ALWAYS_FULL path that only main changed does not by itself run the listed files", () => {
+    const f = listedRepo();
+    writeFileSync(join(f.root, "package.json"), '{ "type": "module", "private": true }\n');
+    for (const args of [["commit", "-qam", "main moved"]]) spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: f.root });
+    const moved = spawnSync("git", ["rev-parse", "HEAD"], { cwd: f.root, encoding: "utf8" }).stdout.trim();
+    writeFileSync(f.pr.GITHUB_EVENT_PATH!, JSON.stringify({ repository: { default_branch: "main" }, pull_request: { base: { sha: moved } } }));
+    touch(f.root, "notes.txt");
+    const result = f.run(f.pr);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(f.ran(), result.stdout).toEqual(UNLISTED);
+    expect(leftOut(result.stdout)).toEqual([...LISTED].sort());
+  });
+
+  it("a selecting pull request run is not forced to a listed file by its marker, and still is to an unlisted one", () => {
+    const f = listedRepo();
+    touch(f.root, "data.txt");
+    const result = f.run(f.pr);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(f.ran(), result.stdout).toEqual(UNLISTED);
+    expect(leftOut(result.stdout)).toEqual([REGISTRY, OBSERVE].sort());
+    touch(f.root, "observe.txt");
+    const changed = f.run(f.pr);
+    expect(f.ran(), changed.stdout).toEqual([...UNLISTED, OBSERVE, REGISTRY].sort());
+    expect(leftOut(changed.stdout)).toEqual([]);
+  });
+
+  it("a push run of main runs every listed file, under the tracer that publishes the manifest", () => {
+    const f = listedRepo();
+    mkdirSync(join(f.root, "tools"));
+    writeFileSync(join(f.root, "tools", "test-deps.vitest.config.ts"), `export default { test: { setupFiles: [${JSON.stringify(join(ROOT, "tools", "test-deps-trace-setup.ts"))}] } };\n`);
+    touch(f.root, "notes.txt");
+    const result = f.run(f.main);
+    expect(result.stdout, result.stderr).toContain("test selection: FULL: pipeline on the default branch main");
+    expect(f.ran(), result.stdout + result.stderr).toEqual(ALL);
+    expect(leftOut(result.stdout)).toEqual([]);
+    // The fixture is not this repository, so the trace stops at the manifest controls after running the suite.
+    expect(result.stderr).toContain("fails its controls");
+  });
+
+  it.each([
+    ["a local run against a base", (): Record<string, string> => ({}), ["--base", "HEAD"]],
+    ["a manual run of another branch", (pr: Record<string, string>): Record<string, string> => ({ ...pr, GITHUB_EVENT_NAME: "workflow_dispatch", HARVEY_TEST_SELECTION_BASE: "HEAD" }), []],
+    ["a rerun of a pull request run", (pr: Record<string, string>): Record<string, string> => ({ ...pr, GITHUB_RUN_ATTEMPT: "2" }), []],
+  ] as const)("%s runs every listed file", (_name, env, extra) => {
+    const f = listedRepo();
+    touch(f.root, "notes.txt");
+    const result = f.run(env(f.pr), [...extra]);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(f.ran(), result.stdout).toEqual(ALL);
+    expect(leftOut(result.stdout)).toEqual([]);
+  });
+
+  it("a pull request run with no manifest to read runs every listed file", () => {
+    const f = listedRepo();
+    rmSync(f.manifest);
+    const result = f.run(f.pr);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("manifest.json is missing");
+    expect(f.ran(), result.stdout).toEqual(ALL);
+    expect(leftOut(result.stdout)).toEqual([]);
   });
 });
 

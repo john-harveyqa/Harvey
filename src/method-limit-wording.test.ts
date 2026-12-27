@@ -381,6 +381,7 @@ const SITES: Record<string, Check> = {
   "src/scan/semgrep.ts#semgrepSuppressionFinding": { factory: () => { const dir = scratch({ "a.ts": "export const a = 1;\n" }); return semgrepSuppressionFinding([{ check_id: "r", path: join(dir, "a.ts"), start: { line: 1 } }] as never, dir); } },
   "src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding": { factory: () => crossFilePathBuilderUncheckedFinding({ files: ["a.ts"], reasons: ["semgrep exited 2"], reported: 1 }) },
   "src/scan/semgrep.ts#semgrepScopeFinding": { factory: () => { const dir = scratch(forty()); return semgrepScopeFinding(dir, { paths: { scanned: Array.from({ length: 39 }, (_, i) => join(dir, `src/f${i + 1}.ts`)) } }); } },
+  "src/scan/semgrep.ts#semgrepUndecodableNameFinding": { static: "needs a file name that is not valid UTF-8, which macOS refuses to create; its literal text is read, and src/scan/semgrep.test.ts drives it where the name can exist" },
   "src/scan/semgrep.ts#semgrepErrorFinding": { factory: () => { const dir = scratch(forty()); const scanned = Array.from({ length: 40 }, (_, i) => join(dir, `src/f${i}.ts`)); return semgrepErrorFinding(dir, { paths: { scanned }, errors: [{ path: scanned[0], type: "Syntax error", message: "m" }] } as never); } },
   // A family owning no rule of its own (SEM-APPLICABILITY-NA-*) and an unresolved one that ran are method notes; a family that owns
   // rules and finds no candidate file is not-applicable (operator ruling 2026-12-19, corrected).

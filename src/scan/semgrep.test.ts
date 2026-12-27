@@ -40,6 +40,7 @@ import {
   semgrepSuppressionFinding,
   semgrepTaintNotAssessedFindings,
   semgrepUnavailableFinding,
+  semgrepUndecodableNameFinding,
   stripCommentsAndStrings,
   validateRegistryPackConfigs,
   validatorBudget,
@@ -55,6 +56,7 @@ import { assembleEngagementDocument } from "../audit-report.js";
 import { buildHtml } from "../../report-template/render.mjs";
 import { findingIdAttribute } from "../../report-template/navigation.mjs";
 import { esc } from "../../report-template/sections.mjs";
+import { isTenantScopingNotice } from "../../report-template/tenant-scoping.mjs";
 
 const CACHE_REGISTRY_PACKS = ["p/typescript", "p/react", "p/nextjs", "p/owasp-top-ten", "p/secrets", "p/security-audit"];
 
@@ -2801,6 +2803,315 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       const alone = digest([{ path: "a.js" }]);
       expect(digest([{ path: "a.js" }, { path: "bin/run", mode: 0o644 }, { path: "notes", text: "x\n" }, { path: "build", text: "#!/bin/sh\nx\n" }])).toBe(alone);
       expect(digest([{ path: "a.js" }, { path: "bin/run" }])).not.toBe(alone);
+    });
+  });
+
+  // GitLab#3740: one oddly named entry in the target failed the pass and discarded every result. Each case was first measured
+  // end to end against Semgrep 1.173.0 on made-up trees; the replies below are what it returned there.
+  describe("names that discarded every result (GitLab#3740)", () => {
+    const LANGUAGES = ["typescript", "javascript", "python", "bash", "generic", "php"];
+    type Reply = { results?: readonly (readonly [string, number])[]; scanned?: readonly string[]; skipped?: readonly (readonly [string, string])[]; /** false: the command loaded no rule, as Semgrep reports when no file of its languages has a name it can decode. */ loaded?: boolean };
+    /** `shared`: the command holds the JavaScript fixture rule, so it is the shared command or that rule's own family command. */
+    type Command = { argv: string[]; rules: string[]; shared: boolean; excluded: string[] };
+    /** A made-up target and one rule per language in its own family; the target is removed once `check` has settled. */
+    const inTarget = <T,>(make: (target: string) => void, check: (target: string, registry: string[], dir: string) => T): T => {
+      const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-odd-names-"));
+      const target = join(dir, "target");
+      const done = (): void => {
+        semgrepMock.handler = undefined;
+        rmSync(dir, { recursive: true, force: true });
+      };
+      let pending = false;
+      try {
+        mkdirSync(target);
+        make(target);
+        const registry = LANGUAGES.map((language, index) => {
+          const path = join(dir, `registry-${index}.yml`);
+          writeFileSync(path, `rules:\n  - id: fixture-${index}\n    message: m\n    severity: WARNING\n    languages: [${language}]\n    pattern: eval($X)\n`);
+          return path;
+        });
+        const result = check(target, registry, dir);
+        pending = result instanceof Promise;
+        return (pending ? (result as Promise<unknown>).finally(done) : result) as T;
+      } finally {
+        if (!pending) done();
+      }
+    };
+    const answer = (target: string, reply: (command: Command) => Reply, seen: Command[] = []): void => {
+      semgrepMock.handler = (argv) => {
+        const configs = argv.flatMap((arg, index) => arg === "--config" ? [argv[index + 1]!] : []);
+        const rules = configs.flatMap((config) => (parseYaml(readFileSync(config, "utf8")) as { rules: Array<{ id: string }> }).rules.map((rule) => rule.id));
+        const command = { argv, rules, shared: rules.includes("fixture-1"), excluded: argv.flatMap((arg, index) => arg === "--exclude" ? [argv[index + 1]!] : []) };
+        seen.push(command);
+        const { results = [], scanned = [], skipped = [], loaded = true } = reply(command);
+        return JSON.stringify({
+          version: "1.173.0", errors: [], skipped_rules: [],
+          results: results.filter(([, index]) => rules.includes(`fixture-${index}`)).map(([path, index]) => ({ check_id: `fixture-${index}`, path: join(target, path), start: { line: 1 } })),
+          paths: { scanned: scanned.map((path) => join(target, path)), skipped: skipped.map(([path, reason]) => ({ path: join(target, path), reason })) },
+          time: { rules: loaded ? rules : [], fixpoint_timeouts: [] },
+        });
+      };
+    };
+    const write = (target: string, paths: readonly string[]): void => {
+      for (const path of paths) {
+        mkdirSync(dirname(join(target, path)), { recursive: true });
+        writeFileSync(join(target, path), "eval(a)\n");
+      }
+    };
+    const locations = (run: ReturnType<typeof runSemgrep>): string[] => parseSemgrepFindings(run.result).map((finding) => finding.location.replace(/^.*\/target\//, "")).sort();
+    const candidates = (run: ReturnType<typeof runSemgrep>, language: string): string[] => run.executionPlan!.families.find((family) => family.sourceId === CACHE_REGISTRY_PACKS[LANGUAGES.indexOf(language)])!.applicabilityPopulation.candidatePaths;
+    const partitionedOptions = (dir: string) => ({ dir: join(dir, "cache"), mode: "off" as const, targetRevision: "revision", targetTree: "tree", implementation: "implementation", externalInputs: { semgrep: "1.173.0" } });
+
+    it.each([
+      [["src/a.js", "we\\ird/b\\c.js"]],
+      [["we\\ird/b\\c.js", "src/a.js", "a\\b.js"]],
+      [["\\.js"]],
+    ])("keeps every result when a file or folder name holds a backslash: %j", (paths) => {
+      const run = inTarget((target) => write(target, paths), (target, registry) => {
+        answer(target, ({ shared }) => ({ results: shared ? paths.map((path) => [path, 1] as const) : [], scanned: paths }));
+        return runSemgrep(target, registry);
+      });
+      expect(run.failure).toBeUndefined();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      expect(locations(run)).toEqual(paths.map((path) => `${path}:1`).sort());
+      expect(candidates(run, "javascript")).toEqual([...paths].sort(comparePosixRelativePaths));
+    });
+
+    it("names a result no list holds without letting the file name shape the message", () => {
+      const odd = "notes\n\u001b[31m registry-9: ok.txt";
+      const run = inTarget((target) => write(target, ["a.js", odd]), (target, registry) => {
+        answer(target, ({ shared }) => ({ results: shared ? [["a.js", 1], [odd, 1]] : [], scanned: ["a.js", odd] }));
+        return runSemgrep(target, registry);
+      });
+      expect(run.result).toEqual({});
+      expect(run.failure).toBe("registry-1-p-react: Semgrep result falls outside its independently selected target population: notes%0A%1B[31m%20registry-9:%20ok.txt");
+    });
+
+    // Semgrep reads a `.git` below the root of a target it does not take for a Git checkout. The reply is the one it gives:
+    // with the flag, nothing under the name and one skipped row for it. (A `.git` at the root is refused before Semgrep starts.)
+    const GIT_TREES: [string, string[], string[]][] = [
+      ["a nested folder and a nested file", ["vendor/.git/hooks/h.js", "pkg/.git"], ["vendor/.git", "pkg/.git"]],
+      ["a folder three levels down", ["a/b/c/.git/hooks/h.js", "a/b/c/.git/config"], ["a/b/c/.git"]],
+      ["a nested folder first in the walk", [".a/.git/h.js", "z/.git/h.js"], [".a/.git", "z/.git"]],
+    ];
+    const gitReply = (inside: string[], entries: string[]) => ({ shared, excluded }: Command): Reply => excluded.includes(".git")
+      ? { results: shared ? [["src/a.js", 1], ["src/b.js", 1]] : [], scanned: ["src/a.js", "src/b.js"], skipped: excluded.length > 0 ? entries.map((entry) => [entry, "cli_exclude_flags_match"] as const) : [] }
+      : { results: shared ? [["src/a.js", 1], ["src/b.js", 1], ...inside.filter((path) => path.endsWith(".js")).map((path) => [path, 1] as const)] : [], scanned: ["src/a.js", "src/b.js", ...inside] };
+
+    it.each(GIT_TREES)("keeps every result when the target holds .git as %s", (_label, inside, entries) => {
+      const { run, passedOver } = inTarget((target) => write(target, ["src/a.js", "src/b.js", ...inside]), (target, registry) => {
+        answer(target, gitReply(inside, entries));
+        const run = runSemgrep(target, registry);
+        return { run, passedOver: run.failure ? undefined : semgrepErrorFinding(target, run.result)[0]?.evidence };
+      });
+      expect(run.failure).toBeUndefined();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      expect(locations(run)).toEqual(["src/a.js:1", "src/b.js:1"]);
+      expect(candidates(run, "javascript")).toEqual(["src/a.js", "src/b.js"]);
+      expect(candidates(run, "generic")).toEqual(["src/a.js", "src/b.js"]);
+      // The exclusion is disclosed by the row that lists what Semgrep passed over.
+      for (const entry of entries) expect(passedOver).toContain(`${entry} (skipped: cli_exclude_flags_match)`);
+    });
+
+    it.each(GIT_TREES)("keeps every result of the per-family commands when the target holds .git as %s", async (_label, inside, entries) => {
+      const run = await inTarget((target) => write(target, ["src/a.js", "src/b.js", ...inside]), (target, registry, dir) => {
+        answer(target, gitReply(inside, entries));
+        return runSemgrepPartitioned(target, registry, partitionedOptions(dir));
+      });
+      expect(run.failure).toBeUndefined();
+      expect([...new Set(parseSemgrepFindings(run.result).map((finding) => finding.location.replace(/^.*\/target\//, "")))].sort()).toEqual(["src/a.js:1", "src/b.js:1"]);
+    });
+
+    // The routed injection family's own whole-tree command carries no flag yet: GitLab #3747.
+    it("gives every whole-tree command but the routed one an exclude flag per name the walk leaves out", () => {
+      const seen: Command[] = [];
+      const plan = inTarget((target) => write(target, ["src/a.js"]), (target, registry) => {
+        answer(target, () => ({ scanned: ["src/a.js"] }), seen);
+        expect(runSemgrep(target, registry).failure).toBeUndefined();
+        return semgrepExecutionPlanReceipt(registry, target);
+      });
+      const wholeTree = seen.filter((command) => command.argv.at(-1)!.endsWith("/target"));
+      const routedWholeTree = wholeTree.filter((command) => command.argv.some((arg) => arg.includes("local-injection-complement")));
+      expect(wholeTree.length).toBeGreaterThan(3);
+      expect(routedWholeTree).toHaveLength(2);
+      for (const command of wholeTree.filter((row) => !routedWholeTree.includes(row))) expect(command.excluded).toEqual([".git", "node_modules"]);
+      expect(seen.filter((command) => !wholeTree.includes(command) || routedWholeTree.includes(command)).flatMap((command) => command.excluded)).toEqual([]);
+      const routed = plan.families.find((family) => family.topology !== "single-command-v1")!;
+      expect(routed.selector!.excludedDirectories).toEqual([".git", "node_modules"]);
+      for (const family of plan.families.filter((row) => row !== routed)) {
+        expect(family.argv.flatMap((arg, index) => arg === "--exclude" ? [family.argv[index + 1]] : []), family.id).toEqual(routed.selector!.excludedDirectories);
+      }
+    });
+
+    // MEASURED on main 2026-12-26: a node_modules folder in a target that is not a Git checkout, beside a family with no file of
+    // its languages, failed the pass with "Semgrep reported examined output without scanned-path evidence".
+    describe("a command that scanned nothing and names only what its exclude flags passed over", () => {
+      const tree = ["notes.txt", "sub/node_modules/n.js", "vendor/.git/h.js"];
+      const passedOver = [["sub/node_modules", "cli_exclude_flags_match"], ["vendor/.git", "cli_exclude_flags_match"]] as const;
+      // Only a command that holds the rule for every file reads notes.txt.
+      const reply = (extra: readonly (readonly [string, string])[] = []) => ({ rules, excluded }: Command): Reply => {
+        const reads = rules.includes("fixture-4");
+        return { scanned: reads ? ["notes.txt"] : [], skipped: excluded.length > 0 ? [...passedOver, ...(reads ? [] : extra)] : [] };
+      };
+
+      it("is a family with no applicable file, in the shared run and in the per-family run", async () => {
+        const run = inTarget((target) => write(target, tree), (target, registry) => {
+          answer(target, reply());
+          return runSemgrep(target, registry);
+        });
+        expect(run.failure).toBeUndefined();
+        expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+        expect(run.executionPlan!.families.find((family) => family.id === "registry-0-p-typescript")).toMatchObject({ status: "not-applicable", verification: "paired-cold-exact" });
+        const partitioned = await inTarget((target) => write(target, tree), (target, registry, dir) => {
+          answer(target, reply());
+          return runSemgrepPartitioned(target, registry, partitionedOptions(dir));
+        });
+        expect(partitioned.failure).toBeUndefined();
+        expect(partitioned.executionPlan!.families.filter((family) => family.status === "not-applicable").length).toBeGreaterThan(2);
+      });
+
+      it("still fails loudly when such a command also names a file it skipped for another reason", () => {
+        const run = inTarget((target) => write(target, tree), (target, registry) => {
+          answer(target, reply([["notes.txt", "too_big"]]));
+          return runSemgrep(target, registry);
+        });
+        expect(run.failure).toMatch(/Semgrep reported examined output without scanned-path evidence$/);
+      });
+    });
+
+    // A file system that holds names as bytes (Linux) takes these; one that requires UTF-8 (macOS) refuses to create them.
+    const bytes = (target: string, name: Buffer): Buffer => Buffer.concat([Buffer.from(`${target}/`), name]);
+    const BAD_FILE = Buffer.from([0x62, 0x61, 0x64, 0xff, 0x2e, 0x6a, 0x73]);
+    const BAD_FOLDER = Buffer.from([0x64, 0xfe]);
+    const undecodableNamesRefused = ((): boolean => {
+      const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-name-bytes-"));
+      try {
+        writeFileSync(bytes(dir, BAD_FILE), "x\n");
+        return false;
+      } catch {
+        return true;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    })();
+
+    describe.skipIf(undecodableNamesRefused)("a name that is not valid UTF-8", () => {
+      const plant = (target: string, options: { folder?: boolean; real?: boolean; others?: number } = {}): void => {
+        write(target, ["src/a.js", ...Array.from({ length: options.others ?? 0 }, (_unused, index) => `more/f${index}.js`)]);
+        writeFileSync(bytes(target, Buffer.concat([Buffer.from("src/"), BAD_FILE])), "eval(a)\n");
+        if (options.real) write(target, ["src/bad\uFFFD.js"]);
+        if (options.folder) {
+          mkdirSync(bytes(target, BAD_FOLDER));
+          writeFileSync(Buffer.concat([bytes(target, BAD_FOLDER), Buffer.from("/ok.js")]), "eval(a)\n");
+        }
+      };
+      // Semgrep lists the file under the name as it reads, and reports nothing in it.
+      const listed = (options: { folder?: boolean; real?: boolean }): string[] => ["src/a.js", "src/bad\uFFFD.js", ...(options.folder ? ["d\uFFFD/ok.js"] : [])];
+
+      it.each([
+        ["a file", {}], ["a file and a folder", { folder: true }], ["a file beside one whose name holds a real U+FFFD", { real: true }],
+      ])("keeps every result and leaves the entry off every list: %s", async (_label, options) => {
+        const found: (readonly [string, number])[] = [["src/a.js", 1], ...("real" in options ? [["src/bad\uFFFD.js", 1] as const] : [])];
+        const run = inTarget((target) => plant(target, options), (target, registry) => {
+          answer(target, ({ shared }) => ({ results: shared ? found : [], scanned: listed(options) }));
+          return runSemgrep(target, registry);
+        });
+        expect(run.failure).toBeUndefined();
+        expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+        expect(locations(run)).toEqual(found.map(([path]) => `${path}:1`));
+        expect(candidates(run, "javascript")).toEqual(found.map(([path]) => path));
+        const partitioned = await inTarget((target) => plant(target, options), (target, registry, dir) => {
+          answer(target, ({ shared }) => ({ results: shared ? found : [], scanned: listed(options) }));
+          return runSemgrepPartitioned(target, registry, partitionedOptions(dir));
+        });
+        expect(partitioned.failure).toBeUndefined();
+      });
+
+      // Semgrep lists the file as scanned and loads no rule for it (MEASURED 2026-12-26, Semgrep 1.173.0). The family then has
+      // a scanned path and no candidate, which its receipt refuses unless the path is left out with the file.
+      it.each([["python", 2, "py"], ["typescript", 0, "ts"]] as const)("keeps every result when the entry is the only file of its language: %s", async (language, index, extension) => {
+        const lone = `bad\uFFFD.${extension}`;
+        const plantLone = (target: string): void => {
+          write(target, ["src/a.js", "c.js"]);
+          writeFileSync(bytes(target, Buffer.concat([Buffer.from("bad"), Buffer.from([0xff]), Buffer.from(`.${extension}`)])), "eval(a)\n");
+        };
+        const found: (readonly [string, number])[] = [["c.js", 1], ["src/a.js", 1]];
+        // A command that holds the JavaScript rule reads the two readable files; one that holds only this language's rule reads the entry alone.
+        const reply = ({ rules, shared }: Command): Reply => shared
+          ? { results: found, scanned: ["c.js", "src/a.js", lone] }
+          : rules.includes(`fixture-${index}`) ? { scanned: [lone], loaded: false } : {};
+        const { run, row } = inTarget(plantLone, (target, registry) => {
+          answer(target, reply);
+          return { run: runSemgrep(target, registry), row: semgrepUndecodableNameFinding(target)[0] };
+        });
+        expect(run.failure).toBeUndefined();
+        expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+        expect(locations(run)).toEqual(found.map(([path]) => `${path}:1`));
+        expect(candidates(run, language)).toEqual([]);
+        expect(row).toMatchObject({ id: "SEM-SCOPE-02" });
+        expect(row!.evidence).toContain(lone);
+        const partitioned = await inTarget(plantLone, (target, registry, dir) => {
+          answer(target, reply);
+          return runSemgrepPartitioned(target, registry, partitionedOptions(dir));
+        });
+        expect(partitioned.failure).toBeUndefined();
+        expect(() => assertSemgrepExecutionOutcomeReceipt(partitioned.executionPlan)).not.toThrow();
+        expect(locations(partitioned)).toEqual(found.map(([path]) => `${path}:1`));
+      });
+
+      it("discloses the entries, as partly not run when a folder is among them and as a limit when they are a few files of many", () => {
+        const rows = (options: Parameters<typeof plant>[1]): Finding[] => inTarget((target) => plant(target, options), (target) => {
+          // The scope row's own walk met the folder under a name that opens nothing.
+          expect(() => semgrepScopeFinding(target, { paths: { scanned: [] } })).not.toThrow();
+          return semgrepUndecodableNameFinding(target);
+        });
+        const [withFolder] = rows({ folder: true, real: true });
+        expect(withFolder).toMatchObject({ id: "SEM-SCOPE-02", category: "Coverage", taxonomy: "Coverage — source files semgrep did not scan", coverageClass: "core-not-run" });
+        expect(withFolder!.title).toBe("2 file or folder names semgrep could not read (not valid UTF-8)");
+        expect(withFolder!.evidence).toContain("(1 file(s) and 1 folder(s), each shown with U+FFFD where a byte does not decode): d\uFFFD/, src/bad\uFFFD.js. ");
+        expect(withFolder!.evidence).toContain("is not known on this run");
+        const [fewOfMany] = rows({ others: 30 });
+        expect(fewOfMany).toMatchObject({ id: "SEM-SCOPE-02", coverageClass: "method-limit" });
+        // A limit of the method says what the pass did; src/method-limit-wording.test.ts reads this producer's text only as written.
+        expect([fewOfMany!.title, fewOfMany!.evidence, fewOfMany!.impact, fewOfMany!.fix].join(" ")).not.toMatch(/not[- ]assessed|not (?:been )?run\b|not examined|could not be/i);
+        expect(fewOfMany!.impact).toContain("recorded as a limit of the pass");
+        expect(fewOfMany!.evidence).toContain("1 of the 32 files in the scanned tree outside .git and node_modules (3.1%)");
+        expect(rows({})[0]).toMatchObject({ coverageClass: "core-not-run" });
+        expect(isTenantScopingNotice("SEM-SCOPE-02")).toBe(true);
+      });
+
+      it("prints a name with control characters as one plain word, and nothing for a tree without such a name", () => {
+        const [row] = inTarget((target) => {
+          write(target, ["a.js"]);
+          writeFileSync(bytes(target, Buffer.concat([Buffer.from("x\n\u001b[31m SEM-00: ok `"), Buffer.from([0xff])])), "x\n");
+        }, (target) => semgrepUndecodableNameFinding(target));
+        expect(row!.evidence).toContain("decode): x%0A%1B[31m%20SEM-00:%20ok%20%60\uFFFD. Semgrep counts");
+        expect(inTarget((target) => write(target, ["a.js", "bad\uFFFD.js", ".git/x", "node_modules/y"]), (target) => semgrepUndecodableNameFinding(target))).toEqual([]);
+        // An entry under a name the walk leaves out is not counted.
+        expect(inTarget((target) => {
+          write(target, ["a.js", "node_modules/y"]);
+          writeFileSync(bytes(target, Buffer.concat([Buffer.from("node_modules/"), BAD_FILE])), "x\n");
+        }, (target) => semgrepUndecodableNameFinding(target))).toEqual([]);
+      });
+
+      it("reaches the rendered report with its evidence", () => {
+        const [finding] = inTarget((target) => plant(target, { folder: true }), (target) => semgrepUndecodableNameFinding(target));
+        const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [finding!], {
+          client: "Semgrep name fixture", subtitle: "Client report", date: "2026-12-26", commit: "0a1b2c3d", auditor: "Harvey",
+          confidential: true, overallHealth: 0, tenantIsolation: "Not assessed", authModel: "Not assessed", headline: "Controlled names",
+          scope: "controlled source fixture", methodology: "producer through report assembly", outOfScope: "No live target or browser export",
+        }, [], {});
+        const html = buildHtml(document);
+        expect(html.split(`data-finding-id="${findingIdAttribute(finding!.id)}"`).length - 1).toBe(1);
+        expect(html).toContain(esc(finding!.evidence));
+      });
+    });
+
+    it("leaves the lists and their digests as they were for a tree with none of these names", () => {
+      const digests = (paths: readonly string[]): string[] => inTarget((target) => write(target, paths), (target, registry) => semgrepExecutionPlanReceipt(registry, target).families.map((family) => family.applicabilityPopulation.sha256));
+      const plain = digests(["src/a.js", "b.py"]);
+      expect(digests(["src/a.js", "b.py", ".git/hooks/h.js", "vendor/.git/h.js", "pkg/.git", "sub/node_modules/n.js"])).toEqual(plain);
+      expect(digests(["src/a.js", "b.py", "c\\d.js"])).not.toEqual(plain);
     });
   });
 
