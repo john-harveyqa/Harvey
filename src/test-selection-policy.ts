@@ -89,7 +89,7 @@ export const MAIN_ONLY_TESTS: readonly MainOnlyTest[] = [
  * keeps the file on every run. A marker names a subcommand and not its arguments, so `calls` lists every source line of
  * the file that starts that program, and src/test-deps.test.ts fails when the file's lines differ.
  */
-export interface DeclaredMarkers {
+interface DeclaredMarkers {
   path: string;
   markers: readonly string[];
   program: string;
