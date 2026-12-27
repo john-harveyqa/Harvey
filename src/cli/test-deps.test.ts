@@ -374,6 +374,30 @@ describe("test-deps CLI (GitLab #1603)", () => {
       }
     });
 
+    // GitLab #3783: main edits an always-full path and a file after the trace, the pull request edits data.txt,
+    // and the checkout merges the two while the payload still records the base from before main moved.
+    it("takes the change's own paths from the merge commit's first parent, not the payload's older base", async () => {
+      const u = uploaded();
+      const git = (...args: string[]): string => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: u.root, encoding: "utf8" }).stdout.trim();
+      const commitAll = (): string => { git("add", "-A"); git("commit", "-qm", "c"); return git("rev-parse", "HEAD"); };
+      git("checkout", "-qb", "pr");
+      appendFileSync(join(u.root, "data.txt"), "two\n");
+      const head = commitAll();
+      git("checkout", "-qb", "moved", u.commit);
+      appendFileSync(join(u.root, ".gitignore"), "# main\n");
+      commitAll();
+      git("merge", "-q", "--no-ff", "-m", "merge", head);
+      for (const [recordedHead, expected] of [
+        [head, /in 2 path\(s\), 1 of them in this change[^]*a\.test\.ts <- data\.txt \(read at runtime\)[^]*\.gitignore changed since the manifest's commit but not in this change, so it does not force the full suite/],
+        [u.commit, /in 2 path\(s\), 2 of them in this change[^]*test selection: FULL: \.gitignore changed \(/],
+      ] as const) {
+        writeFileSync(u.pr.GITHUB_EVENT_PATH, JSON.stringify({ repository: { default_branch: "main" }, pull_request: { base: { sha: u.commit }, head: { sha: recordedHead } } }));
+        rmSync(u.manifest, { force: true });
+        const run = await githubThrough(u.fake, u.root, u.manifest, ["select"], u.pr);
+        expect(run.stdout, run.stderr).toMatch(expected);
+      }
+    });
+
     it("refuses an artifact whose run GitHub records as a pull request's, though it claims main: FULL, loudly, nothing written", async () => {
       const u = uploaded();
       // The forgery is listed as main's (a fork's own main looks the same in the list) but its run is a pull request's.

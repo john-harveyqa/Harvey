@@ -2065,13 +2065,8 @@
     ["src/detectors/app-router.ts#flagAttr <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/detectors/app-router.ts#visit <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/detectors/perf-code.ts#visit <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
-    ["src/detectors/slop.ts#detectAiPhrasing <- collectComments: getTokenText: scanner.getTokenText()", "comment"],
-    ["src/detectors/slop.ts#detectElision <- collectComments: getTokenText: scanner.getTokenText()", "comment"],
-    ["src/detectors/slop.ts#detectNarratingComment <- collectComments: getTokenText: scanner.getTokenText()", "comment"],
-    ["src/detectors/slop.ts#detectOrphanTodo <- collectComments: getTokenText: scanner.getTokenText()", "comment"],
     ["src/detectors/slop.ts#detectRethrowCatch <- detectRethrowCatch: sourceFile.text: sf.text", "rethrow"],
     ["src/detectors/slop.ts#detectUnusedImport <- detectUnusedImport: node.text: stmt.moduleSpecifier.text", "imports"],
-    ["src/detectors/slop.ts#push <- collectComments: getTokenText: scanner.getTokenText()", "comment"],
     ["src/scan/bola-cross-file.ts#detectFile <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/bola-cross-file.ts#visit <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/common.ts#mechanicalFinding <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
@@ -2082,6 +2077,13 @@
     ["src/scan/service-role-literal.ts#detectFile <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#checkUnsignedWebhookHandlers <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"],
     ["src/scan/supabase-config.ts#gateOnAuthMethod <- importSpecifierFor: node.text: stmt.moduleSpecifier.text", "imports"]
+  ],
+  "src/detectors/source-comments.ts": [
+    ["src/detectors/slop.ts#detectAiPhrasing <- sourceComments: node.text: text [wider walk]", "comment"],
+    ["src/detectors/slop.ts#detectElision <- sourceComments: node.text: text [wider walk]", "comment"],
+    ["src/detectors/slop.ts#detectNarratingComment <- sourceComments: node.text: text [wider walk]", "comment"],
+    ["src/detectors/slop.ts#detectOrphanTodo <- sourceComments: node.text: text [wider walk]", "comment"],
+    ["src/detectors/slop.ts#push <- sourceComments: node.text: text [wider walk]", "comment"]
   ],
   "src/detectors/test-intent.ts": [
     ["src/detectors/test-intent.ts#detectAssertionFree <- shownTitleOf: node.text: arg.text", "name"],

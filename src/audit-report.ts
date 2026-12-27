@@ -10,7 +10,7 @@
 // them into the same silence (#349).
 
 import { AUDIT_MODULES, buildAuditCoverage, printedTreeName, type AuditModule, type EngagementEnv, type ModuleCoverage } from "./audit-coverage.js";
-import { heldCredentials } from "./secret-redact.js";
+import { heldCredentials, redactSecrets } from "./secret-redact.js";
 import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClass } from "./data-class-escalation.js";
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
@@ -19,9 +19,13 @@ import { tenantIsolationCover } from "../report-template/tenant-isolation.mjs";
 import { applyCoverageClasses, NOTICE_FALLBACK_ID, noticeFallbackDisclosure, unmatchedCoverageNotices } from "./coverage-notices.js";
 import { conservationLedger } from "./conservation-ledger.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
-import { stripTerminalControls } from "./terminal-text.js";
+import { heldRedactor, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 import { reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 import { parseJourneyCoverageV1, type JourneyCoverageV1 } from "./journey-grade-schema.js";
+
+// A text that holds no control prints as the row was recorded.
+const withoutControls = (text: string): string =>
+  stripTerminalControls(text) === text ? text : redactTerminalText(text, { ...heldRedactor(heldCredentials(), redactSecrets), redact: (written) => written });
 
 // The derived coverage report's rows, projected onto the report schema's CoverageRow. A reason or
 // detail can quote a child process's terminal output, so escape sequences and control characters
@@ -32,9 +36,9 @@ export function coverageLedger(recorded: ModuleCoverage[], env?: EngagementEnv):
     name: r.name,
     status: r.status,
     ...(r.instance ? { instance: r.instance } : {}),
-    ...(r.reason ? { reason: stripTerminalControls(r.reason) } : {}),
-    ...(r.detail ? { detail: stripTerminalControls(r.detail) } : {}),
-    ...(r.notes?.length ? { notes: r.notes.map(stripTerminalControls) } : {}),
+    ...(r.reason ? { reason: withoutControls(r.reason) } : {}),
+    ...(r.detail ? { detail: withoutControls(r.detail) } : {}),
+    ...(r.notes?.length ? { notes: r.notes.map(withoutControls) } : {}),
     ...(r.subStatus ? { subStatus: r.subStatus } : {}),
   }));
 }

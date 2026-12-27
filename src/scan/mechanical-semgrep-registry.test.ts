@@ -8,6 +8,7 @@ import type { Finding } from "../findings.js";
 import { buildQuickScanReport } from "../quick-scan.js";
 import { MECHANICAL_PHASES, type MechanicalPhaseCacheOptions } from "./mechanical-phase-cache.js";
 import { REGISTRY_PACKS } from "./semgrep.js";
+import { WITHHELD_LINE } from "./source-excerpt.js";
 import { toSarif } from "../sarif.js";
 import { diffAgainstBaseline } from "../audit-diff.js";
 
@@ -445,6 +446,16 @@ describe("a credential match's last line reaches the excerpt mask through the Se
     const { target, words, cache } = wrapped(ends);
     const { findings } = await runMechanicalScanDetailed({ dir: target, skipNetworkChecks: true, skipBundleScan: true, phaseCache: cache });
     expectWithheld(findings, words);
+  });
+
+  // GitLab #3695: the option line is read by a parse of its own, which must not end the scan.
+  it("completes, withholds the match and discloses the file when it nests too deep to parse", async () => {
+    const { target, cache } = wrapped([[6, 3]]);
+    writeFileSync(join(target, "app.ts"), ["export const one = 1;", "export const two = 2;", "", "export const a = wrap({", "  fallback: true,", "});", `export const nested = ${"[".repeat(20_000)}1${"]".repeat(20_000)};`, ""].join("\n"));
+    const { findings } = await runMechanicalScanDetailed({ dir: target, skipNetworkChecks: true, skipBundleScan: true, phaseCache: cache });
+    const lines = findings.find((entry) => entry.taxonomy.endsWith(RULE))!.sourceSnippet!.lines;
+    expect(lines.slice(2)).toEqual([WITHHELD_LINE, WITHHELD_LINE, WITHHELD_LINE]);
+    expect(findings.find((entry) => entry.id === "MECH-DEEP-NESTING-00")?.evidence).toContain("app.ts");
   });
 
   it("withholds the literal on a phase cache miss, on a hit and in a forced-cold comparison", async () => {
