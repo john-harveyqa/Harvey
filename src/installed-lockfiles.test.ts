@@ -27,7 +27,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // outside the child-process functions (`run("yarn")`) is not counted; files with no extension are read only when their
 // first line is a shell shebang, and `.py`, `.toml` and JSON files other than package.json are not read; and a row holds
 // a count per file, so one counted call swapped for another in the same file keeps the count.
-const VERBS = ["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "ci", "clean-install", "ic", "install-clean", "isntall-clean", "it", "install-test", "cit", "clean-install-test", "sit", "install-ci-test", "dlx", "prepare", "up"];
+const VERBS = ["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "ci", "clean-install", "ic", "install-clean", "isntall-clean", "it", "install-test", "cit", "clean-install-test", "sit", "install-ci-test", "dlx", "prepare", "up", "rebuild", "rb"];
+// `rebuild` and `rb` (395-S2-4): they run the install scripts of every installed package.
 const INSTALL_VERBS = new Set(VERBS);
 // In an array built away from its call, `it`, `in`, `prepare` and `up` name a test function, an SQL keyword, a lifecycle
 // step and a migration far more often than an install, so there they are left to the forms above.
@@ -278,6 +279,201 @@ function tableProblems(found: ReadonlyMap<string, number>, reviewed: Readonly<Re
   return problems;
 }
 
+// GitLab #2805: an install from a tracked lockfile under targets/ or the test fixtures (a row whose `reads` is an entry of
+// securityInstalledDirectories) runs with scripts off and a throwaway HOME. Shown per call, from the source. Each rule
+// names what is taken and reports everything else (395-S1-1, and 395-R2-1, 395-S2-2, 395-S2-3: a list of refused
+// spellings is always one spelling short):
+//   - the program is `npm` and its argument list is written out string by string: `ci`, then only words of
+//     INSTALL_WORDS. Any other word is reported, so a value after a flag, a shortened flag, a settings file, a prefix
+//     and a package or folder to install are all reported without being named here.
+//   - the environment: the call's one options object holds `env: <name>.env` and otherwise only named or shorthand
+//     properties, or the call is the file's reviewed wrapper (ENV_LAST_WRAPPERS) and `<name>.env` is its last
+//     argument; `<name>` is a constant made by throwawayInstallHome, imported from src/own-install.ts, in a block
+//     around the call. Or the argument list holds `--ignore-scripts` and the file has a row in HOME_ELSEWHERE, whose
+//     marker is the line that gives the call a HOME the file made itself.
+//   - the constant: every use of its name in the file is its declaration, `<name>.env` in the place above of an
+//     install that is taken, or `<name>.remove()`. Any other use is reported: a cast, an alias, a change to the
+//     environment by any means, a second binding of the name (a parameter, an inner constant, a destructuring).
+//   - every install the count above takes in the file (codeInstallLines) is judged, and one that no rule here reads is
+//     reported (395-R1-1): an object that names a manager with its arguments, an argument list that starts with an
+//     install verb for a program not read here unless NAMED_STEPS holds the call, a command string.
+//   - a package runner (`npx`) whose words are written out and name no package manager is not an install from the
+//     lockfile and is left to its own row; `npx npm ci` and `npx npm@10 ci` are reported.
+// An install line in a command file is reported. Not read (GitLab #3770): what a wrapper does with the environment
+// it is handed.
+type ElsewhereRows = Readonly<Record<string, { marker: RegExp; why: string }>>;
+const HOME_ELSEWHERE: ElsewhereRows = {
+  "tools/sample-app-proof.mjs": { marker: /^ {2}const env = proofEnvironment\(work\);$/m, why: "a tool run by plain node, which builds the whole environment of its steps itself: HOME, TMPDIR and npm's cache are the temporary work folder it removes at the end (GitLab #2986)" },
+};
+// A wrapper that hands its last argument to the child as its whole environment, by file.
+const ENV_LAST_WRAPPERS: Readonly<Record<string, string>> = { "src/journey-run.runners.test.ts": "run" };
+// A call that is no install from the lockfile and whose argument list starts with an install verb, by its text.
+const NAMED_STEPS: Readonly<Record<string, readonly string[]>> = {
+  // Cypress's own CLI fetching the Cypress binary; the reason it keeps the real HOME is at the call.
+  "src/journey-run.runners.test.ts": ['run(join(target, "node_modules", ".bin", "cypress"), ["install"], target)'],
+};
+// The words an install from a tracked lockfile may hold after `ci`: what the three installs use.
+const INSTALL_WORDS = new Set(["--ignore-scripts", "--no-audit", "--no-fund"]);
+// A package manager or runner named anywhere in a word: alone, with a version (`npm@10`), as an option's value
+// (`--package=npm`) or inside a command (`npm ci`).
+const MANAGER_WORD = new RegExp(`(?:^|[^A-Za-z0-9-])(?:${[...MANAGERS, ...RUNNERS].join("|")})(?:$|[^A-Za-z0-9-])`);
+
+interface ProtectionTables { elsewhere?: ElsewhereRows; wrappers?: Readonly<Record<string, string>>; steps?: Readonly<Record<string, readonly string[]>> }
+
+/** Each install call of a file that reads a tracked lockfile and is not shown to run with scripts off and a throwaway HOME. */
+function unprotectedInstalls(path: string, text: string, tables: ProtectionTables = {}): string[] {
+  const { elsewhere = HOME_ELSEWHERE, wrappers = ENV_LAST_WRAPPERS, steps = NAMED_STEPS } = tables;
+  const problem = (line: number, what: string): string => `${path}:${line}: ${what}; an install from a tracked lockfile takes its whole environment from throwawayInstallHome (src/own-install.ts), which turns scripts off and makes a HOME of its own (GitLab #2805)`;
+  if (!CODE_FILE.test(path)) return (posix.basename(path) === "package.json" ? manifestInstallLines(text) : commandInstallLines(text)).map((line) => problem(line, "an install in a command file"));
+  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const lineOf = (node: ts.Node): number => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+  // The helper is the imported one: a module that declares the name itself is not read as using it.
+  let imported = false;
+  let declared = false;
+  // Each helper constant: its name, the identifier that declares it and the block it is declared in.
+  const homes: { name: string; declaration: ts.Identifier; block: ts.Node }[] = [];
+  const collect = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier) && /(?:^|\/)own-install\.js$/.test(node.moduleSpecifier.text) && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) imported ||= node.importClause.namedBindings.elements.some((element) => element.name.text === "throwawayInstallHome" && element.propertyName === undefined);
+    if ((ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) && node.name && ts.isIdentifier(node.name) && node.name.text === "throwawayInstallHome") declared = true;
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.type === undefined && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const) !== 0 && ts.isVariableStatement(node.parent.parent) && node.initializer && ts.isCallExpression(node.initializer) && ts.isIdentifier(node.initializer.expression) && node.initializer.expression.text === "throwawayInstallHome") homes.push({ name: node.name.text, declaration: node.name, block: node.parent.parent.parent });
+    ts.forEachChild(node, collect);
+  };
+  collect(file);
+  const helper = imported && !declared;
+  // `<name>.env` and nothing else, `<name>` one of the constants above declared in a block around `from`.
+  const isHomeEnv = (node: ts.Node, from: ts.Node): node is ts.PropertyAccessExpression & { expression: ts.Identifier } =>
+    helper && ts.isPropertyAccessExpression(node) && node.questionDotToken === undefined && node.name.text === "env" && ts.isIdentifier(node.expression) && homes.some((home) => home.name === (node.expression as ts.Identifier).text && ts.findAncestor(from, (a) => a === home.block) !== undefined);
+  // The identifier of the protected environment a call is handed in the one place taken, or undefined.
+  const handed = (call: ts.CallExpression): ts.Identifier | undefined => {
+    const options = call.arguments.filter((arg) => ts.isObjectLiteralExpression(arg));
+    const last = call.arguments[call.arguments.length - 1];
+    if (options.length === 0) return last !== undefined && ts.isIdentifier(call.expression) && wrappers[path] === call.expression.text && isHomeEnv(last, call) ? last.expression : undefined;
+    const object = options[0] as ts.ObjectLiteralExpression;
+    if (options.length !== 1 || object !== last) return undefined;
+    const named = (p: ts.ObjectLiteralElementLike): string | undefined => ((ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : undefined);
+    if (object.properties.some((p) => named(p) === undefined)) return undefined;
+    const envs = object.properties.filter((p) => named(p) === "env");
+    const env = envs[0];
+    return envs.length === 1 && env !== undefined && ts.isPropertyAssignment(env) && isHomeEnv(env.initializer, call) ? env.initializer.expression : undefined;
+  };
+  const problems: string[] = [];
+  // 395-R1-1: the line of every install judged here, shown protected, exempt by a rule above or reported.
+  const judged: number[] = [];
+  const report = (node: ts.Node, what: string): void => {
+    judged.push(lineOf(node));
+    problems.push(problem(lineOf(node), what));
+  };
+  // The uses of a helper constant's name that are taken: its declarations, and the environment of a taken install.
+  const taken = new Set<ts.Node>(homes.map((home) => home.declaration));
+  const words = (list: ts.Expression | undefined): string[] | undefined => (list !== undefined && ts.isArrayLiteralExpression(list) && list.elements.every((element) => ts.isStringLiteralLike(element)) ? list.elements.map((element) => (element as ts.StringLiteralLike).text) : undefined);
+  // A runner is exempt only with its words written out and no package manager among them.
+  const runnerExempt = (list: ts.Expression | undefined): boolean => words(list)?.every((word) => !MANAGER_WORD.test(word)) ?? false;
+  const read = new Set<ts.Node>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const at = node.arguments.findIndex((arg) => ts.isStringLiteralLike(arg) && (MANAGERS.has(arg.text) || RUNNERS.has(arg.text)));
+      if (at >= 0) {
+        const manager = (node.arguments[at] as ts.StringLiteralLike).text;
+        const next = node.arguments[at + 1];
+        const list = next === undefined || ts.isStringLiteralLike(next) ? undefined : next;
+        if (list) read.add(list);
+        const installs = list === undefined ? CHILD_CALLS.has(calleeName(node.expression) ?? "") && listInstalls(manager, undefined) : listInstalls(manager, list);
+        if (installs && RUNNERS.has(manager)) {
+          if (runnerExempt(list)) judged.push(lineOf(node));
+          else report(node, `a ${manager} call that names a package manager, or whose words are not written out`);
+        } else if (installs) {
+          const args = words(list);
+          const other = args?.find((word, i) => (i === 0 ? word !== "ci" : !INSTALL_WORDS.has(word)));
+          const env = handed(node);
+          if (manager !== "npm") report(node, `a ${manager} install: only \`npm\` is taken`);
+          else if (args === undefined || args.length === 0) report(node, "an npm install whose argument list is not written out string by string");
+          else if (other !== undefined) report(node, `an npm install whose argument list holds \`${other}\`: only \`ci\` and then ${[...INSTALL_WORDS].join(", ")} are taken`);
+          else if (env !== undefined && at === 0) {
+            taken.add(env);
+            judged.push(lineOf(node));
+          } else if (args.includes("--ignore-scripts") && elsewhere[path]?.marker.test(text)) judged.push(lineOf(node));
+          else report(node, "an npm install whose environment is not exactly a throwawayInstallHome constant's `.env`");
+        }
+      }
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      const values = node.properties.filter(ts.isPropertyAssignment);
+      const manager = values.map((p) => p.initializer).find((value): value is ts.StringLiteralLike => ts.isStringLiteralLike(value) && (MANAGERS.has(value.text) || RUNNERS.has(value.text)));
+      const args = values.find((p) => (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) && (p.name.text === "args" || p.name.text === "argv"));
+      if (manager && args) {
+        read.add(args.initializer);
+        if (RUNNERS.has(manager.text) && runnerExempt(args.initializer)) judged.push(lineOf(node));
+        else if (listInstalls(manager.text, args.initializer)) report(node, `a ${manager.text} install written as an object, whose environment is not read here`);
+      }
+    }
+    if (ts.isArrayLiteralExpression(node) && !read.has(node) && node.elements[0] && ts.isStringLiteralLike(node.elements[0]) && ARRAY_VERBS.has(node.elements[0].text)) {
+      const call = ts.isCallExpression(node.parent) ? node.parent : undefined;
+      const first = call?.arguments[0];
+      const git = call !== undefined && (/^git/i.test(calleeName(call.expression) ?? "") || (first !== undefined && ts.isStringLiteralLike(first) && first.text === "git"));
+      if (!git && call !== undefined && (steps[path] ?? []).includes(call.getText(file))) judged.push(lineOf(node));
+      else if (!git) report(node, "an argument list that starts with an install verb, for a program this check does not read");
+    }
+    if ((ts.isStringLiteralLike(node) && !MANAGERS.has(node.text) && !RUNNERS.has(node.text)) || ts.isTemplateExpression(node)) {
+      const holder = ts.isArrayLiteralExpression(node.parent) ? node.parent.parent : node.parent;
+      const count = ts.isCallExpression(holder) && CHILD_CALLS.has(calleeName(holder.expression) ?? "") ? shellInstalls(ts.isTemplateExpression(node) ? node.getText(file).slice(1, -1) : node.text) : 0;
+      if (count > 0) problems.push(problem(lineOf(node), "an install written as a command string"));
+      for (let i = 0; i < count; i++) judged.push(lineOf(node));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  // 395-S2-3: every other use of a helper constant's name, as a value or as a second binding.
+  const names = new Set(homes.map((home) => home.name));
+  const uses = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && names.has(node.text) && !taken.has(node)) {
+      const parent = node.parent;
+      // A property read off something else (`x.install`) and a key (`{ install: 1 }`, a type's member) are no use of the constant.
+      const key = ((ts.isPropertyAccessExpression(parent) || ts.isQualifiedName(parent)) && (ts.isPropertyAccessExpression(parent) ? parent.name : parent.right) === node) || ((ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isMethodDeclaration(parent) || ts.isMethodSignature(parent) || ts.isPropertyDeclaration(parent)) && parent.name === node);
+      const removal = ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.questionDotToken === undefined && parent.name.text === "remove" && ts.isCallExpression(parent.parent) && parent.parent.expression === parent && parent.parent.arguments.length === 0;
+      if (!key && !removal) problems.push(problem(lineOf(node), `a use of \`${node.text}\`, the name of a throwawayInstallHome constant, that is not its declaration, its \`.env\` handed to an install or its \`.remove()\``));
+    }
+    ts.forEachChild(node, uses);
+  };
+  if (names.size > 0) uses(file);
+  // Fail closed: an install the count above takes (codeInstallLines) and no rule here judged is a problem by itself.
+  const left = [...judged];
+  for (const line of codeInstallLines(path, text)) {
+    const at = left.indexOf(line);
+    if (at >= 0) left.splice(at, 1);
+    else problems.push(problem(line, "an install the count takes and this check does not read"));
+  }
+  return problems;
+}
+
+// 395-S1-2: with scripts off npm still runs `prepare` for a git, linked-folder or workspace package, and reads a git
+// dependency's own settings file. So every package a lockfile of an installed directory resolves is a registry tarball
+// fetched over https and pinned by an integrity value, under node_modules. A workspace member is locked as a link and as
+// an entry outside node_modules, and both are refused. A root may declare workspaces and lock no member (two journey
+// fixtures do): `npm ci` 10.9.9 then installs none, and stops before any script where a member folder is present
+// (measured with a made-up member whose `prepare` writes a file: exit non-zero, no file).
+// 395-S2-1: an entry with `hasShrinkwrap`, whatever its value, is refused: for such a package npm installs what the
+// shrinkwrap file inside its tarball names, from any source, and the lockfile does not list those packages.
+function lockfileSourceProblems(path: string, text: string): string[] {
+  let lock: { packages?: Record<string, { resolved?: unknown; integrity?: unknown; link?: unknown }> };
+  try {
+    lock = JSON.parse(text) as typeof lock;
+  } catch {
+    return [`${path}: does not parse`];
+  }
+  if (lock.packages === undefined || lock.packages === null || typeof lock.packages !== "object") return [`${path}: holds no \`packages\` (a lockfile of version 2 or 3 is expected)`];
+  const problems: string[] = [];
+  for (const [key, entry] of Object.entries(lock.packages)) {
+    const at = `${path}: packages[${JSON.stringify(key)}]`;
+    if (key === "") continue;
+    if (!/^node_modules\/(?:.*\/node_modules\/)?(?:@[^/]+\/)?[^/@][^/]*$/.test(key)) problems.push(`${at} is not under node_modules: a workspace or folder package`);
+    if (entry.link !== undefined) problems.push(`${at} is a link`);
+    if ("hasShrinkwrap" in entry) problems.push(`${at} has hasShrinkwrap: npm installs what the shrinkwrap inside the tarball names, from any source`);
+    if (typeof entry.resolved !== "string" || !/^https:\/\/registry\.npmjs\.org\/[^?#]+\.tgz$/.test(entry.resolved)) problems.push(`${at} does not resolve to a registry tarball over https`);
+    if (typeof entry.integrity !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity)) problems.push(`${at} has no sha512 integrity value`);
+  }
+  return problems;
+}
+
 describe("the lockfiles Harvey's own tooling installs from (GitLab #2757)", () => {
   // 44-R1-1: every form the first review found uncounted is here, so the matcher itself has a failing direction.
   it.each([
@@ -333,6 +529,199 @@ describe("the lockfiles Harvey's own tooling installs from (GitLab #2757)", () =
     expect(tableProblems(new Map([["ci.yml", 1]]), own, new Map(), ["epic-builder-web"])).toEqual([]);
     expect(tableProblems(new Map([["ci.yml", 1]]), own, new Map(), [])).toEqual(["a row reads the workspace epic-builder-web, and the tree holds no lockfile there"]);
     expect(tableProblems(new Map([["ci.yml", 1]]), { "ci.yml": { calls: 1, reads: "site" } }, new Map(), ["site"])).toEqual([expect.stringMatching(/^a row reads site, which src\/review-scope\.ts does not list as installed/)]);
+  });
+
+  // GitLab #2805, criterion 3: each shape that leaves a protection out fails, and each protected shape passes.
+  const IMPORT = 'import { throwawayInstallHome } from "./own-install.js";\n';
+  const HOME = `${IMPORT}function go(dir: string) {\n  const install = throwawayInstallHome();\n`;
+  const CALL = '  execFileSync("npm", ["ci"], { cwd: dir, env: install.env });\n}';
+  it.each([
+    [`${HOME}  try { execFileSync("npm", ["ci"], { cwd: dir, env: install.env }); } finally { install.remove(); }\n}`, 0],
+    [`${HOME}  run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], dir, install.env);\n}`, 0],
+    [`${HOME}  const cwd = dir;\n  execFileSync("npm", ["ci"], { cwd, "stdio": "inherit", env: install.env });\n}`, 0],
+    [`${HOME}  spawnSync("npm", ["run", "build"], { cwd: dir }); execFileSync("npx", ["stryker", "run"], { cwd: dir });\n}`, 0],
+    [`${HOME}  git(dir, ["add", "-A"]); run(join(target, "node_modules", ".bin", "cypress"), ["install"], target);\n}`, 0],
+    [`${HOME}  const other = { install: 1 }; other.install; x.install.env;\n${CALL}`, 0],
+    ['execFileSync("npm", ["ci"], { cwd: dir, env: { PATH: process.env.PATH, HOME: process.env.HOME } });', 1],
+    ['execFileSync("npm", ["ci", "--ignore-scripts"], { cwd: dir, env: { PATH: process.env.PATH, HOME: process.env.HOME } });', 1],
+    ['run("npm", ["ci", "--no-audit", "--no-fund"], dir);', 1],
+    // 395-S1-1: the protected environment named, and then widened, replaced or chosen. The second problem of a
+    // row is the use of the constant outside the one place it is taken.
+    [`${HOME}  execFileSync("npm", ["ci"], { cwd: dir, env: process.env });\n}`, 1],
+    [`${HOME}  execFileSync("npm", ["ci"], { cwd: dir, env: { ...install.env, ...process.env } });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci"], { cwd: dir, env: { ...install.env, HOME: process.env.HOME } });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci"], { cwd: dir, env: { ...install.env, npm_config_ignore_scripts: "false" } });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci"], { cwd: dir, env: real ? process.env : install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci"], { env: install.env, ...options });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci"], { env: install.env }, { env: process.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci"], { env: install.env, ["env"]: process.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci"], { env: install.env, env: process.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci"], { env: install.env as NodeJS.ProcessEnv });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci"], { env: install?.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci"], { env: install.env }, callback);\n}`, 2],
+    [`${HOME}  run("npm", ["ci"], dir, { ...install.env });\n}`, 2],
+    [`${HOME}  run("npm", ["ci"], install.env, dir);\n}`, 2],
+    [`${HOME}  other("npm", ["ci"], dir, install.env);\n}`, 2],
+    [`${HOME}  run("npx", ["stryker", "run"], dir, install.env);\n}`, 1],
+    // 395-S2-2: the argument list is `ci` and then only the three words; any other word is one problem, and the
+    // constant's use in a call that is not taken is the second.
+    [`${HOME}  execFileSync("npm", ["ci", "--ignore-scripts", "false"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci", "--ignore-scripts", "--ignore-scripts", "false"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci", "--ignore-scripts=false"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci", "--ignore-s=false"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci", "--no-ignore-scripts"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci", "--no-ignore-s"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci", "--userconfig", rc], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci", "--userconfig=/x/.npmrc"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci", "--userc=/x/.npmrc"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["--prefix", "targets/zz", "ci"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["install", "../folder"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["install"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci", "left-pad"], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", ["ci", ...extra], { cwd: dir, env: install.env });\n}`, 2],
+    [`${HOME}  execFileSync("npm", [], { cwd: dir, env: install.env }); execFileSync("npm", args, { env: install.env });\n}`, 3],
+    [`${HOME}  execFileSync("pnpm", ["install"], { env: install.env }); spawnSync("yarn"); execSync("cd fixtures/zz && npm ci");\n}`, 4],
+    [`${HOME}  execFileSync("env", "npm", ["ci"], { env: install.env });\n}`, 2],
+    // 395-S2-3: every use of the constant's name that is not its declaration, its environment in a taken install
+    // or its removal is one problem, beside a taken install.
+    [`${HOME}  install.env.HOME = process.env.HOME!;\n${CALL}`, 1],
+    [`${HOME}  install.env["npm_config_ignore_scripts"] = "false" as never;\n${CALL}`, 1],
+    [`${HOME}  (install.env as NodeJS.ProcessEnv).npm_config_ignore_scripts = "false";\n${CALL}`, 1],
+    [`${HOME}  (install.env as { HOME: string }).HOME = home;\n${CALL}`, 1],
+    [`${HOME}  install!.env.HOME = home;\n${CALL}`, 1],
+    [`${HOME}  install["env"].HOME = home;\n${CALL}`, 1],
+    [`${HOME}  Object.assign(install.env, process.env);\n${CALL}`, 1],
+    [`${HOME}  Object.assign(install, { env: process.env });\n${CALL}`, 1],
+    [`${HOME}  Object.assign(install.env as object, process.env);\n${CALL}`, 1],
+    [`${HOME}  Object.defineProperty(install.env, "HOME", { value: home });\n${CALL}`, 1],
+    [`${HOME}  Reflect.set(install.env, "HOME", home);\n${CALL}`, 1],
+    [`${HOME}  delete (install.env as { HOME?: string }).HOME;\n${CALL}`, 1],
+    [`${HOME}  delete install.env.HOME;\n${CALL}`, 1],
+    [`${HOME}  const env = install.env;\n  env.HOME = home;\n${CALL}`, 1],
+    [`${HOME}  const alias = install;\n${CALL}`, 1],
+    [`${HOME}  widen(install.env);\n${CALL}`, 1],
+    [`${HOME}  widen(install);\n${CALL}`, 1],
+    [`${HOME}  ({ env: install.env.HOME } = process.env as never);\n${CALL}`, 1],
+    [`${HOME}  const { env } = install;\n${CALL}`, 1],
+    [`${HOME}  install.remove(true); install?.remove(); install.remove;\n${CALL}`, 3],
+    // A second binding of the name: the inner one is reported, and so is each use that is not in a taken place.
+    [`${HOME}  {\n    const install = { env: process.env };\n    execFileSync("npm", ["ci"], { cwd: dir, env: install.env });\n  }\n}`, 1],
+    [`${HOME}  items.forEach((install) => {\n    execFileSync("npm", ["ci"], { cwd: dir, env: install.env });\n  });\n}`, 1],
+    [`${HOME}  for (const { install } of list) execFileSync("npm", ["ci"], { cwd: dir, env: install.env });\n}`, 1],
+    [`${HOME}  function inner(install: { env: NodeJS.ProcessEnv }) {\n    execFileSync("npm", ["ci"], { env: install.env });\n  }\n}`, 1],
+    [`${IMPORT}function go(dir: string) {\n  const install: { env: NodeJS.ProcessEnv } = throwawayInstallHome();\n${CALL}`, 1],
+    // The constant is not the helper's, or not in reach of the call.
+    ['let install = other();\nexecFileSync("npm", ["ci"], { cwd: dir, env: install.env });', 1],
+    ['const install = { env: process.env };\nexecFileSync("npm", ["ci"], { cwd: dir, env: install.env });', 1],
+    ['const install = throwawayInstallHome();\nexecFileSync("npm", ["ci"], { cwd: dir, env: install.env });', 2],
+    ['const throwawayInstallHome = () => ({ env: process.env });\nconst install = throwawayInstallHome();\nexecFileSync("npm", ["ci"], { env: install.env });', 2],
+    [`${IMPORT}function throwawayInstallHome() { return { env: process.env }; }\nconst install = throwawayInstallHome();\nexecFileSync("npm", ["ci"], { env: install.env });`, 2],
+    [`${IMPORT}function a() { const install = throwawayInstallHome(); return install; }\nfunction b(install: { env: NodeJS.ProcessEnv }) { execFileSync("npm", ["ci"], { env: install.env }); }`, 4],
+    // 395-S2-4: `npm rebuild` runs the install scripts of what is installed, so it counts as an install.
+    [`${HOME}  try { execFileSync("npm", ["ci"], { cwd: dir, env: install.env }); } finally { install.remove(); }\n  execFileSync("npm", ["rebuild"], { cwd: dir });\n}`, 1],
+    ['spawnSync("npm", ["rb", "esbuild"]); spawnSync(program, ["rebuild"]);', 2],
+    // 395-R2-1: a runner is exempt only with its words written out and no package manager among them.
+    ['execFileSync("npx", ["npm", "ci"], { cwd: dir });', 1],
+    ['execFileSync("npx", ["npm@10", "ci"], { cwd: dir });', 1],
+    ['execFileSync("npx", ["--yes", "pnpm@9.1.0", "install"], { cwd: dir });', 1],
+    ['execFileSync("npx", ["npx", "npm", "ci"]); execFileSync("npx", args);', 2],
+    ['const step = { command: "npx", args: ["npm", "ci"] };', 1],
+    ['execFileSync("npx", ["--package=npm@10", "-c", "npm ci"]);', 2],
+    ['execFileSync("npx", ["-p", "pnpm", "-c", "install-it"]); execFileSync("npx", ["-c", "yarn install"]);', 3],
+    ['execFileSync("npx", ["npm-run-all", "build"]); execFileSync("npx", ["@stryker-mutator/core", "run"]);', 0],
+    // Forms the count takes and that name no manager call: an object, a program in a variable, a program by its path.
+    ['const step = { command: "npm", args: ["ci"], env: process.env };', 1],
+    ['const args = ["ci", "--no-audit"]; spawnSync(program, args, { env: process.env });', 1],
+    ['execFileSync("/usr/local/bin/npm", ["ci"], { cwd: dir });', 1],
+    [`${HOME}  run(join(target, "node_modules", ".bin", "cypress"), ["install", "--force"], target);\n}`, 1],
+    ['const step = { program: "pnpm", argv: ["install", "--frozen-lockfile"] };', 1],
+    ['const steps = [{ command: "npm", args: ["ci"] }, { command: "npm", args: list }];', 2],
+    ['const step = { command: "npx", args: ["stryker", "run"] }; execFileSync("npx", ["cypress", "install"]);', 0],
+  ] as const)("finds in %s %i problem(s): an install without scripts off and a throwaway HOME, or a use of the constant outside its place (GitLab #2805)", (code, count) => {
+    expect(unprotectedInstalls("src/a.ts", code, { wrappers: { "src/a.ts": "run" }, steps: { "src/a.ts": ['run(join(target, "node_modules", ".bin", "cypress"), ["install"], target)'] } })).toHaveLength(count);
+  });
+
+  it("judges every install the count takes: the lines codeInstallLines gives are each passed, exempt or reported (395-R1-1)", () => {
+    const tables = { wrappers: { "src/a.ts": "run" }, steps: {} };
+    const protectedCall = `${HOME}  try { execFileSync("npm", ["ci"], { cwd: dir, env: install.env }); } finally { install.remove(); }\n}`;
+    const forms = ['const step = { command: "npm", args: ["ci"], env: process.env };', 'const args = ["ci"]; spawnSync(program, args);', 'execFileSync("/usr/bin/npm", ["ci"]);', 'spawn(tool, ["install"]);', 'execSync("npm ci && npm ci");', 'execFileSync("npm", ["ci"], { env: process.env });', 'x = { bin: "yarn", args: [] };', 'run("corepack", ["pnpm", "install"]);', 'execa("bun", ["add", name], { env });'];
+    for (const form of forms) {
+      const code = `${protectedCall}\n${form}`;
+      const counted = codeInstallLines("src/a.ts", code).length - 1;
+      expect(counted, form).toBeGreaterThanOrEqual(1);
+      expect(unprotectedInstalls("src/a.ts", code, tables).length, form).toBeGreaterThanOrEqual(1);
+      expect(unprotectedInstalls("src/a.ts", code, tables).every((line) => line.startsWith("src/a.ts:6: ")), form).toBe(true);
+    }
+    expect(unprotectedInstalls("src/a.ts", protectedCall, tables)).toEqual([]);
+  });
+
+  it("takes the environment as a wrapper's last argument only from the file's reviewed wrapper (GitLab #2805)", () => {
+    const code = `${HOME}  run("npm", ["ci"], dir, install.env);\n}`;
+    expect(unprotectedInstalls("src/a.ts", code, { wrappers: { "src/a.ts": "run" } })).toEqual([]);
+    // Not taken: the install, and the use of the constant in it.
+    expect(unprotectedInstalls("src/a.ts", code, { wrappers: {} })).toHaveLength(2);
+    expect(unprotectedInstalls("src/b.ts", code, { wrappers: { "src/a.ts": "run" } })).toHaveLength(2);
+  });
+
+  it("takes a written-out --ignore-scripts only with a reviewed row whose marker is in the file, and no install line of a command file (GitLab #2805)", () => {
+    const proof = '  const env = proofEnvironment(work);\nstep("install", "npm", ["ci", "--ignore-scripts"]);';
+    const elsewhere = { "tools/zz.mjs": { marker: /^ {2}const env = proofEnvironment\(work\);$/m, why: "x" } };
+    expect(unprotectedInstalls("tools/zz.mjs", proof, { elsewhere })).toEqual([]);
+    expect(unprotectedInstalls("tools/zz.mjs", proof, { elsewhere: {} })).toHaveLength(1);
+    expect(unprotectedInstalls("tools/zz.mjs", proof.replace("proofEnvironment(work)", "process.env"), { elsewhere })).toHaveLength(1);
+    expect(unprotectedInstalls("tools/zz.mjs", proof.replace(', "--ignore-scripts"', ""), { elsewhere })).toHaveLength(1);
+    expect(unprotectedInstalls("tools/zz.mjs", proof.replace('"--ignore-scripts"', '"--ignore-scripts", "--no-ignore-scripts"'), { elsewhere })).toHaveLength(1);
+    expect(unprotectedInstalls("tools/zz.mjs", proof.replace('"--ignore-scripts"', '"--ignore-scripts", "false"'), { elsewhere })).toHaveLength(1);
+    expect(unprotectedInstalls("ci/zz.sh", "cd src/__fixtures__/zz && npm ci --ignore-scripts\n")).toEqual([expect.stringMatching(/^ci\/zz\.sh:1: an install in a command file/)]);
+  });
+
+  it("runs every install from a tracked lockfile under targets/ or the fixtures with scripts off and a throwaway HOME (GitLab #2805)", () => {
+    const installed = securityInstalledDirectories();
+    const readers = Object.entries(REVIEWED).filter(([, row]) => "reads" in row && installed.has(row.reads)).map(([path]) => path);
+    expect(readers.sort()).toEqual(["src/cli/fixture-drift.ts", "src/journey-run.runners.test.ts", "tools/sample-app-proof.mjs"]);
+    expect(readers.flatMap((path) => unprotectedInstalls(path, readFileSync(join(ROOT, path), "utf8")))).toEqual([]);
+    for (const table of [HOME_ELSEWHERE, ENV_LAST_WRAPPERS, NAMED_STEPS]) for (const path of Object.keys(table)) expect(readers, `${path} has a protection row and reads no installed directory`).toContain(path);
+    // A named step's row is the text of a call that is there.
+    for (const [path, calls] of Object.entries(NAMED_STEPS)) for (const call of calls) expect(readFileSync(join(ROOT, path), "utf8")).toContain(call);
+  });
+
+  // 395-S1-2: scripts off does not stop `prepare` of a git, linked-folder or workspace package.
+  const ENTRY = { version: "1.0.0", resolved: "https://registry.npmjs.org/zz/-/zz-1.0.0.tgz", integrity: `sha512-${"A".repeat(86)}==` };
+  const lockOf = (packages: Record<string, unknown>): string => JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "root" }, ...packages } });
+  it.each([
+    ["a registry package, plain, scoped and nested", { "node_modules/zz": ENTRY, "node_modules/@s/zz": { ...ENTRY, resolved: "https://registry.npmjs.org/@s/zz/-/zz-1.0.0.tgz" }, "node_modules/a/node_modules/zz": ENTRY }, 0],
+    ["a git source", { "node_modules/zz": { ...ENTRY, resolved: "git+ssh://git@github.com/zz/zz.git#0123456789abcdef0123456789abcdef01234567" } }, 1],
+    ["a git source with no integrity", { "node_modules/zz": { version: "1.0.0", resolved: "git+https://github.com/zz/zz.git#0123456" } }, 2],
+    ["a link to a folder", { "node_modules/zz": { resolved: "../zz", link: true } }, 3],
+    ["a workspace member", { "packages/zz": { name: "zz", version: "1.0.0" } }, 3],
+    ["a folder package under node_modules", { "node_modules/zz": { version: "1.0.0", resolved: "file:../zz" } }, 2],
+    ["a tarball from another host", { "node_modules/zz": { ...ENTRY, resolved: "https://example.invalid/zz-1.0.0.tgz" } }, 1],
+    ["the registry over http", { "node_modules/zz": { ...ENTRY, resolved: "http://registry.npmjs.org/zz/-/zz-1.0.0.tgz" } }, 1],
+    ["no integrity value", { "node_modules/zz": { version: "1.0.0", resolved: ENTRY.resolved } }, 1],
+    ["a package that carries its own shrinkwrap", { "node_modules/zz": { ...ENTRY, hasShrinkwrap: true } }, 1],
+    ["the shrinkwrap flag set false", { "node_modules/zz": { ...ENTRY, hasShrinkwrap: false } }, 1],
+    ["a sha1 integrity value", { "node_modules/zz": { ...ENTRY, integrity: "sha1-2jmj7l5rSw0yVb/vlWAYkK/YBwk=" } }, 1],
+  ] as const)("reads %s in an installed lockfile (395-S1-2)", (_name, packages, count) => {
+    expect(lockfileSourceProblems("zz/package-lock.json", lockOf(packages))).toHaveLength(count);
+  });
+
+  it("refuses a lockfile with no package table and one that does not parse, and takes a root that locks no workspace member (395-S1-2)", () => {
+    expect(lockfileSourceProblems("zz/package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "root", workspaces: ["packages/*"] } } }))).toEqual([]);
+    expect(lockfileSourceProblems("zz/package-lock.json", lockOf({ "packages/zz": { name: "zz", version: "1.0.0" }, "node_modules/zz": { resolved: "packages/zz", link: true } }))).toHaveLength(6);
+    expect(lockfileSourceProblems("zz/package-lock.json", JSON.stringify({ lockfileVersion: 1, dependencies: {} }))).toHaveLength(1);
+    expect(lockfileSourceProblems("zz/package-lock.json", "{")).toHaveLength(1);
+  });
+
+  it("resolves every package of every lockfile in an installed directory from the registry, with an integrity value (395-S1-2)", () => {
+    const patterns = [...securityInstalledDirectories().keys()].map((dir) => new RegExp(`^${dir.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]+")}/[^/]+$`));
+    const lockfiles = trackedFiles().filter((path) => /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/.test(path) && patterns.some((pattern) => pattern.test(path)));
+    // npm lockfiles only: another manager's lockfile in an installed directory is not read here, so it fails.
+    expect(lockfiles.filter((path) => posix.basename(path) !== "package-lock.json")).toEqual([]);
+    expect(lockfiles.length).toBeGreaterThanOrEqual(19);
+    const texts = lockfiles.map((path) => [path, readFileSync(join(ROOT, path), "utf8")] as const);
+    expect(texts.flatMap(([path, text]) => lockfileSourceProblems(path, text))).toEqual([]);
+    // The population, so an emptied lockfile does not pass by holding nothing.
+    expect(texts.reduce((sum, [, text]) => sum + Object.keys((JSON.parse(text) as { packages: object }).packages).length - 1, 0)).toBeGreaterThanOrEqual(1000);
   });
 
   it("accounts for every install call in the tree, and every installed directory src/review-scope.ts lists", () => {
