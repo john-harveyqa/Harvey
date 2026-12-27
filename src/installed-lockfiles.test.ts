@@ -201,6 +201,8 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "src/audit-runners.ts": { calls: 16, none: HARVEY_CLI },
   "src/cli/breadth-sweep.ts": { calls: 1, none: HARVEY_CLI },
   "src/cli/corpus-drift.ts": { calls: 1, none: HARVEY_CLI },
+  // GitLab#3814: the manager name handed to describePreparationStages, which only formats a stage for a row's text.
+  "src/cli/corpus-m8.test.ts": { calls: 1, none: AS_DATA },
   "src/cli/corpus-m8.ts": { calls: 1, none: `\`pnpm corpus-drift --target <name> --install\`, which ${RUN_TIME_TARGET}` },
   "src/cli/discover-journeys.test.ts": { calls: 1, none: EXPECTED },
   // `npm ci` there, then `npx stryker run` of what it installed (its environment: GitLab #2803).
