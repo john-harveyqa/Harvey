@@ -36,7 +36,7 @@
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
@@ -559,6 +559,38 @@ const realBytes = (path: string): string | undefined => {
   }
 };
 
+/**
+ * GitLab #3829: whether resolving `path` from the real folder `dir` enters `/proc` or `/dev`. Such a path can name
+ * another file in each process (`/proc/self/cwd` is the folder Harvey was started from here, and the audited folder in
+ * git's own process), so what it resolves to here is not what git opens. The chain is followed link by link, because the
+ * resolved path no longer shows the way. `/dev/shm` is an ordinary file system a checkout may lie on. A second proc file
+ * system mounted under another name is not recognised. Throws when a step is missing or not readable.
+ */
+function resolvesPerProcess(dir: string, path: string): boolean {
+  const pending = path.split(sep).reverse();
+  let at = isAbsolute(path) ? "" : dir;
+  for (let links = 0; pending.length > 0; ) {
+    const step = pending.pop()!;
+    if (step === "" || step === ".") continue;
+    if (step === "..") {
+      at = at.slice(0, Math.max(0, at.lastIndexOf(sep)));
+      continue;
+    }
+    const next = `${at}${sep}${step}`;
+    if (/^\/(?:proc(?:\/|$)|dev\/(?!shm(?:\/|$)))/.test(next)) return true;
+    if (!lstatSync(toBuffer(next)).isSymbolicLink()) {
+      at = next;
+      continue;
+    }
+    links += 1;
+    if (links > 40) return true;
+    const target = readlinkSync(toBuffer(next), { encoding: "buffer" }).toString("latin1");
+    if (isAbsolute(target)) at = "";
+    pending.push(...target.split(sep).reverse());
+  }
+  return false;
+}
+
 const sameDirectory = (a: string, b: string): boolean => {
   const [realA, realB] = [realBytes(a), realBytes(b)];
   if (realA !== undefined && realA === realB) return true;
@@ -631,8 +663,9 @@ function packNamesLeaving(path: Buffer): "index" | "unplaced" | undefined {
  * `objects/pack`, at a pack or loose object file, at `refs`, `packed-refs`, `HEAD` or `shallow` like any path, so a git
  * directory that lies inside the folder can still hand it another repository's commits (390-S1-2). Nothing is followed
  * while listing; a link that stays inside and names a directory is walked in turn. A link that resolves to nothing here
- * is "unplaced", as is one whose target's stat fails: a path through /proc/self is another path in git's own process,
- * so git may read through a link that is dead for Harvey (390-S3-1). Every path is a bytePath.
+ * is "unplaced", as is one whose target's stat fails and one that resolves through /proc or /dev: that is another path in
+ * git's own process, so git may read through a link that is dead for Harvey (390-S3-1) or harmless for it (GitLab #3829).
+ * Every path is a bytePath.
  */
 function linkLeaving(gitDirs: readonly string[], stores: readonly string[], roots: readonly string[]): "outside" | "index" | "unplaced" | undefined {
   const seen = new Set<string>();
@@ -656,6 +689,7 @@ function linkLeaving(gitDirs: readonly string[], stores: readonly string[], root
         let target = path;
         if (entry.isSymbolicLink) {
           try {
+            if (resolvesPerProcess(next.dir, name)) return "unplaced";
             target = realByteTarget(path);
           } catch {
             return "unplaced";
