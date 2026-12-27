@@ -10,7 +10,7 @@ import { productSourceInventoryForTarget } from "../source-inventory.js";
 // The git calls carry no wall-clock timeout of their own: it would measure host load, not git (#1497, #1535).
 // GitLab #2348: they go through src/client-git.ts, which runs nothing the target's .git/config names.
 function trackedFiles(root: string): string[] | undefined {
-  const git = (args: string[]): string => runClientGit(root, args, { maxBuffer: 16 * 1024 * 1024 });
+  const git = (args: string[]): string => runClientGit(root, args, { maxBuffer: 16 * 1024 * 1024, repository: "work-tree-inventory" });
   try {
     if (git(["rev-parse", "--is-inside-work-tree"]).trim() !== "true") throw new SourceCopyError("Git membership unavailable");
   } catch (error) {

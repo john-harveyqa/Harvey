@@ -1,4 +1,4 @@
-import { runClientGit } from "../client-git.js";
+import { ownRepositoryRefusalKind, runClientGit } from "../client-git.js";
 import { findEntriesNamed, statSafe } from "../fs-walk.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 
@@ -64,7 +64,8 @@ export function gitRepoRootStatus(dir: string): GitRepoRootStatus {
     // No git at all is not "not a repository": a checkout would read as an input the run was never given.
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "refused", reason: "git could not be started (not installed, or the target folder is missing)" };
     const refusal = gitProbeRefusal(error);
-    if (refusal === undefined) return { state: "not-root" };
+    // GitLab #3114: a folder inside a repository whose top level is above it is not that repository's root, as before.
+    if (refusal === undefined || ownRepositoryRefusalKind(error) === "enclosing") return { state: "not-root" };
     process.stderr.write(`${gitRefusalSummary(refusal, dir)}\n`);
     return { state: "refused", reason: refusal };
   }

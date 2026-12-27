@@ -27,6 +27,8 @@ const defaultRunner: CommandRunner = (file, args, cwd, input) => {
   if (file === "git") {
     // GitLab #2348: a git read in the client checkout runs none of the commands its configuration names. GitLab #2413:
     // the live push runs from a clone Harvey makes, with the operator's credentials and none of the client's configuration.
+    // GitLab #3114: assertNotHarveyItself asks which repository holds a folder of whatever repository does; no history is read.
+    if (args.join(" ") === "rev-parse --git-common-dir") return runClientGit(cwd, args, { repository: "work-tree-inventory" }).trim();
     if (args[0] !== "push") return runClientGit(cwd, args, input === undefined ? {} : { input }).trim();
     const refspec = args.length === 3 && args[1] === "origin" ? /^([^:]+):refs\/heads\/(.+)$/.exec(args[2]!) : null;
     // GitLab #2442: the push's input is the recipe the fix commit is rebuilt from (pushFixBranch).
