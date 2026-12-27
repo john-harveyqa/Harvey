@@ -15,8 +15,8 @@
 
 import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
-import { parse as parseYaml } from "yaml";
 import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
+import { readWorkspaceYaml } from "./client-workspace-yaml.js";
 import { findEntriesNamed, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 
 interface WorkspaceManifest {
@@ -304,22 +304,21 @@ function parseWorkspaceGlobs(repoRoot: string): {
       const oversize = err instanceof RefusedTargetFileError && err.limit !== undefined;
       return { ...unparsed(errorCause(err)), ...(oversize ? { treeSearch: true as const } : {}) };
     }
-    try {
-      const parsed = parseYaml(text) as { packages?: unknown } | null;
-      // GitLab#3384: a file with no `packages` key holds settings only and declares no members; package.json is read.
-      if (parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed) || "packages" in parsed)) {
-        if (Array.isArray(parsed.packages) && parsed.packages.every((entry) => typeof entry === "string")) {
-          return { globs: parsed.packages, source: "pnpm-workspace.yaml", sourceField: "packages" };
-        }
-        return {
-          globs: [],
-          source: "pnpm-workspace.yaml",
-          sourceField: "packages",
-          declarationError: "pnpm-workspace.yaml#packages must be a string array",
-        };
+    const parsed = readWorkspaceYaml(text, ["packages"]);
+    // GitLab#3801: so may a file that is YAML and was refused for what reading it would cost.
+    if (parsed.refused) return { ...unparsed([parsed.cause ?? `refused (${parsed.refused})`]), ...(parsed.refused === "syntax" ? {} : { treeSearch: true as const }) };
+    // GitLab#3384: a file with no `packages` key holds settings only and declares no members; package.json is read.
+    if (!parsed.entries || "packages" in parsed.entries) {
+      const packages = parsed.entries?.packages;
+      if (Array.isArray(packages) && packages.every((entry) => typeof entry === "string")) {
+        return { globs: packages, source: "pnpm-workspace.yaml", sourceField: "packages" };
       }
-    } catch (err) {
-      return unparsed([err instanceof Error ? err.message : String(err)]);
+      return {
+        globs: [],
+        source: "pnpm-workspace.yaml",
+        sourceField: "packages",
+        declarationError: "pnpm-workspace.yaml#packages must be a string array",
+      };
     }
   }
   const pkgPath = join(repoRoot, "package.json");
