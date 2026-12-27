@@ -23,6 +23,8 @@ function harness(statuses: Record<string, number> = {}, during: Record<string, (
   const execs: string[][] = [];
   const listeners = new Map<string, Set<Listener>>();
   let clock = 0;
+  let watching = 0;
+  let parentGone: (pid: number) => void = () => {};
   const send = (signal: string): void => {
     for (const listener of listeners.get(signal) ?? []) listener();
   };
@@ -39,9 +41,16 @@ function harness(statuses: Record<string, number> = {}, during: Record<string, (
       off: (signal: string, listener: Listener) => void listeners.get(signal)?.delete(listener),
     },
     now: () => clock,
+    // No test of an injected run watches the real parent; `parentGone` is the callback the runner handed over.
+    parent: (onGone: (pid: number) => void) => {
+      parentGone = onGone;
+      watching++;
+      return () => void watching--;
+    },
+    stopSelf: () => send("SIGTERM"),
   };
   const listening = (): number => [...listeners.values()].reduce((sum, set) => sum + set.size, 0);
-  return { deps, logs, execs, send, listening };
+  return { deps, logs, execs, send, listening, watching: () => watching, parentGone: (pid: number) => parentGone(pid) };
 }
 
 const argvOf = (...steps: string[][]): string[] => steps.flatMap((step) => ["--", ...step]);
@@ -115,6 +124,18 @@ describe("tools/verify-steps.mjs runs every step and reports each", () => {
       `verify-steps: STOPPED by ${signal} during \`b\`: 2 step(s) did not run, so this report is not the whole gate.`,
     ]);
     expect(h.listening()).toBe(0);
+  });
+
+  // Review 408-R1-1: a shell that stays the runner's parent can be ended alone; the runner must not go on without it.
+  it("stops as on SIGTERM when the process that started it ends: no later step starts", async () => {
+    const h = harness({ b: 143 });
+    const exec = h.deps.exec;
+    const deps = { ...h.deps, exec: async (step: string[]) => (step[0] === "b" && h.parentGone(4242), exec(step)) };
+    expect(await run(argvOf(["a"], ["b"], ["c"]), deps)).toBe(143);
+    expect(h.execs).toEqual([["a"], ["b"]]);
+    expect(h.logs).toContain("verify-steps: the process that started this run (pid 4242) has ended; stopping as on SIGTERM.");
+    expect(h.logs).toContain("verify-steps:   not run  c (the run was stopped by SIGTERM)");
+    expect(h.watching()).toBe(0);
   });
 
   it("a stopped run exits with the signal's status even when the running step ended 0", async () => {
@@ -257,7 +278,10 @@ describe("tools/verify-steps.mjs runs every step and reports each", () => {
     // command, so a signal to it reaches the runner; it stays the parent of an `&&` list, and a signal then ends the
     // shell alone and the runner starts every remaining step. Each `pnpm <step>` here is a stand-in that records its
     // step; the first one then waits to be signalled, and ends by itself after 5 s so a runner left alone goes on.
-    it("as `sh -c` runs the script, a SIGTERM to the shell reaches the runner: no later step starts and the run exits 143", async () => {
+    it.each([
+      ["the script as it is", ""],
+      ["the script as the last link of a list, where every shell stays the runner's parent", "true && "],
+    ])("as `sh -c` runs %s, a SIGTERM to the shell stops the run: no later step starts", async (_label, before) => {
       const dir = mkdtempSync(join(tmpdir(), "harvey-verify-steps-"));
       scratch.push(dir);
       const standIn = [
@@ -270,16 +294,18 @@ describe("tools/verify-steps.mjs runs every step and reports each", () => {
       chmodSync(join(dir, "pnpm"), 0o755);
       const markers = join(dir, "markers");
       mkdirSync(markers);
-      const child = spawn("sh", ["-c", SCRIPTS["verify:steps"]!], { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "pipe"], env: { PATH: `${dir}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`, HOME: process.env.HOME ?? "", HARVEY_TEST_MARKERS: markers } });
+      const child = spawn("sh", ["-c", `${before}${SCRIPTS["verify:steps"]!}`], { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "pipe"], env: { PATH: `${dir}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`, HOME: process.env.HOME ?? "", HARVEY_TEST_MARKERS: markers } });
       let stderr = "";
       child.stderr.on("data", (chunk: Buffer) => void (stderr += chunk.toString()));
+      // The pipe closes when the runner has ended too, whether or not the shell was still its parent.
       const closed = new Promise<{ code: number | null; signal: string | null }>((done) => child.on("close", (code, signal) => done({ code, signal })));
       let ended = false;
       void closed.then(() => void (ended = true));
       while (!ended && !existsSync(join(markers, "typecheck-measured"))) await new Promise((done) => setTimeout(done, 20));
       expect(ended, stderr).toBe(false);
       child.kill("SIGTERM");
-      expect(await closed, stderr).toEqual({ code: 143, signal: null });
+      // 143 from the runner where the shell had replaced itself with it; the shell's own end by the signal where it had not.
+      expect([{ code: 143, signal: null }, { code: null, signal: "SIGTERM" }], stderr).toContainEqual(await closed);
       expect(STEPS.filter((step) => existsSync(join(markers, step.replace(":", "-"))))).toEqual(["typecheck:measured"]);
       expect(stderr).toContain("verify-steps: STOPPED by SIGTERM during `pnpm typecheck:measured`: 8 step(s) did not run");
     });

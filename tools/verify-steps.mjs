@@ -23,21 +23,25 @@
 // renamed step fails the gate instead of quietly dropping the rule.
 //
 // A SIGNAL STOPS THE RUN. SIGINT or SIGTERM is passed to the running step, and no later step starts;
-// the report lists each of them as not run, with the signal. For the signal to arrive, the package.json
-// script is this one command and nothing else: pnpm starts a script as `sh -c "<script>"`, and the shell
-// replaces itself with a single command but stays the parent of an `&&` list, where a SIGTERM to pnpm or
-// to verify-guard ends the shell and leaves the runner to start every remaining step with no parent
-// (review 408-R1-1). So the notice that used to stand before `&&` is the first step.
+// the report lists each of them as not run, with the signal. Review 408-R1-1: pnpm starts a script as
+// `sh -c "<script>"`, and a SIGTERM to pnpm or to verify-guard can end that shell alone, leaving the
+// runner to start every remaining step with no parent. Two things stop that. The package.json script
+// is this one command and nothing else (the notice that stood before `&&` is the first step), because
+// macOS's sh replaces itself with a single command, so the signal is the runner's. And because Debian's
+// sh does not (MEASURED 2026-12-27, hosted run 52038573018), and stays the parent of an `&&` list
+// everywhere, the runner also watches for its parent to end, and then stops as on SIGTERM.
 //
 // EXIT STATUS. 0 when every step passed; the first failed step's own status otherwise, which is what
 // the `&&` chain returned; 128 + the signal's number when stopped; 2 for a command line it refuses.
 import { spawn } from "node:child_process";
 import os from "node:os";
+import { clearInterval, setInterval } from "node:timers";
 import { isCliEntryPoint } from "../src/cli-entry-point.ts";
 
 const NAME = "verify-steps";
 const STOP_SIGNALS = ["SIGINT", "SIGTERM"];
 const NEEDS = "--needs=";
+const PARENT_POLL_MS = 250;
 const USAGE = `usage: node tools/${NAME}.mjs [--needs=<step>=<step>[,<step>...] ...] -- <step> [args...] [-- <step> [args...] ...]`;
 
 /**
@@ -73,6 +77,17 @@ function plan(argv) {
   return { steps, needs };
 }
 
+/** Call `onGone` once, when the process that started this one has ended (the parent id changes); returns how to stop watching. */
+function watchParent(onGone) {
+  const started = process.ppid;
+  const timer = setInterval(() => {
+    if (process.ppid === started) return;
+    clearInterval(timer);
+    onGone(started);
+  }, PARENT_POLL_MS);
+  return () => clearInterval(timer);
+}
+
 function runStep(step) {
   return new Promise((done) => {
     const child = spawn(step[0], step.slice(1), { stdio: "inherit" });
@@ -93,7 +108,8 @@ function runStep(step) {
 /**
  * Run the steps of `argv` in order and resolve to the exit status. Every effect is injected, so the
  * tests run no child: `exec` runs one step and resolves to its status, `signals` is where the stop
- * signals are listened for, `now` is the clock the step times are read from.
+ * signals are listened for, `now` is the clock the step times are read from, `parent` watches for the
+ * starting process to end and `stopSelf` is what the runner then does.
  */
 export async function run(
   argv,
@@ -102,6 +118,8 @@ export async function run(
     log = (line) => process.stderr.write(`${line}\n`),
     signals = process,
     now = Date.now,
+    parent = watchParent,
+    stopSelf = () => process.kill(process.pid, "SIGTERM"),
   } = {},
 ) {
   const { steps, needs, error } = plan(argv);
@@ -113,6 +131,10 @@ export async function run(
   const onSignal = (signal) => () => void (stopped ??= signal);
   const listeners = STOP_SIGNALS.map((signal) => [signal, onSignal(signal)]);
   for (const [signal, listener] of listeners) signals.on(signal, listener);
+  const unwatch = parent((pid) => {
+    log(`${NAME}: the process that started this run (pid ${pid}) has ended; stopping as on SIGTERM.`);
+    stopSelf();
+  });
 
   const rows = [];
   try {
@@ -137,6 +159,7 @@ export async function run(
       log(`${at}: ${rows.at(-1).state} (${rows.at(-1).detail})`);
     }
   } finally {
+    unwatch();
     for (const [signal, listener] of listeners) signals.off(signal, listener);
   }
 
