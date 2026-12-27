@@ -773,7 +773,7 @@ function valueEnd(word: string, a: number, b: number): { end: number; close: str
     }
     const closes = mark === outer.mark ? outer : mark === nested?.mark ? nested : undefined;
     if (closes === undefined) {
-      if (nested === undefined && (past || /[\s=:({[,"']/.test(word[i - 1]!))) nested = { mark, at: i };
+      if (nested === undefined && (past || i + mark.length === a || /[\s=:({[,"']/.test(word[i - 1]!))) nested = { mark, at: i };
     } else {
       const kept = closes.at < a;
       if (past && kept && separates(closes, i + mark.length)) return { end: i, close };
@@ -805,7 +805,8 @@ function applySpans(word: string, start: number, spans: readonly [number, number
     const url = urls.find(([u, v]) => u <= lo && lo < v);
     const value = url !== undefined && hi < url[1] ? { end: hi, close: "" } : valueEnd(word, lo, hi);
     const tail = word.slice(hi, value.end);
-    const runsOn = tail !== value.close && !/^(?:\\+[nrt])+$/.test(tail); // a closing mark, or `\n` written at the end of a text
+    const closing = /^\\*["']$/.test(tail) && word[lo - 1] === tail.at(-1); // of a quoted text read here with its `\"` as written
+    const runsOn = tail !== value.close && !closing && !/^(?:\\+[nrt])+$/.test(tail); // a closing mark, or `\n` written at the end of a text
     if (lo === 1 && lead > 0 && (PURE_REFERENCE.test(word.slice(1, lead)) || redactSecrets(word) !== word)) return;
     if (lo > 1 && lo <= lead) {
       // Read again as a script, `-pab\"c d\"` would end at the blank.
