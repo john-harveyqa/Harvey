@@ -2284,6 +2284,52 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     expect(gitHistoryInput(target)).toMatchObject({ state: "refused" });
   });
 
+  it("reads a repository whose link is absolute, stays inside the folder and passes a name that only begins like /proc", () => {
+    const { root, outer } = outerRepository();
+    const target = packedCopy(root, outer, "proc-like");
+    const pack = join(target, ".git", "objects", "pack");
+    mkdirSync(join(target, "proc", "dev"), { recursive: true });
+    renameSync(pack, join(target, "proc", "dev", "pack"));
+    symlinkSync(join(target, "proc", "dev", "pack"), pack);
+    expect(runClientGit(target, LOG).trim().split("\n")).toHaveLength(2);
+  });
+
+  // GitLab #3829: the link leads to a decoy inside the target from the folder Harvey was started from, and into the other
+  // repository from the audited folder, where git runs. `above` is the target's path below the folder Harvey starts from.
+  const STARTS: Record<string, { start: (root: string, target: string) => string; above: string }> = {
+    "a folder inside the target": { start: (_root, target) => join(target, "a"), above: "" },
+    "the folder holding the target": { start: (root) => join(root, "x"), above: "tgt/" },
+    "a folder further above": { start: (root) => root, above: "x/tgt/" },
+  };
+  const DECOY_ROWS = Object.entries(STARTS).flatMap(([start, where]) => Object.entries({ ...PROC_LINKS, "the pack folder, through a link in the working tree,": ["objects/pack"] }).map(([name, links]) => [name, start, where, links] as const));
+  it.skipIf(process.platform !== "linux").each(DECOY_ROWS)("%s linked through /proc/self/cwd to a decoy, Harvey started from %s: refused, though plain git reads the other repository", (name, _start, { start, above }, links) => {
+    const { root, outer } = outerRepository();
+    mkdirSync(join(root, "x"));
+    const target = packedCopy(root, outer, join("x", "tgt"));
+    setup(outer, "pack-refs", "--all");
+    setup(target, "pack-refs", "--all");
+    mkdirSync(join(target, "a"));
+    const from = start(root, target);
+    cpSync(join(target, ".git"), join(from, `${above}decoy`), { recursive: true });
+    mkdirSync(join(target, above), { recursive: true });
+    symlinkSync(join(outer, ".git"), join(target, `${above}decoy`));
+    for (const link of links) {
+      const via = `/proc/self/cwd/${above}decoy/${link}`;
+      rmSync(join(target, ".git", link), { recursive: true, force: true });
+      if (name.includes("working tree")) symlinkSync(via, join(target, "hop"));
+      symlinkSync(name.includes("working tree") ? "../../hop" : via, join(target, ".git", link));
+    }
+    expect(setup(target, ...LOG)).toContain("theirs: generated");
+    const cwd = process.cwd();
+    try {
+      process.chdir(from);
+      expect(existsSync(join(target, ".git", links[0]!))).toBe(true);
+      expect(() => runClientGit(target, LOG)).toThrow(/^client-git: the audited folder's git directory was not read to its end/);
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
   it.skipIf(process.platform === "darwin")("reads a repository whose own names are not UTF-8, and does not clone one through a decoded path", () => {
     const { root, outer } = outerRepository();
     const dir = packedCopy(root, outer, "own-bytes");
