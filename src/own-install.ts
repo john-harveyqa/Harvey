@@ -8,7 +8,9 @@
 //     npm still runs `prepare` for a git, linked-folder or workspace package, and reads a git dependency's own settings
 //     file. What keeps those out is an assertion in src/installed-lockfiles.test.ts: every package the lockfiles of
 //     the installed directories resolve is a registry tarball over https with an integrity value, and none is a link, a
-//     workspace member or a git source. A fixture that needs a binary fetched does so in a named step of its own.
+//     workspace member or a git source, and none carries `hasShrinkwrap` (395-S2-1: for such a package npm installs
+//     what the shrinkwrap inside its tarball names, from any source). A fixture that needs a binary fetched does so
+//     in a named step of its own.
 //     The protection is for the install step only: what the installed packages do when a later step runs them is
 //     outside it.
 //   - a throwaway HOME: a new directory under the temporary folder, removed by `remove()`. npm's user settings file,
