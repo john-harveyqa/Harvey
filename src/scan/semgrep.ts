@@ -3114,7 +3114,9 @@ export function semgrepPinnedRuleExclusionFindings(exclusions: readonly SemgrepP
 const familyExaminedOutput = (family: SemgrepFamilyAssessmentReceipt, monolithicScanned: number | undefined): boolean => {
   if (family.loadedRuleIds.length === 0) return false;
   if (monolithicScanned !== undefined && family.verification === "single") return monolithicScanned > 0;
-  return (family.attempts ?? []).some((attempt) => attempt.scanned.length > 0 || attempt.resultCount > 0 || attempt.errors.length > 0 || attempt.skipped.length > 0 || attempt.skippedRules.length > 0);
+  // GitLab#3769: only a scanned path shows the command read a file. A file Semgrep passed over for its size is named as
+  // skipped by a command that scanned nothing, and is no evidence that the family ran.
+  return (family.attempts ?? []).some((attempt) => attempt.scanned.length > 0);
 };
 
 /** Surface every family that did not produce an examined execution receipt. */

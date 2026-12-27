@@ -2993,16 +2993,18 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       const sized = (tree: readonly string[], big: readonly string[], found: readonly (readonly [string, number])[], extra: readonly (readonly [string, string])[] = []) => ({ rules }: Command): Reply => {
         const languages = LANGUAGES.filter((_language, index) => rules.includes(`fixture-${index}`));
         const scanned = tree.filter((path) => !big.includes(path) && languages.some((language) => READS[language]!(path)));
-        return { results: found, scanned, skipped: [...big.map((path) => [path, "exceeded_size_limit"] as const), ...(scanned.length === 0 ? extra : [])] };
+        return { results: found.filter(([path]) => scanned.includes(path)), scanned, skipped: [...big.map((path) => [path, "exceeded_size_limit"] as const), ...(scanned.length === 0 ? extra : [])] };
       };
       const family = (run: { executionPlan?: ReturnType<typeof runSemgrep>["executionPlan"] }, language: string) => run.executionPlan!.families.find((row) => row.sourceId === CACHE_REGISTRY_PACKS[LANGUAGES.indexOf(language)])!;
-      const both = async (tree: readonly string[], big: readonly string[], found: readonly (readonly [string, number])[], extra: readonly (readonly [string, string])[] = []) => {
+      const both = async (tree: readonly string[], big: readonly string[], found: readonly (readonly [string, number])[], extra: readonly (readonly [string, string])[] = [], prepare: (registry: string[]) => void = () => {}) => {
         const shared = inTarget((target) => write(target, tree), (target, registry) => {
+          prepare(registry);
           answer(target, sized(tree, big, found, extra));
           const run = runSemgrep(target, registry);
           return { run, passedOver: run.failure ? undefined : semgrepErrorFinding(target, run.result)[0] };
         });
         const partitioned = await inTarget((target) => write(target, tree), async (target, registry, dir) => {
+          prepare(registry);
           answer(target, sized(tree, big, found, extra));
           const run = await runSemgrepPartitioned(target, registry, partitionedOptions(dir));
           return { run, passedOver: run.failure ? undefined : semgrepErrorFinding(target, run.result)[0] };
@@ -3080,6 +3082,43 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
         expect(shared.run.failure).toMatch(/Semgrep reported examined output without scanned-path evidence$/);
         expect(partitioned.run.result).toEqual({});
         expect(partitioned.run.failure).toMatch(/^partitioned Semgrep did not complete: .*Semgrep reported examined output without scanned-path evidence$/);
+      });
+
+      // The real `p/typescript` pack names its languages `js` and `ts`, which Harvey's language table does not resolve, so the
+      // family has no candidate list and its size-skip rows stay in its reply. A skip row is not a scanned file: the family's
+      // row must say it was not assessed, never that it ran.
+      describe("a family whose language selection Harvey's table does not resolve", () => {
+        const asRealPack = (registry: string[]): void => writeFileSync(registry[0]!, "rules:\n  - id: fixture-0\n    message: m\n    severity: WARNING\n    languages: [js, ts]\n    pattern: eval($X)\n");
+        const row = (run: ReturnType<typeof runSemgrep>): Finding => {
+          const rows = semgrepApplicabilityFindings(run.executionPlan!, run.monolithicScanned).filter((finding) => finding.id.startsWith("SEM-APPLICABILITY-UNRESOLVED-REGISTRY-0-P-TYPESCRIPT-"));
+          expect(rows).toHaveLength(1);
+          return rows[0]!;
+        };
+
+        it.each([
+          ["an image beside a Python file", ["app/main.py", "logo.png"], ["logo.png"]],
+          ["its only TypeScript file", ["app/main.py", "src/big.ts"], ["src/big.ts"]],
+          ["every file of the tree", ["app/main.py", "src/big.ts", "src/view.tsx"], ["app/main.py", "src/big.ts", "src/view.tsx"]],
+        ])("reads not assessed when its command scanned nothing and named %s as oversized, in both runs", async (_label, tree, big) => {
+          for (const { run } of await both(tree, big, [["app/main.py", 2]], [], asRealPack)) {
+            expect(run.failure).toBeUndefined();
+            const family = run.executionPlan!.families.find((candidate) => candidate.id === "registry-0-p-typescript")!;
+            expect(family).toMatchObject({ status: "not-assessed", applicability: { status: "not-assessed", evidence: "selection-semantics-unresolved" } });
+            expect(family.applicabilityPopulation.resolution).toBe("unresolved");
+            expect(family.attempts!.map((attempt) => attempt.scanned.length)).toEqual(family.attempts!.map(() => 0));
+            expect(row(run)).toMatchObject({ coverageClass: "core-not-run", title: "Semgrep family registry-0-p-typescript applicability was not assessed" });
+          }
+        });
+
+        it("still reads as a method note when its command scanned a file, with or without an oversized one, in both runs", async () => {
+          for (const big of [[], ["logo.png"]]) {
+            for (const { run } of await both(["app/main.py", "src/a.ts", ...big], big, [["app/main.py", 2]], [], asRealPack)) {
+              expect(run.failure).toBeUndefined();
+              expect(row(run).coverageClass).toBe("method-limit");
+              expect(row(run).title).toMatch(/^Semgrep family registry-0-p-typescript ran; /);
+            }
+          }
+        });
       });
 
       // The oversized file is a candidate of the family, so its skip row stays in the reply beside the error.
