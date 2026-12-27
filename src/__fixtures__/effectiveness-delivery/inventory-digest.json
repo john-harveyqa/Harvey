@@ -1,6 +1,6 @@
 {
- "sha256": "680af86ad482c912ebaf2dc980d49376484a722db7ea6b3e8f72cf0efbc48d68",
- "registryProjectionSha256": "14b8fbe5539f9d960addd9df2dac226e329c2df09078a039b9cf9cce05a1f5cd",
- "seal": "b01a7043ffd3fc25864e0cabd7c45d3cdf0c4b4a046a8eabe6c8f705be7934c0",
- "movedBy": "GitLab#3740 (branch claude/sweep-3740-odd-names-keep-results): MEASURED 2026-12-26 by a diff of `detector-census --effectiveness-json` with main ac66431e's detector and registry sources and with this branch's. One implementation added: adapter:semgrep-runtime gains src/scan/semgrep.ts#semgrepUndecodableNameFinding (the SEM-SCOPE-02 disclosure), implementations 20 to 21 and route ids 26 to 27. With it one call, one consumer and one coverage-disclosure route are added (calls 295 to 296, consumers and routes 287 to 288), and that call id joins the call lists of 3 venues and of the family coverage rows that already listed the registry's calls. No family, exemption or corpus id moved."
+ "sha256": "5598dc1cbfcd8c540f4ce93f646e4ed18b3a011e18894e1685131fad5bc74499",
+ "registryProjectionSha256": "9ccdc65026f49c45b05f70a37c0a9187ea50301b4aca2d692e778e96c92bc540",
+ "seal": "cb6f242d37f97fe4a8b494c9894ad8ec48ecc33b021899325e68ede9fb9edb60",
+ "movedBy": "GitLab#3740 (branch claude/sweep-3740-odd-names-keep-results), re-pinned 2026-12-27 by `detector-census --write-effectiveness-pin` on this branch with main b83d9201 merged in, which carries the GitLab#2355 move (the Semgrep phase registers unverified-session.ts supabaseSessionReads). On top of main's pin this branch adds one implementation: adapter:semgrep-runtime gains src/scan/semgrep.ts#semgrepUndecodableNameFinding (the SEM-SCOPE-02 disclosure), and with it one call, one consumer and one coverage-disclosure route; that call id joins the call lists of 3 venues and of the family coverage rows that already listed the registry's calls. No family, exemption or corpus id moved. That row-level diff was MEASURED 2026-12-26 by a diff of `detector-census --effectiveness-json` with main ac66431e's sources and with this branch's; the totals after the merge were not counted again."
 }

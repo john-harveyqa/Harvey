@@ -212,6 +212,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/local-verify.ts#capture": HARVEY_REPO,
   "src/local-verify.ts#run": HARVEY_REPO,
   "src/probe-exec.ts#executeChild.<callback:Promise:0>": "run-audit's probe runner: every ctx.exec call starts pnpm with a Harvey script (checked below)",
+  "src/prepush.ts#runCommand": "pnpm prepush: Harvey's own gate tests, effectiveness digest, census, knip and git, over its own checkout, never a client's tree (GitLab #3779)",
   "src/process-group-cpu.ts#processGroupCpuMs.<callback:Promise:0>": "the system ps",
   "src/cli/signal-guard-test-support.ts#readOwnTable": "test support: a fixed /bin/ps read of the process table for the signal guard, no client data in argv (GitLab#2604)",
   "src/cli/process-start-test-support.ts#startOf": "test support: a fixed /bin/ps read of one process a test started, no client data in argv (GitLab#2604)",
@@ -529,6 +530,7 @@ const TOOLS_NOT_CLIENT_CODE: Record<string, { calls: number; reason: string }> =
   "tools/issue-reference-census.mjs#git": { calls: 1, reason: HARVEY_REPO },
   "tools/local-yield.mjs#glabOnce": { calls: 1, reason: FORGE },
   "tools/local-yield.mjs#runChild": { calls: 1, reason: "the command the operator or package.json hands the yield wrapper: Harvey's own test and verify steps" },
+  "tools/verify-steps.mjs#runStep": { calls: 1, reason: "each step package.json's verify:steps hands the runner on its own command line: Harvey's own verify steps, in Harvey's own repository" },
   "tools/memory-apply-patch-guard.mjs#memoryAt": { calls: 2, reason: HARVEY_REPO },
   "tools/memory-apply-patch-guard.mjs#isBranchLocalRenumber": { calls: 1, reason: HARVEY_REPO },
   "tools/mutation-workspace-acceptance.mjs#run": { calls: 1, reason: "Harvey's own mutation-scan CLI on a fixture this script writes" },
@@ -553,6 +555,7 @@ const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string
   "tools/funes-memory.ts#requireFunesVersion": { program: "its executable parameter", callers: { name: "requireFunesVersion", index: 1, programs: ["executable"] } },
   "tools/funes-memory.ts#runFunes": { program: "funesExecutable(): the operator's FUNES_BIN, else funes on PATH" },
   "tools/local-yield.mjs#runChild": { program: "the command after `--` on the yield wrapper's own command line, through its injected exec", callers: { name: "exec", index: 0, programs: ["command", '["taskpolicy", "-b", ...command]'] } },
+  "tools/verify-steps.mjs#runStep": { program: "the first word of each step after a `--` on the runner's own command line, through its injected exec", callers: { name: "exec", index: 0, programs: ["step"] } },
   "tools/sample-app-proof.mjs#proveSampleApp.step": { program: "its command parameter: npm, or the running node for the route load", callers: { name: "step", index: 1, programs: ['"npm"', "process.execPath"] } },
   "tools/sample-neutral-root.mjs#sh": { program: "its command parameter", callers: { name: "sh", index: 0, programs: ['"docker"', '"git"', '"tar"'] } },
   "tools/report-pdf-acceptance.mjs#run": { program: "its command parameter", callers: { name: "run", index: 0, programs: ["process.execPath", "python"] } },
@@ -563,6 +566,7 @@ const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string
 
 /** Files classified whole: every line of a shell script can start a program, and the tracer wraps child_process. */
 const TOOLS_FILES: Record<string, string> = {
+  "tools/git-hooks/pre-push": "git reads of the checkout being pushed, then `pnpm prepush` over Harvey's own tree (GitLab #3779): never client code",
   "tools/harvey-tsx": "Harvey's guarded launcher: execs Harvey's own tsx on a Harvey script, after refusing unsafe debug settings",
   "tools/typecheck-parts.sh": "tsc over Harvey's own tsconfig parts",
   "tools/quick-scan-after-verify-repro.sh": "pnpm verify:changed and a vitest run, in Harvey's own repository",

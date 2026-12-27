@@ -10,6 +10,8 @@ import { observePackageManager } from "./corpus-package-manager.js";
 import { runCorpusScanner } from "./corpus-scanner-runner.js";
 import type { PackageManager } from "./package-manager.js";
 
+const meta = { client: "Install evidence", subtitle: "#2047", date: "2026-09-12", commit: "control", auditor: "Harvey", confidential: true, overallHealth: 5, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "Preparation failure", scope: "quality control", methodology: "Quality scan", outOfScope: "Other modules" };
+
 describe("target-declared npm selection reaches dependency preparation (#2047)", () => {
   const dirs: string[] = [];
   // GitLab #2449: these cases run stand-in managers from folders the client-code sandbox does not open, so they pin the
@@ -36,6 +38,8 @@ describe("target-declared npm selection reaches dependency preparation (#2047)",
 const fs = require("node:fs");
 fs.appendFileSync("invocations.jsonl", JSON.stringify({version:${JSON.stringify(version)}, argv:process.argv, env:process.env}) + "\n");
 if (process.argv.includes("--version")) { console.log(${JSON.stringify(version)}); process.exit(0); }
+if (fs.existsSync("install-fail")) { console.log("ERR_INSTALL_3814 at " + process.cwd()); process.exit(42); }
+if (fs.existsSync("install-rewrites-manager")) fs.appendFileSync(__filename, "\n");
 fs.mkdirSync("node_modules", {recursive:true});
 `);
     }
@@ -136,8 +140,28 @@ process.argv = [process.execPath, entry, ...process.argv.slice(3)]; require(entr
     expect(result.installation?.stages.at(-1)).toMatchObject({ stage: "version-probe", outcome: "failed", exitCode: 43, reason: expect.stringContaining("ERR_DECLARED_NPM_SETUP") });
     const scan = await runCorpusScanner({ repoRoot: process.cwd(), targetDir: f.targetDir, targetConfig: "declared npm failure", script: "quality-scan", scanner: "quality-scan", scriptArgs: [f.targetDir], dependencyPreparation: result });
     expect(scan.findings).toContainEqual(expect.objectContaining({ id: "M5-98", evidence: expect.stringContaining("ERR_DECLARED_NPM_SETUP") }));
-    const meta = { client: "Install evidence", subtitle: "#2047", date: "2026-09-12", commit: "control", auditor: "Harvey", confidential: true, overallHealth: 5, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "Preparation failure", scope: "quality control", methodology: "Quality scan", outOfScope: "Other modules" };
-    expect(buildHtml({ meta, findings: scan.findings })).toContain("ERR_DECLARED_NPM_SETUP");
+    const html = buildHtml({ meta, findings: scan.findings });
+    expect(html).toContain("ERR_DECLARED_NPM_SETUP");
+    expect(html).toContain("npm@8.8.8 (executable [machine path withheld]");
+    expect(html).toContain("npm (selected identity unobserved, command [machine path withheld]");
+    expect(html).not.toContain(f.root);
+    expect(html).not.toContain(realpathSync(f.root));
+  });
+
+  // GitLab #3814: the report withholds machine paths, so a row has to name the manager apart from them.
+  it.each([
+    { control: "install-fail", row: "failed, exit 42: npm@9.9.9 (executable [machine path withheld]" },
+    { control: "install-rewrites-manager", row: "identity changed after version-probe (npm@9.9.9, executable [machine path withheld]" },
+  ])("names the manager and version in client HTML when $control rejects the install", async ({ control, row }) => {
+    const f = fixture();
+    writeFileSync(join(f.targetDir, control), "yes");
+    const result = await prepareCorpusDependencies(f);
+    expect(result).toMatchObject({ complete: false, status: "incomplete" });
+    const scan = await runCorpusScanner({ repoRoot: process.cwd(), targetDir: f.targetDir, targetConfig: "failed install", script: "quality-scan", scanner: "quality-scan", scriptArgs: [f.targetDir], dependencyPreparation: result });
+    const html = buildHtml({ meta, findings: scan.findings });
+    expect(html).toContain(row);
+    expect(html).not.toContain(f.root);
+    expect(html).not.toContain(realpathSync(f.root));
   });
 
   it("yields timers while a real manager child is delayed and retains missing, nonzero, and timeout failures", async () => {

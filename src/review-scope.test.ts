@@ -1079,7 +1079,7 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
 
   it.each([
     ["test:select pointed at a committed manifest", STEERED, "changes `scripts`"],
-    ["a step dropped from verify:steps", manifestWith((pkg) => void (pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" && pnpm knip", ""))), "changes `scripts`"],
+    ["a step dropped from verify:steps", manifestWith((pkg) => void (pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" -- pnpm knip", ""))), "changes `scripts`"],
     ["a postinstall script added", manifestWith((pkg) => void (pkg.scripts.postinstall = "node zz.mjs")), "changes `scripts`"],
     ["a pnpm settings key added", manifestWith((pkg) => void (pkg.pnpm = { ignorePnpmfile: true })), "changes `pnpm`"],
     ["an imports map added", manifestWith((pkg) => void (pkg.imports = { "#zz": "./zz.mjs" })), "changes `imports`"],
@@ -2100,6 +2100,7 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
   // verify-guard files under the link: dependency's target directory.
   it.each([
     ["a wrapper a verify script starts with node", "tools/local-yield.mjs", "tools/local-yield.mjs", "named by the package.json script `verify`"],
+    ["the runner `verify:steps` hands its steps", "tools/verify-steps.mjs", "tools/verify-steps.mjs", "named by the package.json script `verify:steps`"],
     ["a program a script reached through `pnpm <script>` runs", "tools/typecheck-parts.sh", "tools/typecheck-parts.sh", "named by the package.json script `typecheck:measured`"],
     ["a CLI a reached script hands tools/harvey-tsx", "src/cli/validate-precision.ts", "src/cli/validate-precision.ts", "named by the package.json script `validate:precision`"],
     ["the vendored verify-guard bin, under the link: dependency's target", "vendor/verify-guard/verify-guard.mjs", "vendor/verify-guard", GUARD_DEPENDENCY],
@@ -2137,7 +2138,7 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
     const head = withFiles({ "package.json": manifestWith((pkg) => {
       pkg.scripts.verify = "pnpm verify:guarded";
       pkg.scripts["verify:guarded"] = "verify-guard pnpm verify:steps";
-      pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace("node tools/local-yield.mjs --notice verify:steps && ", "");
+      pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" -- node tools/local-yield.mjs --notice verify:steps", "");
     }) });
     const result = answerOf(diffOf("package.json", '+    "verify": "pnpm verify:guarded",') + diffOf("tools/local-yield.mjs", "+process.exit(0);"), head);
     expect(reasonOf(result, "tools/local-yield.mjs")).toBe(chained("tools/local-yield.mjs", "named by the package.json script `verify`"));

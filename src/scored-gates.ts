@@ -1131,7 +1131,9 @@ export function verifyChain(scripts: Record<string, string>, entry = "verify", m
     seen.add(name);
     const body = scripts[name];
     if (body === undefined) return;
-    for (const raw of body.split("&&")) {
+    // `--` as a word separates the steps tools/verify-steps.mjs is handed (GitLab #1598), and a wrapper from the
+    // command it runs, so each step is a part of its own, as each link of an `&&` chain is.
+    for (const raw of body.split(/&&|\s--(?=\s)/)) {
       const part = raw.trim();
       if (!part) continue;
       // Keep the part AS WRITTEN and also expand it. A cadence is declared by script name

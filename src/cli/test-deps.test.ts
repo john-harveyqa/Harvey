@@ -673,6 +673,15 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(after).not.toContain("d.test.ts");
   });
 
+  // data.txt ends as the manifest traced it, so only the diff against the base names it.
+  it("a change that puts a file main moved back to the manifest's content still selects its reader (GitLab#3783)", () => {
+    const r = laggingRepo();
+    r.git(["checkout", "-qb", "restore"]);
+    writeFileSync(join(r.root, "data.txt"), "one\n");
+    r.git(["commit", "-qam", "restore data"]);
+    expect(selectOnHead(r)).toContain("  a.test.ts <- data.txt (read at runtime)");
+  });
+
   // 212-S1-1: the base is a revision, never an option, whatever the environment or the flag hands in.
   it("a base that begins with a dash is not read as a git option: the run is FULL", () => {
     const r = laggingRepo();
