@@ -30,6 +30,18 @@ export interface PushTimeGates {
 
 export const PUSH_TIME_GATES_FILE = "ci/gitlab/push-time-gates.json";
 
+/**
+ * The gate files `pnpm prepush` and the pre-push hook run by default (operator choice 2026-12-26,
+ * GitLab #3779): the three that failed in the most hosted runs. A subset of the list in
+ * PUSH_TIME_GATES_FILE, never a second list of gates: src/prepush.test.ts holds each name to that file,
+ * and planChecks fails on one that is not in it.
+ */
+export const FAST_GATE_FILES: readonly string[] = [
+  "src/secret-spawn-guard.test.ts",
+  "src/evidence-source-text.test.ts",
+  "src/recorded-reasons.test.ts",
+];
+
 export function loadPushTimeGates(root: string): PushTimeGates {
   return JSON.parse(readFileSync(join(root, PUSH_TIME_GATES_FILE), "utf8")) as PushTimeGates;
 }

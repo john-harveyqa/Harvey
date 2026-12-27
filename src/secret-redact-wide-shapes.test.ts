@@ -341,7 +341,11 @@ describe("this tree hides and refuses a superset of what main hides and refuses 
     expect(new Set(BODIES).size).toBe(4_000);
     expect(BODIES.filter((body) => mainRedact(body) !== body).length).toBeGreaterThan(800);
     // This tree changes nothing for a body with no invisible character (the redactor pinned here is the base's).
-    expect(BODIES.filter((body) => redactSecrets(body) !== mainRedact(body))).toEqual([]);
+    // GitLab #2100 widens it on purpose for a value assigned to a dotted key that ends in `pwd` (`env.PWD=...`), and for nothing
+    // else; the rows below hold that widening to a superset, and src/secret-redact-dotted-keys.test.ts says what it hides.
+    const widened = BODIES.filter((body) => redactSecrets(body) !== mainRedact(body));
+    expect(widened.filter((body) => !/\.pwd\\*["'\]}]*[^\S\n]*[:=]/i.test(body))).toEqual([]);
+    expect(widened.length).toBeGreaterThan(0);
   });
   it.each([0, 1, 2, 3])("hides at head every character main hides (quarter %i)", (quarter) => {
     const shown = BODIES.slice(quarter * 1_000, (quarter + 1) * 1_000).filter((body) => !shownInside(redactSecrets(body), mainRedact(body)));
@@ -741,7 +745,7 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
   });
   it("anchors every new expression", () => {
     const source = readFileSync(new URL("./secret-redact.ts", import.meta.url), "utf8");
-    const names = ["WIDE_HEAD", "WRAPPER", "TYPE_RUN", "HEREDOC_HEAD", "KEYED_SETTER_HEAD", "POSITIONAL_CALL_HEAD", "WIDE_LONG_FLAG_HEAD", "WIDE_SHORT_FLAG_HEAD"];
+    const names = ["WIDE_HEAD", "WRAPPER", "TYPE_RUN", "HEREDOC_HEAD", "KEYED_SETTER_HEAD", "POSITIONAL_CALL_HEAD", "WIDE_LONG_FLAG_HEAD", "WIDE_SHORT_FLAG_HEAD", "DOTTED_HEAD"];
     for (const name of names) {
       const line = source.split("\n").find((l) => l.startsWith(`const ${name} = `));
       expect(line, name).toBeDefined();

@@ -72,6 +72,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import { clearTimeout, setTimeout } from "node:timers";
 import { isCliEntryPoint } from "../src/cli-entry-point.ts";
+import { isRateLimited, RATE_LIMIT_WAITS_SECONDS, retryOnRateLimitAsync, splitResponse } from "../src/rate-limit-retry.ts";
 
 const PROJECT_ID = "87481294";
 /** Statuses in which a job holds, or is about to take, a runner slot. `created` is resolved per pipeline. */
@@ -102,6 +103,8 @@ const DEFAULT_WAIT_MINUTES = 30;
 const DEFAULT_HEAVY_WAIT_MINUTES = 60;
 const POLL_MS = 60_000;
 const GLAB_TIMEOUT_MS = 20_000;
+/** All HTTP 429 waits of one run together, one full back-off; the wrapper's deadline lowers it (GitLab #3582). */
+const RETRY_BUDGET_SECONDS = RATE_LIMIT_WAITS_SECONDS.reduce((sum, seconds) => sum + seconds, 0);
 /** EX_TEMPFAIL: the gate did not run because the machine was busy, not because anything failed. */
 const REFUSED = 75;
 
@@ -190,19 +193,21 @@ export async function runnerBackedJobs(jobs, isWatched, listRunners, log, answer
   return kept;
 }
 
-/** `glab api <path>` parsed as a JSON array, or the reason it could not be. Exit status only, never output. */
-function glabList(path, expectArray = true) {
+/** One `glab api <path>`. Its output is never printed; an HTTP 429 and its Retry-After are all a failure is read for. */
+function glabOnce(path, expectArray = true) {
   return new Promise((done) => {
     let stdout = "";
+    let stderr = "";
     let child;
     try {
-      child = spawn("glab", ["api", path], { stdio: ["ignore", "pipe", "ignore"] });
+      child = spawn("glab", ["api", path, "--include"], { stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       done({ error: `glab could not start (${error.code ?? "error"})` });
       return;
     }
     const timer = setTimeout(() => child.kill("SIGTERM"), GLAB_TIMEOUT_MS);
     child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", (error) => {
       clearTimeout(timer);
       done({ error: `glab could not start (${error.code ?? "error"})` });
@@ -210,9 +215,10 @@ function glabList(path, expectArray = true) {
     child.on("close", (code, signal) => {
       clearTimeout(timer);
       if (signal) return done({ error: `glab api did not answer within ${GLAB_TIMEOUT_MS / 1000}s` });
-      if (code !== 0) return done({ error: `glab api exited ${code}` });
+      const response = splitResponse(stdout);
+      if (code !== 0) return done({ error: `glab api exited ${code}`, rateLimited: isRateLimited(stderr), retryAfter: response.retryAfter });
       try {
-        const jobs = JSON.parse(stdout);
+        const jobs = JSON.parse(response.body);
         done(Array.isArray(jobs) || !expectArray ? { jobs } : { error: "glab api returned something other than a job list" });
       } catch {
         done({ error: "glab api returned unparseable output" });
@@ -222,10 +228,35 @@ function glabList(path, expectArray = true) {
 }
 
 /**
+ * `once` behind the shared HTTP 429 back-off (GitLab #3582): without it, the first job read of a busy minute let the
+ * gate start beside hosted CI. Every read made through one returned function counts against the same total, and no
+ * wait passes `deadline`; once either is spent a 429 fails at once, so the run fails open as for any other failure.
+ */
+function retryingList(once, { deadline, now, sleep, log }) {
+  const budget = {
+    spentSeconds: 0,
+    get totalSeconds() {
+      return Math.min(RETRY_BUDGET_SECONDS, this.spentSeconds + Math.max(0, (deadline - now()) / 1000));
+    },
+  };
+  const hooks = { budget, sleep, onRetry: (seconds) => log(`local-yield: GitLab answered 429 (rate limit); retrying in ${seconds} s`) };
+  return (path, expectArray) =>
+    retryOnRateLimitAsync(
+      async () => {
+        const read = await once(path, expectArray);
+        if (read.rateLimited) throw new Error(`HTTP 429${read.retryAfter === undefined ? "" : `\nretry-after: ${read.retryAfter}`}`);
+        return read;
+      },
+      path,
+      hooks,
+    ).catch((error) => ({ error: error.message }));
+}
+
+/**
  * The active-job listing across pages: one call per 100 jobs, at most MAX_JOB_PAGES, stopping at the
  * first short page. `truncated` is set when the last page allowed was still full.
  */
-export async function pagedActiveJobs(listPage = glabList, maxPages = MAX_JOB_PAGES) {
+export async function pagedActiveJobs(listPage = glabOnce, maxPages = MAX_JOB_PAGES) {
   const jobs = [];
   for (let page = 1; page <= maxPages; page++) {
     const read = await listPage(`${JOBS_PATH}&page=${page}`);
@@ -242,7 +273,7 @@ export async function pagedActiveJobs(listPage = glabList, maxPages = MAX_JOB_PA
  * an overdue value means "due, pipeline not created yet". The list omits variables, so the kind is read
  * from each candidate's own record (usually none: at most one call per schedule inside the window).
  */
-export async function dueHeavySchedules(at, listAll = glabList, listRecord = glabRecord) {
+export async function dueHeavySchedules(at, listAll = glabOnce, listRecord = glabRecord) {
   const read = await listAll(SCHEDULES_PATH);
   if (read.error) return read;
   const due = [];
@@ -264,14 +295,14 @@ export async function dueHeavySchedules(at, listAll = glabList, listRecord = gla
 }
 
 /** `glab api <path>` parsed as one JSON object, or the reason it could not be. */
-async function glabRecord(path) {
-  const read = await glabList(path, false);
+async function glabRecord(path, list = glabOnce) {
+  const read = await list(path, false);
   return read.error ? read : { value: read.jobs };
 }
 
 /** A pipeline is blocked when it holds an unplayed manual job that may not fail (`ci:ready`). */
-async function glabBlockedPipeline(pipeline) {
-  const read = await glabList(pipelineManualPath(pipeline));
+async function glabBlockedPipeline(pipeline, list = glabOnce) {
+  const read = await list(pipelineManualPath(pipeline));
   return read.error ? read : { blocked: read.jobs.some((job) => job?.status === "manual" && job.allow_failure === false) };
 }
 
@@ -306,12 +337,14 @@ export async function run(
     env = process.env,
     platform = process.platform,
     log = (line) => process.stderr.write(`${line}\n`),
-    listPage = glabList,
-    activeJobs = () => pagedActiveJobs(listPage),
-    heavySchedules = (at) => dueHeavySchedules(at),
-    listRunners = glabList,
+    readGlab = glabOnce,
+    retrySleep = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000)),
+    listPage,
+    activeJobs,
+    heavySchedules,
+    listRunners,
     wallClock = () => Date.now(),
-    blockedPipeline = glabBlockedPipeline,
+    blockedPipeline,
     sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
     now = () => Date.now(),
     pollMs = POLL_MS,
@@ -354,8 +387,14 @@ export async function run(
     const verdicts = new Map();
     const warnedUnreadable = new Set();
     const runnerWarned = new Set();
+    // One reader for the whole run: its HTTP 429 waits are counted once, not once per read.
+    const list = retryingList(readGlab, { deadline: began + budget, now, sleep: retrySleep, log });
+    const readJobs = activeJobs ?? (() => pagedActiveJobs(listPage ?? list));
+    const readSchedules = heavySchedules ?? ((at) => dueHeavySchedules(at, list, (path) => glabRecord(path, list)));
+    const readRunners = listRunners ?? list;
+    const readBlocked = blockedPipeline ?? ((pipeline) => glabBlockedPipeline(pipeline, list));
     for (;;) {
-      const read = await activeJobs();
+      const read = await readJobs();
       if (read.error) {
         log(`local-yield: WARNING: could not read hosted CI jobs (${read.error}); proceeding without waiting for them.`);
         break;
@@ -367,9 +406,9 @@ export async function run(
         );
       }
       const isWatched = waitsForHosted ? hostedHeavy : heavyOnly;
-      const here = await runnerBackedJobs(read.jobs, isWatched, listRunners, log, new Map(), runnerWarned);
-      const busy = (await busyJobs(here, blockedPipeline, log, isWatched, verdicts)).map(describe);
-      const schedules = await heavySchedules(wallClock());
+      const here = await runnerBackedJobs(read.jobs, isWatched, readRunners, log, new Map(), runnerWarned);
+      const busy = (await busyJobs(here, readBlocked, log, isWatched, verdicts)).map(describe);
+      const schedules = await readSchedules(wallClock());
       if (schedules.error) {
         log(`local-yield: WARNING: could not read pipeline schedules (${schedules.error}); not holding for a heavy schedule that is due.`);
       } else {

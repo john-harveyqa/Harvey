@@ -12,7 +12,7 @@ import { admitJourneyTasks, type JourneyAdmittedTask, type JourneyAuthorizationI
 import { renderCapturedStream, spawnBoundedJourneyTask, type BoundedSpawnObservation } from "./journey-run-exec.js";
 import { planJourneyRun } from "./journey-run-plan.js";
 import { executionProfileFor } from "./journey-run-registry.js";
-import { buildHealthRows, classifyTask, flattenPlaywrightReport, parseFrameworkReport, redactJsonReport, reportOutputDirs, reportRepetitionAndRetries, type ParsedTaskReport, type PlaywrightJsonReport } from "./journey-run-report.js";
+import { buildHealthRows, classifyTask, flattenPlaywrightReport, parseFrameworkReport, quotedFromReport, redactJsonReport, reportOutputDirs, reportRepetitionAndRetries, type ParsedTaskReport, type PlaywrightJsonReport } from "./journey-run-report.js";
 import {
   serializeJourneyRunArtifactV1,
   sha256Text,
@@ -28,7 +28,8 @@ import {
 } from "./journey-run-schema.js";
 import type { JourneyInventoryV2 } from "./journey-schema.js";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import { hideQuotedValuesJoined, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import type { TerminalRedactor } from "./terminal-controls.js";
 
 interface JourneyRunOptions {
   inventory: JourneyInventoryV2;
@@ -182,6 +183,8 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
   // GitLab #2495 (461-S2-1's rule): main's redaction (the quoted-value pass off), since the journey report cuts what it
   // returns (`.slice(0, 512)`, `.slice(0, 300)`) and a cut on a redaction that hides more is made at another place.
   const redact = (text: string): string => redactSecretsWithoutQuotedValues(admission.secrets.redact(text));
+  const later = (text: string): string => redactSecrets(admission.secrets.redact(text));
+  const reportRedactor: TerminalRedactor = { redact, read: (text) => redactSecretsWithoutQuotedValues(admission.spelledSecrets.redact(text)), later: [later, (text) => hideQuotedValuesJoined(later(text))] };
   const parsedReports = new Map<string, ParsedTaskReport>();
   const tasks: JourneyRunTaskV1[] = [];
 
@@ -215,12 +218,19 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
             classificationReport = { status: "unreadable", problem: report.problem! };
           } else {
             // The framework wrote the report with raw test stdout/stderr inside; retain it redacted.
-            const redactedReport = redactJsonReport(bytes.toString("utf8"), redact);
-            if (redactedReport !== bytes.toString("utf8")) { bytes = Buffer.from(redactedReport, "utf8"); writeFileSync(path, bytes); }
+            const written = bytes.toString("utf8");
+            const redactedReport = redactJsonReport(written, reportRedactor);
+            if (redactedReport !== written) { bytes = Buffer.from(redactedReport, "utf8"); writeFileSync(path, bytes); }
+            // What is read from it is redacted once and left at the length that gives it: each part a row or a reason quotes
+            // goes through reportRedactor where it is cut.
             const kind = admitted.task.report.kind;
-            const result = kind === "none" ? { ok: false as const, problem: "no report parser is bound for this task" } : parseFrameworkReport(kind, bytes.toString("utf8"), root);
+            const result = kind === "none" ? { ok: false as const, problem: "no report parser is bound for this task" } : parseFrameworkReport(kind, redactJsonReport(written, redact), root);
             if (result.ok) { parsed = result.report; report = { status: "parsed", path, bytes: bytes.length, sha256: sha256Bytes(bytes) }; classificationReport = { status: "parsed", value: parsed }; }
-            else { report = { status: "unreadable", path, bytes: bytes.length, sha256: sha256Bytes(bytes), problem: result.problem }; classificationReport = { status: "unreadable", problem: result.problem }; }
+            else {
+              const problem = quotedFromReport(result.problem, reportRedactor);
+              report = { status: "unreadable", path, bytes: bytes.length, sha256: sha256Bytes(bytes), problem };
+              classificationReport = { status: "unreadable", problem };
+            }
           }
         }
       }
@@ -248,7 +258,7 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
       const classification = classifyTask({
         task: { ...base, execution: null, health: "not-assessed", healthReason: null },
         state: observation.state, exitCode: observation.exitCode, signal: observation.signal, ...(observation.errorCode ? { errorCode: observation.errorCode } : {}),
-        outputText: `${stdoutText}\n${stderrText}`, report: classificationReport, timeoutMs: limits.timeoutMs,
+        outputText: `${stdoutText}\n${stderrText}`, report: classificationReport, timeoutMs: limits.timeoutMs, redact: reportRedactor,
       });
       const execution: JourneyTaskExecution = {
         receipt,
@@ -289,7 +299,7 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
     }
   }
 
-  const rows = buildHealthRows(options.inventory, tasks, parsedReports, redact);
+  const rows = buildHealthRows(options.inventory, tasks, parsedReports, reportRedactor);
   // A parsed report refines the task verdict through per-test binding; the suite rows carry it back.
   for (const task of tasks) {
     if (!parsedReports.has(task.id)) continue;

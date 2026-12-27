@@ -1079,7 +1079,7 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
 
   it.each([
     ["test:select pointed at a committed manifest", STEERED, "changes `scripts`"],
-    ["a step dropped from verify:steps", manifestWith((pkg) => void (pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" && pnpm knip", ""))), "changes `scripts`"],
+    ["a step dropped from verify:steps", manifestWith((pkg) => void (pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" -- pnpm knip", ""))), "changes `scripts`"],
     ["a postinstall script added", manifestWith((pkg) => void (pkg.scripts.postinstall = "node zz.mjs")), "changes `scripts`"],
     ["a pnpm settings key added", manifestWith((pkg) => void (pkg.pnpm = { ignorePnpmfile: true })), "changes `pnpm`"],
     ["an imports map added", manifestWith((pkg) => void (pkg.imports = { "#zz": "./zz.mjs" })), "changes `imports`"],
@@ -2100,6 +2100,7 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
   // verify-guard files under the link: dependency's target directory.
   it.each([
     ["a wrapper a verify script starts with node", "tools/local-yield.mjs", "tools/local-yield.mjs", "named by the package.json script `verify`"],
+    ["the runner `verify:steps` hands its steps", "tools/verify-steps.mjs", "tools/verify-steps.mjs", "named by the package.json script `verify:steps`"],
     ["a program a script reached through `pnpm <script>` runs", "tools/typecheck-parts.sh", "tools/typecheck-parts.sh", "named by the package.json script `typecheck:measured`"],
     ["a CLI a reached script hands tools/harvey-tsx", "src/cli/validate-precision.ts", "src/cli/validate-precision.ts", "named by the package.json script `validate:precision`"],
     ["the vendored verify-guard bin, under the link: dependency's target", "vendor/verify-guard/verify-guard.mjs", "vendor/verify-guard", GUARD_DEPENDENCY],
@@ -2137,7 +2138,7 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
     const head = withFiles({ "package.json": manifestWith((pkg) => {
       pkg.scripts.verify = "pnpm verify:guarded";
       pkg.scripts["verify:guarded"] = "verify-guard pnpm verify:steps";
-      pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace("node tools/local-yield.mjs --notice verify:steps && ", "");
+      pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" -- node tools/local-yield.mjs --notice verify:steps", "");
     }) });
     const result = answerOf(diffOf("package.json", '+    "verify": "pnpm verify:guarded",') + diffOf("tools/local-yield.mjs", "+process.exit(0);"), head);
     expect(reasonOf(result, "tools/local-yield.mjs")).toBe(chained("tools/local-yield.mjs", "named by the package.json script `verify`"));
@@ -2615,20 +2616,20 @@ describe("a local binding of a guard call (GitLab #1934)", () => {
   });
 
   // src/audit-runners.ts names itself a spawn-policy path, so the real file is High by that route whatever this
-  // rule says; the same wrapper, copied from it into a file outside every list, is what the rule has to find. The real
-  // trimOut reaches redactSecrets through redactHeldKeepingNames (GitLab #2433), so that one hop is a stand-in here, named
-  // so that the redactor-declaration rule does not find the file by itself (the real name matches it, GitLab #2466).
-  // GitLab #2502: trimOut is a block that also calls redactHeldKeepingNamesMarked and heldCredentials, each a stand-in too.
-  // GitLab #2495, #2554: trimOut returns hideQuotedValuesThrough(...) of that text, so the binding is found through that call.
+  // rule says; the same wrapper, copied from it into a file outside every list, is what the rule has to find. heldCredentials,
+  // which trimOut calls (GitLab #2502), is a stand-in here, so that the redactor-declaration rule does not find the file by
+  // itself (GitLab #2466). GitLab #2495, #2554, #3614: trimOut hands redactTerminalText its steps, and the last of
+  // them returns hideQuotedValuesThrough(...), so the binding is found through that call.
   it("puts the removal of a trimOut(...) wrapper, copied from audit-runners.ts into a file outside every list, in the security pass", () => {
     const lines = read("src/audit-runners.ts").split("\n");
     const start = lines.findIndex((l) => l.startsWith("const trimOut = "));
-    const definition = lines.slice(start, lines.indexOf("};", start) + 1).join("\n");
-    expect(definition).toContain("redactHeldKeepingNames(");
+    const definition = lines.slice(start, lines.indexOf("});", start) + 1).join("\n");
+    expect(definition).toContain("withMainRedaction(");
+    expect(definition.match(/^const /gm)).toHaveLength(1);
     expect(POLICY.has("src/audit-runners.ts")).toBe(true);
     const path = "src/zz-runners.ts";
-    const hops = "const heldHop = (text: string, _dir: string) => redactSecrets(text, []);\nconst markedHop = (text: string, _dir: string): string | undefined => text;\nconst heldValues = (): string[] => [];\n";
-    const copied = definition.replaceAll("redactHeldKeepingNamesMarked", "markedHop").replaceAll("redactHeldKeepingNames", "heldHop").replaceAll("heldCredentials", "heldValues");
+    const hops = "const heldValues = (): string[] => [];\n";
+    const copied = definition.replaceAll("heldCredentials", "heldValues");
     const source = `import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";\nimport { redactSecrets } from "./secret-redact.js";\n${hops}${copied}\nexport const excerpt = (output: string) => trimOut(output, 400);\n`;
     const diff = diffOf(path, "-export const excerpt = (output: string) => trimOut(output, 400);", "+export const excerpt = (output: string) => output;");
     expect(POLICY.has(path) || INPUTS.rendererModules.has(path)).toBe(false);
@@ -4489,6 +4490,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
   const reviewedTables = (text: string): string[] =>
     [...text.matchAll(TABLE_DECLARATION)].flatMap(([, name, type = ""]) => (name!.startsWith("REVIEWED") ? [name!] : /\b(?:reason|why|runs)\s*:/.test(type) && CHILD_PRIMITIVE.test(text) ? [name!] : []));
   const NOT_AN_EXEMPTION: Record<string, string> = {
+    "src/bare-scanner.test.ts": "REVIEWED excuses named uses of the TypeScript scanner from the check that source comments are read through the parse tree: a parsing check, whose rows approve no quote of source text and no child process, git, psql, scanner, package-manager or Python call",
     "src/gitlab-read-sites.test.ts": "LISTED names the src lines that mention glab or a GitLab REST root and need no retry of their own: a rate-limit availability check; every child process is held by src/secret-spawn-guard.test.ts",
     "src/acceptance-workflow-contract.test.ts": "pins the workflow files; every workflow it pins is High by path (.github/**), and its REVIEWED tables only describe them",
     "src/pnpm-lockfile-readers.test.ts": "REVIEWED excuses named YAML parses from the check that a pnpm lockfile is parsed through the shared document splitter: a parsing check, whose rows approve no quote of source text and no child process, git, psql, scanner, package-manager or Python call",
