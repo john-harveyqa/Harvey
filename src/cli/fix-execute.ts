@@ -233,7 +233,7 @@ for (const { finding, screen } of result.recommendOnly) {
 // GitLab #2492: the documents below carry the commit id the name resolved to, never the name. manifest.baselineCommit itself
 // stays as read: it was compared with meta.commit above.
 const baselineCommit = recordedBaseline(manifest.baselineCommit, executions);
-const handoff = assembleHandoff({ client: manifest.client, baselineCommit, outcomes, notApproved: result.notApproved });
+const handoff = assembleHandoff({ client: manifest.client, baselineCommit, outcomes, notApproved: result.notApproved, targetDir });
 
 // BOTH caps now bind, and the numbers below are MEASURED per run, never asserted. #1464 converted
 // the ingest chain to async — spawn/execFile instead of spawnSync/execFileSync for the git worktree

@@ -35,8 +35,42 @@ const JOB_PATH = /(^|\/)(inngest|jobs|queues|workers)\/|(^|\/)app\/api\/cron\//;
 // The candidate set is derived, not guessed: a file is job-like when it imports a background-job
 // runtime. Naming a directory "tasks" is a hunch; importing `inngest`/`bullmq`/`node-cron` is
 // evidence, and it is the same evidence a human triager would use.
+const JOB_RUNTIME = /^(?:inngest|bullmq|bull|bee-queue|kue|agenda|agenda-rest|bree|node-cron|croner|cron|pg-boss|graphile-worker|quirrel|@upstash\/qstash|@trigger\.dev\/.+)$/;
+// Only which files are parsed: the text test is cheap, and the syntax below decides.
 const JOB_RUNTIME_IMPORT =
   /\b(?:from|require\()\s*["'](inngest|bullmq|bull|bee-queue|kue|agenda|agenda-rest|bree|node-cron|croner|cron|pg-boss|graphile-worker|quirrel|@upstash\/qstash|@trigger\.dev\/[^"']+)["']/;
+
+const isJobRuntime = (node: ts.Node | undefined): boolean => node !== undefined && ts.isStringLiteralLike(node) && JOB_RUNTIME.test(node.text);
+
+// GitLab #3755: a statement the compiler erases brings in no runtime. `import type …`, `export type … from`, and a
+// braced list in which every name is marked `type`, are left out; so are the words inside a comment or a string, which
+// the text test alone took for an import. A plain `import { JobStatus } from "bull"` stays a candidate even where the
+// file uses the name only as a type: a Nest class takes its queue through exactly such an import (the type of a
+// constructor parameter), so its uses do not tell the two apart, and the row says so.
+function importsJobRuntime(path: string, text: string): boolean {
+  if (!JOB_RUNTIME_IMPORT.test(text)) return false;
+  const everyNameIsType = (list: ts.NamedImportsOrExports | undefined): boolean =>
+    list !== undefined && list.elements.length > 0 && list.elements.every((element) => element.isTypeOnly);
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (found) return;
+    if (ts.isImportDeclaration(node) && isJobRuntime(node.moduleSpecifier)) {
+      const clause = node.importClause;
+      const named = clause?.namedBindings && ts.isNamedImports(clause.namedBindings) ? clause.namedBindings : undefined;
+      // `import "bull"` (no clause) was not a candidate before this change either.
+      found = clause !== undefined && !clause.isTypeOnly && !(clause.name === undefined && everyNameIsType(named));
+    } else if (ts.isExportDeclaration(node) && isJobRuntime(node.moduleSpecifier)) {
+      found = !node.isTypeOnly && !everyNameIsType(node.exportClause && ts.isNamedExports(node.exportClause) ? node.exportClause : undefined);
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && isJobRuntime(node.moduleReference.expression)) {
+      found = !node.isTypeOnly;
+    } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require" && isJobRuntime(node.arguments[0])) {
+      found = true;
+    }
+    if (!found) ts.forEachChild(node, visit);
+  };
+  visit(parse(path, text));
+  return found;
+}
 
 // Mirrors the target's D-091 allow convention: a leading or trailing comment on the query's
 // enclosing statement suppresses the finding (tenancy enforced by a wrapper/RPC the AST can't see).
@@ -181,7 +215,7 @@ function jobDirectories(files: SourceInput[]): { matched: Map<string, string[]>;
   for (const f of files) {
     if (!SOURCE_EXT.test(f.path) || leftOutOfQueryScan(f.path)) continue;
     const inScope = JOB_PATH.test(f.path);
-    if (!inScope && !JOB_RUNTIME_IMPORT.test(f.text)) continue;
+    if (!inScope && !importsJobRuntime(f.path, f.text)) continue;
     const bucket = inScope ? matched : unmatched;
     bucket.set(dirOf(f.path), [...(bucket.get(dirOf(f.path)) ?? []), f.path.slice(f.path.lastIndexOf("/") + 1)]);
   }
@@ -210,8 +244,7 @@ function jobPathScopeRow(files: SourceInput[]): Finding[] {
   return [
     {
       id: "M1-JOBPATH-00",
-      // "Files importing", not "job code": the candidate is any file with the import, and a file
-      // that takes only a type from the runtime is counted too (GitLab #3704 census).
+      // "Files importing", not "job code": the candidate is any file with an import the compiler keeps.
       title: `Files importing a background-job runtime outside the scanned job paths: ${unmatchedFiles} file(s) in ${unmatched.size} director${unmatched.size === 1 ? "y" : "ies"}`,
       severity: "Info",
       confidence: "N/A",
@@ -221,7 +254,7 @@ function jobPathScopeRow(files: SourceInput[]): Finding[] {
       coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `The job-tenant-scope check reads only conventional background-job locations (\`inngest/\`, \`jobs/\`, \`queues/\`, \`workers/\`, \`app/api/cron/\`). Matched and assessed: ${matched.size ? dirSummary(matched) : "none"}. NOT assessed — these directories import a background-job runtime but do not match that convention: ${namedDirSummary(unmatched)}.`,
+      evidence: `The job-tenant-scope check reads only conventional background-job locations (\`inngest/\`, \`jobs/\`, \`queues/\`, \`workers/\`, \`app/api/cron/\`). Matched and assessed: ${matched.size ? dirSummary(matched) : "none"}. NOT assessed — these directories import a background-job runtime but do not match that convention: ${namedDirSummary(unmatched)}. A file is listed when it imports or requires such a runtime; an import written \`import type\`, or with every name marked \`type\`, is not counted, and a plain import is counted even where the file uses the name only as a type.`,
       impact:
         "A service-role query with no tenant predicate in one of the unassessed directories reads or writes rows across every tenant, and this check did not look at it. Recorded so that the absence of a JOB-TENANT-SCOPE finding for those files reads as 'not assessed', not 'assessed and clean'.",
       fix: "Review the files in the listed directories by hand for service-role queries with no tenant-scoping predicate, or move them under a conventional job directory (`jobs/`, `queues/`, `workers/`, `inngest/`) so the check reaches them on the next run.",

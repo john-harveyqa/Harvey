@@ -297,11 +297,13 @@ export async function selectPackageManager(
   return stages;
 }
 
-export function describePreparationStages(stages: readonly DependencyPreparationStage[]): string {
+// The manager's name and version stand apart from its paths: the client report withholds every machine path
+// (src/machine-paths.ts), and a row that named the manager only by its entry point lost both (GitLab #3814).
+export function describePreparationStages(manager: PackageManager, stages: readonly DependencyPreparationStage[]): string {
   return stages.map((entry) => {
     const identity = entry.selected
-      ? `${entry.selected.executable}@${entry.selected.version} (launcher ${entry.selected.launcherRealpath})`
-      : `${entry.command[0]} (selected identity unobserved)`;
+      ? `${manager}@${entry.selected.version} (executable ${entry.selected.executable}, launcher ${entry.selected.launcherRealpath})`
+      : `${manager} (selected identity unobserved, command ${entry.command[0]})`;
     return `${entry.stage} ${entry.outcome}, exit ${entry.exitCode ?? "unknown"}${entry.signal ? `, signal ${entry.signal}` : ""}: ${identity}${entry.reason ? `; ${entry.reason}` : ""}`;
   }).join("\n");
 }

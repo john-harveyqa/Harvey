@@ -11,6 +11,7 @@ import type { JourneyRunAuthorizationStateV1, JourneyRunAuthorizationV1, Journey
 import { normalizeOrigin } from "./journey-run-schema.js";
 import { executionProfileFor, OUTPUT_DIR_PLACEHOLDER, REPORT_PATH_PLACEHOLDER } from "./journey-run-registry.js";
 import { isWatchableSecret, SecretRegistry } from "./secret-argv.js";
+import { heldSpellings } from "./terminal-controls.js";
 
 export type JourneyAuthorizationInput =
   | { status: "bound"; value: JourneyRunAuthorizationV1; sha256: string }
@@ -50,6 +51,8 @@ export interface JourneyAdmittedTask {
 interface JourneyAdmissionResult {
   tasks: JourneyAdmittedTask[];
   secrets: SecretRegistry;
+  /** `secrets` and each of its values without its own terminal controls, for reading a text that lost them. */
+  spelledSecrets: SecretRegistry;
   authorization: JourneyRunAuthorizationStateV1;
   environment: { toolchainPath: string[]; passthroughNames: string[]; approvedNames: string[]; harveyNames: string[]; fixedNames: string[] };
 }
@@ -122,6 +125,7 @@ function authorizationState(input: JourneyAuthorizationInput, inventorySha256: s
 
 export function admitJourneyTasks(options: JourneyAdmissionOptions): JourneyAdmissionResult {
   const secrets = new SecretRegistry({ includeShortValues: true });
+  const spelledSecrets = new SecretRegistry({ includeShortValues: true });
   const toolchainRaw = options.authorization.status === "bound" && options.authorization.value.toolchainPath
     ? options.authorization.value.toolchainPath
     : [dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"].join(delimiter);
@@ -145,6 +149,7 @@ export function admitJourneyTasks(options: JourneyAdmissionOptions): JourneyAdmi
       if (value === undefined || value === "" || value.includes("\0")) continue;
       values[name] = value;
       secrets.register(value);
+      spelledSecrets.register(...heldSpellings([value]));
     }
   }
   const passthroughNames = PASSTHROUGH_NAMES.filter((name) => typeof options.environment[name] === "string" && options.environment[name] !== "");
@@ -240,6 +245,7 @@ export function admitJourneyTasks(options: JourneyAdmissionOptions): JourneyAdmi
   return {
     tasks,
     secrets,
+    spelledSecrets,
     authorization,
     environment: { toolchainPath: toolchainDirs, passthroughNames: [...passthroughNames], approvedNames: approvedNames, harveyNames: [...harveyNames].sort(), fixedNames },
   };

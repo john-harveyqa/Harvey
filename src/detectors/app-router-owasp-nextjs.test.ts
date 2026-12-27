@@ -5,11 +5,12 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import ts from "typescript";
+import { describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
-import { appRouterResponseFiles, detectAppRouterFindings, type SourceInput } from "./app-router.js";
+import { appRouterResponseFiles, detectAppRouterFindings, GateResolver, type SourceInput } from "./app-router.js";
 import type { Finding, ReportMeta } from "../findings.js";
 import type { TargetOrm } from "../scan/framework-detect.js";
 
@@ -779,6 +780,462 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
       "a transaction parameter": `await db.$transaction(async (t) => { await t.member.delete({ where: { id } }); });\n  await requireUser();`,
     };
     for (const [name, body] of Object.entries(writes)) expect.soft(authz(write(`import { cookies } from "next/headers";\nexport async function a(id: string, ctx: Ctx) {\n  ${body}\n}`)).length, name).toBe(1);
+  });
+});
+
+// GitLab #2355 (operator decision 2026-12-26 on GitHub PR 324): an action whose only session read
+// comes after its write is judged like one with no caller check.
+describe("a session read made only after the write is no caller check (GitLab #2355)", () => {
+  const NO_CHECK = "writes data with no caller check before it";
+  const LATE = "writes data before its caller check runs";
+  const UNDENIED = "writes data without denying a caller who has no session";
+  const DEL = 'await db.from("posts").delete().eq("id", id);';
+  const PLAIN = (body: string) => [src("app/actions.ts", `"use server";\nimport { sb } from "@/lib/sb";\nimport { requireOrgAccess, gate } from "@acme/authz";\nexport async function w(id: string) {\n  ${body}\n}\n`)];
+  const SAFE = (body: string) => [
+    src("lib/c.ts", 'import { createSafeActionClient } from "next-safe-action";\nexport const c = createSafeActionClient();\n'),
+    src("app/actions.ts", `"use server";\nimport { c } from "@/lib/c";\nimport { sb } from "@/lib/sb";\nimport { requireOrgAccess, gate } from "@acme/authz";\nexport const w = c.inputSchema(S).action(async ({ parsedInput: { id } }) => {\n  ${body}\n});\n`),
+  ];
+  const titles = (files: SourceInput[]) => run(files).filter((f) => f.taxonomy === AUTHZ).map((f) => [f.severity, f.title.replace("Server Action `w` ", "")]);
+  const line = (files: SourceInput[]) => run(files).filter((f) => f.taxonomy === AUTHZ).map((f) => f.location.split(":").at(-1));
+
+  for (const [form, wrap] of [["a plain action", PLAIN], ["a next-safe-action callback", SAFE]] as const) {
+    for (const call of ["getUser", "getClaims"] as const) {
+      const v = call === "getUser" ? "user" : "claims";
+      const READ = `const { data } = await sb.auth.${call}();`;
+      it.each([
+        ["logged", `${DEL}\n  ${READ}\n  console.log("by", data);`],
+        ["handed to a logger outside the scan", `${DEL}\n  ${READ}\n  logger.info(data);`],
+        ["returned", `${DEL}\n  ${READ}\n  return { by: data };`],
+        ["ignored", `${DEL}\n  await sb.auth.${call}();`],
+        ["returned by one field", `await db.from("posts").update({ a: 1 }).eq("id", id);\n  const res = await sb.auth.${call}();\n  return res.data?.${v}?.id;`],
+      ])(`reports the write in ${form} whose later ${call} is %s`, (_name, body) => {
+        expect(titles(wrap(body))).toEqual([["High", NO_CHECK]]);
+      });
+
+      it(`keeps the other answers in ${form} for ${call}`, () => {
+        const deny = `if (!data?.${v}) throw new Error("no");`;
+        expect.soft(titles(wrap(`${READ}\n  ${deny}\n  ${DEL}`)), "denied first").toEqual([]);
+        expect.soft(titles(wrap(`${DEL}\n  ${READ}\n  ${deny}`)), "denied after the write").toEqual([["High", LATE]]);
+        expect.soft(titles(wrap(`${READ}\n  console.log(data);\n  ${DEL}`)), "read first, not denied").toEqual([["High", UNDENIED]]);
+        const audit = wrap(`${DEL}\n  ${READ}\n  await db.from("audit").insert({ actor: data?.${v}?.id });`);
+        expect.soft(titles(audit), "a second write takes the value").toEqual([["High", UNDENIED]]);
+        expect.soft(line(audit), "at the second write").toEqual([String(run(audit)[0] && audit.at(-1)!.text.split("\n").findIndex((l) => l.includes('"audit"')) + 1)]);
+        const late = `${READ}\n  console.log(data);`;
+        expect.soft(titles(wrap(`await requireOrgAccess(id);\n  ${DEL}\n  ${late}`)), "a guard outside the scan first").toEqual([]);
+        expect.soft(titles(wrap(`await gate(requireUser);\n  ${DEL}\n  ${late}`)), "a known guard handed along").toEqual([]);
+        expect.soft(titles(wrap(`const ensure = async () => { await requireUser(); };\n  await gate(ensure);\n  ${DEL}\n  ${late}`)), "a local guard handed along").toEqual([]);
+      });
+    }
+  }
+
+  // 324-S6-1, 324-R6-1: the same action with the read, the write or a helper that denies nobody written another
+  // way. Main reports each with getClaims; a row is [name, body, title].
+  const HELPERS = `
+function checkFlags() { console.log("flags"); }
+function checkDate(x: unknown) { return new Date(String(x)); }
+async function checkStock(id: string) { return (await db.stock.findUnique({ where: { id } })) !== null; }
+function ensureSlug(id: string) { return id.toLowerCase(); }
+async function ensureOrg(id: string) { await requireOrgAccess(id); }
+async function ensureRole(id: string) { if (!id) throw new Error("no"); }
+`;
+  const AFTER = 'import { after } from "next/server";\nimport { revalidateTag } from "next/cache";\n';
+  const withHelpers = (files: SourceInput[]) => files.map((f) => (f.path === "app/actions.ts" ? { ...f, text: f.text.replace("import { sb }", `${AFTER}import { sb }`) + HELPERS } : f));
+  const ANY_REPORT = /no caller check before it|without denying a caller who has no session|no visible auth check/;
+  for (const [form, wrap] of [["a plain action", PLAIN], ["a next-safe-action callback", SAFE]] as const) {
+    for (const call of ["getUser", "getClaims"] as const) {
+      const v = call === "getUser" ? "user" : "claims";
+      const C = `sb.auth.${call}()`;
+      const LOG = `const { data } = await ${C};\n  console.log(data);`;
+      const scan = (body: string) => titles(withHelpers(wrap(body)));
+      const NONE = "mutates data with no visible auth check";
+      it.each([
+        ["chained with then, after the write", `${DEL}\n  await ${C}.then((r) => console.log(r.data));`, NO_CHECK],
+        ["chained with then on a destructured result, not awaited", `${DEL}\n  ${C}.then(({ data }) => track(data));`, NO_CHECK],
+        ["chained with then and bound", `${DEL}\n  const u = await ${C}.then((r) => r.data);\n  console.log(u);`, NO_CHECK],
+        ["chained with then and returned", `${DEL}\n  return ${C}.then((r) => r.data);`, NO_CHECK],
+        ["chained with catch", `${DEL}\n  const r = await ${C}.catch(() => null);\n  console.log(r);`, NO_CHECK],
+        ["chained with then and catch", `${DEL}\n  await ${C}.then((r) => console.log(r.data)).catch(() => null);`, NO_CHECK],
+        ["chained with then, before the write", `await ${C}.then((r) => console.log(r.data));\n  ${DEL}`, UNDENIED],
+        ["chained with then, bound and logged, before the write", `const u = await ${C}.then((r) => r.data);\n  console.log(u);\n  ${DEL}`, UNDENIED],
+        ["chained with catch, before the write", `const r = await ${C}.catch(() => null);\n  console.log(r);\n  ${DEL}`, UNDENIED],
+        ["inside a chained insert's own arguments", `await db.from("posts").insert({ by: (await ${C}).data?.${v}?.id }).select().single();`, UNDENIED],
+        ["in a function never called", `${DEL}\n  const who = async () => { const { data } = await ${C}; return data; };\n  return { ok: true };`, NONE],
+        ["in a function called after the write", `${DEL}\n  const who = async () => { const { data } = await ${C}; return data; };\n  console.log(await who());`, NO_CHECK],
+        ["in a function defined first and called after the write", `const who = async () => { const { data } = await ${C}; return data; };\n  ${DEL}\n  console.log(await who());`, NO_CHECK],
+        ["in a function declaration called after the write", `${DEL}\n  console.log(await who());\n  async function who() { const { data } = await ${C}; return data; }`, NO_CHECK],
+        ["in a logging function called before the write", `const who = async () => { ${LOG} };\n  await who();\n  ${DEL}`, UNDENIED],
+        ["after a local function that writes is called", `const save = async () => { ${DEL} };\n  await save();\n  ${LOG}`, NO_CHECK],
+        ["before a local function that writes is called", `const save = async () => { ${DEL} };\n  ${LOG}\n  await save();`, UNDENIED],
+        ["after a function declaration that writes is called", `async function save() { ${DEL} }\n  await save();\n  ${LOG}`, NO_CHECK],
+        ["beside a helper that only logs", `checkFlags();\n  ${DEL}\n  ${LOG}`, NO_CHECK],
+        ["beside a helper that returns a date", `const d = checkDate(1);\n  ${DEL}\n  ${LOG}\n  console.log(d);`, NO_CHECK],
+        ["beside a helper that reads stock, called after the write", `${DEL}\n  await checkStock(id);\n  ${LOG}`, NO_CHECK],
+        ["beside a helper that lower-cases, called before the write", `const s = ensureSlug(id);\n  ${DEL}\n  ${LOG}\n  console.log(s);`, NO_CHECK],
+        ["first, beside a helper that only logs", `${LOG}\n  checkFlags();\n  ${DEL}`, UNDENIED],
+        ["beside a guard outside the scan called after the write", `${DEL}\n  await requireOrgAccess(id);\n  ${LOG}`, NO_CHECK],
+        ["in a callback chained on the write", `await db.from("posts").delete().eq("id", id).then(async () => { ${LOG} });`, NO_CHECK],
+        ["in an after() callback registered before the write", `after(async () => { const { data } = await ${C}; track(data); });\n  ${DEL}`, NO_CHECK],
+        ["in a function called at once, after the write", `${DEL}\n  await (async () => { ${LOG} })();`, NO_CHECK],
+        ["chained with then whose callback writes", `await ${C}.then(async ({ data }) => { console.log(data); ${DEL} });`, UNDENIED],
+        ["chained with then, its denial caught", `await ${C}.then(({ data }) => { if (!data?.${v}) throw new Error("no"); }).catch(() => null);\n  ${DEL}`, LATE],
+        ["in a function never called, beside a later guard outside the scan", `const who = async () => { ${LOG} };\n  ${DEL}\n  await requireOrgAccess(id);`, NONE],
+        ["beside a known guard handed along after the write", `${DEL}\n  await ${C}.then((r) => console.log(r));\n  await gate(requireUser);`, NO_CHECK],
+        ["beside a write on a client of unknown name", `await store.items.delete({ where: { id } });\n  ${LOG}`, NONE],
+        ["awaited through Promise.all, before a local function that writes", `const save = async () => { ${DEL} };\n  const [{ data }] = await Promise.all([${C}, load(id)]);\n  console.log(data);\n  await save();`, UNDENIED],
+        ["in a function called at once, before the write", `await (async () => { ${LOG} })();\n  ${DEL}`, UNDENIED],
+      ])(`reports the write in ${form} whose ${call} is %s`, (_name, body, title) => {
+        expect(scan(body)).toEqual([["High", title]]);
+      });
+
+      it(`stays silent in ${form} where ${call} or another call may have stopped the caller`, () => {
+        const deny = `if (!data?.${v}) throw new Error("no");`;
+        const READ = `const { data } = await ${C};`;
+        const silent: [string, string][] = [
+          ["denied first, read again after the write", `${READ}\n  ${deny}\n  ${DEL}\n  await ${C}.then((r) => console.log(r));`],
+          ["the write inside a branch on the read", `${READ}\n  if (data?.${v}) { ${DEL} }\n  ${C}.then((r) => console.log(r));`],
+          ["an early return", `${READ}\n  if (!data?.${v}) return;\n  ${DEL}`],
+          ["a local function that denies first", `const must = async () => { ${READ} ${deny} };\n  await must();\n  ${DEL}\n  await ${C}.then((r) => console.log(r));`],
+          ["a local function whose result is denied on", `const who = async () => { ${READ} return data?.${v}; };\n  if (!(await who())) throw new Error("no");\n  ${DEL}`],
+          ["a write in a local function after a denial", `const save = async () => { ${DEL} };\n  ${READ}\n  ${deny}\n  await save();`],
+          ["a local function that denies and then writes", `const save = async () => { ${READ} ${deny} ${DEL} };\n  await save();`],
+          ["a denial in the then callback", `await ${C}.then(({ data }) => { ${deny} });\n  ${DEL}`],
+          ["a denial on what the chain gives", `const u = await ${C}.then((r) => r.data?.${v});\n  if (!u) throw new Error("no");\n  ${DEL}`],
+          ["a denial after a catch", `const { data } = await ${C}.catch(() => ({ data: null }));\n  ${deny}\n  ${DEL}`],
+          ["a catch that denies", `await ${C}.catch(() => { throw new Error("no"); });\n  ${DEL}`],
+          ["the write in the then callback after the denial", `await ${C}.then(async ({ data }) => { ${deny} ${DEL} });`],
+          ["the chain handed to a function outside the scan", `await gate(${C}.then((r) => r.data));\n  ${DEL}`],
+          ["a denial in a function called at once", `await (async () => { ${READ} ${deny} })();\n  ${DEL}`],
+          ["a denial on what a function called at once gives", `const u = await (async () => { ${READ} return data?.${v}; })();\n  if (!u) return;\n  ${DEL}`],
+          ["a function that gives the read, handed along", `await gate(async () => { ${READ} return data; });\n  ${DEL}`],
+          ["a named function that denies, handed along", `const must = async () => { ${READ} ${deny} };\n  await gate(must);\n  ${DEL}`],
+          ["a guard outside the scan before the write", `await requireOrgAccess(id);\n  ${DEL}\n  ${LOG}`],
+          ["a guard outside the scan in a local function", `const g = async () => { await requireOrgAccess(id); };\n  await g();\n  ${DEL}\n  ${LOG}`],
+          ["a guard outside the scan before a local write", `const save = async () => { ${DEL} };\n  await requireOrgAccess(id);\n  await save();\n  ${LOG}`],
+          ["a scanned helper that calls the guard outside the scan", `await ensureOrg(id);\n  ${DEL}\n  ${LOG}`],
+          ["a scanned helper that can deny", `await ensureRole(id);\n  ${DEL}\n  ${LOG}`],
+          ["requireUser handed along", `await gate(requireUser);\n  ${DEL}\n  await ${C}.then((r) => console.log(r));`],
+          ["requireUser handed along, a chained read before the write", `await gate(requireUser);\n  await ${C}.then((r) => console.log(r));\n  ${DEL}`],
+          ["requireUser handed along, the write in a local function", `const save = async () => { ${DEL} };\n  await gate(requireUser);\n  ${LOG}\n  await save();`],
+          ["its error thrown after a catch", `const { data, error } = await ${C}.catch(() => ({ data: null, error: new Error("x") }));\n  if (error) throw error;\n  console.log(data?.${v});\n  ${DEL}`],
+          ["its error thrown before a write in a local function", `const save = async () => { ${DEL} };\n  const { error } = await ${C};\n  if (error) return;\n  await save();`],
+          ["its error thrown in the function that writes", `const save = async () => { const { error } = await ${C}; if (error) throw error; ${DEL} };\n  await save();`],
+          ["its error returned on in the function that writes on a client of unknown name", `const act = async () => { const { error } = await ${C}; if (error) return; await store.items.delete({ where: { id } }); };\n  await act();`],
+          ["its error thrown after a catch, before a purge", `const { error } = await ${C}.catch(() => ({ error: new Error("x") }));\n  if (error) throw error;\n  revalidateTag(id);`],
+          ["its error thrown before a write on a client of unknown name", `const { error } = await ${C};\n  if (error) throw error;\n  await store.items.delete({ where: { id } });`],
+          ["requireUser in a function called at once", `await (async () => { await requireUser(); })();\n  ${DEL}\n  ${LOG}`],
+          ["requireUser with a chained then", `await requireUser().then((u) => console.log(u));\n  ${DEL}`],
+        ];
+        // 324-R7-3: main reports every action whose only caller evidence is a getClaims read, and that stands unless a
+        // denial on the claims is found. An error alone is none: a signed-out caller gets no error from getClaims.
+        const kept = new Set(call === "getUser" ? [] : silent.map(([name]) => name).filter((name) => /^its error|handed along$|handed to a function outside|^a catch that denies/.test(name) && !name.startsWith("requireUser")));
+        for (const [name, body] of silent) {
+          if (kept.has(name)) expect.soft(scan(body).map(([, title]) => title), name).toEqual([expect.stringMatching(/no visible auth check|purges a cache tag the client supplies/)]);
+          else expect.soft(scan(body), name).toEqual([]);
+        }
+        const late: [string, string][] = [
+          ["a denial in a then callback after the write", `${DEL}\n  await ${C}.then(({ data }) => { ${deny} });`],
+          ["a denial in a function called at once, after the write", `${DEL}\n  await (async () => { ${READ} ${deny} })();`],
+          ["a denial after a local write", `const save = async () => { ${DEL} };\n  await save();\n  ${READ}\n  ${deny}`],
+          ["a denial in a then callback, not awaited, before the write", `${C}.then(({ data }) => { ${deny} });\n  ${DEL}`],
+          ["a denial in a function called at once and not awaited, before the write", `void (async () => { ${READ} ${deny} })();\n  ${DEL}`],
+          ["a denial in after()", `after(async () => { ${READ} ${deny} });\n  ${DEL}`],
+        ];
+        for (const [name, body] of late) expect.soft(scan(body), name).toEqual([["High", LATE]]);
+      });
+    }
+
+    it(`reports a getSession read and denied in a function called at once after the write, in ${form}`, () => {
+      const cookie = (files: SourceInput[]) => files.map((f) => (f.path === "app/actions.ts" ? { ...f, text: f.text.replace('import { sb } from "@/lib/sb";', 'import { createClient } from "@supabase/supabase-js";\nconst sb = createClient(process.env.U!, process.env.K!);') } : f));
+      for (const tail of ["await (async () => { const { data } = await sb.auth.getSession(); if (!data.session) throw new Error(\"no\"); })();", "await sb.auth.getSession().then(({ data }) => { if (!data.session) throw new Error(\"no\"); });"]) {
+        const got = titles(cookie(wrap(`await gate(requireUser);\n  ${DEL}\n  ${tail}`)));
+        expect.soft(got.map(([s]) => s), tail).toEqual(["High"]);
+        expect.soft(got[0]?.[1], tail).toMatch(ANY_REPORT);
+      }
+    });
+  }
+
+  // A reader that may give null: taking the result apart throws for an absent caller, and a `return` in a
+  // `then` callback stops the write that callback makes.
+  it("stays silent where the result of another reader may stop the caller", () => {
+    for (const [name, body] of [
+      ["an unknown auth() taken apart in the then callback that writes", `await auth().then(({ user } = {}) => db.post.delete({ where: { id, authorId: user?.id } }));`],
+      ["an unknown auth() taken apart before a write in a local function", `const save = async () => { ${DEL} };\n  const s = await auth();\n  const { user } = s;\n  console.log(user);\n  await save();`],
+      ["a return in the then callback that writes", `await getServerSession().then(async (s) => { let u = s?.user?.id; if (!u) return; ${DEL} });`],
+    ] as const) expect.soft(titles(PLAIN(body)), name).toEqual([]);
+    expect(titles(PLAIN(`await getServerSession().then((s) => { let u = s?.user?.id; if (!u) return; });\n  ${DEL}`)), "a return that stops only the callback").toEqual([["High", UNDENIED]]);
+  });
+
+  // 324-R7-2: a guard-named helper is ruled out only when its whole body is read and nothing in it can stop a caller.
+  it("keeps a guard-named helper that may stop its caller, and rules out one that stops nobody", () => {
+    const READS = { getUser: "const { data } = await sb.auth.getUser();\n  console.log(data);", getServerSession: "const s = await getServerSession();\n  console.log(s);" };
+    const PKG = 'import { enforce } from "@acme/a";\nimport policy from "@acme/b";\n';
+    const mayStop: [string, string][] = [
+      ["findFirstOrThrow", "await db.member.findFirstOrThrow({ where: { id } });"],
+      ["findUniqueOrThrow", "return db.member.findUniqueOrThrow({ where: { id } });"],
+      ["throwOnError", 'await sb.from("members").select().eq("id", id).single().throwOnError();'],
+      ["a returned rejection", 'return Promise.reject(new Error("no"));'],
+      ["a schema parse", "schema.parse(id);"],
+      ["an imported function", "await enforce(id);"],
+      ["a method of an imported object", "await policy.enforce(id);"],
+      ["a throwing query in a transaction", "await db.$transaction(async (tx) => { await tx.member.findFirstOrThrow({ where: { id } }); });"],
+      ["a throwing query one function down", "await inner(id);"],
+    ];
+    const stopsNobody: [string, string][] = [
+      ["a stock query", "return (await db.stock.findUnique({ where: { id } })) !== null;"],
+      ["a Supabase query", 'const { data } = await sb.from("stock").select().eq("id", id).maybeSingle();\n  return data;'],
+      ["a slug", "return id.toLowerCase();"],
+      ["a log line", 'console.log("checked", id);'],
+      ["a logger", "logger.info(id);"],
+      ["a date", "return new Date(String(id));"],
+      ["a mapped list", "return [id].map((x) => x + 1);"],
+    ];
+    for (const [reader, read] of Object.entries(READS)) for (const [order, body] of [["first", `await checkIt(id);\n  ${read}\n  ${DEL}`], ["last", `${read}\n  await checkIt(id);\n  ${DEL}`]] as const) {
+      const scan = (helper: string) => titles(PLAIN(body).map((f) => ({ ...f, text: `${f.text.replace("import { sb }", `${PKG}import { sb }`)}async function checkIt(id: string) {\n  ${helper}\n}\nasync function inner(id: string) { return db.member.findFirstOrThrow({ where: { id } }); }\n` })));
+      for (const [name, helper] of mayStop) expect.soft(scan(helper), `${reader}, helper ${order}: ${name}`).toEqual([]);
+      for (const [name, helper] of stopsNobody) expect.soft(scan(helper), `${reader}, helper ${order}: ${name}`).toEqual([["High", UNDENIED]]);
+    }
+  });
+
+  // 324-R7-3, 324-S7-1, 324-S7-2: each row is reported by main. It stays reported unless a denial on the claims is found.
+  describe("an action whose only caller evidence is a getClaims read", () => {
+    const G = "sb.auth.getClaims()";
+    const R = `const { data } = await ${G};`;
+    const NO = 'throw new Error("no");';
+    const GUEST = '{ claims: { sub: "anon" } }';
+    const CLAIMS = `
+async function readClaims() { return sb.auth.getClaims(); }
+async function claimsOf() { ${R} return data?.claims ?? null; }
+async function caller() { const { data, error } = await ${G}; if (error || !data) return { user: null }; return { user: data.claims }; }
+async function mustClaims() { ${R} if (!data?.claims) ${NO} return data.claims; }
+async function signedIn() { ${R} return !!data?.claims; }
+async function wrongWay() { ${R} if (data) ${NO} }
+async function inputOnly(id: string) { ${R} if (!id) ${NO} console.log(data); }
+async function early(id: string) { if (id) return; ${R} if (!data) ${NO} }
+async function soft() { try { ${R} if (!data) ${NO} return data; } catch { return null; } }
+async function maybeOther(id: string) { if (id) return { sub: id }; ${R} return data?.claims; }
+function must(x: unknown) { if (!x) ${NO} }
+function has(x: unknown) { return x != null; }
+function ok(x: unknown) { return x != null; }
+async function rawClaims() { ${R} return data?.claims; }
+async function strictlySignedIn() { ${R} return data?.claims !== null; }
+function noop() {}
+function stopFalse(x: unknown) { if (!x) throw new Error("no"); }
+function stopUnset(x: unknown) { if (x == null) throw new Error("no"); }
+async function guestClaims() { ${R} const { claims } = data ?? { claims: { sub: "anon" } }; return claims; }
+`;
+    const SAVE = `const save = async () => { ${DEL} };`;
+    const reported: [string, string][] = [
+      ["read by a helper that returns the call", `const { data } = await readClaims();\n  console.log(data);\n  ${DEL}`],
+      ["read in an object's method", `const api = { async who() { return ${G}; } };\n  const { data } = await api.who();\n  console.log(data);\n  ${DEL}`],
+      ["read in a class's method", `class A { async who() { ${R} return data; } }\n  console.log(await new A().who());\n  ${DEL}`],
+      ["chained with two thens", `const u = await ${G}.then((r) => r.data).then((d) => d?.claims);\n  console.log(u);\n  ${DEL}`],
+      ["read by member access before a local write", `${SAVE}\n  const c = (await ${G}).data;\n  console.log(c);\n  await save();`],
+      ["read in a try before a local write", `${SAVE}\n  try { ${R} console.log(data); } catch (e) { console.log(e); }\n  await save();`],
+      ["read in a loop before a local write", `${SAVE}\n  for (const x of [1]) { ${R} console.log(data, x); }\n  await save();`],
+      ["read through Promise.allSettled", `${SAVE}\n  const [r] = await Promise.allSettled([${G}]);\n  console.log(r);\n  await save();`],
+      ["stringified and tested", `${R}\n  const s = JSON.stringify(data);\n  if (s) console.log(1);\n  ${DEL}`],
+      ["read on an auth variable", `const { auth } = sb;\n  const { data } = await auth.getClaims();\n  console.log(data);\n  ${DEL}`],
+      ["kept in an object and logged", `${R}\n  const ctx = { claims: data?.claims };\n  console.log(ctx.claims?.sub);\n  ${DEL}`],
+      ["handed to a function outside the scan", `${R}\n  track(data);\n  ${DEL}`],
+      ["denied on for signed-in callers only", `${R}\n  if (data) ${NO}\n  ${DEL}`],
+      ["denied on behind a constant false", `${R}\n  if (false) { if (!data) ${NO} }\n  ${DEL}`],
+      ["denied on together with another condition", `${R}\n  if (!data && id) ${NO}\n  ${DEL}`],
+      ["denied on in a loop that may not run", `${R}\n  for (const x of id) { if (!data) throw new Error(x); }\n  ${DEL}`],
+      ["denied on in a function never called", `${R}\n  const f = () => { if (!data) ${NO} };\n  ${DEL}`],
+      ["denied on inside a try that carries on", `${R}\n  try { if (!data) ${NO} } catch (e) { console.log(e); }\n  ${DEL}`],
+      ["denied on by its error alone", `const { error } = await ${G};\n  if (error) throw error;\n  ${DEL}`],
+      ["denied on in a helper for signed-in callers only", `await wrongWay();\n  ${DEL}`],
+      ["read in a helper that denies on its input", `await inputOnly(id);\n  ${DEL}`],
+      ["denied on in a helper that may return first", `await early(id);\n  ${DEL}`],
+      ["denied on in a helper that swallows it", `await soft();\n  ${DEL}`],
+      ["given back by a helper beside another value", `const c = await maybeOther(id);\n  if (!c) return;\n  ${DEL}`],
+      ["checked by a helper nobody awaits", `mustClaims();\n  ${DEL}`],
+      ["checked by a helper whose failure is swallowed", `await mustClaims().catch(() => null);\n  ${DEL}`],
+      ["checked by a helper in one branch", `if (id) await mustClaims();\n  ${DEL}`],
+      ["checked by a helper after the write", `${DEL}\n  await mustClaims();`],
+      ["handed to a helper whose answer is ignored", `${R}\n  has(data);\n  ${DEL}`],
+      ["handed to a function named like an assertion that asserts nothing", `${R}\n  ok(data);\n  ${DEL}`],
+      ["kept in an object that is written again", `${R}\n  const ctx = { claims: data?.claims };\n  ctx.claims = id;\n  if (!ctx.claims) return;\n  ${DEL}`],
+      ["read by a switch whose default carries on", `${R}\n  switch (data?.claims?.role) { case "x": ${NO} default: console.log(1); }\n  ${DEL}`],
+      ["denied on between two writes", `await db.from("log").insert({ id });\n  ${R}\n  if (!data) ${NO}\n  ${DEL}`],
+      // 324-R8-1, 324-S8-1: a signed-out caller leaves null in `data` and undefined in a member read through `?.`.
+      ["thrown on when a member of it is strictly null", `${R}\n  if (data?.claims === null) ${NO}\n  ${DEL}`],
+      ["returned on when its subject is strictly null", `${R}\n  if (data?.claims?.sub === null) return;\n  ${DEL}`],
+      ["thrown on when it is strictly undefined", `${R}\n  if (data === undefined) ${NO}\n  ${DEL}`],
+      ["returned on when it is strictly undefined, read off the result", `const r = await ${G};\n  if (r.data === undefined) return;\n  ${DEL}`],
+      ["tested around the write for a member that is not strictly null", `${R}\n  if (data?.claims !== null) { ${DEL} }`],
+      ["tested around the write for not strictly undefined", `${R}\n  if (data !== undefined) { ${DEL} }`],
+      ["tested around the write, with a stop in the other arm", `${R}\n  if (data?.claims !== null) { ${DEL} } else { ${NO} }`],
+      ["given back by a helper as undefined and tested strictly against null", `const c = await rawClaims();\n  if (c === null) return;\n  ${DEL}`],
+      ["given back by a helper as null and tested strictly against undefined", `const c = await claimsOf();\n  if (c === undefined) return;\n  ${DEL}`],
+      ["given back by a then callback and tested strictly against null", `const c = await ${G}.then((r) => r.data?.claims);\n  if (c === null) return;\n  ${DEL}`],
+      ["kept in an object and tested strictly against null", `${R}\n  const ctx = { claims: data?.claims };\n  if (ctx.claims === null) return;\n  ${DEL}`],
+      ["taken out of a fallback object and tested strictly against null", `${R}\n  const { claims } = data ?? {};\n  if (claims === null) return;\n  ${DEL}`],
+      ["answered on by a helper that tests strictly against null", `if (!(await strictlySignedIn())) return;\n  ${DEL}`],
+      ["asserted to be not strictly null", `${R}\n  invariant(data?.claims !== null, "no");\n  ${DEL}`],
+      // 324-S8-2: these run for the very caller the check rejects.
+      ["checked by a helper whose finally callback writes", `await mustClaims().finally(async () => { ${DEL} });`],
+      ["checked by a then callback whose finally callback writes", `await ${G}.then(({ data }) => { if (!data) ${NO} }).finally(async () => { ${DEL} });`],
+      ["checked by a helper whose rejection handler writes", `await mustClaims().then(noop, async () => { ${DEL} });`],
+      ["checked by a helper whose finally callback is a local function that writes", `${SAVE}\n  await mustClaims().finally(save);`],
+      ["checked by a helper whose finally callback calls a local function that writes", `${SAVE}\n  await mustClaims().finally(() => save());`],
+      ["checked by a helper whose rejection handler swallows", `await mustClaims().then(noop, () => null);\n  ${DEL}`],
+      ["checked by a helper whose catch callback writes", `await mustClaims().catch(async () => { ${DEL} });`],
+      ["checked by a helper in a try whose finally block writes", `try { await mustClaims(); } finally { ${DEL} }`],
+      // 324-S9-1: the made-up object is what a signed-out caller gets.
+      ["taken from a guest fallback object", `${R}\n  const { claims } = data ?? ${GUEST};\n  if (!claims) return;\n  ${DEL}`],
+      ["taken from a guest fallback object and tested for its subject", `${R}\n  const { claims } = data ?? ${GUEST};\n  if (!claims?.sub) return;\n  ${DEL}`],
+      ["taken from a guest fallback object after ||", `${R}\n  const { claims } = data || ${GUEST};\n  if (!claims) return;\n  ${DEL}`],
+      ["taken from a null fallback member and tested strictly against undefined", `${R}\n  const { claims } = data ?? { claims: null };\n  if (claims === undefined) return;\n  ${DEL}`],
+      ["read off a guest fallback object", `${R}\n  if (!(data ?? ${GUEST}).claims) return;\n  ${DEL}`],
+      ["read off a variable that holds a guest fallback object", `${R}\n  const d = data ?? ${GUEST};\n  if (!d.claims) return;\n  ${DEL}`],
+      ["read off a variable given a guest fallback object later", `${R}\n  let d;\n  d = data ?? ${GUEST};\n  if (!d.claims) return;\n  ${DEL}`],
+      ["taken from a guest fallback on the awaited result", `const { claims } = (await ${G}).data ?? ${GUEST};\n  if (!claims) return;\n  ${DEL}`],
+      ["taken from a guest fallback for the whole result", `const { data: { claims } } = (await ${G}) ?? { data: ${GUEST} };\n  if (!claims) return;\n  ${DEL}`],
+      ["taken from a fallback object with a spread", `${R}\n  const { claims } = data ?? { ...guest };\n  if (!claims) return;\n  ${DEL}`],
+      ["taken from a guest fallback object and tested through a boolean", `${R}\n  const { claims } = data ?? ${GUEST};\n  const ok = !!claims;\n  if (!ok) return;\n  ${DEL}`],
+      ["given back by a helper with a guest fallback", `const c = await guestClaims();\n  if (!c) return;\n  ${DEL}`],
+      ["given a guest by a destructuring default", `${R}\n  const { claims = { sub: "anon" } } = data ?? {};\n  if (!claims) return;\n  ${DEL}`],
+      ["left in a rest object", `${R}\n  const { ...rest } = data ?? {};\n  if (!rest) return;\n  ${DEL}`],
+      ["given to a variable that starts as a guest, in a branch", `${R}\n  let c = guest;\n  if (id) c = data;\n  if (!c) return;\n  ${DEL}`],
+      ["overwritten by a loop", `${R}\n  let c = data;\n  for (c of [1]) load(c);\n  if (!c) return;\n  ${DEL}`],
+      ["negated and handed to a function that stops on false", `${R}\n  const signedOut = !data;\n  stopFalse(signedOut);\n  ${DEL}`],
+      ["made a boolean and handed to a function that stops on null", `${R}\n  const signedIn = !!data;\n  stopUnset(signedIn);\n  ${DEL}`],
+      ["logged before a write on a client of unknown name", `${R}\n  console.log(data);\n  await store.rpc("wipe", { id });`],
+    ];
+    const cleared: [string, string][] = [
+      ["an early return", `${R}\n  if (!data) return;\n  ${DEL}`],
+      ["the error or the data", `const { data, error } = await ${G};\n  if (error || !data) ${NO}\n  ${DEL}`],
+      ["a strict null test of the data", `${R}\n  if (data === null) ${NO}\n  ${DEL}`],
+      ["a strict undefined test of a member", `${R}\n  if (data?.claims === undefined) return;\n  ${DEL}`],
+      ["a write under a strict test of the data", `${R}\n  if (data !== null) { ${DEL} }`],
+      ["a loose null test of a member", `${R}\n  if (data?.claims == null) return;\n  ${DEL}`],
+      ["a strict null test of data read off the result", `const r = await ${G};\n  if (r.data === null) return;\n  ${DEL}`],
+      ["a strict null test of data read through Promise.all", `const [{ data }] = await Promise.all([${G}, load(id)]);\n  if (data === null) return;\n  ${DEL}`],
+      ["a strict null test of a helper that ends in ?? null", `const c = await claimsOf();\n  if (c === null) return;\n  ${DEL}`],
+      ["a strict undefined test of a helper that gives a member", `const c = await rawClaims();\n  if (c === undefined) return;\n  ${DEL}`],
+      ["a helper that denies, whose then callback writes", `await mustClaims().then(async () => { ${DEL} }, noop);`],
+      ["a helper that denies, with a finally callback before the write", `await mustClaims().finally(noop);\n  ${DEL}`],
+      ["a helper that denies, before another promise whose finally callback writes", `await mustClaims();\n  await load(id).finally(async () => { ${DEL} });`],
+      ["a member taken from an empty fallback object", `${R}\n  const { claims } = data ?? {};\n  if (!claims) return;\n  ${DEL}`],
+      ["a strict undefined test of one", `${R}\n  const { claims } = data ?? {};\n  if (claims === undefined) return;\n  ${DEL}`],
+      ["a member taken from a null fallback member", `${R}\n  const { claims } = data ?? { claims: null };\n  if (!claims) return;\n  ${DEL}`],
+      ["a strict null test of one", `${R}\n  const { claims } = data || { claims: null };\n  if (claims === null) return;\n  ${DEL}`],
+      ["a member read off a variable that holds a null fallback member", `${R}\n  const d = data ?? { claims: null };\n  if (!d.claims?.sub) return;\n  ${DEL}`],
+      ["an empty fallback for the whole result", `const { data } = (await ${G}) ?? {};\n  if (data === null) return;\n  ${DEL}`],
+      ["a boolean of the data handed to a function that stops on false", `${R}\n  const signedIn = !!data;\n  stopFalse(signedIn);\n  ${DEL}`],
+      ["a variable that starts as null, given a helper's answer in a try", `let c = null;\n  try { c = await claimsOf(); } catch { load(id); }\n  if (!c) return;\n  ${DEL}`],
+      ["two tests of it kept in one boolean", `${R}\n  const claims = data?.claims;\n  const signedOut = claims === null || claims === undefined;\n  if (signedOut) return;\n  ${DEL}`],
+      ["a subject that falls back to an empty string", `${R}\n  const sub = data?.claims?.sub || "";\n  if (!sub) return;\n  ${DEL}`],
+      ["a read that throws without them", `${R}\n  const uid = data!.claims.sub;\n  console.log(uid);\n  ${DEL}`],
+      ["a write under a test of them", `${R}\n  if (data?.claims) { ${DEL} }`],
+      ["a then callback that denies", `await ${G}.then(({ data }) => { if (!data) ${NO} });\n  ${DEL}`],
+      ["two thens and a denial", `const u = await ${G}.then((r) => r.data).then((d) => d?.claims);\n  if (!u) return;\n  ${DEL}`],
+      ["a function called at once", `await (async () => { ${R} if (!data) ${NO} })();\n  ${DEL}`],
+      ["an object member", `${R}\n  const ctx = { claims: data?.claims };\n  if (!ctx.claims) ${NO}\n  ${DEL}`],
+      ["an object member read straight from the call", `const ctx = { claims: await ${G}.then((r) => r.data?.claims) };\n  if (!ctx.claims) return;\n  ${DEL}`],
+      ["a switch whose default stops", `${R}\n  switch (data?.claims?.role) { case "admin": break; default: ${NO} }\n  ${DEL}`],
+      ["a write in a case of a switch", `${R}\n  switch (data?.claims?.role) { case "admin": ${DEL} break; default: return; }`],
+      ["a helper that returns the call", `const { data } = await readClaims();\n  if (!data) ${NO}\n  ${DEL}`],
+      ["a helper that returns the claims", `const c = await claimsOf();\n  if (!c) return;\n  ${DEL}`],
+      ["a helper that returns them in an object", `const { user } = await caller();\n  if (!user) return;\n  ${DEL}`],
+      ["a helper that denies", `await mustClaims();\n  ${DEL}`],
+      ["a helper that answers a boolean", `if (!(await signedIn())) return;\n  ${DEL}`],
+      ["a helper handed them that denies", `${R}\n  must(data);\n  ${DEL}`],
+      ["a helper handed them that tests them", `${R}\n  if (!has(data)) return;\n  ${DEL}`],
+      ["a helper that denies, in a try that returns", `try { await mustClaims(); } catch { return; }\n  ${DEL}`],
+      ["a helper that denies, then two local functions down", `${SAVE}\n  const outer = async () => { await save(); };\n  await mustClaims();\n  await outer();`],
+      ["a local function that closes over them", `${R}\n  const check = () => { if (!data) ${NO} };\n  check();\n  ${DEL}`],
+      ["an auth variable", `const { auth } = sb;\n  const { data } = await auth.getClaims();\n  if (!data) return;\n  ${DEL}`],
+      ["a write on a client of unknown name", `${R}\n  if (!data) ${NO}\n  await store.rpc("wipe", { id });`],
+      ["another check", `await requireUser();\n  ${R}\n  console.log(data);\n  ${DEL}`],
+    ];
+    const withClaims = (files: SourceInput[]) => files.map((f) => (f.path === "app/actions.ts" ? { ...f, text: `${f.text.replace("import { sb }", 'import { revalidateTag } from "next/cache";\nimport { sb }')}${CLAIMS}` } : f));
+    const purging = (body: string) => body.replaceAll(DEL, "revalidateTag(id);");
+
+    it.each([["a plain action", PLAIN], ["a next-safe-action callback", SAFE]] as const)("is reported in %s unless a denial on the claims runs before the write or purge", (_form, wrap) => {
+      for (const [name, body] of reported) {
+        expect.soft(titles(withClaims(wrap(body))), name).toHaveLength(1);
+        if (body.includes(DEL) && !body.includes("insert(")) expect.soft(titles(withClaims(wrap(purging(body)))), `${name} (purge)`).toEqual([["Medium", expect.stringContaining("purges a cache tag the client supplies")]]);
+      }
+      for (const [name, body] of cleared) {
+        expect.soft(titles(withClaims(wrap(body))), name).toEqual([]);
+        expect.soft(titles(withClaims(wrap(purging(body)))), `${name} (purge)`).toEqual([]);
+      }
+    });
+
+    it("counts a guard-named call only when it does not resolve or can deny", () => {
+      const scan = (call: string, helper = "") => titles(withClaims(PLAIN(`await ${call};\n  ${R}\n  console.log(data);\n  ${DEL}`)).map((f) => ({ ...f, text: f.text + helper })));
+      expect(scan("requireOrgAccess(id)")).toEqual([]);
+      expect(scan("ensureIt(id)", "async function ensureIt(id: string) { if (!(await db.m.findUnique({ where: { id } }))) throw new Error(\"no\"); }")).toEqual([]);
+      expect(scan("ensureIt(id)", "async function ensureIt(id: string) { console.log(id); }")).toEqual([["High", UNDENIED]]);
+      expect(scan("ensureIt(id)", "async function ensureIt(id: string) { schema.parse(id); }")).toHaveLength(1);
+    });
+  });
+
+  it("knows what getUser returns on a client's auth member held in a variable", () => {
+    for (const bind of ["const { auth } = sb;", "const auth = sb.auth;"]) {
+      expect(titles(PLAIN(`${bind}\n  const { data } = await auth.getUser();\n  if (!data.user) return;\n  ${DEL}`)), bind).toEqual([]);
+      expect(titles(PLAIN(`${bind}\n  const { data } = await auth.getUser();\n  if (!data) return;\n  ${DEL}`)), bind).toEqual([["High", UNDENIED]]);
+    }
+  });
+
+  // 324-R7-1: runs `ask`, and stops it when it takes more work than a file this small may cost. Work is counted, not
+  // timed: calls resolved and names read.
+  const bounded = <T>(ask: () => T, limit = 100_000): T => {
+    const call = (ts.createSourceFile("x.ts", "f();", ts.ScriptTarget.Latest).statements[0] as ts.ExpressionStatement).expression as ts.CallExpression;
+    const names = Object.getPrototypeOf(call.expression) as ts.Identifier;
+    const nameOf = Object.getOwnPropertyDescriptor(names, "text")!.get!;
+    const { resolveCall } = GateResolver.prototype;
+    let work = 0;
+    const count = () => { if (++work > limit) throw new Error(`more than ${limit} steps`); };
+    const spies = [
+      vi.spyOn(names, "text", "get").mockImplementation(function (this: ts.Identifier) { count(); return nameOf.call(this) as string; }),
+      vi.spyOn(GateResolver.prototype, "resolveCall").mockImplementation(function (this: GateResolver, ...args) { count(); return resolveCall.apply(this, args); }),
+    ];
+    try {
+      const answer = ask();
+      expect(work).toBeGreaterThan(100);
+      return answer;
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  };
+
+  describe.each(["getUser", "getClaims"] as const)("reads functions that call each other once each, not once per path (%s)", (call) => {
+    const R = `const { data } = await sb.auth.${call}();\n  console.log(data);`;
+    const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+    const action = (body: string, more = "") => PLAIN(body).map((f) => ({ ...f, text: f.text + more }));
+    const layers = `function checkAll() { a0(); b0(); }\n${range(26).map((i) => ["a", "b"].map((x) => `function ${x}${i}() { ${i < 25 ? `a${i + 1}(); b${i + 1}();` : "console.log(1);"} }`).join("\n")).join("\n")}`;
+    const each = `function checkAll() { f0(); }\n${range(11).map((i) => `function f${i}() { ${range(11).map((j) => `f${j}();`).join(" ")} }`).join("\n")}`;
+    const nested = (first: string, own: string) => `const s0 = async () => { ${first} };\n${range(18).map((i) => `const s${i + 1} = async () => { ${own} await s${i}(); await s${i}(); };`).join("\n")}\nawait s18();`;
+    const shapes: [string, SourceInput[]][] = [
+      ["a layered graph behind a guard's name", action(`${R}\n  checkAll();\n  ${DEL}`, layers)],
+      ["functions that all call each other behind a guard's name", action(`${R}\n  checkAll();\n  ${DEL}`, each)],
+      ["nested local writers", action(`${R}\n  ${nested(DEL, "")}`)],
+      ["nested local writers that read", action(nested(DEL, R))],
+      ["nested local readers", action(`${nested(R, "")}\n  ${DEL}`)],
+    ];
+    it.each(shapes)("%s", (_name, files) => {
+      expect(bounded(() => titles(files))).toEqual([["High", expect.stringMatching(ANY_REPORT)]]);
+    });
+  });
+
+  it("reports, and says so, when the functions around a write are used in more ways than it follows", () => {
+    const unused = Array.from({ length: 26 }, (_, i) => `const s${i + 1} = async () => { ${Array.from({ length: i + 1 }, (_, j) => `await s${j}();`).join(" ")} };`).join("\n");
+    const checked = `const { data } = await sb.auth.getUser();\n  if (!data.user) throw new Error("no");\n  await s0();`;
+    expect(titles(PLAIN(`const s0 = async () => { ${DEL} };\n${checked}`))).toEqual([]);
+    const [f, ...rest] = bounded(() => run(PLAIN(`const s0 = async () => { ${DEL} };\n${unused}\n${checked}`)), 500_000).filter((x) => x.taxonomy === AUTHZ);
+    expect(rest).toEqual([]);
+    expect(f?.title).toContain("mutates data with no visible auth check");
+    expect(f?.evidence).toContain("used in more ways than this pass follows");
+  });
+
+  it("says where the read is, and leaves a purge beside the write to the write's finding", () => {
+    const body = `${DEL}\n  const { data } = await sb.auth.getUser();\n  console.log(data);`;
+    expect(run(PLAIN(body)).find((f) => f.title.includes(NO_CHECK))!.evidence).toContain("The only one found, `getUser`, reads the session after the write");
+    const purge = PLAIN(`revalidateTag(id);\n  ${body}`).map((f) => ({ ...f, text: f.text.replace("import { sb }", 'import { revalidateTag } from "next/cache";\nimport { sb }') }));
+    expect(titles(purge)).toEqual([["High", NO_CHECK]]);
   });
 });
 
