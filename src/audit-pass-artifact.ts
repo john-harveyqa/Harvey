@@ -14,7 +14,7 @@ import type { Finding, TestQuality } from "./findings.js";
 import type { M2ScopeReceiptV1 } from "./m2-scope-receipt.js";
 import type { PacketOmissions } from "./simplify-scan.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
-import { stripTerminalControls } from "./terminal-controls.js";
+import { heldRedactor, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 import {
   assertProducerExecutionReceipt,
   assertUniqueProducerExecutionReceipts,
@@ -283,7 +283,7 @@ export const shownTimestamp = (generatedAt: string): string => {
 };
 
 // The name and summary are stored free text and a label reaches client documents, so both are redacted here for every caller.
-const shownText = (stored: string): string => redactSecrets(stripTerminalControls(String(stored)), heldCredentials());
+const shownText = (stored: string): string => redactTerminalText(String(stored), heldRedactor(heldCredentials(), redactSecrets));
 // A damaged record can hold anything as a pass name, or nothing, and a row that names it must still print its own reason.
 export const shownPassName = (name: unknown): string => (typeof name === "string" ? shownText(name) : "unnamed");
 export const passLabel = (pass: RecordedPass): string => `${shownPassName(pass.pass)} pass (${shownTimestamp(pass.generatedAt)}${pass.summary ? `: ${shownText(pass.summary)}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;

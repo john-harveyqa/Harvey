@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { Finding } from "./findings.js";
 import { readRecursiveSafe } from "./fs-walk.js";
-import { childOutputExcerpt, clientPathExcerpt, cutQuote, pathSpellings, relativizeFindingProse, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
+import { childOutputExcerpt, clientPathText, cutQuote, pathSpellings, relativizeFindingProse, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
 
 // GitLab #1723: the run-audit "emits readiness from the same app inventory" control compares the M3 reason of two
 // separate real runs. Their capture directories are different mkdtemp names and only the retaining run numbers its
@@ -246,7 +246,8 @@ describe("relativizeRunPaths: every spelling, and checkout names that hold any c
   });
 });
 
-describe("clientPathExcerpt (GitLab #3400)", () => {
+describe("clientPathText, then the cut (GitLab #3400)", () => {
+  const clientPathExcerpt = (message: string, limit: number, targets: readonly string[]): string => childOutputExcerpt(clientPathText(message, targets), limit);
   it("replaces every spelling of a linked target, and the home folder, before the cut", () => {
     const home = mkdtempSync(join(tmpdir(), "harvey-home-3400-"));
     const real = join(home, "work", "app");

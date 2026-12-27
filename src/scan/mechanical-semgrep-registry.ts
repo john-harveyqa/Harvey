@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { Finding } from "../findings.js";
 import { NON_PRODUCT } from "../detectors/load-sources.js";
+import { supabaseSessionReads } from "../detectors/unverified-session.js";
 import { discoverAuthGuards } from "./auth-guard-discovery.js";
 import { checkHostingConfigHeaders } from "./hosting-headers.js";
 import { annotateSemgrepResults } from "./semgrep-evidence.js";
@@ -94,6 +95,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep-family-cache.ts", exportName: "canonicalizeSemgrepOutput" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "semgrepDiagnosticEvidence" },
     { file: "src/scan/auth-guard-discovery.ts", exportName: "discoverAuthGuards" },
+    { file: "src/detectors/unverified-session.ts", exportName: "supabaseSessionReads" },
     { file: "src/scan/semgrep.ts", exportName: "parseSemgrepFindings" },
     { file: "src/scan/semgrep.ts", exportName: "partitionGuardTokenSuppressed" },
     { file: "src/scan/semgrep.ts", exportName: "partitionMarkerSuppressed" },
@@ -179,7 +181,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       findings.push(semgrepUnavailableFinding(semgrep.failure));
     } else {
       const projectGuards = [
-        ...discoverAuthGuards(context.loadedSources.filter((file) => !NON_PRODUCT.test(file.path))),
+        ...discoverAuthGuards(context.loadedSources.filter((file) => !NON_PRODUCT.test(file.path)), supabaseSessionReads(context.sourceFiles, context.pathAliases)),
         ...(authGuards ?? []),
       ];
       // GitLab #1628: Semgrep's directory walk skips .mts/.cts, so a Vite config in either is read here.

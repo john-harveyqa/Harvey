@@ -583,9 +583,26 @@ function changedPaths(root: string, base: string): ChangedPath[] | null {
   }
 }
 
+/**
+ * The main commit a pull request's checkout merged its head into: HEAD's first parent, when its second
+ * is that head. Null otherwise. The payload's base lags it (MEASURED 2026-12-26: runs 52000289461 and
+ * 51997726278 counted every one of main's later merges as the pull request's own, 39 of 39 and 24 of 24).
+ */
+function mergedBase(root: string, head: string): string | null {
+  try {
+    const [first, second] = git(root, ["rev-parse", "HEAD^1", "HEAD^2"]).split("\n");
+    return second === head ? first! : null;
+  } catch {
+    return null;
+  }
+}
+
 async function select(root: string, manifestPath: string, baseFlag: string | undefined): Promise<{ files: string[] | null; text: string }> {
-  const where = baseFlag ? { base: baseFlag } : selectionBase(process.env, githubRun(process.env), (ref) => mergeBaseWith(root, ref));
+  const github = githubRun(process.env);
+  const where = baseFlag ? { base: baseFlag } : selectionBase(process.env, github, (ref) => mergeBaseWith(root, ref));
   if ("full" in where) return { files: null, text: `test selection: FULL: ${where.full}` };
+  const merged = !baseFlag && github?.pullRequestHead && where.base === github.pullRequestBase ? mergedBase(root, github.pullRequestHead) : null;
+  const base = merged ?? where.base;
   const notes: string[] = [];
   let manifest: Manifest;
   if (process.env.CI) {
@@ -617,16 +634,18 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   // moved has edges the manifest may no longer describe, whoever moved them. The change's own paths, against the base,
   // are the ones the uncovered-path rule holds; main's merges after the trace no longer make every pull request FULL.
   const changed = changedPaths(root, manifest.commit);
-  const own = changedPaths(root, where.base);
-  if (changed === null || own === null) return full(`could not diff against ${changed === null ? manifest.commit : where.base}`);
+  const own = changedPaths(root, base);
+  if (changed === null || own === null) return full(`could not diff against ${changed === null ? manifest.commit : base}`);
   const ownPaths = new Set(own.map((c) => c.path));
-  notes.push(`test selection: manifest traced at ${manifest.commit}, an ancestor of HEAD; this tree differs from it in ${changed.length} path(s), ${changed.filter((c) => ownPaths.has(c.path)).length} of them in this change against ${baseFlag ? `--base ${where.base}` : where.base}`);
+  notes.push(`test selection: manifest traced at ${manifest.commit}, an ancestor of HEAD; this tree differs from it in ${changed.length} path(s), ${changed.filter((c) => ownPaths.has(c.path)).length} of them in this change against ${baseFlag ? `--base ${base}` : base}`);
   if (!checked.ok) {
     const unexplained = unexplainedStaleness(checked, changed);
     if (unexplained) return full(`manifest is stale (${unexplained}${checked.problems.length > 1 ? `; ${checked.problems.length} problem(s) in all` : ""})`);
     notes.push(`test selection: manifest is stale for ${checked.stale.size} row(s), all through paths that differ from its commit; they are selected`);
   }
-  const selection = selectTests(manifest, changed, isSuiteTestIn(suite), undefined, ownPaths);
+  // A path of this change that matches the manifest's commit (it undoes what main did after the trace) is still changed by it.
+  const traced = new Set(changed.map((c) => c.path));
+  const selection = selectTests(manifest, [...changed, ...own.filter((c) => !traced.has(c.path))], isSuiteTestIn(suite), undefined, ownPaths);
   const text = [...notes, formatSelection(selection, manifest.commit, changed.length)].join("\n");
   return { files: selection.kind === "full" ? null : [...selection.files.keys()].sort(), text };
 }

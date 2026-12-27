@@ -117,7 +117,7 @@ import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
-import { clientPathExcerpt, relativizeRunPaths } from "../terminal-text.js";
+import { relativizeRunPaths } from "../terminal-text.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { collectAncestorSignals, planMutationWorkspaces, readPackageJsonAt } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
@@ -142,6 +142,7 @@ import {
   clientSandboxState,
   combineClientSandboxStates,
   commandRunnerNothingDetected,
+  clientFailureExcerpt,
   detectDryRunFailure,
   detectNoTestSuite,
   detectRootWorkspaceTestSuite,
@@ -1000,7 +1001,9 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   try {
     cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
   } catch (err) {
-    return cannotRedirect(`${machinePath(cfgPath)} could not be parsed as JSON (${clientPathExcerpt(redactSecrets((err as Error).message, heldCredentials()), 200, [targetDir])})`);
+    // A parser's message quotes the file (GitLab#3712); a read error quotes none of it and is the cause.
+    const unparsed = `${machinePath(cfgPath)} could not be parsed as JSON`;
+    return cannotRedirect(err instanceof SyntaxError ? unparsed : `${unparsed} (${clientFailureExcerpt((err as Error).message, 200, [targetDir])})`);
   }
   const root = join(scratchRoot(), label);
   const stored = incrementalFileFor(dir);
@@ -1188,7 +1191,7 @@ function attemptRootScopedRun(rootSuite: { root: string; levels: number; reason:
     try {
       withRestoredManifest(rootSuite.root, rootPm, () => execFileSync(bin, args, { cwd: rootSuite.root, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
     } catch (err) {
-      return { degradeReason: `could not install ${missingPkgs.join(" + ")} at the workspace root (${bin} ${args.join(" ")} failed: ${clientPathExcerpt(redactSecrets((err as Error).message, heldCredentials()), 200, [targetDir, rootSuite.root])})` };
+      return { degradeReason: `could not install ${missingPkgs.join(" + ")} at the workspace root (${bin} ${args.join(" ")} failed: ${clientFailureExcerpt((err as Error).message, 200, [targetDir, rootSuite.root])})` };
     }
   }
 
@@ -2011,7 +2014,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
     };
   }
   const captured = `${stdout}\n${stderr}`;
-  const dryRun = detectDryRunFailure(captured);
+  const dryRun = detectDryRunFailure(captured, (detail) => relativizeRunPaths(detail, targetDir));
   if (dryRun.failed) {
     const phases = strykerPhaseDurations(captured);
     return { dryRunFailure: dryRun.detail, sandboxed: launch.sandboxed, ...(phases ? { phases } : {}), execution };
@@ -2146,7 +2149,7 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
     return { status: "ran", byModule: summarizeLineCoverage(coverage, runDir) };
   } catch (err) {
     if (err instanceof RefusedTargetFileError) return { status: "partial", reason: childFileRefusal(err, `${runner.runner} --coverage's summary (coverage-summary.json)`, "was left as something other than a regular file in its run folder (a link, a FIFO or a folder), so Harvey did not read it") };
-    return { status: "partial", reason: `could not parse the coverage tool's summary (coverage-summary.json): ${(err as Error).message.slice(0, 200)}` };
+    return { status: "partial", reason: `could not parse the coverage tool's summary (coverage-summary.json): ${err instanceof SyntaxError ? "not valid JSON" : (err as Error).message.slice(0, 200)}` };
   } finally {
     cleanUp();
   }
@@ -2258,7 +2261,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     launch.cleanup();
     removeRunFolder(workDir);
     if (error instanceof RefusedTargetFileError) return { declined: "the copy the comparison runs in holds no file there that Harvey may change" };
-    return { declined: `the copy the comparison runs in could not be prepared: ${clientPathExcerpt(redactSecrets((error as Error).message, heldCredentials()), 600, [comparisonRoot, targetDir])}` };
+    return { declined: `the copy the comparison runs in could not be prepared: ${clientFailureExcerpt((error as Error).message, 600, [comparisonRoot, targetDir])}` };
   }
   try {
     const child = spawnSync(launch.file, launch.args, { cwd: runDir, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
@@ -2307,7 +2310,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
         for (const assertion of testFile.assertionResults ?? []) for (const message of assertion.failureMessages ?? []) if (message.trim()) suiteErrors.push(safeNativeDiagnostic(message.trim()));
       }
     } catch (error) {
-      suiteErrors.push(safeNativeDiagnostic(`native Vitest result could not be parsed: ${(error as Error).message}`));
+      suiteErrors.push(safeNativeDiagnostic(`native Vitest result could not be parsed: ${error instanceof SyntaxError ? "not valid JSON" : (error as Error).message}`));
     }
   }
   if (!suiteErrors.length && exitCode !== 0) {
@@ -2453,7 +2456,7 @@ function applyTs7BypassIfNeeded(cfgPath: string | undefined, cwd: string): strin
   try {
     cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
   } catch (err) {
-    degradeExit(`${incompatibility}, and ${machinePath(cfgPath!)} could not be read to patch around it (${(err as Error).message.slice(0, 200)})`);
+    degradeExit(`${incompatibility}, and ${machinePath(cfgPath!)} could not be read to patch around it (${err instanceof SyntaxError ? "not valid JSON" : (err as Error).message.slice(0, 200)})`);
   }
   const bypassDir = mkdtempSync(temporaryPrefix("harvey-stryker-ts7-bypass-"));
   const bypassPath = join(bypassDir, "stryker.ts7-bypass.config.json");

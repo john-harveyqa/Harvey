@@ -27,8 +27,9 @@ import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { childOutputExcerpt, relativizeChildOutput, stripTerminalControls } from "./terminal-text.js";
-import { environmentCredentialValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import { heldRedactor, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
+import { childOutputExcerpt, childOutputText, joinedExcerpt, relativizeChildOutput } from "./terminal-text.js";
+import { environmentCredentialValues, hideQuotedValuesThrough, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { redactArtifact } from "./pentest/report.js";
 import { settleOutcomes } from "./pentest/surface-outcomes.js";
@@ -665,8 +666,10 @@ export const standUpCredentials = (runner: Pick<StandUpRunner, "credentialEnviro
 // GitLab #2495 (461-S2-1's rule): main's redaction (the quoted-value pass off). The stand-ups cut what this returns in
 // many places (`.slice(-400)`, `.slice(0, 300)`), and a cut made on a redaction that hides more is made at another
 // place, so it could keep text main's cut left out; on main's redaction every cut is main's.
-export function redactChildOutput(output: string, credentialValues: readonly string[]): string {
-  return redactSecretsWithoutQuotedValues(stripTerminalControls(output), [...credentialValues, ...environmentCredentialValues(process.env)]);
+// The text keeps the length it has without what other readings hide on top, since callers cut it. `then` is a caller's
+// own rewrite of the redacted text (its paths), made before anything is hidden on top.
+export function redactChildOutput(output: string, credentialValues: readonly string[], then: (redacted: string) => string = (redacted) => redacted): string {
+  return redactTerminalText(output, heldRedactor([...credentialValues, ...environmentCredentialValues(process.env)], redactSecretsWithoutQuotedValues), { rewrite: then, sameLength: true, ends: true });
 }
 
 // GitLab #3480: a file name is judged as written, before percent-encoding hides from every later pass a value the stand-up
@@ -725,7 +728,7 @@ function probeOneProject(opts: {
 }): ProbeResult {
   const { targetDir, appDir, layout, plan, runner, clientSuite, driftPass, tree } = opts;
   const appName = targetRelativeName(tree ?? targetDir, appDir);
-  const scrub = (output: string): string => relativizeChildOutput(redactChildOutput(output, standUpCredentials(runner)), tree ?? targetDir);
+  const scrub = (output: string): string => redactChildOutput(output, standUpCredentials(runner), (redacted) => relativizeChildOutput(redacted, tree ?? targetDir));
 
   const root = tree ?? targetDir;
   const verdict = assessStandUpAbility(layout, root);
@@ -903,11 +906,18 @@ const withRefusedNote = (text: string, note: string | undefined): string => (not
 // is redacted by them, the process's and the shared patterns, whatever path built it. GitLab #2155: the target root and
 // temp scratch paths are written stably.
 export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: string; now: () => string; path: "Supabase" | "Prisma"; reason: string; credentialValues?: readonly string[] }): string {
+  const held = [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)];
+  const reason = redactTerminalText(opts.reason, heldRedactor(held, redactSecretsWithoutQuotedValues), {
+    ends: true,
+    rewrite: (whole) => childOutputText(relativizeChildOutput(whole, opts.targetDir), opts.targetDir),
+    cut: (whole) => joinedExcerpt(whole, 1500),
+    finish: (shown, text, redacted) => hideQuotedValuesThrough(text, redacted, (whole) => (whole === redacted ? shown() : childOutputExcerpt(relativizeChildOutput(whole, opts.targetDir), 1500, opts.targetDir))),
+  });
   return writeNotAssessedRecord(opts.artifactsDir, {
     module: "M2",
     target: opts.targetDir,
     generatedAt: opts.now(),
-    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${redactSecretsThen(stripTerminalControls(opts.reason), [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)], (redacted) => childOutputExcerpt(relativizeChildOutput(redacted, opts.targetDir), 1500, opts.targetDir))}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
+    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${reason}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
     provenance: "MEASURED",
     falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out <artifacts-dir>\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
   });

@@ -1,6 +1,6 @@
 {
- "sha256": "a50874a55bb63861bf6868102a5daf31d368a8fe850919bf486f7adf9da7fd65",
- "registryProjectionSha256": "46c942359df6a49b6a860595040684f91fa02f8df3e9d581e473c3a90d76b722",
- "seal": "d60282361bf63fa5b09c320cd2dd6a45bf8e1df8331cf0adff2613e9b64c02fb",
- "movedBy": "GitLab#2214 (branch claude/sweep-2214-membership-reader): MEASURED 2026-12-25 by a diff of `detector-census --effectiveness-json` with main 0277440892's detector and registry sources and with this branch's. One family added: mechanical:structural-ast:prisma-tenant-scope gains the coverage-disclosure family of M1-ADMIN-FLAG-00, covered at the validate-calibration venue by the producer's existing corpus ids; disclosure families move 73 to 74 and finding families stay 438. The producer's other 2 families, and the 2 venues and 2 familyCoverage rows that name them, change only in the id pattern, which now lists that id. No producer, exemption or corpus id moved."
+ "sha256": "4aadfa58172ff58cc1ad3df7ffda0c0fcaf460f5a6356927839e93f489b5aa93",
+ "registryProjectionSha256": "4bb6a48d5137155c2f745fe0116c56b3234c5021bfcce19689a78aca4d164e57",
+ "seal": "8660212d51afe01d06449cd81786462bbc280274d4a0a03f54f1309222a83ad2",
+ "movedBy": "GitLab#2355 (branch claude/sweep-2355-getsession-credit): MEASURED 2026-12-26 by a diff of `detector-census --effectiveness-json` on main ed1a934c2d and on this branch with that main merged in. The Semgrep phase registers the implementation it now calls, unverified-session.ts supabaseSessionReads. 321 producers before and after, none added or removed; finding families stay 438 and disclosure families 74. adapter:semgrep-runtime gains that implementation and 2 routes; calls, consumers and routes each gain 2 rows, its call from the Semgrep registry and from the detector registry. Venues validate-calibration, validate-free-recall and validate-source-recall gain the 2 call receipts. 99 of 555 familyCoverage rows moved, each only by gaining those 2 receipts."
 }
