@@ -115,6 +115,11 @@ describe("an install-script row hides the rest of a value the shared redactor ma
     }
     hiddenIn(`sh -c "mysql -p${A}'x${stop}${Z}' db" && done`, [A, Z]);
     expect(printed(`sh -c "mysql -p${A}'x${stop}${Z}' db" && done`)).toBe(`sh -c "mysql -p${H} db" && done`);
+    for (const shell of ["sh -c ", "CMD="]) for (const key of [...KEYS, "tool --token "]) {
+      hiddenIn(`${shell}"cd a && ${key}${A}\\"x${stop}${Z}\\" db" && ${shell}"${key}${A}\\"x${stop}${Z}\\""`, [A, Z]);
+      hiddenIn(`${shell}"cd a && ${key}\\"${A}${stop}${Z}\\" db" && ${shell}"${key}\\"${A}${stop}${Z}\\""`, [A, Z]);
+    }
+    for (const rest of [" db", ""]) expect(printed(`sh -c "mysql -p\\"${A}${stop}${Z}\\"${rest}" && done`)).toBe(`sh -c "mysql -p\\"${H}\\"${rest}" && done`);
   });
 
   it("prints ordinary scripts, and what follows a value in a JSON text or a program, as before", () => {

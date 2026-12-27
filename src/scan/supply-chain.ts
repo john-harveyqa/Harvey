@@ -893,8 +893,13 @@ function applySpans(word: string, start: number, spans: readonly [number, number
     const runsOn = tail !== value.close && !closing && !/^(?:\\+[nrt])+$/.test(tail); // a closing mark, or `\n` written at the end of a text
     if (lo === 1 && lead > 0 && (PURE_REFERENCE.test(word.slice(1, lead)) || redactSecrets(word) !== word)) return;
     if (lo > 1 && lo <= lead) {
-      // Read again as a script, `-pab\"c d\"` would end at the blank.
-      if (url === undefined && value.end <= lead && /^\\?"[^"]*\s|\\"[^"]*\s/.test(tail)) return void cuts.push([lo, value.end, SCRIPT_MASK + value.close]);
+      // Read again as a script, `-pab\"c d\"` and `-p\"c d\"` would end at the blank, and at an operator.
+      const quoted = word.slice(lo - 2, lo) === '\\"' ? word.slice(lo - 2, value.end) : tail;
+      const toEnd = value.end === lead + 1 && word.slice(lead - 2, lead) === '\\"'; // the value's own mark ends the text
+      if (url === undefined && (value.end <= lead || toEnd) && /^\\?"[^"]*[\s;|&()<>]|\\"[^"]*[\s;|&()<>]/.test(quoted)) {
+        cuts.push([lo, toEnd ? lead : value.end, SCRIPT_MASK + (toEnd ? value.close.slice(0, -1) : value.close)]);
+        return;
+      }
       if (value.end > lead + 1) cuts.push(url === undefined ? [lead + 1, value.end, ""] : [lo, value.end, SCRIPT_MASK + value.close]);
     } else if (url !== undefined && !alone) {
       if (runsOn || !/^["']*$/.test(word.slice(url[1], hi))) cuts.push([Math.min(hi, url[1]), Math.max(hi, value.end), SCRIPT_MASK + value.close]);
