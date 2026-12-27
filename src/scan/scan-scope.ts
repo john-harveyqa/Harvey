@@ -32,7 +32,7 @@ import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
-import { gitProbeRefusal } from "./git-probe.js";
+import { gitProbeRefusal, tracksNothingIn } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
 
@@ -72,7 +72,8 @@ export interface UnassessedAlias {
 }
 
 // GitLab #3114: which files git tracks under the folder is asked of whatever repository holds it (a target is often a
-// sub-folder of one); no history is read through these calls.
+// sub-folder of one); no history is read through these calls. The launcher refuses a repository the folder only points to
+// (a `.git` file or link, a linked worktree) unless the run names it, and the copy then falls back to the working tree (GitLab #3763).
 const INVENTORY = { repository: "work-tree-inventory" } as const;
 
 // "Not a repository" is an answer. Any other git failure is a refusal: the scan still completes,
@@ -125,6 +126,9 @@ export function resolveScanScope(
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
     tracked = state.workTree ? trackedFiles(dir) : undefined;
+    // GitLab #3763: a repository that tracks nothing here (a delivery unpacked inside one, or one nothing was added to)
+    // says nothing about this folder, so it is copied as a folder with no repository is, not as an empty target.
+    if (tracked !== undefined && tracksNothingIn(dir, tracked)) tracked = undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
       && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, options.skipUnreadable ? (path) => unreadablePaths.push(path) : undefined,
       (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),

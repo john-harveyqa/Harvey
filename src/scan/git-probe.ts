@@ -1,3 +1,5 @@
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import { ownRepositoryRefusalKind, runClientGit } from "../client-git.js";
 import { findEntriesNamed, statSafe } from "../fs-walk.js";
 import { gitRefusalSummary } from "./git-refusal.js";
@@ -49,6 +51,18 @@ export function gitHistoryInput(dir: string): GitHistoryInput {
   if (walk.found.length === 0) return { state: "absent" };
   const named = walk.found.slice(0, 5).map((path) => JSON.stringify(path.split("/").map(encodeURIComponent).join("/").replace(/^(.{117}).+$/s, "$1..."))).join(", ");
   return { state: "unusable", reason: `the tree holds ${walk.found.length} \`.git\` entr${walk.found.length === 1 ? "y" : "ies"} (${named}${walk.found.length > 5 ? `, and ${walk.found.length - 5} more` : ""}) that git does not accept as the repository root of this target, so that history was not scanned` };
+}
+
+/** Whether none of `tracked`, the paths git lists for `dir`, is in `dir`: that list then describes no file of the folder (GitLab #3763). */
+export function tracksNothingIn(dir: string, tracked: readonly string[]): boolean {
+  return !tracked.some((path) => {
+    try {
+      return lstatSync(join(dir, path), { throwIfNoEntry: false }) !== undefined;
+    } catch {
+      // A path the audit may not look at is there: the copy that follows names it.
+      return true;
+    }
+  });
 }
 
 export type GitRepoRootStatus = { state: "root" } | { state: "not-root" } | { state: "refused"; reason: string };

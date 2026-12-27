@@ -525,8 +525,9 @@ function prepare(repo: string, args: readonly string[], repository?: ClientGitOp
   const argv = reviewedArgv(root, args);
   if (repository === "work-tree-inventory" && !INVENTORY_READS.includes(args.join(" ").replace(/^ls-files( .*)?$/, "ls-files"))) throw new Error(`client-git: \`${args.slice(0, 2).join(" ")}\` is not a work-tree inventory read (the \`repository\` option): only ${INVENTORY_READS.join(", ")} run in a repository that is not the audited folder's own, so that no commit of it is read`);
   const env = repositoryEnv(root);
-  if (repository !== "work-tree-inventory") {
-    const refused = ownRepositoryRefusal(root, env);
+  // The one inventory read that asks only where a repository is kept: the fix tier compares that place with Harvey's own.
+  if (repository !== "work-tree-inventory" || args.join(" ") !== "rev-parse --git-common-dir") {
+    const refused = repository === "work-tree-inventory" ? inventoryRefusal(root, env) : ownRepositoryRefusal(root, env);
     if (refused) throw Object.assign(new Error(refused.reason), { ownRepository: refused.kind });
   }
   return { argv, env };
@@ -535,7 +536,8 @@ function prepare(repo: string, args: readonly string[], repository?: ClientGitOp
 /**
  * GitLab #3114: the commands a caller may run in whatever repository holds the folder (`repository:
  * "work-tree-inventory"`): where the repository is, and which files its index lists. None names a commit, so no
- * history and no commit id is read from a repository that is not the audited folder's own.
+ * history and no commit id is read from a repository that is not the audited folder's own. GitLab #3763: that repository
+ * may stand above the folder, never be one the folder only points to (inventoryRefusal).
  */
 const INVENTORY_READS: readonly string[] = ["rev-parse --is-inside-work-tree", "rev-parse --show-toplevel", "rev-parse --git-common-dir", "ls-files"];
 
@@ -766,6 +768,39 @@ function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind
   return undefined;
 }
 
+/**
+ * GitLab #3763: why the list of files git tracks is not asked of the repository git resolves from `root`, or undefined.
+ * A repository above the folder may answer, because a target is often a sub-folder of one. One the folder only points to
+ * may not: its index lists its own files, so a scan copy built from that list held none of the delivered files and
+ * nothing said so. The same pointer in a folder above the target is judged there. A linked worktree above the target
+ * keeps its list: git keeps an index for each worktree, and its registration names that worktree back.
+ */
+function inventoryRefusal(root: string, env: Record<string, string>): ReturnType<typeof ownRepositoryRefusal> {
+  const refused = ownRepositoryRefusal(root, env);
+  if (refused?.kind !== "enclosing") return refused;
+  // Inside a git directory or a bare repository there is no work tree, and git's own answer says so.
+  if (run(["--no-pager", "-C", root, "rev-parse", "--is-inside-work-tree"], env).trim() !== "true") return undefined;
+  const topBytes = /^([^\n]+)\n$/.exec(run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env, { encoding: "latin1" }))?.[1] ?? "";
+  const top = toBuffer(topBytes).toString("utf8");
+  if (!isAbsolute(top) || bytePath(top) !== topBytes) return refused;
+  const above = ownRepositoryRefusal(top, env);
+  return above === undefined || isRegisteredWorktree(top, env) ? undefined : above;
+}
+
+/** Whether `top` is a worktree git registered: its git directory is `worktrees/<name>` of the common directory, holds an index of its own (no link), and its `gitdir` file names `top`'s own `.git` file. */
+function isRegisteredWorktree(top: string, env: Record<string, string>): boolean {
+  const reply = /^([^\n]+)\n([^\n]+)\n$/.exec(run(["--no-pager", "-C", top, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"], env, { encoding: "latin1" }));
+  const [gitDir, commonDir, entry] = [realBytes(reply?.[1] ?? ""), realBytes(reply?.[2] ?? ""), realBytes(bytePath(join(top, ".git")))];
+  if (gitDir === undefined || commonDir === undefined || entry === undefined || dirname(gitDir) !== join(commonDir, "worktrees")) return false;
+  try {
+    const named = readFileSync(toBuffer(join(gitDir, "gitdir"))).toString("latin1").replace(/\r?\n$/, "");
+    const index = join(gitDir, "index");
+    return realBytes(isAbsolute(named) ? named : join(gitDir, named)) === entry && realBytes(index) === index;
+  } catch {
+    return false;
+  }
+}
+
 /** Which kind of ownRepositoryRefusal `error` is, when the launcher threw it: `enclosing` is a folder with no repository of its own. */
 export function ownRepositoryRefusalKind(error: unknown): "enclosing" | "redirected" | undefined {
   const kind = (error as { ownRepository?: unknown } | null)?.ownRepository;
@@ -803,7 +838,7 @@ interface ClientGitOptions {
   encoding?: "latin1";
   /**
    * GitLab #3114: "work-tree-inventory" runs one of INVENTORY_READS (where the repository is, which files its index lists) in whatever repository holds
-   * the folder, without the own-repository check. src/client-git.test.ts lists every caller that passes it.
+   * the folder, or of one above it, and refuses one the folder only points to (GitLab #3763). src/client-git.test.ts lists every caller that passes it.
    */
   repository?: "work-tree-inventory";
 }

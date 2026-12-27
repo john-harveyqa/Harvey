@@ -20,7 +20,10 @@ function trackedFiles(root: string): string[] | undefined {
   }
   const scope = relative(realpathSync.native(git(["rev-parse", "--show-toplevel"]).trim()), root);
   if (scope === ".." || scope.startsWith(`..${sep}`) || isAbsolute(scope)) throw new SourceCopyError("Git membership redirected outside the source tree");
-  return git(["ls-files", "-z"]).split("\0").filter(Boolean).sort();
+  const listed = git(["ls-files", "-z"]).split("\0").filter(Boolean).sort();
+  // GitLab #3763: a repository that tracks nothing under this folder selects nothing of it, so the folder is read as one
+  // with no repository. A list whose files are absent is kept: it refuses below as a missing selected source.
+  return listed.length === 0 ? undefined : listed;
 }
 
 function request(): { sourceRoot: string; limits: Partial<VerifiedSourceCopyLimits> } {
