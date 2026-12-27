@@ -19,6 +19,7 @@
 // Dry-run is structural, not a flag: planTickets is a PURE function that takes no Tracker, so a
 // preview provably cannot touch the network. fileFindings is the only path that writes.
 
+import { withholdReportMachinePaths } from "../machine-paths.js";
 import { PartialTrackerWriteError } from "./recovery.js";
 import { createHash } from "node:crypto";
 import type { Confidence, Finding, Severity } from "../findings.js";
@@ -194,14 +195,16 @@ export function findingToTicket(f: Finding, opts: FileOptions = {}): PlannedTick
   const engagement = opts.engagement ?? "harvey";
   const marker = findingMarker(f, engagement, opts);
   const legacyMarker = legacyFindingMarker(f, engagement, opts);
+  // GitLab #3536: a ticket is read in the client's tracker. The markers above come from the finding as held.
+  const shown = withholdReportMachinePaths({ findings: [f] }).document.findings[0]!;
   return {
     finding: f,
-    title: `[${f.severity}] ${f.title}`,
-    body: ticketBody(f, marker, opts.paid ?? false),
+    title: `[${shown.severity}] ${shown.title}`,
+    body: ticketBody(shown, marker, opts.paid ?? false),
     labels: ticketLabels(f),
     marker,
     ...(legacyMarker ? { legacyMarker } : {}),
-    group: opts.grouping === "flat" ? "" : f.category,
+    group: opts.grouping === "flat" ? "" : shown.category,
   };
 }
 

@@ -21,8 +21,8 @@
 // Fail-safe is the rule, not the exception: the selector returns the FULL suite whenever the
 // manifest is missing, damaged, stale in a way the diff does not explain, or traced at a commit HEAD
 // does not descend from, a path of the change's own is covered by no measured edge and no reviewed
-// policy, the toolchain or CI changed (src/test-selection-policy.ts), the pipeline is on the default
-// branch or a schedule, or there is no base to diff against.
+// policy, the change itself edits the toolchain or CI (src/test-selection-policy.ts), the pipeline is
+// on the default branch or a schedule, or there is no base to diff against.
 //
 // The manifest is not committed (GitLab #1688). The full run on main traces the suite and publishes
 // the manifest (GitLab: the project's package registry; GitHub, GitLab #2722: an artifact of the main
@@ -32,7 +32,7 @@
 // on nearly every merge. Main's manifest lags main whenever main's newest push run has not finished
 // green, so that diff also holds what main merged after the trace (GitLab #3224): the rows those
 // paths moved are selected, since their edges are not known on this tree, but the uncovered-path
-// rule applies to the change's own paths only.
+// and always-full rules apply to the change's own paths only.
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join, matchesGlob } from "node:path";
@@ -476,8 +476,7 @@ export function parseManifest(text: string): Manifest {
     if (!manifest[key] || typeof manifest[key] !== "object") throw new Error(`test-deps manifest has no ${key} object`);
   }
   for (const [test, row] of Object.entries(manifest.tests!)) {
-    // A manifest published before GitLab #3248 has no `absent` arrays. It is still read, so the next trace unions with it;
-    // it never selects without them, because src/test-deps.ts is then in the diff against its commit, which is FULL.
+    // A manifest published before GitLab #3248 has no `absent` arrays. It is still read, so the next trace unions with it.
     row.absent ??= [];
     for (const kind of EDGE_KINDS) if (!Array.isArray(row[kind])) throw new Error(`test-deps manifest row ${test} has no ${kind} array`);
     if (typeof row.digest !== "string") throw new Error(`test-deps manifest row ${test} has no digest`);
@@ -617,8 +616,8 @@ type Selection =
   | { kind: "full"; reason: string }
   | {
     kind: "selected"; total: number; files: Map<string, SelectionReason[]>; uncoveredAllowed: Array<{ path: string; reason: string }>;
-    /** GitLab #3224: what only paths outside this change's own set brought in, when that set was given. */
-    notOwn: { tests: string[]; uncovered: string[] };
+    /** GitLab #3224: what only paths outside this change's own set brought in, when that set was given; `alwaysFull` are the toolchain and CI paths among them (GitLab #3783). */
+    notOwn: { tests: string[]; uncovered: string[]; alwaysFull: Array<{ path: string; reason: string }> };
     /** Light-suite test files this diff removes; no test runs for them. */
     removedTests: string[];
     /** Why nothing runs, when `files` is empty: only a change with no paths of its own, or whose own paths are all on the reviewed affects-nothing list, selects nothing. */
@@ -641,8 +640,11 @@ const NEW_TEST = "a light-suite test with no manifest row: it runs";
  * named in ci/gitlab/README.txt), and such a test is not selected when only another test lists the
  * directory. An `absent` edge never counts as covering the path: a path
  * only `absent` edges name is still FULL, because a program the tracer does not enter may have looked
- * for it too, and then no row says so. A toolchain path is FULL whoever changed it, because it
- * invalidates the edges themselves. Only rows of tests the suite still collects select or cover
+ * for it too, and then no row says so. A toolchain path of this change's own is FULL, because it
+ * invalidates the edges themselves; one only main moved after the trace forces nothing by that rule
+ * (GitLab #3783, operator ruling 2026-12-26) and is named in the output. Some of those invalidate the
+ * edges too, so until main publishes a new manifest the selection rests on edges measured before
+ * main's edit; main's own push run runs everything. Only rows of tests the suite still collects select or cover
  * anything (212-R1-1): a path read only by a deleted test is uncovered. `isSuiteTest` says whether a
  * path is a light-suite test file. `affectsNothing` defaults to the reviewed list and is overridable
  * only so the branch stays testable.
@@ -656,9 +658,12 @@ export function selectTests(
 ): Selection {
   if (changed.length === 0) return { kind: "full", reason: "no changed paths against the base" };
   const isOwn = (path: string): boolean => !own || own.has(path);
+  const alwaysFullNotOwn: Array<{ path: string; reason: string }> = [];
   for (const change of changed) {
     const reason = alwaysFullReason(change.path);
-    if (reason) return { kind: "full", reason: `${change.path} changed${isOwn(change.path) ? "" : " since the manifest's commit, though not in this change"} (${reason})` };
+    if (!reason) continue;
+    if (isOwn(change.path)) return { kind: "full", reason: `${change.path} changed (${reason})` };
+    alwaysFullNotOwn.push({ path: change.path, reason });
   }
   const { files, covered, unmatchable } = dependents(manifest, changed, isSuiteTest);
   if (unmatchable) return { kind: "full", reason: `${unmatchable} holds an absent edge that cannot be matched against the added paths, so nothing shows which of them it looked for` };
@@ -698,7 +703,7 @@ export function selectTests(
   }
   const notOwnTests = own ? [...files].filter(([, reasons]) => reasons.every((r) => r.path !== "*" && !own.has(r.path))).map(([test]) => test).sort() : [];
   const total = Object.keys(manifest.tests).filter(isSuiteTest).length + [...files.keys()].filter((test) => !manifest.tests[test]).length;
-  return { kind: "selected", total, files, uncoveredAllowed, notOwn: { tests: notOwnTests, uncovered: uncoveredNotOwn }, removedTests, empty };
+  return { kind: "selected", total, files, uncoveredAllowed, notOwn: { tests: notOwnTests, uncovered: uncoveredNotOwn, alwaysFull: alwaysFullNotOwn }, removedTests, empty };
 }
 
 /**
@@ -980,7 +985,8 @@ export function formatSelection(selection: Selection, base: string, changedCount
   for (const { path, reason } of selection.uncoveredAllowed) lines.push(`  (no test depends on ${path}: ${reason})`);
   if (selection.removedTests.length > 0) lines.push(`test selection: ${selection.removedTests.length} light-suite test file(s) this diff removes do not run: ${selection.removedTests.join(", ")}`);
   if (selection.empty) lines.push(`test selection: nothing selected: ${selection.empty}`);
-  const { tests, uncovered } = selection.notOwn;
+  const { tests, uncovered, alwaysFull } = selection.notOwn;
+  for (const { path, reason } of alwaysFull) lines.push(`test selection: ${path} changed since the manifest's commit but not in this change, so it does not force the full suite (${reason})`);
   if (tests.length > 0) lines.push(`test selection: ${tests.length} of these only through paths changed since the manifest's commit but not in this change: their rows' inputs moved, so their edges are not known on this tree and they run`);
   if (uncovered.length > 0) lines.push(`test selection: no test depends on ${uncovered.length} path(s) changed since the manifest's commit but not in this change, which therefore force nothing: ${uncovered.slice(0, 5).join(", ")}${uncovered.length > 5 ? `, +${uncovered.length - 5} more` : ""}`);
   return lines.join("\n");
