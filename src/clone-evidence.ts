@@ -22,7 +22,7 @@
 // the file of another clone of the same text (quoteClones, below). When a file is not readable the copied text is
 // judged alone, as before.
 import ts from "typescript";
-import { isPair, isScalar, Lexer, parseAllDocuments, visit } from "yaml";
+import { isMap, isPair, isScalar, Lexer, parseAllDocuments, visit } from "yaml";
 import { credentialName, credentialPathName, dotenvFileName } from "./credential-name.js";
 import { isStackOverflow } from "./json-nesting.js";
 import { redactSecrets } from "./secret-redact.js";
@@ -2884,7 +2884,8 @@ function addFileLiteralHashes(name: string, text: string, into: TakeText, meter:
       continue;
     }
     // GitLab #3728: a JSONC or JSON5 string shaped as an assignment, and a commented-out entry, give the value assigned too.
-    if (script && keep !== undefined && (k[t] === STR || k[t] === COMMENT)) {
+    // GitLab #3758: and so does a string or a comment of any source file that is read (`["DB_PASSWORD=..."]`, `# PASSWORD = "..."`).
+    if (keep !== undefined && (k[t] === STR || k[t] === COMMENT)) {
       const written = file.src.slice(s[t], e[t]);
       const around = k[t] === STR && file.segOf[t]! >= 0 && (owned!(file.segOf[t]!) & 1) !== 0;
       for (const [name, value, later] of assignedValues(k[t] === STR ? stringBodies(written)?.decoded ?? written : written, meter)) {
@@ -2924,6 +2925,7 @@ function assignedValues(text: string, meter: { steps: number }): Array<[name: st
     // The place of the sign the pattern reads: the line's first value, which a key around the text can own (387-S1-1).
     laterValues(line, match === null ? -1 : line.length - match[2]!.length - 1, meter, out);
     addressValues(line, meter, out);
+    shapedValues(line, meter, out);
     if (match === null) continue;
     const rest = match[2]!.trim();
     const cuts = [rest, rest.split(/[ \t]#/, 1)[0]!, rest.split(/[ \t]\/[/*]/, 1)[0]!];
@@ -2966,6 +2968,18 @@ const NAME_WINDOW = 64;
 const VALUE_WINDOW = INSIDE_LENGTH + 16;
 /** GitLab #3743: where the value after a name can end, beside a `#` and the partner of an opening quote mark: at a space, a `;`, a `,` or a `&`. */
 const VALUE_ENDS: readonly RegExp[] = [/\s/, /;/, /,/, /&/];
+/**
+ * GitLab #3758: a mark that closes what a value stands in, with the mark that opens it: a round bracket, a square bracket or
+ * a brace, read when its opening mark stands before the name; and a pipe, which has none, so what ends at one counts as a
+ * word of the text does (8 characters or more).
+ */
+const VALUE_CLOSES: ReadonlyArray<readonly [close: string, open: string]> = [[")", "("], ["]", "["], ["}", "{"], ["|", ""]];
+/** GitLab #3758: a word that says how a credential is presented, before the credential itself (`Authorization: Bearer ...`). */
+const SCHEME_WORD = /^["'`]?(?:bearer|basic|token|digest|bot|apikey|api-key|negotiate|ssws)[ \t]+/i;
+/** GitLab #3758: a default inside a variable expansion, `${NAME:-default}` (and the `-`, `:=`, `=`, `:?`, `:+` forms). */
+const EXPANSION_DEFAULT = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-=?+])([^}]*)\}/g;
+/** GitLab #3758: an option and its value as two words, `--password value`. */
+const OPTION_PAIR = /(?:^|[ \t"'`])--?([A-Za-z][\w.-]*)[ \t]+(?=[^-\s])/g;
 /** 387-R1-1: the text after a value's end mark starts another name and its sign (one or two words; a scheme's colon is no sign). */
 const NEXT_NAME = /^["'`]?(?:[\p{L}\p{N}_.$/-]+ )?[\p{L}\p{N}_.$/-]+(?:\[[^\]]*\])?["'`]?[ \t]*(?:=>|->|:=|=|:(?!\/\/))/u;
 
@@ -2998,6 +3012,8 @@ function laterValues(line: string, first: number, meter: { steps: number }, out:
     if (end > 0 && line[end - 1] === "]") {
       const open = line.slice(Math.max(0, end - 32), end).lastIndexOf("[");
       if (open >= 0) end = Math.max(0, end - 32) + open;
+      // GitLab #3758: a space between a name and its bracket (`NAME [primary]=...`).
+      while (end > 0 && sign.index - end < 48 && (line[end - 1] === " " || line[end - 1] === "\t")) end--;
     }
     let start = end;
     while (start > 0 && end - start < NAME_WINDOW && NAME_CHARACTER.test(line[start - 1]!)) start--;
@@ -3021,9 +3037,33 @@ function laterValues(line: string, first: number, meter: { steps: number }, out:
     const later = sign.index !== first;
     // A reading that ends at a scheme (`https://` before a `,`) is the start of every address, and no value.
     const give = (values: Set<string>, under: string, asLater: boolean): void => {
-      for (const value of values) if (!value.endsWith("://")) out.push([under, value, asLater]);
+      for (const value of values) {
+        if (value.endsWith("://")) continue;
+        out.push([under, value, asLater]);
+        // GitLab #3758: written with percent escapes, the text it stands for too.
+        if (value.includes("%")) {
+          try {
+            const decoded = decodeURIComponent(value);
+            if (decoded !== value && /[\p{L}\p{N}]/u.test(decoded)) out.push([under, decoded, true]);
+          } catch { /* not percent-encoded text: as written alone */ }
+        }
+      }
     };
     give(cleanedValues(cuts), named, later);
+    // GitLab #3758: after a scheme word the credential is the next word, under the same name.
+    const scheme = SCHEME_WORD.exec(rest);
+    if (scheme !== null) {
+      const after = rest.slice(scheme[0].length);
+      give(cleanedValues([after, after.split(/\s/, 1)[0]!]), named, true);
+    }
+    for (const [close, open] of VALUE_CLOSES) {
+      const at = rest.indexOf(close);
+      // The mark stands right after the value (`login(password=...)`): after a space it is a mark of the sentence around it.
+      if (at <= 0 || /\s/.test(rest[at - 1]!)) continue;
+      if (open === "") give(cleanedValues([rest.slice(0, at)]), "", true);
+      // The opening mark is looked for in a fixed window before the sign, so a long line costs no more a sign.
+      else if (line.slice(Math.max(0, sign.index - 4 * INSIDE_LENGTH), sign.index).includes(open)) give(cleanedValues([rest.slice(0, at)]), named, true);
+    }
     const before = line[sign.index - 1], behind = line[sign.index + sign[0].length];
     const tight = before !== undefined && before !== " " && before !== "\t" && behind !== undefined && behind !== " " && behind !== "\t";
     for (const mark of VALUE_ENDS) {
@@ -3031,10 +3071,60 @@ function laterValues(line: string, first: number, meter: { steps: number }, out:
       if (at < 0) continue;
       const after = rest.slice(at + 1).trimStart();
       const values = cleanedValues([rest.slice(0, at)]);
-      if (after === "" || NEXT_NAME.test(after)) give(values, named, later);
+      if (after === "" || (NEXT_NAME.test(after) && !(mark === VALUE_ENDS[0] && proseAfter(after)))) give(values, named, later);
       else if (tight) give(values, named, true);
       else if (owner) give(values, "", true);
     }
+  }
+}
+
+/**
+ * GitLab #3758 (from the second review of the change for #3743): after a value that ends at a space, what looks like the next
+ * name and its sign is prose when it is a clock time (`at 10:30 the job runs`), or a colon and a space with more than one word
+ * after them (`see docs: the setup page`); a list's next entry is one word (`token: ab user: app`).
+ */
+function proseAfter(after: string): boolean {
+  if (/^\d{1,2}:\d{2}(?!\d)/.test(after)) return true;
+  const colon = /^[^=:]*:[ \t]+/.exec(after);
+  return colon !== null && /^\S+[ \t]+[^\s=:]+(?:[ \t]|$)/.test(after.slice(colon[0].length)) && !NEXT_NAME.test(after.slice(colon[0].length).replace(/^\S+[ \t]+/, ""));
+}
+
+/**
+ * GitLab #3758: the further shapes of a value on a line. A default inside a variable expansion (under the variable's name);
+ * an option and its value as two words (`--password value`), which counts under a credential name alone, as any two words
+ * of a command are shaped so; and the user-info before an `@` with no scheme in front of it (`user:value@host`, the
+ * Go driver's `user:value@tcp(host)`, the Oracle `user/value@host`), held to the length rule as a word of the text is.
+ */
+function shapedValues(line: string, meter: { steps: number }, out: Array<[string, string, boolean]>): void {
+  EXPANSION_DEFAULT.lastIndex = 0;
+  for (let match = EXPANSION_DEFAULT.exec(line); match !== null; match = EXPANSION_DEFAULT.exec(line)) {
+    meter.steps++;
+    for (const value of cleanedValues([match[2]!.slice(0, VALUE_WINDOW)])) out.push([match[1]!, value, true]);
+  }
+  OPTION_PAIR.lastIndex = 0;
+  for (let match = OPTION_PAIR.exec(line); match !== null; match = OPTION_PAIR.exec(line)) {
+    meter.steps++;
+    if (!credentialName(match[1]!)) continue;
+    const from = match.index + match[0].length;
+    const rest = line.slice(from, from + VALUE_WINDOW);
+    const partner = rest[0] === '"' || rest[0] === "'" || rest[0] === "`" ? rest.indexOf(rest[0], 1) : -1;
+    for (const value of cleanedValues(partner > 0 ? [rest.slice(0, partner + 1)] : [rest.split(/\s/, 1)[0]!])) out.push([match[1]!, value, true]);
+  }
+  for (let at = line.indexOf("@"); at >= 0; at = line.indexOf("@", at + 1)) {
+    meter.steps++;
+    // What follows is a host: a name, an address in brackets, or the Go driver's `tcp(`.
+    if (!/[\p{L}\p{N}[]/u.test(line[at + 1] ?? "")) continue;
+    let start = at;
+    while (start > 0 && at - start < VALUE_WINDOW + NAME_WINDOW && !/[\s"'`=,;(){}<>@]/.test(line[start - 1]!)) start--;
+    const before = line.slice(start, at);
+    // An address with a scheme is read by addressValues; one that starts at two slashes has the same place for a password.
+    if (before.includes("://")) continue;
+    const relative = before.startsWith("//");
+    const info = relative ? before.slice(2) : before;
+    const cut = relative ? info.indexOf(":") : Math.max(info.lastIndexOf(":"), info.lastIndexOf("/"));
+    if (cut <= 0) continue;
+    const value = info.slice(cut + 1);
+    if (/[\p{L}\p{N}]/u.test(value)) out.push([relative ? "password" : "", value, true]);
   }
 }
 
@@ -3043,23 +3133,92 @@ function laterValues(line: string, first: number, meter: { steps: number }, out:
  * under the length rule, and the password (as written and percent-decoded) as a value a credential name owns, which the
  * place before the `@` is.
  */
-function addressValues(line: string, meter: { steps: number }, out: Array<[string, string, boolean]>): void {
+function addressValues(line: string, meter: { steps: number }, out: Array<[string, string, boolean]>, nested = false): void {
   for (let at = line.indexOf("://"); at >= 0; at = line.indexOf("://", at + 3)) {
     meter.steps++;
-    const authority = line.slice(at + 3, at + 3 + 4 * INSIDE_LENGTH).split(/[/?#\s"'`]/, 1)[0]!;
-    const mark = authority.lastIndexOf("@");
-    if (mark <= 0) continue;
-    const info = authority.slice(0, mark);
-    const colon = info.indexOf(":");
-    const plain = colon < 0 ? [info] : [info, info.slice(0, colon)];
-    for (const value of plain) if (/[\p{L}\p{N}]/u.test(value)) out.push(["", value, true]);
-    if (colon < 0) continue;
-    const password = info.slice(colon + 1);
-    let decoded = password;
-    try { decoded = decodeURIComponent(password); } catch { /* not percent-encoded text: as written alone */ }
-    for (const value of new Set([password, decoded])) if (/[\p{L}\p{N}]/u.test(value)) out.push(["password", value, true]);
+    const window = line.slice(at + 3, at + 3 + USER_INFO_WINDOW);
+    const space = window.search(/\s/);
+    // GitLab #3758: a password can hold a slash, a hash, a question mark, a space or a quote mark as written, so the part
+    // is also read up to the last `@` before a space, and up to the last `@` of the window that a host follows; and the
+    // window is wide enough for a long user.
+    // A URL parser reads the text before the first slash as the host when no `@` is in it, so the wider readings are taken
+    // only when that text has a colon with something other than a port number after it (`app:pa/ss@db`, not `localhost:3000/@scope`).
+    const plainly = window.slice(0, 4 * INSIDE_LENGTH).split(/[/?#\s"'`]/, 1)[0]!;
+    const opening = window.split(/[/?#]/, 1)[0]!;
+    const wider = opening.includes(":") && !/^[^:@]*:\d*$/.test(opening);
+    const authorities = new Set(wider ? [plainly, space < 0 ? window : window.slice(0, space), window] : [plainly]);
+    let first = true;
+    for (const authority of authorities) {
+      let mark = authority.lastIndexOf("@");
+      if (!first) while (mark > 0 && !/[\p{L}\p{N}[]/u.test(authority[mark + 1] ?? "")) mark = authority.lastIndexOf("@", mark - 1);
+      if (mark > 0) {
+        const info = authority.slice(0, mark);
+        const colon = info.indexOf(":");
+        if (first) {
+          const plain = colon < 0 ? [info] : [info, info.slice(0, colon)];
+          for (const value of plain) if (/[\p{L}\p{N}]/u.test(value)) out.push(["", value, true]);
+        }
+        if (colon >= 0) {
+          const password = info.slice(colon + 1);
+          let decoded = password;
+          try { decoded = decodeURIComponent(password); } catch { /* not percent-encoded text: as written alone */ }
+          for (const value of new Set([password, decoded])) if (/[\p{L}\p{N}]/u.test(value)) out.push(["password", value, true]);
+        }
+      }
+      first = false;
+    }
+  }
+  // GitLab #3758: an address written with percent escapes inside a query (`?target=postgres%3A%2F%2Fuser%3A...%40host`).
+  if (nested || !/%3a%2f%2f/i.test(line)) return;
+  ENCODED_ADDRESS.lastIndex = 0;
+  for (let match = ENCODED_ADDRESS.exec(line); match !== null; match = ENCODED_ADDRESS.exec(line)) {
+    meter.steps++;
+    try { addressValues(decodeURIComponent(match[0]), meter, out, true); } catch { /* not percent-encoded text */ }
   }
 }
+/** GitLab #3758: the most characters after a scheme that the user-info part is looked for in. */
+const USER_INFO_WINDOW = 1024;
+/** GitLab #3758: a run of text with a percent-encoded `://` in it, as far as a query value goes. */
+const ENCODED_ADDRESS = /[^\s"'`&=?#]{0,64}%3[aA]%2[fF]%2[fF][^\s"'`&#]{0,1024}/g;
+
+/** GitLab #3758: the credential after a scheme word at the start of a value (`Bearer ...`), which the value's key owns as it owns the value. */
+function afterSchemeWord(value: string): string | undefined {
+  const scheme = SCHEME_WORD.exec(value);
+  if (scheme === null) return undefined;
+  const rest = value.slice(scheme[0].length).trim();
+  return /[\p{L}\p{N}]/u.test(rest) ? rest : undefined;
+}
+
+const BASE64_TEXT = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+/**
+ * GitLab #3758: the text a base64 value of a Kubernetes Secret's `data` entry stands for, or undefined when the value is
+ * not base64 as written (its alphabet, its length and its padding, and the same text when encoded again) or does not
+ * decode to text (well-formed UTF-8 with no control character but a tab or a line break). Only asked for such an entry: a
+ * word that merely has the alphabet of base64 anywhere else is never decoded.
+ */
+function secretDataText(value: string): string | undefined {
+  const written = value.replace(/\s+/g, "");
+  if (written.length < 4 || written.length > 4 * YAML_READ_LIMIT || !BASE64_TEXT.test(written)) return undefined;
+  const bytes = Buffer.from(written, "base64");
+  if (bytes.toString("base64") !== written) return undefined;
+  try {
+    const text = STRICT_UTF8.decode(bytes);
+    // eslint-disable-next-line no-control-regex
+    return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text) ? undefined : text;
+  } catch {
+    return undefined;
+  }
+}
+/** GitLab #3758: gives the decoded text of a Secret's data entry: whole (trimmed too) under the entry's key, and each assignment in it under its own name. */
+function addSecretDataHashes(key: string, value: string, into: TakeText, meter: { steps: number }, keep: (kind: number, text: string, owned: boolean) => boolean): void {
+  const text = secretDataText(value);
+  if (text === undefined) return;
+  for (const [name, part] of assignedValues(text, meter)) if (keep(STR, JSON.stringify(part), credentialName(name))) addValueHashes(into, STR, part);
+  for (const whole of new Set([text, text.trim()])) if (keep(STR, JSON.stringify(whole), credentialName(key))) addValueHashes(into, STR, whole);
+}
+/** GitLab #3758: whether `name` is the sibling entry of a `value` in a two-entry pair and names a credential (`- name: DB_PASSWORD` / `value: ...`). */
+const SIBLING_KEYS: ReadonlySet<string> = new Set(["name", "value"]);
 
 const JSON5_CONSTANTS: ReadonlySet<string> = new Set(["true", "false", "null", "Infinity", "NaN"]);
 
@@ -3097,6 +3256,16 @@ function addYamlLiteralHashes(text: string, into: TakeText, meter: { steps: numb
     for (let i = last; i > at; i--) answer.set(path[i], found);
     return found;
   };
+  /** GitLab #3758: whether a map is a Kubernetes Secret (`kind: Secret` among its entries), asked once a map. */
+  const secrets = new Map<unknown, boolean>();
+  const secretMap = (map: { items: readonly unknown[] }): boolean => {
+    let known = secrets.get(map);
+    if (known === undefined) {
+      known = map.items.some((item) => { meter.steps++; return isPair(item) && isScalar(item.key) && item.key.value === "kind" && isScalar(item.value) && item.value.value === "Secret"; });
+      secrets.set(map, known);
+    }
+    return known;
+  };
   // A text nested deeper than the parser's or the visit's stack also ends here, as not parsed.
   try {
     // 453-S5-2: with uniqueKeys on, the parser compares every key with every other (80,000 keys took 27 s); off, a key that
@@ -3110,8 +3279,24 @@ function addYamlLiteralHashes(text: string, into: TakeText, meter: { steps: numb
           meter.steps++;
           const written = node.range === undefined || node.range === null ? undefined : text.slice(node.range[0], node.range[1]);
           if (key === "key" && node.value === "") return;
-          const owned = keep !== undefined && namedAt(path, key === "key" ? path.length - 2 : path.length - 1);
+          let owned = keep !== undefined && namedAt(path, key === "key" ? path.length - 2 : path.length - 1);
+          const pair = path[path.length - 1], map = path[path.length - 2];
+          if (keep !== undefined && key === "value" && isPair(pair) && isScalar(pair.key) && isMap(map)) {
+            // GitLab #3758: the value of a pair whose only sibling is a `name` entry that names a credential is owned by it.
+            if (!owned && pair.key.value === "value" && map.items.length === 2) {
+              const sibling = map.items[0] === pair ? map.items[1]! : map.items[0]!;
+              owned = isScalar(sibling.key) && sibling.key.value === "name" && isScalar(sibling.value) && typeof sibling.value.value === "string" && credentialName(sibling.value.value);
+            }
+            // GitLab #3758: an entry under the `data` key of a Kubernetes Secret is base64 text.
+            const around = path[path.length - 3], top = path[path.length - 4];
+            if (typeof node.value === "string" && isPair(around) && isScalar(around.key) && around.key.value === "data" && isMap(top) && secretMap(top)) {
+              addSecretDataHashes(String(pair.key.value), node.value, into, meter, keep);
+            }
+          }
           if (typeof node.value === "string") {
+            // GitLab #3758: the credential after a scheme word, under the value's key.
+            const credential = keep === undefined ? undefined : afterSchemeWord(node.value);
+            if (credential !== undefined && keep!(STR, JSON.stringify(credential), owned)) addValueHashes(into, STR, credential);
             // GitLab #3728: before the whole text is judged, as `PIN=1234` is short where its value under that name counts. The
             // lines of a `>` block, and of an unquoted or quoted value over several lines (`user:app` above `password:...`), are
             // one line in its value, so they are read as written too.
@@ -3329,12 +3514,31 @@ function addJsonLiteralHashes(text: string, into: TakeText, meter: { steps: numb
             else if (!later && keep(STR, JSON.stringify(part), true)) waiting.push([this, key, STR, part, undefined]);
           }
         }
-        if (keep === undefined || keep(STR, JSON.stringify(value), false)) add(STR, value, context?.source);
+        // GitLab #3758: the credential after a scheme word, under the value's key as the value is.
+        const credential = keep === undefined ? undefined : afterSchemeWord(value);
+        if (credential !== undefined) {
+          if (keep!(STR, JSON.stringify(credential), false)) add(STR, credential, undefined);
+          else if (keep!(STR, JSON.stringify(credential), true)) waiting.push([this, key, STR, credential, undefined]);
+        }
+        // GitLab #3758: the value of a pair whose only sibling is a `name` entry that names a credential is owned by it.
+        const holder = this as Record<string, unknown>;
+        const sibling = keep !== undefined && key === "value" && !Array.isArray(holder) && typeof holder["name"] === "string" && credentialName(holder["name"]) && Object.keys(holder).every((one) => SIBLING_KEYS.has(one));
+        if (keep === undefined || keep(STR, JSON.stringify(value), sibling)) add(STR, value, context?.source);
         else if (keep(STR, JSON.stringify(value), true)) waiting.push([this, key, STR, value, context?.source]);
       } else if (typeof value === "number" && context?.source !== undefined) {
         if (keep === undefined || keep(NUM, context.source, false)) add(NUM, context.source, undefined);
         else if (keep(NUM, context.source, true)) waiting.push([this, key, NUM, context.source, undefined]);
-      } else if (value !== null && typeof value === "object" && waiting.length > 0) placeOf.set(value, [this, key]);
+      } else if (value !== null && typeof value === "object") {
+        if (waiting.length > 0) placeOf.set(value, [this, key]);
+        // GitLab #3758: an entry under the `data` key of a Kubernetes Secret is base64 text.
+        const secret = value as Record<string, unknown>, data = secret["data"];
+        if (keep !== undefined && secret["kind"] === "Secret" && data !== null && typeof data === "object" && !Array.isArray(data)) {
+          for (const [name, entry] of Object.entries(data)) {
+            meter.steps++;
+            if (typeof entry === "string") addSecretDataHashes(name, entry, into, meter, keep);
+          }
+        }
+      }
       return value;
     });
   } catch {
