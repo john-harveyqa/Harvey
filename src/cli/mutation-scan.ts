@@ -1001,7 +1001,9 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   try {
     cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
   } catch (err) {
-    return cannotRedirect(`${machinePath(cfgPath)} could not be parsed as JSON (${clientFailureExcerpt((err as Error).message, 200, [targetDir])})`);
+    // A parser's message quotes the file (GitLab#3712); a read error quotes none of it and is the cause.
+    const unparsed = `${machinePath(cfgPath)} could not be parsed as JSON`;
+    return cannotRedirect(err instanceof SyntaxError ? unparsed : `${unparsed} (${clientFailureExcerpt((err as Error).message, 200, [targetDir])})`);
   }
   const root = join(scratchRoot(), label);
   const stored = incrementalFileFor(dir);
@@ -2147,7 +2149,7 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
     return { status: "ran", byModule: summarizeLineCoverage(coverage, runDir) };
   } catch (err) {
     if (err instanceof RefusedTargetFileError) return { status: "partial", reason: childFileRefusal(err, `${runner.runner} --coverage's summary (coverage-summary.json)`, "was left as something other than a regular file in its run folder (a link, a FIFO or a folder), so Harvey did not read it") };
-    return { status: "partial", reason: `could not parse the coverage tool's summary (coverage-summary.json): ${(err as Error).message.slice(0, 200)}` };
+    return { status: "partial", reason: `could not parse the coverage tool's summary (coverage-summary.json): ${err instanceof SyntaxError ? "not valid JSON" : (err as Error).message.slice(0, 200)}` };
   } finally {
     cleanUp();
   }
@@ -2308,7 +2310,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
         for (const assertion of testFile.assertionResults ?? []) for (const message of assertion.failureMessages ?? []) if (message.trim()) suiteErrors.push(safeNativeDiagnostic(message.trim()));
       }
     } catch (error) {
-      suiteErrors.push(safeNativeDiagnostic(`native Vitest result could not be parsed: ${(error as Error).message}`));
+      suiteErrors.push(safeNativeDiagnostic(`native Vitest result could not be parsed: ${error instanceof SyntaxError ? "not valid JSON" : (error as Error).message}`));
     }
   }
   if (!suiteErrors.length && exitCode !== 0) {
@@ -2454,7 +2456,7 @@ function applyTs7BypassIfNeeded(cfgPath: string | undefined, cwd: string): strin
   try {
     cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
   } catch (err) {
-    degradeExit(`${incompatibility}, and ${machinePath(cfgPath!)} could not be read to patch around it (${(err as Error).message.slice(0, 200)})`);
+    degradeExit(`${incompatibility}, and ${machinePath(cfgPath!)} could not be read to patch around it (${err instanceof SyntaxError ? "not valid JSON" : (err as Error).message.slice(0, 200)})`);
   }
   const bypassDir = mkdtempSync(temporaryPrefix("harvey-stryker-ts7-bypass-"));
   const bypassPath = join(bypassDir, "stryker.ts7-bypass.config.json");

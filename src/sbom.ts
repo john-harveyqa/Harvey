@@ -1627,8 +1627,8 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
     const parsed: unknown = JSON.parse(text);
     if (!isRecord(parsed)) return { components: [], unreadable: "package.json is valid JSON but not an object" };
     pkg = parsed;
-  } catch (err) {
-    return { components: [], unreadable: `package.json is not valid JSON (${renderClientText([(err as Error).message], reportFrame(dir))})` };
+  } catch {
+    return { components: [], unreadable: "package.json is not valid JSON" };
   }
   // A section that is not an object of string ranges contributes nothing rather than a non-string "version".
   const declared = (section: unknown): [string, string][] =>
@@ -1836,7 +1836,8 @@ export function collectDependencies(dir: string, only?: string, judgeEmpty = onl
       try {
         ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges, sourceComponents } = parse(text));
       } catch (err) {
-        parseError = renderClientText([(err as Error).message], reportFrame(dir));
+        // Only Harvey's own refusals are plain Errors; a parser's quotes the lockfile (GitLab#3712).
+        if ((err as Error).constructor === Error) parseError = renderClientText([(err as Error).message], reportFrame(dir));
       }
     }
     const rangeScopes = [ranges, ...unselectedRangeSources(dir, file)];

@@ -212,6 +212,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/local-verify.ts#capture": HARVEY_REPO,
   "src/local-verify.ts#run": HARVEY_REPO,
   "src/probe-exec.ts#executeChild.<callback:Promise:0>": "run-audit's probe runner: every ctx.exec call starts pnpm with a Harvey script (checked below)",
+  "src/prepush.ts#runCommand": "pnpm prepush: Harvey's own gate tests, effectiveness digest, census, knip and git, over its own checkout, never a client's tree (GitLab #3779)",
   "src/process-group-cpu.ts#processGroupCpuMs.<callback:Promise:0>": "the system ps",
   "src/cli/signal-guard-test-support.ts#readOwnTable": "test support: a fixed /bin/ps read of the process table for the signal guard, no client data in argv (GitLab#2604)",
   "src/cli/process-start-test-support.ts#startOf": "test support: a fixed /bin/ps read of one process a test started, no client data in argv (GitLab#2604)",
@@ -563,6 +564,7 @@ const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string
 
 /** Files classified whole: every line of a shell script can start a program, and the tracer wraps child_process. */
 const TOOLS_FILES: Record<string, string> = {
+  "tools/git-hooks/pre-push": "git reads of the checkout being pushed, then `pnpm prepush` over Harvey's own tree (GitLab #3779): never client code",
   "tools/harvey-tsx": "Harvey's guarded launcher: execs Harvey's own tsx on a Harvey script, after refusing unsafe debug settings",
   "tools/typecheck-parts.sh": "tsc over Harvey's own tsconfig parts",
   "tools/quick-scan-after-verify-repro.sh": "pnpm verify:changed and a vitest run, in Harvey's own repository",
