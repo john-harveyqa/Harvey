@@ -92,6 +92,7 @@ import {
   m10FindingsFromSchema,
   moduleMatches,
   revalidateNotRunReasons,
+  scoreExternalBaseline,
   scoreTargetRun,
   scoreFreeTierExpectation,
   type CountedBaselineDiagnostic,
@@ -1029,8 +1030,8 @@ for (const target of targets) {
         : m10FindingsFromSchema(readMigrationSql(schemaPath))));
     }
 
-    // GitLab #3705: one call scores the target, so src/scan/scheduled-only-baselines.test.ts can hold what --scheduled adds.
-    const { scored, findings: kept, scheduledLine } = scoreTargetRun(target, findings, scheduled ? mechanicalRun! : undefined);
+    // GitLab #3705: one call adds what --scheduled scores, so src/scan/scheduled-only-baselines.test.ts can hold what --scheduled adds.
+    const { scored, findings: kept, scheduledLine } = scoreTargetRun(target, findings, scoreExternalBaseline(target, findings), scheduled ? mechanicalRun! : undefined);
     findingsBySlug[target.slug] = kept;
     if (scheduledLine) console.error(scheduledLine);
     for (const row of scored) {

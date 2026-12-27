@@ -707,12 +707,12 @@ export function scoreExternalBaseline(target: ExternalTarget, findings: Finding[
 
 /**
  * GitLab #3705: everything corpus-drift scores one target's baselines on, in one call a test can make without cloning a
- * pin. `findings` are the source-tier scanners'; `mechanical`, given on a `--scheduled` run only, is that run's
+ * pin. `findings` are the source-tier scanners' and `scored` their rows, which the command scores itself (the
+ * environment census binds that call there); `mechanical`, given on a `--scheduled` run only, is that run's
  * mechanical scan, which adds the scheduled-only keys' rows, keeps their findings beside the others for the failed-row
  * report, and returns the line the run prints for the target, naming each key and how it scored.
  */
-export function scoreTargetRun(target: ExternalTarget, findings: Finding[], mechanical?: { findings: Finding[] } & scoring.ScheduledScan): { scored: ReturnType<typeof scoreExternalBaseline>; findings: Finding[]; scheduledLine?: string } {
-  const scored = scoreExternalBaseline(target, findings);
+export function scoreTargetRun(target: ExternalTarget, findings: Finding[], scored: ReturnType<typeof scoreExternalBaseline>, mechanical?: { findings: Finding[] } & scoring.ScheduledScan): { scored: ReturnType<typeof scoreExternalBaseline>; findings: Finding[]; scheduledLine?: string } {
   if (!mechanical) return { scored, findings };
   const keys = Object.keys(classification.SCHEDULED_ONLY_MODULES);
   const rows = scoreExternalBaseline(target, mechanical.findings, { detectors: mechanical.detectors });

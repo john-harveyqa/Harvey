@@ -173,7 +173,7 @@ describe("corpus-drift --scheduled adds the scheduled-only rows to the scorecard
   const sourceTier = [{ ...scan(UNSAFE).findings[0]!, taxonomy: "M4 — fixture" }];
 
   it("without the mechanical scan it scores the other modules only, and prints no scheduled line", () => {
-    const run = scoreTargetRun(pinned, sourceTier);
+    const run = scoreTargetRun(pinned, sourceTier, scoreExternalBaseline(pinned, sourceTier));
     expect(run.scored.map((row) => row.module)).toEqual(["M4"]);
     expect(run.findings).toEqual(sourceTier);
     expect(run.scheduledLine).toBeUndefined();
@@ -181,7 +181,7 @@ describe("corpus-drift --scheduled adds the scheduled-only rows to the scorecard
 
   it("with the scheduled run's mechanical scan it adds both keys' rows and findings, and the line names each key and its result", () => {
     const mechanical = scan(UNSAFE);
-    const run = scoreTargetRun(pinned, sourceTier, mechanical);
+    const run = scoreTargetRun(pinned, sourceTier, scoreExternalBaseline(pinned, sourceTier), mechanical);
     expect(run.scored.map((row) => [row.module, row.pass, row.actual])).toEqual([["M4", false, 1], [BOLA, true, 1], [JOB, true, 1]]);
     expect(run.findings.slice(0, sourceTier.length)).toEqual(sourceTier);
     for (const key of [BOLA, JOB]) expect(run.findings.slice(sourceTier.length).filter((finding) => moduleMatches(finding.taxonomy, key)), key).toHaveLength(1);
@@ -190,8 +190,9 @@ describe("corpus-drift --scheduled adds the scheduled-only rows to the scorecard
   });
 
   it("the line says FAIL for a key that drifted, and NOT SCORED for a key the target has no measured baseline for", () => {
-    expect(scoreTargetRun(target(0, 0, 1), [], scan(UNSAFE)).scheduledLine).toContain(`${BOLA} FAIL, ${JOB} FAIL`);
-    const run = scoreTargetRun({ ...pinned, modules: { ...pinned.modules, [JOB]: { reason: "fixture: not measured", falsifier: "exit 1" } } }, [], scan(UNSAFE));
+    expect(scoreTargetRun(target(0, 0, 1), [], [], scan(UNSAFE)).scheduledLine).toContain(`${BOLA} FAIL, ${JOB} FAIL`);
+    const unmeasured = { ...pinned, modules: { ...pinned.modules, [JOB]: { reason: "fixture: not measured", falsifier: "exit 1" } } };
+    const run = scoreTargetRun(unmeasured, [], scoreExternalBaseline(unmeasured, []), scan(UNSAFE));
     expect(run.scored.map((row) => row.module)).toEqual(["M4", BOLA]);
     expect(run.scheduledLine).toContain(`${BOLA} pass, ${JOB} NOT SCORED (no measured baseline on this target)`);
   });
@@ -199,7 +200,7 @@ describe("corpus-drift --scheduled adds the scheduled-only rows to the scorecard
   it("the command makes that one call with the mechanical scan only under --scheduled, scores every row it returns, and prints the line", () => {
     const source = readFileSync(new URL("../cli/corpus-drift.ts", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
     const calls = [...source.matchAll(/\b(?:scoreTargetRun|scoreExternalBaseline)\(([^;]*)\);/g)].map((match) => match[0]);
-    expect(calls).toEqual(["scoreTargetRun(target, findings, scheduled ? mechanicalRun! : undefined);"]);
+    expect(calls).toEqual(["scoreTargetRun(target, findings, scoreExternalBaseline(target, findings), scheduled ? mechanicalRun! : undefined);"]);
     expect(source).toContain('const scheduled = args.includes("--scheduled");');
     expect(source).toContain("const { scored, findings: kept, scheduledLine } = scoreTargetRun(");
     expect(source).toContain("findingsBySlug[target.slug] = kept;");
