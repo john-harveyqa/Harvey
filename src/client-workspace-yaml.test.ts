@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { Alias, Composer, Document, parse, YAMLMap } from "yaml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { copyInstallRoot, workspaceListsFolder } from "./client-install.js";
-import { readWorkspaceYaml, WORKSPACE_YAML_MAX_ALIASED, WORKSPACE_YAML_MAX_CHARS, WORKSPACE_YAML_MAX_DEPTH } from "./client-workspace-yaml.js";
+import { readWorkspaceYaml, WORKSPACE_YAML_MAX_ALIASED, WORKSPACE_YAML_MAX_ALIASED_CHARS, WORKSPACE_YAML_MAX_CHARS, WORKSPACE_YAML_MAX_DEPTH } from "./client-workspace-yaml.js";
 import { prepareCorpusDependencies } from "./corpus-dependency-preparation.js";
 import { loadSources } from "./detectors/load-sources.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
@@ -29,6 +29,8 @@ const MANY_ANCHORS = `${PACKAGES}${anchors}${anchoredList}`;
 const SHALLOW_KEYS = `${PACKAGES}x: {${deepKey(3)}: 1, [a, b]: 2}\n? [c, {d: 1}]\n: 3\n`;
 const DEEP_KEYS = `${PACKAGES}x: {${deepKey(WORKSPACE_YAML_MAX_DEPTH)}: 1}\n`;
 const KEYS_AND_ANCHORS = `${anchors}${anchoredList}${DEEP_KEYS}`;
+// One long value read 3,000 times through aliases: 15 million characters from a file of 17,000, well under the count bound.
+const LONG_VALUE = `x: {s: &s ${"v".repeat(5000)}, l: &l [${"*s ,".repeat(3000)}]}\npackages: *l\ncatalog: *l\npatchedDependencies: *l\n`;
 const ORDINARY = [
   "# members", "packages:", "  - 'apps/*'", "  - \"!apps/old\"", "",
   "catalog:", "  react: &react ^18.3.1", "  react-dom: *react", "  next: 12.3.4",
@@ -106,6 +108,30 @@ describe("readWorkspaceYaml", () => {
     const merges = (count: number) => `e: &e {}\n<<: [${"*e ,".repeat(count)}]\n`;
     expect(readWorkspaceYaml(merges(WORKSPACE_YAML_MAX_ALIASED), ["catalog"], { merge: true }).refused).toBeUndefined();
     expect(readWorkspaceYaml(merges(WORKSPACE_YAML_MAX_ALIASED + 1), ["catalog"], { merge: true })).toEqual(refusal);
+  });
+
+  // 412-S1-1: the count alone let one long value through 10,000 times, and each reader then went over every copy.
+  it.each([
+    ["values", (text: string, uses: number) => `a: &a ${text}\ncatalog: [${"*a ,".repeat(uses)}]\n`],
+    ["values inside an aliased list", (text: string, uses: number) => `a: &a [${text}]\ncatalog: [${"*a ,".repeat(uses)}]\n`],
+    ["key names of an aliased mapping", (text: string, uses: number) => `a: &a {${text}: }\ncatalog: [${"*a ,".repeat(uses)}]\n`],
+    ["key names that are aliases themselves", (text: string, uses: number) => `a: &a ${text}\ncatalog: [${"{*a : },".repeat(uses)}]\n`],
+    ["key names a merge takes", (text: string, uses: number) => `a: &a {${text}: }\ncatalog: {<<: [${"*a ,".repeat(uses)}]}\n`],
+  ])("bounds the characters read through aliases: %s", (_name, file) => {
+    const uses = 2048;
+    const each = WORKSPACE_YAML_MAX_ALIASED_CHARS / uses;
+    expect(readWorkspaceYaml(file("v".repeat(each), uses), ["catalog"], { merge: true }).refused).toBeUndefined();
+    const refusal = { refused: "aliases", cause: "Excessive alias count indicates a resource exhaustion attack" };
+    expect(readWorkspaceYaml(file("v".repeat(each + 1), uses), ["catalog"], { merge: true })).toEqual(refusal);
+    // The same characters written out, or outside the wanted entries, are not counted.
+    expect(readWorkspaceYaml(`catalog: [${`${"v".repeat(each + 1)},`.repeat(uses)}]\n`, ["catalog"]).refused).toBeUndefined();
+    expect(readWorkspaceYaml(file("v".repeat(each + 1), uses), ["packages"]).refused).toBeUndefined();
+  });
+
+  it("reads a large catalog whose versions are all aliases", () => {
+    const names = Array.from({ length: 2000 }, (_, i) => `package-${i}`);
+    const text = `versions: {a: &a ^18.3.1, b: &b workspace:~1.0.0-beta.12}\ncatalog:\n${names.map((name, i) => `  ${name}: *${i % 2 ? "a" : "b"}\n`).join("")}`;
+    expect(readWorkspaceYaml(text, ["catalog"])).toEqual({ entries: { catalog: Object.fromEntries(names.map((name, i) => [name, i % 2 ? "^18.3.1" : "workspace:~1.0.0-beta.12"])) }, aliased: true });
   });
 
   it.each([
@@ -232,7 +258,7 @@ describe("every reader of a client's pnpm-workspace.yaml", () => {
       expect(costly()).toEqual({});
     });
 
-    it.each([["deep collection-valued keys", DEEP_KEYS], ["deep collection-valued keys beside many anchors", KEYS_AND_ANCHORS]])("refuses a file with %s, and says what it says of a declaration it did not use", (_name, yaml) => {
+    it.each([["deep collection-valued keys", DEEP_KEYS], ["deep collection-valued keys beside many anchors", KEYS_AND_ANCHORS], ["one long value read through many aliases", LONG_VALUE]])("refuses a file with %s, and says what it says of a declaration it did not use", (_name, yaml) => {
       expect(run(yaml)).toEqual(REFUSED[reader]);
       expect(costly()).toEqual({});
     });

@@ -3,14 +3,20 @@
 // power of the depth on a mapping key that is itself a mapping (1.5 KB held it for 0.8 s, 55 KB of anchors for 2.8 s).
 // Here the library only builds the node tree, with every one of those steps off; the repeated-key check, the aliases and
 // the conversion to values are done below, each in one pass. Nothing is written to stderr.
-import { Composer, isAlias, isMap, isScalar, isSeq, LineCounter, Parser, type Alias, type CST, type Node, type ParsedNode, type YAMLMap } from "yaml";
+import { Composer, isAlias, isMap, isScalar, isSeq, LineCounter, Parser, type Alias, type CST, type Node, type ParsedNode, type Scalar, type YAMLMap } from "yaml";
 
 /** A caller that reads the file with a tighter bound keeps it; this one holds for a caller that has none. */
 export const WORKSPACE_YAML_MAX_CHARS = 2 * 1024 * 1024;
 /** Collections inside one another. A real declaration has four or five. */
 export const WORKSPACE_YAML_MAX_DEPTH = 64;
-/** Values read through aliases, all wanted entries together, so what a caller walks is never larger than this and the file. */
+/** Values read through aliases, all wanted entries together. */
 export const WORKSPACE_YAML_MAX_ALIASED = 10_000;
+/**
+ * Characters of the scalars and key names read through aliases, all wanted entries together: 26 for each of the values
+ * above, and a quarter of what a root declaration may hold itself (1 MiB). What a caller walks is never more than the
+ * file's own values and characters and these two bounds (412-S1-1).
+ */
+export const WORKSPACE_YAML_MAX_ALIASED_CHARS = 256 * 1024;
 
 export type WorkspaceYaml =
   | {
@@ -101,16 +107,23 @@ function readEntries(text: string, wanted: readonly string[], merge: boolean): W
   survey(contents);
 
   let spent = 0;
-  const spend = (aliased: boolean): void => {
-    if (aliased && (spent += 1) > WORKSPACE_YAML_MAX_ALIASED) throw tooManyAliased();
+  let spentChars = 0;
+  const spend = (aliased: boolean, text = ""): void => {
+    if (!aliased) return;
+    spent += 1;
+    spentChars += text.length;
+    if (spent > WORKSPACE_YAML_MAX_ALIASED || spentChars > WORKSPACE_YAML_MAX_ALIASED_CHARS) throw tooManyAliased();
   };
+  const textOf = (scalar: Scalar): string => String(scalar.value ?? "");
   const follow = ({ value, aliased }: Member): Member => (isAlias(value) ? { value: targets.get(value)!, aliased: true } : { value, aliased });
   // A mapping's entries by name; every key that is a list or a mapping is under `undefined`.
   const members = (map: YAMLMap, aliased: boolean, depth: number): Map<string | undefined, Member> => {
     if (depth > WORKSPACE_YAML_MAX_DEPTH) throw tooManyAliased();
     const found = new Map<string | undefined, Member>();
     for (const pair of map.items) {
-      spend(aliased);
+      const { value: key, aliased: named } = follow({ value: pair.key as Node | null, aliased });
+      const name = key === null ? "" : isScalar(key) ? textOf(key) : undefined;
+      spend(named, name);
       const own: Member = { value: pair.value as Node | null, aliased };
       if (isMergeKey(pair.key)) {
         const from = follow(own);
@@ -118,18 +131,17 @@ function readEntries(text: string, wanted: readonly string[], merge: boolean): W
           const source = follow({ value: item as Node, aliased: from.aliased });
           spend(source.aliased);
           if (!isMap(source.value)) throw new Refusal("syntax", "Merge sources must be maps or map aliases");
-          for (const [name, member] of members(source.value, source.aliased, depth + 1)) if (!found.has(name)) found.set(name, member);
+          for (const [taken, member] of members(source.value, source.aliased, depth + 1)) if (!found.has(taken)) found.set(taken, member);
         }
         continue;
       }
-      const key = follow({ value: pair.key as Node | null, aliased }).value;
-      found.set(key === null ? "" : isScalar(key) ? String(key.value ?? "") : undefined, own);
+      found.set(name, own);
     }
     return found;
   };
   const read = (member: Member, depth: number): unknown => {
     const { value, aliased } = follow(member);
-    spend(aliased);
+    spend(aliased, isScalar(value) ? textOf(value) : "");
     // The file itself is no deeper than this, so only aliases within aliases get here.
     if (depth > WORKSPACE_YAML_MAX_DEPTH) throw tooManyAliased();
     if (isScalar(value)) return value.value;
