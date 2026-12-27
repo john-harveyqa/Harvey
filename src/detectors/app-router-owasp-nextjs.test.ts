@@ -1173,6 +1173,125 @@ async function guestClaims() { ${R} const { claims } = data ?? { claims: { sub: 
     });
   });
 
+  // For a caller with no session getUser() returns an error object, so a stop on it is a denial (GitLab #3752);
+  // getClaims() and getSession() return `error: null` for the same caller.
+  describe("a stop on the error getUser returns", () => {
+    const U = "sb.auth.getUser()";
+    const R = `const { data, error } = await ${U};`;
+    const O = `const r = await ${U};`;
+    const OUT = 'redirect("/in")';
+    const SAVE = `const save = async () => { ${DEL} };`;
+    const denied: [string, string][] = [
+      ["thrown", `${R} if (error) throw error; ${DEL}`],
+      ["returned on", `${R} if (error) return; ${DEL}`],
+      ["the only member read", `const { error } = await ${U}; if (error) return { error: error.message }; ${DEL}`],
+      ["thrown from the result", `${O} if (r.error) throw r.error; ${DEL}`],
+      ["redirected on", `${R} if (error) ${OUT}; ${DEL}`],
+      ["under another name", `const { data: { user }, error: e } = await ${U}; if (e) return; ${DEL}`],
+      ["compared with null", `${R} if (error !== null) return; ${DEL}`],
+      ["compared loosely", `${R} if (undefined != error) return; ${DEL}`],
+      ["as a boolean", `${R} if (!!error) return; ${DEL}`],
+      ["through Boolean()", `${R} if (Boolean(error)) return; ${DEL}`],
+      ["or a missing id", `${R} if (error || !id) return; ${DEL}`],
+      ["in an else arm", `${R} if (error) { return; } else { ${DEL} }`],
+      ["around the write", `${R} if (!error) { ${DEL} }`],
+      ["around the write, compared", `${R} if (error === null) { ${DEL} }`],
+      ["in an and-expression", `${R} error && ${OUT}; ${DEL}`],
+      ["in a conditional", `${R} error ? ${OUT} : null; ${DEL}`],
+      ["asserted", `${R} invariant(!error, "no"); ${DEL}`],
+      ["kept as a test", `${R} const failed = !!error; if (failed) return; ${DEL}`],
+      ["kept as the opposite test", `${R} const ok = !error; if (!ok) return; ${DEL}`],
+      ["under a second name", `${O} const e = r.error; if (e) return; ${DEL}`],
+      ["taken out of the result", `${O} const { error } = r; if (error) return; ${DEL}`],
+      ["read in place", `if ((await ${U}).error) return; ${DEL}`],
+      ["of a call awaited later", `const p = ${U}; const { error } = await p; if (error) return; ${DEL}`],
+      ["in the first slot of Promise.all", `const [{ error }] = await Promise.all([${U}, db.load(id)]); if (error) return; ${DEL}`],
+      ["in a later slot of Promise.all", `const [x, r] = await Promise.all([db.load(id), ${U}]); if (r.error) return; ${DEL}`],
+      ["with a caught throw that returns", `try { ${R} if (error) throw error; ${DEL} } catch { return; }`],
+      ["before two writes", `${R} if (error) return; ${DEL} ${DEL}`],
+      ["with the result logged", `${O} console.log(r); if (r.error) return; ${DEL}`],
+    ];
+    const open: [string, string][] = [
+      ["only logged", `${R} if (error) console.log(error); ${DEL}`],
+      ["not tested", `${R} console.log(error); ${DEL}`],
+      ["tested the wrong way round", `${R} if (!error) return; ${DEL}`],
+      ["stopped on for one id only", `${R} if (error && id === "a") return; ${DEL}`],
+      ["stopped on in a branch", `${R} if (id) { if (error) return; } ${DEL}`],
+      ["stopped on after the write", `${R} ${DEL} if (error) return;`],
+      ["stopped on between two writes", `${DEL} ${R} if (error) return; ${DEL}`],
+      ["swallowed", `${R} try { if (error) throw error; } catch {} ${DEL}`],
+      ["with the write in the catch", `try { ${R} if (error) throw error; } catch { ${DEL} }`],
+      ["with the write in a finally", `${R} try { if (error) return; } finally { ${DEL} }`],
+      ["tested by a member that may be absent", `${R} if (error?.code === "x") return; ${DEL}`],
+      ["compared with true", `${R} if (error === true) return; ${DEL}`],
+      ["compared with undefined, returned on", `${R} if (error === undefined) return; ${DEL}`],
+      ["behind a default", `const { error = null } = await ${U}; if (error) return; ${DEL}`],
+      ["overwritten", `let { error } = await ${U}; error = null; if (error) return; ${DEL}`],
+      ["overwritten by a function", `let { error } = await ${U}; const f = () => { error = null; }; f(); if (error) return; ${DEL}`],
+      ["overwritten on the result", `${O} r.error = null; if (r.error) return; ${DEL}`],
+      ["overwritten under another name", `${O} const q = r; q.error = null; if (r.error) return; ${DEL}`],
+      ["on a result handed to a function", `${O} fill(r); if (r.error) return; ${DEL}`],
+      ["on a result not awaited", `const p = ${U}; if (p.error) return; ${DEL}`],
+      ["of another call", `${R} const { error: e } = await db.load(id); if (e) return; ${DEL}`],
+      ["in the wrong slot", `const [x, { error }] = await Promise.all([${U}, db.load(id)]); if (error) return; ${DEL}`],
+      ["of the same name in an inner block", `${R} { const { error } = await db.load(id); if (error) return; } ${DEL}`],
+      ["of a var tested before its read", `if (error) return; var { error } = await ${U}; ${DEL}`],
+      ["of a var read in a branch", `if (id) { var { error } = await ${U}; } if (error) return; ${DEL}`],
+      ["with a redirect of its own that stops nobody", `const redirect = () => {}; ${R} if (error) ${OUT}; ${DEL}`],
+      ["with a redirect given another function", `const redirect = noop; ${R} if (error) ${OUT}; ${DEL}`],
+      ["with a stop that a break may leave", `${R} a: if (error) { if (id) break a; return; } ${DEL}`],
+      ["with a throw that a finally breaks out of", `${R} a: try { if (error) throw error; } finally { break a; } ${DEL}`],
+      ["in a function whose return stops only itself", `${R} const f = () => { if (error) return; }; f(); ${DEL}`],
+      ["after a local function that writes ran", `${SAVE} await save(); ${R} if (error) return; ${DEL}`],
+      ["in a loop that may not run", `${R} for (const x of []) { if (error) return; } ${DEL}`],
+    ];
+    const run3 = (body: string, wrap: (b: string) => SourceInput[]) => {
+      const imported = (b: string) => wrap(b).map((f) => (f.path === "app/actions.ts" ? { ...f, text: f.text.replace("import { sb }", 'import { revalidateTag } from "next/cache";\nimport { redirect } from "next/navigation";\nimport { sb }') } : f));
+      return [titles(imported(body)), titles(imported(body.replaceAll(DEL, "revalidateTag(id);")))];
+    };
+
+    it.each([["a plain action", PLAIN], ["a next-safe-action callback", SAFE]] as const)("is a denial before a write or purge in %s, and nothing less is", (_form, wrap) => {
+      for (const [name, body] of denied) expect.soft(run3(body, wrap), name).toEqual([[], []]);
+      for (const [name, body] of open) {
+        const [write, purge] = run3(body, wrap);
+        expect.soft([write!.length, purge!.length], name).toEqual([1, purge!.length > 1 ? 2 : 1]);
+      }
+    });
+
+    it.each(["getClaims", "getSession"])("is none after %s, whose error is null for a caller with no session", (call) => {
+      // Taking `user` out of the null `data` of getClaims() throws, which does stop that caller.
+      for (const [name, body] of denied.filter(([n]) => n !== "under another name")) expect.soft(run3(body.replaceAll("getUser", call), PLAIN).map((t) => t.length > 0), `${call} ${name}`).toEqual([true, true]);
+    });
+
+    it("judges each action of a file on its own, in either order", () => {
+      const all = [...denied.map(([, body], i) => [`d${i}`, body] as const), ...open.map(([, body], i) => [`o${i}`, body] as const)];
+      for (const order of [all, [...all].reverse()]) {
+        const text = `"use server";\nimport { sb } from "@/lib/sb";\n${order.map(([name, body]) => `export async function ${name}(id: string) { ${body} }`).join("\n")}\n`;
+        const found = run([src("app/actions.ts", text)]).filter((f) => f.taxonomy === AUTHZ).map((f) => /`(\w+)`/.exec(f.title)![1]!);
+        expect([...new Set(found)].sort()).toEqual(open.map((_, i) => `o${i}`).sort());
+      }
+    });
+
+    // 402-S1-1, 402-R1-1: one result under many names. The first three limits are per name, so a walk of the chain
+    // for every read of it goes over them at both sizes. The last shape was quadratic before this check: its limit is too.
+    const chain = (n: number, each: (i: number) => string) => `const r0 = await ${U};\n${Array.from({ length: n }, (_, i) => `const r${i + 1} = ${each(i + 1)}`).join("\n")}\n`;
+    it.each([
+      ["a chain of names, each tested", (n: number) => chain(n, (i) => `r${i - 1}; if (r${i}.error) console.log(1);`), (n: number) => 460 * n],
+      ["a chain of names, each read for its data", (n: number) => chain(n, (i) => `r${i - 1}; if (r${i}.data) console.log(1);`), (n: number) => 460 * n],
+      ["a chain of names, the last tested often", (n: number) => chain(n, (i) => `r${i - 1};`) + `if (r${n}.error) console.log(1);\n`.repeat(n), (n: number) => 460 * n],
+      ["many names of one result, each tested", (n: number) => chain(n, (i) => `r0; if (r${i}.error) console.log(1);`), (n: number) => 60 * n * n],
+    ] as const)("reads %s in no more work than its size allows", (_shape, body, limit) => {
+      for (const n of [50, 150]) expect.soft(() => expect(bounded(() => titles(PLAIN(`${body(n)}${DEL}`)), limit(n))).toHaveLength(1), `${n} names`).not.toThrow();
+    });
+
+    it("follows a result through 200 names in a row, and reports past that", () => {
+      const stop = (n: number) => titles(PLAIN(`${chain(n, (i) => `r${i - 1};`)}if (r${n}.error) return;\n${DEL}`));
+      expect(stop(199)).toEqual([]);
+      expect(stop(200)).toEqual([["High", UNDENIED]]);
+      expect(stop(3000)).toEqual([["High", UNDENIED]]);
+    });
+  });
+
   it("knows what getUser returns on a client's auth member held in a variable", () => {
     for (const bind of ["const { auth } = sb;", "const auth = sb.auth;"]) {
       expect(titles(PLAIN(`${bind}\n  const { data } = await auth.getUser();\n  if (!data.user) return;\n  ${DEL}`)), bind).toEqual([]);

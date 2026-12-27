@@ -1030,7 +1030,7 @@ function readsValue(x: ts.Node, a: ts.Node): boolean {
 
 const comparedTo = (c: ts.BinaryExpression, a: ts.Node, other: (x: ts.Expression) => boolean) => {
   const k = DERIVED.get(a);
-  if (k === "falsy" || k === "false" || k === "neg") return false;
+  if (k === "falsy" || k === "false" || k === "neg" || k === "there") return false;
   const strict = c.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || c.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken;
   // A value derived through `?.` is undefined, not null, for an absent caller: `uid === null` is false then.
   // 369-S2-2: while a derivation is classified, a strict comparison of the read itself with `null` or
@@ -1062,8 +1062,9 @@ function emptyRead(x: ts.Node, v: { node: ts.Node; empty?: EmptyForm }): EmptyFo
 // caller is absent (`const anon = !s`, `s == null`), exactly `true` for an absent one. Both count
 // through their truthiness and through a comparison with `true` or `false` (boolCompare). "falsy":
 // truthy only for a present caller but of no known type (`s && s.user`, `s?.id || ""`), so only its
-// truthiness counts.
-type DerivedKind = "nullish" | "false" | "falsy" | "neg";
+// truthiness counts. "there" (GitLab #3752): the other way round, truthy for an absent caller whatever it holds, like
+// the `error` getUser() returns; its truthiness counts, and a comparison with null or undefined.
+type DerivedKind = "nullish" | "false" | "falsy" | "neg" | "there";
 const DERIVED = new WeakMap<ts.Node, DerivedKind>();
 
 // `x` is `a` itself, through parentheses, casts and `await` only.
@@ -1093,7 +1094,7 @@ const FALSY_LITERAL = (x: ts.Expression) =>
 function presence(cond: ts.Expression, a: ts.Node): boolean {
   const c = stripParens(cond);
   const k = DERIVED.get(a);
-  if (readsOrIs(c, a)) return k !== "neg";
+  if (readsOrIs(c, a)) return k !== "neg" && k !== "there";
   const exact = boolCompare(c, a);
   if (exact !== undefined) return !exact;
   if (ts.isPrefixUnaryExpression(c) && c.operator === ts.SyntaxKind.ExclamationToken) return absence(c.operand, a);
@@ -1103,21 +1104,22 @@ function presence(cond: ts.Expression, a: ts.Node): boolean {
     // `uid || ""`, `uid ?? ""`: a falsy fallback keeps the left side's truthiness.
     if ((op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) && FALSY_LITERAL(stripParens(c.right))) return presence(c.left, a);
     if (op === ts.SyntaxKind.BarBarToken) return presence(c.left, a) && presence(c.right, a);
-    if (EQUALITY.has(op)) return comparedTo(c, a, LITERAL_EXPR);
+    if (EQUALITY.has(op)) return k === "there" ? isComparedToNothing(c, a) : comparedTo(c, a, LITERAL_EXPR);
     if (INEQUALITY.has(op)) return comparedTo(c, a, NULLISH_EXPR);
     return false;
   }
   // A method called ON the value (`s?.isExpired()`, `s.can("x")`) is truthy only when the value is
   // there: undefined through `?.`, a throw without it.
   if (ts.isCallExpression(c) && ts.isPropertyAccessExpression(c.expression) && (k === undefined || k === "nullish") && readsValue(c.expression.expression, a)) return true;
-  return isBooleanCall(c) && k !== "neg" && readsOrIs(c.arguments[0]!, a);
+  return isBooleanCall(c) && k !== "neg" && k !== "there" && readsOrIs(c.arguments[0]!, a);
 }
 
 const isBooleanCall = (c: ts.Expression): c is ts.CallExpression => ts.isCallExpression(c) && ts.isIdentifier(c.expression) && c.expression.text === "Boolean" && c.arguments.length === 1;
 
 function absence(cond: ts.Expression, a: ts.Node): boolean {
   const c = stripParens(cond);
-  if (DERIVED.get(a) === "neg" && (isValue(c, a) || (isBooleanCall(c) && isValue(c.arguments[0]!, a)))) return true;
+  const k = DERIVED.get(a);
+  if ((k === "neg" || k === "there") && (isValue(c, a) || (isBooleanCall(c) && isValue(c.arguments[0]!, a)))) return true;
   const exact = boolCompare(c, a);
   if (exact !== undefined) return exact;
   if (ts.isPrefixUnaryExpression(c) && c.operator === ts.SyntaxKind.ExclamationToken) return presence(c.operand, a);
@@ -1126,9 +1128,13 @@ function absence(cond: ts.Expression, a: ts.Node): boolean {
   if (op === ts.SyntaxKind.AmpersandAmpersandToken) return absence(c.left, a) && absence(c.right, a);
   if (op === ts.SyntaxKind.BarBarToken) return absence(c.left, a) || absence(c.right, a);
   if (EQUALITY.has(op)) return comparedTo(c, a, NULLISH_EXPR);
-  if (INEQUALITY.has(op)) return comparedTo(c, a, LITERAL_EXPR);
+  if (INEQUALITY.has(op)) return k === "there" ? isComparedToNothing(c, a) : comparedTo(c, a, LITERAL_EXPR);
   return false;
 }
+
+// `a` itself compared with null or undefined, strictly or not: for a value that is there both answers are known.
+const isComparedToNothing = (c: ts.BinaryExpression, a: ts.Node) =>
+  (isValue(c.left, a) && NULLISH_EXPR(stripParens(c.right))) || (isValue(c.right, a) && NULLISH_EXPR(stripParens(c.left)));
 
 // GitLab #1964 fix rounds 2 and 3 (327-R1-2, 327-S1-1, 327-R2-3, 327-S2-2): when the check `a` and
 // the purge `e` share a statement, the decision is taken at their LOWEST COMMON ANCESTOR, on the
@@ -1766,6 +1772,7 @@ function denialOn(v: ts.Node, dc: DeniesCall = noResolver): ts.Node | undefined 
     if (ts.isBinaryExpression(p) && c === p.left && stopsExpr(p.right, dc)) {
       if (p.operatorToken.kind === ts.SyntaxKind.BarBarToken && presence(p.left, v)) return p;
       if (p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && nullishWhenAbsent(v) && readsValue(p.left, v)) return p;
+      if (p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && DERIVED.get(v) === "there" && absence(p.left, v)) return p;
     }
     if (ts.isConditionalExpression(p) && c === p.condition) return (stopsExpr(p.whenTrue, dc) && absence(p.condition, v)) || (stopsExpr(p.whenFalse, dc) && presence(p.condition, v)) ? p : undefined;
     if (ts.isCallExpression(p) && p.arguments.includes(c as ts.Expression)) {
@@ -2491,12 +2498,16 @@ function namesBoundFrom(t: ts.Node): string[] {
 function identifierReads(fn: ts.Node, name: string): ts.Identifier[] {
   const out: ts.Identifier[] = [];
   const visit = (n: ts.Node) => {
-    if (ts.isIdentifier(n) && n.text === name && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !((ts.isVariableDeclaration(n.parent) || ts.isBindingElement(n.parent) || ts.isParameter(n.parent)) && n.parent.name === n)) out.push(n);
+    if (ts.isIdentifier(n) && n.text === name && isValueRead(n)) out.push(n);
     ts.forEachChild(n, visit);
   };
   visit(fn);
   return out;
 }
+
+// An identifier that is not the name of a member, a property or a declaration.
+const isValueRead = (n: ts.Identifier): boolean =>
+  !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !((ts.isVariableDeclaration(n.parent) || ts.isBindingElement(n.parent) || ts.isParameter(n.parent)) && n.parent.name === n);
 
 const HARMLESS_CALL = /^(String|Number|Boolean|JSON\.stringify|console\.\w+|Promise\.(resolve|reject))$/;
 // A call that does not stop the action and that this pass can read: a harmless built-in, a database call,
@@ -2791,12 +2802,20 @@ function returnsFrom(seeds: ts.Node[], f: ts.Node): boolean {
 }
 
 // "unchecked" when no write could be placed and nothing in the action can be a caller check (GitLab #2355).
-function unguardedWrite(fn: ts.Node, found: CheckSite[], dc: DeniesCall = noResolver): WriteVerdict | "unchecked" | "unfollowed" | undefined {
+function unguardedWrite(fn: ts.Node, found: CheckSite[], dc: DeniesCall = noResolver, errorStops?: UserErrorStops): WriteVerdict | "unchecked" | "unfollowed" | undefined {
   // A later write the action leaves unguarded is reported before one that only precedes the read.
   let unread: WriteVerdict | undefined;
   const outcomes = new Set<WriteOutcome>();
   const budget = { left: MAX_HOLDER_USES };
-  for (const w of writeSites(fn, true)) {
+  const writes = writeSites(fn, true);
+  // GitLab #3752: silent when a stop on getUser's `error` guards every write. Beside one it does not guard, the action
+  // is judged as before, that write first.
+  const open = errorStops ? writes.filter((w) => {
+    const ws = writeSiteOf(w, enclosingFunction(w, fn) ?? fn);
+    return ws === undefined || !errorStops.guards(ws.at, writeInside(ws));
+  }) : writes;
+  if (writes.length > 0 && open.length === 0) return undefined;
+  for (const w of [...open, ...writes.filter((x) => !open.includes(x))]) {
     const v = judgeWrite(w, fn, found, dc, budget);
     if (typeof v !== "object") outcomes.add(v);
     else if (v.reason !== "unread") return v;
@@ -3085,7 +3104,7 @@ class ClaimsDenials {
   private readonly summaries = new Map<string, ClaimsSummary>();
   private readonly siteOf = new Map<ts.CallExpression, ClaimsSite | undefined>();
   private readonly throwing = new Map<ts.Node, boolean>();
-  private readonly stops: DeniesCall;
+  readonly stops: DeniesCall;
 
   constructor(
     private readonly gates: GateResolver,
@@ -3099,8 +3118,8 @@ class ClaimsDenials {
   }
 
   // Whether a denial on the claims runs before `target` on every path to it: in the function that holds it, or before
-  // every use of that function.
-  guards(target: ts.Node, inside: (d: ts.Node) => boolean): boolean {
+  // every use of that function. `instead`: another question to ask of each place, in place of the claims.
+  guards(target: ts.Node, inside: (d: ts.Node) => boolean, instead?: (holder: ts.Node, at: ts.Node, inside: (d: ts.Node) => boolean) => boolean): boolean {
     const seen = new Set<ts.Node>();
     const queue = [{ at: target, inside }];
     for (let q = queue.pop(); q; q = queue.pop()) {
@@ -3108,7 +3127,8 @@ class ClaimsDenials {
       seen.add(q.at);
       const holder = enclosingFunction(q.at, this.action) ?? this.action;
       const chain = chainHeadOf(q.at);
-      if (this.guardedIn(this.frame(holder), chain ?? q.at, chain ? insideOf(chain) : q.inside, chain !== undefined)) continue;
+      const within = chain ? insideOf(chain) : q.inside;
+      if (instead ? instead(holder, chain ?? q.at, within) : this.guardedIn(this.frame(holder), chain ?? q.at, within, chain !== undefined)) continue;
       if (holder === this.action) return false;
       const name = localName(holder);
       const uses = name === undefined ? [holder] : localUses(holder, name, this.action);
@@ -3118,7 +3138,7 @@ class ClaimsDenials {
         const call = ts.isCallExpression(u.parent) ? u.parent : undefined;
         if (call === undefined && name === undefined) return false;
         // `requireClaims().then(() => write)`: the callback runs only once the check has passed.
-        if (call && call.arguments[0] === u && isPromiseStep(call) && call.expression.name.text === "then" && this.denying(call.expression.expression)) continue;
+        if (!instead && call && call.arguments[0] === u && isPromiseStep(call) && call.expression.name.text === "then" && this.denying(call.expression.expression)) continue;
         const at = call && chainHeadOf(u) === undefined ? call : use;
         queue.push({ at, inside: insideOf(at) });
       }
@@ -3133,7 +3153,7 @@ class ClaimsDenials {
   }
 
   // The function a call runs, when this pass resolves it.
-  private calledFunction(call: ts.CallExpression): ts.Node | undefined {
+  calledFunction(call: ts.CallExpression): ts.Node | undefined {
     return this.functionAt(call.expression, call);
   }
 
@@ -3442,6 +3462,278 @@ class ClaimsDenials {
   }
 }
 
+// --- getUser: a stop on the `error` it returns is a denial (GitLab #3752) ---
+//
+// For a caller with no session, or one whose token is not valid, getUser() gives `{ data: { user: null }, error }` with
+// an error object there (@supabase/auth-js 2.120.0, `_getUser`), so `if (error) throw error` stops that caller. Of the
+// three Supabase reads only getUser does: getSession() and getClaims() give no session `error: null`.
+//
+// Asked only of a write or purge that would be reported, and strict, since its answer takes a finding away. It reads
+// the `error` member itself, in the function that holds the write or an outer one, through awaits, casts,
+// destructuring, `Promise.all` and variables that are never written again, and a boolean made of it and kept in a
+// `const`. A member of the error (`error.status`), a default or rest element, a function the error is handed to and a
+// helper that gives it back are not read.
+//
+// Each name is resolved once per action, and its uses are read once (402-S1-1, 402-R1-1): client code can give one
+// result hundreds of names. Past MAX_RESULT_NAMES names in a row the stop is not read, which leaves the finding.
+const MAX_RESULT_NAMES = 200;
+
+// What an expression holds: a getUser() result or its `error`, or the values of a `Promise.all`. `awaited`: no longer a
+// promise. `clean`: nothing can have changed the object under any name it went through. `names`: how many those are.
+// The `depth` asked with is how many names lie between the first one asked for and this one.
+interface HeldResult {
+  readonly holds: "result" | "error" | ts.ArrayLiteralExpression;
+  readonly awaited: boolean;
+  readonly clean: boolean;
+  readonly names: number;
+}
+
+class UserErrorStops {
+  private readonly held = new Map<ts.Node, { node: ts.Node; kind: DerivedKind }[]>();
+  private readonly resolved = new Map<ts.Identifier, HeldResult | undefined>();
+  private readonly untouched = new Map<ts.Identifier, boolean>();
+  private readonly declared = new Map<ts.Identifier, ts.VariableDeclaration | undefined>();
+  private reads: Map<string, ts.Identifier[]> | undefined;
+  private readonly placed: ClaimsDenials;
+
+  constructor(
+    gates: GateResolver,
+    private readonly action: ts.Node,
+    bareStops: boolean,
+  ) {
+    this.placed = new ClaimsDenials(gates, action, bareStops);
+  }
+
+  guards(target: ts.Node, inside: (d: ts.Node) => boolean): boolean {
+    const stops = this.placed.stops;
+    return this.placed.guards(target, inside, (holder, at, within) =>
+      this.heldIn(holder).some(({ node, kind }) =>
+        asKind(node, kind, () => {
+          const d = this.byKnownStop(denialOn(node, stops));
+          return runsBefore(node, at, holder, true, false, true) || (d !== undefined && (runsBefore(d, at, holder, false, false, true) || within(d) || inPassingArm(d, node, at, stops)));
+        })));
+  }
+
+  // A `redirect` or `invariant` that the code itself declares, and that is not read to stop, makes no denial.
+  private byKnownStop(d: ts.Node | undefined): ts.Node | undefined {
+    const ownStop = (n: ts.CallExpression): boolean => {
+      const c = n.expression;
+      if (this.placed.stops(n) || !(DENIAL_CALL.test(calleeName(n)) || KNOWN_ASSERTION.test(c.getText()))) return false;
+      if (ts.isIdentifier(c) && bindingOf(c) !== undefined) return true;
+      const to = this.placed.calledFunction(n);
+      return to !== undefined && to.getSourceFile() !== n.getSourceFile(); // here it is one out of reach of this call
+    };
+    const visit = (n: ts.Node): boolean => (ts.isCallExpression(n) && ownStop(n)) || (ts.forEachChild(n, visit) ?? false);
+    return d === undefined || visit(d) ? undefined : d;
+  }
+
+  // The expressions in `fn` that hold a getUser error, and the reads of a `const` test of one.
+  private heldIn(fn: ts.Node): { node: ts.Node; kind: DerivedKind }[] {
+    const known = this.held.get(fn);
+    if (known) return known;
+    const out = new Map<ts.Node, DerivedKind>();
+    const visit = (n: ts.Node): void => {
+      if ((ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) && this.resultOf(n, 0)?.holds === "error") this.hold(fn, n, "there", out, 0);
+      ts.forEachChild(n, visit);
+    };
+    if (mentionsGetUser(this.action)) visit(fn);
+    const list = [...out].map(([node, kind]) => ({ node, kind }));
+    this.held.set(fn, list);
+    return list;
+  }
+
+  private hold(fn: ts.Node, node: ts.Node, kind: DerivedKind, out: Map<ts.Node, DerivedKind>, depth: number): void {
+    if (out.has(node) || depth > MAX_RESULT_NAMES) return;
+    out.set(node, kind);
+    let test: ts.Node = node;
+    for (let p = test.parent; isCast(p) || ts.isPrefixUnaryExpression(p) || ts.isBinaryExpression(p) || (ts.isCallExpression(p) && isBooleanCall(p) && p.expression !== test); p = test.parent) test = p;
+    const d = test.parent;
+    if (test === node || !ts.isVariableDeclaration(d) || d.initializer !== test || !ts.isIdentifier(d.name) || !isConst(d)) return;
+    const name = d.name.text;
+    const of = asKind(node, kind, () => (absence(test as ts.Expression, node) ? "there" : presence(test as ts.Expression, node) ? "falsy" : undefined));
+    if (of) for (const read of this.readsOf(name)) if (encloses(fn, read) && this.declarationOf(read) === d) this.hold(fn, read, of, out, depth + 1);
+  }
+
+  private readsOf(name: string): readonly ts.Identifier[] {
+    if (!this.reads) {
+      this.reads = new Map();
+      const all = this.reads;
+      const visit = (n: ts.Node): void => {
+        if (ts.isIdentifier(n) && isValueRead(n)) {
+          const same = all.get(n.text);
+          if (same) same.push(n);
+          else all.set(n.text, [n]);
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(this.action);
+    }
+    return this.reads.get(name) ?? [];
+  }
+
+  private declarationOf(id: ts.Identifier): ts.VariableDeclaration | undefined {
+    if (!this.declared.has(id)) this.declared.set(id, declarationOf(id));
+    return this.declared.get(id);
+  }
+
+  // What `x` holds of a getUser() result, read through awaits, casts, member reads and names.
+  private resultOf(x: ts.Node, depth: number): HeldResult | undefined {
+    if (ts.isAwaitExpression(x)) return awaitedResult(this.resultOf(x.expression, depth));
+    if (isCast(x)) return this.resultOf((x as ts.ParenthesizedExpression).expression, depth);
+    if (ts.isPropertyAccessExpression(x)) return this.memberOf(this.resultOf(x.expression, depth), x.name.text, depth);
+    if (ts.isCallExpression(x)) {
+      if (isUserRead(x)) return { holds: "result", awaited: false, clean: true, names: 0 };
+      const list = x.arguments[0];
+      if (x.expression.getText() !== "Promise.all" || !list || !ts.isArrayLiteralExpression(list) || list.elements.some((e) => ts.isSpreadElement(e))) return undefined;
+      return { holds: list, awaited: false, clean: true, names: 0 };
+    }
+    if (!ts.isIdentifier(x)) return undefined;
+    const d = this.declarationOf(x);
+    const name = d && nameIn(d.name, x.text);
+    if (!d || !name) return undefined;
+    if (!this.resolved.has(name)) {
+      this.resolved.set(name, undefined); // a name met again while it is being resolved holds nothing
+      this.resolved.set(name, this.namedResult(d, name, depth + 1));
+    }
+    return this.resolved.get(name);
+  }
+
+  private namedResult(d: ts.VariableDeclaration, name: ts.Identifier, depth: number): HeldResult | undefined {
+    // A `var` is there, and undefined, before and without its read; one declared outside the action is not of this request.
+    if (depth > MAX_RESULT_NAMES || !d.initializer || !(d.parent.flags & ts.NodeFlags.BlockScoped) || !encloses(this.action, d) || writesIn(this.action).names.has(name.text)) return undefined;
+    const own = keysTo(d.name, name.text);
+    if (own === undefined) return undefined;
+    let held = this.resultOf(d.initializer, depth);
+    for (const key of own) held = this.memberOf(held, key, depth);
+    if (!held || held.names >= MAX_RESULT_NAMES) return undefined;
+    return { ...held, clean: held.holds === "error" || (held.clean && this.onlyRead(d, name, 0)), names: held.names + 1 };
+  }
+
+  // The member `key` of a result, or the slot `[n]` of a list, once it is no longer a promise.
+  private memberOf(of: HeldResult | undefined, key: string, depth: number): HeldResult | undefined {
+    if (!of?.awaited || !of.clean || of.holds === "error") return undefined;
+    if (of.holds === "result") return key === "error" ? { ...of, holds: "error" } : undefined;
+    const slot = /^\[(\d+)\]$/.exec(key);
+    const element = slot ? of.holds.elements[Number(slot[1])] : undefined;
+    const held = element && awaitedResult(this.resultOf(element, depth));
+    return held && { ...held, names: held.names + of.names };
+  }
+
+  // Whether nothing in the action can change the object the name `d` binds holds: each use reads a member, takes it
+  // apart, awaits, returns or logs it, or gives it another name of which the same is true.
+  private onlyRead(d: ts.VariableDeclaration, name: ts.Identifier, depth: number): boolean {
+    let known = this.untouched.get(name);
+    if (known === undefined) {
+      this.untouched.set(name, false); // names that hold one another hold no result
+      known = depth < MAX_RESULT_NAMES && this.readsOf(name.text).every((r) => this.declarationOf(r) !== d || this.isReadOnly(r, depth));
+      this.untouched.set(name, known);
+    }
+    return known;
+  }
+
+  private isReadOnly(read: ts.Identifier, depth: number): boolean {
+    let u: ts.Node = read;
+    while (isCast(u.parent) || ts.isAwaitExpression(u.parent)) u = u.parent;
+    const p = u.parent;
+    if (ts.isPropertyAccessExpression(p) && p.expression === u) {
+      let m: ts.Node = p;
+      while (isCast(m.parent)) m = m.parent;
+      return !(isAssignment(m.parent) && m.parent.left === m) && !ts.isDeleteExpression(m.parent) && !(ts.isCallExpression(m.parent) && m.parent.expression === m) && !isTarget(m);
+    }
+    if (ts.isVariableDeclaration(p) && p.initializer === u) return !ts.isIdentifier(p.name) || this.onlyRead(p, p.name, depth + 1);
+    return ts.isReturnStatement(p) || ts.isExpressionStatement(p) || (ts.isCallExpression(p) && p.expression !== u && LOG_CALL.test(p.expression.getText()));
+  }
+}
+
+const awaitedResult = (held: HeldResult | undefined): HeldResult | undefined => held && { ...held, awaited: true };
+
+// Runs `ask` with `node` read as a value of `kind`, whatever another pass took it for.
+function asKind<T>(node: ts.Node, kind: DerivedKind, ask: () => T): T {
+  const was = DERIVED.get(node);
+  DERIVED.set(node, kind);
+  const answer = ask();
+  if (was === undefined) DERIVED.delete(node);
+  else DERIVED.set(node, was);
+  return answer;
+}
+
+const isUserRead = (call: ts.CallExpression): boolean => {
+  const c = call.expression;
+  if (!ts.isPropertyAccessExpression(c) || c.name.text !== "getUser") return false;
+  const on = stripParens(c.expression);
+  return (ts.isPropertyAccessExpression(on) && on.name.text === "auth") || holdsAuthMember(on);
+};
+
+const MENTIONS_GET_USER = new WeakMap<ts.Node, boolean>();
+function mentionsGetUser(fn: ts.Node): boolean {
+  let known = MENTIONS_GET_USER.get(fn);
+  if (known === undefined) {
+    const visit = (n: ts.Node): boolean => (ts.isCallExpression(n) && isUserRead(n)) || (ts.forEachChild(n, visit) ?? false);
+    known = visit(fn);
+    MENTIONS_GET_USER.set(fn, known);
+  }
+  return known;
+}
+
+// Whether `m` is written to by a pattern, a loop head or `++` (`({ error: r.error } = x)`).
+function isTarget(m: ts.Node): boolean {
+  for (let c = m, p = m.parent; p && !isStatementList(p) && !ts.isFunctionLike(p); c = p, p = p.parent) {
+    if ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(p.operator)) return true;
+    if (isAssignment(p)) return p.left === c;
+    if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === c;
+  }
+  return false;
+}
+
+// The variable declaration an identifier reads, one that takes an array apart included (bindingOf leaves those out).
+function declarationOf(id: ts.Identifier): ts.VariableDeclaration | undefined {
+  const inList = (list: ts.VariableDeclarationList) => list.declarations.find((d) => nameIn(d.name, id.text));
+  for (let n: ts.Node | undefined = id.parent; n; n = n.parent) {
+    if (ts.isFunctionLike(n) && ((n as ts.SignatureDeclarationBase).parameters.some((p) => nameIn(p.name, id.text)) || (ts.isFunctionExpression(n) && n.name?.text === id.text))) return undefined;
+    if (ts.isCatchClause(n) && n.variableDeclaration && nameIn(n.variableDeclaration.name, id.text)) return undefined;
+    if ((ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n)) && n.initializer && ts.isVariableDeclarationList(n.initializer) && inList(n.initializer)) return undefined;
+    if (!(ts.isBlock(n) || ts.isSourceFile(n) || ts.isModuleBlock(n) || ts.isCaseClause(n) || ts.isDefaultClause(n))) continue;
+    const names = namesOf(n);
+    if (names.has(id.text)) return names.get(id.text);
+  }
+  return undefined;
+}
+
+// What each name declared directly in a list of statements is: a variable, or undefined for a function or a class.
+const DECLARED_NAMES = new WeakMap<ts.Node, Map<string, ts.VariableDeclaration | undefined>>();
+function namesOf(list: ts.Block | ts.SourceFile | ts.ModuleBlock | ts.CaseClause | ts.DefaultClause): Map<string, ts.VariableDeclaration | undefined> {
+  const known = DECLARED_NAMES.get(list);
+  if (known) return known;
+  const names = new Map<string, ts.VariableDeclaration | undefined>();
+  const add = (name: string, d: ts.VariableDeclaration | undefined) => { if (!names.has(name)) names.set(name, d); };
+  for (const st of list.statements) {
+    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) add(st.name.text, undefined);
+    if (!ts.isVariableStatement(st)) continue;
+    for (const d of st.declarationList.declarations) {
+      const bind = (b: ts.BindingName): void => {
+        if (ts.isIdentifier(b)) add(b.text, d);
+        else for (const el of b.elements) if (ts.isBindingElement(el)) bind(el.name);
+      };
+      bind(d.name);
+    }
+  }
+  DECLARED_NAMES.set(list, names);
+  return names;
+}
+
+// The keys from a pattern down to the name it binds, a slot of an array as `[n]`; undefined past a default or a rest
+// element, or a key that is computed.
+function keysTo(pattern: ts.BindingName, name: string): string[] | undefined {
+  if (ts.isIdentifier(pattern)) return pattern.text === name ? [] : undefined;
+  for (const [i, el] of pattern.elements.entries()) {
+    if (!ts.isBindingElement(el) || !nameIn(el.name, name)) continue;
+    const key = ts.isArrayBindingPattern(pattern) ? `[${i}]` : staticKey((el.propertyName ?? el.name) as ts.BindingName);
+    const rest = keysTo(el.name, name);
+    return el.initializer || el.dotDotDotToken || key === undefined || rest === undefined ? undefined : [key, ...rest];
+  }
+  return undefined;
+}
+
 const isClaimsRead = (call: ts.CallExpression): boolean => {
   const c = call.expression;
   if (!ts.isPropertyAccessExpression(c) || c.name.text !== "getClaims") return false;
@@ -3740,8 +4032,9 @@ function judgeWrites(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, pat
 // Whether the writes writeSites gives for the action run with no caller check before them.
 function judgeWritesOf(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[], bareStops: boolean): WriteJudgement {
   const full = callerChecks(sources, sf, path, action, gates, aliases);
+  const errorStops = new UserErrorStops(gates, action, bareStops);
   const ask = ({ anyCheck, checks }: CallerChecks, pattern: RegExp): WriteJudgement => {
-    const verdict = checks.length > 0 ? unguardedWrite(action, checks, deniesCallIn(gates, path, bareStops, pattern)) : undefined;
+    const verdict = checks.length > 0 ? unguardedWrite(action, checks, deniesCallIn(gates, path, bareStops, pattern), errorStops) : undefined;
     return { checks, verdict, reported: !anyCheck || verdict !== undefined, idle: typeof verdict === "string" ? checks[0] : undefined };
   };
   const base = checksWithoutClaims(full, sources, sf, path, action, gates, aliases);
@@ -3885,6 +4178,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
       if (anyCheck && placed.length === 0) continue;
       const deniesCall = deniesCallIn(gates, path, bareStops, base ? WITHOUT_CLAIMS : AUTH_PATTERN);
       const claims = base && new ClaimsDenials(gates, action.node, bareStops);
+      const errorStops = new UserErrorStops(gates, action.node, bareStops);
       // The data-write check owns an action that writes with no check, or writes before its check
       // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.
       // 419-R1-3: the same test of whether the action writes as the write check uses, passed functions included.
@@ -3897,7 +4191,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         const from = purge && arg ? mentionsAny(arg, clientNames) : undefined;
         if (!purge || !from) continue;
         const found = placed.map((c) => decidedAt(c, site.node, action.node));
-        if (claims?.guards(site.node, insideOf(site.node))) continue;
+        if (claims?.guards(site.node, insideOf(site.node)) || errorStops.guards(site.node, insideOf(site.node))) continue;
         let checks = found;
         if (checks.some((c) => checkGuards(c, site.node, action.node, deniesCall))) continue;
         // A read with a `catch` chained on it, whose result this pass does not follow to its end, keeps main's credit.
