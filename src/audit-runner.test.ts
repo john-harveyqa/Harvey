@@ -2,8 +2,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitRefusalOf } from "./scan/git-probe.js";
 import { isGitRepoRoot } from "./scan/secrets.js";
@@ -2298,6 +2299,42 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
     });
   });
 
+  it("M10 — the data-map source line reads the CLI's text through the shared control reader (GitLab #3614)", async () => {
+    const body = "Zk4nBy6cQx7vLm2pRt9wAbCd";
+    await withMarkerPrisma([`printf 'engine \\033[33mstopped\\033[0m early\\nsee word\\007${["glpat", body].join("-")} there\\n' >&2`, "exit 1"], async (_dir, _marker, context, stderr) => {
+      const m10 = await m10Row(context);
+      expect(m10?.reason).toContain("which failed: it exited 1: engine stopped early");
+      expect(m10?.reason).not.toContain(body);
+      expect(stderr.join("")).toContain("M10-DATAMAP-SOURCE: ");
+      expect(stderr.join("")).not.toContain(body);
+    });
+    // The part that prints starts at the same place whatever the text around the value holds.
+    const fill = "the step ran over a tree and wrote rows ok ".repeat(8);
+    await withMarkerPrisma([`printf 'start ${fill.slice(0, 60)} word\\033[31m${["glpat", body].join("-")}\\033[0m ${fill}\\n' >&2`, "exit 1"], async (_dir, _marker, context) => {
+      const m10 = await m10Row(context);
+      expect(m10?.reason).toContain("wrote rows ok");
+      expect(m10?.reason).not.toContain("start ");
+    });
+    // The row redacts the source line again, and finds a quoted text by the label before it.
+    await withMarkerPrisma([`printf 'password\\033[31mpassword: "Dk4n By6c\\nQx7v Lm2p" done\\n' >&2`, "exit 1"], async (_dir, _marker, context) => {
+      const m10 = await m10Row(context);
+      expect(m10?.reason).toContain("which failed: it exited 1: password");
+      expect(m10?.reason).toContain("done. That CLI runs");
+      for (const part of ["Dk4n", "By6c", "Qx7v", "Lm2p"]) expect(m10?.reason).not.toContain(part);
+    });
+  });
+
+  it("M10 — the data-map source line makes each of its two path passes once (GitLab #3614)", async () => {
+    await withMarkerPrisma(["echo 'the step wrote rows ok' >&2", "exit 1"], async (dir) => {
+      const root = join(import.meta.dirname, "..");
+      // A pass is known by the capture folder it looks for.
+      const counting = `data:text/javascript,${encodeURIComponent('const replace = String.prototype.replace; let written = 0; String.prototype.replace = function (...args) { if (args[0] instanceof RegExp && args[0].source.includes("harvey-audit-") && this.includes("the step wrote rows ok")) written++; return replace.apply(this, args); }; process.on("exit", () => console.error("path passes: " + written));')}`;
+      const { stderr } = await probeExec(process.execPath, ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href, "--import", counting, join(root, "tools", "pii-classify.mjs"), "--schema", join(dir, "prisma", "schema.prisma")]);
+      expect(stderr).toContain("the step wrote rows ok");
+      expect(stderr).toContain("path passes: 2\n");
+    });
+  });
+
   // Review 384-R1-2: a malformed passthrough lever fails M10 loudly; it is never read as "no Prisma CLI".
   it("M10 — a malformed HARVEY_CLIENT_ENV_PASSTHROUGH fails the step instead of switching parsers", async () => {
     vi.stubEnv("HARVEY_CLIENT_ENV_PASSTHROUGH", "DATABASE_URL,not a name");
@@ -2318,6 +2355,8 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
     ["a database URL whose window starts after postgresql://", "db-pass-2391-hunter", window240("Error: P1001 datasource postgresql://", "app:db-pass-2391-hunter@db.internal:5432/app is unreachable")],
     ["a password= key cut through the middle", "pw-2391-hunter-value", window240("Error: config line password", "=pw-2391-hunter-value rejected by the engine")],
     ["an Authorization header whose window starts after Bearer", "bearer-2391-hunter-token-value", window240("Error: registry said 401 for Authorization: Bearer ", "bearer-2391-hunter-token-value on the engine fetch")],
+    // Review 361-S3-2: the first value is hidden with the next label in it, and the audit redacts the row again.
+    ["a dotted key whose value runs over a second label", "lantern", `Error: a.userPwd:";,first-2100-value at token=";,harborfog lantern quayside`],
     ["ESC[31m and OSC sequences", "\u001b", "\u001b[31mError:\u001b[0m schema engine \u001b]8;;https://example.invalid\u0007failed\u001b]8;;\u0007 to start"],
   ])("M10 — a failing target Prisma CLI's stderr with %s reaches no output in clear", async (_shape, secret, line) => {
     await withMarkerPrisma(["cat <<'ERR' >&2", line, "ERR", "exit 1"], async (_dir, _marker, context, piiStderr) => {

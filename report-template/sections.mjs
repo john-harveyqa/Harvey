@@ -18,7 +18,7 @@ import { COVERAGE_PRESENTATIONS, coveragePresentation } from "../src/coverage-pr
 
 // The shipping renderer is plain Node. Load the owning TS contracts through the
 // installed public loader API instead of maintaining another readiness validator.
-const { withholdMetaMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
+const { withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { createReadinessDisclosureV1, validateReadinessDeliveryV1 } = await loadTs("../src/audit-readiness-delivery.ts", import.meta.url);
 const { READINESS_POPULATIONS, readinessConservationLedger } = await loadTs("../src/readiness-conservation.ts", import.meta.url);
 const { readinessDependencyPrefetchSummary, readinessStageOutputNote } = await loadTs("../src/audit-readiness-receipts.ts", import.meta.url);
@@ -905,7 +905,7 @@ export function draftTermsBadge(data) {
 // The PDF's running footer. "Confidential" follows the document's own flag: it was a constant, so
 // the public sample (GitLab #410), which is not confidential, carried it on every page.
 export function footerLabel(unfiltered) {
-  const { meta } = withholdMetaMachinePaths({ meta: unfiltered }).document;
+  const { meta } = withholdReportMachinePaths({ meta: unfiltered }).document;
   return `${esc(meta.client)}${meta.confidential ? " — Confidential" : ""}`;
 }
 

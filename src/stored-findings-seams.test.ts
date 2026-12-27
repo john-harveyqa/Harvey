@@ -45,9 +45,8 @@ function productionSources(): string[] {
 // it is a cache refused into a rescan, or it is the admission step itself.
 const VALIDATES_AS_WRITTEN: Record<string, { calls: number; reason: string }> = {
   "src/audit-readiness-corpus.ts": { calls: 1, reason: "a readiness corpus carrier, byte-bound to its descriptor and execution pair" },
-  "src/audit-replay-delivery.ts": { calls: 2, reason: "the document this replay assembled and the JSON it wrote, after reprintStoredFindings printed the retained findings and the baseline again" },
+  "src/audit-replay-delivery.ts": { calls: 2, reason: "the document a run or a replay assembled, with the baseline printed again before it, and the JSON the replay wrote, after reprintStoredFindings printed the retained findings" },
   "src/cli/residual-scope.ts": { calls: 1, reason: "the document this command writes, after admitStoredFindings admitted the one supplied" },
-  "src/cli/run-audit.ts": { calls: 1, reason: "the document this run assembled" },
   "src/cli/validate-conservation.ts": { calls: 1, reason: "the document this gate assembled" },
   "src/corpus-scanner-cache.ts": { calls: 1, reason: "a cached scanner artifact: a refused entry is scanned again in the current form" },
   "src/dry-run-artifacts.ts": { calls: 1, reason: "the strict path of validateDryRunFamily, used by the dry-run writer and the drift gate" },
