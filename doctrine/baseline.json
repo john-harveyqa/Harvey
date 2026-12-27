@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "b13e7d704c93c6f06cdaccc11749ac9b6114955fc80c8e32bb83828ddd916886",
-    "entryId": "DD-0348",
-    "at": "2026-12-26"
+    "sha": "77e78e2cd8202d855ea9b7ed2bd792ecf139745eef49531cac847c04f222f027",
+    "entryId": "DD-0351",
+    "at": "2026-12-27"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "46eb7cf2adbdf1b0214c462e7cc9f0139faa8d79b776dfc5b5b62f62ba2380fd",
@@ -75,9 +75,9 @@
     "at": "2026-11-26"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "d520f9854875169519803755ae1016bb856e7c1b0071522ebd46297ade9fec1e",
-    "entryId": "DD-0239",
-    "at": "2026-12-10"
+    "sha": "b2937c138dace51d933adcb18afec36c75a1260dc49354124057fff5dbe86674",
+    "entryId": "DD-0352",
+    "at": "2026-12-27"
   },
   "docs/runbooks/README.md": {
     "sha": "a7341e4de1593de08b59ad0374c71c938a741f61c1602a0bdbc76f9837355495",

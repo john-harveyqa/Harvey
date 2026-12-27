@@ -14,6 +14,7 @@ import { clientChildEnv } from "./client-child-env.js";
 import { copyBuildRoot, type InstallBound, InstallCopyError, type InstallCopyReach, isWorkspacePackage, ownedPrefix, registerCopy, releaseCopy, sweepDeadOwnerCopies } from "./client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, type LocalPorts, realOrSelf, realPathOf, sandboxedClientRun } from "./client-sandbox.js";
 import { checkoutMarkerFiles, encodedNames, findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, readChildFile, runFolderIntact, suiteReadAccess } from "./mutation-sandbox.js";
+import { watchOwnedGroup } from "./owned-group-watch.js";
 import { judgeServiceBinds, type ListenRead } from "./pentest/app-bind.js";
 import type { PortHolder } from "./port-hold.js";
 import { SourceCopyError } from "./source-copy.js";
@@ -164,7 +165,8 @@ export function runClientStep(sandbox: ClientSandbox, access: AppStepAccess, bin
  * `readLog` reads) and no stdin. Never the caller's own stdio:
  * MEASURED 2026-12-04 (macOS 27, Node v24.19.0), a sandboxed `next start` handed Lighthouse's terminal and log file as
  * its stdio aborted in Node's start-up (InitializeOncePerProcess) before printing anything, where the same build with
- * pipes ran. `cleanup` removes the run's folder; call it once the server has been stopped.
+ * pipes ran. `cleanup` removes the run's folder; call it once the server has been stopped. Until then a `detached`
+ * server's process group is killed if this process ends first, however it ends (src/owned-group-watch.ts).
  */
 export function startClientApp(sandbox: ClientSandbox, access: AppStepAccess, bin: string, args: readonly string[], cwd: string, grants: Record<string, string>, options: { detached: boolean; log?: "pipe" | "file" }): { child: ChildProcess; cleanup: () => void; readLog: () => string } | { refused: string } {
   const step = stepRequest(sandbox, access, bin, cwd);
@@ -199,7 +201,9 @@ export function startClientApp(sandbox: ClientSandbox, access: AppStepAccess, bi
         return error instanceof RefusedTargetFileError && error.limit !== undefined ? `(the server's log passed ${error.limit} bytes and was not read)` : "";
       }
     };
-    return { child, cleanup: () => { launch.cleanup(); removeLog(); }, readLog };
+    // GitLab #2968: a server that leads its own group is killed if this process ends before `cleanup` is called.
+    const releaseWatch = options.detached ? watchOwnedGroup(child) : (): void => {};
+    return { child, cleanup: () => { releaseWatch(); launch.cleanup(); removeLog(); }, readLog };
   } catch (error) {
     launch.cleanup();
     removeLog();

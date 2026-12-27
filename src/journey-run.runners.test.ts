@@ -22,6 +22,7 @@ import { discoverJourneyInventory } from "./journey-discovery.js";
 import { executeJourneyRun } from "./journey-run.js";
 import { parseJourneyRunAuthorizationV1, sha256Text, validateJourneyRunArtifactV1, type JourneyRunArtifactV1 } from "./journey-run-schema.js";
 import { serializeJourneyInventoryV2 } from "./journey-schema.js";
+import { throwawayInstallHome } from "./own-install.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURES = join(REPO_ROOT, "src", "__fixtures__", "journey-run");
@@ -34,8 +35,8 @@ const temporary: string[] = [];
 
 afterEach(() => { for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function run(command: string, args: string[], cwd: string): void {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8", timeout: INSTALL_DEADLINE_MS, env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME }): void {
+  const result = spawnSync(command, args, { cwd, encoding: "utf8", timeout: INSTALL_DEADLINE_MS, env });
   if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} exited ${result.status}: ${(result.stderr || result.stdout || String(result.error)).slice(-600)}`);
 }
 
@@ -47,7 +48,17 @@ function installedModules(fixture: string): string {
     mkdirSync(dir, { recursive: true });
     cpSync(join(FIXTURES, fixture, "package.json"), join(dir, "package.json"));
     cpSync(join(FIXTURES, fixture, "package-lock.json"), join(dir, "package-lock.json"));
-    run("npm", ["ci", "--no-audit", "--no-fund"], dir);
+    // GitLab #2805: scripts off and a throwaway HOME (src/own-install.ts); npm's download cache is kept beside the
+    // installed fixtures, in a directory this file owns. No fixture needs an install script to have run: Cypress's
+    // only fetches its binary, which runFixture does in a named step; WebdriverIO fetches its Chrome itself when a run
+    // starts (into `.browser-cache`), and the driver packages of browsers these fixtures do not use (edgedriver,
+    // geckodriver) are left without their downloads; esbuild and fsevents ship their binary as a package.
+    const install = throwawayInstallHome({ cache: join(SHARED, "npm-cache") });
+    try {
+      run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], dir, install.env);
+    } finally {
+      install.remove();
+    }
   }
   return join(dir, "node_modules");
 }
@@ -73,6 +84,9 @@ function materialize(fixture: string): string {
 
 async function runFixture(fixture: string) {
   const target = materialize(fixture);
+  // GitLab #2805: the one download an install script would have done, as a named step: Cypress's own CLI fetches the
+  // Cypress binary. HOME is the real one here, and the reason is this: the binary goes into Cypress's cache under HOME,
+  // which is where the run below (handed the same HOME) looks for it and what the hosted job keeps between runs.
   if (fixture === "cypress") run(join(target, "node_modules", ".bin", "cypress"), ["install"], target);
   // A short prefix on purpose: each task's TMPDIR is <out>/run/tasks/<id>/tmp, and on Linux Chrome fails to
   // start a session ("Chrome instance exited") once that path passes about 60 characters, because it puts

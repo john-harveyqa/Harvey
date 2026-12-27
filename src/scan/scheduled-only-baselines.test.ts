@@ -6,13 +6,13 @@
 //   - a target the detector read nothing on keeps its M1-PATHSCOPE-* disclosure row.
 // The detectors run through the production registry over a physical tree, not over hand-written findings.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { SCHEDULED_ONLY_MODULES, moduleMatches } from "./corpus-module-classification.js";
 import type { ExternalTarget } from "./corpus-records.js";
-import { EXTERNAL_CORPUS, isMutationBaseline, isNotRun, scoreExternalBaseline } from "./external-corpus.js";
+import { EXTERNAL_CORPUS, isMutationBaseline, isNotRun, scoreExternalBaseline, scoreTargetRun } from "./external-corpus.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
 
@@ -161,5 +161,50 @@ describe("scheduled-only baselines (GitLab #1769)", () => {
     const run = scan(PLAIN);
     const stopped = run.detectors.map((record) => ({ ...record, status: "not-assessed" as const }));
     for (const row of Object.values(score(target(0, 1, 0), { ...run, detectors: stopped }))) expect(row).toMatchObject({ pass: false, detail: expect.stringContaining("did not finish") });
+  });
+});
+
+// GitLab #3705: the tests above call the scorer; these hold the corpus-drift command's use of it. The command clones a
+// pin and runs every scanner before it scores, so it is not started here: its one scoring call (scoreTargetRun) is run
+// on a made-up target and a tree this file writes, and the command's own lines that make and use that call are read
+// from its source, comments removed.
+describe("corpus-drift --scheduled adds the scheduled-only rows to the scorecard (GitLab #3705)", () => {
+  const pinned = target(1, 1, 1);
+  const sourceTier = [{ ...scan(UNSAFE).findings[0]!, taxonomy: "M4 — fixture" }];
+
+  it("without the mechanical scan it scores the other modules only, and prints no scheduled line", () => {
+    const run = scoreTargetRun(pinned, sourceTier, scoreExternalBaseline(pinned, sourceTier));
+    expect(run.scored.map((row) => row.module)).toEqual(["M4"]);
+    expect(run.findings).toEqual(sourceTier);
+    expect(run.scheduledLine).toBeUndefined();
+  });
+
+  it("with the scheduled run's mechanical scan it adds both keys' rows and findings, and the line names each key and its result", () => {
+    const mechanical = scan(UNSAFE);
+    const run = scoreTargetRun(pinned, sourceTier, scoreExternalBaseline(pinned, sourceTier), mechanical);
+    expect(run.scored.map((row) => [row.module, row.pass, row.actual])).toEqual([["M4", false, 1], [BOLA, true, 1], [JOB, true, 1]]);
+    expect(run.findings.slice(0, sourceTier.length)).toEqual(sourceTier);
+    for (const key of [BOLA, JOB]) expect(run.findings.slice(sourceTier.length).filter((finding) => moduleMatches(finding.taxonomy, key)), key).toHaveLength(1);
+    expect(run.findings).toHaveLength(sourceTier.length + 2);
+    expect(run.scheduledLine).toBe(`  fixture: SCORED scheduled-only baselines (GitLab #1769): ${BOLA} pass, ${JOB} pass`);
+  });
+
+  it("the line says FAIL for a key that drifted, and NOT SCORED for a key the target has no measured baseline for", () => {
+    expect(scoreTargetRun(target(0, 0, 1), [], [], scan(UNSAFE)).scheduledLine).toContain(`${BOLA} FAIL, ${JOB} FAIL`);
+    const unmeasured = { ...pinned, modules: { ...pinned.modules, [JOB]: { reason: "fixture: not measured", falsifier: "exit 1" } } };
+    const run = scoreTargetRun(unmeasured, [], scoreExternalBaseline(unmeasured, []), scan(UNSAFE));
+    expect(run.scored.map((row) => row.module)).toEqual(["M4", BOLA]);
+    expect(run.scheduledLine).toContain(`${BOLA} pass, ${JOB} NOT SCORED (no measured baseline on this target)`);
+  });
+
+  it("the command makes that one call with the mechanical scan only under --scheduled, scores every row it returns, and prints the line", () => {
+    const source = readFileSync(new URL("../cli/corpus-drift.ts", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
+    const calls = [...source.matchAll(/\b(?:scoreTargetRun|scoreExternalBaseline)\(([^;]*)\);/g)].map((match) => match[0]);
+    expect(calls).toEqual(["scoreTargetRun(target, findings, scoreExternalBaseline(target, findings), scheduled ? mechanicalRun! : undefined);"]);
+    expect(source).toContain('const scheduled = args.includes("--scheduled");');
+    expect(source).toContain("const { scored, findings: kept, scheduledLine } = scoreTargetRun(");
+    expect(source).toContain("findingsBySlug[target.slug] = kept;");
+    expect(source).toContain("if (scheduledLine) console.error(scheduledLine);");
+    expect(source).toMatch(/for \(const row of scored\) \{\s*rows\.push\(\{ slug: row\.slug, check: `\$\{row\.module\} baseline`, pass: row\.pass/);
   });
 });
