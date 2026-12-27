@@ -3204,8 +3204,12 @@ function secretDataText(value: string): string | undefined {
   if (bytes.toString("base64") !== written) return undefined;
   try {
     const text = STRICT_UTF8.decode(bytes);
-    // eslint-disable-next-line no-control-regex
-    return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text) ? undefined : text;
+    // Text, not bytes that happen to decode: a control character other than a tab or a line end says it is no text.
+    for (let at = 0; at < text.length; at++) {
+      const code = text.charCodeAt(at);
+      if (code === 127 || (code < 32 && code !== 9 && code !== 10 && code !== 13)) return undefined;
+    }
+    return text;
   } catch {
     return undefined;
   }
