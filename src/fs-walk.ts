@@ -78,9 +78,37 @@ export function readNamesBounded(dir: string, limit: number, exceeded: () => Err
   return names.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
 }
 
-/** Read directory entries without following links, for transport/shape validation. */
-export function readEntriesLstatSafe(dir: string): SafeLstatDirEntry[] {
-  return readdirSync(dir, { withFileTypes: true }).map((entry) => {
+/** A directory entry whose name is not valid UTF-8, with the name as it reads (U+FFFD for each byte that does not decode). */
+export interface UndecodableEntry {
+  name: string;
+  isDirectory: boolean;
+}
+
+interface ListedEntry {
+  name: string;
+  isDirectory(): boolean;
+  isSymbolicLink(): boolean;
+}
+
+/**
+ * A directory's entries. `undecodable` (GitLab #3740): a name whose bytes are not valid UTF-8 (Linux allows any byte but `/` and
+ * NUL) reads as a string that names no entry, or names a sibling whose name holds a real U+FFFD. Without the list such an entry
+ * is returned as it reads, as before. With it, the entry goes to the list and not to the result, for the caller to disclose.
+ */
+function listEntries(dir: string, undecodable?: UndecodableEntry[]): ListedEntry[] {
+  if (undecodable === undefined) return readdirSync(dir, { withFileTypes: true });
+  const listed: ListedEntry[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true, encoding: "buffer" })) {
+    const name = entry.name.toString("utf8");
+    if (Buffer.from(name, "utf8").equals(entry.name)) listed.push({ name, isDirectory: () => entry.isDirectory(), isSymbolicLink: () => entry.isSymbolicLink() });
+    else undecodable.push({ name, isDirectory: entry.isDirectory() });
+  }
+  return listed;
+}
+
+/** Read directory entries without following links, for transport/shape validation. `undecodable`: see listEntries. */
+export function readEntriesLstatSafe(dir: string, undecodable?: UndecodableEntry[]): SafeLstatDirEntry[] {
+  return listEntries(dir, undecodable).map((entry) => {
     const path = join(dir, entry.name);
     const stat = lstatSync(path);
     return {
@@ -295,10 +323,11 @@ export function isDirectorySafe(path: string): boolean {
 // M1-EXT-00 counts them so the omission is stated instead of chosen silently. A link whose target the audit may not
 // reach (EACCES through a directory it may not search) is one too (GitLab #2218): before, that one link's error failed
 // the listing of the whole directory, and every readable sibling went unread under it.
-export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; dangling: string[] } {
+// `undecodable`: see listEntries.
+export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): { entries: SafeDirEntry[]; dangling: string[] } {
   const entries: SafeDirEntry[] = [];
   const dangling: string[] = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
+  for (const e of listEntries(dir, undecodable)) {
     const path = join(dir, e.name);
     if (!e.isSymbolicLink()) {
       entries.push({ name: e.name, path, isDirectory: e.isDirectory() });
