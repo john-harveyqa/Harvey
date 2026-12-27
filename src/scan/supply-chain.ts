@@ -587,7 +587,11 @@ interface ScriptSegment { kind: "space" | "op" | "word"; text: string; start: nu
 const isScriptSpace = (c: string): boolean => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v";
 const isScriptOperator = (c: string): boolean => c === "|" || c === ";" || c === "<" || c === ">" || c === "(" || c === ")";
 const isScriptQuote = (c: string): boolean => c === "'" || c === '"';
-const isReference = (v: string): boolean => (v.startsWith("$") && !/^\$["']/.test(v)) || v.startsWith("[REDACTED");
+// GitLab #3702: a value is a marker only when a marker is all of it, up to the quote marks that close the text it stands in.
+// Where the shared redactor marked the first part of a value (the part before a joined quote, an escaped quote or an escaped
+// blank), the rest is still the value and is hidden with it.
+const MARKER_ONLY = /^(?:\[REDACTED(?:: \d+-character word)?\])+["']*$/;
+const isReference = (v: string): boolean => (v.startsWith("$") && !/^\$["']/.test(v)) || MARKER_ONLY.test(v);
 const plainKey = (key: string): string => key.replace(/["'\\]/g, "");
 const isCredentialKey = (key: string): boolean => {
   const plain = plainKey(key);

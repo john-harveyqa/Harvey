@@ -594,7 +594,34 @@ function sourceForReport(source: string | undefined): string {
   // The fragment is already known to be a commit hash or a semver range, which redactSecrets would read as a token.
   const hash = stripped.indexOf("#");
   const [head, fragment] = hash === -1 ? [stripped, ""] : [stripped.slice(0, hash), stripped.slice(hash)];
-  return `${redactSecrets(head)}${fragment}`.replace(/[^\x20-\x7e…]/g, "").slice(0, MAX_SOURCE_CHARS);
+  // The row is checked whole: once its other characters are dropped and it is cut, a part of a user name or value can stand in it unrecognised.
+  const whole = `${redactSecrets(head)}${fragment}`;
+  return showsNestedUserInfo(source.trim(), whole) ? sourceKind(source.trim()) : whole.replace(/[^\x20-\x7e…]/g, "").slice(0, MAX_SOURCE_CHARS);
+}
+
+const REDACTOR_MARK = "[REDACTED]";
+
+/**
+ * GitLab #3702: whether `printed` shows the user name and password of an address written inside the source's path. The token
+ * rule can write its mask over the scheme of such an address (the path segment that ends in `https:` also holds a credential
+ * word, or is a vendor key), and the shared redactor's pass over the masked text then no longer knows the address. So each
+ * `//user@host` of the stripped source is judged with no mask in it, as the https address it would be alone: the part the
+ * redactor hides there is hidden in the row too, which prints as its kind when that part still stands in it.
+ */
+function showsNestedUserInfo(raw: string, printed: string): boolean {
+  if (STRIP_PHRASES.has(printed)) return false;
+  const plain = structurallyStripped(raw, false).replace(/#[\s\S]*$/, "");
+  for (const [, authority = ""] of plain.matchAll(/\/\/([^/?#\s]*@[^/?#\s]*)/g)) {
+    const address = `https://${authority}`;
+    const pieces = redactSecrets(address).split(REDACTOR_MARK);
+    if (pieces.length < 2) continue;
+    const [first, last] = [pieces[0]!, pieces[pieces.length - 1]!];
+    const placed = address.startsWith(first) && address.endsWith(last) && first.length + last.length <= address.length;
+    const hidden = placed ? address.slice(Math.max(first.length, "https://".length), address.length - last.length) : authority;
+    // A mark the source already held (a row printed before) is no hidden part.
+    if (hidden.replaceAll(REDACTOR_MARK, "") !== "" && printed.includes(hidden)) return true;
+  }
+  return false;
 }
 
 // The host as the source wrote it (URL parsing lower-cases it), so that a mixed-case label can be told from a name; the port follows.
@@ -608,18 +635,21 @@ function maskStrippedSource(text: string): string {
   return maskSourceTokens(text, "always").replace(/^((?:git\+)*https?:\/\/)([^/?#]*)/i, (_all, prefix: string, host: string) => `${prefix}${host.toLowerCase()}`);
 }
 
-function structurallyStripped(raw: string): string {
+// `masked` false leaves the token rule out: the stripped source as showsNestedUserInfo reads it.
+function structurallyStripped(raw: string, masked = true): string {
+  const tokens: (text: string, ellipsis: "always") => string = masked ? maskSourceTokens : (text) => text;
+  const strip: (text: string) => string = masked ? maskStrippedSource : (text) => text;
   const local = /^(file|link|portal|workspace):([\s\S]*)$/i.exec(raw);
-  if (local) return maskSourceTokens(localSource(local[1]!.toLowerCase(), local[2]!), "always");
+  if (local) return tokens(localSource(local[1]!.toLowerCase(), local[2]!), "always");
   if (ABSOLUTE_PATH.test(raw)) return "an absolute path outside the project";
-  if (/^\.\.?\//.test(raw)) return maskSourceTokens(localSource("file", raw), "always");
+  if (/^\.\.?\//.test(raw)) return tokens(localSource("file", raw), "always");
   const shorthand = /^(github|gitlab|bitbucket|gist):([\w.-]+(?:\/[\w.-]+)?)(?:#([\s\S]*))?$/i.exec(raw);
-  if (shorthand) return maskSourceTokens(`${shorthand[1]!.toLowerCase()}:${shorthand[2]}${safeFragment(shorthand[3] ?? "")}`, "always");
+  if (shorthand) return tokens(`${shorthand[1]!.toLowerCase()}:${shorthand[2]}${safeFragment(shorthand[3] ?? "")}`, "always");
   const alias = /^npm:((?:@[\w.-]+\/)?[\w.-]+)(?:@([\w.^~<>=*| -]{0,64}))?$/.exec(raw);
   if (alias) return `npm:${alias[1]}${alias[2] === undefined ? "" : `@${registryRangeForReport(alias[2])}`}`;
   // A manifest's bare `owner/repo` is npm's GitHub shorthand (GitLab #2700); it keeps its fragment on the same terms.
   const bare = /^([\w.-]+\/[\w.-]+)(?:#([\s\S]*))?$/.exec(raw);
-  if (bare) return maskSourceTokens(`${bare[1]}${safeFragment(bare[2] ?? "")}`, "always");
+  if (bare) return tokens(`${bare[1]}${safeFragment(bare[2] ?? "")}`, "always");
   const gitPrefixed = /^git\+/i.test(raw);
   let url: URL;
   try {
@@ -636,11 +666,11 @@ function structurallyStripped(raw: string): string {
   if (gitPrefixed || scheme === "ssh:" || scheme === "git:" || /\.git$/i.test(url.pathname)) {
     // An http(s) path that does not end in `.git` reads as a tarball when printed again, so such a repository keeps its `git+`.
     const prefix = gitPrefixed && (scheme === "http:" || scheme === "https:") && !/\.git$/i.test(url.pathname) && url.pathname !== "/" ? "git+" : "";
-    return maskStrippedSource(`${prefix}${scheme}//${writtenHost(raw, url)}${pathname}${fragment}`);
+    return strip(`${prefix}${scheme}//${writtenHost(raw, url)}${pathname}${fragment}`);
   }
   // A URL with no path has no file name to keep; an ellipsis would be read as the file name when printed again.
   if (url.pathname.split("/").every((segment) => segment === "")) return `${scheme}//${url.host}/${fragment}`;
-  return maskStrippedSource(`${scheme}//${writtenHost(raw, url)}${pathname}${fragment}`);
+  return strip(`${scheme}//${writtenHost(raw, url)}${pathname}${fragment}`);
 }
 
 /**
