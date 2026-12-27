@@ -2106,11 +2106,13 @@ function passedOpenWrites(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile
 
 const innerOf = (v: PassedVerdict | undefined): ts.CallExpression | undefined => (v === undefined || v === "judging" ? undefined : v.inner);
 
-// The write a reported function is named by: its own first write, the first mutation-named call where the pass
-// places none, or the write behind the first call it hands a function to.
+// The write a reported function is named by: the write behind the first call it hands a function to, the write
+// its judgement found unguarded (419-R2-1, 419-S2-1: not the first in the text, which may stand behind a check),
+// or, where the judgement names no single write, its first write or the first mutation-named call.
 function firstWrite(sf: ts.SourceFile, fn: ts.Node, judged: WriteJudgement): ts.CallExpression | undefined {
   if (judged.passed) return PASSED_OPEN.get(judged.passed)?.inner;
   if (!writesItself(sf, fn)) return undefined;
+  if (typeof judged.verdict === "object") return judged.verdict.write.call;
   return withPassedOnly(false, () => writeSites(fn, true)[0]) ?? calledSites(fn).find((s) => MUTATION_PATTERN.test(`.${s.name}(`) || DB_WRITE_VERB.test(s.name))?.node;
 }
 

@@ -181,6 +181,27 @@ describe("a write in a function a Server Action passes by name (GitLab #3685)", 
     expect(rows[0]!.evidence).not.toContain("makes no caller check");
   });
 
+  // 419-R2-1, 419-S2-1: the sentence names the write that was judged unguarded, not the function's first write.
+  describe("names the unguarded write of a function whose first write is guarded", () => {
+    const GUARDED = "await db.mine.update({ where: { id: item.id }, data: {} });";
+    const OPEN = "await db.all.delete({ where: { id: item.id } }); // open";
+    it.each([
+      ["a guarded branch, then an open write", `  if (item.own) {\n    await requireUser();\n    ${GUARDED}\n  }\n  ${OPEN}`],
+      ["if and else", `  if (item.own) {\n    await requireUser();\n    ${GUARDED}\n  } else {\n    ${OPEN}\n  }`],
+      ["a session read with a denial in one arm, an open else arm", `  if (item.own) {\n    const s = await auth();\n    if (!s) throw new Error("no");\n    ${GUARDED}\n  } else {\n    ${OPEN}\n  }`],
+      ["an early return", `  if (item.own) {\n    await requireUser();\n    ${GUARDED}\n    return;\n  }\n  ${OPEN}`],
+      ["the open write in the catch arm", `  try {\n    await requireUser();\n    ${GUARDED}\n  } catch {\n    ${OPEN}\n  }`],
+      ["switch arms", `  switch (item.kind) {\n    case "a":\n      await requireUser();\n      ${GUARDED}\n      break;\n    default:\n      ${OPEN}\n  }`],
+    ])("%s", (_name, body) => {
+      const text = `${HEADER}import { auth } from "@/lib/auth";\n${HELPERS}async function save(item: { id: string; own?: boolean; kind?: string }) {\n${body}\n}\n${action("items.map(save);")}`;
+      const open = text.split("\n").findIndex((l) => l.includes("// open")) + 1;
+      const rows = authRows({ "app/a.ts": text });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.evidence).toContain(`The write (\`delete\`, line ${open}) is reached through \`save\``);
+      expect(rows[0]!.evidence).not.toContain("`update`");
+    });
+  });
+
   // 419-R1-5, 419-S1-3: a call is decided once, over every function it receives.
   it.each([
     ["then(save, logErr)", "await Promise.resolve(items[0]!).then(save, logErr);"],
