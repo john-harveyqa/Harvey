@@ -2810,7 +2810,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
   // end to end against Semgrep 1.173.0 on made-up trees; the replies below are what it returned there.
   describe("names that discarded every result (GitLab#3740)", () => {
     const LANGUAGES = ["typescript", "javascript", "python", "bash", "generic", "php"];
-    type Reply = { results?: readonly (readonly [string, number])[]; scanned?: readonly string[]; skipped?: readonly (readonly [string, string])[]; /** false: the command loaded no rule, as Semgrep reports when no file of its languages has a name it can decode. */ loaded?: boolean };
+    type Reply = { results?: readonly (readonly [string, number])[]; scanned?: readonly string[]; skipped?: readonly (readonly [string, string])[]; /** false: the command loaded no rule, as Semgrep reports when no file of its languages has a name it can decode. */ loaded?: boolean; /** Messages of the error records the command reports. */ errors?: readonly string[] };
     /** `shared`: the command holds the JavaScript fixture rule, so it is the shared command or that rule's own family command. */
     type Command = { argv: string[]; rules: string[]; shared: boolean; excluded: string[] };
     /** A made-up target and one rule per language in its own family; the target is removed once `check` has settled. */
@@ -2843,9 +2843,9 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
         const rules = configs.flatMap((config) => (parseYaml(readFileSync(config, "utf8")) as { rules: Array<{ id: string }> }).rules.map((rule) => rule.id));
         const command = { argv, rules, shared: rules.includes("fixture-1"), excluded: argv.flatMap((arg, index) => arg === "--exclude" ? [argv[index + 1]!] : []) };
         seen.push(command);
-        const { results = [], scanned = [], skipped = [], loaded = true } = reply(command);
+        const { results = [], scanned = [], skipped = [], loaded = true, errors = [] } = reply(command);
         return JSON.stringify({
-          version: "1.173.0", errors: [], skipped_rules: [],
+          version: "1.173.0", errors: errors.map((message) => ({ code: 2, level: "error", type: "Internal error", message })), skipped_rules: [],
           results: results.filter(([, index]) => rules.includes(`fixture-${index}`)).map(([path, index]) => ({ check_id: `fixture-${index}`, path: join(target, path), start: { line: 1 } })),
           paths: { scanned: scanned.map((path) => join(target, path)), skipped: skipped.map(([path, reason]) => ({ path: join(target, path), reason })) },
           time: { rules: loaded ? rules : [], fixpoint_timeouts: [] },
@@ -3080,6 +3080,27 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
         expect(shared.run.failure).toMatch(/Semgrep reported examined output without scanned-path evidence$/);
         expect(partitioned.run.result).toEqual({});
         expect(partitioned.run.failure).toMatch(/^partitioned Semgrep did not complete: .*Semgrep reported examined output without scanned-path evidence$/);
+      });
+
+      // The oversized file is a candidate of the family, so its skip row stays in the reply beside the error.
+      it("still fails loudly when a command that scanned nothing names its oversized candidate and reports an error, in both runs", async () => {
+        const tree = ["app/main.py", "src/big.ts"];
+        const failing = (command: Command): Reply => {
+          const reply = sized(tree, ["src/big.ts"], [["app/main.py", 2]])(command);
+          return (reply.scanned ?? []).length === 0 ? { ...reply, errors: ["Internal matching error: made-up failure"] } : reply;
+        };
+        const shared = inTarget((target) => write(target, tree), (target, registry) => {
+          answer(target, failing);
+          return runSemgrep(target, registry);
+        });
+        const partitioned = await inTarget((target) => write(target, tree), async (target, registry, dir) => {
+          answer(target, failing);
+          return runSemgrepPartitioned(target, registry, partitionedOptions(dir));
+        });
+        expect(shared.result).toEqual({});
+        expect(shared.failure).toMatch(/Semgrep reported examined output without scanned-path evidence$/);
+        expect(partitioned.result).toEqual({});
+        expect(partitioned.failure).toMatch(/^partitioned Semgrep did not complete: .*Semgrep reported examined output without scanned-path evidence$/);
       });
     });
 
