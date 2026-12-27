@@ -2976,8 +2976,12 @@ const VALUE_ENDS: readonly RegExp[] = [/\s/, /;/, /,/, /&/];
 const VALUE_CLOSES: ReadonlyArray<readonly [close: string, open: string]> = [[")", "("], ["]", "["], ["}", "{"], ["|", ""]];
 /** GitLab #3758: a word that says how a credential is presented, before the credential itself (`Authorization: Bearer ...`). */
 const SCHEME_WORD = /^["'`]?(?:bearer|basic|token|digest|bot|apikey|api-key|negotiate|ssws)[ \t]+/i;
-/** GitLab #3758: a default inside a variable expansion, `${NAME:-default}` (and the `-`, `:=`, `=`, `:?`, `:+` forms). */
-const EXPANSION_DEFAULT = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-=?+])([^}]*)\}/g;
+/**
+ * GitLab #3758: a default inside a variable expansion, `${NAME:-default}` (and the `-`, `:=`, `=`, `:?`, `:+` forms). The
+ * default is read by its start, as far as the value window (VALUE_WINDOW) goes, and its closing brace is not asked for:
+ * with no limit and a brace required, a line of openings that never close was searched to its end once an opening (414-R1-2).
+ */
+const EXPANSION_DEFAULT = /\$\{([A-Za-z_][A-Za-z0-9_]{0,63})(?::?[-=?+])([^}]{0,80})/g;
 /** GitLab #3758: an option and its value as two words, `--password value`. */
 const OPTION_PAIR = /(?:^|[ \t"'`])--?([A-Za-z][\w.-]*)[ \t]+(?=[^-\s])/g;
 /** 387-R1-1: the text after a value's end mark starts another name and its sign (one or two words; a scheme's colon is no sign). */
@@ -3071,22 +3075,11 @@ function laterValues(line: string, first: number, meter: { steps: number }, out:
       if (at < 0) continue;
       const after = rest.slice(at + 1).trimStart();
       const values = cleanedValues([rest.slice(0, at)]);
-      if (after === "" || (NEXT_NAME.test(after) && !(mark === VALUE_ENDS[0] && proseAfter(after)))) give(values, named, later);
+      if (after === "" || NEXT_NAME.test(after)) give(values, named, later);
       else if (tight) give(values, named, true);
       else if (owner) give(values, "", true);
     }
   }
-}
-
-/**
- * GitLab #3758 (from the second review of the change for #3743): after a value that ends at a space, what looks like the next
- * name and its sign is prose when it is a clock time (`at 10:30 the job runs`), or a colon and a space with more than one word
- * after them (`see docs: the setup page`); a list's next entry is one word (`token: ab user: app`).
- */
-function proseAfter(after: string): boolean {
-  if (/^\d{1,2}:\d{2}(?!\d)/.test(after)) return true;
-  const colon = /^[^=:]*:[ \t]+/.exec(after);
-  return colon !== null && /^\S+[ \t]+[^\s=:]+(?:[ \t]|$)/.test(after.slice(colon[0].length)) && !NEXT_NAME.test(after.slice(colon[0].length).replace(/^\S+[ \t]+/, ""));
 }
 
 /**
@@ -3099,7 +3092,7 @@ function shapedValues(line: string, meter: { steps: number }, out: Array<[string
   EXPANSION_DEFAULT.lastIndex = 0;
   for (let match = EXPANSION_DEFAULT.exec(line); match !== null; match = EXPANSION_DEFAULT.exec(line)) {
     meter.steps++;
-    for (const value of cleanedValues([match[2]!.slice(0, VALUE_WINDOW)])) out.push([match[1]!, value, true]);
+    for (const value of cleanedValues([match[2]!])) out.push([match[1]!, value, true]);
   }
   OPTION_PAIR.lastIndex = 0;
   for (let match = OPTION_PAIR.exec(line); match !== null; match = OPTION_PAIR.exec(line)) {

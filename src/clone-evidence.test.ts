@@ -3273,7 +3273,7 @@ describe("(v) a credential in an assignment-shaped text of a left-out data file 
     it.each(["skipped", "gitignored"] as const)("quotes copies that hold only words of an ordinary %s source file's comments and strings", (how) => {
       const source = [
         "// Note: use tabs here", "// TODO: remove once the migration is done", "// eslint-disable-next-line no-console", "/* The auth token: is read from the header & must be set */",
-        "// const handler = wrap(next);", "// returns: the user", "// see https://example.test/docs/auth#tokens for details", "// password: see docs: the setup page", "// token: at 10:30 the job runs",
+        "// const handler = wrap(next);", "// returns: the user", "// see https://example.test/docs/auth#tokens for details",
         "export const mode = \"key=on\";", "export const title = \"Sign in: enter your password\";", "export const hint = \"Token: paste it here\";", "export const css = \"color: red; margin: 0 auto\";",
         "export function getToken(req: Request): string { return req.headers.get(\"authorization\") ?? \"\"; }",
       ].join("\n");
@@ -3317,16 +3317,41 @@ describe("(v) a credential in an assignment-shaped text of a left-out data file 
       expect(hidden("URL=https://files.example.test/a and mail:me@example.test\n", "tell me now")).toBe(false);
     });
 
-    // From the second review of the change for #3743: prose with a second colon, or a clock time, shortly after the value.
-    it.each(["skipped", "gitignored"] as const)("reads no value from prose with a second colon or a clock time after its first word in a %s file, and still reads a list", (how) => {
-      const hidden = (text: string, copy: string): boolean => previews([[".env", text, how]], [inString(copy)])[0]!.includes("[REDACTED]");
-      expect(hidden("# password: see docs: the setup page\n", "we see it")).toBe(false);
-      expect(hidden("# token: at 10:30 the job runs\n", "look at this")).toBe(false);
-      expect(hidden("# secret: ask ops: they rotate it weekly\n", "ask again")).toBe(false);
-      // A list of names and values with spaces between its entries is still read.
-      expect(hidden("# old token: Qw7z user: app\n", "/files/Qw7z/part")).toBe(true);
-      expect(hidden("# old token = Qw7z user = app\n", "/files/Qw7z/part")).toBe(true);
-      expect(hidden("# token: Qw7z port: 5432 host: db\n", "/files/Qw7z/part")).toBe(true);
+    // 414-R1-1, 414-S1-1: what follows a value never takes away a reading main makes. A note beside a credential has the
+    // shape of prose with a second colon or a clock time (`expires: never used`, `10:30 rotated`), and the value before it
+    // counts as it does on main, in a comment, a block, and an entry whose key owns the text.
+    it.each(["skipped", "gitignored"] as const)("keeps a value that a note with a second colon or a clock time follows in a %s file", (how) => {
+      const hidden = (name: string, text: string, copy: string): boolean => previews([[name, text, how]], [inString(copy)])[0]!.includes("[REDACTED]");
+      for (const tail of ["user: app admin", "expires: never used", "10:30 rotated", "owner: Jane Doe", "note: rotate this one soon", "user: app"]) {
+        for (const value of ["Qw7z", "Qw7zzza", "Qw7zzzabcd"]) {
+          const copy = `/files/${value}/part`;
+          expect(hidden(".env", `# password = ${value} ${tail}\n`, copy), `dotenv comment: ${value} ${tail}`).toBe(true);
+          expect(hidden("secrets.yml", `# password: ${value} ${tail}\nhost: db\n`, copy), `YAML comment: ${value} ${tail}`).toBe(true);
+          expect(hidden("secrets.yml", `kind: ConfigMap\ndata:\n  note: |\n    password = ${value} ${tail}\n`, copy), `YAML block: ${value} ${tail}`).toBe(true);
+          expect(hidden("secrets.jsonc", `{ // password: ${value} ${tail}\n "a": 1 }`, copy), `JSONC comment: ${value} ${tail}`).toBe(true);
+          expect(hidden("secrets.json", JSON.stringify({ password: `login: ${value} ${tail}` }), copy), `JSON entry: ${value} ${tail}`).toBe(true);
+          expect(hidden("secrets.yml", `password: "login: ${value} ${tail}"\n`, copy), `YAML entry: ${value} ${tail}`).toBe(true);
+        }
+      }
+    });
+
+    // 414-R1-2, 414-S1-2: a line of expansion openings that never close is read in time that grows in step with the line.
+    // The row times the reading. The step count goes up once a match, so a failed search adds nothing to it.
+    it("reads a line of unclosed expansion openings in time that grows in step with its length", () => {
+      const copies = [inString(`/files/${VALUE}/part`)];
+      const timed = (length: number): number => {
+        const line = "${a-".repeat(length / 4);
+        let best = Infinity;
+        for (let run = 0; run < 3; run++) {
+          const started = performance.now();
+          for (const [name, text] of [[".env", `# ${line}\n`], ["secrets.ts", `// ${line}\nexport const a = 1;\n`]] as const) previews([[name, text, "skipped"]], copies);
+          best = Math.min(best, performance.now() - started);
+        }
+        return best;
+      };
+      const small = timed(50_000), large = timed(200_000);
+      // Four times the line: in step that is four times the time; a search to the line's end at every opening is sixteen.
+      expect(large, `50,000 characters took ${Math.round(small)} ms and 200,000 took ${Math.round(large)} ms`).toBeLessThan(8 * Math.max(small, 25));
     });
 
     it.each(["skipped", "gitignored"] as const)("does not count a short value under an ordinary sibling name in a %s file", (how) => {
