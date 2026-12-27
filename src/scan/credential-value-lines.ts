@@ -76,14 +76,65 @@ class Mask {
   }
 }
 
-/** The multi-line values of a script: strings, templates, JSX text, joined strings, and a `[…].join()` of pieces. */
-function scriptValues(path: string, text: string, value: (from: number, to: number) => void): void {
-  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false);
-  const plus = (node: ts.Node): node is ts.BinaryExpression => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+const plus = (node: ts.Node): node is ts.BinaryExpression => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+/** A string, a template, JSX text, joined strings, or a `[…].join()` of pieces. */
+const isTextValue = (node: ts.Node): boolean =>
+  (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "join" && ts.isArrayLiteralExpression(node.expression.expression)) ||
+  plus(node) || ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isJsxText(node);
+
+function parseScript(path: string, text: string): ts.SourceFile {
+  try {
+    return ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false);
+  } catch (error) {
+    // Text nested past the parser's stack. A parse that throws leaves parser state behind; a complete parse clears it.
+    ts.createSourceFile("reset.ts", "", ts.ScriptTarget.Latest);
+    throw error;
+  }
+}
+
+/**
+ * The lines (1-based) of a script that hold one whole property of an object literal and nothing else: no comment, no part of
+ * a longer value, nothing inside a text value. None for a file that is not a script, that the parser reports an error in, or
+ * that nests too deep to parse.
+ */
+export function wholePropertyLines(path: string, text: string): Set<number> {
+  if (!SCRIPT.test(path)) return new Set();
+  try {
+    return propertyLinesOf(parseScript(path, text), text);
+  } catch {
+    return new Set();
+  }
+}
+
+function propertyLinesOf(file: ts.SourceFile, text: string): Set<number> {
+  const found = new Set<number>();
+  // `parseDiagnostics` is set by the parser and is not in TypeScript's public type.
+  if ((file as ts.SourceFile & { parseDiagnostics: readonly unknown[] }).parseDiagnostics.length > 0) return found;
+  const lineStarts = new Map([[0, 1]]);
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lineStarts.set(at + 1, lineStarts.size + 1);
+  const restOfLine = /,?[ \t]*\r?(?:\n|$)/y;
   const stack: ts.Node[] = [file];
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-    const joined = ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "join" && ts.isArrayLiteralExpression(node.expression.expression);
-    if (joined || plus(node) || ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isJsxText(node)) value(node.getStart(file), node.end);
+    if (isTextValue(node)) continue;
+    if (ts.isPropertyAssignment(node)) {
+      const from = node.getStart(file);
+      let start = from;
+      while (text[start - 1] === " " || text[start - 1] === "\t") start -= 1;
+      const line = lineStarts.get(start);
+      restOfLine.lastIndex = node.end;
+      if (line !== undefined && restOfLine.test(text) && !text.slice(from, node.end).includes("\n")) found.add(line);
+    }
+    ts.forEachChild(node, (child) => { stack.push(child); });
+  }
+  return found;
+}
+
+/** The multi-line text values of a script. */
+function scriptValues(path: string, text: string, value: (from: number, to: number) => void): void {
+  const file = parseScript(path, text);
+  const stack: ts.Node[] = [file];
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (isTextValue(node)) value(node.getStart(file), node.end);
     // The left side of a long `a + b + c` is the same chain: only its outermost node says how far it goes.
     let at: ts.Node = node;
     while (plus(at)) {

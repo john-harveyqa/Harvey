@@ -1383,6 +1383,40 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     expect(failure.message).toMatch(/! \[remote rejected\] +[0-9a-f]{40} -> harvey\/fix\/F-2413 \(pre-receive hook declined\)/);
   });
 
+  it("reads each line of a declined push through the shared control reader (GitLab #3614)", () => {
+    const client = pushClient(tokenRemote);
+    symlinkSync(client.remote, `${client.remote}?private_token=Zq9QueryToken2504ssh`);
+    const hook = join(client.remote, "hooks", "pre-receive");
+    const body = "Zk4nBy6cQx7vLm2pRt9wAbCd";
+    writeFileSync(hook, `#!/bin/sh\nprintf 'notice \\033[33mlogged\\033[0m in\\nnotice word\\033[31m${["glpat", body].join("-")}\\033[0m used\\n' >&2\nexit 1\n`);
+    chmodSync(hook, 0o755);
+    const failure = failedPush(client);
+    expect(failure.message).toContain("notice logged in");
+    expect(failure.message).not.toContain(body);
+    expect(failure.message).toMatch(/! \[remote rejected\] +[0-9a-f]{40} -> harvey\/fix\/F-2413 \(pre-receive hook declined\)/);
+  });
+
+  it("fits the lines of a declined push that hold controls to the same limit as the lines without them (GitLab #3614)", () => {
+    const body = "Zk4nBy6cQx7vLm2pRt9wAbCd";
+    const fill = "the step ran over a tree and wrote rows ok ".repeat(20);
+    const summary = (first: string, gap: number): string => {
+      const client = pushClient(tokenRemote);
+      symlinkSync(client.remote, `${client.remote}?private_token=Zq9QueryToken2504ssh`);
+      const hook = join(client.remote, "hooks", "pre-receive");
+      writeFileSync(hook, `#!/bin/sh\nprintf '${first} ${fill.slice(0, 640)}\\nnote ${fill.slice(0, gap)} password: "Dk4n By6c Qx7v Lm2p"\\n' >&2\nexit 1\n`);
+      chmodSync(hook, 0o755);
+      return failedPush(client).message;
+    };
+    for (const gap of [0, 43]) {
+      const plain = summary(`word${["glpat", body].join("-")}`, gap);
+      const read = summary(`word\\033[31m${["glpat", body].join("-")}\\033[0m`, gap);
+      expect(plain).not.toContain("| remote: note");
+      expect(read).not.toContain("| remote: note");
+      expect(read).not.toContain("By6c Qx7v");
+      expect(read).not.toContain(body);
+    }
+  });
+
   it("starts gh outside the checkout, naming the repository with GH_REPO, with no HARVEY_* variable", () => {
     const client = plantClient();
     setup(client.repo, "remote", "add", "origin", "git@github.com:acme/app.git");

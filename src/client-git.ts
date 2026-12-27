@@ -38,7 +38,8 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
-import { stripTerminalControls } from "./terminal-controls.js";
+import { redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import { REMOVED_BY_LINE, redactTerminalText } from "./terminal-controls.js";
 
 const GIT = "git";
 // 398-S2-1: a clone's upload-pack runs in the client's repository, and git strips GIT_CONFIG_COUNT from its environment,
@@ -439,10 +440,14 @@ function refusal(repo: string, label: string, failure: { status?: number | strin
 // kept and the rest is cut from the end, which says so.
 const PUSH_SUMMARY_LIMIT = 600;
 function pushSummary(stderr: string, repo: string): string | undefined {
-  const lines = stderr.split("\n").map((line) => stripTerminalControls(line).trim())
-    .filter((line) => line !== "" && !/^To \S/.test(line) && !/^remote:[\s=*-]*$/.test(line))
-    .map((line) => gitRefusalSummary(line, repo));
-  if (lines.length === 0) return undefined;
+  const byLine = (read: (line: string) => string) => (text: string): string => text.split("\n").map(read).join("\n");
+  const redacted = byLine((line) => redactSecretsWithoutQuotedValues(line));
+  const summary = byLine((line) => (line.trim() === "" || /^To \S/.test(line.trim()) || /^remote:[\s=*-]*$/.test(line.trim()) ? "" : gitRefusalSummary(line, repo)));
+  // The summary of a line redacts it by itself, so each line is given to it as git wrote it.
+  return redactTerminalText(stderr, { redact: (text) => text, read: redacted }, { removes: REMOVED_BY_LINE, within: redacted, rewrite: summary, cut: pushExcerpt }) || undefined;
+}
+function pushExcerpt(summaries: string): string {
+  const lines = summaries.split("\n").filter((line) => line !== "");
   const whole = lines.join(" | ");
   if (whole.length <= PUSH_SUMMARY_LIMIT) return whole;
   const status = lines.filter((line) => line.startsWith("! "));
