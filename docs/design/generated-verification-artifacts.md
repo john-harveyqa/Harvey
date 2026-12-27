@@ -36,7 +36,7 @@ Within option 1 the manifest's source needed a decision. It has no static recomp
 
 ## How a run works now
 
-`pnpm verify:steps` is `node tools/local-yield.mjs --notice verify:steps && typecheck:measured && validate:typecheck-memory && lint && test:select && knip && test-only-exports && validate:precision && validate:doctrine && validate:env-census`; `typecheck:measured` runs the typecheck in parts (`tools/typecheck-parts.sh`, GitLab #2061). `validate:test-deps` left the chain: a stale local manifest is not a defect, it is a reason to select more or run FULL.
+`pnpm verify:steps` is one command, `node tools/verify-steps.mjs --needs=test:select=typecheck:measured,lint`, followed by its steps, each after its own `--`: the notice `node tools/local-yield.mjs --notice verify:steps`, then `typecheck:measured`, `validate:typecheck-memory`, `lint`, `test:select`, `knip`, `test-only-exports`, `validate:precision`, `validate:doctrine` and `validate:env-census`; the runner does not stop at a failed step, and skips `test:select` when `typecheck:measured` or `lint` failed; `typecheck:measured` runs the typecheck in parts (`tools/typecheck-parts.sh`, GitLab #2061). `validate:test-deps` left the chain: a stale local manifest is not a defect, it is a reason to select more or run FULL.
 
 Test step (`src/cli/test-deps.ts run`):
 
