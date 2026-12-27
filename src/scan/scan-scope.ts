@@ -32,7 +32,7 @@ import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
-import { gitProbeRefusal, tracksNothingIn } from "./git-probe.js";
+import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
 
@@ -126,9 +126,6 @@ export function resolveScanScope(
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
     tracked = state.workTree ? trackedFiles(dir) : undefined;
-    // GitLab #3763: a repository that tracks nothing here (a delivery unpacked inside one, or one nothing was added to)
-    // says nothing about this folder, so it is copied as a folder with no repository is, not as an empty target.
-    if (tracked !== undefined && tracksNothingIn(dir, tracked)) tracked = undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
       && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, options.skipUnreadable ? (path) => unreadablePaths.push(path) : undefined,
       (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),

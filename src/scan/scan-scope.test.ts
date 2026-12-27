@@ -286,19 +286,6 @@ describe("a folder whose repository is not its own is never an empty scan copy (
     symlinkSync(join(repository(join(root, "third"), "third.ts"), ".git", "index"), index);
     expect(copied(join(root, "tree", "app"))).toMatchObject({ files: ["app.ts", "untracked.ts"], refusal: expect.stringMatching(REDIRECTED) });
   });
-
-  it("copies a folder its repository tracks nothing of as a folder with no repository", async () => {
-    const { root, other } = world();
-    const unpacked = folder(join(other, "delivery"), "own.ts", "debug.log");
-    const fresh = folder(join(root, "fresh"), "own.ts");
-    git(fresh, "init", "-q");
-    for (const target of [unpacked, fresh]) {
-      expect(copied(target), target).toEqual({ files: ["own.ts"] });
-      const scope = await resolveVerifiedScanScope(target);
-      expect(scope.policy.mode, target).toBe("tree");
-      scope.cleanup();
-    }
-  });
 });
 
 describe("verified scope policy and owned scratch lifecycle", () => {
