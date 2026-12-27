@@ -658,8 +658,10 @@ describe("selectTests against a manifest older than the base: the change's own p
 
   it("a toolchain file only main changed after the trace forces nothing, and the output names it with its reason", () => {
     const since = changed(["SESSION.md", "M"], ["vitest.config.ts", "M"], ["src/heavy-test-workloads.json", "M"]);
-    const sel = selectTests(M, since, inSuite, undefined, new Set(["SESSION.md"]));
-    expect(selected(sel)).toEqual(["src/b.test.ts", "src/d.test.ts"]);
+    const reading = manifest({ ...M.tests, "src/a.test.ts": row({ imports: ["src/a.test.ts", "src/a.ts"], reads: ["vitest.config.ts"] }) });
+    const sel = selectTests(reading, since, inSuite, undefined, new Set(["SESSION.md"]));
+    expect(selected(sel)).toEqual(["src/a.test.ts", "src/b.test.ts", "src/d.test.ts"]);
+    expect(sel.kind === "selected" && sel.files.get("src/a.test.ts")).toEqual([{ path: "vitest.config.ts", why: "read at runtime" }]);
     const text = formatSelection(sel, COMMIT, since.length);
     expect(text).toContain("test selection: vitest.config.ts changed since the manifest's commit but not in this change, so it does not force the full suite (vitest configuration: collection, pools, timeouts)");
     expect(text).toContain("test selection: src/heavy-test-workloads.json changed since the manifest's commit but not in this change, so it does not force the full suite (heavy/light split registry)");
