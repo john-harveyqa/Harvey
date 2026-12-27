@@ -704,3 +704,25 @@ const ROW_LEVEL_CHECKS: Partial<Record<string, Parameters<typeof scoring.scoreCo
 export function scoreExternalBaseline(target: ExternalTarget, findings: Finding[], scheduled?: scoring.ScheduledScan): ReturnType<typeof scoring.scoreCountedBaselines> {
   return scoring.scoreCountedBaselines(target, findings, ROW_LEVEL_CHECKS[target.slug], scheduled);
 }
+
+/**
+ * GitLab #3705: everything corpus-drift scores one target's baselines on, in one call a test can make without cloning a
+ * pin. `findings` are the source-tier scanners'; `mechanical`, given on a `--scheduled` run only, is that run's
+ * mechanical scan, which adds the scheduled-only keys' rows, keeps their findings beside the others for the failed-row
+ * report, and returns the line the run prints for the target, naming each key and how it scored.
+ */
+export function scoreTargetRun(target: ExternalTarget, findings: Finding[], mechanical?: { findings: Finding[] } & scoring.ScheduledScan): { scored: ReturnType<typeof scoreExternalBaseline>; findings: Finding[]; scheduledLine?: string } {
+  const scored = scoreExternalBaseline(target, findings);
+  if (!mechanical) return { scored, findings };
+  const keys = Object.keys(classification.SCHEDULED_ONLY_MODULES);
+  const rows = scoreExternalBaseline(target, mechanical.findings, { detectors: mechanical.detectors });
+  const said = keys.map((key) => {
+    const row = rows.find((entry) => entry.module === key);
+    return `${key} ${row ? (row.pass ? "pass" : "FAIL") : "NOT SCORED (no measured baseline on this target)"}`;
+  });
+  return {
+    scored: [...scored, ...rows],
+    findings: [...findings, ...mechanical.findings.filter((f) => keys.some((key) => classification.moduleMatches(f.taxonomy, key)))],
+    scheduledLine: `  ${target.slug}: SCORED scheduled-only baselines (GitLab #1769): ${said.join(", ")}`,
+  };
+}

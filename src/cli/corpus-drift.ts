@@ -92,7 +92,7 @@ import {
   m10FindingsFromSchema,
   moduleMatches,
   revalidateNotRunReasons,
-  scoreExternalBaseline,
+  scoreTargetRun,
   scoreFreeTierExpectation,
   type CountedBaselineDiagnostic,
   type ExternalTarget,
@@ -1029,14 +1029,10 @@ for (const target of targets) {
         : m10FindingsFromSchema(readMigrationSql(schemaPath))));
     }
 
-    findingsBySlug[target.slug] = findings;
-
-    const scored = scoreExternalBaseline(target, findings);
-    if (scheduled) {
-      const { findings: mechanical, detectors } = mechanicalRun!;
-      scored.push(...scoreExternalBaseline(target, mechanical, { detectors }));
-      findingsBySlug[target.slug] = [...findings, ...mechanical.filter((f) => scheduledOnly.some((module) => moduleMatches(f.taxonomy, module)))];
-    }
+    // GitLab #3705: one call scores the target, so src/scan/scheduled-only-baselines.test.ts can hold what --scheduled adds.
+    const { scored, findings: kept, scheduledLine } = scoreTargetRun(target, findings, scheduled ? mechanicalRun! : undefined);
+    findingsBySlug[target.slug] = kept;
+    if (scheduledLine) console.error(scheduledLine);
     for (const row of scored) {
       rows.push({ slug: row.slug, check: `${row.module} baseline`, pass: row.pass, detail: row.detail, module: row.module });
     }
