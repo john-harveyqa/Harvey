@@ -93,7 +93,7 @@ later hosted replays showed that nine-worker parmap could still omit different
 `harvey-log-injection` rows while diagnostics remained equal. A coincident pair of j9 results is not
 sufficient evidence of recall.
 
-**Current at Semgrep 1.173.0, schema 8:** every planned family uses process isolation and
+**Current at Semgrep 1.173.0, schema 10:** every planned family uses process isolation and
 `--timeout 0`. The schema-6 execution topology is retained: `local-injection` uses
 `rule-and-size-routed-file-isolation-v1`, with `harvey-log-injection` split into the deterministic
 whole-root remainder and 20 evidence-derived single-file scans, followed by the 29-rule whole-root
@@ -103,7 +103,7 @@ repeated exactly once and must agree on every strict semantic field. `local-xss`
 their measured single process-isolated execution. There is no retry-until-green, union of attempts,
 tolerance band, or fallback to threaded execution.
 
-Schema 8 separates authoritative scan semantics from Semgrep's experimental fixpoint profiling.
+Schema 10 separates authoritative scan semantics from Semgrep's experimental fixpoint profiling.
 Findings and their hashes/counts, errors, scanned and skipped paths, skipped rules, actual loaded
 rules, config and ownership hashes, argv, topology, component boundaries, and merge receipts remain
 exact and cache/readiness-significant. `time.fixpoint_timeouts` rows are not semantic equality rows:
@@ -119,7 +119,7 @@ span, type, message, order, and multiplicity, in a content-addressed `reusable: 
 sidecar outside `semgrep-families/`. Timeout-only row drift can create different sidecars without
 changing the semantic receipt when both attempts derive the same conservative family assessment.
 Successful cache lookup neither reads nor depends on those sidecars: a warm hit replays the stable
-schema-8 assessment and client disclosure from the reusable family artifact. A strict paired
+schema-10 assessment and client disclosure from the reusable family artifact. A strict paired
 mismatch still writes the complete attempts as a content-addressed `reusable: false` failure
 artifact, and a same-key rerun executes again.
 
@@ -132,7 +132,7 @@ empty), and explains that emitted findings remain valid while the absence of add
 is not clearance. This is disclosure, not suppression: ordinary findings are preserved and each NotAssessed row is produced and delivered
 through the conservation ledger.
 
-The successful execution-plan and family-cache schema is 8; diagnostic evidence is schema 4 and the
+The successful execution-plan and family-cache schema is 10; diagnostic evidence is schema 4 and the
 enclosing phase cache is schema 5. The receipt binds `fixpoint-family-not-assessed-v1`, sorted
 owned/loaded candidate taint-rule populations, the stable family assessment, routed/pairing topology,
 derived-config hashes, actual argv, and every strict semantic population above. Schema-5, schema-6,
@@ -192,7 +192,7 @@ fail-closed exact comparison; it is not a claim that 1.164.0 counts are current 
   pin at the time, not the current 1.173.0 authority. CI amplitude was not measured directly; the
   mechanisms (thread-shared state and wall-clock timeouts) transfer, and the current topology still
   removes both inputs. Cross-machine identity of the historical parmap result set was not claimed.
-  The current schema-8 contract instead retains the schema-6 routed local-injection topology and
+  The current schema-10 contract instead retains the schema-6 routed local-injection topology and
   paired local-xss/direct-response owners, compares strict non-timeout semantics exactly, and treats
   a fixpoint-timeout population as a family-level taint NotAssessed trigger with exact raw rows
   retained outside the reusable cache namespace.
@@ -204,6 +204,6 @@ fail-closed exact comparison; it is not a claim that 1.164.0 counts are current 
   unmeasured.
 - `--x-parmap` remains deprecated/internal upstream. A future Semgrep that rejects it does not fall
   back to an unproved threaded topology: the run fails closed as incomplete (`SEM-00`) and must be
-  re-measured before a replacement execution policy is accepted. The schema-8 topology receipt,
+  re-measured before a replacement execution policy is accepted. The schema-10 topology receipt,
   strict paired-result controls, stable family-level NotAssessed disclosure, raw `reusable: false`
   telemetry sidecars, and retained failure artifacts hold that contract.

@@ -371,7 +371,7 @@ registry rather than the job artifact was chosen on GitLab because artifact down
 2026-11-10. It prints "FULL: <reason>" and runs everything when no manifest can be fetched or
 parsed, when HEAD does not descend from the commit it was traced at, when it is damaged or stale through any path outside the diff
 against that commit, when a path of the change's own (the diff against the pull request's base) is covered by no measured edge and
-is not on the reviewed list in src/test-selection-policy.ts, when the tree differs from the manifest's commit in the toolchain or CI configuration
+is not on the reviewed list in src/test-selection-policy.ts, when the change itself edits the toolchain or CI configuration
 (package.json, the lockfile, vitest/tsconfig, the tracer, .gitlab-ci.yml, ci/gitlab/**, the hosted
 .github/workflows/ci.yml, .github/actions/** and .nvmrc), when a path main added after the trace is read by no
 test and under no listed directory, when nothing is
@@ -381,7 +381,10 @@ a newer manifest since, and a smaller selection must not stand in for a killed f
 merge-request diff base. Main's own merges after the trace (the
 manifest lags main until main's newest push run finishes green) force nothing else (GitLab #3224): the rows whose inputs
 they moved are selected, because their edges are not known on the tree under test, a test file they added runs, and a path
-they modified or removed that no test reads is listed, not FULL. A test that looked for a path
+they modified or removed that no test reads is listed, not FULL. A toolchain or CI path that only main moved after the trace
+does not force the full suite either; the run prints it with its reason (GitLab#3783, operator ruling 2026-12-26). Until
+main publishes a new manifest, such a selection rests on edges measured before that edit. On a pull request the change's
+own paths are those that differ from the first parent of the merge commit the job checked out. A test that looked for a path
 that was absent at the trace runs when the change or main adds it, whether or not another test lists its directory
 (GitLab #3248); that edge never counts as covering the path, so an added path that only such tests looked for is still
 FULL. The trace sees a look made in the test's own process, in a Node child or through a child's arguments; one made

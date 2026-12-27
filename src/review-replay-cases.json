@@ -252,6 +252,11 @@
       "issue": 3686,
       "reason": "MEASURED 2026-12-25: GitLab #3686 is withheld from this file. Its replay case is owed once the fix is on main, tracked in GitLab #3679.",
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 3686 -R harvieux-enterprises-group/Harvey 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^state:[[:space:]]*closed' && exit 0; exit 1"
+    },
+    {
+      "issue": 3695,
+      "reason": "MEASURED 2026-12-26: GitHub PR #331 states this effect in its own description (every line of a credential-class match is withheld, and the two further lines of SEM-173 are named), and its second defect review recorded it as a disclosed trade. A case would score a reviewer on a point the change already tells it.",
+      "falsifier": "command -v gh >/dev/null || exit 127; out=$(gh api repos/john-harveyqa/Harvey/pulls/331 --jq .body 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q 'SEM-173, two more lines of its excerpt' && exit 1; exit 0"
     }
   ],
   "notReplayable": [
