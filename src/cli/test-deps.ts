@@ -62,7 +62,7 @@ import {
 import { runInOwnGroup } from "../grouped-spawn.js";
 import { ciDiffBase, githubRun, VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
 import { isCliEntryPoint } from "../cli-entry-point.js";
-import { MAIN_ONLY_TESTS } from "../test-selection-policy.js";
+import { DECLARED_NON_INPUT_MARKERS, MAIN_ONLY_TESTS } from "../test-selection-policy.js";
 
 const GENERATOR = "tools/harvey-tsx src/cli/test-deps.ts";
 const TRACE_CONFIG = "tools/test-deps.vitest.config.ts";
@@ -649,8 +649,10 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   const traced = new Set(changed.map((c) => c.path));
   const all = [...changed, ...own.filter((c) => !traced.has(c.path))];
   // GitLab #3782: every FULL above this line runs the main-only files too, and so does a run that traces and publishes.
-  const mainOnly = isPullRequestRun(process.env, github) && !publishReason(process.env, github) ? new Set(MAIN_ONLY_TESTS.map((t) => t.path)) : undefined;
-  const selection = selectTests(manifest, all, isSuiteTestIn(suite), undefined, ownPaths, mainOnly);
+  const pullRequest = isPullRequestRun(process.env, github) && !publishReason(process.env, github);
+  const mainOnly = pullRequest ? new Set(MAIN_ONLY_TESTS.map((t) => t.path)) : undefined;
+  const declared = pullRequest ? new Map(DECLARED_NON_INPUT_MARKERS.map((entry) => [entry.path, new Set(entry.markers)])) : undefined;
+  const selection = selectTests(manifest, all, isSuiteTestIn(suite), undefined, ownPaths, mainOnly, declared);
   const lines = [...notes, formatSelection(selection, manifest.commit, changed.length)];
   if (selection.kind === "full" && mainOnly) {
     const split = mainOnlyLeftOut(manifest, all, isSuiteTestIn(suite), ownPaths, mainOnly);

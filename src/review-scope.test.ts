@@ -39,7 +39,7 @@ const diffOf = (path: string, ...changed: string[]): string =>
   [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, "@@ -1 +1 @@", ...changed, ""].join("\n");
 /** The same diff with the `index` line git writes, naming this checkout's HEAD blob id for the file as the head (tier mode reads HEAD, GitLab #1939). */
 const headBlob = (path: string): string => {
-  const run = spawnSync("git", ["rev-parse", "--verify", `HEAD:${path}`], { cwd: ROOT, encoding: "utf8" });
+  const run = spawnSync("git", ["rev-parse", "--verify", `HEAD:${path}`], { cwd: reviewTool(), encoding: "utf8" });
   if (run.status !== 0) throw new Error(`no HEAD blob for ${path}: ${run.stderr}`);
   return run.stdout.trim();
 };
@@ -51,7 +51,46 @@ const ENTRY = "src/cli/review-scope.ts";
 const closure = importClosure(ENTRY, (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined));
 // The test-selection CLI and its imports (GitLab #2662): the tier rule reads them from every tree, so a fixture carries them.
 const selectionClosure = importClosure("src/cli/test-deps.ts", (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined));
-const cli = (input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "review-scope.ts"), ...args], { cwd: ROOT, input, encoding: "utf8", env: cleanCiEnv() });
+// GitLab #3782: the CLI runs git in the checkout it is started from, and the test tracer can record that only as "runs
+// git in the repo", which ran this file on every change. So it runs from a copy this file commits: what it reads is
+// what is copied here, and each copy is a recorded read. The two prose merges are the history mode's input.
+const toolData = (): string[] => [
+  "CLAUDE.md", "tsconfig.json", "package.json", "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts",
+  "src/pentest/targets.ts", "src/findings.ts", "src/audit-context.ts",
+  ...closure, ...selectionClosure, ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`),
+];
+let toolCopy: string | undefined;
+const reviewTool = (): string => {
+  if (toolCopy) return toolCopy;
+  const dir = mkdtempSync(join(tmpdir(), "review-tool-"));
+  const git = (...args: string[]): void => {
+    const r = spawnSync("git", ["-C", dir, "-c", "user.name=Tool fixture", "-c", "user.email=tool@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  };
+  for (const path of new Set(toolData())) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), read(path));
+  }
+  symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
+  writeFileSync(join(dir, ".gitignore"), "node_modules\n");
+  git("init", "-q", "-b", "main");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  for (const n of [1, 2]) {
+    git("checkout", "-q", "-b", `side-${n}`);
+    writeFileSync(join(dir, `NOTES-${n}.md`), "prose\n");
+    git("add", ".");
+    git("commit", "-qm", `prose ${n}`);
+    git("checkout", "-q", "main");
+    git("merge", "-q", "--no-ff", "-m", `Merge side ${n}`, `side-${n}`);
+  }
+  toolCopy = dir;
+  return dir;
+};
+afterAll(() => {
+  if (toolCopy) rmSync(toolCopy, { recursive: true, force: true });
+});
+const cli = (input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(reviewTool(), ENTRY), ...args], { cwd: reviewTool(), input, encoding: "utf8", env: cleanCiEnv() });
 const hereCli = cli;
 const scope = (diff: string, policy: ReadonlySet<string> = new Set(), source: (file: FileDiff) => string | undefined = noSource) =>
   securityScope(parseUnifiedDiff(diff), policy, source);
@@ -3430,6 +3469,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     const run = history();
     expect(run.status, run.stderr).toBe(0);
     const { summary, rows } = JSON.parse(run.stdout) as { summary: { merges: number; tiers: Record<string, number> }; rows: { tier: string }[] };
+    expect(summary.merges).toBe(2);
     expect(summary.merges).toBe(rows.length);
     expect(Object.values(summary.tiers).reduce((a, b) => a + b, 0)).toBe(rows.length);
   });

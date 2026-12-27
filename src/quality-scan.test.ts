@@ -294,9 +294,12 @@ describe("M4 calibration corpus — measured against a live jscpd + diverged-clo
   function runJscpdLive(dir: string = dupDir): JscpdReport {
     const outDir = mkdtempSync(join(tmpdir(), "harvey-jscpd-test-"));
     try {
+      // GitLab #3782: started as a Node script, not through the `.bin` shell shim: the test tracer enters a Node child and
+      // records what it reads, and marks any other program as an untraced reader that runs this file on every change.
       execFileSync(
-        join(repoRoot, "node_modules", ".bin", "jscpd"),
+        process.execPath,
         [
+          join(repoRoot, "node_modules", "jscpd", "bin", "jscpd"),
           dir,
           "--reporters",
           "json",
