@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,7 +49,8 @@ const USAGE = "usage: node tools/verify-steps.mjs [--needs=<step>=<step>[,<step>
 const SCRIPTS = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts as Record<string, string>;
 const STEPS = ["typecheck:measured", "validate:typecheck-memory", "lint", "test:select", "knip", "test-only-exports", "validate:precision", "validate:doctrine", "validate:env-census"];
 /** The words `pnpm verify:steps` hands the runner, read from package.json. */
-const REAL_ARGV = SCRIPTS["verify:steps"]!.split(" && ").at(-1)!.split(" ").slice(2);
+const REAL_ARGV = SCRIPTS["verify:steps"]!.split(" ").slice(2);
+const NOTICE = "node tools/local-yield.mjs --notice verify:steps";
 const ranOf = (execs: string[][]): string[] => execs.map((step) => step.at(-1)!);
 
 describe("tools/verify-steps.mjs runs every step and reports each", () => {
@@ -233,13 +234,54 @@ describe("tools/verify-steps.mjs runs every step and reports each", () => {
       const h = harness();
       const exec = h.deps.exec;
       const status = await run(argv, { ...h.deps, exec: async (step: string[]) => (await exec(step), failing.includes(step.at(-1)!) ? 1 : 0) });
-      return { status, ran: ranOf(h.execs), logs: h.logs };
+      // The notice is the first step whenever anything runs; `ran` is the gate's own steps after it.
+      if (h.execs.length > 0) expect(h.execs[0]!.join(" ")).toBe(NOTICE);
+      return { status, ran: ranOf(h.execs).slice(1), logs: h.logs };
     };
     const withoutTests = STEPS.filter((step) => step !== "test:select");
 
     it("is the script's text: the guard on the test step, then the steps in their order", () => {
-      expect(SCRIPTS["verify:steps"]).toBe(`node tools/local-yield.mjs --notice verify:steps && node tools/verify-steps.mjs --needs=test:select=typecheck:measured,lint${STEPS.map((step) => ` -- pnpm ${step}`).join("")}`);
+      expect(SCRIPTS["verify:steps"]).toBe(`node tools/verify-steps.mjs --needs=test:select=typecheck:measured,lint -- ${NOTICE}${STEPS.map((step) => ` -- pnpm ${step}`).join("")}`);
+      // One command and no list: a shell that runs it replaces itself with the runner (review 408-R1-1).
+      expect(SCRIPTS["verify:steps"]).not.toMatch(/&&|\|\||[;|&]/);
       for (const step of STEPS) expect(SCRIPTS[step], step).toBeTypeOf("string");
+    });
+
+    it("runs all nine after a notice step that failed, and the run then fails with the notice's status", async () => {
+      const result = await realRun(["verify:steps"]);
+      expect(result).toMatchObject({ status: 1, ran: STEPS });
+      expect(result.logs).toContain("verify-steps: 10 step(s): 9 passed, 1 FAILED, 0 skipped, 0 not run");
+    });
+
+    // Review 408-R1-1. pnpm starts a script as `sh -c "<script>"`. The shell replaces itself with a script that is one
+    // command, so a signal to it reaches the runner; it stays the parent of an `&&` list, and a signal then ends the
+    // shell alone and the runner starts every remaining step. Each `pnpm <step>` here is a stand-in that records its
+    // step; the first one then waits to be signalled, and ends by itself after 5 s so a runner left alone goes on.
+    it("as `sh -c` runs the script, a SIGTERM to the shell reaches the runner: no later step starts and the run exits 143", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "harvey-verify-steps-"));
+      scratch.push(dir);
+      const standIn = [
+        `#!${process.execPath}`,
+        'const { writeFileSync } = require("node:fs");',
+        'writeFileSync(`${process.env.HARVEY_TEST_MARKERS}/${process.argv[2].replace(":", "-")}`, "ran");',
+        'if (process.argv[2] === "typecheck:measured") setTimeout(() => process.exit(0), 5000);',
+      ].join("\n");
+      writeFileSync(join(dir, "pnpm"), `${standIn}\n`);
+      chmodSync(join(dir, "pnpm"), 0o755);
+      const markers = join(dir, "markers");
+      mkdirSync(markers);
+      const child = spawn("sh", ["-c", SCRIPTS["verify:steps"]!], { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "pipe"], env: { PATH: `${dir}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`, HOME: process.env.HOME ?? "", HARVEY_TEST_MARKERS: markers } });
+      let stderr = "";
+      child.stderr.on("data", (chunk: Buffer) => void (stderr += chunk.toString()));
+      const closed = new Promise<{ code: number | null; signal: string | null }>((done) => child.on("close", (code, signal) => done({ code, signal })));
+      let ended = false;
+      void closed.then(() => void (ended = true));
+      while (!ended && !existsSync(join(markers, "typecheck-measured"))) await new Promise((done) => setTimeout(done, 20));
+      expect(ended, stderr).toBe(false);
+      child.kill("SIGTERM");
+      expect(await closed, stderr).toEqual({ code: 143, signal: null });
+      expect(STEPS.filter((step) => existsSync(join(markers, step.replace(":", "-"))))).toEqual(["typecheck:measured"]);
+      expect(stderr).toContain("verify-steps: STOPPED by SIGTERM during `pnpm typecheck:measured`: 8 step(s) did not run");
     });
 
     it("runs all nine when they pass, and all nine when only the test step fails", async () => {
@@ -251,7 +293,7 @@ describe("tools/verify-steps.mjs runs every step and reports each", () => {
       const result = await realRun([failing]);
       expect(result).toMatchObject({ status: 1, ran: withoutTests });
       expect(result.logs).toContain(`verify-steps:   skipped  pnpm test:select (skipped because pnpm ${failing} failed)`);
-      expect(result.logs).toContain("verify-steps: 9 step(s): 7 passed, 1 FAILED, 1 skipped, 0 not run");
+      expect(result.logs).toContain("verify-steps: 10 step(s): 8 passed, 1 FAILED, 1 skipped, 0 not run");
     });
 
     it.each([["a failure of any other step", STEPS.filter((step) => !["typecheck:measured", "lint", "test:select"].includes(step))]])("does not skip the test step on %s", async (_label, others) => {

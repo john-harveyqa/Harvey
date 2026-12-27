@@ -2138,7 +2138,7 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
     const head = withFiles({ "package.json": manifestWith((pkg) => {
       pkg.scripts.verify = "pnpm verify:guarded";
       pkg.scripts["verify:guarded"] = "verify-guard pnpm verify:steps";
-      pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace("node tools/local-yield.mjs --notice verify:steps && ", "");
+      pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" -- node tools/local-yield.mjs --notice verify:steps", "");
     }) });
     const result = answerOf(diffOf("package.json", '+    "verify": "pnpm verify:guarded",') + diffOf("tools/local-yield.mjs", "+process.exit(0);"), head);
     expect(reasonOf(result, "tools/local-yield.mjs")).toBe(chained("tools/local-yield.mjs", "named by the package.json script `verify`"));

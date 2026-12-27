@@ -619,7 +619,7 @@ describe("local-yield as launched (GitLab #2375)", () => {
     const scripts = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts as Record<string, string>;
     expect(scripts.verify).toBe("node tools/local-yield.mjs --wait-for-hosted -- pnpm verify:guarded");
     expect(scripts["verify:guarded"]).toBe("node tools/local-yield.mjs --notice verify:guarded && verify-guard pnpm verify:steps");
-    expect(scripts["verify:steps"]).toMatch(/^node tools\/local-yield\.mjs --notice verify:steps && node tools\/verify-steps\.mjs --needs=test:select=typecheck:measured,lint -- pnpm typecheck:measured -- /);
+    expect(scripts["verify:steps"]).toMatch(/^node tools\/verify-steps\.mjs --needs=test:select=typecheck:measured,lint -- node tools\/local-yield\.mjs --notice verify:steps -- pnpm typecheck:measured -- /);
     expect(scripts.test).toBe("node tools/local-yield.mjs --wait-for-heavy -- vitest run --passWithNoTests");
     expect(scripts["test:file"]).toBe("node tools/local-yield.mjs --wait-for-heavy -- vitest run");
   });

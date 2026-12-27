@@ -23,7 +23,11 @@
 // renamed step fails the gate instead of quietly dropping the rule.
 //
 // A SIGNAL STOPS THE RUN. SIGINT or SIGTERM is passed to the running step, and no later step starts;
-// the report lists each of them as not run, with the signal.
+// the report lists each of them as not run, with the signal. For the signal to arrive, the package.json
+// script is this one command and nothing else: pnpm starts a script as `sh -c "<script>"`, and the shell
+// replaces itself with a single command but stays the parent of an `&&` list, where a SIGTERM to pnpm or
+// to verify-guard ends the shell and leaves the runner to start every remaining step with no parent
+// (review 408-R1-1). So the notice that used to stand before `&&` is the first step.
 //
 // EXIT STATUS. 0 when every step passed; the first failed step's own status otherwise, which is what
 // the `&&` chain returned; 128 + the signal's number when stopped; 2 for a command line it refuses.
