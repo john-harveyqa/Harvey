@@ -752,8 +752,8 @@ function lockfileChange(file: FileDiff, base: Pick<TreeReader, "read" | "linked"
 // the tree, file by file, against a reviewed table that names the directory each one reads, and fails on a call or a
 // directory it does not account for. `*` matches one path segment, letter case and Unicode form folded.
 const INSTALLED_DIRECTORIES: ReadonlyMap<string, string> = new Map([
-  ["targets/calibration/test-quality", "`npm ci` in src/cli/fixture-drift.ts (`pnpm stryker-fixture-drift`) installs this directory's package-lock.json, running its install scripts"],
-  ["src/__fixtures__/journey-run/*", "`npm ci` in src/journey-run.runners.test.ts (`pnpm test:journey-runners`, the GitLab heavy:journey-runners job) installs a copy of this fixture's package.json and package-lock.json, running their install scripts"],
+  ["targets/calibration/test-quality", "`npm ci` in src/cli/fixture-drift.ts (`pnpm stryker-fixture-drift`) installs this directory's package-lock.json, with install scripts off and a throwaway HOME (GitLab #2805)"],
+  ["src/__fixtures__/journey-run/*", "`npm ci` in src/journey-run.runners.test.ts (`pnpm test:journey-runners`, the GitLab heavy:journey-runners job) installs a copy of this fixture's package.json and package-lock.json, with install scripts off and a throwaway HOME (GitLab #2805)"],
   ["targets/sample-app", "`npm ci --ignore-scripts` in tools/sample-app-proof.mjs (`node tools/sample-app-proof.mjs`) installs a copy of this directory's package.json and package-lock.json, and the sandboxed stand-up (`dynamic-validate --execute`) installs a run copy of them where the client-code sandbox exists and in this directory itself where it does not; `npm run build` and `npm test` then run the manifest's scripts"],
 ]);
 

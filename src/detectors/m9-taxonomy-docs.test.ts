@@ -130,6 +130,18 @@ describe("#1640 — source-derived M9 taxonomy/document parity", () => {
     expect(adapterReport.violations).toContain(`shipped M9 taxonomy has no Checks header: ${adapterLike}`);
   });
 
+  it("counts a taxonomy handed to a helper where the caller writes it, and still refuses any other pass-through", () => {
+    const withHelper = (code: string): SourceText[] => SOURCES.map((source) =>
+      source.path === "src/detectors/remix-adapter.ts" ? { ...source, text: `${source.text}\n${code}\n` } : source);
+    const helper = "function build(input: { taxonomy: string }) { return { taxonomy: input.taxonomy }; }";
+
+    expect(compareM9TaxonomyDocs(withHelper(helper), DOC).violations).toEqual([]);
+    expect(compareM9TaxonomyDocs(withHelper(`${helper}\nbuild({ taxonomy: "M9 — Seeded undocumented family" });`), DOC).violations)
+      .toEqual(["shipped M9 taxonomy has no Checks header: M9 — Seeded undocumented family"]);
+    expect(compareM9TaxonomyDocs(withHelper("const other = { taxonomy: String(1) };\nfunction build(input: string) { return { taxonomy: other.taxonomy, id: input }; }"), DOC).violations)
+      .toEqual(expect.arrayContaining([expect.stringContaining("taxonomy emission expression is not classified: other.taxonomy")]));
+  });
+
   it("returns non-zero/non-zero/zero for emitted-only, header-only, then restored inputs", () => {
     const root = fixtureRoot(SOURCES, DOC);
     const remixAdapter = join(root, "src", "detectors", "remix-adapter.ts");

@@ -12,7 +12,7 @@
 import { SNIPPET_LINE_LIMIT, TRACE_TEXT_LIMIT, type Finding, type SourceSnippet, type TaintTraceStep } from "../findings.js";
 import { isAbsolute, relative, sep } from "node:path";
 import { hideQuotedValues, redactSecrets, redactSecretsThen, redactSecretsWithoutQuotedValues } from "../secret-redact.js";
-import { credentialValueLines } from "./credential-value-lines.js";
+import { credentialValueLines, wholePropertyLines } from "./credential-value-lines.js";
 import { relativizeScanScope } from "./scan-scope.js";
 
 const SNIPPET_CONTEXT = 2;
@@ -646,6 +646,17 @@ function isCredentialFinding(finding: Finding): boolean {
   return cwe.some((entry) => CREDENTIAL_CWE.test(entry)) || CREDENTIAL_WORDS.test(finding.category) || CREDENTIAL_WORDS.test(finding.taxonomy);
 }
 
+// GitLab #3695: a match that covers a whole object literal also covers the option the finding is about
+// (`dangerouslyAllowBrowser: true`). Such a line prints in the finding's own excerpt when what is printed is only a name and
+// `true`, `false` or the redaction marker, and the finding's evidence already says that name in words ("the API key" for
+// `apiKey`). The evidence is read redacted, so a name a rule copied from the source and the redactor hides does not count.
+const PRINTED_OPTION = /^[ \t]*([A-Za-z]+): (?:true|false|\[REDACTED\]),?$/;
+const wordsOf = (text: string): string => ` ${(text.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g) ?? []).join(" ").toLowerCase()} `;
+function saysOnlyWhatTheFindingSays(printed: string, finding: Finding): boolean {
+  const name = PRINTED_OPTION.exec(printed)?.[1];
+  return name !== undefined && wordsOf(redactSecrets(finding.evidence)).includes(wordsOf(name));
+}
+
 /**
  * Where a finding points, as far as an excerpt is concerned: not a line of the current tree (a git-history
  * commit or a built bundle), or a file of it. `placed` is false for an absolute path outside the scan root;
@@ -696,7 +707,8 @@ function locateFinding(location: string, root: string | undefined): Located | un
 /**
  * Every mechanical finding located at `path:line` carries a redacted, bounded excerpt read from the scan copy
  * through `read` (the scan context's admitted text, so a declined or unreadable file yields none), and no
- * excerpt or trace quotes a line a credential-class finding flags. Order and every other field are unchanged.
+ * excerpt or trace quotes a line a credential-class finding flags, except an option line of the finding's own match
+ * (PRINTED_OPTION) that no finding names. Order and every other field are unchanged.
  *
  * Fail closed where a credential line is known to exist but is not placed (fix round 3, 306-R2-1): a secret
  * scanner row or a `Secret exposure` row with no stated line, and a line-located credential row whose path is
@@ -707,6 +719,8 @@ function locateFinding(location: string, root: string | undefined): Located | un
  */
 export function attachSourceExcerpts(produced: readonly ProducedFinding[], read: (path: string) => string | undefined, root?: string): Finding[] {
   const credentialLines = new Map<string, Set<number>>();
+  // The lines a location names, without the later lines of a match.
+  const namedLines = new Map<string, Set<number>>();
   const withheldPaths = new Set<string>();
   const findings = produced.map((finding): Finding => {
     if (finding.credentialEndLine === undefined) return finding;
@@ -730,6 +744,9 @@ export function attachSourceExcerpts(produced: readonly ProducedFinding[], read:
     // Semgrep's rows are located by the first line of the match; a literal wrapped below it is on the others.
     for (let line = at.lines.first; line <= Math.max(at.lines.last, finding.credentialEndLine ?? 0); line += 1) lines.add(line);
     credentialLines.set(at.path, lines);
+    const named = namedLines.get(at.path) ?? new Set<number>();
+    for (let line = at.lines.first; line <= at.lines.last; line += 1) named.add(line);
+    namedLines.set(at.path, named);
   }
   // GitLab #3147: a scanner names one line of a value written over several, so the mask takes the value's other lines too.
   const valueLines = new Map<string, Set<number>>();
@@ -747,7 +764,13 @@ export function attachSourceExcerpts(produced: readonly ProducedFinding[], read:
     }
     return texts.get(path);
   };
-  return findings.map((finding) => {
+  const propertyLines = new Map<string, Set<number>>();
+  const holdsOneProperty = (path: string, line: number): boolean => {
+    let lines = propertyLines.get(path);
+    if (lines === undefined) propertyLines.set(path, (lines = wholePropertyLines(path, read(path)!)));
+    return lines.has(line);
+  };
+  return findings.map((finding, index) => {
     const at = locateFinding(finding.location, root);
     if (!at || at.kind === "elsewhere") return finding;
     const withheld = fullyWithheld(at.path);
@@ -757,7 +780,10 @@ export function attachSourceExcerpts(produced: readonly ProducedFinding[], read:
     const firstLine = at.placed ? at.lines?.first : undefined;
     const lines = finding.sourceSnippet || withheld || firstLine === undefined ? undefined : linesOf(at.path);
     const snippet = withheld ? undefined : finding.sourceSnippet ?? (lines && firstLine !== undefined ? snippetFor(lines, firstLine) : undefined);
-    const sourceSnippet = snippet && masked ? { ...snippet, lines: snippet.lines.map((entry, i) => maskOf(snippet.startLine + i) ?? entry) } : snippet;
+    const matchEnd = produced[index]!.credentialEndLine ?? 0;
+    const isOwnOption = (line: number, printed: string): boolean =>
+      firstLine !== undefined && line > firstLine && line <= matchEnd && !namedLines.get(at.path)?.has(line) && saysOnlyWhatTheFindingSays(printed, finding) && holdsOneProperty(at.path, line);
+    const sourceSnippet = snippet && masked ? { ...snippet, lines: snippet.lines.map((entry, i) => (isOwnOption(snippet.startLine + i, entry) ? entry : maskOf(snippet.startLine + i) ?? entry)) } : snippet;
     // A step quotes every line of its expression, from step.line down.
     const hide = (step: TaintTraceStep): TaintTraceStep => {
       const rows = step.text.split("\n").length;

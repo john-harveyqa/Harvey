@@ -21,8 +21,8 @@
 // Fail-safe is the rule, not the exception: the selector returns the FULL suite whenever the
 // manifest is missing, damaged, stale in a way the diff does not explain, or traced at a commit HEAD
 // does not descend from, a path of the change's own is covered by no measured edge and no reviewed
-// policy, the toolchain or CI changed (src/test-selection-policy.ts), the pipeline is on the default
-// branch or a schedule, or there is no base to diff against.
+// policy, the change itself edits the toolchain or CI (src/test-selection-policy.ts), the pipeline is
+// on the default branch or a schedule, or there is no base to diff against.
 //
 // The manifest is not committed (GitLab #1688). The full run on main traces the suite and publishes
 // the manifest (GitLab: the project's package registry; GitHub, GitLab #2722: an artifact of the main
@@ -32,7 +32,7 @@
 // on nearly every merge. Main's manifest lags main whenever main's newest push run has not finished
 // green, so that diff also holds what main merged after the trace (GitLab #3224): the rows those
 // paths moved are selected, since their edges are not known on this tree, but the uncovered-path
-// rule applies to the change's own paths only.
+// and always-full rules apply to the change's own paths only.
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join, matchesGlob } from "node:path";
@@ -476,8 +476,7 @@ export function parseManifest(text: string): Manifest {
     if (!manifest[key] || typeof manifest[key] !== "object") throw new Error(`test-deps manifest has no ${key} object`);
   }
   for (const [test, row] of Object.entries(manifest.tests!)) {
-    // A manifest published before GitLab #3248 has no `absent` arrays. It is still read, so the next trace unions with it;
-    // it never selects without them, because src/test-deps.ts is then in the diff against its commit, which is FULL.
+    // A manifest published before GitLab #3248 has no `absent` arrays. It is still read, so the next trace unions with it.
     row.absent ??= [];
     for (const kind of EDGE_KINDS) if (!Array.isArray(row[kind])) throw new Error(`test-deps manifest row ${test} has no ${kind} array`);
     if (typeof row.digest !== "string") throw new Error(`test-deps manifest row ${test} has no digest`);
@@ -617,10 +616,12 @@ type Selection =
   | { kind: "full"; reason: string }
   | {
     kind: "selected"; total: number; files: Map<string, SelectionReason[]>; uncoveredAllowed: Array<{ path: string; reason: string }>;
-    /** GitLab #3224: what only paths outside this change's own set brought in, when that set was given. */
-    notOwn: { tests: string[]; uncovered: string[] };
+    /** GitLab #3224: what only paths outside this change's own set brought in, when that set was given; `alwaysFull` are the toolchain and CI paths among them (GitLab #3783). */
+    notOwn: { tests: string[]; uncovered: string[]; alwaysFull: Array<{ path: string; reason: string }> };
     /** Light-suite test files this diff removes; no test runs for them. */
     removedTests: string[];
+    /** GitLab #3782: main-only files that only a `repo` or `opaque` marker selected, so this pull request run leaves them out. */
+    mainOnlyLeftOut: string[];
     /** Why nothing runs, when `files` is empty: only a change with no paths of its own, or whose own paths are all on the reviewed affects-nothing list, selects nothing. */
     empty: string | null;
   };
@@ -641,11 +642,15 @@ const NEW_TEST = "a light-suite test with no manifest row: it runs";
  * named in ci/gitlab/README.txt), and such a test is not selected when only another test lists the
  * directory. An `absent` edge never counts as covering the path: a path
  * only `absent` edges name is still FULL, because a program the tracer does not enter may have looked
- * for it too, and then no row says so. A toolchain path is FULL whoever changed it, because it
- * invalidates the edges themselves. Only rows of tests the suite still collects select or cover
+ * for it too, and then no row says so. A toolchain path of this change's own is FULL, because it
+ * invalidates the edges themselves; one only main moved after the trace forces nothing by that rule
+ * (GitLab #3783, operator ruling 2026-12-26) and is named in the output. Some of those invalidate the
+ * edges too, so until main publishes a new manifest the selection rests on edges measured before
+ * main's edit; main's own push run runs everything. Only rows of tests the suite still collects select or cover
  * anything (212-R1-1): a path read only by a deleted test is uncovered. `isSuiteTest` says whether a
  * path is a light-suite test file. `affectsNothing` defaults to the reviewed list and is overridable
- * only so the branch stays testable.
+ * only so the branch stays testable. `mainOnly` is given on a pull request run only (GitLab #3782): for
+ * those files a `repo` or `opaque` marker alone selects nothing; every other edge selects as usual.
  */
 export function selectTests(
   manifest: Manifest,
@@ -653,15 +658,21 @@ export function selectTests(
   isSuiteTest: (path: string) => boolean,
   affectsNothing?: readonly PathPolicy[],
   own?: ReadonlySet<string>,
+  mainOnly?: ReadonlySet<string>,
 ): Selection {
   if (changed.length === 0) return { kind: "full", reason: "no changed paths against the base" };
   const isOwn = (path: string): boolean => !own || own.has(path);
+  const alwaysFullNotOwn: Array<{ path: string; reason: string }> = [];
   for (const change of changed) {
     const reason = alwaysFullReason(change.path);
-    if (reason) return { kind: "full", reason: `${change.path} changed${isOwn(change.path) ? "" : " since the manifest's commit, though not in this change"} (${reason})` };
+    if (!reason) continue;
+    if (isOwn(change.path)) return { kind: "full", reason: `${change.path} changed (${reason})` };
+    alwaysFullNotOwn.push({ path: change.path, reason });
   }
   const { files, covered, unmatchable } = dependents(manifest, changed, isSuiteTest);
   if (unmatchable) return { kind: "full", reason: `${unmatchable} holds an absent edge that cannot be matched against the added paths, so nothing shows which of them it looked for` };
+  const markerOnly = [...files].filter(([test, reasons]) => mainOnly?.has(test) && reasons.every((r) => r.path === "*")).map(([test]) => test).sort();
+  for (const test of markerOnly) files.delete(test);
   const uncoveredAllowed: Array<{ path: string; reason: string }> = [];
   const uncoveredNotOwn: string[] = [];
   const removedTests: string[] = [];
@@ -698,7 +709,56 @@ export function selectTests(
   }
   const notOwnTests = own ? [...files].filter(([, reasons]) => reasons.every((r) => r.path !== "*" && !own.has(r.path))).map(([test]) => test).sort() : [];
   const total = Object.keys(manifest.tests).filter(isSuiteTest).length + [...files.keys()].filter((test) => !manifest.tests[test]).length;
-  return { kind: "selected", total, files, uncoveredAllowed, notOwn: { tests: notOwnTests, uncovered: uncoveredNotOwn }, removedTests, empty };
+  return { kind: "selected", total, files, uncoveredAllowed, notOwn: { tests: notOwnTests, uncovered: uncoveredNotOwn, alwaysFull: alwaysFullNotOwn }, removedTests, mainOnlyLeftOut: markerOnly, empty };
+}
+
+const LOADED_CODE = /\.[cm]?[jt]sx?$/;
+
+/**
+ * GitLab #3782: which main-only files a pull request run whose selection is FULL leaves out. `changed` is
+ * what `selectTests` was given and `own` the pull request's own paths. A file is left out only when its row
+ * shows no input among `own`; it runs when it has no row, when an absent edge has no readable match, when
+ * code it loads differs from the manifest's commit, because what it reads now is then not recorded, and
+ * when `own` holds an ALWAYS_FULL path, because a missing edge then shows nothing (420-R1-1).
+ */
+export function mainOnlyLeftOut(
+  manifest: Manifest,
+  changed: readonly ChangedPath[],
+  isSuiteTest: (path: string) => boolean,
+  own: ReadonlySet<string>,
+  mainOnly: ReadonlySet<string>,
+): { leftOut: string[]; runs: Array<{ test: string; why: string }> } {
+  const { files, unmatchable } = dependents(manifest, changed, isSuiteTest);
+  const invalidating = [...own].sort().flatMap((path) => { const reason = alwaysFullReason(path); return reason ? [{ path, reason }] : []; })[0];
+  const leftOut: string[] = [];
+  const runs: Array<{ test: string; why: string }> = [];
+  for (const test of [...mainOnly].filter(isSuiteTest).sort()) {
+    if (invalidating) { runs.push({ test, why: `this change touches ${invalidating.path} (${invalidating.reason}), so a missing edge does not show this file is unaffected` }); continue; }
+    const row = manifest.tests[test];
+    if (!row) { runs.push({ test, why: "it has no manifest row, so its inputs are not known" }); continue; }
+    if (unmatchable) { runs.push({ test, why: "an absent edge in the manifest has no readable match, so added inputs are not known" }); continue; }
+    const input = files.get(test)?.find((reason) => own.has(reason.path));
+    if (input) { runs.push({ test, why: `this change touches ${input.path} (${input.why})` }); continue; }
+    const loaded = new Set([...row.imports, ...row.children]);
+    const moved = changed.find((change) => loaded.has(change.path) && LOADED_CODE.test(change.path));
+    if (moved) { runs.push({ test, why: `code it loads, ${moved.path}, differs from the manifest's commit, so what it reads now is not recorded` }); continue; }
+    leftOut.push(test);
+  }
+  return { leftOut, runs };
+}
+
+const LEFT_OUT = "test selection: left out on this pull request run:";
+
+export function formatMainOnly({ leftOut, runs }: ReturnType<typeof mainOnlyLeftOut>): string[] {
+  return [
+    ...leftOut.map((test) => `${LEFT_OUT} ${test} (main-only list, GitLab #3782: the manifest records no input of it among this change's own paths; it runs on main after the merge)`),
+    ...runs.map(({ test, why }) => `test selection: main-only file runs: ${test} (${why})`),
+  ];
+}
+
+/** GitLab #3782: the one kind of run that leaves main-only files out. Every other run, local ones included, runs them. */
+export function isPullRequestRun(env: NodeJS.ProcessEnv, github: GithubRun | null = githubRun(env)): boolean {
+  return github ? github.event === "pull_request" : env.CI_PIPELINE_SOURCE === "merge_request_event";
 }
 
 /**
@@ -977,10 +1037,12 @@ export function formatSelection(selection: Selection, base: string, changedCount
     if (reasons.length > 4) shown.push(`+${reasons.length - 4} more`);
     lines.push(`  ${test} <- ${shown.join("; ")}`);
   }
+  for (const test of selection.mainOnlyLeftOut) lines.push(`${LEFT_OUT} ${test} (main-only list, GitLab #3782: only a repo or untraced-reader marker selects it here; it runs on main after the merge)`);
   for (const { path, reason } of selection.uncoveredAllowed) lines.push(`  (no test depends on ${path}: ${reason})`);
   if (selection.removedTests.length > 0) lines.push(`test selection: ${selection.removedTests.length} light-suite test file(s) this diff removes do not run: ${selection.removedTests.join(", ")}`);
   if (selection.empty) lines.push(`test selection: nothing selected: ${selection.empty}`);
-  const { tests, uncovered } = selection.notOwn;
+  const { tests, uncovered, alwaysFull } = selection.notOwn;
+  for (const { path, reason } of alwaysFull) lines.push(`test selection: ${path} changed since the manifest's commit but not in this change, so it does not force the full suite (${reason})`);
   if (tests.length > 0) lines.push(`test selection: ${tests.length} of these only through paths changed since the manifest's commit but not in this change: their rows' inputs moved, so their edges are not known on this tree and they run`);
   if (uncovered.length > 0) lines.push(`test selection: no test depends on ${uncovered.length} path(s) changed since the manifest's commit but not in this change, which therefore force nothing: ${uncovered.slice(0, 5).join(", ")}${uncovered.length > 5 ? `, +${uncovered.length - 5} more` : ""}`);
   return lines.join("\n");
