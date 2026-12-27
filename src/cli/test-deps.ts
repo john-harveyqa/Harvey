@@ -55,13 +55,14 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
-  assembleManifest, checkManifest, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestJson, parseManifest, parseNameStatus,
+  assembleManifest, checkManifest, formatMainOnly, formatSelection, githubManifestCandidate, isPullRequestRun, mainOnlyLeftOut, MANIFEST_PATH, manifestJson, parseManifest, parseNameStatus,
   PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, testReaders, trustedGithubPublication, trustedPublication, tracedRows, unexplainedStaleness,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
 import { ciDiffBase, githubRun, VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
 import { isCliEntryPoint } from "../cli-entry-point.js";
+import { MAIN_ONLY_TESTS } from "../test-selection-policy.js";
 
 const GENERATOR = "tools/harvey-tsx src/cli/test-deps.ts";
 const TRACE_CONFIG = "tools/test-deps.vitest.config.ts";
@@ -597,7 +598,8 @@ function mergedBase(root: string, head: string): string | null {
   }
 }
 
-async function select(root: string, manifestPath: string, baseFlag: string | undefined): Promise<{ files: string[] | null; text: string }> {
+/** `exclude` names what a FULL run leaves out (GitLab #3782); a selecting run's left-out files are simply not in `files`. */
+async function select(root: string, manifestPath: string, baseFlag: string | undefined): Promise<{ files: string[] | null; exclude?: string[]; text: string }> {
   const github = githubRun(process.env);
   const where = baseFlag ? { base: baseFlag } : selectionBase(process.env, github, (ref) => mergeBaseWith(root, ref));
   if ("full" in where) return { files: null, text: `test selection: FULL: ${where.full}` };
@@ -645,13 +647,21 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   }
   // A path of this change that matches the manifest's commit (it undoes what main did after the trace) is still changed by it.
   const traced = new Set(changed.map((c) => c.path));
-  const selection = selectTests(manifest, [...changed, ...own.filter((c) => !traced.has(c.path))], isSuiteTestIn(suite), undefined, ownPaths);
-  const text = [...notes, formatSelection(selection, manifest.commit, changed.length)].join("\n");
+  const all = [...changed, ...own.filter((c) => !traced.has(c.path))];
+  // GitLab #3782: every FULL above this line runs the main-only files too, and so does a run that traces and publishes.
+  const mainOnly = isPullRequestRun(process.env, github) && !publishReason(process.env, github) ? new Set(MAIN_ONLY_TESTS.map((t) => t.path)) : undefined;
+  const selection = selectTests(manifest, all, isSuiteTestIn(suite), undefined, ownPaths, mainOnly);
+  const lines = [...notes, formatSelection(selection, manifest.commit, changed.length)];
+  if (selection.kind === "full" && mainOnly) {
+    const split = mainOnlyLeftOut(manifest, all, isSuiteTestIn(suite), ownPaths, mainOnly);
+    return { files: null, exclude: split.leftOut, text: [...lines, ...formatMainOnly(split)].join("\n") };
+  }
+  const text = lines.join("\n");
   return { files: selection.kind === "full" ? null : [...selection.files.keys()].sort(), text };
 }
 
 async function run(root: string, manifestPath: string, baseFlag: string | undefined): Promise<number> {
-  const { files, text } = await select(root, manifestPath, baseFlag);
+  const { files, exclude = [], text } = await select(root, manifestPath, baseFlag);
   console.log(text);
   // The selection's own text says why nothing runs, and selectTests is FULL whenever no positive reason exists.
   if (files !== null && files.length === 0) return 0;
@@ -676,7 +686,7 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
       return 0;
     }
   }
-  const args = files === null ? ["run", "--passWithNoTests"] : ["run", ...files.map((f) => join(root, f))];
+  const args = files === null ? ["run", "--passWithNoTests", ...exclude.flatMap((path) => ["--exclude", path])] : ["run", ...files.map((f) => join(root, f))];
   return (await runInOwnGroup(vitestBin(root), args, { cwd: root, stdio: "inherit", env: testEnv() })).status;
 }
 

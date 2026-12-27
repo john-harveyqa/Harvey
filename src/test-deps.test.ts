@@ -1,13 +1,15 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assembleManifest, buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, parseManifest,
-  parseNameStatus, pruneToAncestors, publishReason, publishRows, publishVersion, retraceRows, rowDigest, selectionBase, selectTests, testReaders, tracedRows, trustedGithubPublication, trustedPublication, unexplainedStaleness, unionRetrace,
+  isPullRequestRun, mainOnlyLeftOut, parseNameStatus, pruneToAncestors, publishReason, publishRows, publishVersion, retraceRows, rowDigest, selectionBase, selectTests, testReaders, tracedRows, trustedGithubPublication, trustedPublication, unexplainedStaleness, unionRetrace,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
-import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
+import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, MAIN_ONLY_TESTS, type PathPolicy } from "./test-selection-policy.js";
+import { classifyTestFile } from "./suite-scope.js";
+import { HEAVY_CLI_TESTS } from "./heavy-cli-tests.js";
 import { ciDiffBase, githubRun, verifyDiffBase, VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 import lightConfig from "../vitest.config.js";
 
@@ -1134,5 +1136,55 @@ describe("manifestControls", () => {
       "row src/b.test.ts names briefs/ (lists) with no receipt",
       "row src/b.test.ts names docs/ (content) with no receipt",
     ]);
+  });
+});
+
+describe("main-only test files (GitLab #3782)", () => {
+  const gates = JSON.parse(readFileSync(new URL("../ci/gitlab/push-time-gates.json", import.meta.url), "utf8")) as { wholeTreeTestFiles: Array<{ path: string }> };
+  const problems = (paths: readonly string[]): string[] => paths.flatMap((path) => [
+    ...(existsSync(new URL(`../${path}`, import.meta.url)) ? [] : [`${path}: does not exist`]),
+    ...(gates.wholeTreeTestFiles.some((gate) => gate.path === path) ? [`${path}: is a push-time gate`] : []),
+    ...(classifyTestFile(path).kind === "suite" && !HEAVY_CLI_TESTS.includes(path) && !path.endsWith(".pg.test.ts") ? [] : [`${path}: is not a light-suite file`]),
+  ]);
+
+  it("every listed file exists, is a light-suite file, is no push-time gate and cites its approval", () => {
+    expect(problems(MAIN_ONLY_TESTS.map((t) => t.path))).toEqual([]);
+    for (const { reason } of MAIN_ONLY_TESTS) expect(reason).toContain("(GitLab #3782, John, 2026-12-26)");
+  });
+
+  it("that check names a missing file, a push-time gate and a heavy file", () => {
+    expect(problems(["src/no-such.test.ts"])).toEqual(["src/no-such.test.ts: does not exist"]);
+    expect(problems(["src/fs-walk.test.ts"])).toEqual(["src/fs-walk.test.ts: is a push-time gate"]);
+    expect(problems([HEAVY_CLI_TESTS[0]!])).toEqual([`${HEAVY_CLI_TESTS[0]!}: is not a light-suite file`]);
+  });
+
+  const only = new Set(["src/b.test.ts"]);
+  const M = manifest({
+    "src/a.test.ts": row({ imports: ["src/a.test.ts"], reads: ["src/data.json"] }),
+    "src/b.test.ts": row({ imports: ["src/b.test.ts", "src/shared.ts"], reads: ["briefs/one.md"] }),
+  });
+  const split = (all: Array<[string, ChangedPath["status"]]>, own: string[], of: Manifest = M) => mainOnlyLeftOut(of, changed(...all), isSuite, new Set(own), only);
+
+  it("leaves a listed file out of a FULL run only when the change's own paths touch none of its inputs", () => {
+    expect(split([["package.json", "M"]], ["package.json"]).leftOut).toEqual(["src/b.test.ts"]);
+    expect(split([["briefs/one.md", "M"]], ["briefs/one.md"]).leftOut).toEqual([]);
+    expect(split([["src/shared.ts", "M"]], ["src/shared.ts"]).leftOut).toEqual([]);
+    // Data main moved after the trace records no new input; code the test loads may.
+    expect(split([["briefs/one.md", "M"], ["package.json", "M"]], ["package.json"]).leftOut).toEqual(["src/b.test.ts"]);
+    expect(split([["src/shared.ts", "M"], ["package.json", "M"]], ["package.json"])).toEqual({ leftOut: [], runs: [{ test: "src/b.test.ts", why: "code it loads, src/shared.ts, differs from the manifest's commit, so what it reads now is not recorded" }] });
+  });
+
+  it("runs a listed file that has no manifest row", () => {
+    const none = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts"] }) });
+    expect(split([["package.json", "M"]], ["package.json"], none)).toEqual({ leftOut: [], runs: [{ test: "src/b.test.ts", why: "it has no manifest row, so its inputs are not known" }] });
+  });
+
+  it("only a pull request or merge request run is one that leaves files out", () => {
+    const github = (event: string): NodeJS.ProcessEnv => ({ GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: event, GITHUB_REF: "refs/heads/main" });
+    const unread = (): string => "{}";
+    expect(isPullRequestRun({}, githubRun(github("pull_request"), unread))).toBe(true);
+    expect(isPullRequestRun({ CI_PIPELINE_SOURCE: "merge_request_event" }, null)).toBe(true);
+    for (const event of ["push", "schedule", "workflow_dispatch"]) expect(isPullRequestRun({}, githubRun(github(event), unread)), event).toBe(false);
+    for (const env of [{}, { CI_PIPELINE_SOURCE: "push" }, { CI_PIPELINE_SOURCE: "schedule" }]) expect(isPullRequestRun(env, null)).toBe(false);
   });
 });
