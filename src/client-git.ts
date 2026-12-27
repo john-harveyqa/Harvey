@@ -565,12 +565,17 @@ const realBytes = (path: string): string | undefined => {
  * git's own process), so what it resolves to here is not what git opens. The chain is followed link by link, because the
  * resolved path no longer shows the way. `/dev/shm` is an ordinary file system a checkout may lie on. A second proc file
  * system mounted under another name is not recognised. Throws when a step is missing or not readable.
+ *
+ * Also true when `budget` is spent (390-S5-2): each step of the path, and of every link text on the way, takes one from
+ * it before anything resolves the path, so the work ends there when many links share one long chain.
  */
-function resolvesPerProcess(dir: string, path: string): boolean {
+function resolvesPerProcess(dir: string, path: string, budget: { steps: number }): boolean {
   const pending = path.split(sep).reverse();
   let at = isAbsolute(path) ? "" : dir;
   for (let links = 0; pending.length > 0; ) {
     const step = pending.pop()!;
+    budget.steps -= 1;
+    if (budget.steps < 0) return true;
     if (step === "" || step === ".") continue;
     if (step === "..") {
       at = at.slice(0, Math.max(0, at.lastIndexOf(sep)));
@@ -591,6 +596,19 @@ function resolvesPerProcess(dir: string, path: string): boolean {
   return false;
 }
 
+/**
+ * 390-S5-1: a path git printed, resolved, or undefined when it is not placed. git before some version between 2.34.1 and
+ * 2.43.0 prints an alternates store as the file wrote it (MEASURED 2026-12-27 on both), so the path may still lead
+ * through a link or `/proc`, and is held to the same rule as a link the walk meets.
+ */
+const printedPath = (path: string, budget: { steps: number }): string | undefined => {
+  try {
+    return !isAbsolute(path) || resolvesPerProcess("", path, budget) ? undefined : realByteTarget(path);
+  } catch {
+    return undefined;
+  }
+};
+
 const sameDirectory = (a: string, b: string): boolean => {
   const [realA, realB] = [realBytes(a), realBytes(b)];
   if (realA !== undefined && realA === realB) return true;
@@ -601,6 +619,8 @@ const sameDirectory = (a: string, b: string): boolean => {
 
 /** How many entries, and how deep, the link walk below reads before it gives up and the repository is refused. */
 const LINK_WALK = { entries: 2_000_000, depth: 64 } as const;
+/** 390-S5-2: how many path steps one check resolves, over the paths git prints and every link of the walk together. A link inside the folder takes about as many as its text has parts. */
+const RESOLVE_STEPS = 1_000_000;
 /**
  * 390-R2-1: what the walk leaves out, directly under the git directory and the common directory only: the hooks (never
  * run here) and Git LFS's own files. git reads no commit from either, and an operator's template folder puts linked
@@ -659,7 +679,7 @@ function packNamesLeaving(path: Buffer): "index" | "unplaced" | undefined {
 /**
  * Whether what lies below `gitDirs` (a git directory, a common directory) and `stores` (object stores) leads git out of
  * `roots`: "outside" when a link does, "index" when a multi-pack index names a pack by a path, "unplaced" when an entry
- * there was not readable or the walk passed LINK_WALK, undefined when everything stays inside. git follows a link at
+ * there was not readable or the walk passed LINK_WALK or spent `budget`, undefined when everything stays inside. git follows a link at
  * `objects/pack`, at a pack or loose object file, at `refs`, `packed-refs`, `HEAD` or `shallow` like any path, so a git
  * directory that lies inside the folder can still hand it another repository's commits (390-S1-2). Nothing is followed
  * while listing; a link that stays inside and names a directory is walked in turn. A link that resolves to nothing here
@@ -667,7 +687,7 @@ function packNamesLeaving(path: Buffer): "index" | "unplaced" | undefined {
  * git's own process, so git may read through a link that is dead for Harvey (390-S3-1) or harmless for it (GitLab #3829).
  * Every path is a bytePath.
  */
-function linkLeaving(gitDirs: readonly string[], stores: readonly string[], roots: readonly string[]): "outside" | "index" | "unplaced" | undefined {
+function linkLeaving(gitDirs: readonly string[], stores: readonly string[], roots: readonly string[], budget: { steps: number }): "outside" | "index" | "unplaced" | undefined {
   const seen = new Set<string>();
   const pending = [...gitDirs.map((dir) => ({ dir, depth: 0, top: true })), ...stores.map((dir) => ({ dir, depth: 0, top: false }))];
   let entries = 0;
@@ -689,7 +709,7 @@ function linkLeaving(gitDirs: readonly string[], stores: readonly string[], root
         let target = path;
         if (entry.isSymbolicLink) {
           try {
-            if (resolvesPerProcess(next.dir, name)) return "unplaced";
+            if (resolvesPerProcess(next.dir, name, budget)) return "unplaced";
             target = realByteTarget(path);
           } catch {
             return "unplaced";
@@ -749,7 +769,8 @@ function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind
   if (!reply) return unplaced;
   const [, gitDirText = "", commonDirText = "", bare, insideGitDir, objectsText = ""] = reply;
   if (![gitDirText, commonDirText, objectsText].every((path) => isAbsolute(path))) return unplaced;
-  const [gitDir, commonDir, objects] = [realBytes(gitDirText), realBytes(commonDirText), realBytes(objectsText)];
+  const budget = { steps: RESOLVE_STEPS };
+  const [gitDir, commonDir, objects] = [printedPath(gitDirText, budget), printedPath(commonDirText, budget), printedPath(objectsText, budget)];
   if (folder === undefined || gitDir === undefined || commonDir === undefined || objects === undefined) return unplaced;
   const named = process.env[REVIEWED_REPOSITORY_VARIABLE];
   const namedTop = named && isAbsolute(named) ? realBytes(bytePath(named)) : undefined;
@@ -762,7 +783,7 @@ function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind
   const enclosing = { kind: "enclosing", reason: "client-git: the audited folder is inside a git repository that starts above it; Harvey reads no repository above the folder it was given unless the run names that repository as a reviewed input" } as const;
   if (bare !== "true" && insideGitDir !== "true") {
     const top = /^([^\n]+)\n$/.exec(run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env, { encoding: "latin1" }))?.[1];
-    if (top === undefined || !isAbsolute(top)) return unplaced;
+    if (top === undefined || printedPath(top, budget) === undefined) return unplaced;
     if (!tops.some((allowed) => sameDirectory(top, allowed))) {
       const realTop = realBytes(top);
       if (realTop === undefined) return unplaced;
@@ -788,12 +809,12 @@ function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind
   for (const line of counted.split("\n")) {
     if (!line.startsWith("alternate: ")) continue;
     const named = line.slice("alternate: ".length);
-    const store = isAbsolute(named) ? realBytes(named) : undefined;
+    const store = printedPath(named, budget);
     if (store === undefined) return unplaced;
     if (!inside(store)) return redirected;
     stores.push(store);
   }
-  const link = linkLeaving([gitDir, commonDir], [objects, ...stores], roots);
+  const link = linkLeaving([gitDir, commonDir], [objects, ...stores], roots, budget);
   if (link === "index") return { kind: "redirected", reason: "client-git: a multi-pack index in the audited folder's object store names a pack by a path instead of a file name, so git would read a pack from another folder; Harvey reads no repository the delivery only points to" };
   if (link === "unplaced") return { kind: "redirected", reason: "client-git: the audited folder's git directory was not read to its end (an entry in it is unreadable, or it holds more entries or deeper folders than Harvey walks), so its links were not shown to stay inside the folder; Harvey reads no repository it has not placed" };
   if (link === "outside") return { kind: "redirected", reason: "client-git: a link inside the audited folder's git directory or object store leads outside the folder (for example a pack folder, a pack or object file, a ref or `HEAD`); Harvey reads no repository the delivery only points to, unless the run names it as a reviewed input" };

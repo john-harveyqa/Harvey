@@ -2301,8 +2301,9 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     "the folder holding the target": { start: (root) => join(root, "x"), above: "tgt/" },
     "a folder further above": { start: (root) => root, above: "x/tgt/" },
   };
-  const DECOY_ROWS = Object.entries(STARTS).flatMap(([start, where]) => Object.entries({ ...PROC_LINKS, "the pack folder, through a link in the working tree,": ["objects/pack"] }).map(([name, links]) => [name, start, where, links] as const));
-  it.skipIf(process.platform !== "linux").each(DECOY_ROWS)("%s linked through /proc/self/cwd to a decoy, Harvey started from %s: refused, though plain git reads the other repository", (name, _start, { start, above }, links) => {
+  const NOT_TO_ITS_END = /^client-git: the audited folder's git directory was not read to its end/;
+  /** `root/x/tgt`, a repository of its own, where `<above>decoy` is a harmless copy of its git directory from Harvey's starting folder and the other repository from the target. */
+  const decoyTarget = (start: (root: string, target: string) => string, above: string): { root: string; target: string; from: string } => {
     const { root, outer } = outerRepository();
     mkdirSync(join(root, "x"));
     const target = packedCopy(root, outer, join("x", "tgt"));
@@ -2313,6 +2314,29 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     cpSync(join(target, ".git"), join(from, `${above}decoy`), { recursive: true });
     mkdirSync(join(target, above), { recursive: true });
     symlinkSync(join(outer, ".git"), join(target, `${above}decoy`));
+    return { root, target, from };
+  };
+  const startedFrom = (from: string, read: () => void): void => {
+    const cwd = process.cwd();
+    try {
+      process.chdir(from);
+      read();
+    } finally {
+      process.chdir(cwd);
+    }
+  };
+  /** Runs `read` with a git that answers `count-objects` with `stores` as given, and hands every other command to the real one. */
+  const olderGit = (root: string, stores: string[], read: () => void): void => {
+    const real = (process.env.PATH ?? "").split(delimiter).map((dir) => join(dir, "git")).find((path) => existsSync(path))!;
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" count-objects "*) printf 'alternate: %s\\n' ${stores.map((store) => `'${store}'`).join(" ")} ;; *) exec '${real}' "$@" ;; esac\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    withEnv({ PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` }, read);
+  };
+  const DECOY_ROWS = Object.entries(STARTS).flatMap(([start, where]) => Object.entries({ ...PROC_LINKS, "the pack folder, through a link in the working tree,": ["objects/pack"] }).map(([name, links]) => [name, start, where, links] as const));
+  it.skipIf(process.platform !== "linux").each(DECOY_ROWS)("%s linked through /proc/self/cwd to a decoy, Harvey started from %s: refused, though plain git reads the other repository", (name, _start, { start, above }, links) => {
+    const { target, from } = decoyTarget(start, above);
     for (const link of links) {
       const via = `/proc/self/cwd/${above}decoy/${link}`;
       rmSync(join(target, ".git", link), { recursive: true, force: true });
@@ -2320,14 +2344,64 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
       symlinkSync(name.includes("working tree") ? "../../hop" : via, join(target, ".git", link));
     }
     expect(setup(target, ...LOG)).toContain("theirs: generated");
-    const cwd = process.cwd();
-    try {
-      process.chdir(from);
+    startedFrom(from, () => {
       expect(existsSync(join(target, ".git", links[0]!))).toBe(true);
-      expect(() => runClientGit(target, LOG)).toThrow(/^client-git: the audited folder's git directory was not read to its end/);
-    } finally {
-      process.chdir(cwd);
-    }
+      expect(() => runClientGit(target, LOG)).toThrow(NOT_TO_ITS_END);
+    });
+  });
+
+  // 390-S5-1: git 2.34.1 prints an alternates store as the file wrote it, and git 2.43.0 prints it resolved, so the rows run with a stand-in that
+  // answers the one question as the older git does (MEASURED 2026-12-27 on both) and passes every other command on.
+  const STORE_LINES: Record<string, { build: (target: string, via: string) => string; printed: (target: string, via: string) => string[] }> = {
+    "an absolute line through /proc/self/cwd": { build: (_target, via) => `${via}/objects`, printed: (_target, via) => [`${via}/objects`] },
+    "an absolute line through /proc/thread-self/cwd": { build: (_target, via) => `${via.replace("/self/", "/thread-self/")}/objects`, printed: (_target, via) => [`${via.replace("/self/", "/thread-self/")}/objects`] },
+    "a relative line through a link in the working tree": { build: (target, via) => { symlinkSync(via, join(target, "hop")); return "../../hop/objects"; }, printed: (target) => [join(target, "hop", "objects")] },
+    "a relative line through a linked hooks folder": { build: (target, via) => { rmSync(join(target, ".git", "hooks"), { recursive: true, force: true }); symlinkSync(via, join(target, ".git", "hooks")); return "../hooks/objects"; }, printed: (target) => [join(target, ".git", "hooks", "objects")] },
+    "a nested alternates file": {
+      build: (target, via) => { mkdirSync(join(target, "store", "info"), { recursive: true }); writeFileSync(join(target, "store", "info", "alternates"), `${via}/objects\n`); return join(target, "store"); },
+      printed: (target, via) => [join(target, "store"), `${via}/objects`],
+    },
+  };
+  const STORE_ROWS = Object.entries(STARTS).flatMap(([start, where]) => Object.entries(STORE_LINES).map(([name, line]) => [name, start, where, line] as const));
+  it.skipIf(process.platform !== "linux").each(STORE_ROWS)("alternates, %s to a decoy, Harvey started from %s, with a git that prints the store unresolved: refused", (_name, _start, { start, above }, { build, printed }) => {
+    const { root, target, from } = decoyTarget(start, above);
+    const via = `/proc/self/cwd/${above}decoy`;
+    writeFileSync(join(target, ".git", "objects", "info", "alternates"), `${build(target, via)}\n`);
+    olderGit(root, printed(target, via), () => startedFrom(from, () => expect(() => runClientGit(target, LOG)).toThrow(UNPLACED)));
+  });
+
+  it("reads a repository whose alternates stay inside the folder, with a git that prints the stores unresolved", () => {
+    const { root, outer } = outerRepository();
+    const target = packedCopy(root, outer, "alt-inside");
+    mkdirSync(join(target, "store", "info"), { recursive: true });
+    mkdirSync(join(target, "second"));
+    symlinkSync("store", join(target, "hop"));
+    renameSync(join(target, ".git", "objects", "pack"), join(target, "second", "pack"));
+    writeFileSync(join(target, "store", "info", "alternates"), `${join(target, "second")}\n`);
+    writeFileSync(join(target, ".git", "objects", "info", "alternates"), "../../hop\n");
+    olderGit(root, [join(target, "hop"), join(target, "second")], () => expect(runClientGit(target, LOG).trim().split("\n")).toHaveLength(2));
+  });
+
+  // 390-S5-2: the work of resolving links is counted over the whole check. Each of these links leads through one chain of
+  // 38 links padded to the longest link text: 62,000 steps a link, so 30 of them pass the 1,000,000 a check may take.
+  it("stops at its count of path steps when many links share one padded chain", () => {
+    const { root, outer } = outerRepository();
+    const target = packedCopy(root, outer, "padded");
+    const chain = join(target, "chain");
+    mkdirSync(join(chain, "a"), { recursive: true });
+    writeFileSync(join(chain, "end"), "");
+    for (let link = 0; link < 38; link += 1) symlinkSync(`${"a/../".repeat(815)}${link === 37 ? "end" : `l${link + 1}`}`, join(chain, `l${link}`));
+    symlinkSync("../../chain/l0", join(target, ".git", "info", "k0"));
+    expect(runClientGit(target, LOG).trim().split("\n"), "one such link is read").toHaveLength(2);
+    for (let link = 1; link < 30; link += 1) symlinkSync("../../chain/l0", join(target, ".git", "info", `k${link}`));
+    expect(() => runClientGit(target, LOG)).toThrow(NOT_TO_ITS_END);
+  });
+
+  it("reads a repository with 20,000 links that stay inside, far below that count", () => {
+    const { root, outer } = outerRepository();
+    const target = packedCopy(root, outer, "many-links");
+    for (let link = 0; link < 20_000; link += 1) symlinkSync("../../theirs.ts", join(target, ".git", "info", `k${link}`));
+    expect(runClientGit(target, LOG).trim().split("\n")).toHaveLength(2);
   });
 
   it.skipIf(process.platform === "darwin")("reads a repository whose own names are not UTF-8, and does not clone one through a decoded path", () => {
