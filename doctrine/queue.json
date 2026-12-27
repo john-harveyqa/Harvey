@@ -5592,5 +5592,27 @@
     "approvedAt": "2026-12-27",
     "appliedAt": "2026-12-27",
     "appliedHash": "b2937c138dace51d933adcb18afec36c75a1260dc49354124057fff5dbe86674"
+  },
+  {
+    "id": "DD-0353",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes <iid>[,<iid>]|none\n```\n\n",
+    "recommended": "tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none\n```\n\n- `--main-sha` is required (GitLab #3767): without it the gate exits 2 and says `gate needs --main-sha`. Read the value from GitHub with `gh api repos/john-harveyqa/Harvey/commits/main --jq .sha`, never from a checkout: a checkout's own `origin/main` is not proof of where `main` is.\n- The gate takes `main` as that one commit, for the PR's diff, the rebase binding and the carried verdicts. It reads no tag and no ref of a checkout for it. When neither the running checkout nor the `--repo` checkout holds the commit, the gate fetches `main` from the running checkout's remote `origin`; the fetch only brings objects, and the commit trusted is the one given.\n- The interim check recorded on GitLab #2614 (compare `git rev-parse refs/remotes/origin/main` with GitHub's tip, and `git tag -l 'origin/*'` must be empty) is retired: it guarded a `main` read from the checkout's refs, which the gate no longer does.\n",
+    "claim": "The gate command is printed without --main-sha, which the gate requires since GitHub PR 394 (GitLab #3767); the section does not say where the value comes from, how the gate takes main, or what became of the interim check on GitLab #2614",
+    "provenance": "MEASURED 2026-12-27 at main 9581b6df - tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes none exits 2 with 'review-scope: gate needs --main-sha <main's tip, as GitHub reports it: gh api repos/<owner>/<repo>/commits/main --jq .sha>'; mainCommit in src/cli/review-scope.ts takes --main-sha as the one commit, reads no tag, and fetches from the running checkout's remote origin when neither checkout holds it (refs GitLab#3768)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-27",
+    "status": "proposed"
+  },
+  {
+    "id": "DD-0354",
+    "file": "CLAUDE.md",
+    "anchor": "Before merge, `review-scope.ts gate` must exit 0, and a bound `block` verdict still blocks the merge.",
+    "recommended": "Before merge, `review-scope.ts gate` must exit 0, run with `--main-sha <main's tip as GitHub reports it>`, a value read from GitHub and never from a checkout; a bound `block` verdict still blocks the merge.",
+    "claim": "The gate sentence does not say that the gate requires --main-sha, a value read from GitHub (GitLab #3767)",
+    "provenance": "MEASURED 2026-12-27 at main 9581b6df - tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes none exits 2 with 'review-scope: gate needs --main-sha <main's tip, as GitHub reports it: gh api repos/<owner>/<repo>/commits/main --jq .sha>' (refs GitLab#3768); AGENTS.md line 91 carries the same sentence and takes the same text when this is applied",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-27",
+    "status": "proposed"
   }
 ]
