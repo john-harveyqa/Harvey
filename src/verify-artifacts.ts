@@ -33,6 +33,8 @@ export interface GithubRun {
   onDefaultBranch: boolean;
   /** A pull_request run: the base commit the payload records for it; null on any other event or when that is not a full sha. */
   pullRequestBase: string | null;
+  /** A pull_request run: the head commit the payload records for it; null under the same conditions as the base. */
+  pullRequestHead: string | null;
   /** A push or manual run of a branch other than the default one (the gh-ci/** probes), by name. */
   otherBranch: string | null;
 }
@@ -40,7 +42,7 @@ export interface GithubRun {
 export function githubRun(env: NodeJS.ProcessEnv, read: (path: string) => string = (path) => readFileSync(path, "utf8")): GithubRun | null {
   if (env.GITHUB_ACTIONS !== "true") return null;
   const event = env.GITHUB_EVENT_NAME ?? "";
-  let payload: { repository?: { default_branch?: unknown }; pull_request?: { base?: { sha?: unknown } } } = {};
+  let payload: { repository?: { default_branch?: unknown }; pull_request?: { base?: { sha?: unknown }; head?: { sha?: unknown } } } = {};
   try {
     if (env.GITHUB_EVENT_PATH) payload = (JSON.parse(read(env.GITHUB_EVENT_PATH)) as typeof payload | null) ?? {};
   } catch { /* unreadable: no default branch and no base are derived from it */ }
@@ -50,11 +52,13 @@ export function githubRun(env: NodeJS.ProcessEnv, read: (path: string) => string
   const request = event === "pull_request";
   const onDefaultBranch = event === "schedule" || (!request && branch !== null && branch === defaultBranch);
   const base = payload.pull_request?.base?.sha;
+  const head = payload.pull_request?.head?.sha;
   return {
     event,
     defaultBranch,
     onDefaultBranch,
     pullRequestBase: request && typeof base === "string" && FULL_SHA.test(base) ? base : null,
+    pullRequestHead: request && typeof head === "string" && FULL_SHA.test(head) ? head : null,
     otherBranch: !request && !onDefaultBranch && branch !== null ? branch : null,
   };
 }

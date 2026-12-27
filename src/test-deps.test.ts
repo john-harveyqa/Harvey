@@ -626,7 +626,7 @@ describe("selectTests against a manifest older than the base: the change's own p
     for (const order of [sinceManifest, [...sinceManifest].reverse()]) {
       const sel = selectTests(M, order, inSuite, undefined, new Set(["SESSION.md"]));
       expect(selected(sel)).toEqual(["src/a.test.ts", "src/b.test.ts", "src/d.test.ts", "src/e.test.ts"]);
-      expect(sel.kind === "selected" && sel.notOwn).toEqual({ tests: ["src/a.test.ts", "src/e.test.ts"], uncovered: ["targets/answer.md"] });
+      expect(sel.kind === "selected" && sel.notOwn).toEqual({ tests: ["src/a.test.ts", "src/e.test.ts"], uncovered: ["targets/answer.md"], alwaysFull: [] });
       expect(sel.kind === "selected" && sel.files.get("src/b.test.ts")).toEqual([{ path: "SESSION.md", why: "read at runtime" }]);
       expect(formatSelection(sel, COMMIT, order.length)).toContain("test selection: 2 of these only through paths changed since the manifest's commit but not in this change");
       expect(formatSelection(sel, COMMIT, order.length)).toContain("test selection: no test depends on 1 path(s) changed since the manifest's commit but not in this change, which therefore force nothing: targets/answer.md");
@@ -656,9 +656,20 @@ describe("selectTests against a manifest older than the base: the change's own p
     expect(selected(selectTests(unread, since, inSuite, undefined, new Set(["src/p.ts"])))).toBe("FULL: src/p.ts changed and no light-suite test depends on it (not on the reviewed affects-nothing list)");
   });
 
-  it("a toolchain file main changed after the trace is FULL, saying the change did not touch it", () => {
-    const since = changed(["SESSION.md", "M"], ["vitest.config.ts", "M"]);
-    expect(selected(selectTests(M, since, inSuite, undefined, new Set(["SESSION.md"])))).toBe("FULL: vitest.config.ts changed since the manifest's commit, though not in this change (vitest configuration: collection, pools, timeouts)");
+  it("a toolchain file only main changed after the trace forces nothing, and the output names it with its reason", () => {
+    const since = changed(["SESSION.md", "M"], ["vitest.config.ts", "M"], ["src/heavy-test-workloads.json", "M"]);
+    const sel = selectTests(M, since, inSuite, undefined, new Set(["SESSION.md"]));
+    expect(selected(sel)).toEqual(["src/b.test.ts", "src/d.test.ts"]);
+    const text = formatSelection(sel, COMMIT, since.length);
+    expect(text).toContain("test selection: vitest.config.ts changed since the manifest's commit but not in this change, so it does not force the full suite (vitest configuration: collection, pools, timeouts)");
+    expect(text).toContain("test selection: src/heavy-test-workloads.json changed since the manifest's commit but not in this change, so it does not force the full suite (heavy/light split registry)");
+  });
+
+  it("a toolchain file of the change's own is FULL, also beside one only main changed, and so is any with no own set", () => {
+    const full = "FULL: package.json changed (dependency manifest and scripts: the suite's toolchain)";
+    const since = changed(["vitest.config.ts", "M"], ["package.json", "M"]);
+    for (const order of [since, [...since].reverse()]) expect(selected(selectTests(M, order, inSuite, undefined, new Set(["package.json"])))).toBe(full);
+    expect(selected(selectTests(M, changed(["package.json", "M"]), inSuite))).toBe(full);
   });
 
   // 212-R1-1: a deleted test's row neither selects nor covers. A fixture whose only reader was that test is uncovered.
@@ -916,11 +927,11 @@ describe("selectTests: fail-safe triggers", () => {
     const mergeBase = (ref: string): string | null => (ref === "origin/main" ? MERGE_BASE : null);
 
     it("reads the event, default branch and pull-request base from the payload, and nothing from an unreadable one", () => {
-      expect(run(pr)).toEqual({ event: "pull_request", defaultBranch: "main", onDefaultBranch: false, pullRequestBase: BASE, otherBranch: null });
-      expect(run(mainPush)).toEqual({ event: "push", defaultBranch: "main", onDefaultBranch: true, pullRequestBase: null, otherBranch: null });
-      expect(run(probe)).toEqual({ event: "push", defaultBranch: "main", onDefaultBranch: false, pullRequestBase: null, otherBranch: "gh-ci/sweep-2722" });
+      expect(run(pr)).toEqual({ event: "pull_request", defaultBranch: "main", onDefaultBranch: false, pullRequestBase: BASE, pullRequestHead: null, otherBranch: null });
+      expect(run(mainPush)).toEqual({ event: "push", defaultBranch: "main", onDefaultBranch: true, pullRequestBase: null, pullRequestHead: null, otherBranch: null });
+      expect(run(probe)).toEqual({ event: "push", defaultBranch: "main", onDefaultBranch: false, pullRequestBase: null, pullRequestHead: null, otherBranch: "gh-ci/sweep-2722" });
       expect(run(schedule)).toMatchObject({ onDefaultBranch: true, defaultBranch: null });
-      expect(run({ ...pr, PAYLOAD: undefined })).toEqual({ event: "pull_request", defaultBranch: null, onDefaultBranch: false, pullRequestBase: null, otherBranch: null });
+      expect(run({ ...pr, PAYLOAD: undefined })).toEqual({ event: "pull_request", defaultBranch: null, onDefaultBranch: false, pullRequestBase: null, pullRequestHead: null, otherBranch: null });
       expect(run(gh("pull_request", "refs/pull/7/merge", { pull_request: { base: { sha: "not-a-sha" } } }))?.pullRequestBase).toBeNull();
       // A push of a branch the payload does not call the default one is never main's run, whatever its name.
       expect(run(gh("push", "refs/heads/main", { repository: { default_branch: "trunk" } }))).toMatchObject({ onDefaultBranch: false, otherBranch: "main" });
