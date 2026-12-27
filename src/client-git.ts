@@ -36,9 +36,9 @@
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
 import { readByteEntriesSafe, statSafe } from "./fs-walk.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
@@ -542,7 +542,7 @@ function prepare(repo: string, args: readonly string[], repository?: ClientGitOp
 const INVENTORY_READS: readonly string[] = ["rev-parse --is-inside-work-tree", "rev-parse --show-toplevel", "rev-parse --git-common-dir", "ls-files"];
 
 /** The operator names here the one repository, by its top level, that a run may read although the audited folder does not hold it: the repository above a sub-folder target, or the main repository of a linked worktree. */
-const REVIEWED_REPOSITORY_VARIABLE = "HARVEY_REVIEWED_REPOSITORY";
+export const REVIEWED_REPOSITORY_VARIABLE = "HARVEY_REVIEWED_REPOSITORY";
 
 /**
  * 390-S2-1: a path held as its bytes, one character per byte (latin1), as `run` returns git's reply with that encoding. A
@@ -827,25 +827,52 @@ function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind
  * GitLab #3763: why the list of files git tracks is not asked of the repository git resolves from `root`, or undefined.
  * A repository above the folder may answer, because a target is often a sub-folder of one. One the folder only points to
  * may not: its index lists its own files, so a scan copy built from that list held none of the delivered files and
- * nothing said so. The same pointer in a folder above the target is judged there. A linked worktree above the target
+ * nothing said so. Nor may one kept inside the folder that is another folder's (NESTED). The same pointer in a folder above the target is judged there. A linked worktree above the target
  * keeps its list: git keeps an index for each worktree, and its registration names that worktree back.
  */
 function inventoryRefusal(root: string, env: Record<string, string>): ReturnType<typeof ownRepositoryRefusal> {
   const refused = ownRepositoryRefusal(root, env);
-  if (refused?.kind !== "enclosing") return refused;
+  if (refused === undefined) return leadsToNestedRepository(root, env) && !isRegisteredWorktree(root, env) ? NESTED : undefined;
+  if (refused.kind !== "enclosing") return refused;
   // Inside a git directory or a bare repository there is no work tree, and git's own answer says so.
   if (run(["--no-pager", "-C", root, "rev-parse", "--is-inside-work-tree"], env).trim() !== "true") return undefined;
   const topBytes = /^([^\n]+)\n$/.exec(run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env, { encoding: "latin1" }))?.[1] ?? "";
   const top = toBuffer(topBytes).toString("utf8");
   if (!isAbsolute(top) || bytePath(top) !== topBytes) return refused;
-  const above = ownRepositoryRefusal(top, env);
+  const above = ownRepositoryRefusal(top, env) ?? (leadsToNestedRepository(top, env) ? NESTED : undefined);
   return above === undefined || isRegisteredWorktree(top, env) ? undefined : above;
+}
+
+const NESTED = { kind: "redirected", reason: "client-git: the list of tracked files git keeps for the audited folder is that of another folder in the delivery (a `.git` file or link, or an index that is a link, leads to it); Harvey lists no files from a repository the delivery only points to" } as const;
+
+/**
+ * Whether the index git reads for `top` is that of a repository kept inside it: the git directory is, or lies in, the
+ * `.git` of a folder below, or its index is a link into another git directory. A git directory kept anywhere else in the
+ * folder counts as its own. git is asked only when `top`'s `.git` is not a plain directory that holds its own index.
+ */
+function leadsToNestedRepository(top: string, env: Record<string, string>): boolean {
+  const base = realBytes(bytePath(top));
+  if (base === undefined) return false;
+  const entry = (path: string): Stats | undefined => lstatSync(toBuffer(path), { throwIfNoEntry: false });
+  const own = join(base, ".git"), found = entry(own);
+  if (found === undefined || (found.isDirectory() && !entry(join(own, "index"))?.isSymbolicLink())) return false;
+  const { gitDir } = gitDirectories(top, env);
+  if (gitDir === undefined) return true;
+  const index = realBytes(join(gitDir, "index"));
+  return (within(gitDir, base) && relative(base, gitDir).split(sep).indexOf(".git") > 0)
+    || (index !== undefined && dirname(index) !== gitDir && entry(join(dirname(index), "HEAD")) !== undefined);
+}
+
+/** The git directory and the common directory git names for `top`, resolved; undefined when git's answer names none. */
+function gitDirectories(top: string, env: Record<string, string>): { gitDir?: string; commonDir?: string } {
+  const reply = /^([^\n]+)\n([^\n]+)\n$/.exec(run(["--no-pager", "-C", top, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"], env, { encoding: "latin1" }));
+  return { gitDir: realBytes(reply?.[1] ?? ""), commonDir: realBytes(reply?.[2] ?? "") };
 }
 
 /** Whether `top` is a worktree git registered: its git directory is `worktrees/<name>` of the common directory, holds an index of its own (no link), and its `gitdir` file names `top`'s own `.git` file. */
 function isRegisteredWorktree(top: string, env: Record<string, string>): boolean {
-  const reply = /^([^\n]+)\n([^\n]+)\n$/.exec(run(["--no-pager", "-C", top, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"], env, { encoding: "latin1" }));
-  const [gitDir, commonDir, entry] = [realBytes(reply?.[1] ?? ""), realBytes(reply?.[2] ?? ""), realBytes(bytePath(join(top, ".git")))];
+  const { gitDir, commonDir } = gitDirectories(top, env);
+  const entry = realBytes(bytePath(join(top, ".git")));
   if (gitDir === undefined || commonDir === undefined || entry === undefined || dirname(gitDir) !== join(commonDir, "worktrees")) return false;
   try {
     const named = readFileSync(toBuffer(join(gitDir, "gitdir"))).toString("latin1").replace(/\r?\n$/, "");
