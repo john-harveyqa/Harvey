@@ -5560,5 +5560,37 @@
     "approvedAt": "2026-12-27",
     "appliedAt": "2026-12-27",
     "appliedHash": "53909ec008f27e669cef5d80e57262f89181db7a63be6856bd83d409d06bea40"
+  },
+  {
+    "id": "DD-0351",
+    "file": "CLAUDE.md",
+    "anchor": "`pnpm verify:steps` is an `&&` chain (`package.json`) and stops at the first failing step. A failing test step, including a timeout under load, skips the steps after it: in the hosted `verify` job a red test step leaves those steps unread, so read the failed step's log (`gh run view <run id> -R john-harveyqa/Harvey --log-failed`), fix it, push again, and report the later steps as not reached until a run gets past them.",
+    "recommended": "`pnpm verify:steps` hands its steps to `tools/verify-steps.mjs` (`package.json`), which runs them in order and does not stop at a failed one, then prints one line per step (passed, FAILED with its exit status, skipped, or not run when a signal stopped the run) and exits with the first failed step's status, or 128 plus the signal's number when a signal stopped it. One step is skipped: the test step, when the typecheck or lint failed (`--needs` in the script). One red hosted `verify` job therefore names every step that ran and failed: read the `verify-steps:` lines at the end of the job's log (`gh run view <run id> -R john-harveyqa/Harvey --log-failed`) and fix every FAILED step before pushing again; a skipped test step has not been judged until a run gets to it, and a failed typecheck can also fail the memory gate, which clears with it. The gate ends in about two minutes when the typecheck or lint fails, and a run whose test step fails goes on for about one more minute.",
+    "claim": "pnpm verify:steps is no longer an && chain that stops at the first failing step",
+    "provenance": "MEASURED 2026-12-27: package.json script verify:steps and tools/verify-steps.mjs on main since the PR 408 merge; wording fact-checked by the acceptance verifier of PR 408; operator John approved this exact text 2026-12-26 (GitLab#1598)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-27",
+    "status": "applied",
+    "approvedWording": "`pnpm verify:steps` hands its steps to `tools/verify-steps.mjs` (`package.json`), which runs them in order and does not stop at a failed one, then prints one line per step (passed, FAILED with its exit status, skipped, or not run when a signal stopped the run) and exits with the first failed step's status, or 128 plus the signal's number when a signal stopped it. One step is skipped: the test step, when the typecheck or lint failed (`--needs` in the script). One red hosted `verify` job therefore names every step that ran and failed: read the `verify-steps:` lines at the end of the job's log (`gh run view <run id> -R john-harveyqa/Harvey --log-failed`) and fix every FAILED step before pushing again; a skipped test step has not been judged until a run gets to it, and a failed typecheck can also fail the memory gate, which clears with it. The gate ends in about two minutes when the typecheck or lint fails, and a run whose test step fails goes on for about one more minute.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-27",
+    "appliedAt": "2026-12-27",
+    "appliedHash": "77e78e2cd8202d855ea9b7ed2bd792ecf139745eef49531cac847c04f222f027"
+  },
+  {
+    "id": "DD-0352",
+    "file": "docs/runbooks/pr-self-review.md",
+    "anchor": "The chain stops at the first failing step: after fixing a failure, push again and read the steps that were skipped before reporting the gate.",
+    "recommended": "The steps run past a failed one (`tools/verify-steps.mjs`), and the end of the job's log lists each step as passed, FAILED, skipped or not run: fix every FAILED step before pushing again. Only the test step is ever skipped, when the typecheck or lint failed; read it on the next run before reporting the gate.",
+    "claim": "The chain stops at the first failing step",
+    "provenance": "MEASURED 2026-12-27: tools/verify-steps.mjs runs past a failed step and skips only test:select when typecheck or lint failed; operator John approved this exact text 2026-12-26 (GitLab#1598)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-27",
+    "status": "applied",
+    "approvedWording": "The steps run past a failed one (`tools/verify-steps.mjs`), and the end of the job's log lists each step as passed, FAILED, skipped or not run: fix every FAILED step before pushing again. Only the test step is ever skipped, when the typecheck or lint failed; read it on the next run before reporting the gate.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-27",
+    "appliedAt": "2026-12-27",
+    "appliedHash": "b2937c138dace51d933adcb18afec36c75a1260dc49354124057fff5dbe86674"
   }
 ]
