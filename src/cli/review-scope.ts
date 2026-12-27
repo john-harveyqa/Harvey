@@ -38,7 +38,7 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     commit (GitLab #2614): --main-sha when given, which the gate requires (GitLab #3767); the tool fetches main from
 //     the running checkout's remote "origin" when that checkout does not hold the commit. Without it, in tier mode,
 //     main is --main (default origin/main) as the checkout the tool runs from names that branch, never a tag and never
-//     a ref of the --repo checkout; stderr then says main is not verified, and a base outside the running checkout's
+//     a ref of the --repo checkout; stderr then says main rests on that checkout's refs, and a base outside the running checkout's
 //     HEAD's history exits 1; a tsconfig absent from both is the same. A head that changes one of those files, run from its
 //     own checkout, or a main checkout behind the base, exits 1 naming the files (GitLab #1961). Given --main-sha <sha>,
 //     main's tip as GitHub reports it, a main checkout ahead of the base rates the MR by both rule sets, its own and the
