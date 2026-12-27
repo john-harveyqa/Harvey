@@ -2028,23 +2028,41 @@ function passedCandidates(sf: ts.SourceFile, action: ts.Node): { call: ts.CallEx
 }
 
 // Marks each such call of `action` whose function writes with no caller check of its own, and gives them.
-// A function is judged once for a scan (per resolver); one that is being judged when it is met again is not a write.
+// A function is judged once for a scan (per resolver). The functions a function hands on by name are judged before
+// it, deepest first and from a list, not by a call within a call: a long chain of them costs no stack. A function
+// met again while it is being judged (two that hand each other on) is not a write there.
 function passedOpenWrites(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[], bareStops: boolean): ts.CallExpression[] {
   const candidates = passedCandidates(sf, action);
   if (candidates.length === 0) return [];
   const verdicts = PASSED_VERDICTS.get(gates) ?? new Map<ts.Node, boolean | "judging">();
   PASSED_VERDICTS.set(gates, verdicts);
+  const stack: { fn: ts.Node; next: ts.Node[] }[] = [];
+  const open = (fn: ts.Node) => {
+    verdicts.set(fn, "judging");
+    stack.push({ fn, next: passedCandidates(sf, fn).map((c) => c.fn).reverse() });
+  };
+  for (const { fn: root } of candidates) {
+    if (!verdicts.has(root)) open(root);
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      const next = top.next.pop();
+      if (next !== undefined) {
+        if (!verdicts.has(next)) open(next);
+        continue;
+      }
+      stack.pop();
+      // Everything `top.fn` hands on is judged by now, so judgeWrites marks its calls and settles nothing more.
+      verdicts.set(top.fn, judgeWrites(sources, sf, path, top.fn, gates, aliases, bareStops).reported && writeSites(top.fn).length > 0);
+    }
+  }
   const out: ts.CallExpression[] = [];
   for (const { call, fn, name } of candidates) {
-    if (!verdicts.has(fn)) {
-      verdicts.set(fn, "judging");
-      passedOpenWrites(sources, sf, path, fn, gates, aliases, bareStops);
-      verdicts.set(fn, writeSites(fn).length > 0 && judgeWrites(sources, sf, path, fn, gates, aliases, bareStops).reported);
-    }
     const inner = verdicts.get(fn) === true ? writeSites(fn)[0] : undefined;
     if (inner === undefined) PASSED_OPEN.delete(call);
-    else if (!PASSED_OPEN.has(call)) PASSED_OPEN.set(call, { fn, name, inner: PASSED_OPEN.get(inner)?.inner ?? inner });
-    if (inner !== undefined) out.push(call);
+    else {
+      if (!PASSED_OPEN.has(call)) PASSED_OPEN.set(call, { fn, name, inner: PASSED_OPEN.get(inner)?.inner ?? inner });
+      out.push(call);
+    }
   }
   return out;
 }
@@ -5964,7 +5982,10 @@ function detectServerActionAuthAndValidation(
       const text = stripLiteralsAndComments(sf, action.node);
       // scope to mutating actions per the brief; #1681 subtracts the built-in-collection `.delete()`
       // GitLab #3685: or hands a function that writes, with no caller check of its own, to a call by name.
-      const passed = passedOpenWrites(sources, sf, path, action.node, gates, aliases, bareStops).filter((call) => writeSites(action.node).includes(call));
+      const handed = passedOpenWrites(sources, sf, path, action.node, gates, aliases, bareStops);
+      // Read after the calls above are marked: writeSites takes a marked call as a write.
+      const placedWrites = new Set(writeSites(action.node));
+      const passed = handed.filter((call) => placedWrites.has(call));
       if (!((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node) || passed.length > 0)) continue;
 
       const safe = action.safeAction;
@@ -6013,7 +6034,7 @@ function detectServerActionAuthAndValidation(
             // finding, the same class as the other three instances #221 catalogs.
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, action.node),
-            evidence: `\`${action.name}\` is a ${noun} that calls insert/update/upsert/delete/rpc with no session/authority check found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).${idle ? ` It holds a session read (\`${idle.name}\`), but ${verdict === "unfollowed" ? "the functions around its write are used in more ways than this pass follows, so whether it stops a caller before the write is not known" : "no denial on its result was found"} (GitLab #2355).` : ""}${passed.length > 0 && writeSites(action.node).every((w) => PASSED_OPEN.has(w)) ? passedWriteClause(sf, action.name, passed[0]!) : ""}${unverified}${safeActionClause(action)}`,
+            evidence: `\`${action.name}\` is a ${noun} that calls insert/update/upsert/delete/rpc with no session/authority check found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).${idle ? ` It holds a session read (\`${idle.name}\`), but ${verdict === "unfollowed" ? "the functions around its write are used in more ways than this pass follows, so whether it stops a caller before the write is not known" : "no denial on its result was found"} (GitLab #2355).` : ""}${passed.length > 0 && [...placedWrites].every((w) => PASSED_OPEN.has(w)) ? passedWriteClause(sf, action.name, passed[0]!) : ""}${unverified}${safeActionClause(action)}`,
             impact: `${noun}s are public POST endpoints — invocable directly with a crafted request regardless of which page normally calls them. Anyone can trigger this mutation.`,
             fix: "Verify the caller's session/tenant before the DB call (e.g. `auth.getUser()` + a tenant-scoped `.eq(...)`, or a shared `requireUser()`/`assertPermission()` gate).",
             value: 5,
