@@ -1271,6 +1271,25 @@ async function guestClaims() { ${R} const { claims } = data ?? { claims: { sub: 
         expect([...new Set(found)].sort()).toEqual(open.map((_, i) => `o${i}`).sort());
       }
     });
+
+    // 402-S1-1, 402-R1-1: one result under many names. The first three limits are per name, so a walk of the chain
+    // for every read of it goes over them at both sizes. The last shape was quadratic before this check: its limit is too.
+    const chain = (n: number, each: (i: number) => string) => `const r0 = await ${U};\n${Array.from({ length: n }, (_, i) => `const r${i + 1} = ${each(i + 1)}`).join("\n")}\n`;
+    it.each([
+      ["a chain of names, each tested", (n: number) => chain(n, (i) => `r${i - 1}; if (r${i}.error) console.log(1);`), (n: number) => 460 * n],
+      ["a chain of names, each read for its data", (n: number) => chain(n, (i) => `r${i - 1}; if (r${i}.data) console.log(1);`), (n: number) => 460 * n],
+      ["a chain of names, the last tested often", (n: number) => chain(n, (i) => `r${i - 1};`) + `if (r${n}.error) console.log(1);\n`.repeat(n), (n: number) => 460 * n],
+      ["many names of one result, each tested", (n: number) => chain(n, (i) => `r0; if (r${i}.error) console.log(1);`), (n: number) => 60 * n * n],
+    ] as const)("reads %s in no more work than its size allows", (_shape, body, limit) => {
+      for (const n of [50, 150]) expect.soft(() => expect(bounded(() => titles(PLAIN(`${body(n)}${DEL}`)), limit(n))).toHaveLength(1), `${n} names`).not.toThrow();
+    });
+
+    it("follows a result through 200 names in a row, and reports past that", () => {
+      const stop = (n: number) => titles(PLAIN(`${chain(n, (i) => `r${i - 1};`)}if (r${n}.error) return;\n${DEL}`));
+      expect(stop(199)).toEqual([]);
+      expect(stop(200)).toEqual([["High", UNDENIED]]);
+      expect(stop(3000)).toEqual([["High", UNDENIED]]);
+    });
   });
 
   it("knows what getUser returns on a client's auth member held in a variable", () => {

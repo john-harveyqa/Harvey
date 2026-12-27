@@ -2321,12 +2321,16 @@ function namesBoundFrom(t: ts.Node): string[] {
 function identifierReads(fn: ts.Node, name: string): ts.Identifier[] {
   const out: ts.Identifier[] = [];
   const visit = (n: ts.Node) => {
-    if (ts.isIdentifier(n) && n.text === name && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !((ts.isVariableDeclaration(n.parent) || ts.isBindingElement(n.parent) || ts.isParameter(n.parent)) && n.parent.name === n)) out.push(n);
+    if (ts.isIdentifier(n) && n.text === name && isValueRead(n)) out.push(n);
     ts.forEachChild(n, visit);
   };
   visit(fn);
   return out;
 }
+
+// An identifier that is not the name of a member, a property or a declaration.
+const isValueRead = (n: ts.Identifier): boolean =>
+  !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !((ts.isVariableDeclaration(n.parent) || ts.isBindingElement(n.parent) || ts.isParameter(n.parent)) && n.parent.name === n);
 
 const HARMLESS_CALL = /^(String|Number|Boolean|JSON\.stringify|console\.\w+|Promise\.(resolve|reject))$/;
 // A call that does not stop the action and that this pass can read: a harmless built-in, a database call,
@@ -3290,8 +3294,27 @@ class ClaimsDenials {
 // destructuring, `Promise.all` and variables that are never written again, and a boolean made of it and kept in a
 // `const`. A member of the error (`error.status`), a default or rest element, a function the error is handed to and a
 // helper that gives it back are not read.
+//
+// Each name is resolved once per action, and its uses are read once (402-S1-1, 402-R1-1): client code can give one
+// result hundreds of names. Past MAX_RESULT_NAMES names in a row the stop is not read, which leaves the finding.
+const MAX_RESULT_NAMES = 200;
+
+// What an expression holds: a getUser() result or its `error`, or the values of a `Promise.all`. `awaited`: no longer a
+// promise. `clean`: nothing can have changed the object under any name it went through. `names`: how many those are.
+// The `depth` asked with is how many names lie between the first one asked for and this one.
+interface HeldResult {
+  readonly holds: "result" | "error" | ts.ArrayLiteralExpression;
+  readonly awaited: boolean;
+  readonly clean: boolean;
+  readonly names: number;
+}
+
 class UserErrorStops {
   private readonly held = new Map<ts.Node, { node: ts.Node; kind: DerivedKind }[]>();
+  private readonly resolved = new Map<ts.Identifier, HeldResult | undefined>();
+  private readonly untouched = new Map<ts.Identifier, boolean>();
+  private readonly declared = new Map<ts.Identifier, ts.VariableDeclaration | undefined>();
+  private reads: Map<string, ts.Identifier[]> | undefined;
   private readonly placed: ClaimsDenials;
 
   constructor(
@@ -3329,28 +3352,121 @@ class UserErrorStops {
   private heldIn(fn: ts.Node): { node: ts.Node; kind: DerivedKind }[] {
     const known = this.held.get(fn);
     if (known) return known;
-    const out: { node: ts.Node; kind: DerivedKind }[] = [];
-    this.held.set(fn, out);
+    const out = new Map<ts.Node, DerivedKind>();
     const visit = (n: ts.Node): void => {
-      if ((ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) && isUserError(n, ["error"], this.action, new Set())) this.hold(fn, n, "there", out);
+      if ((ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) && this.resultOf(n, 0)?.holds === "error") this.hold(fn, n, "there", out, 0);
       ts.forEachChild(n, visit);
     };
     if (mentionsGetUser(this.action)) visit(fn);
-    return out;
+    const list = [...out].map(([node, kind]) => ({ node, kind }));
+    this.held.set(fn, list);
+    return list;
   }
 
-  private hold(fn: ts.Node, node: ts.Node, kind: DerivedKind, out: { node: ts.Node; kind: DerivedKind }[]): void {
-    if (out.some((h) => h.node === node)) return;
-    out.push({ node, kind });
+  private hold(fn: ts.Node, node: ts.Node, kind: DerivedKind, out: Map<ts.Node, DerivedKind>, depth: number): void {
+    if (out.has(node) || depth > MAX_RESULT_NAMES) return;
+    out.set(node, kind);
     let test: ts.Node = node;
     for (let p = test.parent; isCast(p) || ts.isPrefixUnaryExpression(p) || ts.isBinaryExpression(p) || (ts.isCallExpression(p) && isBooleanCall(p) && p.expression !== test); p = test.parent) test = p;
     const d = test.parent;
     if (test === node || !ts.isVariableDeclaration(d) || d.initializer !== test || !ts.isIdentifier(d.name) || !isConst(d)) return;
     const name = d.name.text;
     const of = asKind(node, kind, () => (absence(test as ts.Expression, node) ? "there" : presence(test as ts.Expression, node) ? "falsy" : undefined));
-    if (of) for (const read of identifierReads(fn, name)) if (bindingOf(read) === d) this.hold(fn, read, of, out);
+    if (of) for (const read of this.readsOf(name)) if (encloses(fn, read) && this.declarationOf(read) === d) this.hold(fn, read, of, out, depth + 1);
+  }
+
+  private readsOf(name: string): readonly ts.Identifier[] {
+    if (!this.reads) {
+      this.reads = new Map();
+      const all = this.reads;
+      const visit = (n: ts.Node): void => {
+        if (ts.isIdentifier(n) && isValueRead(n)) {
+          const same = all.get(n.text);
+          if (same) same.push(n);
+          else all.set(n.text, [n]);
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(this.action);
+    }
+    return this.reads.get(name) ?? [];
+  }
+
+  private declarationOf(id: ts.Identifier): ts.VariableDeclaration | undefined {
+    if (!this.declared.has(id)) this.declared.set(id, declarationOf(id));
+    return this.declared.get(id);
+  }
+
+  // What `x` holds of a getUser() result, read through awaits, casts, member reads and names.
+  private resultOf(x: ts.Node, depth: number): HeldResult | undefined {
+    if (ts.isAwaitExpression(x)) return awaitedResult(this.resultOf(x.expression, depth));
+    if (isCast(x)) return this.resultOf((x as ts.ParenthesizedExpression).expression, depth);
+    if (ts.isPropertyAccessExpression(x)) return this.memberOf(this.resultOf(x.expression, depth), x.name.text, depth);
+    if (ts.isCallExpression(x)) {
+      if (isUserRead(x)) return { holds: "result", awaited: false, clean: true, names: 0 };
+      const list = x.arguments[0];
+      if (x.expression.getText() !== "Promise.all" || !list || !ts.isArrayLiteralExpression(list) || list.elements.some((e) => ts.isSpreadElement(e))) return undefined;
+      return { holds: list, awaited: false, clean: true, names: 0 };
+    }
+    if (!ts.isIdentifier(x)) return undefined;
+    const d = this.declarationOf(x);
+    const name = d && nameIn(d.name, x.text);
+    if (!d || !name) return undefined;
+    if (!this.resolved.has(name)) {
+      this.resolved.set(name, undefined); // a name met again while it is being resolved holds nothing
+      this.resolved.set(name, this.namedResult(d, name, depth + 1));
+    }
+    return this.resolved.get(name);
+  }
+
+  private namedResult(d: ts.VariableDeclaration, name: ts.Identifier, depth: number): HeldResult | undefined {
+    // A `var` is there, and undefined, before and without its read; one declared outside the action is not of this request.
+    if (depth > MAX_RESULT_NAMES || !d.initializer || !(d.parent.flags & ts.NodeFlags.BlockScoped) || !encloses(this.action, d) || writesIn(this.action).names.has(name.text)) return undefined;
+    const own = keysTo(d.name, name.text);
+    if (own === undefined) return undefined;
+    let held = this.resultOf(d.initializer, depth);
+    for (const key of own) held = this.memberOf(held, key, depth);
+    if (!held || held.names >= MAX_RESULT_NAMES) return undefined;
+    return { ...held, clean: held.holds === "error" || (held.clean && this.onlyRead(d, name, 0)), names: held.names + 1 };
+  }
+
+  // The member `key` of a result, or the slot `[n]` of a list, once it is no longer a promise.
+  private memberOf(of: HeldResult | undefined, key: string, depth: number): HeldResult | undefined {
+    if (!of?.awaited || !of.clean || of.holds === "error") return undefined;
+    if (of.holds === "result") return key === "error" ? { ...of, holds: "error" } : undefined;
+    const slot = /^\[(\d+)\]$/.exec(key);
+    const element = slot ? of.holds.elements[Number(slot[1])] : undefined;
+    const held = element && awaitedResult(this.resultOf(element, depth));
+    return held && { ...held, names: held.names + of.names };
+  }
+
+  // Whether nothing in the action can change the object the name `d` binds holds: each use reads a member, takes it
+  // apart, awaits, returns or logs it, or gives it another name of which the same is true.
+  private onlyRead(d: ts.VariableDeclaration, name: ts.Identifier, depth: number): boolean {
+    let known = this.untouched.get(name);
+    if (known === undefined) {
+      this.untouched.set(name, false); // names that hold one another hold no result
+      known = depth < MAX_RESULT_NAMES && this.readsOf(name.text).every((r) => this.declarationOf(r) !== d || this.isReadOnly(r, depth));
+      this.untouched.set(name, known);
+    }
+    return known;
+  }
+
+  private isReadOnly(read: ts.Identifier, depth: number): boolean {
+    let u: ts.Node = read;
+    while (isCast(u.parent) || ts.isAwaitExpression(u.parent)) u = u.parent;
+    const p = u.parent;
+    if (ts.isPropertyAccessExpression(p) && p.expression === u) {
+      let m: ts.Node = p;
+      while (isCast(m.parent)) m = m.parent;
+      return !(isAssignment(m.parent) && m.parent.left === m) && !ts.isDeleteExpression(m.parent) && !(ts.isCallExpression(m.parent) && m.parent.expression === m) && !isTarget(m);
+    }
+    if (ts.isVariableDeclaration(p) && p.initializer === u) return !ts.isIdentifier(p.name) || this.onlyRead(p, p.name, depth + 1);
+    return ts.isReturnStatement(p) || ts.isExpressionStatement(p) || (ts.isCallExpression(p) && p.expression !== u && LOG_CALL.test(p.expression.getText()));
   }
 }
+
+const awaitedResult = (held: HeldResult | undefined): HeldResult | undefined => held && { ...held, awaited: true };
 
 // Runs `ask` with `node` read as a value of `kind`, whatever another pass took it for.
 function asKind<T>(node: ts.Node, kind: DerivedKind, ask: () => T): T {
@@ -3380,50 +3496,6 @@ function mentionsGetUser(fn: ts.Node): boolean {
   return known;
 }
 
-// Whether what `x` holds at `path` is the member of an awaited getUser() result that `path` starts as: `["error"]` asks
-// of `x` itself, and each step out of a member read, a pattern or a slot of `Promise.all` puts its key in front.
-function isUserError(x: ts.Node, wanted: readonly string[], action: ts.Node, seen: Set<ts.Node>, path: readonly string[] = [], awaited = false): boolean {
-  if (seen.has(x)) return false;
-  seen.add(x);
-  if (ts.isAwaitExpression(x)) return isUserError(x.expression, wanted, action, seen, path, true);
-  if (isCast(x)) return isUserError((x as ts.ParenthesizedExpression).expression, wanted, action, seen, path, awaited);
-  if (ts.isPropertyAccessExpression(x)) return path.length < 2 && isUserError(x.expression, wanted, action, seen, [x.name.text, ...path]);
-  if (ts.isCallExpression(x)) {
-    if (isUserRead(x)) return awaited && path.join() === wanted.join();
-    const slot = path[0] === undefined ? undefined : /^\[(\d+)\]$/.exec(path[0]);
-    const list = x.arguments[0];
-    if (!slot || !awaited || x.expression.getText() !== "Promise.all" || !list || !ts.isArrayLiteralExpression(list) || list.elements.some((e) => ts.isSpreadElement(e))) return false;
-    const element = list.elements[Number(slot[1])];
-    return element !== undefined && isUserError(element, wanted, action, seen, path.slice(1), true);
-  }
-  if (!ts.isIdentifier(x)) return false;
-  const d = declarationOf(x);
-  // A `var` is there, and undefined, before and without its read; one declared outside the action is not of this request.
-  if (!d?.initializer || !(d.parent.flags & ts.NodeFlags.BlockScoped) || !encloses(action, d) || writesIn(action).names.has(x.text)) return false;
-  const own = keysTo(d.name, x.text);
-  if (own === undefined || (path.length > 0 && !onlyRead(d, x.text, action, new Set()))) return false;
-  return isUserError(d.initializer, wanted, action, seen, [...own, ...path], own.length === 0 && awaited);
-}
-
-// Whether nothing in the action can change the object the name `d` binds holds: each use reads a member, takes it apart,
-// awaits, returns or logs it, or gives it another name of which the same is true.
-function onlyRead(d: ts.VariableDeclaration, name: string, action: ts.Node, seen: Set<ts.Node>): boolean {
-  if (seen.has(d)) return true;
-  seen.add(d);
-  return identifierReads(action, name).filter((r) => declarationOf(r) === d).every((r) => {
-    let u: ts.Node = r;
-    while (isCast(u.parent) || ts.isAwaitExpression(u.parent)) u = u.parent;
-    const p = u.parent;
-    if (ts.isPropertyAccessExpression(p) && p.expression === u) {
-      let m: ts.Node = p;
-      while (isCast(m.parent)) m = m.parent;
-      return !(isAssignment(m.parent) && m.parent.left === m) && !ts.isDeleteExpression(m.parent) && !(ts.isCallExpression(m.parent) && m.parent.expression === m) && !isTarget(m);
-    }
-    if (ts.isVariableDeclaration(p) && p.initializer === u) return !ts.isIdentifier(p.name) || onlyRead(p, p.name.text, action, seen);
-    return ts.isReturnStatement(p) || ts.isExpressionStatement(p) || (ts.isCallExpression(p) && p.expression !== u && LOG_CALL.test(p.expression.getText()));
-  });
-}
-
 // Whether `m` is written to by a pattern, a loop head or `++` (`({ error: r.error } = x)`).
 function isTarget(m: ts.Node): boolean {
   for (let c = m, p = m.parent; p && !isStatementList(p) && !ts.isFunctionLike(p); c = p, p = p.parent) {
@@ -3442,13 +3514,32 @@ function declarationOf(id: ts.Identifier): ts.VariableDeclaration | undefined {
     if (ts.isCatchClause(n) && n.variableDeclaration && nameIn(n.variableDeclaration.name, id.text)) return undefined;
     if ((ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n)) && n.initializer && ts.isVariableDeclarationList(n.initializer) && inList(n.initializer)) return undefined;
     if (!(ts.isBlock(n) || ts.isSourceFile(n) || ts.isModuleBlock(n) || ts.isCaseClause(n) || ts.isDefaultClause(n))) continue;
-    for (const st of n.statements) {
-      if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name?.text === id.text) return undefined;
-      const d = ts.isVariableStatement(st) ? inList(st.declarationList) : undefined;
-      if (d) return d;
-    }
+    const names = namesOf(n);
+    if (names.has(id.text)) return names.get(id.text);
   }
   return undefined;
+}
+
+// What each name declared directly in a list of statements is: a variable, or undefined for a function or a class.
+const DECLARED_NAMES = new WeakMap<ts.Node, Map<string, ts.VariableDeclaration | undefined>>();
+function namesOf(list: ts.Block | ts.SourceFile | ts.ModuleBlock | ts.CaseClause | ts.DefaultClause): Map<string, ts.VariableDeclaration | undefined> {
+  const known = DECLARED_NAMES.get(list);
+  if (known) return known;
+  const names = new Map<string, ts.VariableDeclaration | undefined>();
+  const add = (name: string, d: ts.VariableDeclaration | undefined) => { if (!names.has(name)) names.set(name, d); };
+  for (const st of list.statements) {
+    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) add(st.name.text, undefined);
+    if (!ts.isVariableStatement(st)) continue;
+    for (const d of st.declarationList.declarations) {
+      const bind = (b: ts.BindingName): void => {
+        if (ts.isIdentifier(b)) add(b.text, d);
+        else for (const el of b.elements) if (ts.isBindingElement(el)) bind(el.name);
+      };
+      bind(d.name);
+    }
+  }
+  DECLARED_NAMES.set(list, names);
+  return names;
 }
 
 // The keys from a pattern down to the name it binds, a slot of an array as `[n]`; undefined past a default or a rest
