@@ -137,7 +137,7 @@ const DB_WRITE_VERB = /^(?:create|createMany|createManyAndReturn|updateMany|upda
 
 // Whether the action makes a DB_WRITE_VERB call on a database receiver. Defined below with writeSites.
 function hasDbVerbWrite(fn: ts.Node): boolean {
-  return writeSites(fn).some((w) => DB_WRITE_VERB.test((w.expression as ts.PropertyAccessExpression).name.text));
+  return writeSites(fn).some((w) => ts.isPropertyAccessExpression(w.expression) && DB_WRITE_VERB.test(w.expression.name.text));
 }
 
 // #1681: MUTATION_PATTERN is name-only, so ANY receiver with a `.delete()` satisfies it — Headers,
@@ -198,8 +198,12 @@ function isBuiltinCollectionReceiver(recv: ts.Expression, locals: ReadonlySet<st
  * literally named `headers`/`searchParams`/`localStorage`/`sessionStorage` is treated as built-in
  * regardless of what it is actually bound to (`BUILTIN_COLLECTION_PROP`, above).
  */
+// The names are read once per file: every function a file passes by name asks (GitLab #3685, 419-S1-2).
+const BUILTIN_LOCALS = new WeakMap<ts.SourceFile, Set<string>>();
+
 function onlyBuiltinCollectionMutations(sf: ts.SourceFile, fn: ts.Node): boolean {
-  const locals = builtinCollectionLocals(sf);
+  const locals = BUILTIN_LOCALS.get(sf) ?? builtinCollectionLocals(sf);
+  BUILTIN_LOCALS.set(sf, locals);
   let seen = 0;
   let builtin = 0;
   const visit = (n: ts.Node) => {
@@ -1954,11 +1958,172 @@ function writeSites(fn: ts.Node, everywhere = false): ts.CallExpression[] {
       const u = skipParensUp(n);
       if (!((ts.isCallExpression(u.parent) || ts.isNewExpression(u.parent)) && (u.parent.expression === u || u.parent.arguments?.includes(u as ts.Expression)))) return;
     }
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (MUTATION_PATTERN.test(`.${n.expression.name.text}(`) || DB_WRITE_VERB.test(n.expression.name.text)) && isDbReceiver(n.expression.expression, txParams)) out.push(n);
+    if (passedOnly) {
+      if (ts.isCallExpression(n) && PASSED_OPEN.has(n)) out.push(n);
+    } else if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (MUTATION_PATTERN.test(`.${n.expression.name.text}(`) || DB_WRITE_VERB.test(n.expression.name.text)) && isDbReceiver(n.expression.expression, txParams)) out.push(n);
     ts.forEachChild(n, visit);
   };
   visit(fn);
   return out.sort((x, y) => x.getStart() - y.getStart());
+}
+
+// GitLab #3685: a write in a function the action hands to a call by its name (`items.map(save)`,
+// `Array.from(items, save)`, `each(items, save)`, `save.bind(null)` as an argument) runs when that call runs it.
+// Read here: a name that is a function declared once at the top level of the action's own file and whose own
+// writes are reported when its body is judged as an action's is (judgeWrites). The call that receives the name
+// is then a write its action reaches.
+// 419-R1-1, 419-S1-1: such a call never joins the action's own writes. The action's own writes are judged first,
+// with no call marked, exactly as before this change, and a report they draw is kept. Only when they draw none are
+// the marked calls judged, and then alone (`passedOnly`): placed where they stand, so a caller check the action
+// makes before one still guards it. A passed call can add a report and never remove one.
+// Not read: a function imported from another file, a method (`repo.save`, `this.save`), a name bound to the
+// function first (`const f = save`), a name the action declares itself, a function handed to a call whose own
+// name holds a word of AUTH_PATTERN (`requireUser(save)`), all GitLab #3825; and a write behind a direct call
+// (`await save(x)`), GitLab #2288.
+interface PassedWrite { fn: ts.Node; name: string; inner: ts.CallExpression }
+// The receiving calls that are a write their action reaches, set by passedOpenWrites before they are judged.
+const PASSED_OPEN = new WeakMap<ts.CallExpression, PassedWrite>();
+// Which writes writeSites gives: an action's own, or (while judgeWrites judges the passed calls) only the marked calls.
+let passedOnly = false;
+function withPassedOnly<T>(value: boolean, run: () => T): T {
+  const before = passedOnly;
+  passedOnly = value;
+  try {
+    return run();
+  } finally {
+    passedOnly = before;
+  }
+}
+const MODULE_FUNCTIONS = new WeakMap<ts.SourceFile, Map<string, ts.Node | undefined>>();
+const PASSED_CANDIDATES = new WeakMap<ts.Node, { call: ts.CallExpression; fn: ts.Node; name: string }[]>();
+// Per function: whether its writes are reported on their own, and the first of them, read once (419-S1-2).
+type PassedVerdict = { inner: ts.CallExpression | undefined } | "judging";
+const PASSED_VERDICTS = new WeakMap<GateResolver, Map<ts.Node, PassedVerdict>>();
+const WRITES_ITSELF = new WeakMap<ts.Node, boolean>();
+
+// Whether the action's own body writes: the test the write check and the purge check scope an action by.
+function writesItself(sf: ts.SourceFile, action: ts.Node): boolean {
+  const known = WRITES_ITSELF.get(action);
+  if (known !== undefined) return known;
+  const answer = withPassedOnly(false, () => (isDbMutationChain(stripLiteralsAndComments(sf, action)) && !onlyBuiltinCollectionMutations(sf, action)) || hasDbVerbWrite(action));
+  WRITES_ITSELF.set(action, answer);
+  return answer;
+}
+
+// The functions declared at the top level of a file, by name; a name declared twice is none.
+function moduleFunctions(sf: ts.SourceFile): Map<string, ts.Node | undefined> {
+  const known = MODULE_FUNCTIONS.get(sf);
+  if (known) return known;
+  const out = new Map<string, ts.Node | undefined>();
+  const add = (name: string, fn: ts.Node | undefined) => out.set(name, out.has(name) ? undefined : fn);
+  for (const st of sf.statements) {
+    if (ts.isFunctionDeclaration(st) && st.name) add(st.name.text, st.body ? st : undefined);
+    else if (ts.isVariableStatement(st)) {
+      for (const d of st.declarationList.declarations) {
+        if (!ts.isIdentifier(d.name)) continue;
+        const init = d.initializer && stripParens(d.initializer);
+        add(d.name.text, init && (st.declarationList.flags & ts.NodeFlags.Const) !== 0 && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) ? init : undefined);
+      }
+    } else if (ts.isClassDeclaration(st) && st.name) add(st.name.text, undefined);
+    else if (ts.isImportDeclaration(st)) {
+      const clause = st.importClause;
+      if (clause?.name) add(clause.name.text, undefined);
+      if (clause?.namedBindings) for (const b of ts.isNamedImports(clause.namedBindings) ? clause.namedBindings.elements : [clause.namedBindings]) add(b.name.text, undefined);
+    }
+  }
+  MODULE_FUNCTIONS.set(sf, out);
+  return out;
+}
+
+// Each call in `action` that is handed a top-level function of the file by name, in one walk of the action.
+function passedCandidates(sf: ts.SourceFile, action: ts.Node): { call: ts.CallExpression; fn: ts.Node; name: string }[] {
+  const known = PASSED_CANDIDATES.get(action);
+  if (known) return known;
+  const top = moduleFunctions(sf);
+  const declared = new Set<string>();
+  const uses: { call: ts.CallExpression; name: string }[] = [];
+  const visit = (n: ts.Node) => {
+    if ((ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n) || ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isClassDeclaration(n)) && n !== action && n.name && ts.isIdentifier(n.name)) declared.add(n.name.text);
+    if (ts.isCallExpression(n) && !AUTH_PATTERN.test(calleeName(n))) {
+      for (const arg of n.arguments) {
+        const a = stripParens(arg);
+        const bound = ts.isCallExpression(a) && ts.isPropertyAccessExpression(a.expression) && a.expression.name.text === "bind" ? stripParens(a.expression.expression) : a;
+        if (ts.isIdentifier(bound) && top.get(bound.text) !== undefined) uses.push({ call: n, name: bound.text });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  if (top.size > 0) ts.forEachChild(action, visit);
+  const out = uses.filter((u) => !declared.has(u.name) && top.get(u.name) !== action).map((u) => ({ ...u, fn: top.get(u.name)! }));
+  PASSED_CANDIDATES.set(action, out);
+  return out;
+}
+
+// Marks each such call of `action` that receives a function whose own writes are reported, and gives them.
+// A function is judged once for a scan (per resolver), and its first write is kept with the verdict. The functions
+// a function hands on by name are judged before it, deepest first and from a list, not by a call within a call: a
+// long chain of them costs no stack. A function met again while it is being judged (two that hand each other on)
+// is not a write there. 419-R1-5: a call is decided once, over every function it receives.
+function passedOpenWrites(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[], bareStops: boolean): ts.CallExpression[] {
+  const candidates = passedCandidates(sf, action);
+  if (candidates.length === 0) return [];
+  const verdicts = PASSED_VERDICTS.get(gates) ?? new Map<ts.Node, PassedVerdict>();
+  PASSED_VERDICTS.set(gates, verdicts);
+  const stack: { fn: ts.Node; next: ts.Node[] }[] = [];
+  const open = (fn: ts.Node) => {
+    verdicts.set(fn, "judging");
+    stack.push({ fn, next: passedCandidates(sf, fn).map((c) => c.fn).reverse() });
+  };
+  for (const { fn: root } of candidates) {
+    if (!verdicts.has(root)) open(root);
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      const next = top.next.pop();
+      if (next !== undefined) {
+        if (!verdicts.has(next)) open(next);
+        continue;
+      }
+      stack.pop();
+      // Everything `top.fn` hands on is judged by now, so judgeWrites marks its calls and settles nothing more.
+      const judged = judgeWrites(sources, sf, path, top.fn, gates, aliases, bareStops);
+      verdicts.set(top.fn, { inner: judged.reported ? firstWrite(sf, top.fn, judged) : undefined });
+    }
+  }
+  const out: ts.CallExpression[] = [];
+  const decided = new Set<ts.CallExpression>();
+  for (const { call } of candidates) {
+    if (decided.has(call)) continue;
+    decided.add(call);
+    const first = candidates.find((c) => c.call === call && innerOf(verdicts.get(c.fn)) !== undefined);
+    if (first === undefined) PASSED_OPEN.delete(call);
+    else {
+      PASSED_OPEN.set(call, { fn: first.fn, name: first.name, inner: innerOf(verdicts.get(first.fn))! });
+      out.push(call);
+    }
+  }
+  return out;
+}
+
+const innerOf = (v: PassedVerdict | undefined): ts.CallExpression | undefined => (v === undefined || v === "judging" ? undefined : v.inner);
+
+// The write a reported function is named by: the write behind the first call it hands a function to, the write
+// its judgement found unguarded (419-R2-1, 419-S2-1: not the first in the text, which may stand behind a check),
+// or, where the judgement names no single write, its first write or the first mutation-named call.
+function firstWrite(sf: ts.SourceFile, fn: ts.Node, judged: WriteJudgement): ts.CallExpression | undefined {
+  if (judged.passed) return PASSED_OPEN.get(judged.passed)?.inner;
+  if (!writesItself(sf, fn)) return undefined;
+  if (typeof judged.verdict === "object") return judged.verdict.write.call;
+  return withPassedOnly(false, () => writeSites(fn, true)[0]) ?? calledSites(fn).find((s) => MUTATION_PATTERN.test(`.${s.name}(`) || DB_WRITE_VERB.test(s.name))?.node;
+}
+
+// The sentence that names a write the action reaches through a function it passes by name. 419-R1-4: it says what
+// was found, that no caller check in the function runs before the write on every path, not that there is none.
+function passedWriteClause(sf: ts.SourceFile, action: string, call: ts.CallExpression | undefined): string {
+  const passed = call && PASSED_OPEN.get(call);
+  if (!call || !passed) return "";
+  const line = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const verb = ts.isPropertyAccessExpression(passed.inner.expression) ? passed.inner.expression.name.text : calleeName(passed.inner);
+  return ` The write (\`${verb}\`, line ${line(passed.inner)}) is reached through \`${passed.name}\`, which \`${action}\` hands by name to the call at line ${line(call)}. No caller check was found to run before that write on every path, in \`${passed.name}\` or before that call. (GitLab #3685.)`;
 }
 
 // A write as it runs (356-R1-1). A query builder is lazy until it is awaited or given `.then`, so
@@ -1994,7 +2159,8 @@ function writeSiteOf(w: ts.CallExpression, fn: ts.Node): WriteSite | undefined {
   }
   let u = skipParensUp(top);
   while (ts.isAsExpression(u.parent) || ts.isNonNullExpression(u.parent) || ts.isSatisfiesExpression(u.parent)) u = skipParensUp(u.parent);
-  const verb = (w.expression as ts.PropertyAccessExpression).name.text;
+  const inner = (passedOnly ? PASSED_OPEN.get(w)?.inner : undefined) ?? w;
+  const verb = ts.isPropertyAccessExpression(inner.expression) ? inner.expression.name.text : calleeName(inner);
   const p = u.parent;
   if (!runsNow && ts.isVariableDeclaration(p) && p.initializer === u && ts.isIdentifier(p.name)) {
     const first = bindingReads(p, fn).filter((r) => r.pos > p.end)[0];
@@ -2045,6 +2211,17 @@ function guardsWrite(c: CheckSite, ws: WriteSite, fn: ts.Node, dc: DeniesCall): 
   // 369-R2-1: a read used in a way this pass does not classify keeps main's answer: placed at its call.
   const unclassified = c.reads && unknownUse(c, fn, dc);
   if (unclassified && ((runsBefore(c.call, ws.at, fn) && !(c.chainOf && isDropped(settledExpr(c.call)))) || (encloses(ws.top, c.call) && !functionBetween(c.call, ws.top)))) return true;
+  // 419-R1-2: a function handed by name to a check runs only after it, as an inline callback does.
+  const handed = passedOnly ? PASSED_OPEN.get(ws.call) : undefined;
+  if (handed && calleeReaches(ws.call, c.call)) {
+    if (!c.reads || unclassified || (c.chainOf && !chainIsInert(c, dc, true))) return true;
+    const param = c.chainOf ? undefined : (handed.fn as ts.SignatureDeclarationBase).parameters[0];
+    const inner = param && withPassedOnly(false, () => writeSiteOf(handed.inner, enclosingFunction(handed.inner, handed.fn) ?? handed.fn));
+    // The function's first parameter is the read's value: a denial on it counts, on the part the reader's kind
+    // names or on the whole value (`item.id` throws for a caller the read found absent).
+    const proves = (site: CheckSite) => param !== undefined && inner !== undefined && readGuards(site, (envelope) => fromBinding(param, param.name, envelope, handed.fn, 1), inner.at, handed.fn, dc, writeInside(inner), new Set());
+    if (proves(c) || (c.envelope.length > 0 && proves({ ...c, envelope: [] }))) return true;
+  }
   for (let f = enclosingFunction(ws.call, fn); f; f = enclosingFunction(f, fn)) {
     const arg = skipParensUp(f);
     if (!(ts.isCallExpression(arg.parent) && arg.parent.arguments.includes(arg as ts.Expression) && calleeReaches(arg.parent, c.call))) continue;
@@ -2662,6 +2839,8 @@ function judgeWrite(w: ts.CallExpression, fn: ts.Node, found: CheckSite[], dc: D
       if (!((ts.isCallExpression(u.parent) || ts.isNewExpression(u.parent)) && (u.parent.expression === u || u.parent.arguments?.includes(u as ts.Expression)))) return undefined;
       local = enclosingFunction(local, fn);
     }
+    // A function handed by name to a call that is itself a check that can deny runs only after it (`guard(save)`).
+    if (passedOnly && found.some((c) => c.call === ws.call && !c.reads)) return "guarded";
     const usable = found.filter((c) => c.call !== ws.at && !seenIn(c, seen));
     if (local === undefined) return judgeWriteIn(ws, fn, usable, dc, fn, found);
     if (seen.has(local)) return undefined;
@@ -3533,10 +3712,33 @@ function checksWithoutClaims(full: CallerChecks, sources: Map<string, ts.SourceF
   return base.anyCheck === full.anyCheck && base.checks.length === full.checks.length && full.checks.every((c) => base.checks.some((b) => b.call === c.call && b.reads === c.reads)) ? undefined : base;
 }
 
-interface WriteJudgement { checks: CheckSite[]; verdict: WriteVerdict | "unchecked" | "unfollowed" | undefined; reported: boolean; idle?: CheckSite }
+// The one test of whether an action writes: in its own body, or through a function it hands on by name.
+function actionWrites(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[], bareStops: boolean): boolean {
+  return writesItself(sf, action) || passedOpenWrites(sources, sf, path, action, gates, aliases, bareStops).length > 0;
+}
+
+// `passed`: the report is on a function the action hands on by name, and this is the first call that receives one.
+interface WriteJudgement { checks: CheckSite[]; verdict: WriteVerdict | "unchecked" | "unfollowed" | undefined; reported: boolean; idle?: CheckSite; passed?: ts.CallExpression }
 
 // Whether the action writes with no caller check before it, for the write check and for the purge check beside it.
 function judgeWrites(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[], bareStops: boolean): WriteJudgement {
+  // GitLab #3685 (419-R1-1, 419-S1-1): the action's own writes first, as before, and their report is kept.
+  const own = writesItself(sf, action) ? withPassedOnly(false, () => judgeWritesOf(sources, sf, path, action, gates, aliases, bareStops)) : undefined;
+  if (own?.reported) return own;
+  const quiet: WriteJudgement = own ?? { checks: [], verdict: undefined, reported: false };
+  const passed = passedOpenWrites(sources, sf, path, action, gates, aliases, bareStops);
+  if (passed.length === 0) return quiet;
+  // Then the calls that receive a writing function, alone: what they draw is added to a quiet answer, never taken from a report.
+  return withPassedOnly(true, () => {
+    const placed = writeSites(action, true);
+    if (placed.length === 0) return quiet;
+    const judged = judgeWritesOf(sources, sf, path, action, gates, aliases, bareStops);
+    return judged.reported ? { ...judged, passed: (typeof judged.verdict === "object" ? judged.verdict.write.call : undefined) ?? placed[0] } : quiet;
+  });
+}
+
+// Whether the writes writeSites gives for the action run with no caller check before them.
+function judgeWritesOf(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[], bareStops: boolean): WriteJudgement {
   const full = callerChecks(sources, sf, path, action, gates, aliases);
   const ask = ({ anyCheck, checks }: CallerChecks, pattern: RegExp): WriteJudgement => {
     const verdict = checks.length > 0 ? unguardedWrite(action, checks, deniesCallIn(gates, path, bareStops, pattern)) : undefined;
@@ -3676,7 +3878,6 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
     if (purgers.size === 0) continue;
     for (const action of mutationsFor(path, sf)) {
       if (action.safeAction?.middleware === "denies") continue; // GitLab #2361: the check ran before the body
-      const text = stripLiteralsAndComments(sf, action.node);
       // GitLab #1964: a check counts only where it runs before the purge.
       const full = callerChecks(sources, sf, path, action.node, gates, aliases);
       const base = checksWithoutClaims(full, sources, sf, path, action.node, gates, aliases);
@@ -3686,7 +3887,8 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
       const claims = base && new ClaimsDenials(gates, action.node, bareStops);
       // The data-write check owns an action that writes with no check, or writes before its check
       // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.
-      if (((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node)) && judgeWrites(sources, sf, path, action.node, gates, aliases, bareStops).reported) continue;
+      // 419-R1-3: the same test of whether the action writes as the write check uses, passed functions included.
+      if (actionWrites(sources, sf, path, action.node, gates, aliases, bareStops) && judgeWrites(sources, sf, path, action.node, gates, aliases, bareStops).reported) continue;
       const params = clientRootNames(action);
       const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
       for (const site of calledSites(action.node)) {
@@ -5864,14 +6066,15 @@ function detectServerActionAuthAndValidation(
     for (const action of mutationsFor(path, sf)) {
       const text = stripLiteralsAndComments(sf, action.node);
       // scope to mutating actions per the brief; #1681 subtracts the built-in-collection `.delete()`
-      if (!((isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) || hasDbVerbWrite(action.node))) continue;
+      // GitLab #3685: or hands a function whose own writes are reported to a call by name.
+      if (!actionWrites(sources, sf, path, action.node, gates, aliases, bareStops)) continue;
 
       const safe = action.safeAction;
       const checkedFirst = safe?.middleware === "denies";
       // GitLab #2201, #2281: a check counts only where it has decided before each of the action's
       // writes, on every path, placed as the purge check places it (checkGuards). An AUTH_PATTERN
       // mention that is no call has no position to order, so it keeps the earlier answer: no finding.
-      const { verdict, reported, idle } = judgeWrites(sources, sf, path, action.node, gates, aliases, bareStops);
+      const { verdict, reported, idle, passed } = judgeWrites(sources, sf, path, action.node, gates, aliases, bareStops);
       const unverified = gates.sessionReads.note(path, action.node, AUTH_PATTERN);
       const lateWrite = typeof verdict === "string" ? undefined : verdict;
       const unchecked = lateWrite !== undefined || (reported && !subsumedNoAuthActions.has(action.node));
@@ -5887,7 +6090,7 @@ function detectServerActionAuthAndValidation(
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, lateWrite.write.call),
-            evidence: text.evidence + unverified + safeActionClause(action),
+            evidence: text.evidence + passedWriteClause(sf, action.name, passed) + unverified + safeActionClause(action),
             impact: text.impact,
             fix: "Run the caller check (`await requireUser()`, or the session read and the denial that acts on it) before every write, on every path that reaches it.",
             value: 5,
@@ -5912,7 +6115,7 @@ function detectServerActionAuthAndValidation(
             // finding, the same class as the other three instances #221 catalogs.
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, action.node),
-            evidence: `\`${action.name}\` is a ${noun} that calls insert/update/upsert/delete/rpc with no session/authority check found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).${idle ? ` It holds a session read (\`${idle.name}\`), but ${verdict === "unfollowed" ? "the functions around its write are used in more ways than this pass follows, so whether it stops a caller before the write is not known" : "no denial on its result was found"} (GitLab #2355).` : ""}${unverified}${safeActionClause(action)}`,
+            evidence: `\`${action.name}\` is a ${noun} that calls insert/update/upsert/delete/rpc with no session/authority check found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).${idle ? ` It holds a session read (\`${idle.name}\`), but ${verdict === "unfollowed" ? "the functions around its write are used in more ways than this pass follows, so whether it stops a caller before the write is not known" : "no denial on its result was found"} (GitLab #2355).` : ""}${passedWriteClause(sf, action.name, passed)}${unverified}${safeActionClause(action)}`,
             impact: `${noun}s are public POST endpoints — invocable directly with a crafted request regardless of which page normally calls them. Anyone can trigger this mutation.`,
             fix: "Verify the caller's session/tenant before the DB call (e.g. `auth.getUser()` + a tenant-scoped `.eq(...)`, or a shared `requireUser()`/`assertPermission()` gate).",
             value: 5,

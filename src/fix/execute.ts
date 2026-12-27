@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join } from "node:path";
 import { buildFixCommit, checkoutClientCommit, runClientGitAsync } from "../client-git.js";
+import { gitRefusalSummary } from "../scan/git-refusal.js";
 import { verifySuggestedFix } from "../trackers/fix-diff.js";
 import { blastRadiusOf, checkBlastRadius, parseDiffFacts, type DiffCap } from "./rails.js";
 import { fixCommitMessage } from "./result.js";
@@ -79,7 +80,8 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 
 async function gitCommonDir(dir: string): Promise<string> {
-  const out = await git(dir, ["rev-parse", "--git-common-dir"]);
+  // GitLab #3114: which repository holds a folder is asked of whatever repository does, Harvey's own included; no history is read.
+  const out = (await runClientGitAsync(dir, ["rev-parse", "--git-common-dir"], { repository: "work-tree-inventory" })).trim();
   return realpathSync.native(isAbsolute(out) ? out : join(dir, out));
 }
 
@@ -133,8 +135,12 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
   let baselineCommit: string;
   try {
     baselineCommit = await git(opts.targetDir, ["rev-parse", "--verify", `${opts.baselineCommit}^{commit}`]);
-  } catch {
-    return { ...base, abortReason: `baseline commit ${opts.baselineCommit} not found in the target checkout` };
+  } catch (error) {
+    // 390-R1-2: only git's own "no such commit" is that. A refusal (the launcher's own-repository rule, GitLab #3114,
+    // or git's) stops the run for another reason, and the operator reads which.
+    const message = error instanceof Error ? error.message : String(error);
+    if (/fatal: Needed a single revision/.test(message)) return { ...base, abortReason: `baseline commit ${opts.baselineCommit} not found in the target checkout` };
+    return { ...base, abortReason: `the baseline commit ${opts.baselineCommit} was not resolved, because the target's repository was not read: ${gitRefusalSummary(message, opts.targetDir)}` };
   }
   base.baselineCommit = baselineCommit;
 

@@ -51,6 +51,17 @@ const init = (steps: Step[], root = scratch()): string => {
   return root;
 };
 const read = (root: string, options?: Parameters<typeof readAiAuthorshipHistory>[1]): AiAuthorshipHistory => readAiAuthorshipHistory(root, options);
+/** GitLab #3114: reads `target` with the run naming `repository` (the one above the folder, or a linked worktree's main one) as reviewed; un-named, that history is not read. */
+const readNamed = (repository: string, target: string): AiAuthorshipHistory => {
+  expect(read(target)).toMatchObject({ outcome: "not-read", cause: "refused", commitsExamined: 0 });
+  process.env.HARVEY_REVIEWED_REPOSITORY = repository;
+  try {
+    return read(target);
+  } finally {
+    delete process.env.HARVEY_REVIEWED_REPOSITORY;
+  }
+};
+afterEach(() => { delete process.env.HARVEY_REVIEWED_REPOSITORY; });
 const readOf = (history: AiAuthorshipHistory) => {
   if (history.outcome !== "read") throw new Error(`expected a read history, got ${JSON.stringify(history)}`);
   return history;
@@ -180,7 +191,7 @@ describe("the history a target has", () => {
     const linked = join(scratch(), "linked");
     git(root, ["worktree", "add", "-q", "--detach", linked, "HEAD"]);
     expect(existsSync(join(linked, ".git"))).toBe(true);
-    expect(readOf(read(linked))).toMatchObject({ commitsExamined: 2, attributedCommits: 1, complete: true });
+    expect(readOf(readNamed(root, linked))).toMatchObject({ commitsExamined: 2, attributedCommits: 1, complete: true });
   });
 
   it("limits a folder inside a larger repository to the commits that touch it, with its files relative to the folder", () => {
@@ -189,8 +200,8 @@ describe("the history a target has", () => {
       { files: { "apps/api/route.ts": "r2\n" }, message: `API only\n\n${CLAUDE_TRAILER}` },
       { files: { "apps/web/page.ts": "w2\n" }, message: "Web only" },
     ]);
-    expect(readOf(read(join(root, "apps/web")))).toMatchObject({ limitedToTarget: true, commitsExamined: 2, commitsTotal: 2, attributedCommits: 0 });
-    const api = readOf(read(join(root, "apps/api")));
+    expect(readOf(readNamed(root, join(root, "apps/web")))).toMatchObject({ limitedToTarget: true, commitsExamined: 2, commitsTotal: 2, attributedCommits: 0 });
+    const api = readOf(readNamed(root, join(root, "apps/api")));
     expect(api).toMatchObject({ limitedToTarget: true, commitsExamined: 2, attributedCommits: 1 });
     expect(api.files!.map((file) => file.file)).toEqual(["apps/api/route.ts"]);
     expect(readOf(read(root))).toMatchObject({ limitedToTarget: false, commitsExamined: 3 });
@@ -205,7 +216,8 @@ describe("the history a target has", () => {
     ]);
     const parent = scratch();
     git(parent, ["clone", "-q", "--depth", "6", `file://${source}`, join(parent, "c")]);
-    const found = readOf(read(join(parent, "c/apps/api")));
+    const found = readOf(readNamed(join(parent, "c"), join(parent, "c/apps/api")));
+    process.env.HARVEY_REVIEWED_REPOSITORY = join(parent, "c");
     expect(found).toMatchObject({ shallow: true, limitedToTarget: true, commitsTotal: 2 });
     const row = aiAuthorshipFinding(found, reconcileAiProvenance([], found));
     // Six commits were delivered; two touch the audited folder, and the text says so rather than "2 commit(s) delivered".
@@ -219,7 +231,9 @@ describe("the history a target has", () => {
     expect((web as { reason: string }).reason).toBe("the delivered history holds 4 commits touching the audited folder and the audit reads the newest 2; the repository is also a shallow clone (only 4 of the delivered commit(s) touch the audited folder)");
     // A non-shallow folder target, and a non-folder target (unchanged above), on the commit cap.
     const mono = init([{ files: { "apps/web/a.ts": "1\n" }, message: "web one" }, { files: { "apps/api/a.ts": "1\n" }, message: "api one" }, { files: { "apps/web/a.ts": "2\n" }, message: "web two" }]);
+    process.env.HARVEY_REVIEWED_REPOSITORY = mono;
     expect((read(join(mono, "apps/web"), { maxCommits: 1 }) as { reason: string }).reason).toBe("the history holds 2 commits touching the audited folder and the audit reads the newest 1");
+    process.env.HARVEY_REVIEWED_REPOSITORY = join(parent, "c");
     const noFound = read(join(parent, "c/apps/web"));
     expect(noFound).toMatchObject({ outcome: "not-read", cause: "shallow" });
     expect((noFound as { reason: string }).reason).toBe("the repository is a shallow clone: only 4 of the delivered commit(s) touch the audited folder, so older history was not available to read");
@@ -229,7 +243,7 @@ describe("the history a target has", () => {
     const root = init([{ files: { "a/x.ts": "x\n" }, message: "a" }]);
     mkdirSync(join(root, "b"));
     writeFileSync(join(root, "b", "y.ts"), "y\n");
-    expect(read(join(root, "b"))).toMatchObject({ outcome: "not-read", cause: "no-commits", reason: "no commit in the history touches the target folder" });
+    expect(readNamed(root, join(root, "b"))).toMatchObject({ outcome: "not-read", cause: "no-commits", reason: "no commit in the history touches the target folder" });
   });
 });
 
@@ -342,7 +356,7 @@ describe("a file is AI-authored by its attributed share of the churn window (166
       { files: { "apps/web/src/hot.ts": "b\n" }, message: `AI again\n\n${CLAUDE_TRAILER}` },
       { files: { "apps/web/src/only-history.ts": "h\n" }, message: `AI three\n\n${CLAUDE_TRAILER}` },
     ]);
-    const web = readOf(read(join(root, "apps/web")));
+    const web = readOf(readNamed(root, join(root, "apps/web")));
     expect(web.files!.map((file) => file.file)).toEqual(["apps/web/src/hot.ts", "apps/web/src/only-history.ts"]);
     // The hook log and the report name the same file by the same path: one file, in both; the history-only file stays its own.
     expect(reconcileAiProvenance(["apps/web/src/hot.ts"], web)).toEqual({ files: ["apps/web/src/hot.ts", "apps/web/src/only-history.ts"], vitalsFiles: 1, historyFiles: 2, both: 1 });

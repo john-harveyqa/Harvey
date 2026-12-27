@@ -213,8 +213,15 @@ describe("hotspot-scan reads AI authorship from the delivered git history (GitLa
     const dir = scratch("harvey-ai-cli-report-");
     writeFileSync(join(dir, "report.json"), JSON.stringify(report));
     const out = join(dir, "M3.json");
-    execFileSync("node_modules/.bin/tsx", [CLI, join(root, "apps/web"), "--report", join(dir, "report.json"), "--out", out], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: dir } });
-    const artifact = JSON.parse(readFileSync(out, "utf8")) as Artifact;
+    const cli = (env: NodeJS.ProcessEnv): Artifact => {
+      execFileSync("node_modules/.bin/tsx", [CLI, join(root, "apps/web"), "--report", join(dir, "report.json"), "--out", out], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: dir, ...env } });
+      return JSON.parse(readFileSync(out, "utf8")) as Artifact;
+    };
+    // GitLab #3114: the repository above the folder is read only when the run names it; un-named, no row comes from its history.
+    const unnamed = cli({ HARVEY_REVIEWED_REPOSITORY: undefined });
+    expect(byId(unnamed, "M3-AIPROV-apps/web/src/c.ts")).toBeUndefined();
+    expect(JSON.stringify(unnamed.findings)).toContain("the audited folder is inside a git repository that starts above it");
+    const artifact = cli({ HARVEY_REVIEWED_REPOSITORY: root });
     // a is named by the hook log alone, b by both and c by history alone: a history-only file produces the row on a subfolder target.
     expect(byId(artifact, "M3-AIPROV-apps/web/src/c.ts")!.evidence).toContain("git history attributes 1 of the 2 change(s) to apps/web/src/c.ts");
     expect(byId(artifact, "M3-AIPROV-apps/web/src/b.ts")!.evidence).toContain("vitals provenance log attributes apps/web/src/b.ts");
