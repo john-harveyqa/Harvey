@@ -717,8 +717,9 @@ const LOADED_CODE = /\.[cm]?[jt]sx?$/;
 /**
  * GitLab #3782: which main-only files a pull request run whose selection is FULL leaves out. `changed` is
  * what `selectTests` was given and `own` the pull request's own paths. A file is left out only when its row
- * shows no input among `own`; it runs when it has no row, when an absent edge has no readable match, and
- * when code it loads differs from the manifest's commit, because what it reads now is then not recorded.
+ * shows no input among `own`; it runs when it has no row, when an absent edge has no readable match, when
+ * code it loads differs from the manifest's commit, because what it reads now is then not recorded, and
+ * when `own` holds an ALWAYS_FULL path, because a missing edge then shows nothing (420-R1-1).
  */
 export function mainOnlyLeftOut(
   manifest: Manifest,
@@ -728,9 +729,11 @@ export function mainOnlyLeftOut(
   mainOnly: ReadonlySet<string>,
 ): { leftOut: string[]; runs: Array<{ test: string; why: string }> } {
   const { files, unmatchable } = dependents(manifest, changed, isSuiteTest);
+  const invalidating = [...own].sort().flatMap((path) => { const reason = alwaysFullReason(path); return reason ? [{ path, reason }] : []; })[0];
   const leftOut: string[] = [];
   const runs: Array<{ test: string; why: string }> = [];
   for (const test of [...mainOnly].filter(isSuiteTest).sort()) {
+    if (invalidating) { runs.push({ test, why: `this change touches ${invalidating.path} (${invalidating.reason}), so a missing edge does not show this file is unaffected` }); continue; }
     const row = manifest.tests[test];
     if (!row) { runs.push({ test, why: "it has no manifest row, so its inputs are not known" }); continue; }
     if (unmatchable) { runs.push({ test, why: "an absent edge in the manifest has no readable match, so added inputs are not known" }); continue; }

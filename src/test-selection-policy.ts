@@ -58,8 +58,8 @@ export const AFFECTS_NOTHING: readonly PathPolicy[] = [
 
 /**
  * GitLab #3782: slow light-suite files that run on main after every merge and are left out of a pull request
- * run unless the pull request changes the file or an input the manifest records it reading (`mainOnlyLeftOut`
- * and `selectTests` in src/test-deps.ts). Operator-approved list (John, 2026-12-26): a file is added or moved
+ * run unless the pull request changes the file, an input the manifest records it reading or an ALWAYS_FULL
+ * path (`mainOnlyLeftOut` and `selectTests` in src/test-deps.ts). Operator-approved list (John, 2026-12-26): a file is added or moved
  * only with a new approval. None may be on ci/gitlab/push-time-gates.json's list.
  */
 interface MainOnlyTest {

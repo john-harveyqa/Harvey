@@ -1166,17 +1166,27 @@ describe("main-only test files (GitLab #3782)", () => {
   const split = (all: Array<[string, ChangedPath["status"]]>, own: string[], of: Manifest = M) => mainOnlyLeftOut(of, changed(...all), isSuite, new Set(own), only);
 
   it("leaves a listed file out of a FULL run only when the change's own paths touch none of its inputs", () => {
-    expect(split([["package.json", "M"]], ["package.json"]).leftOut).toEqual(["src/b.test.ts"]);
+    expect(split([["notes.txt", "M"]], ["notes.txt"]).leftOut).toEqual(["src/b.test.ts"]);
     expect(split([["briefs/one.md", "M"]], ["briefs/one.md"]).leftOut).toEqual([]);
     expect(split([["src/shared.ts", "M"]], ["src/shared.ts"]).leftOut).toEqual([]);
     // Data main moved after the trace records no new input; code the test loads may.
-    expect(split([["briefs/one.md", "M"], ["package.json", "M"]], ["package.json"]).leftOut).toEqual(["src/b.test.ts"]);
-    expect(split([["src/shared.ts", "M"], ["package.json", "M"]], ["package.json"])).toEqual({ leftOut: [], runs: [{ test: "src/b.test.ts", why: "code it loads, src/shared.ts, differs from the manifest's commit, so what it reads now is not recorded" }] });
+    expect(split([["briefs/one.md", "M"], ["notes.txt", "M"]], ["notes.txt"]).leftOut).toEqual(["src/b.test.ts"]);
+    expect(split([["src/shared.ts", "M"], ["notes.txt", "M"]], ["notes.txt"])).toEqual({ leftOut: [], runs: [{ test: "src/b.test.ts", why: "code it loads, src/shared.ts, differs from the manifest's commit, so what it reads now is not recorded" }] });
   });
 
   it("runs a listed file that has no manifest row", () => {
     const none = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts"] }) });
-    expect(split([["package.json", "M"]], ["package.json"], none)).toEqual({ leftOut: [], runs: [{ test: "src/b.test.ts", why: "it has no manifest row, so its inputs are not known" }] });
+    expect(split([["notes.txt", "M"]], ["notes.txt"], none)).toEqual({ leftOut: [], runs: [{ test: "src/b.test.ts", why: "it has no manifest row, so its inputs are not known" }] });
+  });
+
+  it.each(["pnpm-lock.yaml", "vitest.config.ts"])("runs a listed file when the change's own paths include %s, whatever its row shows", (path) => {
+    const result = split([[path, "M"]], [path]);
+    expect(result.leftOut).toEqual([]);
+    expect(result.runs).toEqual([{ test: "src/b.test.ts", why: `this change touches ${path} (${alwaysFullReason(path)!}), so a missing edge does not show this file is unaffected` }]);
+  });
+
+  it("does not run a listed file for an ALWAYS_FULL path only main changed", () => {
+    expect(split([["pnpm-lock.yaml", "M"], ["notes.txt", "M"]], ["notes.txt"]).leftOut).toEqual(["src/b.test.ts"]);
   });
 
   it("only a pull request or merge request run is one that leaves files out", () => {

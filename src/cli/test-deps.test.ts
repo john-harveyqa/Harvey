@@ -988,7 +988,7 @@ describe("test-deps run leaves main-only files out of pull request runs only (Gi
     mkdirSync(join(root, "src", "cli"), { recursive: true });
     writeFileSync(join(root, ".gitignore"), "node_modules\nmanifest.json\nran.log\nevent-*.json\n.harvey-verify/\n");
     writeFileSync(join(root, "package.json"), '{ "type": "module" }\n');
-    for (const data of ["data.txt", "inventory.txt", "observe.txt"]) writeFileSync(join(root, data), "one\n");
+    for (const data of ["data.txt", "inventory.txt", "observe.txt", "notes.txt"]) writeFileSync(join(root, data), "one\n");
     for (const test of ALL) writeFileSync(join(root, test), `import { appendFileSync } from "node:fs";\nimport { it } from "vitest";\nit("records itself", () => { appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(`${test}\n`)}); });\n`);
     for (const args of [["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]]) {
       const result = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: root, encoding: "utf8" });
@@ -996,7 +996,7 @@ describe("test-deps run leaves main-only files out of pull request runs only (Gi
     }
     const commit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
     const rows = Object.fromEntries(Object.entries(ROWS).map(([test, edges]) => [test, { ...emptyEdges(), imports: [test], ...edges, digest: "" }]));
-    const universe = new Set([".gitignore", "package.json", "data.txt", "inventory.txt", "observe.txt", ...ALL]);
+    const universe = new Set([".gitignore", "package.json", "data.txt", "inventory.txt", "observe.txt", "notes.txt", ...ALL]);
     const manifest = join(root, "manifest.json");
     writeFileSync(manifest, manifestJson(buildManifest(rows, root, universe, "fixture", commit)));
     const event = (name: string, extra: Record<string, unknown>): string => {
@@ -1019,17 +1019,17 @@ describe("test-deps run leaves main-only files out of pull request runs only (Gi
 
   it("a FULL pull request run on an unrelated change runs every test but the listed ones, naming each", () => {
     const f = listedRepo();
-    writeFileSync(join(f.root, "package.json"), '{ "type": "module", "private": true }\n');
+    touch(f.root, "notes.txt");
     const result = f.run(f.pr);
     expect(result.code, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toContain("test selection: FULL: package.json changed (");
+    expect(result.stdout).toContain("test selection: FULL: notes.txt changed and no light-suite test depends on it");
     expect(f.ran(), result.stdout).toEqual(UNLISTED);
     expect(leftOut(result.stdout)).toEqual([...LISTED].sort());
   });
 
   it("a FULL pull request run still runs a listed file whose input the change touches, or that the change edits", () => {
     const f = listedRepo();
-    writeFileSync(join(f.root, "package.json"), '{ "type": "module", "private": true }\n');
+    touch(f.root, "notes.txt");
     touch(f.root, "inventory.txt", OBSERVE);
     const result = f.run(f.pr);
     expect(result.code, result.stdout + result.stderr).toBe(0);
@@ -1037,6 +1037,29 @@ describe("test-deps run leaves main-only files out of pull request runs only (Gi
     expect(result.stdout).toContain(`test selection: main-only file runs: ${INVENTORY} (this change touches inventory.txt (read at runtime))`);
     expect(result.stdout).toContain(`test selection: main-only file runs: ${OBSERVE} (this change touches ${OBSERVE} (the test file itself))`);
     expect(leftOut(result.stdout)).toEqual([REGISTRY]);
+  });
+
+  it.each(["pnpm-lock.yaml", "vitest.config.ts"])("a pull request run that changes %s runs every listed file, naming the path", (path) => {
+    const f = listedRepo();
+    writeFileSync(join(f.root, path), "export default {};\n");
+    const result = f.run(f.pr);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(f.ran(), result.stdout).toEqual(ALL);
+    expect(leftOut(result.stdout)).toEqual([]);
+    for (const test of LISTED) expect(result.stdout).toContain(`test selection: main-only file runs: ${test} (this change touches ${path} (`);
+  });
+
+  it("an ALWAYS_FULL path that only main changed does not by itself run the listed files", () => {
+    const f = listedRepo();
+    writeFileSync(join(f.root, "package.json"), '{ "type": "module", "private": true }\n');
+    for (const args of [["commit", "-qam", "main moved"]]) spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: f.root });
+    const moved = spawnSync("git", ["rev-parse", "HEAD"], { cwd: f.root, encoding: "utf8" }).stdout.trim();
+    writeFileSync(f.pr.GITHUB_EVENT_PATH!, JSON.stringify({ repository: { default_branch: "main" }, pull_request: { base: { sha: moved } } }));
+    touch(f.root, "notes.txt");
+    const result = f.run(f.pr);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(f.ran(), result.stdout).toEqual(UNLISTED);
+    expect(leftOut(result.stdout)).toEqual([...LISTED].sort());
   });
 
   it("a selecting pull request run is not forced to a listed file by its marker, and still is to an unlisted one", () => {
@@ -1056,7 +1079,7 @@ describe("test-deps run leaves main-only files out of pull request runs only (Gi
     const f = listedRepo();
     mkdirSync(join(f.root, "tools"));
     writeFileSync(join(f.root, "tools", "test-deps.vitest.config.ts"), `export default { test: { setupFiles: [${JSON.stringify(join(ROOT, "tools", "test-deps-trace-setup.ts"))}] } };\n`);
-    writeFileSync(join(f.root, "package.json"), '{ "type": "module", "private": true }\n');
+    touch(f.root, "notes.txt");
     const result = f.run(f.main);
     expect(result.stdout, result.stderr).toContain("test selection: FULL: pipeline on the default branch main");
     expect(f.ran(), result.stdout + result.stderr).toEqual(ALL);
@@ -1071,7 +1094,7 @@ describe("test-deps run leaves main-only files out of pull request runs only (Gi
     ["a rerun of a pull request run", (pr: Record<string, string>): Record<string, string> => ({ ...pr, GITHUB_RUN_ATTEMPT: "2" }), []],
   ] as const)("%s runs every listed file", (_name, env, extra) => {
     const f = listedRepo();
-    writeFileSync(join(f.root, "package.json"), '{ "type": "module", "private": true }\n');
+    touch(f.root, "notes.txt");
     const result = f.run(env(f.pr), [...extra]);
     expect(result.code, result.stdout + result.stderr).toBe(0);
     expect(f.ran(), result.stdout).toEqual(ALL);
