@@ -165,7 +165,7 @@ await new Promise(() => {});
     dirs.push(root);
     const bin = join(root, "bin");
     mkdirSync(bin);
-    const detail = describePreparationStages([{
+    const detail = describePreparationStages("pnpm", [{
       stage: "tool-install", outcome: "failed", exitCode: 42, command: ["pnpm", "add"],
       selected: {
         executable: "/tools/pnpm", executableSha256: "a".repeat(64), version: "11.1.3",
@@ -201,7 +201,7 @@ await new Promise(() => {});
     expect(result.error).toContain("scorecard unavailable or corrupt");
     expect(result.error).toContain("ERR_PNPM_STDOUT_2057");
     expect(result.error).toContain("ERR_PNPM_STDERR_2057");
-    expect(result.error).toContain("/tools/pnpm@11.1.3");
+    expect(result.error).toContain(shape === "multiline preparation detail" ? "pnpm@11.1.3 (executable /tools/pnpm, launcher /tools/node)" : "/tools/pnpm@11.1.3");
     expect(result.error!.length).toBeLessThan(9000);
     expect(raw).not.toContain("abcdefgh12345678");
     expect(raw).not.toContain("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345");

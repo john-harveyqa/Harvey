@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,7 +99,7 @@ const files2 = { ...files0, "src/zz-shared.ts": "export const s = 2;\n" };
 const evidence2 = { ...evidence1, [A]: `${evidence1[A]!} Main 2: shared grew again.`, [C]: "Read C. Main 2 read it again." };
 
 git("init", "-q", "-b", "main");
-const support = ["CLAUDE.md", "tsconfig.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...closureOf(ENTRY), ...closureOf("src/cli/test-deps.ts"), ...readNamesSafe(join(ROOT, "report-template")).filter((name) => name.endsWith(".mjs")).map((name) => `report-template/${name}`)];
+const support = ["CLAUDE.md", "tsconfig.json", "package.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...closureOf(ENTRY), ...closureOf("src/cli/test-deps.ts"), ...readNamesSafe(join(ROOT, "report-template")).filter((name) => name.endsWith(".mjs")).map((name) => `report-template/${name}`)];
 write(Object.fromEntries(support.map((path) => [path, read(path)])));
 write({ ...files0, "src/zz-plain.ts": plain(), "src/zz-clash.ts": "export const clash = 0;\n", [SPAWN_POLICY]: text(policyOf(files0, evidence0)) });
 const main0 = commitAll("main 0");
@@ -109,6 +109,11 @@ const main1 = commitOn(main0, { ...files1, "src/zz-plain.ts": plain("first"), [S
 const main2 = commitOn(main1, { ...files2, [SPAWN_POLICY]: text(policyOf(files2, evidence2)) }, "main 2");
 const mainTip = mergeOn(main2, side, {}, "Merge the side branch");
 git("branch", "-f", "main", mainTip);
+// GitLab #2614: an MR's base must be in the history of the checkout the gate runs from, so the gate here is the
+// fixture's own copy of the tool, started from a checkout of the fixture's main (moved to the main each row names).
+const mainCheckout = join(scratch, "main-checkout");
+git("worktree", "add", "-q", "--detach", mainCheckout, mainTip);
+symlinkSync(join(ROOT, "node_modules"), join(mainCheckout, "node_modules"));
 
 const branchPolicy = policyOf({ ...files0, ...branchFiles }, { ...evidence0, [A]: `${evidence0[A]!}${BRANCH_TEXT}` });
 // `.gitlab-ci.yml` makes the operator's sign-off required beside the three reviews of a High change.
@@ -131,7 +136,8 @@ type Gate = { missing: string[]; blocking: string[]; ok: boolean; reviews: { pas
 /** `review-scope.ts gate` at `head` with these verdict files: its exit status and the JSON it printed. `mainSha` null omits --main-sha. */
 const gate = (head: string, verdicts: string[], mainSha: string | null = mainTip): { status: number | null; json: Gate } => {
   git("checkout", "-q", "--detach", head);
-  const run = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, ENTRY), "gate", "--repo", repo, "--head", head, "--main", "main", "--closes", "1", ...(mainSha === null ? [] : ["--main-sha", mainSha]), ...verdicts.flatMap((file) => ["--verdict", file])], { cwd: ROOT, input: "", encoding: "utf8", env: cleanCiEnv() });
+  git("-C", mainCheckout, "checkout", "-q", "--detach", mainSha ?? mainTip);
+  const run = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(mainCheckout, ENTRY), "gate", "--repo", repo, "--head", head, "--main", "main", "--closes", "1", ...(mainSha === null ? [] : ["--main-sha", mainSha]), ...verdicts.flatMap((file) => ["--verdict", file])], { cwd: mainCheckout, input: "", encoding: "utf8", env: cleanCiEnv() });
   if (run.stdout === "") throw new Error(`the gate printed nothing: ${run.stderr}`);
   return { status: run.status, json: JSON.parse(run.stdout) as Gate };
 };
@@ -217,11 +223,9 @@ describe("the gate carries verdicts across a merge of main that only re-derives 
     }
   });
 
-  it("carries nothing without --main-sha, and names the flag", () => {
-    const { status, json } = gate(merged1, all(reviewed), null);
-    expect(json.reviews.map(({ binding, carried }) => ({ binding, carried }))).toEqual(PASSES.map(() => ({ binding: "stale", carried: undefined })));
-    for (const { detail } of json.reviews) expect(detail).toContain("run the gate again with --main-sha <main's tip, as GitHub reports it>");
-    expect({ status, missing: json.missing, ok: json.ok }).toEqual({ status: 1, missing: PASSES, ok: false });
+  // GitLab #3767: the gate no longer runs without --main-sha, so there is no answer to carry a verdict into.
+  it("does not run without --main-sha, and names the flag", () => {
+    expect(() => gate(merged1, all(reviewed), null)).toThrow("gate needs --main-sha <main's tip, as GitHub reports it");
   });
 
   it("reads main from --main-sha, not from a ref the checkout under review can move", () => {

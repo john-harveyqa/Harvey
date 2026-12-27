@@ -2547,6 +2547,7 @@ const REVIEWED_CODE: Review = {
   "src/history-publication-inspection.ts#readObjects": { count: 1, reason: `${HARVEY_REPO}: cat-file --batch of the history Harvey is about to publish` },
   "src/local-verify.ts#changedPaths": { count: 2, reason: HARVEY_REPO },
   "src/local-verify.ts#main": { count: 1, reason: HARVEY_REPO },
+  "src/prepush.ts#git": { count: 1, reason: `${HARVEY_REPO}: the merge base, the common directory and core.hooksPath of the checkout being pushed or installed into (GitLab #3779)` },
   "src/scan/corpus-clone.ts#cloneAtPin": { count: 1, reason: `${HARVEY_CREATED}: git init of the pinned clone` },
   "src/scan/corpus-clone.ts#cloneAtPinCached": { count: 1, reason: `${HARVEY_CREATED}: the pinned fetch` },
   "src/scan/corpus-clone.ts#git": { count: 1, reason: `${HARVEY_CREATED}: the pinned clone's remote, fetch and checkout` },

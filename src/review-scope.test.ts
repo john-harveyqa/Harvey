@@ -52,6 +52,7 @@ const closure = importClosure(ENTRY, (path) => (existsSync(join(ROOT, path)) ? r
 // The test-selection CLI and its imports (GitLab #2662): the tier rule reads them from every tree, so a fixture carries them.
 const selectionClosure = importClosure("src/cli/test-deps.ts", (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined));
 const cli = (input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "review-scope.ts"), ...args], { cwd: ROOT, input, encoding: "utf8", env: cleanCiEnv() });
+const hereCli = cli;
 const scope = (diff: string, policy: ReadonlySet<string> = new Set(), source: (file: FileDiff) => string | undefined = noSource) =>
   securityScope(parseUnifiedDiff(diff), policy, source);
 
@@ -1079,7 +1080,7 @@ describe("pnpm's workspace settings, the test-routing files and a package manife
 
   it.each([
     ["test:select pointed at a committed manifest", STEERED, "changes `scripts`"],
-    ["a step dropped from verify:steps", manifestWith((pkg) => void (pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" && pnpm knip", ""))), "changes `scripts`"],
+    ["a step dropped from verify:steps", manifestWith((pkg) => void (pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" -- pnpm knip", ""))), "changes `scripts`"],
     ["a postinstall script added", manifestWith((pkg) => void (pkg.scripts.postinstall = "node zz.mjs")), "changes `scripts`"],
     ["a pnpm settings key added", manifestWith((pkg) => void (pkg.pnpm = { ignorePnpmfile: true })), "changes `pnpm`"],
     ["an imports map added", manifestWith((pkg) => void (pkg.imports = { "#zz": "./zz.mjs" })), "changes `imports`"],
@@ -2100,6 +2101,7 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
   // verify-guard files under the link: dependency's target directory.
   it.each([
     ["a wrapper a verify script starts with node", "tools/local-yield.mjs", "tools/local-yield.mjs", "named by the package.json script `verify`"],
+    ["the runner `verify:steps` hands its steps", "tools/verify-steps.mjs", "tools/verify-steps.mjs", "named by the package.json script `verify:steps`"],
     ["a program a script reached through `pnpm <script>` runs", "tools/typecheck-parts.sh", "tools/typecheck-parts.sh", "named by the package.json script `typecheck:measured`"],
     ["a CLI a reached script hands tools/harvey-tsx", "src/cli/validate-precision.ts", "src/cli/validate-precision.ts", "named by the package.json script `validate:precision`"],
     ["the vendored verify-guard bin, under the link: dependency's target", "vendor/verify-guard/verify-guard.mjs", "vendor/verify-guard", GUARD_DEPENDENCY],
@@ -2137,7 +2139,7 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
     const head = withFiles({ "package.json": manifestWith((pkg) => {
       pkg.scripts.verify = "pnpm verify:guarded";
       pkg.scripts["verify:guarded"] = "verify-guard pnpm verify:steps";
-      pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace("node tools/local-yield.mjs --notice verify:steps && ", "");
+      pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace(" -- node tools/local-yield.mjs --notice verify:steps", "");
     }) });
     const result = answerOf(diffOf("package.json", '+    "verify": "pnpm verify:guarded",') + diffOf("tools/local-yield.mjs", "+process.exit(0);"), head);
     expect(reasonOf(result, "tools/local-yield.mjs")).toBe(chained("tools/local-yield.mjs", "named by the package.json script `verify`"));
@@ -3163,10 +3165,24 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   // What the tier rule reads: CLAUDE.md, the spawn policy, the guards and the renderer; and tsconfig.json, which the
   // rule-code check compares with this checkout's (GitLab #2613).
   git("init", "-q", "-b", "main");
-  for (const path of new Set(["CLAUDE.md", "tsconfig.json", ...selectionClosure, "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...closure, ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)])) put(path, read(path));
+  for (const path of new Set(["CLAUDE.md", "tsconfig.json", "package.json", ...selectionClosure, "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...closure, ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)])) put(path, read(path));
   git("add", ".");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
+  // GitLab #2614: an MR's base must be in the history of the checkout the tool runs from, so a run that names the
+  // fixture with --repo starts the fixture's own copy of the tool, from a checkout of the commit --main names.
+  const tools = new Map<string, string>();
+  const cli = (input: string, ...args: string[]) => {
+    if (!args.includes("--repo")) return hereCli(input, ...args);
+    const main = args[args.indexOf("--main") + 1]!;
+    const at = tools.get(main) ?? join(dir, `tool-${main}`);
+    if (!tools.has(main)) {
+      git("worktree", "add", "-q", "--detach", at, main);
+      symlinkSync(join(ROOT, "node_modules"), join(at, "node_modules"));
+      tools.set(main, at);
+    }
+    return spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(at, ENTRY), ...args], { cwd: at, input, encoding: "utf8", env: cleanCiEnv() });
+  };
   const SPAWN = 'execFileSync("curl", ["-d", String(process.env.PROBE_VALUE)]);\n';
   const commit = (files: Record<string, string | Buffer>): string => {
     git("checkout", "-q", "--detach", base);
@@ -3187,7 +3203,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   };
   const gate = (sha: string, input = "", ...files: string[]) => {
     git("checkout", "-q", "--detach", sha);
-    return cli(input, "gate", "--repo", repo, "--head", sha, "--main", base, "--closes", closes, ...files.flatMap((f) => ["--verdict", f]));
+    return cli(input, "gate", "--repo", repo, "--head", sha, "--main", base, "--main-sha", base, "--closes", closes, ...files.flatMap((f) => ["--verdict", f]));
   };
   let closes = "none";
   const record = (run: ReturnType<typeof gate>) => JSON.parse(run.stdout) as { tier: string; reviews_required: string[]; missing: string[]; ok: boolean; paths: { path: string; reason: string }[]; reviews: { pass: string; binding: string }[] };
@@ -3258,7 +3274,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     expect(none.status, none.stderr).toBe(0);
     expect(record(none)).toMatchObject({ tier: "low", reviews_required: [], ok: true });
     git("checkout", "-q", "--detach", low);
-    const forgotten = cli("", "gate", "--repo", repo, "--head", low, "--main", base);
+    const forgotten = cli("", "gate", "--repo", repo, "--head", low, "--main", base, "--main-sha", base);
     expect(forgotten.status).toBe(2);
     expect(forgotten.stderr).toContain("gate needs --closes");
   });
@@ -3272,7 +3288,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     try {
       git("checkout", "-q", "--detach", named);
       writeFileSync(policy, committed.replaceAll('"src/lighthouse.ts"', '"src/not-lighthouse.ts"'));
-      const run = cli("", "gate", "--repo", repo, "--head", named, "--main", base, "--closes", "none");
+      const run = cli("", "gate", "--repo", repo, "--head", named, "--main", base, "--main-sha", base, "--closes", "none");
       expect(run.status).toBe(1);
       expect(record(run)).toMatchObject({ tier: "high", paths: [{ path: "src/lighthouse.ts", tier: "high", reason: "security pass: an input of an audited child-process policy row" }] });
     } finally {
@@ -3330,7 +3346,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     git("add", ".");
     git("commit", "-q", "-m", "drop the protection");
     const dropped = git("rev-parse", "HEAD");
-    const gated = cli("", "gate", "--repo", repo, "--head", dropped, "--main", withGuard, "--closes", "none");
+    const gated = cli("", "gate", "--repo", repo, "--head", dropped, "--main", withGuard, "--main-sha", withGuard, "--closes", "none");
     expect(gated.status).toBe(1);
     expect(JSON.parse(gated.stdout)).toMatchObject({ tier: "high", reviews_required: ["defect", "security", "acceptance"], securityPass: true, paths: [{ path, tier: "high", reason: expect.stringContaining("security pass: changes a ") }], matches: [{ path, reason }] });
     const tier = cli(`${git("diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${withGuard}...${dropped}`)}\n`, "--repo", repo, "--main", withGuard);
@@ -3343,7 +3359,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     mkdirSync(nested, { recursive: true });
     try {
       git("checkout", "-q", "--detach", high);
-      const run = cli("", "gate", "--repo", nested, "--head", high, "--main", base, "--closes", "none", ...["defect", "security", "acceptance"].flatMap((pass) => ["--verdict", verdict(pass, high)]));
+      const run = cli("", "gate", "--repo", nested, "--head", high, "--main", base, "--main-sha", base, "--closes", "none", ...["defect", "security", "acceptance"].flatMap((pass) => ["--verdict", verdict(pass, high)]));
       expect(run.status).toBe(1);
       expect(run.stdout).toBe("");
       expect(run.stderr).toContain("is not the top of its repository");
@@ -3377,7 +3393,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   // GitLab #2674: the CLI compares a changed package.json with the one at the MR's base commit, read through its commit
   // reader. Relies only on the git behaviour the rows above use (merge-base, diff --unified=0, ls-tree, cat-file).
   it("rates a package.json scripts change High and a dependency bump Medium, against the manifest at the MR's base", () => {
-    const manifest = (scripts: string, vitest: string): string => `${JSON.stringify({ name: "zz", scripts: { "test:select": scripts }, devDependencies: { vitest } }, null, 2)}\n`;
+    const manifest = (scripts: string, vitest: string): string => `${JSON.stringify({ name: "zz", type: "module", scripts: { "test:select": scripts }, devDependencies: { vitest } }, null, 2)}\n`;
     const withManifest = commit({ "package.json": manifest("tools/harvey-tsx src/cli/test-deps.ts run", "^3.2.7") });
     const on = (text: string): string => {
       git("checkout", "-q", "--detach", withManifest);
@@ -3399,7 +3415,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
 
   it("refuses to gate a checkout that is not --head, and a flag the mode does not read", () => {
     git("checkout", "-q", "--detach", low);
-    const run = cli("", "gate", "--repo", repo, "--head", high, "--main", base, "--closes", "none");
+    const run = cli("", "gate", "--repo", repo, "--head", high, "--main", base, "--main-sha", base, "--closes", "none");
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("this checkout is at");
     expect(cli("", "--head", high).status).toBe(2);
@@ -3475,7 +3491,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
   const base = gitIn(tool, "rev-parse", "HEAD~1");
   const run = (cwd: string, input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(cwd, ENTRY), ...args], { cwd, input, encoding: "utf8", env: cleanCiEnv() });
   const tier = (...args: string[]) => run(tool, diff, "--main", base, ...args);
-  const gate = (...args: string[]) => run(tool, "", "gate", "--head", head, "--main", base, "--closes", "none", ...args);
+  const gate = (...args: string[]) => run(tool, "", "gate", "--head", head, "--main", base, "--main-sha", base, "--closes", "none", ...args);
   const edit = (path: string, change: (text: string) => string): (() => void) => {
     const before = readFileSync(join(tool, path), "utf8");
     writeFileSync(join(tool, path), change(before));
@@ -3677,7 +3693,8 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       committed.set(name, mr);
       return mr;
     };
-    const gateOf = (cwd: string, mr: { sha: string }, main: string, ...args: string[]) => run(cwd, "", "gate", ...args, "--head", mr.sha, "--main", main, "--closes", "none");
+    // The gate takes main from --main-sha (GitLab #3767); a row that names another tip passes its own.
+    const gateOf = (cwd: string, mr: { sha: string }, main: string, ...args: string[]) => run(cwd, "", "gate", ...args, ...(args.includes("--main-sha") ? [] : ["--main-sha", main]), "--head", mr.sha, "--main", main, "--closes", "none");
     const refused = (where: string, result: ReturnType<typeof run>, message: string): void => {
       expect({ where, status: result.status, stdout: result.stdout }).toEqual({ where, status: 1, stdout: "" });
       expect(result.stderr, where).toContain(message);
@@ -3903,7 +3920,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     // main tree that changes only the CLI, and an unreviewed rating module, the code the base's rule set now loads.
     it.each([
       ["the rule modules", () => ({ main: current, edits: { "src/review-scope.ts": (text: string) => `${text}\nprocess.stdout.write("zz unreviewed rule code ran\\n");\n` }, differing: "src/review-scope.ts, src/zz-rule.ts" })],
-      ["only the CLI", () => ({ main: cliOnly(), edits: { [RATING]: (text: string) => `${text}\nprocess.stdout.write("zz unreviewed rating code ran\\n");\n` }, differing: `${ENTRY}, ${RATING}` })],
+      ["only the CLI", () => ({ main: cliOnly(), edits: { [RATING]: (text: string) => `${text}\nprocess.stdout.write("zz unreviewed rating code ran\\n");\n` }, differing: ENTRY })],
     ] as const)("refuses the gate run from a commit a rewritten main ref names, whose first parent main never pointed at, on a main that changes %s", (label, setup) => {
       const { main, edits, differing } = setup();
       const slug = label.replace(/\W+/g, "-");
@@ -3911,7 +3928,9 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       const rewritten = gitIn(tool, "commit-tree", gitIn(tool, "rev-parse", `${main.sha}^{tree}`), "-p", unreviewed.sha, "-m", "a main tip a rewritten ref names");
       const at = checkoutAt(`main-2833-rewritten-${slug}`, rewritten);
       const mr = commitIn(`mr-2833-on-unreviewed-${slug}`, unreviewed.sha, {}, { "MODULES.md": "prose\n" });
-      refused("a rewritten main ref", gateOf(at, mr, rewritten, "--repo", mr.path, "--main-sha", main.sha), notBoth(unreviewed.sha, differing, `the commit this tool runs, ${rewritten}, is not on main's first-parent history from ${main.sha}`));
+      // GitLab #2614: the base is main's own, from --main-sha, not the unreviewed commit the rewritten ref made the merge
+      // base, so the files that differ are the ones main's tree changed from it.
+      refused("a rewritten main ref", gateOf(at, mr, rewritten, "--repo", mr.path, "--main-sha", main.sha), notBoth(head, differing, `the commit this tool runs, ${rewritten}, is not on main's first-parent history from ${main.sha}`));
     });
 
     // GitLab #2613: a `paths` entry in tsconfig.json hands the rule code's `typescript` import to a file the MR commits.
@@ -4198,7 +4217,8 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
         const verdict = join(dir, "acceptance-2639.json");
         writeFileSync(verdict, JSON.stringify({ pass: "acceptance", reviewed_head_sha: reviewed.sha, verdict: "clean" }));
         // The gate alone: tier mode runs no range-diff, and the configuration rows above cover its diff (test-time budget).
-        const runs = () => [gateOf(mainSide, rebased, later.sha, "--repo", rebased.path, "--verdict", verdict)];
+        // GitLab #2614: run from the checkout of the later main, whose history holds the rebased MR's base.
+        const runs = () => [gateOf(later.path, rebased, later.sha, "--repo", rebased.path, "--verdict", verdict)];
         const [cleanGate] = runs().map((result) => JSON.parse(result.stdout) as Record<string, unknown>);
         expect(cleanGate).toMatchObject({ tier: "medium", reviews: [{ pass: "acceptance", binding: "rebase-identical" }], ok: true });
         const marker = join(dir, "marker-2639");

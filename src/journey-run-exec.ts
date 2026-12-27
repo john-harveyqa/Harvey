@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import { clientChildEnv } from "./client-child-env.js";
 import type { JourneySpawnRequest } from "./journey-run-admission.js";
+import { watchOwnedGroup } from "./owned-group-watch.js";
 import { signalOwnedGroup } from "./process-group-signal.js";
 
 interface BoundedSpawnOptions {
@@ -111,6 +112,8 @@ export function spawnBoundedJourneyTask(request: JourneySpawnRequest, options: B
       return;
     }
     const spawnedAt = child.pid === undefined ? null : timestamp();
+    // GitLab #2968: the task's group is killed if this process ends while the task runs.
+    const releaseWatch = watchOwnedGroup(child);
     const observe = (): void => {
       if (firstByte !== null) return;
       firstByte = performance.now();
@@ -140,6 +143,7 @@ export function spawnBoundedJourneyTask(request: JourneySpawnRequest, options: B
       if (child.pid === undefined) {
         // No process exists, so no `close` follows; settle from here.
         clearTimeout(deadline);
+        releaseWatch();
         settled = true;
         resolve({
           state: "spawn-failed", pid: null, exitCode: null, signal: null, errorCode,
@@ -153,6 +157,7 @@ export function spawnBoundedJourneyTask(request: JourneySpawnRequest, options: B
       settled = true;
       clearTimeout(deadline);
       if (killTimer) clearTimeout(killTimer);
+      releaseWatch();
       const ended = performance.now();
       const state: BoundedSpawnObservation["state"] = timedOut ? "timed-out" : signal ? "signaled" : code === null ? "spawn-failed" : "exited";
       resolve({

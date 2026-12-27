@@ -24,7 +24,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { readCitedTextInside, readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
+import { readCitedTextInside, readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe, type UndecodableEntry, WalkedFolders } from "../fs-walk.js";
 import { printedTreeName } from "../client-path-text.js";
 import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, TaintTrace } from "../findings.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
@@ -1381,6 +1381,10 @@ const LOCAL_INJECTION_SELECTOR: SemgrepRoutingSelectorReceipt = {
 // and derived-config argv lived under different random roots. Give every isolated component one
 // immutable absolute identity derived only from its config, relative path, and content. This
 // removes that hidden input without retrying, unioning, or weakening the strict comparison.
+// GitLab#3740: the whole-tree commands leave out exactly the names the walk above leaves out, at any depth, file or folder.
+// Semgrep reads a `.git` below the root of a target that is not a Git checkout (MEASURED 2026-12-26, Semgrep 1.173.0 with
+// --x-ignore-semgrepignore-files), and a result there is in no candidate list.
+const SEMGREP_WALK_EXCLUSIONS = LOCAL_INJECTION_SELECTOR.excludedDirectories.flatMap((name) => ["--exclude", name]);
 const SEMGREP_ROUTED_CAPSULE_TOKEN = "<SEMGREP_ROUTED_CAPSULE>";
 const SEMGREP_ROUTED_CAPSULE_ROOT = join("/tmp", "harvey-semgrep-routed-capsules-v1");
 
@@ -1422,10 +1426,17 @@ function materializeRoutedCapsule(
   return { root, targetRoot: stagedTargetRoot, target, config };
 }
 
-function regularFilesOutsideRoutingExclusions(root: string): Array<{ path: string; relative: string; bytes: number }> {
+/**
+ * `undecodable` (GitLab#3740) takes each entry whose name is not valid UTF-8, named as it reads below the root. Such an entry is
+ * left out: Semgrep 1.173.0 lists such a file as scanned and reports nothing in it (MEASURED 2026-12-26), so no result names it.
+ */
+function regularFilesOutsideRoutingExclusions(root: string, undecodable: UndecodableEntry[] = []): Array<{ path: string; relative: string; bytes: number }> {
   const files: Array<{ path: string; relative: string; bytes: number }> = [];
   const walk = (dir: string, prefix: string): void => {
-    for (const entry of readEntriesLstatSafe(dir)) {
+    const unread: UndecodableEntry[] = [];
+    const entries = readEntriesLstatSafe(dir, unread);
+    undecodable.push(...unread.map((entry) => ({ ...entry, name: prefix ? `${prefix}/${entry.name}` : entry.name })));
+    for (const entry of entries) {
       if (LOCAL_INJECTION_SELECTOR.excludedDirectories.includes(entry.name as ".git" | "node_modules")) continue;
       const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory) walk(entry.path, relativePath);
@@ -1687,7 +1698,8 @@ function plannedExecutionReceipt(families: readonly OwnedSemgrepFamily[]): Semgr
 function relativeMonolithicPath(targetRoot: string, path: string): string {
   if (path.startsWith("<SEMGREP_TARGET_ROOT>/")) return path.slice("<SEMGREP_TARGET_ROOT>/".length);
   const absolute = path.startsWith("/") ? path : resolve(targetRoot, path);
-  return relative(resolve(targetRoot), absolute).replaceAll("\\", "/");
+  // GitLab#3740: a backslash is a separator only where the system's separator is one. Elsewhere it is a character of the name.
+  return relative(resolve(targetRoot), absolute).split(sep).join("/");
 }
 
 /**
@@ -1699,6 +1711,19 @@ function mayBeShebangSelected(targetRoot: string, path: string): boolean {
   return !!stats?.isFile() && (stats.mode & 0o100) !== 0 && (readCitedTextInside(targetRoot, path, 1_000_000) ?? "#!").startsWith("#!");
 }
 
+/**
+ * GitLab#3740: Semgrep lists a file whose name is not valid UTF-8 as scanned, under a name with U+FFFD in it, and the walk sets
+ * that file aside. A family whose only file is such a file then had no candidate and a scanned path, which its receipt refuses.
+ * A scanned path with U+FFFD that names no file the walk lists is such a file, or lies under such a folder, and is left out
+ * here; SEM-SCOPE-02 names it. A file whose name really holds U+FFFD is listed, so it stays.
+ */
+function leaveOutUndecodableScanned(targetRoot: string, output: SemgrepOutput): void {
+  const scanned = output.paths?.scanned;
+  if (!scanned?.some((path) => path.includes("\uFFFD"))) return;
+  const listed = new Set(regularFilesOutsideRoutingExclusions(targetRoot).map((file) => file.relative));
+  output.paths!.scanned = scanned.filter((path) => !path.includes("\uFFFD") || listed.has(relativeMonolithicPath(targetRoot, path)));
+}
+
 /** A shared monolithic command proves global diagnostics; family receipts retain only independently attributable rows. */
 function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, family: SemgrepPlannedFamilyReceipt, loadedRuleIds: readonly string[], unplacedTimeouts: ReadonlySet<string>): SemgrepOutput {
   const candidates = new Set(family.applicabilityPopulation.candidatePaths);
@@ -1706,7 +1731,7 @@ function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, famil
   const results = (output.results ?? []).filter((result) => ownsRule(result.check_id));
   if (family.applicabilityPopulation.resolution === "resolved") {
     const outside = results.map((result) => relativeMonolithicPath(targetRoot, result.path)).filter((path) => !candidates.has(path));
-    if (outside.length > 0) throw new Error(`${family.id}: Semgrep result falls outside its independently selected target population: ${[...new Set(outside)].sort().join(", ")}`);
+    if (outside.length > 0) throw new Error(`${family.id}: Semgrep result falls outside its independently selected target population: ${[...new Set(outside)].sort().map((path) => printedTreeName(path, [])).join(", ")}`);
   }
   const attributablePaths = family.applicabilityPopulation.resolution === "resolved"
     ? candidates
@@ -1757,7 +1782,7 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[], mat
     const verified = families.filter((family) => semgrepFamilyPolicy(family).verification !== "single");
     const args = [
       ...single.flatMap((family) => ["--config", family.configPath]),
-    "--exclude", "node_modules",
+    ...SEMGREP_WALK_EXCLUSIONS,
     "--disable-nosem",
     // #1710: no per-rule-per-file 5s wall-clock kill — a timed-out rule is a silent per-file recall
     // gap that varies with machine load (and at --timeout-threshold 3 starts skipping whole files).
@@ -1773,7 +1798,7 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[], mat
     const monolithicArgv = [
       ...SEMGREP_PINNED_PREFIX,
       ...single.flatMap((family) => ["--config", `<SEMGREP_CONFIG_SHA256:${family.configSha256}>`]),
-      "--exclude", "node_modules", "--disable-nosem", "--timeout", "0", "--time", "--json", "--verbose", "<SEMGREP_TARGET_ROOT>",
+      ...SEMGREP_WALK_EXCLUSIONS, "--disable-nosem", "--timeout", "0", "--time", "--json", "--verbose", "<SEMGREP_TARGET_ROOT>",
     ];
     const run = execSemgrep([...SEMGREP_PINNED_PREFIX, ...args]);
     if ("failure" in run) return { result: {}, failure: run.failure };
@@ -1830,7 +1855,7 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[], mat
 }
 
 const SEMGREP_FAMILY_TAIL = [
-  "--exclude", "node_modules",
+  ...SEMGREP_WALK_EXCLUSIONS,
   "--disable-nosem",
   "--timeout", "0",
   "--json",
@@ -2048,6 +2073,7 @@ function runRoutedLocalInjection(
         routed.paths ??= {};
         routed.paths.scanned ??= [];
         routed.paths.skipped ??= [];
+        leaveOutUndecodableScanned(dir, routed);
         try {
           const rawTimeouts = canonicalizeSemgrepTime(routed.time).fixpoint_timeouts;
           telemetry.components.push({ id: partition.id, fixpointTimeouts: rawTimeouts });
@@ -2143,6 +2169,11 @@ function runSemgrepFamily(dir: string, family: OwnedSemgrepFamily, planned: Semg
     parsed.result.paths ??= {};
     parsed.result.paths.scanned ??= [];
     parsed.result.paths.skipped ??= [];
+    leaveOutUndecodableScanned(dir, parsed.result);
+    // GitLab#3740: Semgrep names what an --exclude flag passed over as skipped. From a command that scanned nothing that is the
+    // whole output, and the receipt read it as output with no scanned path, which failed the pass (MEASURED 2026-12-26: a
+    // node_modules folder in a target that is not a Git checkout, beside a family with no file of its languages).
+    if (parsed.result.paths.scanned.length === 0) parsed.result.paths.skipped = parsed.result.paths.skipped.filter((row) => row.reason !== "cli_exclude_flags_match");
     try {
       const rawTimeouts = canonicalizeSemgrepTime(parsed.result.time).fixpoint_timeouts;
       const loadedRuleIds = executedRuleIds(planned, parsed.result);
@@ -2471,7 +2502,8 @@ const VITE_CONFIG_RULE = "harvey-vite-config-env-exposure";
 
 function analysableFiles(dir: string, walked: WalkedFolders = new WalkedFolders(dir)): string[] {
   const out: string[] = [];
-  for (const entry of readEntriesSafe(dir).entries) {
+  // A name that is not valid UTF-8 is left to SEM-SCOPE-02: as it reads it opens nothing, or a sibling (GitLab#3740).
+  for (const entry of readEntriesSafe(dir, []).entries) {
     if (entry.isDirectory) {
       if (!SCOPE_SKIP_DIR.test(entry.name) && walked.enter(entry)) out.push(...analysableFiles(join(dir, entry.name), walked));
     } else if (SEMGREP_ANALYSABLE.test(entry.name) || VITE_CONFIG_EXPLICIT.test(entry.name)) {
@@ -2863,6 +2895,42 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicit
         ? "No semgrep rule ran against this code, so the absence of footgun findings in these files means nothing was looked for — not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean."
         : "No semgrep rule ran against these few files, so the absence of footgun findings in them means nothing was looked for there. The pass ran and scanned every other targeted file, so this is recorded as a limit of the pass.",
       fix: viteOnly ? viteFix : unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? `${semgrepFix} ${viteFix}` : semgrepFix,
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    },
+  ];
+}
+
+/**
+ * GitLab#3740: the files and folders whose name is not valid UTF-8. Semgrep's own list counts such a file as scanned, so without
+ * this row the file reads as scanned and clean.
+ */
+export function semgrepUndecodableNameFinding(dir: string): Finding[] {
+  const undecodable: UndecodableEntry[] = [];
+  const listed = regularFilesOutsideRoutingExclusions(dir, undecodable).length;
+  if (undecodable.length === 0) return [];
+  const folders = undecodable.filter((entry) => entry.isDirectory).length;
+  // What a folder holds was not listed, so with one the number of files is not known.
+  const gap = proportionateGap(undecodable.length, folders > 0 ? undefined : listed + undecodable.length, "files in the scanned tree outside .git and node_modules");
+  const shown = undecodable.slice(0, 25).map((entry) => `${printedTreeName(entry.name, [])}${entry.isDirectory ? "/" : ""}`);
+  return [
+    {
+      id: "SEM-SCOPE-02",
+      title: `${undecodable.length} file or folder name${undecodable.length === 1 ? "" : "s"} semgrep could not read (not valid UTF-8)`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Coverage",
+      taxonomy: "Coverage — source files semgrep did not scan",
+      coverageClass: gap.coverageClass,
+      location: "(repo-wide)",
+      status: "Open",
+      evidence: `These names in the scanned tree are not valid UTF-8 text (${undecodable.length - folders} file(s) and ${folders} folder(s), each shown with U+FFFD where a byte does not decode): ${shown.join(", ")}${undecodable.length > shown.length ? `, and ${undecodable.length - shown.length} more` : ""}. Semgrep counts such a file as scanned and reports nothing in it (measured on Semgrep 1.173.0), so no semgrep result covers these files or anything inside these folders. ${gap.sentence}`,
+      impact: gap.coverageClass === "core-not-run"
+        ? "No semgrep rule produced a result for this code, so the absence of footgun findings there means nothing was looked for, not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean."
+        : "No semgrep rule produced a result for these few files, so the absence of footgun findings in them means nothing was looked for there. The pass ran and scanned every other file, so this is recorded as a limit of the pass.",
+      fix: "Rename the listed files and folders to valid UTF-8 names and re-run the scan, or review them by hand for the classes the semgrep rules cover.",
       value: 1,
       ease: 4,
       safety: 5,
