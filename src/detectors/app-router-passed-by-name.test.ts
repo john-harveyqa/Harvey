@@ -34,7 +34,7 @@ describe("a write in a function a Server Action passes by name (GitLab #3685)", 
   it.each(FORMS)("reports the action and names the write: %s", (_name, body) => {
     const rows = one(body);
     expect(rows.map((f) => f.title)).toEqual(["Server Action `run` mutates data with no visible auth check"]);
-    expect(rows[0]!.evidence).toContain("The write (`update`, line 6) is in `save`, which `run` hands by name to the call at line 8 and which makes no caller check of its own. (GitLab #3685.)");
+    expect(rows[0]!.evidence).toContain("The write (`update`, line 6) is reached through `save`, which `run` hands by name to the call at line 8. No caller check was found to run before that write on every path, in `save` or before that call. (GitLab #3685.)");
     expect(rows[0]!.severity).toBe("High");
   });
 
@@ -49,7 +49,7 @@ describe("a write in a function a Server Action passes by name (GitLab #3685)", 
   it.each(FORMS)("reports the write before the check when the action checks after the call: %s", (_name, body) => {
     const rows = one(`${body}\n  await requireUser();`);
     expect(rows.map((f) => f.title)).toEqual(["Server Action `run` writes data before its caller check runs"]);
-    expect(rows[0]!.evidence).toContain("is in `save`, which `run` hands by name to the call at line 8");
+    expect(rows[0]!.evidence).toContain("is reached through `save`, which `run` hands by name to the call at line 8");
     expect(rows[0]!.location).toBe("app/a.ts:8");
   });
 
@@ -70,7 +70,7 @@ describe("a write in a function a Server Action passes by name (GitLab #3685)", 
     const text = `${HEADER}${SAVE}async function all(items: { id: string }[]) { await Promise.all(items.map(save)); }\n${action("await each([items], all);")}${HELPERS}`;
     const rows = authRows({ "app/a.ts": text });
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.evidence).toContain("The write (`update`, line 4) is in `all`");
+    expect(rows[0]!.evidence).toContain("The write (`update`, line 4) is reached through `all`");
     expect(authRows({ "app/a.ts": text.replace("async function save(item: { id: string }) {", "async function save(item: { id: string }) { await requireUser();") })).toEqual([]);
   });
 
@@ -81,7 +81,7 @@ describe("a write in a function a Server Action passes by name (GitLab #3685)", 
     const chain = `${HEADER}${Array.from({ length: n }, (_, i) => `async function s${i}(items: { id: string }[]) { ${i === n - 1 ? WRITE.replace("item.id", "items[0]!.id") : `[items].map(s${i + 1});`} }`).join("\n")}\n${action("[items].map(s0);")}`;
     const rows = authRows({ "app/a.ts": chain });
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.evidence).toContain(`The write (\`update\`, line ${n + 3}) is in \`s0\``);
+    expect(rows[0]!.evidence).toContain(`The write (\`update\`, line ${n + 3}) is reached through \`s0\``);
   });
 
   // Several units in one run, in both orders: the verdict on a function is kept for the scan.
@@ -114,7 +114,7 @@ describe("a write in a function a Server Action passes by name (GitLab #3685)", 
     ["a function reassignable at the top level", "items.map(save);", `let save = async (item: { id: string }) => { ${WRITE} };\n`],
     ["a method", "items.map(repo.save);", `const repo = { async save(item: { id: string }) { ${WRITE} } };\n`],
     ["an arrow that calls it", "items.map((item) => save(item));", SAVE],
-    ["a call whose own name is a caller check", "await requireUser(save);", SAVE],
+    ["a call whose own name holds a caller-check word", "await requireUser(save);", SAVE],
   ] as const)("does not read %s", (_name, body, save) => {
     expect(one(body, save)).toEqual([]);
   });
@@ -122,6 +122,87 @@ describe("a write in a function a Server Action passes by name (GitLab #3685)", 
   it("does not read a function imported from another file", () => {
     const files = { "lib/save.ts": `import { db } from "@/lib/db";\nexport ${SAVE}`, "app/a.ts": `"use server";\nimport { save } from "@/lib/save";\n${action("items.map(save);")}` };
     expect(authRows(files)).toEqual([]);
+  });
+
+  // Review round 1 of the pull request. A passed call is judged only when the action's own writes draw no report,
+  // so it can add a report and never remove one (419-R1-1, 419-S1-1).
+  describe("an action that also writes itself keeps the report its own writes draw", () => {
+    const CLAIMS = 'import { createClient } from "@/lib/supabase";\nimport { auth } from "@/lib/auth";\n';
+    const rowsOf = (body: string, save = SAVE) => authRows({ "app/a.ts": `${HEADER}${CLAIMS}${HELPERS}${save}${action(body)}` });
+    const own = (body: string) => rowsOf(body.replace(/each\(items, save\)|items\.map\(save\)/g, "console.log(items)"));
+
+    it.each([
+      ["a session condition around the passed call only, then a write of the action's own", "if (await auth()) { await each(items, save); }\n  await db.post.create({ data: { id: items[0]!.id } });"],
+      ["a write on a receiver the pass does not place, a claims check, then the passed call", 'const supabase = await createClient();\n  await supabase.rpc("bump", { id: items[0]!.id });\n  const { data: claims } = await supabase.auth.getClaims();\n  if (!claims) throw new Error("no");\n  await Promise.all(items.map(save));'],
+      ["the passed call under the claims, the other write before it", 'const supabase = await createClient();\n  await supabase.rpc("bump", { id: items[0]!.id });\n  const { data: claims } = await supabase.auth.getClaims();\n  if (claims) { items.map(save); }'],
+      ["the passed call under the claims, the other write after it", 'const supabase = await createClient();\n  const { data: claims } = await supabase.auth.getClaims();\n  if (claims) { items.map(save); }\n  await supabase.rpc("bump", { id: items[0]!.id });'],
+    ])("reports as without the passed call: %s", (_name, body) => {
+      const rows = rowsOf(body);
+      expect(rows).toHaveLength(1);
+      // The same row as the action draws with the passed call replaced by a call that writes nothing.
+      expect(rows.map((f) => [f.title, f.location, f.evidence])).toEqual(own(body).map((f) => [f.title, f.location, f.evidence]));
+      expect(rows[0]!.evidence).not.toContain("hands by name");
+    });
+
+    it("judges the passed call when the action's own writes are all guarded", () => {
+      const rows = rowsOf("items.map(save);\n  await requireUser();\n  await db.post.delete({ where: { id: items[0]!.id } });");
+      expect(rows.map((f) => f.location)).toEqual(["app/a.ts:10"]);
+      expect(rows[0]!.evidence).toContain("hands by name to the call at line 10");
+    });
+  });
+
+  // 419-R1-2: a function handed by name to a check runs only after it, as an inline callback does.
+  it("stays silent on a function handed to a check that can deny, and on one that denies on the read it is handed", () => {
+    expect(one("await requireUser().then(save);")).toEqual([]);
+    const onAbsence = `async function save(s: { user: { id: string } } | null) { if (!s) throw new Error("no"); await db.post.update({ where: { id: s.user.id }, data: {} }); }\n`;
+    const onRead = "async function save(s: { user: { id: string } }) { await db.post.update({ where: { id: s.user.id }, data: {} }); }\n";
+    const ignores = 'async function save(_s: unknown) { await db.post.update({ where: { id: "x" }, data: {} }); }\n';
+    const auth = 'import { auth } from "@/lib/auth";\n';
+    expect(one("await auth().then(save);", auth + onAbsence)).toEqual([]);
+    expect(one("await auth().then(save);", auth + onRead)).toEqual([]);
+    expect(one("await auth().then(save);", auth + ignores)).toHaveLength(1);
+  });
+
+  // 419-R1-3: one defect, one finding. The purge check leaves the action to the write check.
+  it("draws one authorization row for a passed write beside a cache purge on a client value", () => {
+    const text = `${HEADER}import { revalidatePath } from "next/cache";\n${SAVE}export async function run(items: { id: string; path: string }[]) {\n  await Promise.all(items.map(save));\n  revalidatePath(items[0]!.path);\n}\n`;
+    const rows = authRows({ "app/a.ts": text });
+    expect(rows.map((f) => f.title)).toEqual(["Server Action `run` mutates data with no visible auth check"]);
+  });
+
+  // 419-R1-4: the sentence says what was found, for a function whose check comes after its write or on one branch.
+  it.each([
+    ["after its write", `async function save(item: { id: string }) { ${WRITE} await requireUser(); }\n`],
+    ["on one branch", `async function save(item: { id: string }) { if (item.id.length > 5) await requireUser(); ${WRITE} }\n`],
+  ])("does not say the function makes no caller check when it has one %s", (_name, save) => {
+    const rows = one("items.map(save);", save);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain("The write (`update`, line 6) is reached through `save`, which `run` hands by name to the call at line 8. No caller check was found to run before that write on every path, in `save` or before that call. (GitLab #3685.)");
+    expect(rows[0]!.evidence).not.toContain("makes no caller check");
+  });
+
+  // 419-R1-5, 419-S1-3: a call is decided once, over every function it receives.
+  it.each([
+    ["then(save, logErr)", "await Promise.resolve(items[0]!).then(save, logErr);"],
+    ["then(logErr, save)", "await Promise.resolve(items[0]!).then(logErr, save);"],
+    ["each(items, save, safe)", "await each(items, save, safe);"],
+    ["each(items, safe, save)", "await each(items, safe, save);"],
+    ["each(items, logErr, safe, save, logErr)", "await each(items, logErr, safe, save, logErr);"],
+  ])("reports a call that receives several functions whichever comes last: %s", (_name, body) => {
+    const more = `function logErr(e: unknown) { console.error(e); }\nasync function safe(item: { id: string }) { await requireUser(); ${WRITE} }\n`;
+    const rows = one(body, SAVE + more);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain("is reached through `save`");
+    expect(one(body.replace(/\bsave\b/g, "safe"), SAVE + more)).toEqual([]);
+  });
+
+  // 419-S1-2: the first write of a function is read once, however often the function is passed.
+  it("names the first write of a large function passed many times", () => {
+    const n = 400;
+    const big = `async function save(item: { id: string }) {\n${Array.from({ length: n }, () => `  ${WRITE}`).join("\n")}\n}\n`;
+    const rows = one(Array.from({ length: n }, () => "items.map(save);").join("\n  "), big);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain("The write (`update`, line 7) is reached through `save`");
   });
 
   // The issue measured the same gap on next-safe-action actions.
@@ -134,7 +215,7 @@ describe("a write in a function a Server Action passes by name (GitLab #3685)", 
     });
     const rows = authRows(files(""));
     expect(rows.map((f) => f.location)).toEqual(["app/a.ts:6"]);
-    expect(rows[0]!.evidence).toContain("is in `save`, which `go` hands by name to the call at line 6");
+    expect(rows[0]!.evidence).toContain("is reached through `save`, which `go` hands by name to the call at line 6");
     expect(authRows(files(denies))).toEqual([]);
     expect(authRows(files("", SAVE_CHECKED))).toEqual([]);
   });
