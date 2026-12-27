@@ -245,6 +245,26 @@ describe("runPrismaDynamicValidation", () => {
     expect(run(fakeRunner()).notes.some((line) => line.includes("--checkout-root"))).toBe(false);
   });
 
+  // GitLab #2946: what the stand-up's environment readers refused reaches the M2 row as a limitation, and does not take
+  // the place of the reason a run that booted no app gives for probing nothing.
+  it.each([true, false])("carries the probe step's sources-not-read sentence into the run's limitations (app ok: %s, GitLab #2946)", (ok) => {
+    const note = "example environment files or source folders of the target were found and not read, so no name or value behind them was given to the app or used to sign a session: .env.example (a link that resolves outside the audited tree; not followed or read)";
+    const r = run(fakeRunner({ runApp: () => ({ ok, output: ok ? "app booted" : "next build failed" }), pentest: () => ({ ok: true, findings: [], output: "", sourcesNotRead: note }) }));
+    expect(r.limitations).toContain(note);
+    if (!ok) expect(r.reason).toContain("next build failed");
+    // 388-R1-1: on the run whose app booted, the WRITTEN pass carries the sentence: in the summary the M2 row names and
+    // in a "not probed" row of the scope statement. Coverage still reads as probed.
+    if (ok) {
+      expect(r.coverage).toBe("full");
+      const text = readFileSync(r.artifactPath as string, "utf8");
+      const written = JSON.parse(text) as { summary: string; findings: unknown[] };
+      expect(written.summary.endsWith(`finding(s); ${note}`)).toBe(true);
+      expect(written.findings.some((f) => JSON.stringify(f).includes("example environment files or source folders found and not read") && JSON.stringify(f).includes(note))).toBe(true);
+      expect(readFileSync(run(fakeRunner()).artifactPath as string, "utf8")).not.toContain("found and not read");
+    }
+    expect(run(fakeRunner()).limitations.some((line) => line.includes("found and not read"))).toBe(false);
+  });
+
   it("passes 'full' coverage to pentest only after a successful app boot", () => {
     let seen: string | undefined;
     run(fakeRunner({ pentest: (coverage) => { seen = coverage; return { ok: true, findings: [], output: "" }; } }));
