@@ -198,13 +198,14 @@ type Main = { sha: string | undefined; label: string; given: boolean; fetch?: st
  * branch, and a tag named `refs/remotes/origin/main` where that branch is absent, and an ordinary fetch brings a tag in,
  * which made the base a commit of the MR's own branch and a High MR Low. No ref of the checkout under review is read.
  *
- * A --main-sha the running checkout does not hold is fetched (operator ruling 2026-12-07; fetchOriginMain, which says
+ * A --main-sha that neither checkout holds is fetched (operator ruling 2026-12-07; fetchOriginMain, which says
  * what of this checkout's configuration it reads). The fetch only brings objects: the commit trusted is the one given.
  */
-function mainCommit(main: string): Main {
+function mainCommit(main: string, repoGit?: Git): Main {
   const given = mainShaArg();
   if (given !== undefined) {
-    if (git(["cat-file", "-e", `${given}^{commit}`]) !== undefined) return { sha: given, label: given, given: true };
+    // No fetch when either checkout holds the commit (394-R2-1): the merge base is asked of both.
+    if ([git, repoGit].some((ask) => ask?.(["cat-file", "-e", `${given}^{commit}`]) !== undefined)) return { sha: given, label: given, given: true };
     try {
       const tip = fetchOriginMain(ROOT);
       return { sha: given, label: given, given: true, fetch: `main was fetched from the remote "origin" of the checkout this tool runs from, at ${tip}` };
@@ -562,7 +563,7 @@ async function checkoutAnswer(piped: string) {
   if (!head) throw new Error("review-scope: this checkout has no readable HEAD commit to read the tier inputs from");
   const mainName = arg("--main") ?? "origin/main";
   if (!REF.test(mainName)) usage(`--main is not a ref name: "${mainName}"`);
-  const main = mainCommit(mainName);
+  const main = mainCommit(mainName, repoGit);
   const base = mergeBase(repoGit, main, head, root);
   // 495-R3-3: with nothing piped, the diff is the gate's own, read through the same runner, so no setting of the checkout
   // under review shapes it; a piped diff is the caller's git's, and its file list is taken as given.
@@ -609,7 +610,7 @@ async function gate() {
   if (checkout !== head) throw new Error(`review-scope: this checkout is at ${checkout ?? "an unreadable HEAD"}, not --head ${head}`);
   // !246 review 246-R1-1: the gate computes the MR's full diff itself. A caller's pathspec-narrowed or
   // incremental diff would set a lower tier than the MR's, so a piped diff must be byte-equal to it.
-  const main = mainCommit(mainName);
+  const main = mainCommit(mainName, repoGit);
   const base = mergeBase(repoGit, main, head, root);
   const diff = repoGit([...DIFF, `${base}...${head}`]);
   if (diff === undefined) throw new Error(`review-scope: git diff ${base}...${head} failed`);

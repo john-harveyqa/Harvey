@@ -667,8 +667,8 @@ const FETCH_TIMEOUT_MS = 120_000;
  * 394-S1-1: git obeys a configuration section whose remote NAME is the URL it is given (its own `url`, and an
  * `uploadpack` program it starts through a shell), and a pull request's worktree shares `repo`'s configuration. So the
  * fetch runs in an empty bare repository made here and removed before this returns, which has no configuration, hook or
- * remote of its own and writes its objects to `repo`'s object directory (GIT_OBJECT_DIRECTORY); the one ref it writes
- * is that repository's. Of `repo`'s configuration only the value of `remote.origin.url` is read, as data: no
+ * remote of its own and writes its objects to `repo`'s object directory (GIT_OBJECT_DIRECTORY); the two refs written
+ * (main as fetched, and the commit `repo` has checked out, so that only what `repo` lacks is sent) are that repository's. Of `repo`'s configuration only the value of `remote.origin.url` is read, as data: no
  * `url.*.insteadOf` rule, no `remote.*` setting and no credential helper of `repo` applies, and the remote's program is
  * named on the command line. A path that is not absolute is read from `repo`. The environment is storedObjectsGit's
  * (no hook, no prompt, no global configuration) with https, ssh in batch mode and a local path as the only transports,
@@ -705,6 +705,15 @@ export function fetchOriginMain(repo: string): string {
       env[`GIT_CONFIG_VALUE_${start + offset}`] = value;
     });
     env.GIT_CONFIG_COUNT = String(start + FETCH_CONFIG.length);
+    // 394-R2-1: a repository with no ref offers the remote nothing, and the remote then sends all of main, into a second
+    // full pack, on every run. One ref here, naming the commit `repo` has checked out, lets git offer what `repo`'s store
+    // holds. Not for a shallow `repo`: this repository does not know where that history stops, and the pack the remote
+    // then sends does not resolve; there the whole of main is fetched, as before.
+    // The shallow file is looked for by name: storedObjectsGit reads history with that file out of force.
+    const shallow = storedObjectsGit(root)(["rev-parse", "--path-format=absolute", "--git-path", "shallow"])?.replace(/\n$/, "");
+    const whole = shallow !== undefined && isAbsolute(shallow) && !existsSync(shallow);
+    const held = whole ? storedObjectsGit(root)(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.trim() : undefined;
+    if (held && /^[0-9a-f]{40}$/.test(held)) run(["--no-pager", "-C", scratch, "update-ref", "--no-deref", "refs/harvey/held", held], env);
     run(["--no-pager", "-C", scratch, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--upload-pack", "git-upload-pack", url, "+refs/heads/main:refs/harvey/main"], env, { timeout: FETCH_TIMEOUT_MS });
     const tip = run(["--no-pager", "-C", scratch, "rev-parse", "--verify", "--quiet", "refs/harvey/main^{commit}"], env).trim();
     if (!/^[0-9a-f]{40}$/.test(tip)) throw new Error("client-git: the fetch of main left no commit");

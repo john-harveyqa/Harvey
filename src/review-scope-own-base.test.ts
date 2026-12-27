@@ -66,6 +66,11 @@ const head = commitIn(mr, { "MODULES.md": "prose\n" }, "prose");
 const run = (cwd: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(cwd, ENTRY), ...args], { cwd, input: "", encoding: "utf8", env: cleanCiEnv() });
 const gate = (cwd: string, repo: string, sha: string, ...args: string[]) => run(cwd, "gate", "--repo", repo, "--head", sha, "--closes", "none", ...args);
 const UNVERIFIED = "nothing verifies it against GitHub";
+/** How many objects a repository's store holds, loose and packed (an object in two packs counts twice). */
+const objectsIn = (cwd: string): number => {
+  const said = gitIn(cwd, "count-objects", "-v");
+  return ["count", "in-pack"].reduce((sum, key) => sum + Number(new RegExp(`^${key}: (\\d+)$`, "m").exec(said)?.[1]), 0);
+};
 /** Every ref of a repository, and whether a fetch left its FETCH_HEAD: what a gate run must leave as it found it. */
 const refsOf = (cwd: string): string => `${gitIn(cwd, "for-each-ref", "--format=%(refname) %(objectname)")}\nFETCH_HEAD ${existsSync(join(gitIn(cwd, "rev-parse", "--absolute-git-dir"), "FETCH_HEAD"))}`;
 const tier = (cwd: string, repo: string, ...args: string[]) => run(cwd, "--repo", repo, ...args);
@@ -185,23 +190,66 @@ describe("the MR's base is a commit of the main the tool was given (GitLab #2614
   });
 
   it("brings the objects of a --main-sha neither checkout holds from the running checkout's remote", () => {
-    const behind = cloneOf(origin, "objects-tool", true);
+    // Main first gains enough files that git keeps a pack of all of it as a pack (over 100 objects), which is counted.
     const pusher = cloneOf(origin, "objects-pusher");
+    const bulk = commitIn(pusher, Object.fromEntries(Array.from({ length: 150 }, (_, n) => [`notes/n${n}.md`, `note ${n}\n`])), "main gains many files");
+    gitIn(pusher, "push", "-q", "origin", "HEAD:refs/heads/main");
+    const behind = cloneOf(origin, "objects-tool", true);
     const main1 = commitIn(pusher, { "MODULES.md": "main's later prose\n" }, "main moves on again");
     gitIn(pusher, "push", "-q", "origin", "HEAD:refs/heads/main");
     try {
       const work = join(dir, "objects-mr");
-      gitIn(behind, "worktree", "add", "-q", "--detach", work, main0);
+      gitIn(behind, "worktree", "add", "-q", "--detach", work, bulk);
       const workHead = commitIn(work, { "src/zz/probe.ts": SPAWN }, "a spawn on the older main");
       expect(refOf(behind, main1), "the running checkout does not hold the later main").toBeUndefined();
       const before = refsOf(behind);
+      const stored = objectsIn(behind);
       const gated = gate(behind, work, workHead, "--main-sha", main1);
       expect({ status: gated.status, ...answer(gated) }).toMatchObject({ status: 1, tier: "high", missing: AGENTS, ok: false });
       expect(refOf(behind, main1), "the fetch brought the commit").toBe(main1);
       expect(refsOf(behind)).toBe(before);
+      // 394-R2-1: the remote is offered what the running checkout holds, so it sends the one commit, its tree and its
+      // file. Offered nothing, it sent every object of main again (200 here; 135 MB for this repository's own main).
+      expect(objectsIn(behind) - stored, "objects the fetch added to the running checkout's store").toBe(3);
     } finally {
       gitIn(origin, "update-ref", "refs/heads/main", main0);
     }
+  });
+
+  it("fetches for a shallow running checkout too, by taking all of main", () => {
+    // Main needs a history for a depth-1 clone to be shallow: two commits past main0, the clone taken between them.
+    const pusher = cloneOf(origin, "shallow-pusher");
+    const main1 = commitIn(pusher, { "MODULES.md": "prose one\n" }, "main moves on");
+    gitIn(pusher, "push", "-q", "origin", "HEAD:refs/heads/main");
+    try {
+      const shallow = join(dir, "shallow-tool");
+      gitIn(dir, "clone", "-q", "--depth", "1", `file://${origin}`, shallow);
+      symlinkSync(join(ROOT, "node_modules"), join(shallow, "node_modules"));
+      expect(gitIn(shallow, "rev-parse", "--is-shallow-repository")).toBe("true");
+      const main2 = commitIn(pusher, { "MODULES.md": "prose two\n" }, "main moves on again");
+      gitIn(pusher, "push", "-q", "origin", "HEAD:refs/heads/main");
+      const work = join(dir, "shallow-mr");
+      gitIn(shallow, "worktree", "add", "-q", "--detach", work, main1);
+      const workHead = commitIn(work, { "src/zz/probe.ts": SPAWN }, "a spawn on the shallow main");
+      const before = refsOf(shallow);
+      const gated = gate(shallow, work, workHead, "--main-sha", main2);
+      expect({ status: gated.status, ...answer(gated) }).toMatchObject({ status: 1, tier: "high", missing: AGENTS, ok: false });
+      expect({ refs: refsOf(shallow), held: refOf(shallow, main2) }).toEqual({ refs: before, held: main2 });
+    } finally {
+      gitIn(origin, "update-ref", "refs/heads/main", main0);
+    }
+  });
+
+  it("does not fetch when the --repo checkout holds a --main-sha the running checkout lacks", () => {
+    const own = cloneOf(origin, "no-fetch-tool", true);
+    gitIn(own, "remote", "set-url", "origin", join(dir, "no-such-remote.git"));
+    // The MR is rebased on a main only its own clone has seen; a fetch from the running checkout's remote would fail.
+    const far = cloneOf(origin, "far-mr");
+    const main1 = commitIn(far, { "MODULES.md": "prose elsewhere\n" }, "a later main");
+    const farHead = commitIn(far, { "src/zz/probe.ts": SPAWN }, "a spawn on it");
+    const gated = gate(own, far, farHead, "--main-sha", main1);
+    expect({ status: gated.status, ...answer(gated) }).toMatchObject({ status: 1, tier: "high", missing: AGENTS, ok: false });
+    expect(gated.stderr).not.toContain("could not be fetched");
   });
 
   // 394-S1-1: git obeys a section whose remote name is the URL it fetches, and ran its `uploadpack` through a shell.
