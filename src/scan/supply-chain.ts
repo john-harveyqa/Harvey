@@ -693,14 +693,14 @@ function statementWindows(segments: readonly ScriptSegment[]): [number, number][
 function floorSpans(text: string, segments: readonly ScriptSegment[]): [number, number][] {
   const spans: [number, number][] = [];
   for (const [from, to] of statementWindows(segments)) for (const [a, b] of hiddenSpans(text.slice(from, to))) spans.push([from + a, from + b]);
-  return joinedSpans(text, segments, spans);
+  return spans;
 }
 
 // GitLab #3796: the shell deletes a backslash and line break inside a word (`-pab\` and `cd` on the next line is `-pabcd`),
 // so the spans the redactor hides in the text without them are added, placed in the text as it was written.
 const JOIN_ONLY = /^(?:\\\r?\n|\\\r)+$/;
 const ENDS_HIDDEN = /\[REDACTED(?:: \d+-character word)?\]["']*$/;
-function joinedSpans(text: string, segments: readonly ScriptSegment[], spans: [number, number][]): [number, number][] {
+function joinedSpans(text: string, segments: readonly ScriptSegment[], spans: readonly [number, number][]): readonly [number, number][] {
   const joins = segments.filter((s, i) => s.kind === "space" && JOIN_ONLY.test(s.text) && segments[i - 1]?.kind === "word" && segments[i + 1]?.kind === "word");
   if (joins.length === 0) return spans;
   let joined = "";
@@ -721,7 +721,7 @@ function joinedSpans(text: string, segments: readonly ScriptSegment[], spans: [n
       if (hi > lo) added.push([starts[i]![1] + lo - starts[i]![0], starts[i]![1] + hi - starts[i]![0]]);
     }
   }
-  return mergeSpans([...spans, ...added]);
+  return mergeSpans([...spans, ...added].map(([a, b]): [number, number] => [a, b]));
 }
 
 function mergeSpans(spans: [number, number][]): [number, number][] {
@@ -736,7 +736,7 @@ function mergeSpans(spans: [number, number][]): [number, number][] {
 
 // GitLab #3796: where the value the redactor hid from `a` to `b` in the shell word `word` ends. The redactor stops at a quote
 // mark or an escaped character; the shell does not, so the value runs on to the end of the word. Inside a quoted text
-// (`CMD="mysql -pab db"`) it ends at that text's own blank or operator. A value with quote marks of its own (`"`, `'` or `\"`)
+// (`CMD="mysql -pab db"`), one opened before the value, it ends at that text's own blank or operator. A value with quote marks of its own (`"`, `'` or `\"`)
 // ends no earlier than the one that closes them, and there when what follows is the punctuation of a JSON text or a program
 // (`{"pwd":"ab","user":…}`). `close`: the marks that close a text opened before the value, which are kept.
 interface ScriptQuote { mark: string; at: number }
@@ -765,7 +765,7 @@ function valueEnd(word: string, a: number, b: number): { end: number; close: str
     }
     const own = outer.at + 1 === a && /[=:]/.test(word[outer.at - 1] ?? ""); // the value fills the text: `pwd="ab cd"`
     const joined = ch === "\n" && word.slice(i - 2, i) === "\\\r";
-    if (past && nested === undefined && !own && !joined && (isScriptSpace(ch) || isScriptOperator(ch) || ch === "&")) return { end: i, close };
+    if (past && outer.at < a && nested === undefined && !own && !joined && (isScriptSpace(ch) || isScriptOperator(ch) || ch === "&")) return { end: i, close };
     const mark = isScriptQuote(ch) ? ch : escaped && outer.mark === '"' && word[i + 1] === '"' ? '\\"' : "";
     if (mark === "") {
       i += escaped && (outer.mark === '"' || isScriptSpace(word[i + 1] ?? "")) ? 2 : 1;
@@ -790,6 +790,90 @@ function closingQuote(raw: string, open: number): number {
   let k = open + 1;
   while (k < raw.length && raw[k] !== raw[open]) k += raw[open] === '"' && raw[k] === "\\" ? 2 : 1;
   return k;
+}
+
+// `word` with the spans that fall in it hidden, each as far as the redactor hid it.
+function cutSpans(word: string, start: number, spans: readonly [number, number][], from: number): string {
+  let out = "";
+  let pos = 0;
+  const end = start + word.length;
+  for (let i = from; i < spans.length && spans[i]![0] < end; i++) {
+    const [a, b] = spans[i]!;
+    const lo = Math.max(a, start) - start;
+    if (b <= start || b <= a || lo < pos) continue;
+    out += word.slice(pos, lo) + SCRIPT_MASK;
+    pos = Math.min(b, end) - start;
+  }
+  return out + word.slice(pos);
+}
+
+// The first reading of a word: the stretches the redactor hides and no more. An address is judged up to its query, by itself.
+function markWord(word: string, start: number, spans: readonly [number, number][], from: number): string {
+  if (isScriptQuote(word[0]!)) return word;
+  if (!word.includes("://")) return cutSpans(word, start, spans, from);
+  const core = word.search(/[?#]/);
+  const head = core < 0 ? word : word.slice(0, core);
+  return cutSpans(head, 0, hiddenSpans(head), 0) + (core < 0 ? "" : word.slice(core));
+}
+
+// The pieces of a word a reading prints between its marks. A quote mark after a mark is a piece of its own: a reading keeps
+// the marks that close an earlier text without the text between them. `gap`: how much is hidden before the piece, at least.
+function printedPieces(printed: string): { text: string; gap: 0 | 1 }[] {
+  return printed.split(SCRIPT_MASK).flatMap((piece, i) => {
+    if (i === 0) return [{ text: piece, gap: 0 as const }];
+    const marks = /^(?:\\?["'])*/.exec(piece)![0].match(/\\?["']/g) ?? [];
+    return [...marks, piece.slice(marks.join("").length)].map((text, k) => ({ text, gap: k === 0 ? 1 as const : 0 as const }));
+  });
+}
+
+// Where those pieces stand in the word: the first at its start, the last at its end if it ends the word, the others in order.
+// Undefined when they do not all fit.
+function placedPieces(word: string, printed: string): [number, number][] | undefined {
+  const pieces = printedPieces(printed);
+  const placed: [number, number][] = [];
+  let from = 0;
+  for (const [i, { text, gap }] of pieces.entries()) {
+    const end = word.length - text.length;
+    const atEnd = i === pieces.length - 1 && end >= from + gap && word.endsWith(text);
+    const at = i === 0 ? 0 : atEnd ? end : word.indexOf(text, from + gap);
+    if (at < 0 || !word.startsWith(text, at)) return undefined;
+    placed.push([at, at + text.length]);
+    from = at + text.length;
+  }
+  return placed;
+}
+
+// Whether every piece `printed` shows stands, in order, in the pieces `other` shows.
+function showsNoMore(printed: string, other: string): boolean {
+  let at = 0;
+  for (const { text } of printedPieces(printed)) {
+    const found = other.indexOf(text, at);
+    if (found < 0) return false;
+    at = found + text.length;
+  }
+  return true;
+}
+
+// GitLab #3796: `word` with what either of its two readings hides hidden, so the second reading never prints what the first
+// one hides: a stretch prints where it lies in a piece that both show, and nowhere else. When the pieces of a reading do not
+// fit in the word, the whole word is hidden.
+function hiddenByEither(word: string, first: string, second: string): string {
+  if (first === second || showsNoMore(second, first)) return second;
+  const [a, b] = [placedPieces(word, first), placedPieces(word, second)];
+  if (a === undefined || b === undefined) return SCRIPT_MASK;
+  let out = "";
+  let pos = 0;
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    const lo = Math.max(a[i]![0], b[j]![0]);
+    const hi = Math.min(a[i]![1], b[j]![1]);
+    if (hi > lo) {
+      out += (lo > pos ? SCRIPT_MASK : "") + word.slice(lo, hi);
+      pos = hi;
+    }
+    if (a[i]![1] < b[j]![1]) i++;
+    else j++;
+  }
+  return out + (pos < word.length ? SCRIPT_MASK : "");
 }
 
 // `word` with the spans that fall in it hidden, each to the end of its value. In a word that holds an address, the address is
@@ -890,7 +974,7 @@ function unquoteWord(raw: string): { open: string; inner: string; close: string 
 }
 
 // A word with quoted stretches inside it: each quoted stretch is read again as a script, the rest as plain text.
-function maskPieces(raw: string, depth: number): string {
+function maskPieces(raw: string, depth: number, tails: boolean): string {
   let out = "";
   let plain = "";
   let i = 0;
@@ -910,7 +994,7 @@ function maskPieces(raw: string, depth: number): string {
     flush();
     const closed = k < raw.length;
     const inner = raw.slice(i + 1, Math.min(k, raw.length));
-    out += `${ch}${depth >= SCRIPT_DEPTH_MAX ? SCRIPT_MASK : maskScript(inner, depth + 1)}${closed ? ch : ""}`;
+    out += `${ch}${depth >= SCRIPT_DEPTH_MAX ? SCRIPT_MASK : maskScript(inner, depth + 1, tails)}${closed ? ch : ""}`;
     i = k + 1;
   }
   flush();
@@ -924,7 +1008,7 @@ function trailingKey(text: string): string {
   return text.slice(at);
 }
 
-function maskWord(raw: string, mode: ScriptMode, depth: number): [string, ScriptMode] {
+function maskWord(raw: string, mode: ScriptMode, depth: number, tails: boolean): [string, ScriptMode] {
   if (raw === "\\") return [raw, mode];
   if (raw.length > SCRIPT_WORD_MAX) return [`[REDACTED: ${raw.length}-character word]`, undefined];
   const { open, inner, close } = unquoteWord(raw);
@@ -944,7 +1028,7 @@ function maskWord(raw: string, mode: ScriptMode, depth: number): [string, Script
     const masked = attached[1] === "-H" || attached[1] === "--header=" ? maskHeader(value.inner) : maskUserPass(value.inner);
     return [wrap(`${attached[1]}${value.open}${masked}${value.close}`), undefined];
   }
-  if (open !== "") return [depth >= SCRIPT_DEPTH_MAX ? wrap(SCRIPT_MASK) : wrap(maskScript(inner, depth + 1)), undefined];
+  if (open !== "") return [depth >= SCRIPT_DEPTH_MAX ? wrap(SCRIPT_MASK) : wrap(maskScript(inner, depth + 1, tails)), undefined];
   const named = plainKey(inner);
   if (named.endsWith(":") && isCredentialKey(trailingKey(named.slice(0, -1)))) return [raw, "colon"];
   const eq = inner.indexOf("=");
@@ -960,7 +1044,7 @@ function maskWord(raw: string, mode: ScriptMode, depth: number): [string, Script
     const colon = key.indexOf(":");
     if (colon > 0 && colon <= SCRIPT_KEY_MAX && !key.includes("//") && isCredentialKey(key.slice(0, colon))) return [`${inner.slice(0, inner.indexOf(":") + 1)}${hideValue(inner.slice(inner.indexOf(":") + 1))}`, undefined];
   }
-  return [/["']/.test(inner) ? maskPieces(inner, depth) : inner.replace(URL_SPAN, maskUrl), undefined];
+  return [/["']/.test(inner) ? maskPieces(inner, depth, tails) : inner.replace(URL_SPAN, maskUrl), undefined];
 }
 
 // The spans the shared redactor hides over a whole text, placed only where every piece between its markers is found
@@ -1103,14 +1187,25 @@ const isPathOrFlag = (word: string): boolean => {
   return !/[:=]$/.test(plain) && (/^[-.~]|^\/(?!\/)/.test(plain) || (plain.includes("/") && !plain.includes(":")));
 };
 
-function maskScript(source: string, depth: number): string {
+interface ScriptWord { printed: string; next: ScriptMode }
+
+// GitLab #3796: a script is read twice. The first reading hides what the shared redactor and the rules below hide; the second
+// (`tails`) also hides the rest of a value the redactor marked a part of, and prints nothing the first one hides.
+function maskScript(source: string, depth: number, tails = true): string {
   const text = maskBlocks(source);
   const segments = shellSegments(text);
   const spans = floorSpans(text, segments);
-  const { bodies, ends } = heredocs(text);
   const commandLines = depth === 0 && !source.includes("<<");
+  const first = readWords(text, segments, spans, commandLines, depth);
+  const words = tails ? readWords(text, segments, joinedSpans(text, segments, spans), commandLines, depth, first) : first;
+  return segments.map((segment, i) => words[i]?.printed ?? segment.text).join("");
+}
+
+// The words of a script as printed, by segment. `earlier`: the first reading's, when this is the second.
+function readWords(text: string, segments: readonly ScriptSegment[], spans: readonly [number, number][], commandLines: boolean, depth: number, earlier?: readonly (ScriptWord | undefined)[]): (ScriptWord | undefined)[] {
+  const { bodies, ends } = heredocs(text);
+  const words: (ScriptWord | undefined)[] = [];
   let first = 0;
-  let out = "";
   let mode: ScriptMode;
   let modeWord = "";
   let hidden = false; // whether the word before ends in a hidden value
@@ -1122,7 +1217,6 @@ function maskScript(source: string, depth: number): string {
   const lineBreak = (s: ScriptSegment | undefined): boolean => s === undefined || (s.kind === "space" && /[\n\r]/.test(s.text.replace(/\\\r?\n|\\\r/g, "")));
   for (const [index, segment] of segments.entries()) {
     if (segment.kind !== "word") {
-      out += segment.text;
       // A line break (not an escaped one) ends the statement: a credential word at the end of a line masks the first word
       // of the next line only when that word is the value (below), never the first word of a command.
       if (segment.kind === "op") lineMode = undefined;
@@ -1156,17 +1250,22 @@ function maskScript(source: string, depth: number): string {
     let word = segment.text;
     if (word.length <= SCRIPT_WORD_MAX && !PURE_REFERENCE.test(word)) {
       while (first < spans.length && spans[first]![1] <= segment.start) first++;
-      word = applySpans(word, segment.start, spans, first);
+      word = (earlier === undefined ? markWord : applySpans)(word, segment.start, spans, first);
     }
-    const before = segments[index - 1];
-    // GitLab #3796: a word joined to a hidden value by a backslash and line break is the rest of that value.
-    const [printed, next]: [string, ScriptMode] = hidden && before !== undefined && JOIN_ONLY.test(before.text) ? [SCRIPT_MASK, undefined] : maskWord(word, mode, depth);
+    // GitLab #3796: a word joined to a hidden value by a backslash and line break is the rest of that value. The word after is
+    // read by either reading's key: hiding a tail can hide the key that stands in it (`-p"ab",--token cd`).
+    const rest = earlier !== undefined && hidden && JOIN_ONLY.test(segments[index - 1]?.text ?? "");
+    let [printed, next]: [string, ScriptMode] = rest ? [SCRIPT_MASK, undefined] : maskWord(word, mode, depth, earlier !== undefined);
+    if (earlier !== undefined) {
+      printed = hiddenByEither(segment.text, earlier[index]!.printed, printed);
+      next ??= earlier[index]!.next;
+    }
     hidden = ENDS_HIDDEN.test(printed);
-    out += printed;
+    words[index] = { printed, next };
     mode = next;
     modeWord = segment.text;
   }
-  return out;
+  return words;
 }
 
 function cutAtWord(command: string): string {

@@ -66,10 +66,61 @@ describe("an install-script row hides the rest of a value the shared redactor ma
     expect(printed(`echo "$(curl https://bob:${A}"${Z}"@h.invalid/r) y"`)).not.toMatch(new RegExp(`${A}|${Z}`));
   });
 
+  // Review round 1 of PR 418: rows that printed what the row's own reading already hid, and the tail of a quoted part.
+  const W = ["Cedar", "moon4"].join("");
+  const hiddenIn = (script: string, parts: string[]): void => {
+    for (const [place, text] of Object.entries(delivered(row(script)))) for (const part of parts) expect.soft(text, `${place}: ${script}`).not.toContain(part);
+  };
+
+  it.each([";", " ; ", "&&", " && "])("two credentials in one quoted command, joined by %j", (operator) => {
+    for (const shell of ["sh -c ", "CMD="]) for (const own of ["'", '\\"']) for (const after of ["", " && done"]) {
+      hiddenIn(`${shell}"mysql -p${own}${A}${own}${operator}tool --password="${Z}""${after}`, [A, Z]);
+      hiddenIn(`${shell}"mysql -p${own}${A}${own} db${operator}tool --password "${Z}""${after}`, [A, Z]);
+    }
+    expect(printed(`sh -c "mysql -p'${A}'${operator}tool --password="${Z}"" && done`)).toBe(`sh -c "mysql -p'${H}'${operator}tool --password=${H} && done`);
+  });
+
+  it.each([" ", "(", ")", ";", "|", "&", "\n  "])("a value with a backslash and a quote mark in a quoted assignment, then %j", (stop) => {
+    for (const key of ["tool --token ", "tool --secret ", "tool password=", "export API_KEY="]) {
+      hiddenIn(`CMD="${key}${A}\\'${Z}${stop}${W}" run`, [A, Z, W]);
+      expect.soft(printed(`CMD="${key}${A}\\'${Z}${stop}${W}" run`)).toBe(`CMD="${key}${H}" run`);
+    }
+  });
+
+  it("a header in a here-string, its value split by a line break", () => {
+    for (const scheme of ["Bearer", "Basic"]) for (const lineBreak of ["\\\n", "\\\r\n"]) {
+      hiddenIn(`cat <<< "curl -H 'Authorization: ${scheme} $"${A}${lineBreak}${Z}"' h"`, [A, Z]);
+      hiddenIn(`cat <<< 'curl -H "Authorization: ${scheme} $"${A}${lineBreak}${Z}"" h'`, [A, Z]);
+    }
+  });
+
+  it.each([",", ":", "\\n"])("the next value, whose key follows a hidden value and %j", (joiner) => {
+    for (const quote of ['"', "'"]) for (const flag of ["--token", "--password"]) for (const value of ["zebra", Z]) {
+      hiddenIn(`mysql -p${quote}${A}${quote}${joiner}${flag} ${value} go`, [A, value]);
+      expect.soft(printed(`mysql -p${quote}${A}${quote}${joiner}${flag} ${value} go`)).toBe(`mysql -p${quote}${H}${quote} ${H} go`);
+    }
+  });
+
+  it.each(["password:", "token:", "--password"])("the next value, whose key %j follows a hidden value and a line break", (key) => {
+    for (const lead of ["mysql -p", "tool pwd="]) for (const lineBreak of ["\\\n", "\\\r\n"]) {
+      hiddenIn(`${lead}${A}${lineBreak}${key} zebra go`, [A, "zebra"]);
+      expect.soft(printed(`${lead}${A}${lineBreak}${key} zebra go`)).toBe(`${lead}${H}${lineBreak}${H} ${H} go`);
+    }
+  });
+
+  it.each([" ", ";", "|", "&", "(", ")", "<", ">"])("the rest of a joined quoted part that holds %j", (stop) => {
+    for (const key of KEYS) for (const [open, close] of [['"', '"'], ["'", "'"], ["$'", "'"]]) {
+      hiddenIn(`${key}${A}${open}x${stop}${Z}${close} go`, [A, Z]);
+      expect.soft(printed(`${key}${A}${open}x${stop}${Z}${close} go`)).toBe(`${key}${H} ${key.endsWith("--password:") ? H : "go"}`); // main hides the word after that key too
+    }
+    hiddenIn(`sh -c "mysql -p${A}'x${stop}${Z}' db" && done`, [A, Z]);
+    expect(printed(`sh -c "mysql -p${A}'x${stop}${Z}' db" && done`)).toBe(`sh -c "mysql -p${H} db" && done`);
+  });
+
   it("prints ordinary scripts, and what follows a value in a JSON text or a program, as before", () => {
     for (const script of [
       "docker run -p 8080:80 x", 'docker run -p "8080:80" x', "mkdir -p a/b && tsc -p tsconfig.json", 'mkdir -p "dist/a b"', "cp -p 'a.txt' b", "tool -p '1 + 1'",
-      "tool -p \"f('./a.json').version\"", 'PWD="$PWD" node a', 'cd "$PWD/x"', "tool config set '//h.invalid/:_authToken' '${NPM_TOKEN}'", "tool a \\\n  --flag b",
+      "tool -p \"f('./a.json').version\"", 'sh -c "tool a && tool --flag \'b c\'; tool d" && done', "CMD=\"tool a | tool b & tool (c)\" run", 'PWD="$PWD" node a', 'cd "$PWD/x"', "tool config set '//h.invalid/:_authToken' '${NPM_TOKEN}'", "tool a \\\n  --flag b",
     ]) expect.soft(printed(script)).toBe(script);
     expect(printed(`curl -d '{"pwd":"${A}","user":"bob"}' h`)).toBe(`curl -d '{"pwd":"${H}","user":"bob"}' h`);
     expect(printed(`node -e "f({pwd:'${A}',user:'bob'})"`)).toBe(`node -e "f({pwd:'${H}',user:'bob'})"`);
