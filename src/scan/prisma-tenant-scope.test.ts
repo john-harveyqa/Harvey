@@ -741,7 +741,6 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "an optional id in a relation filter": [`const m = await ctx.prisma.project.findFirst({ where: { id: input.projectId, members: { some: { userId: ctx.session?.user?.id } } } });`],
       "a user id that may be absent": [find(`{ where: { ${KEY}, userId: ctx.userId } }`)],
       "an optional id behind a throw for less": [`if (!ctx.session) ${T3}; ${OPTIONAL}`],
-      "an optional id before the throw": [`${OPTIONAL} if (!ctx.session?.user) ${T3};`],
       "an optional id behind a throw a flag skips": [`if (!ctx.session?.user && input.strict) ${T3}; ${OPTIONAL}`],
       "an optional id behind a return": [`if (!ctx.session?.user) { if (input.open) return next(); ${T3}; } ${OPTIONAL}`],
       // 374-S3-3
@@ -800,12 +799,216 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "an optional id behind a throw for no session": [`if (!ctx.session?.user) ${T3}; ${OPTIONAL}`],
       "an optional id behind a throw for no session or user": [`if (!ctx.session || !ctx.session.user) { log(1); ${T3}; } ${OPTIONAL}`],
       "an optional id behind a throw for no id, through a const": [`const userId = ctx.session?.user?.id; if (userId == null) ${T3}; ${find(`{ where: { ${KEY}, userId } }`)}`],
+      // GitLab #3754: the throw refuses a signed-out caller wherever it stands before next.
+      "an optional id before the throw": [`${OPTIONAL} if (!ctx.session?.user) ${T3};`],
       "a user id behind a throw for none": [`if (!ctx.userId) ${T3}; ${find(`{ where: { ${KEY}, userId: ctx.userId } }`)}`],
       "an optional id in Drizzle's eq": [`const [m] = await db.select().from(member).where(and(eq(member.projectId, input.projectId), eq(member.userId, ctx.session?.user?.id)));`],
       "the session's optional list": ["", "ctx.session?.user?.projectIds.includes(input.projectId)"],
       "next through a const": ["const proceed = next;", MEMBER, P3, "return proceed({ ctx: { ...ctx, member: 1 } });"],
     });
     both({}, Object.fromEntries(Object.entries(clears).map(([name, files]) => [name, { ...files, "src/server/trpc.ts": `${DRIZZLE}${files["src/server/trpc.ts"]}` }])));
+  });
+
+  // GitLab #3754: Prisma drops a filter whose value is undefined, so a lookup by an id read through `?.` finds any
+  // member of the project when nobody is signed in. Each row is also run: as a member, as a non-member and signed
+  // out, against a client that treats a filter as Prisma does (MEASURED on Prisma 7.10.1: undefined,
+  // `{ equals: undefined }` and `{ in: undefined }` filter nothing; null, `[undefined]` and a unique key with a
+  // part undefined throw).
+  it("credits a lookup by an optionally chained caller id only when a signed-out caller is refused (GitLab #3754)", async () => {
+    type Row = Record<string, unknown>;
+    const MEMBERS: Row[] = [{ projectId: "p1", userId: "in", email: "in@x", role: "member" }, { projectId: "p2", userId: "out", email: "out@x", role: "member" }];
+    const holds = (value: unknown, x: unknown): boolean => {
+      if (value === null) throw new Error("must not be null");
+      if (typeof value !== "object") return value === undefined || value === x;
+      const { equals, in: list, contains } = value as { equals?: unknown; in?: unknown[]; contains?: string };
+      if (list?.includes(undefined)) throw new Error("undefined in a list");
+      return holds(equals ?? undefined, x) && (list === undefined || list.includes(x)) && (contains === undefined || String(x).includes(contains));
+    };
+    const matches = (where: Row, row: Row): boolean => Object.entries(where).every(([name, v]) => {
+      if (name === "AND") return (v as Row[]).every((w) => matches(w, row));
+      if (name === "OR") return (v as Row[]).some((w) => matches(w, row));
+      if (name === "user") return holds((v as Row).id, row.userId);
+      if (name === "members") return MEMBERS.some((m) => m.projectId === row.id && matches((v as { some: Row }).some, m));
+      if (name !== "projectId_userId") return holds(v, row[name]);
+      if (Object.values(v as Row).some((x) => x == null)) throw new Error("a part of the unique key is missing");
+      return matches(v as Row, row);
+    });
+    const table = (rows: Row[]) => {
+      const found = async ({ where }: { where: Row }) => rows.filter((r) => matches(where, r));
+      const first = async (args: { where: Row }) => (await found(args))[0] ?? null;
+      return { findFirst: first, findUnique: first, findMany: found, count: async (args: { where: Row }) => (await found(args)).length };
+    };
+    const prisma = { member: table(MEMBERS), project: table([{ id: "p1" }, { id: "p2" }]) };
+    const names = {
+      prisma,
+      member: { projectId: "projectId", userId: "userId" },
+      db: { query: { member: { findFirst: async ({ where }: { where: (r: Row) => boolean }) => MEMBERS.find(where) } } },
+      eq: (column: string, v: unknown) => (r: Row) => r[column] === v,
+      and: (...all: ((r: Row) => boolean)[]) => (r: Row) => all.every((f) => f(r)),
+    };
+    // Whether a caller of any of `sessions` reaches `next`.
+    const reaches = async (mw: string, helpers: string, sessions: unknown[]): Promise<boolean> => {
+      const run = new Function(...Object.keys(names), `${helpers}; return (${mw});`)(...Object.values(names)) as (opts: unknown) => Promise<unknown>;
+      let ran = false;
+      for (const session of sessions) {
+        const user = (session as { user?: unknown } | undefined)?.user;
+        await run({ ctx: { prisma, session, user }, input: { projectId: "p1" }, next: async () => { ran = true; } }).catch(() => undefined);
+      }
+      return ran;
+    };
+    const who = (id: string) => [{ user: { id, email: `${id}@x`, projectIds: id === "in" ? ["p1"] : ["p2"] } }];
+    const ID = "ctx.session?.user?.id";
+    const KEY = "projectId: input.projectId";
+    const by = (v: string) => `const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, userId: ${v} } });`;
+    const guarded = (condition: string) => `if (${condition}) ${T3}; ${by(ID)}`;
+    // One helper that takes the id, one that takes the session.
+    const helper = (guard: string, read = "return prisma.member.findFirst({ where: { projectId, userId } });") => `async function isMember(userId, projectId) { ${guard} ${read} }`;
+    const ofSession = (guard: string, v = "session?.user?.id") => `async function isMember(session, projectId) { ${guard} return prisma.member.findFirst({ where: { projectId, userId: ${v} } }); }`;
+    const CALL = `const m = await isMember(${ID}, input.projectId);`;
+    const CALL_SESSION = "const m = await isMember(ctx.session, input.projectId);";
+    // 401-R1-1: the same lookup reads the caller a second time, where that does not limit the rows it finds.
+    const lookup = (more: string, options = "") => `await ctx.prisma.member.findFirst({ where: { ${KEY}, userId: ${ID}${more} }${options} })`;
+    const mine = `await ctx.prisma.member.findFirst({ where: { userId: ${ID} } })`;
+    const OTHER = "!m || m.projectId !== input.projectId";
+    const twice: Record<string, [lookup: string, condition?: string]> = {
+      "the caller again in select": [lookup("", ", select: { id: true, role: ctx.session?.user ? true : false }")],
+      "the caller again in orderBy": [lookup("", ', orderBy: { createdAt: ctx.session?.user ? "asc" : "desc" }')],
+      "the caller again in include": [lookup("", ", include: { user: ctx.session?.user?.isAdmin === true }")],
+      "the caller again in take": [lookup("", ", take: ctx.session?.user?.pageSize ?? 1")],
+      "the caller again in a text filter with an empty default": [lookup(', email: { contains: ctx.session?.user?.email ?? "" }')],
+      "a condition on the session around the lookup": [`ctx.session ? ${mine} : null`, OTHER],
+      "a list of roles chosen by the caller's flag": [lookup(', role: { in: ctx.session?.user?.isAdmin ? ["admin", "member"] : ["member"] }')],
+      "a role spread in by the caller's flag": [lookup(', ...(ctx.session?.user?.isAdmin ? {} : { role: "member" })')],
+      "a role chosen by the caller's flag, in an alternative": [`await ctx.prisma.member.findFirst({ where: { ${KEY}, OR: [{ userId: ctx.session?.user?.id ?? "" }, { role: ctx.session?.user?.isAdmin ? "admin" : "member", userId: ${ID} }] } })`],
+    };
+    const relation = (name: string, init: string, of: string, model = "member") => `const ${name} = ${init}; const m = await ctx.prisma.${model}.findFirst({ where: { ${of} } });`;
+    const reports: Record<string, [pre: string, condition?: string, helpers?: string]> = {
+      ...Object.fromEntries(Object.entries(twice).map(([name, [find, condition]]) => [name, [`const m = ${find};`, condition]])),
+      "a condition for no user around the lookup": [`const m = !ctx.session?.user ? ${mine} : await ctx.prisma.member.findFirst({ where: { ${KEY}, userId: ctx.session.user.id } });`, OTHER],
+      "no session or the lookup": [`const m = !ctx.session || (${mine});`, OTHER],
+      "a helper's row compared with the key": [`const m = await isMember(${ID}, input.projectId);`, OTHER, helper("")],
+      "the session in front of the lookup": [`const m = ctx.session && (${mine});`, OTHER],
+      "the caller in a log call before the lookup": [`globalThis.String(ctx.session?.user?.id); ${by(ID)}`],
+      "the caller in the handler of a failed lookup": [`const m = ${lookup("")}.catch(() => { globalThis.String(ctx.session?.user); return null; });`],
+      // 401-S1-1: a const named as the filter's own field.
+      "a const named user in the user relation": [relation("user", "ctx.session?.user", `${KEY}, user: { id: user?.id }`)],
+      "a const named id beside the filter's id": [relation("id", ID, "id: input.projectId, members: { some: { userId: id } }", "project")],
+      "a user taken out of the context, in the user relation": [`const { user } = ctx; const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, user: { id: user?.id } } });`],
+      "a const named userId, in shorthand": [relation("userId", ID, `${KEY}, userId`)],
+      "behind an else if for another value": [`if (!input.projectId) ${T3}; else if (!ctx.session) ${T3}; ${by(ID)}`],
+      "behind an else if after a branch that goes on": [`if (input.projectId) { globalThis.String(input); } else if (!ctx.session?.user) ${T3}; ${by(ID)}`],
+      "the session's id": [by(ID)],
+      "ctx.user's id": [by("ctx.user?.id")],
+      "one optional step": [by("ctx.session?.user.id")],
+      "in the condition itself": ["", `!(await ctx.prisma.member.findFirst({ where: { ${KEY}, userId: ${ID} } }))`],
+      "through a const": [`const userId = ${ID}; const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, userId } });`],
+      "of a const user": [`const user = ctx.session?.user; ${by("user?.id")}`],
+      "of a user taken out of an empty default": [`const { user } = ctx.session ?? {}; ${by("user?.id")}`],
+      "an id taken out of an empty default": [`const { id } = ctx.session?.user ?? {}; ${by("id")}`],
+      "through a const filter": [`const where = { ${KEY}, userId: ${ID} }; const m = await ctx.prisma.member.findFirst({ where });`],
+      "through a spread filter": [`const mine = { userId: ${ID} }; const m = await ctx.prisma.member.findFirst({ where: { ...mine, ${KEY} } });`],
+      "in a count": [`const m = await ctx.prisma.member.count({ where: { ${KEY}, userId: ${ID} } });`],
+      "in a count compared with 0": [`const m = await ctx.prisma.member.count({ where: { ${KEY}, userId: ${ID} } });`, "m === 0"],
+      "in a relation filter": [`const m = await ctx.prisma.project.findFirst({ where: { id: input.projectId, members: { some: { userId: ${ID} } } } });`],
+      "in an AND": [`const m = await ctx.prisma.member.findFirst({ where: { AND: [{ ${KEY} }, { userId: ${ID} }] } });`],
+      "in an equals": [by(`{ equals: ${ID} }`)],
+      "in a list of memberships": [`const all = await ctx.prisma.member.findMany({ where: { userId: ${ID} } });`, "!all.some((x) => x.projectId === input.projectId)"],
+      "with a promise step": [`const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, userId: ${ID} } }).catch(() => null);`],
+      "trimmed": [by(`${ID}.trim()`)],
+      "a string key": [by('ctx.session?.["user"]?.id')],
+      "undefined as a fallback": [by(`${ID} ?? undefined`)],
+      "a choice of undefined": [by("ctx.session?.user ? ctx.session.user.id : undefined")],
+      "an && with the session": [by("ctx.session?.user && ctx.session.user.id")],
+      // A guard that says too little.
+      "behind a throw for no session only": [guarded("!ctx.session")],
+      "behind a throw for a null user": [guarded("ctx.session?.user === null")],
+      "behind a throw for an undefined user": [guarded("ctx.session?.user === undefined")],
+      "behind a throw for a null email": [guarded("ctx.session?.user?.email === null")],
+      'behind a typeof that a null user passes': [guarded('typeof ctx.session?.user === "undefined"')],
+      "behind a throw a flag skips": [guarded("!ctx.session?.user && input.strict")],
+      "behind a throw for another value": [guarded("!input.projectId")],
+      "behind a throw that is caught": [`try { if (!ctx.session?.user) ${T3}; } catch {} ${by(ID)}`],
+      "behind a check that only logs": [`if (!ctx.session?.user) globalThis.String(input); ${by(ID)}`],
+      "handed to a helper": [CALL, "!m", helper("")],
+      "handed to a helper in an object": [`const m = await isMember({ userId: ${ID}, projectId: input.projectId });`, "!m", "async function isMember({ userId, projectId }) { return prisma.member.findFirst({ where: { projectId, userId } }); }"],
+      "handed to a helper that lists memberships": [CALL, "!m", helper("", "const rows = await prisma.member.findMany({ where: { userId } }); return rows.some((r) => r.projectId === projectId);")],
+      "the session handed to a helper": [CALL_SESSION, "!m", ofSession("")],
+      "the session handed to a helper that refuses for less": [CALL_SESSION, "!m", ofSession("if (!session) return false;")],
+    };
+    const clears: Record<string, [pre: string, condition?: string, helpers?: string]> = {
+      ...Object.fromEntries(Object.entries(twice).map(([name, [find, condition]]) => [`${name}, behind a throw for no user`, [`if (!ctx.session?.user) ${T3}; const m = ${find};`, condition]])),
+      "a condition for the user around the lookup": [`const m = ctx.session?.user ? ${mine} : null;`, OTHER],
+      "a const named user in the user relation, behind a throw": [`const user = ctx.session?.user; if (!user) ${T3}; const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, user: { id: user?.id } } });`],
+      "a const named id beside the filter's id, behind a throw": [`const id = ${ID}; if (!id) ${T3}; const m = await ctx.prisma.project.findFirst({ where: { id: input.projectId, members: { some: { userId: id } } } });`],
+      "a const named userId in shorthand, behind a throw": [`const userId = ${ID}; if (!userId) ${T3}; const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, userId } });`],
+      "the caller in one of two alternatives": [`const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, OR: [{ userId: ctx.session.user.id }, { email: ctx.session.user.email }] } });`],
+      "behind an else if for no user": [`if (!input.projectId) ${T3}; else if (!ctx.session?.user) ${T3}; ${by(ID)}`],
+      "behind the last of three": [`if (!input.projectId) ${T3}; else if (!ctx.session) ${T3}; else if (!ctx.session.user) ${T3}; ${by(ID)}`],
+      "behind a throw for no user": [guarded("!ctx.session?.user")],
+      "behind a throw for no session or user": [guarded("!ctx.session || !ctx.session.user")],
+      "behind a throw for no id": [guarded(`!${ID}`)],
+      "behind a throw for another member of the user": [guarded("!ctx.session?.user?.email")],
+      "behind == null": [guarded("ctx.session?.user == null")],
+      "behind null ==": [guarded("null == ctx.session?.user")],
+      "behind === null and === undefined": [guarded("ctx.session?.user === null || ctx.session?.user === undefined")],
+      "behind an undefined id": [guarded(`${ID} === undefined`)],
+      "behind an undefined id, the literal first": [guarded(`undefined === ${ID}`)],
+      "behind a typeof of the id": [guarded(`typeof ${ID} !== "string"`)],
+      "behind a typeof undefined of the id": [guarded(`typeof ${ID} === "undefined"`)],
+      "behind !Boolean()": [guarded("!Boolean(ctx.session?.user)")],
+      "behind !! === false": [guarded("!!ctx.session?.user === false")],
+      "behind a negated &&": [guarded("!(ctx.session && ctx.session.user)")],
+      "behind a throw in an else": [`if (ctx.session?.user) { globalThis.String(input); } else { ${T3}; } ${by(ID)}`],
+      "behind a throw in an else, != null": [`if (ctx.session?.user != null) { globalThis.String(input); } else ${T3}; ${by(ID)}`],
+      "behind a throw for no const": [`const user = ctx.session?.user; if (!user) ${T3}; ${by("user?.id")}`],
+      "before the throw for no user": [`${by(ID)} if (!ctx.session?.user) ${T3};`],
+      "in one condition with the check for no user": [by(ID), "!ctx.session?.user || !m"],
+      "in one condition, the lookup first": [by(ID), "!m || !ctx.session?.user"],
+      "in a branch for signed-in callers": [`const m = ${ID} ? await ctx.prisma.member.findFirst({ where: { ${KEY}, userId: ${ID} } }) : null;`],
+      "after && with the id": [`const m = ${ID} && (await ctx.prisma.member.findFirst({ where: { ${KEY}, userId: ${ID} } }));`],
+      "an id with no optional step": [by("ctx.session.user.id")],
+      "a user read with no optional step": [`const user = ctx.session?.user; ${by("user.id")}`],
+      "an empty string as a fallback": [by(`${ID} ?? ""`)],
+      "a part of a unique key": [`const m = await ctx.prisma.member.findUnique({ where: { projectId_userId: { ${KEY}, userId: ${ID} } } });`],
+      "in a list of one": [by(`{ in: [${ID}] }`)],
+      "in Drizzle's eq": [`const m = await db.query.member.findFirst({ where: and(eq(member.projectId, input.projectId), eq(member.userId, ${ID})) });`],
+      "the session's optional list": ["", "!ctx.session?.user?.projectIds.includes(input.projectId)"],
+      "handed to a helper that refuses without it": [CALL, "!m", helper("if (!userId) return false;")],
+      "handed to a helper that throws without it": [CALL, "!m", helper("if (userId == null) throw new Error();")],
+      "handed to a helper that reads by a unique key": [CALL, "!m", helper("", "return prisma.member.findUnique({ where: { projectId_userId: { projectId, userId } } });")],
+      "handed to a helper behind a throw": [`if (!ctx.session?.user) ${T3}; ${CALL}`, "!m", helper("")],
+      "the session handed to a helper that refuses without a user": [CALL_SESSION, "!m", ofSession("if (!session?.user) return false;")],
+      "the session handed to a helper behind a throw": [`if (!ctx.session?.user) ${T3}; ${CALL_SESSION}`, "!m", ofSession("")],
+      "the session handed to a helper that reads it plainly": [CALL_SESSION, "!m", ofSession("", "session.user.id")],
+    };
+    for (const [rows, passes] of [[reports, true], [clears, false]] as const) for (const [name, [pre, condition = "!m", helpers = ""]] of Object.entries(rows)) {
+      const mw = deny(condition, pre);
+      const files = gate(mw, helpers);
+      if (passes) expect.soft(unverified(files), `reports: ${name}`).toBe(1);
+      else expect.soft(scan(files), `clears: ${name}`).toBe(0);
+      expect.soft(await reaches(mw, helpers, [undefined, null, {}, { user: null }]), `signed out: ${name}`).toBe(passes);
+      expect.soft(await reaches(mw, helpers, who("in")), `a member: ${name}`).toBe(true);
+      expect.soft(await reaches(mw, helpers, who("out")), `a non-member: ${name}`).toBe(false);
+    }
+  });
+
+  // What every value costs: the guards before it are read once. MEASURED before: 2,000 guards and 2,000 values in
+  // one inner block took 10.8 seconds, and 2,000 lookups joined by || in one condition 3 seconds.
+  it("reads the guards of a block once for all the values behind them (GitLab #3754)", () => {
+    const inBlock = (n: number) => {
+      const guards = Array.from({ length: n }, () => `if (!ctx.q) ${T3};`).join(" ");
+      const values = Array.from({ length: n }, () => "{ userId: ctx.session?.user?.id }").join();
+      return `{ ${guards} const m = await ctx.prisma.member.findFirst({ where: { projectId: input.projectId, AND: [${values}] } }); if (!m) ${T3}; }`;
+    };
+    const joined = (n: number) => `if (${Array.from({ length: n }, () => "!(await ctx.prisma.member.findFirst({ where: { projectId: input.projectId, userId: ctx.session?.user?.id } }))").join(" || ")}) ${T3};`;
+    const steps = (n: number, body: (n: number) => string): number => {
+      const counters = { steps: 0, parses: {} as Record<string, number> };
+      const files = gate(`${P3} ${body(n)} ${E3}`);
+      detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text })), { counters });
+      return counters.steps;
+    };
+    expect(steps(400, inBlock)).toBeLessThan(steps(100, inBlock) * 5);
+    expect(steps(400, joined)).toBeLessThan(10_000); // 48,167 when each lookup read all the ones before it
   });
 
   // 374-S3-1: a const named twice by the next one is read once. MEASURED before: a select chain on 16, 18, 20 and
