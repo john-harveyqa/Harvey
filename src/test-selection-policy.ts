@@ -13,6 +13,9 @@
 //                    names why; an entry without a measured reason is a guess, and a guess here is
 //                    exactly the green-without-running failure the uncovered-path rule exists for.
 //
+// A third list, MAIN_ONLY_TESTS (GitLab #3782), names test files a pull request run leaves out unless the
+// pull request changes an input of theirs.
+//
 // Patterns are anchored regular expressions over repo-relative paths.
 
 export interface PathPolicy {
@@ -51,6 +54,31 @@ export const ALWAYS_FULL: readonly PathPolicy[] = [
 // template, so it has a measured dependent and an edit selects that test. Listing it here would skip
 // the one test that guards it.
 export const AFFECTS_NOTHING: readonly PathPolicy[] = [
+];
+
+/**
+ * GitLab #3782: slow light-suite files that run on main after every merge and are left out of a pull request
+ * run unless the pull request changes the file, an input the manifest records it reading or an ALWAYS_FULL
+ * path (`mainOnlyLeftOut` and `selectTests` in src/test-deps.ts). Operator-approved list (John, 2026-12-26): a file is added or moved
+ * only with a new approval. None may be on ci/gitlab/push-time-gates.json's list.
+ */
+interface MainOnlyTest {
+  path: string;
+  reason: string;
+}
+
+const APPROVED = "GitLab #3782, John, 2026-12-26";
+
+export const MAIN_ONLY_TESTS: readonly MainOnlyTest[] = [
+  { path: "src/cli/environment-dependency-census.test.ts", reason: `slow: drives the census CLI end to end (${APPROVED})` },
+  { path: "src/cli/dry-run-registry-input-cli.test.ts", reason: `slow: spawns the dry-run CLI over pinned registry inputs (${APPROVED})` },
+  { path: "src/scan/mechanical-session.test.ts", reason: `slow: mechanical context lifetime and provenance (${APPROVED})` },
+  { path: "src/effectiveness-route-graph.test.ts", reason: `slow: effectiveness inventory route graph (${APPROVED})` },
+  { path: "src/cli/run-audit-replay.test.ts", reason: `slow: run-audit replay through child processes (${APPROVED})` },
+  { path: "src/cli/dry-run-observe-cli.test.ts", reason: `slow: the live-OSV observation exit of the dry-run CLI (${APPROVED})` },
+  { path: "src/scan/rule-corpus-pairing.test.ts", reason: `slow: every counted rule is paired with corpus evidence (${APPROVED})` },
+  { path: "src/fix/rerun-engines.test.ts", reason: `slow: rerun engine taxonomy ownership (${APPROVED})` },
+  { path: "src/source-inventory.test.ts", reason: `slow: builds real TypeScript programs (${APPROVED})` },
 ];
 
 /**

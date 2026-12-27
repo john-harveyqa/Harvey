@@ -211,7 +211,7 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "src/cli/lighthouse-scan.ts": { calls: 1, none: `starts a client's app with its own npm script, which ${RUN_TIME_TARGET}` },
   "src/cli/mutation-scan.test.ts": { calls: 4, none: `${LOCKFILE_ONLY}; \`npm pack\` of a temporary package; and ${NOT_A_MANAGER}` },
   "src/cli/secbench-tree.ts": { calls: 3, none: RUN_TIME_TARGET },
-  "src/cli/test-deps.test.ts": { calls: 1, none: NOT_A_MANAGER },
+  "src/cli/test-deps.test.ts": { calls: 2, none: NOT_A_MANAGER },
   "src/cli/validate-free-recall.ts": { calls: 2, none: HARVEY_CLI },
   "src/client-app-run.test.ts": { calls: 8, none: TEMPORARY },
   "src/client-install.test.ts": { calls: 8, none: `${TEMPORARY}; and ${NOT_A_MANAGER}` },
