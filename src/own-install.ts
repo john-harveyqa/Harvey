@@ -2,9 +2,15 @@
 // tool's calibration target, the journey-runner fixtures). Such an install fetches packages a lockfile names, so it is
 // handed two protections here, in one place, and src/installed-lockfiles.test.ts fails on an install from a tracked
 // lockfile that takes its environment from anywhere else:
-//   - scripts off: `npm_config_ignore_scripts`, which npm reads as `--ignore-scripts`. No install script of any package
-//     runs, and npm does not start a node-gyp build for a package that ships a binding.gyp, whatever the lockfile's own
-//     `hasInstallScript` flags say (44-S2-1). A fixture that needs a binary fetched does so in a named step of its own.
+//   - scripts off: `npm_config_ignore_scripts`, which npm reads as `--ignore-scripts`. For a package fetched as a
+//     tarball no install script runs, and npm does not start a node-gyp build for one that ships a binding.gyp, whatever
+//     the lockfile's own `hasInstallScript` flags say (44-S2-1). The setting does not reach every package (395-S1-2):
+//     npm still runs `prepare` for a git, linked-folder or workspace package, and reads a git dependency's own settings
+//     file. What keeps those out is an assertion in src/installed-lockfiles.test.ts: every package the lockfiles of
+//     the installed directories resolve is a registry tarball over https with an integrity value, and none is a link, a
+//     workspace member or a git source. A fixture that needs a binary fetched does so in a named step of its own.
+//     The protection is for the install step only: what the installed packages do when a later step runs them is
+//     outside it.
 //   - a throwaway HOME: a new directory under the temporary folder, removed by `remove()`. npm's user settings file,
 //     its cache and anything a package's code looks for under the home folder are read from there, so the operator's
 //     package-manager and SSH settings are not in reach of it. Settings in the operator's own user file (a registry
