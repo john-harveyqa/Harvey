@@ -81,9 +81,12 @@ The operator's plain-language sign-off is separate from the tier. It is required
 Before merge, this must exit 0, run from the head checkout:
 
 ```bash
-tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes <iid>[,<iid>]|none
+tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none
 ```
 
+- `--main-sha` is required (GitLab #3767): without it the gate exits 2 and says `gate needs --main-sha`. Read the value from GitHub with `gh api repos/john-harveyqa/Harvey/commits/main --jq .sha`, never from a checkout: a checkout's own `origin/main` is not proof of where `main` is.
+- The gate takes `main` as that one commit, for the PR's diff, the rebase binding and the carried verdicts. It reads no tag and no ref of a checkout for it. When neither the running checkout nor the `--repo` checkout holds the commit, the gate fetches `main` from the running checkout's remote `origin`; the fetch only brings objects, and the commit trusted is the one given.
+- The interim check recorded on GitLab #2614 (compare `git rev-parse refs/remotes/origin/main` with GitHub's tip, and `git tag -l 'origin/*'` must be empty) is retired: it guarded a `main` read from the checkout's refs, which the gate no longer does.
 - It computes the PR's full diff itself and adds the acceptance verifier when the PR closes an issue.
 - Every required verdict, the operator's sign-off included, must name the PR's head sha or a rebase of it whose every commit `git range-diff` pairs as identical, with no merge commit in either range and each pair's `git diff --text` the same byte for byte apart from blob ids, similarity lines and hunk-header line numbers, with each hunk at the line `main`'s changes between the pair's parents move it to, so a new commit voids it, and so does a change moved to another place in its file or one whose lines occur more than once in a file `main` changed (GitLab #2697).
 - The gate checks that each verdict is present and bound, not what it says: a bound `block` verdict still blocks the merge.
