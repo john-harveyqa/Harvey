@@ -632,8 +632,9 @@ function packNamesLeaving(path: Buffer): "index" | "unplaced" | undefined {
  * there was not readable or the walk passed LINK_WALK, undefined when everything stays inside. git follows a link at
  * `objects/pack`, at a pack or loose object file, at `refs`, `packed-refs`, `HEAD` or `shallow` like any path, so a git
  * directory that lies inside the folder can still hand it another repository's commits (390-S1-2). Nothing is followed
- * while listing; a link that stays inside and names a directory is walked in turn. A link that resolves to nothing
- * carries no data and is passed over; one that resolved, to a path whose stat then fails, is "unplaced". Every path is a bytePath.
+ * while listing; a link that stays inside and names a directory is walked in turn. A link that resolves to nothing here
+ * is "unplaced", as is one whose target's stat fails: a path through /proc/self is another path in git's own process,
+ * so git may read through a link that is dead for Harvey (390-S3-1). Every path is a bytePath.
  */
 function linkLeaving(gitDirs: readonly string[], stores: readonly string[], roots: readonly string[]): "outside" | "index" | "unplaced" | undefined {
   const seen = new Set<string>();
@@ -658,8 +659,7 @@ function linkLeaving(gitDirs: readonly string[], stores: readonly string[], root
         if (entry.isSymbolicLink) {
           try {
             target = realByteTarget(path);
-          } catch (error) {
-            if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+          } catch {
             return "unplaced";
           }
           if (!roots.some((root) => within(target, root))) return "outside";

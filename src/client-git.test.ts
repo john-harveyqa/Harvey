@@ -2266,6 +2266,24 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     expect(gitHistoryInput(target)).toMatchObject({ state: "refused", reason: expect.stringMatching(LINK) });
   });
 
+  // 390-S3-1: `/proc/self/cwd` is the audited folder for git and the folder Harvey was started from for Harvey, so the
+  // link leads nowhere here and into the other repository there.
+  const PROC_LINKS: Record<string, readonly string[]> = { "the pack folder": ["objects/pack"], "the pack folder and the refs": ["objects/pack", "refs", "packed-refs"] };
+  it.skipIf(process.platform !== "linux").each(Object.entries(PROC_LINKS))("%s linked through git's own working directory: refused, though plain git reads the other repository", (_name, links) => {
+    const { root, outer } = outerRepository();
+    const target = packedCopy(root, outer, "proc-links");
+    setup(outer, "pack-refs", "--all");
+    for (const link of links) {
+      rmSync(join(target, ".git", link), { recursive: true, force: true });
+      symlinkSync(`/proc/self/cwd/../outer/.git/${link}`, join(target, ".git", link));
+      expect(existsSync(join(target, ".git", link)), link).toBe(false);
+    }
+    expect(setup(target, ...LOG)).toContain("theirs: generated");
+    expect(() => runClientGit(target, LOG)).toThrow(/^client-git: the audited folder's git directory was not read to its end/);
+    expect(readAiAuthorshipHistory(target)).toMatchObject({ outcome: "not-read", cause: "refused", commitsExamined: 0 });
+    expect(gitHistoryInput(target)).toMatchObject({ state: "refused" });
+  });
+
   it.skipIf(process.platform === "darwin")("reads a repository whose own names are not UTF-8, and does not clone one through a decoded path", () => {
     const { root, outer } = outerRepository();
     const dir = packedCopy(root, outer, "own-bytes");
