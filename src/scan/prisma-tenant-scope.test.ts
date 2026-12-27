@@ -816,16 +816,18 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
   // part undefined throw).
   it("credits a lookup by an optionally chained caller id only when a signed-out caller is refused (GitLab #3754)", async () => {
     type Row = Record<string, unknown>;
-    const MEMBERS: Row[] = [{ projectId: "p1", userId: "in" }, { projectId: "p2", userId: "out" }];
+    const MEMBERS: Row[] = [{ projectId: "p1", userId: "in", email: "in@x", role: "member" }, { projectId: "p2", userId: "out", email: "out@x", role: "member" }];
     const holds = (value: unknown, x: unknown): boolean => {
       if (value === null) throw new Error("must not be null");
       if (typeof value !== "object") return value === undefined || value === x;
-      const { equals, in: list } = value as { equals?: unknown; in?: unknown[] };
+      const { equals, in: list, contains } = value as { equals?: unknown; in?: unknown[]; contains?: string };
       if (list?.includes(undefined)) throw new Error("undefined in a list");
-      return holds(equals ?? undefined, x) && (list === undefined || list.includes(x));
+      return holds(equals ?? undefined, x) && (list === undefined || list.includes(x)) && (contains === undefined || String(x).includes(contains));
     };
     const matches = (where: Row, row: Row): boolean => Object.entries(where).every(([name, v]) => {
       if (name === "AND") return (v as Row[]).every((w) => matches(w, row));
+      if (name === "OR") return (v as Row[]).some((w) => matches(w, row));
+      if (name === "user") return holds((v as Row).id, row.userId);
       if (name === "members") return MEMBERS.some((m) => m.projectId === row.id && matches((v as { some: Row }).some, m));
       if (name !== "projectId_userId") return holds(v, row[name]);
       if (Object.values(v as Row).some((x) => x == null)) throw new Error("a part of the unique key is missing");
@@ -854,7 +856,7 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       }
       return ran;
     };
-    const who = (id: string) => [{ user: { id, email: "e", projectIds: id === "in" ? ["p1"] : ["p2"] } }];
+    const who = (id: string) => [{ user: { id, email: `${id}@x`, projectIds: id === "in" ? ["p1"] : ["p2"] } }];
     const ID = "ctx.session?.user?.id";
     const KEY = "projectId: input.projectId";
     const by = (v: string) => `const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, userId: ${v} } });`;
@@ -864,7 +866,37 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
     const ofSession = (guard: string, v = "session?.user?.id") => `async function isMember(session, projectId) { ${guard} return prisma.member.findFirst({ where: { projectId, userId: ${v} } }); }`;
     const CALL = `const m = await isMember(${ID}, input.projectId);`;
     const CALL_SESSION = "const m = await isMember(ctx.session, input.projectId);";
+    // 401-R1-1: the same lookup reads the caller a second time, where that does not limit the rows it finds.
+    const lookup = (more: string, options = "") => `await ctx.prisma.member.findFirst({ where: { ${KEY}, userId: ${ID}${more} }${options} })`;
+    const mine = `await ctx.prisma.member.findFirst({ where: { userId: ${ID} } })`;
+    const OTHER = "!m || m.projectId !== input.projectId";
+    const twice: Record<string, [lookup: string, condition?: string]> = {
+      "the caller again in select": [lookup("", ", select: { id: true, role: ctx.session?.user ? true : false }")],
+      "the caller again in orderBy": [lookup("", ', orderBy: { createdAt: ctx.session?.user ? "asc" : "desc" }')],
+      "the caller again in include": [lookup("", ", include: { user: ctx.session?.user?.isAdmin === true }")],
+      "the caller again in take": [lookup("", ", take: ctx.session?.user?.pageSize ?? 1")],
+      "the caller again in a text filter with an empty default": [lookup(', email: { contains: ctx.session?.user?.email ?? "" }')],
+      "a condition on the session around the lookup": [`ctx.session ? ${mine} : null`, OTHER],
+      "a list of roles chosen by the caller's flag": [lookup(', role: { in: ctx.session?.user?.isAdmin ? ["admin", "member"] : ["member"] }')],
+      "a role spread in by the caller's flag": [lookup(', ...(ctx.session?.user?.isAdmin ? {} : { role: "member" })')],
+      "a role chosen by the caller's flag, in an alternative": [`await ctx.prisma.member.findFirst({ where: { ${KEY}, OR: [{ userId: ctx.session?.user?.id ?? "" }, { role: ctx.session?.user?.isAdmin ? "admin" : "member", userId: ${ID} }] } })`],
+    };
+    const relation = (name: string, init: string, of: string, model = "member") => `const ${name} = ${init}; const m = await ctx.prisma.${model}.findFirst({ where: { ${of} } });`;
     const reports: Record<string, [pre: string, condition?: string, helpers?: string]> = {
+      ...Object.fromEntries(Object.entries(twice).map(([name, [find, condition]]) => [name, [`const m = ${find};`, condition]])),
+      "a condition for no user around the lookup": [`const m = !ctx.session?.user ? ${mine} : await ctx.prisma.member.findFirst({ where: { ${KEY}, userId: ctx.session.user.id } });`, OTHER],
+      "no session or the lookup": [`const m = !ctx.session || (${mine});`, OTHER],
+      "a helper's row compared with the key": [`const m = await isMember(${ID}, input.projectId);`, OTHER, helper("")],
+      "the session in front of the lookup": [`const m = ctx.session && (${mine});`, OTHER],
+      "the caller in a log call before the lookup": [`globalThis.String(ctx.session?.user?.id); ${by(ID)}`],
+      "the caller in the handler of a failed lookup": [`const m = ${lookup("")}.catch(() => { globalThis.String(ctx.session?.user); return null; });`],
+      // 401-S1-1: a const named as the filter's own field.
+      "a const named user in the user relation": [relation("user", "ctx.session?.user", `${KEY}, user: { id: user?.id }`)],
+      "a const named id beside the filter's id": [relation("id", ID, "id: input.projectId, members: { some: { userId: id } }", "project")],
+      "a user taken out of the context, in the user relation": [`const { user } = ctx; const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, user: { id: user?.id } } });`],
+      "a const named userId, in shorthand": [relation("userId", ID, `${KEY}, userId`)],
+      "behind an else if for another value": [`if (!input.projectId) ${T3}; else if (!ctx.session) ${T3}; ${by(ID)}`],
+      "behind an else if after a branch that goes on": [`if (input.projectId) { globalThis.String(input); } else if (!ctx.session?.user) ${T3}; ${by(ID)}`],
       "the session's id": [by(ID)],
       "ctx.user's id": [by("ctx.user?.id")],
       "one optional step": [by("ctx.session?.user.id")],
@@ -904,6 +936,14 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "the session handed to a helper that refuses for less": [CALL_SESSION, "!m", ofSession("if (!session) return false;")],
     };
     const clears: Record<string, [pre: string, condition?: string, helpers?: string]> = {
+      ...Object.fromEntries(Object.entries(twice).map(([name, [find, condition]]) => [`${name}, behind a throw for no user`, [`if (!ctx.session?.user) ${T3}; const m = ${find};`, condition]])),
+      "a condition for the user around the lookup": [`const m = ctx.session?.user ? ${mine} : null;`, OTHER],
+      "a const named user in the user relation, behind a throw": [`const user = ctx.session?.user; if (!user) ${T3}; const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, user: { id: user?.id } } });`],
+      "a const named id beside the filter's id, behind a throw": [`const id = ${ID}; if (!id) ${T3}; const m = await ctx.prisma.project.findFirst({ where: { id: input.projectId, members: { some: { userId: id } } } });`],
+      "a const named userId in shorthand, behind a throw": [`const userId = ${ID}; if (!userId) ${T3}; const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, userId } });`],
+      "the caller in one of two alternatives": [`const m = await ctx.prisma.member.findFirst({ where: { ${KEY}, OR: [{ userId: ctx.session.user.id }, { email: ctx.session.user.email }] } });`],
+      "behind an else if for no user": [`if (!input.projectId) ${T3}; else if (!ctx.session?.user) ${T3}; ${by(ID)}`],
+      "behind the last of three": [`if (!input.projectId) ${T3}; else if (!ctx.session) ${T3}; else if (!ctx.session.user) ${T3}; ${by(ID)}`],
       "behind a throw for no user": [guarded("!ctx.session?.user")],
       "behind a throw for no session or user": [guarded("!ctx.session || !ctx.session.user")],
       "behind a throw for no id": [guarded(`!${ID}`)],
@@ -953,17 +993,22 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
   });
 
   // What every value costs: the guards before it are read once. MEASURED before: 2,000 guards and 2,000 values in
-  // one inner block took 10.8 seconds.
+  // one inner block took 10.8 seconds, and 2,000 lookups joined by || in one condition 3 seconds.
   it("reads the guards of a block once for all the values behind them (GitLab #3754)", () => {
-    const steps = (n: number): number => {
-      const counters = { steps: 0, parses: {} as Record<string, number> };
+    const inBlock = (n: number) => {
       const guards = Array.from({ length: n }, () => `if (!ctx.q) ${T3};`).join(" ");
       const values = Array.from({ length: n }, () => "{ userId: ctx.session?.user?.id }").join();
-      const files = gate(`${P3} { ${guards} const m = await ctx.prisma.member.findFirst({ where: { projectId: input.projectId, AND: [${values}] } }); if (!m) ${T3}; } ${E3}`);
+      return `{ ${guards} const m = await ctx.prisma.member.findFirst({ where: { projectId: input.projectId, AND: [${values}] } }); if (!m) ${T3}; }`;
+    };
+    const joined = (n: number) => `if (${Array.from({ length: n }, () => "!(await ctx.prisma.member.findFirst({ where: { projectId: input.projectId, userId: ctx.session?.user?.id } }))").join(" || ")}) ${T3};`;
+    const steps = (n: number, body: (n: number) => string): number => {
+      const counters = { steps: 0, parses: {} as Record<string, number> };
+      const files = gate(`${P3} ${body(n)} ${E3}`);
       detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text })), { counters });
       return counters.steps;
     };
-    expect(steps(400)).toBeLessThan(steps(100) * 5);
+    expect(steps(400, inBlock)).toBeLessThan(steps(100, inBlock) * 5);
+    expect(steps(400, joined)).toBeLessThan(10_000); // 48,167 when each lookup read all the ones before it
   });
 
   // 374-S3-1: a const named twice by the next one is read once. MEASURED before: a select chain on 16, 18, 20 and
