@@ -172,31 +172,47 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
 const dirOf = (path: string): string => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "(repo root)");
 
 // #1281: which directories hold background-job code, and which of those JOB_PATH reaches. Returns
-// the unmatched ones so the caller can disclose them rather than silently skipping them.
-function jobDirectories(files: SourceInput[]): { matched: Map<string, number>; unmatched: Map<string, number> } {
-  const matched = new Map<string, number>();
-  const unmatched = new Map<string, number>();
+// the unmatched ones so the caller can disclose them rather than silently skipping them. Each
+// directory keeps its file names: a count alone leaves the reader to guess which file of a shared
+// directory such as `src/lib/` is the job (GitLab #3704).
+function jobDirectories(files: SourceInput[]): { matched: Map<string, string[]>; unmatched: Map<string, string[]> } {
+  const matched = new Map<string, string[]>();
+  const unmatched = new Map<string, string[]>();
   for (const f of files) {
     if (!SOURCE_EXT.test(f.path) || leftOutOfQueryScan(f.path)) continue;
     const inScope = JOB_PATH.test(f.path);
     if (!inScope && !JOB_RUNTIME_IMPORT.test(f.text)) continue;
     const bucket = inScope ? matched : unmatched;
-    bucket.set(dirOf(f.path), (bucket.get(dirOf(f.path)) ?? 0) + 1);
+    bucket.set(dirOf(f.path), [...(bucket.get(dirOf(f.path)) ?? []), f.path.slice(f.path.lastIndexOf("/") + 1)]);
   }
   return { matched, unmatched };
 }
 
-const dirSummary = (dirs: Map<string, number>): string =>
-  [...dirs.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([d, n]) => `${d}/ (${n} file${n === 1 ? "" : "s"})`).join("; ");
+const sortedDirs = (dirs: Map<string, string[]>): [string, string[]][] =>
+  [...dirs.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+const fileCount = (n: number): string => `${n} file${n === 1 ? "" : "s"}`;
+
+const dirSummary = (dirs: Map<string, string[]>): string =>
+  sortedDirs(dirs).map(([d, names]) => `${d}/ (${fileCount(names.length)})`).join("; ");
+
+// The count is always exact; only the names are capped, and the cap is stated in the row.
+const namedDirSummary = (dirs: Map<string, string[]>): string =>
+  sortedDirs(dirs).map(([d, names]) => {
+    const sorted = [...names].sort((a, b) => a.localeCompare(b));
+    const overflow = sorted.length > MAX_LOCATIONS_SHOWN ? `, +${sorted.length - MAX_LOCATIONS_SHOWN} more` : "";
+    return `${d}/ (${fileCount(sorted.length)}: ${sorted.slice(0, MAX_LOCATIONS_SHOWN).join(", ")}${overflow})`;
+  }).join("; ");
 
 function jobPathScopeRow(files: SourceInput[]): Finding[] {
   const { matched, unmatched } = jobDirectories(files);
   if (unmatched.size === 0) return [];
-  const unmatchedFiles = [...unmatched.values()].reduce((a, b) => a + b, 0);
+  const unmatchedFiles = [...unmatched.values()].reduce((a, b) => a + b.length, 0);
   return [
     {
       id: "M1-JOBPATH-00",
-      title: `Background-job code outside the scanned job paths: ${unmatchedFiles} file(s) in ${unmatched.size} director${unmatched.size === 1 ? "y" : "ies"}`,
+      // "Files importing", not "job code": the candidate is any file with the import, and a file
+      // that takes only a type from the runtime is counted too (GitLab #3704 census).
+      title: `Files importing a background-job runtime outside the scanned job paths: ${unmatchedFiles} file(s) in ${unmatched.size} director${unmatched.size === 1 ? "y" : "ies"}`,
       severity: "Info",
       confidence: "N/A",
       category: "Coverage",
@@ -205,10 +221,10 @@ function jobPathScopeRow(files: SourceInput[]): Finding[] {
       coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `The job-tenant-scope check reads only conventional background-job locations (\`inngest/\`, \`jobs/\`, \`queues/\`, \`workers/\`, \`app/api/cron/\`). Matched and assessed: ${matched.size ? dirSummary(matched) : "none"}. NOT assessed — these directories import a background-job runtime but do not match that convention: ${dirSummary(unmatched)}.`,
+      evidence: `The job-tenant-scope check reads only conventional background-job locations (\`inngest/\`, \`jobs/\`, \`queues/\`, \`workers/\`, \`app/api/cron/\`). Matched and assessed: ${matched.size ? dirSummary(matched) : "none"}. NOT assessed — these directories import a background-job runtime but do not match that convention: ${namedDirSummary(unmatched)}.`,
       impact:
         "A service-role query with no tenant predicate in one of the unassessed directories reads or writes rows across every tenant, and this check did not look at it. Recorded so that the absence of a JOB-TENANT-SCOPE finding for those files reads as 'not assessed', not 'assessed and clean'.",
-      fix: "Review the listed files by hand for service-role queries with no tenant-scoping predicate, or move them under a conventional job directory (`jobs/`, `queues/`, `workers/`, `inngest/`) so the check reaches them on the next run.",
+      fix: "Review the files in the listed directories by hand for service-role queries with no tenant-scoping predicate, or move them under a conventional job directory (`jobs/`, `queues/`, `workers/`, `inngest/`) so the check reaches them on the next run.",
       value: 1,
       ease: 4,
       safety: 5,
@@ -229,6 +245,8 @@ export function jobTenantScopeScannedFiles(files: readonly SourceInput[]): Sourc
   );
 }
 
+// `files` is the whole source inventory, not the scanned subset: the query check filters it itself,
+// and the M1-JOBPATH-00 row exists only for files that filter leaves out (GitLab #3704).
 export function detectJobTenantScopeFindings(files: SourceInput[]): Finding[] {
   return [...jobTenantScopeScannedFiles(files).flatMap((f) => detectFile(f.path, parse(f.path, f.text))), ...jobPathScopeRow(files)];
 }

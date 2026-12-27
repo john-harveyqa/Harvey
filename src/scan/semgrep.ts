@@ -24,12 +24,13 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
+import { readCitedTextInside, readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
+import { printedTreeName } from "../client-path-text.js";
 import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, TaintTrace } from "../findings.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
-import { redactSecrets } from "../secret-redact.js";
+import { hideDottedPasswdThrough, redactSecrets } from "../secret-redact.js";
 import { relativizeRunPaths } from "../terminal-text.js";
 import { scannerChildEnv, scannerPathRefusal, singleFileScanRoot } from "./scanner-root.js";
 import { CODE_HANDLER_TREE, FRAMEWORK_ROUTE_PATH, isNonShippingPath, isTestPath } from "./shipping-path.js";
@@ -60,7 +61,6 @@ import {
   type SemgrepRoutingSelectorReceipt,
   type SemgrepRoutedCapsuleReceipt,
   type SemgrepFamilyExecutionFailure,
-  type SemgrepFamilyExecutionReceipt,
   type SemgrepFamilyRecord,
   type SemgrepFamilyTimeoutTelemetry,
   type SemgrepApplicabilityPopulationReceipt,
@@ -1262,17 +1262,41 @@ interface OwnedSemgrepFamily extends SemgrepFamily {
   routingManifest?: SemgrepRoutingManifestReceipt;
 }
 
+// GitLab#3721: held to what Semgrep 1.173.0 selects (MEASURED 2026-12-26, one rule per language over every extension it knows),
+// except that the comparison here ignores case and lists a few files Semgrep passes over. ".C" is compared as written.
 const SEMGREP_LANGUAGE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
-  apex: [".cls", ".trigger"], bash: [".bash", ".sh"], c: [".c", ".h"], cpp: [".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"],
-  csharp: [".cs"], elixir: [".ex", ".exs"], go: [".go"], html: [".htm", ".html"], java: [".java"],
-  javascript: [".cjs", ".js", ".jsx", ".mjs"], json: [".json"], kotlin: [".kt", ".kts"], ocaml: [".ml", ".mli"],
-  php: [".php"], python: [".py", ".pyi"], r: [".r"], ruby: [".rb"], rust: [".rs"], scala: [".scala"],
-  solidity: [".sol"], swift: [".swift"], terraform: [".tf", ".tfvars"], typescript: [".ts", ".tsx"], yaml: [".yaml", ".yml"],
+  apex: [".cls", ".trigger"], bash: [".bash", ".sh"], c: [".c", ".h"], cpp: [".C", ".c++", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".pcc", ".tpp"],
+  csharp: [".cs"], dockerfile: ["dockerfile"], elixir: [".ex", ".exs"], go: [".go"], html: [".htm", ".html"], java: [".java"],
+  javascript: [".cjs", ".js", ".jsx", ".mjs", ".ts", ".tsx"], json: [".ipynb", ".json"], kotlin: [".kt", ".ktm", ".kts"], ocaml: [".ml", ".mli"],
+  php: [".php", ".phtml", ".tpl"], python: [".py", ".pyi"], r: [".r"], ruby: [".rb"], rust: [".rs"], scala: [".scala"],
+  solidity: [".sol"], swift: [".swift"], terraform: [".hcl", ".tf", ".tfvars", ".tofu"], typescript: [".ts", ".tsx"], yaml: [".yaml", ".yml"],
 };
 const SEMGREP_ALL_FILE_LANGUAGES = new Set(["generic", "regex"]);
-const SEMGREP_BASENAME_LANGUAGES: Readonly<Record<string, readonly string[]>> = { dockerfile: ["dockerfile", "containerfile"] };
+const SEMGREP_BASENAME_LANGUAGES: Readonly<Record<string, readonly string[]>> = { dockerfile: ["containerfile"] };
+// GitLab#3721: whatever its name, Semgrep also runs a language on a file whose owner may read and execute it and whose first line
+// starts with "#!" and holds one of these names with a space or the end of the line after it (get_shebang_line in Semgrep
+// 1.173.0's target_manager.py: 255 characters, cut at a line feed or carriage return, Python's white space stripped from the end).
+const SEMGREP_LANGUAGE_INTERPRETERS: Readonly<Record<string, RegExp>> = {
+  bash: /sh(?: |$)/, javascript: /(?:node|js)(?: |$)/, ocaml: /ocaml(?:script)?(?: |$)/, php: /php(?: |$)/, python: /python[23]?(?: |$)/,
+  ruby: /ruby(?: |$)/, rust: /run-cargo-script(?: |$)/, scala: /scala(?: |$)/, typescript: /ts-node(?: |$)/,
+};
+const SEMGREP_SHEBANG_CHARACTERS = 255;
+// What Python's str.rstrip removes. trimEnd leaves U+001C to U+001F and U+0085, and removes U+FEFF, which Python keeps.
+// eslint-disable-next-line no-control-regex -- the control characters are the ones to strip
+const PYTHON_WHITE_SPACE_END = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/;
 
-function applicabilityPopulation(family: OwnedSemgrepFamily, targetRoot: string): SemgrepApplicabilityPopulationReceipt {
+/** The languages Semgrep runs on the file because of its first line. Semgrep skips a file over 1,000,000 bytes, so one is not read. */
+function shebangLanguages(targetRoot: string, path: string): string[] {
+  if (((statSafe(join(targetRoot, path))?.mode ?? 0) & 0o500) !== 0o500) return [];
+  const text = readCitedTextInside(targetRoot, path, 1_000_000) ?? "";
+  if (!text.startsWith("#!")) return [];
+  // A character outside the basic plane is two code units, so twice the limit holds every character that counts.
+  const head = [...text.slice(0, 2 * SEMGREP_SHEBANG_CHARACTERS)].slice(0, SEMGREP_SHEBANG_CHARACTERS).join("");
+  const line = head.split(/[\r\n]/, 1)[0]!.replace(PYTHON_WHITE_SPACE_END, "");
+  return Object.entries(SEMGREP_LANGUAGE_INTERPRETERS).filter(([, interpreter]) => interpreter.test(line)).map(([language]) => language);
+}
+
+function applicabilityPopulation(family: OwnedSemgrepFamily, files: readonly { relative: string; shebangLanguages: readonly string[] }[]): SemgrepApplicabilityPopulationReceipt {
   const document = parseYaml(readFileSync(family.configPath, "utf8")) as { rules?: unknown };
   if (!Array.isArray(document.rules)) throw new Error(`${family.id}: applicability population has no rules array`);
   const owned = new Set(family.ownedRuleIds);
@@ -1291,13 +1315,12 @@ function applicabilityPopulation(family: OwnedSemgrepFamily, targetRoot: string)
   const unresolvedLanguages = languages.filter((language) => !(language in SEMGREP_LANGUAGE_EXTENSIONS)
     && !(language in SEMGREP_BASENAME_LANGUAGES) && !SEMGREP_ALL_FILE_LANGUAGES.has(language));
   if (rules.some((rule) => rule.languages.length === 0)) unresolvedLanguages.push("<missing>");
-  const files = regularFilesOutsideRoutingExclusions(targetRoot);
   const candidatePaths = files.filter((file) => languages.some((language) => {
-    if (SEMGREP_ALL_FILE_LANGUAGES.has(language)) return true;
-    const extensions = SEMGREP_LANGUAGE_EXTENSIONS[language];
-    if (extensions?.includes(extname(file.relative).toLowerCase())) return true;
+    if (SEMGREP_ALL_FILE_LANGUAGES.has(language) || file.shebangLanguages.includes(language)) return true;
+    const name = file.relative.toLowerCase();
+    if (SEMGREP_LANGUAGE_EXTENSIONS[language]?.some((extension) => name.endsWith(extension) || file.relative.endsWith(extension))) return true;
     const basenames = SEMGREP_BASENAME_LANGUAGES[language];
-    return basenames?.includes(file.relative.split("/").at(-1)!.toLowerCase()) ?? false;
+    return basenames?.includes(name.split("/").at(-1)!) ?? false;
   })).map((file) => file.relative).sort(comparePosixRelativePaths);
   const body = {
     policy: "owned-rule-language-extension-candidates-v1" as const,
@@ -1620,7 +1643,8 @@ function planOwnedSemgrepFamilies(
   const disclosed = new Set(exclusions.map((exclusion) => exclusion.ruleId));
   const missing = [...occurrences.keys()].filter((id) => !registryOwned.has(id) && !disclosed.has(id));
   if (missing.length > 0) throw new Error(`Semgrep global execution ownership omitted registry rule(s): ${missing.join(", ")}`);
-  return { families: families.map((family) => ({ ...family, applicabilityPopulation: applicabilityPopulation(family, targetRoot) })), exclusions };
+  const files = regularFilesOutsideRoutingExclusions(targetRoot).map((file) => ({ relative: file.relative, shebangLanguages: shebangLanguages(targetRoot, file.relative) }));
+  return { families: families.map((family) => ({ ...family, applicabilityPopulation: applicabilityPopulation(family, files) })), exclusions };
 }
 
 function plannedFamilyReceipt(family: OwnedSemgrepFamily, ordinal: number): SemgrepPlannedFamilyReceipt {
@@ -1666,8 +1690,17 @@ function relativeMonolithicPath(targetRoot: string, path: string): string {
   return relative(resolve(targetRoot), absolute).replaceAll("\\", "/");
 }
 
+/**
+ * Whether Semgrep may have picked the file by its first line (GitLab#3697): it runs a language's rules on an executable file whose
+ * shebang line names that language's interpreter, whatever its extension. One that is not read counts as such a file.
+ */
+function mayBeShebangSelected(targetRoot: string, path: string): boolean {
+  const stats = statSafe(join(targetRoot, path));
+  return !!stats?.isFile() && (stats.mode & 0o100) !== 0 && (readCitedTextInside(targetRoot, path, 1_000_000) ?? "#!").startsWith("#!");
+}
+
 /** A shared monolithic command proves global diagnostics; family receipts retain only independently attributable rows. */
-function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, family: SemgrepPlannedFamilyReceipt, loadedRuleIds: readonly string[]): SemgrepOutput {
+function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, family: SemgrepPlannedFamilyReceipt, loadedRuleIds: readonly string[], unplacedTimeouts: ReadonlySet<string>): SemgrepOutput {
   const candidates = new Set(family.applicabilityPopulation.candidatePaths);
   const ownsRule = (checkId: string): boolean => family.ownedRuleIds.some((ruleId) => ruleIdMatches(checkId, ruleId));
   const results = (output.results ?? []).filter((result) => ownsRule(result.check_id));
@@ -1684,6 +1717,10 @@ function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, famil
     if (Array.isArray(value)) return value.some(containsOwnedRule);
     return !!value && typeof value === "object" && Object.values(value as Record<string, unknown>).some(containsOwnedRule);
   };
+  // GitLab#3697: a timeout belongs only to families that loaded a taint rule. One whose language selection is
+  // unresolved may cover any file, so it takes every timeout, and every such family takes one the candidate lists do not place.
+  const loadedTaintRule = family.ownedTaintRuleIds.some((ruleId) => loadedRuleIds.includes(ruleId));
+  const ownsTimeout = (path: string): boolean => loadedTaintRule && (family.applicabilityPopulation.resolution === "unresolved" || attributable(path) || unplacedTimeouts.has(path));
   const time = canonicalizeSemgrepTime(output.time);
   return {
     ...(output.version === undefined ? {} : { version: output.version }),
@@ -1696,7 +1733,7 @@ function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, famil
     },
     time: {
       rules: time.rules.filter((checkId) => loadedRuleIds.some((ruleId) => ruleIdMatches(checkId, ruleId))),
-      fixpoint_timeouts: time.fixpoint_timeouts.filter((row) => attributable(row.location.path)),
+      fixpoint_timeouts: time.fixpoint_timeouts.filter((row) => ownsTimeout(row.location.path)),
     },
   };
 }
@@ -1754,18 +1791,25 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[], mat
       executions.push(familyRun.execution);
     }
     const planned = plannedExecutionReceipt(families);
-    const loaded = new Set(canonicalizeSemgrepTime(parsed.result.time).rules);
+    const sharedTime = canonicalizeSemgrepTime(parsed.result.time);
+    const loaded = new Set(sharedTime.rules);
+    const unownedTimeoutPaths = new Set(sharedTime.fixpoint_timeouts.map((row) => row.location.path));
+    const listed = new Set(planned.families.filter((family) => family.applicabilityPopulation.resolution === "resolved").flatMap((family) => family.applicabilityPopulation.candidatePaths));
+    const unplacedTimeouts = new Set([...unownedTimeoutPaths].filter((path) => {
+      const relativePath = relativeMonolithicPath(dir, path);
+      return !listed.has(relativePath) || mayBeShebangSelected(dir, relativePath);
+    }));
     for (const [ordinal, family] of families.entries()) {
       if (semgrepFamilyPolicy(family).verification !== "single") continue;
       const plan = planned.families[ordinal]!;
       const ownedLoaded = plan.ownedRuleIds.filter((ruleId) => [...loaded].some((id) => ruleIdMatches(id, ruleId))).sort();
-      const familyOutput = monolithicFamilyOutput(parsed.result, dir, plan, ownedLoaded);
-      const familyTimeouts = canonicalizeSemgrepTime(familyOutput.time).fixpoint_timeouts;
-      const monolithicCoverage = familyTimeouts.length > 0 && plan.ownedTaintRuleIds.some((id) => ownedLoaded.includes(id))
-        ? "not-assessed"
-        : "no-timeout-observed";
-      const attempt = semanticAttemptReceipt(familyOutput, dir, monolithicArgv, 1, ownedLoaded, plan.ownedTaintRuleIds, plan.applicabilityPopulation, monolithicCoverage);
+      const familyOutput = monolithicFamilyOutput(parsed.result, dir, plan, ownedLoaded, unplacedTimeouts);
+      for (const row of canonicalizeSemgrepTime(familyOutput.time).fixpoint_timeouts) unownedTimeoutPaths.delete(row.location.path);
+      const attempt = semanticAttemptReceipt(familyOutput, dir, monolithicArgv, 1, ownedLoaded, plan.ownedTaintRuleIds, plan.applicabilityPopulation);
       executions.push(familyOutcome({ ...plan, argv: monolithicArgv }, [attempt]));
+    }
+    if (unownedTimeoutPaths.size > 0) {
+      throw new Error(`Semgrep reported a fixpoint timeout that belongs to no loaded taint family: ${[...unownedTimeoutPaths].map((path) => printedTreeName(relativeMonolithicPath(dir, path), [])).sort().join(", ")}`);
     }
     executions.sort((a, b) => a.ordinal - b.ordinal);
     return {
@@ -1916,9 +1960,8 @@ function semanticAttemptReceipt(
   loadedRuleIds: string[] | undefined,
   ownedTaintRuleIds: readonly string[],
   applicabilityPopulation: SemgrepApplicabilityPopulationReceipt,
-  taintCoverageOverride?: "not-assessed" | "no-timeout-observed",
 ): SemgrepCommandSemanticReceipt {
-  return buildSemgrepCommandSemanticReceipt(output, dir, argv, attempt, loadedRuleIds, undefined, "raw", ownedTaintRuleIds, taintCoverageOverride, undefined, applicabilityPopulation);
+  return buildSemgrepCommandSemanticReceipt(output, dir, argv, attempt, loadedRuleIds, undefined, "raw", ownedTaintRuleIds, undefined, undefined, applicabilityPopulation);
 }
 
 type FamilyRun = { result: SemgrepOutput; execution?: SemgrepFamilyOutcomeReceipt; telemetry?: SemgrepFamilyTimeoutTelemetry[]; failure?: string; failedExecution?: SemgrepFamilyExecutionFailure };
@@ -2841,9 +2884,11 @@ function describeErrorType(type: string | unknown[] | undefined): string {
  * copy or a generated config under the temporary folder, or quote a credential after a label. The pattern redactor
  * reads the raw text first so every label is intact; the paths are shortened after.
  */
-function clientFailureText(text: string, dir?: string): string {
-  const redacted = redactSecrets(text);
-  return relativizeRunPaths(dir === undefined ? redacted : normalizeDiagnosticText(dir, redacted), dir);
+export function clientFailureText(text: string, dir?: string): string {
+  return hideDottedPasswdThrough(() => {
+    const redacted = redactSecrets(text);
+    return relativizeRunPaths(dir === undefined ? redacted : normalizeDiagnosticText(dir, redacted), dir);
+  }, (shown) => shown, redactSecrets);
 }
 
 function normalizeDiagnosticText(dir: string, text: string): string {
@@ -2915,11 +2960,14 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
 /** Convert one-way fixpoint telemetry into stable, family-level client disclosure. */
 export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionOutcomeReceipt): Finding[] {
   return execution.families
-    .filter((family): family is SemgrepFamilyExecutionReceipt => family.status === "succeeded" && family.taintCoverage === "not-assessed")
+    .filter((family) => family.taintCoverage === "not-assessed")
     .map((family) => {
       if (family.loadedTaintRuleIds.length === 0) throw new Error(`${family.id}: taint NotAssessed receipt has no loaded taint-mode candidates`);
       const scanned = family.attempts[0]!.scanned;
-      const scopeSha256 = sha256(stable(scanned));
+      // The shared command does not say which files each family read, and this family's own file list is incomplete or empty.
+      const scope = family.status !== "succeeded" && family.verification === "single"
+        ? "not established for this family, because Harvey's own list of its files does not cover every file its rules can run on"
+        : `${scanned.length} scanned path(s), exact scope SHA-256 ${sha256(stable(scanned))}`;
       const timeoutCensus = family.attempts.map((attempt) => {
         const census = attempt.diagnosticCensus;
         return `attempt ${attempt.attempt}: ${census.fixpointTimeoutRecords.length} raw fixpoint record(s) across ${census.fixpointTimeoutPaths.length} unique path(s) [${census.fixpointTimeoutPaths.join(", ") || "none"}]`;
@@ -2935,7 +2983,7 @@ export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionOutco
         coverageClass: "core-not-run",
         location: "(repo-wide)",
         status: "Open",
-        evidence: `Semgrep reported fixpoint timeout telemetry while running family ${family.id}: ${timeoutCensus}. One or more taint rules in this family did not complete. Bound candidate taint rule IDs (not assertions that each timed out): ${family.loadedTaintRuleIds.join(", ")}; exact rule attribution is unavailable. Examined scope: ${scanned.length} scanned path(s), exact scope SHA-256 ${scopeSha256}. Emitted findings remain valid; absence of additional taint matches is not clearance.`,
+        evidence: `Semgrep reported fixpoint timeout telemetry while running family ${family.id}: ${timeoutCensus}. One or more taint rules in this family did not complete. Bound candidate taint rule IDs (not assertions that each timed out): ${family.loadedTaintRuleIds.join(", ")}; exact rule attribution is unavailable. Examined scope: ${scope}. Emitted findings remain valid; absence of additional taint matches is not clearance.`,
         impact: "Taint-mode analysis was incomplete for at least one bound rule in this family, so this run cannot clear the family merely because no additional matches were emitted.",
         fix: `Re-run the same pinned family until it reports no fixpoint timeout telemetry; then confirm the strict finding, diagnostic, path, rule, argv, and topology receipts still match.`,
         okWhen: `A same-input run of family ${family.id} reports no fixpoint timeout telemetry and all strict semantic receipts remain valid.`,

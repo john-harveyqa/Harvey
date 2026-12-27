@@ -41,7 +41,7 @@ import { crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepScope
 import { checkColumnDrift } from "./scan/supabase-column-drift.js";
 import { detectPrismaTenantScopeFindings } from "./scan/prisma-tenant-scope.js";
 import { checkMigrationDrift } from "./scan/supabase-drift.js";
-import { egressFinding, egressSentences, egressSnapshot } from "./scan/egress.js";
+import { egressFinding, egressSentences, egressSnapshot, otherStepsFinding } from "./scan/egress.js";
 import { secretScanScopeFinding } from "./scan/secrets.js";
 import { licenseCoverageFinding } from "./scan/supply-chain.js";
 import { vitalsAvailabilityFinding } from "./vitals-history.js";
@@ -308,7 +308,7 @@ const drift = { migrations: [{ file: "supabase/migrations/001.sql", sql: "create
 const SITES: Record<string, Check> = {
   "src/ai-authorship-history.ts#aiAuthorshipFinding": { static: "needs a git history fixture; its literal text is read" },
   "src/audit-runners.ts#briefProvenanceFinding": { static: "not exported; reached only through the audit runner, so its literal text is read" },
-  "src/capacity-findings.ts#capacityEvidenceFindings": { factory: () => { const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(fileURLToPath(new URL("./__fixtures__/capacity-evidence/accepted-v1", import.meta.url))); return capacityEvidenceFindings(document, evidenceSha256, secrets).findings; } },
+  "src/capacity-findings.ts#convertEvidence": { factory: () => { const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(fileURLToPath(new URL("./__fixtures__/capacity-evidence/accepted-v1", import.meta.url))); return capacityEvidenceFindings(document, evidenceSha256, secrets).findings; } },
   "src/coverage-notices.ts#noticeFallbackDisclosure": { factory: () => [noticeFallbackDisclosure([{ id: "M10-X-00@a", module: "M10", instance: "a" }])] },
   "src/detectors/app-router.ts#waterfallScopeNote": { factory: () => detectAppRouterFindings([{ path: "app/dashboard/page.tsx", text: "export default async function Page() {\n  const { data: team } = await supabase.from(\"teams\").select(\"id\").single();\n  if (!team) return null;\n  const { data: settings } = await supabase.from(\"settings\").select(\"theme\").single();\n  return null;\n}\n" }]) },
   "src/detectors/app-router.ts#uncappedRetryScopeNote": { factory: () => detectAppRouterFindings([{ path: "app/api/a/route.ts", text: "export async function GET() { return new Response('ok'); }\n" }]) },
@@ -377,6 +377,7 @@ const SITES: Record<string, Check> = {
   "src/scan/secrets.ts#secretScanScopeFinding": { dryRun: /^SEC-SCOPE-00$/ },
   "src/scan/secrets.ts#untestedScopeFinding": { factory: () => [secretScanScopeFinding("none")] },
   "src/scan/egress.ts#egressFinding": { factory: () => [egressFinding(egressSentences(egressSnapshot(), false))] },
+  "src/scan/egress.ts#otherStepsFinding": { factory: () => [otherStepsFinding({ commands: [["mutation-scan", "t", "--install"], ["perf-scan", "r"], ["pii-classify"]], connected: true, passes: [{ name: "semantic", accepted: true, kind: "semantic" }, { name: "verdict", accepted: false, kind: "verdict" }], unreadablePassFile: true, foreignPassRecord: true, unknownPassFile: true, scanUnaccounted: true })!] },
   "src/scan/semgrep.ts#semgrepSuppressionFinding": { factory: () => { const dir = scratch({ "a.ts": "export const a = 1;\n" }); return semgrepSuppressionFinding([{ check_id: "r", path: join(dir, "a.ts"), start: { line: 1 } }] as never, dir); } },
   "src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding": { factory: () => crossFilePathBuilderUncheckedFinding({ files: ["a.ts"], reasons: ["semgrep exited 2"], reported: 1 }) },
   "src/scan/semgrep.ts#semgrepScopeFinding": { factory: () => { const dir = scratch(forty()); return semgrepScopeFinding(dir, { paths: { scanned: Array.from({ length: 39 }, (_, i) => join(dir, `src/f${i + 1}.ts`)) } }); } },

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2492,6 +2492,316 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       semgrepMock.handler = undefined;
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // GitLab#3697: the shared command reports a taint timeout by file only, and a family whose rules are not taint rules read it as
+  // its own, which threw and discarded every result.
+  describe("a taint timeout in the shared command (GitLab#3697)", () => {
+    const TAINT = "mode: taint\n    pattern-sources: [{pattern: source($X)}]\n    pattern-sinks: [{pattern: sink($X)}]";
+    /** Two files, one finding in each from the p/react fixture (not a taint rule), and a timeout on every path in `timeouts`. */
+    const runWithTimeouts = (timeouts: string[], options: { taintLoaded?: boolean; unresolvedTaint?: boolean; script?: { path: string; text?: string; mode?: number }; onlyScript?: boolean } = {}): ReturnType<typeof runSemgrep> => {
+      const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-shared-timeout-"));
+      const target = join(dir, "target");
+      mkdirSync(target);
+      const sources = options.onlyScript ? [] : ["a.ts", "b.ts"];
+      for (const name of sources) writeFileSync(join(target, name), "x\n");
+      if (options.script) {
+        const path = join(target, options.script.path);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, options.script.text ?? "#!/usr/bin/env node\nx\n");
+        chmodSync(path, options.script.mode ?? 0o755);
+      }
+      const registry = CACHE_REGISTRY_PACKS.map((_pack, index) => {
+        const path = join(dir, `registry-${index}.yml`);
+        const extra = options.unresolvedTaint && index === 3 ? `  - id: unresolved-taint\n    message: m\n    severity: WARNING\n    languages: [fixture-unresolved-language]\n    ${TAINT}\n` : "";
+        writeFileSync(path, `rules:\n  - id: fixture-${index}\n    message: m\n    severity: WARNING\n    languages: [typescript]\n    pattern: eval($X)\n${extra}`);
+        return path;
+      });
+      semgrepMock.handler = (argv) => {
+        const configs = argv.flatMap((arg, index) => arg === "--config" ? [argv[index + 1]!] : []);
+        const rules = configs.flatMap((config) => (parseYaml(readFileSync(config, "utf8")) as { rules: Array<{ id: string; mode?: string }> }).rules);
+        const shared = rules.some((rule) => rule.id === "fixture-1");
+        const loaded = rules.filter((rule) => !shared || options.taintLoaded !== false || rule.mode !== "taint").map((rule) => rule.id);
+        const at = (name: string): string => join(target, name);
+        return JSON.stringify({
+          version: "1.173.0", errors: [], skipped_rules: [],
+          results: shared ? sources.map((name) => ({ check_id: "fixture-1", path: at(name), start: { line: 1 } })) : [],
+          paths: { scanned: [...sources, ...(options.script ? [options.script.path] : [])].map(at), skipped: [] },
+          time: { rules: loaded, fixpoint_timeouts: shared ? timeouts.map((name) => ({
+            error_type: "Fixpoint timeout", severity: "warn", message: "Fixpoint timeout while performing taint analysis",
+            location: { path: at(name), start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 } },
+          })) : [] },
+        });
+      };
+      try {
+        return runSemgrep(target, registry);
+      } finally {
+        semgrepMock.handler = undefined;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const timedOut = (run: ReturnType<typeof runSemgrep>): string[] => run.executionPlan!.families.filter((family) => family.taintCoverage === "not-assessed").map((family) => family.id);
+
+    it.each([[["a.ts"]], [["b.ts"]], [["a.ts", "b.ts"]], [["b.ts", "a.ts", "a.ts"]]])("keeps every result and discloses the timeout only for families with a loaded taint rule: %j", (timeouts) => {
+      const run = runWithTimeouts(timeouts);
+      expect(run.failure).toBeUndefined();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      expect(run.result.results).toHaveLength(2);
+      const expected = run.executionPlan!.families.filter((family) => family.verification === "single" && family.loadedTaintRuleIds.length > 0).map((family) => family.id);
+      expect(expected).toContain("local-auth");
+      expect(expected.some((id) => id.startsWith("registry-1"))).toBe(false);
+      expect(timedOut(run)).toEqual(expected);
+      const paths = [...new Set(timeouts)].sort().map((name) => `<SEMGREP_TARGET_ROOT>/${name}`);
+      const auth = run.executionPlan!.families.find((family) => family.id === "local-auth")!;
+      expect(auth.attempts[0]!.diagnosticCensus.fixpointTimeoutRecords).toHaveLength(timeouts.length);
+      const rows = semgrepTaintNotAssessedFindings(run.executionPlan!);
+      expect(rows.map((row) => row.id)).toEqual(expected.map((id) => `SEM-TAINT-NA-${id}`));
+      for (const row of rows) expect(row.evidence).toContain(`[${paths.join(", ")}]`);
+    });
+
+    it("reports no taint gap when nothing timed out", () => {
+      const run = runWithTimeouts([]);
+      expect(run.result.results).toHaveLength(2);
+      expect(timedOut(run)).toEqual([]);
+      expect(semgrepTaintNotAssessedFindings(run.executionPlan!)).toEqual([]);
+    });
+
+    it("fails loudly on a timeout that no loaded taint family covers", () => {
+      const reason = "Semgrep reported a fixpoint timeout that belongs to no loaded taint family: ";
+      expect(runWithTimeouts(["a.ts"], { taintLoaded: false }).failure).toBe(`${reason}a.ts`);
+      const script = { path: "bin/run" };
+      expect(runWithTimeouts(["bin/run", "a.ts"], { taintLoaded: false, script }).failure).toBe(`${reason}a.ts, bin/run`);
+      expect(runWithTimeouts(["odd\u001b\nname.ts"], { taintLoaded: false }).failure).toBe(`${reason}odd%1B%0Aname.ts`);
+    });
+
+    // 365-R1-1: Semgrep runs JavaScript rules on an executable file that starts with a node shebang line, whatever its extension
+    // (measured on 1.173.0), and Harvey's candidate lists go by extension. A family that lists every file (local-headers) must not
+    // settle the timeout for the others.
+    const taintFamilies = (run: ReturnType<typeof runSemgrep>): string[] => run.executionPlan!.families.filter((family) => family.verification === "single" && family.loadedTaintRuleIds.length > 0).map((family) => family.id);
+    const local = ["local-auth", "local-base", "local-headers", "local-library-taint"];
+
+    it.each([
+      ["bin/run", ["bin/run"]], ["bin/run.py", ["bin/run.py"]], ["bin/run", ["a.ts", "bin/run"]], ["bin/run", ["bin/run", "a.ts"]],
+    ])("gives a timeout on the executable script %s to every loaded taint family: %j", (path, timeouts) => {
+      for (const unresolvedTaint of [false, true]) {
+        const run = runWithTimeouts(timeouts, { script: { path }, unresolvedTaint });
+        expect(run.failure).toBeUndefined();
+        expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+        expect(run.result.results).toHaveLength(2);
+        expect(timedOut(run)).toEqual(taintFamilies(run));
+        expect(timedOut(run)).toEqual(unresolvedTaint ? [expect.stringMatching(/^registry-3-/), ...local] : local);
+        const auth = semgrepTaintNotAssessedFindings(run.executionPlan!).find((row) => row.id === "SEM-TAINT-NA-local-auth");
+        expect(auth!.evidence).toContain(`<SEMGREP_TARGET_ROOT>/${path}`);
+      }
+    });
+
+    it.each([
+      ["not executable", { path: "run.py", mode: 0o644 }],
+      ["no shebang line", { path: "run.py", text: "x\n" }],
+    ])("leaves a timeout on another language's file with the families that list it: %s", (_label, script) => {
+      expect(timedOut(runWithTimeouts(["run.py"], { script }))).toEqual(["local-headers"]);
+    });
+
+    it("discloses the timeout for a family that listed no file at all", () => {
+      const run = runWithTimeouts(["bin/run"], { script: { path: "bin/run", text: "#!/opt/acme/run\nx\n" }, onlyScript: true });
+      expect(run.failure).toBeUndefined();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      const rows = semgrepTaintNotAssessedFindings(run.executionPlan!);
+      expect(rows.map((row) => row.id)).toEqual(local.map((id) => `SEM-TAINT-NA-${id}`));
+      expect(rows[0]!.evidence).toContain("Examined scope: not established for this family");
+      // GitLab#3721: a node script is on the list of every JavaScript family, so its scope is known.
+      const listed = runWithTimeouts(["bin/run"], { script: { path: "bin/run" }, onlyScript: true });
+      const listedRows = semgrepTaintNotAssessedFindings(listed.executionPlan!);
+      expect(listedRows.map((row) => row.id)).toEqual(local.map((id) => `SEM-TAINT-NA-${id}`));
+      for (const row of listedRows) expect(row.evidence).toContain("Examined scope: 1 scanned path(s)");
+    });
+
+    it.each([false, true])("gives a timeout on a path no resolved family lists to every loaded taint family (unresolved family present: %s)", (unresolvedTaint) => {
+      const run = runWithTimeouts(["node_modules/c.ts"], { unresolvedTaint });
+      expect(run.failure).toBeUndefined();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      expect(run.result.results).toHaveLength(2);
+      expect(timedOut(run)).toEqual(unresolvedTaint ? [expect.stringMatching(/^registry-3-/), ...local] : local);
+      if (!unresolvedTaint) return;
+      const [row] = semgrepTaintNotAssessedFindings(run.executionPlan!);
+      expect(row).toMatchObject({ id: `SEM-TAINT-NA-${timedOut(run)[0]}`, coverageClass: "core-not-run" });
+      expect(row!.evidence).toContain("[<SEMGREP_TARGET_ROOT>/node_modules/c.ts]");
+      expect(row!.evidence).toContain("Examined scope: not established for this family");
+    });
+  });
+
+  // GitLab#3721: Semgrep picks a script by its first line as well as by its extension. A result in one that no candidate list held
+  // failed the pass and discarded every result.
+  describe("a script Semgrep selects by its first line (GitLab#3721)", () => {
+    type Script = { path: string; text?: string; mode?: number };
+    const LANGUAGE_BY_PACK = ["typescript", "javascript", "python", "bash", "ruby", "php"];
+    const NODE = "#!/usr/bin/env node\nx\n";
+    /** One rule per language, each in its own family; `check` reads the target while it exists. */
+    const inTarget = <T,>(scripts: readonly Script[], check: (target: string, registry: string[]) => T, languages: readonly string[] = LANGUAGE_BY_PACK): T => {
+      const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-shebang-"));
+      const target = join(dir, "target");
+      try {
+        for (const script of scripts) {
+          const path = join(target, script.path);
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, script.text ?? NODE);
+          chmodSync(path, script.mode ?? 0o755);
+        }
+        const registry = CACHE_REGISTRY_PACKS.map((_pack, index) => {
+          const path = join(dir, `registry-${index}.yml`);
+          writeFileSync(path, `rules:\n  - id: fixture-${index}\n    message: m\n    severity: WARNING\n    languages: [${languages[index]}]\n    pattern: eval($X)\n`);
+          return path;
+        });
+        return check(target, registry);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const population = (families: readonly { sourceId: string; applicabilityPopulation: { candidatePaths: string[]; sha256: string } }[], language: string): { candidatePaths: string[]; sha256: string } =>
+      families.find((family) => family.sourceId === CACHE_REGISTRY_PACKS[LANGUAGE_BY_PACK.indexOf(language)])!.applicabilityPopulation;
+    const languagesOf = (script: Omit<Script, "path">, path = "bin/run", languages: readonly string[] = LANGUAGE_BY_PACK): string[] => inTarget([{ path, ...script }], (target, registry) => {
+      const { families } = semgrepExecutionPlanReceipt(registry, target);
+      return languages.filter((_language, index) => families[index]!.applicabilityPopulation.candidatePaths.includes(path));
+    }, languages);
+    /** A finding of `fixture-<index>` in each named file, from the shared command. */
+    const scan = (scripts: readonly Script[], findings: readonly (readonly [string, number])[]): ReturnType<typeof runSemgrep> => inTarget(scripts, (target, registry) => {
+      semgrepMock.handler = (argv) => {
+        const configs = argv.flatMap((arg, index) => arg === "--config" ? [argv[index + 1]!] : []);
+        const rules = configs.flatMap((config) => (parseYaml(readFileSync(config, "utf8")) as { rules: Array<{ id: string }> }).rules.map((rule) => rule.id));
+        return JSON.stringify({
+          version: "1.173.0", errors: [], skipped_rules: [],
+          results: findings.filter(([, index]) => rules.includes(`fixture-${index}`)).map(([path, index]) => ({ check_id: `fixture-${index}`, path: join(target, path), start: { line: 2 } })),
+          paths: { scanned: scripts.map((script) => join(target, script.path)), skipped: [] },
+          time: { rules, fixpoint_timeouts: [] },
+        });
+      };
+      try {
+        return runSemgrep(target, registry);
+      } finally {
+        semgrepMock.handler = undefined;
+      }
+    });
+
+    it.each([
+      ["bin/run first", ["bin/run", "src/a.js", "tool.py"]],
+      ["bin/run last", ["tool.py", "src/a.js", "bin/run"]],
+    ])("keeps every result when executable node scripts hold a finding: %s", (_label, order) => {
+      const run = scan(order.map((path) => ({ path })), order.map((path) => [path, 1] as const));
+      expect(run.failure).toBeUndefined();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      expect(parseSemgrepFindings(run.result).map((finding) => finding.location.replace(/^.*\/target\//, "")).sort()).toEqual(["bin/run:2", "src/a.js:2", "tool.py:2"]);
+      const family = run.executionPlan!.families.find((row) => row.sourceId === CACHE_REGISTRY_PACKS[1])!;
+      expect(family.status).toBe("succeeded");
+      expect(family.applicabilityPopulation.candidatePaths).toEqual(["bin/run", "src/a.js", "tool.py"]);
+      expect(family.attempts[0]).toMatchObject({ resultCount: 3, scanned: ["bin/run", "src/a.js", "tool.py"].map((path) => `<SEMGREP_TARGET_ROOT>/${path}`) });
+      // The python family lists tool.py by its extension and no node script; the ruby family still has nothing to read.
+      expect(population(run.executionPlan!.families, "python").candidatePaths).toEqual(["tool.py"]);
+      expect(population(run.executionPlan!.families, "ruby").candidatePaths).toEqual([]);
+    });
+
+    it("counts a target whose only JavaScript is such a script as read, not as having no applicable file", () => {
+      const run = scan([{ path: "bin/run" }], []);
+      const rows = semgrepApplicabilityFindings(run.executionPlan!, run.monolithicScanned).filter((row) => row.title.includes("had no applicable target files")).map((row) => row.title);
+      expect(rows.some((title) => title.includes("registry-1-"))).toBe(false);
+      expect(rows.some((title) => title.includes("registry-4-"))).toBe(true);
+    });
+
+    // Each row was measured against Semgrep 1.173.0 with one rule per language: an interpreter's name anywhere in the first line
+    // selects the file when a space or the end of the line follows it.
+    it.each([
+      ["#!/usr/bin/env node", ["javascript"]],
+      ["#!/usr/bin/env -S node --flag", ["javascript"]],
+      ["#!/usr/bin/env -Snode", ["javascript"]],
+      ["#! /usr/local/bin/node", ["javascript"]],
+      ["#!/usr/bin/env node\r", ["javascript"]],
+      ["#!/usr/bin/env\tnodejs", ["javascript"]],
+      ["#!/usr/bin/env -S bun tool.mjs", ["javascript"]],
+      ["#!/usr/bin/env ts-node", ["typescript", "javascript"]],
+      ["#!/bin/sh", ["bash"]],
+      ["#!/bin/zsh -e", ["bash"]],
+      ["#!/usr/bin/python3", ["python"]],
+      ["#!/usr/bin/env python2", ["python"]],
+      ["#!/usr/bin/env jruby", ["ruby"]],
+      ["#!/usr/bin/php", ["php"]],
+      ["#!/usr/bin/env -S node python", ["javascript", "python"]],
+      ["#!/bin/sh\n# run with node", ["bash"]],
+      [`#!${" ".repeat(249)}node`, ["javascript"]],
+      [`#!${" ".repeat(250)}node`, []],
+      // Semgrep counts characters, not bytes, and a character outside the basic plane is one.
+      [`#!/${"\u00e9".repeat(200)}/node`, ["javascript"]],
+      [`#!/${"\u{1F600}".repeat(240)}/node`, ["javascript"]],
+      [`#!${"\u00e9".repeat(249)}node`, ["javascript"]],
+      [`#!${"\u00e9".repeat(250)}node`, []],
+      ["#!/usr/bin/env node\tx", []],
+      ["#!/usr/bin/env node\u00a0 ", ["javascript"]],
+      ["#!/usr/bin/env node\uFEFF", []],
+      ["#!/usr/bin/env node\r# python", ["javascript"]],
+      ["#!/usr/bin/env node22", []],
+      ["#!/usr/bin/env Node", []],
+      ["#!/usr/bin/env -S 'node' x", []],
+      ["#!/usr/bin/env node;", []],
+      ["#!/usr/bin/env node\u00a0x", []],
+      ["#!/usr/bin/env python3.11", []],
+      ["#!/usr/bin/env bun", []],
+      ["#!/usr/bin/env\nnode", []],
+      ["// node", []],
+      [" #!/usr/bin/env node", []],
+      ["\uFEFF#!/usr/bin/env node", []],
+      ["\n#!/usr/bin/env node", []],
+    ])("lists an executable file under the languages Semgrep runs on it: %j", (line, languages) => {
+      expect(languagesOf({ text: `${line}\nx\n` })).toEqual(languages);
+    });
+
+    // Semgrep strips what Python calls white space from the end of the line; the four control bytes and U+0085 are not in JavaScript's set.
+    it.each([
+      "\t", "\v", "\f", " ", "\x1c", "\x1d", "\x1e", "\x1f", "\x85", "\xa0", "\u1680", "\u2000", "\u2003", "\u200a", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000",
+    ].map((character) => [character.codePointAt(0)!.toString(16), character]))("lists a script whose first line ends in the white space character U+%s", (_code, character) => {
+      expect(languagesOf({ text: `#!/usr/bin/env node${character}\nx\n` })).toEqual(["javascript"]);
+      expect(languagesOf({ text: `#!/usr/bin/env node${character}${character}` })).toEqual(["javascript"]);
+    });
+
+    it("keeps the result of a script whose first line ends in a no-break space", () => {
+      const run = scan([{ path: "bin/run", text: "#!/usr/bin/env node\u00a0\nx\n" }], [["bin/run", 1]]);
+      expect(run.failure).toBeUndefined();
+      expect(run.result.results).toHaveLength(1);
+    });
+
+    it.each([[0o755, true], [0o744, true], [0o500, true], [0o644, false], [0o655, false], [0o611, false], [0o100, false]])("requires the owner's read and execute permission: %o", (mode, listed) => {
+      expect(languagesOf({ mode })).toEqual(listed ? ["javascript"] : []);
+    });
+
+    // Measured the same way: what Semgrep selects by name.
+    it.each([
+      ["a.ts", ["typescript", "javascript"]], ["a.tsx", ["typescript", "javascript"]], ["a.mjs", ["javascript"]], ["a.mts", []],
+      [".js", ["javascript"]], ["ajs", []], ["a.phtml", ["php"]], ["a.tpl", ["php"]], ["a.pyi", ["python"]],
+      ["a.ipynb", ["json"]], ["api.Dockerfile", ["dockerfile"]], ["Dockerfile", ["dockerfile"]], ["Dockerfile.dev", []],
+      ["prod-Dockerfile", ["dockerfile"]], ["Dockerfile/a.txt", []], ["a.C", ["cpp"]], ["a.c", []],
+      ["a.ktm", ["kotlin"]], ["a.hcl", ["terraform"]], ["a.tofu", ["terraform"]], ["a.hxx", ["cpp"]], ["a.tpp", ["cpp"]],
+    ])("lists a file under the languages Semgrep runs on its name: %s", (path, expected) => {
+      const file = { text: "x\n", mode: 0o644 };
+      expect([...languagesOf(file, path), ...languagesOf(file, path, ["json", "dockerfile", "kotlin", "terraform", "cpp", "go"])]).toEqual(expected);
+    });
+
+    it("adds the first line's languages to the extension's", () => {
+      expect(languagesOf({}, "tool.py")).toEqual(["javascript", "python"]);
+    });
+
+    it.each([
+      ["not executable", { path: "bin/run", mode: 0o644 }],
+      ["no first line that names an interpreter", { path: "bin/run", text: "x\n" }],
+      ["another language's interpreter", { path: "bin/run", text: "#!/usr/bin/env python3\nx\n" }],
+    ])("still fails loudly on a result in a file no selection explains: %s", (_label, script) => {
+      const run = scan([{ path: "a.js" }, script], [["a.js", 1], ["bin/run", 1]]);
+      expect(run.result).toEqual({});
+      expect(run.failure).toMatch(/^registry-1-p-react: Semgrep result falls outside its independently selected target population: bin\/run$/);
+    });
+
+    it("leaves the population and its digest as they were when no file is selected by its first line", () => {
+      const digest = (scripts: readonly Script[]): string => inTarget(scripts, (target, registry) => population(semgrepExecutionPlanReceipt(registry, target).families, "javascript").sha256);
+      const alone = digest([{ path: "a.js" }]);
+      expect(digest([{ path: "a.js" }, { path: "bin/run", mode: 0o644 }, { path: "notes", text: "x\n" }, { path: "build", text: "#!/bin/sh\nx\n" }])).toBe(alone);
+      expect(digest([{ path: "a.js" }, { path: "bin/run" }])).not.toBe(alone);
+    });
   });
 
   it("counts monolithic diagnostic paths once across raw and portable family censuses", () => {

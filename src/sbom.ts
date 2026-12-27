@@ -37,7 +37,7 @@ import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
-import { redactSecrets } from "./secret-redact.js";
+import { hideDottedPasswdAfter, hideDottedPasswdUntilStable, redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests, type SearchGaps } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
@@ -467,6 +467,10 @@ function maskFragment(fragment: string, nested = false): string {
  * nothing.
  */
 export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "multi", nested = false): string {
+  return hideDottedPasswdAfter(() => maskTokensOf(text, ellipsis, nested));
+}
+
+function maskTokensOf(text: string, ellipsis: "always" | "multi", nested: boolean): string {
   const hash = text.indexOf("#");
   const body = hash === -1 ? text : text.slice(0, hash);
   // GitLab#2933: prose has no segments to judge, so the shared redactor reads the whole body, where a credential word and its value stand together.
@@ -480,7 +484,8 @@ export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "m
     const [, prefix = "", authority = "", path = "", query = ""] = url;
     const at = authority.lastIndexOf("@");
     const hostPort = authority.slice(at + 1);
-    if (hostPort === "") return text;
+    // GitLab#3600: a `file:` URL with no host is a path on the client's disk, judged as a relative `file:` path is. Any other source with no host prints as written.
+    if (hostPort === "") return authority === "" && /^(?:git\+)*file:$/i.test(prefix) ? `${prefix}//${maskLastSegment(path, true)}${query}${fragment}` : text;
     const port = /:\d*$/.exec(hostPort)?.[0] ?? "";
     const host = hostPort.slice(0, hostPort.length - port.length);
     const masked = host.startsWith("[") ? host : host.split(".").map((label) => (hostLabelTokenLike(label) ? TOKEN_MASK : label)).join(".");
@@ -528,6 +533,10 @@ function sourceKind(raw: string): string {
  * helper fails closed. redactSecrets runs over the result as a second layer.
  */
 export function lockfileSourceForReport(source: string | undefined): string {
+  return hideDottedPasswdUntilStable(source, sourceForReport, "a source that is not a URL");
+}
+
+function sourceForReport(source: string | undefined): string {
   if (source === undefined || source.trim() === "") return "no source recorded";
   if (STRIP_PHRASES.has(source.trim())) return source.trim();
   if (!ABSOLUTE_PATH.test(source.trim()) && brokenSourceHoldsCredential(source)) return sourceKind(source.trim());
@@ -1618,8 +1627,8 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
     const parsed: unknown = JSON.parse(text);
     if (!isRecord(parsed)) return { components: [], unreadable: "package.json is valid JSON but not an object" };
     pkg = parsed;
-  } catch (err) {
-    return { components: [], unreadable: `package.json is not valid JSON (${renderClientText([(err as Error).message], reportFrame(dir))})` };
+  } catch {
+    return { components: [], unreadable: "package.json is not valid JSON" };
   }
   // A section that is not an object of string ranges contributes nothing rather than a non-string "version".
   const declared = (section: unknown): [string, string][] =>
@@ -1827,7 +1836,8 @@ export function collectDependencies(dir: string, only?: string, judgeEmpty = onl
       try {
         ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges, sourceComponents } = parse(text));
       } catch (err) {
-        parseError = renderClientText([(err as Error).message], reportFrame(dir));
+        // Only Harvey's own refusals are plain Errors; a parser's quotes the lockfile (GitLab#3712).
+        if ((err as Error).constructor === Error) parseError = renderClientText([(err as Error).message], reportFrame(dir));
       }
     }
     const rangeScopes = [ranges, ...unselectedRangeSources(dir, file)];

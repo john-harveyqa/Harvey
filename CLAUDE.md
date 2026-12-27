@@ -161,7 +161,7 @@ Never commit a degraded artifact; pin or fix a nondeterministic input instead. O
 
 Require explicit user authorization (the current request naming the file, or approval of a clearly described set of edits) before changing:
 
-- `.gitlab-ci.yml` and `.github/**` (the GitHub workflows, the shared setup action and the PR template)
+- `.gitlab-ci.yml`, `ci/gitlab/**` and `.github/**` (the GitLab pipeline, the scripts and gate lists it runs, the GitHub workflows, the shared setup action and the PR template)
 - `supabase/migrations/**`
 - `docs/**/*.md`, `README.md`, `CLAUDE.md`, `AGENTS.md`
 - `report-template/findings.*.json` (client engagement data)

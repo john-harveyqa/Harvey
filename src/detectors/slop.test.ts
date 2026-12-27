@@ -232,3 +232,28 @@ describe("finding shape", () => {
     expect(detectSlopFindings([{ path: "README.md", text: "// TODO: implement everything 🚀" }])).toHaveLength(0);
   });
 });
+
+describe("comments are read where the parser says they are (GitLab #2162)", () => {
+  const todos = (...files: [string, string][]) =>
+    detectSlopFindings(files.map(([path, text]) => ({ path, text }))).filter((f) => f.taxonomy === "M5 — Orphan TODO").map((f) => f.location);
+  const regex: [string, string] = ["regex.ts", "export const r = (s: string) => s.replace(/[`]/g, \"\");\n// TODO: tidy\n"];
+  const jsx: [string, string] = ["jsx.tsx", "export const P = () => <p>We've sent it</p>; // TODO: tidy\n"];
+  const template: [string, string] = ["template.ts", "export const a = (x: string) => `v ${x}`;\n// TODO: tidy\n"];
+
+  it.each([
+    ["a regular expression holding a backtick", regex, "regex.ts:2"],
+    ["JSX text holding an apostrophe", jsx, "jsx.tsx:1"],
+    ["a template literal with a substitution", template, "template.ts:2"],
+  ])("reports the TODO after %s", (_name, file, location) => {
+    expect(todos(file)).toEqual([location]);
+  });
+
+  it("reports each file's TODO when several share one run, in either order", () => {
+    expect(todos(regex, jsx, template)).toEqual(["regex.ts:2", "jsx.tsx:1", "template.ts:2"]);
+    expect(todos(template, jsx, regex)).toEqual(["template.ts:2", "jsx.tsx:1", "regex.ts:2"]);
+  });
+
+  it("does not report a TODO written inside a template or JSX text", () => {
+    expect(todos(["a.ts", "export const a = (x: string) => `v ${x} // TODO: tidy`;\n"], ["p.tsx", "export const P = () => <p>// TODO: tidy</p>;\n"])).toEqual([]);
+  });
+});

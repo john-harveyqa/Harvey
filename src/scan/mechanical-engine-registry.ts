@@ -199,6 +199,10 @@ const EXTERNAL_MECHANICAL_PRODUCER_OWNERS: Readonly<Record<string, ExternalMecha
   ["src/scan/egress.ts#egressFinding", {
     bridgeFile: "src/scan/egress.ts", bridgeExport: "egressFinding", runnerFile: "src/cli/quick-scan.ts", selfBridge: true,
   }],
+  // GitLab #3469: the paid run's account of its other steps, built by the orchestrator from the commands it started.
+  ["src/scan/egress.ts#otherStepsFinding", {
+    bridgeFile: "src/scan/egress.ts", bridgeExport: "otherStepsFinding", runnerFile: "src/audit-runner.ts", selfBridge: true,
+  }],
   ["src/scan/import-graph-scope.ts#importGraphNotAssessedRows", {
     bridgeFile: "src/scan/import-graph-scope.ts", bridgeExport: "importGraphNotAssessedRows", runnerFile: "src/cli/static-detect.ts", selfBridge: true,
   }],

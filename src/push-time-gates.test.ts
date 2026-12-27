@@ -66,6 +66,14 @@ describe("the committed list", () => {
     }
   });
 
+  // GitLab #3582: fast whole-tree tests, gated by operator ruling.
+  it("keeps the guard-collection and GitLab read-site tests", () => {
+    const paths = gates.wholeTreeTestFiles.map((file) => file.path);
+    for (const gated of ["src/guard-collection-shape.test.ts", "src/gitlab-read-sites.test.ts"]) {
+      expect(paths, `${gated} left the whole-tree list`).toContain(gated);
+    }
+  });
+
   it("lists the source-quote discovery test as required once it exists, never both required and optional", () => {
     const required = gates.wholeTreeTestFiles.map((file) => file.path);
     const optional = gates.optionalTestFiles.map((file) => file.path);

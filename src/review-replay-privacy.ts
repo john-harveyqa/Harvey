@@ -15,6 +15,22 @@ const PRODUCT = "(?:ATC|AoP|atc-fresh)";
 // A count or a timing, shaped like `7013 of 8861`, `7013/8861`, `9,417`, `83.7 s`, `9473 placeholders`, `93 changed`.
 const MEASURE = "(?:\\d+\\s?/\\s?\\d+|\\d+\\s+of\\s+\\d+|\\d{1,3}(?:,\\d{3})+|\\d+(?:\\.\\d+)?\\s?(?:ms|s|min)(?![\\w-])|\\d+\\s+(?:changed|(?:[a-z-]+\\s+)?(?:files?|findings?|previews?|rows?|lines?|tables?|routes?|tests?|redactions?|placeholders?)(?![\\w-])))";
 
+// A slash of a local path, with the backslashes quoted JSON may write before it, and the places a path may open,
+// both as `localPathRe` in src/review-threads-github.ts reads them (GitLab #3576). src/review-replay-cases-privacy.test.ts
+// asks both rules about the same spellings.
+const SLASH = String.raw`\\{0,8}\/`;
+const PATH_OPENS = String.raw`(?:(?<![\w.~-])|(?<=\\(?:[nrtbfv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}))|(?<=(?:\x1b|\\(?:u001[bB]|x1[bB]|033|e))\[[0-9;:?]*[A-Za-z]))`;
+// The roots src/review-threads-github.ts replaces in a public post. A root with nothing under it names no one's machine.
+// Under a users' root any directory name counts, as there (366-R1-2); under the others it opens with a letter, digit,
+// `_` or `-`, after a dot or not.
+// The order of `PATH_STOP` there, whitespace last: the spawn guard reads a string that opens with an escape and a
+// quote as a piece of a child_process loader.
+const PATH_STOPS = "<>()[\\]{},;|`'\"\\s";
+const USER_ROOTS = "Users|home|Volumes";
+const OTHER_ROOTS = ["root", `private${SLASH}(?:tmp|var)`, `var${SLASH}(?:folders|tmp)`, "tmp"].join("|");
+const UNDER_A_ROOT = `(?:${SLASH}(?:${USER_ROOTS})${SLASH}[^/${PATH_STOPS}]|(?:${SLASH}(?:${OTHER_ROOTS})|~)${SLASH}\\.?[\\p{L}\\p{N}_-])`;
+const LOCAL_PATH_SHAPE = `${PATH_OPENS}${UNDER_A_ROOT}[^${PATH_STOPS}]*|(?<![\\w])[A-Za-z]:\\\\{1,2}Users\\\\{1,2}[\\w.-]+`;
+
 const PATTERNS: Record<Exclude<PrivacyRule, "foreign-revision" | "credential">, RegExp> = {
   // A GitLab note id has seven digits or more, so `note 8` and `note, 2026-10-01` are not one. Each id in
   // `notes 1234567 and 2345678` counts, and `#note_` covers a note's URL or link.
@@ -29,9 +45,7 @@ const PATTERNS: Record<Exclude<PrivacyRule, "foreign-revision" | "credential">, 
   // (docs/runbooks/full-engagement-run.md, step 7), and `findings.<client>.json` (src/cli/fix-execute.ts).
   // The suffixes let through are CLI output names and the two files tracked under report-template/.
   "engagement-name": /(?<![\w-])(?:harvey-engagements|engagements|audit-runs)\/[\w.-]+|(?<![\w-])engagement(?:-[\w-]+)?\.(?:json|sarif|pdf|html|csv|xlsx)(?![\w-])|(?<![\w-])findings\.(?!(?:atc|aop|quality|lh|perf|annotated)\.json)[\w-]+\.json(?![\w-])/g,
-  // The roots src/review-threads-github.ts replaces in a public post (`localPathRe`, which it does not
-  // export). A root with nothing under it names no one's machine.
-  "local-path": /(?<![\w.~-])(?:\/(?:Users|home|Volumes|root|private\/(?:tmp|var)|var\/(?:folders|tmp)|tmp)|~)\/\.?[\w-][^\s"'`()<>[\]{},;|]*|(?<![\w])[A-Za-z]:\\{1,2}Users\\{1,2}[\w.-]+/g,
+  "local-path": new RegExp(LOCAL_PATH_SHAPE, "gu"),
   // Reserved example domains and an SSH remote's `git@host` are not addresses of a person.
   "mail-address": /(?<![\w.+-])(?!git@(?:github|gitlab)\.com)[\w.+-]+@(?!(?:[\w-]+\.)*(?:example\.(?:com|org|net)|[\w-]+\.(?:test|invalid|example))(?![\w-]))(?:[\w-]+\.)+[A-Za-z]{2,}(?![\w-])/gi,
   // A product name with a count or timing after it in the same sentence or table row, or before it as
