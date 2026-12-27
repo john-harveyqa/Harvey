@@ -33,7 +33,7 @@ Strict JSON only:
  "non_blocking_notes": []}
 ```
 
-**Number criteria positionally by the bullets in the issue's `## Acceptance` section.** If an issue has none, its bar is "the defect as described is gone" — and judge whether the PR's stated bar is faithful to the issue body, since a self-serving narrowing is the failure mode.
+**Number criteria positionally by the bullets in the issue's `## Acceptance` section (every such section, numbered on in order).** If an issue has none, its bar is "the defect as described is gone" — and judge whether the PR's stated bar is faithful to the issue body, since a self-serving narrowing is the failure mode.
 
 `evidence` must contain a **file:line, a test name, a command, or a commit sha**. "Looks correct" is not evidence. Apply that standard to confirming and refuting equally.
 

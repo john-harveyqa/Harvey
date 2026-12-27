@@ -75,3 +75,21 @@ describe("M5 type-escape AST classifier", () => {
     expect(detectM5TypeEscapeFindings([unsafe], { assertions: false, tsIgnore: false })).toHaveLength(0);
   });
 });
+
+describe("@ts-ignore comments are read where the parser says they are (GitLab #2162)", () => {
+  const ignores = (...files: [string, string][]) =>
+    detectM5TypeEscapeFindings(files.map(([path, text]) => ({ path, text }))).filter((f) => f.taxonomy === "M5 — Unexplained @ts-ignore").map((f) => f.location);
+  const after = "// @ts-ignore\nexport const q: number = \"x\";\n";
+
+  it.each([
+    ["a regular expression holding a backtick", "src/a.ts", `export const r = (s: string) => s.replace(/[\`]/g, "");\n${after}`, "src/a.ts:2"],
+    ["JSX text holding an apostrophe", "src/a.tsx", "export const P = () => <p>We've sent it</p>; // @ts-ignore\n", "src/a.tsx:1"],
+    ["a template literal with a substitution", "src/a.ts", `export const a = (x: string) => \`v \${x}\`;\n${after}`, "src/a.ts:2"],
+  ])("reports the directive after %s", (_name, path, text, location) => {
+    expect(ignores([path, text])).toEqual([location]);
+  });
+
+  it("does not report a directive written inside a template or JSX text", () => {
+    expect(ignores(["src/a.ts", "export const a = (x: string) => `v ${x} // @ts-ignore`;\n"], ["src/p.tsx", "export const P = () => <p>// @ts-ignore</p>;\n"])).toEqual([]);
+  });
+});

@@ -184,6 +184,82 @@ describe("a literal wrapped below the line a Semgrep finding names", () => {
   });
 });
 
+// GitLab #3695: a rule about an option matches the whole object literal, so the option's own line is one of the match's later
+// lines. It prints; every line that holds, or may hold, a value stays withheld.
+describe("an option line of a credential match that holds no credential", () => {
+  const [G, H] = [`plain words ${marker(7, 16)}`, `plain words ${marker(8, 16)}`];
+  const OPTION = "  dangerouslyAllowBrowser: true,";
+  const RULE = "src.scan.rules.semgrep.harvey-dangerously-allow-browser";
+  const matchOf = (file: string, first: number, last: number): SemgrepResult => ({
+    check_id: RULE, path: file, start: { line: first, col: 3 }, end: { line: last, col: 2 },
+    extra: { message: "A client is constructed with dangerouslyAllowBrowser: true, which exposes the API key to every visitor.", severity: "ERROR", metadata: { cwe: ["CWE-522: Insufficiently Protected Credentials"] } },
+  });
+  const excerpts = (files: [file: string, lines: string[]][], ...others: Finding[]): Finding[] => {
+    const texts = new Map(files.map(([file, lines]) => [file, lines.join("\n")]));
+    const parsed = parseSemgrepFindings({ results: annotateSemgrepResults("/scan", files.map(([file, lines]) => matchOf(file, 1, lines.length))) });
+    return attachSourceExcerpts([...parsed, ...others], (path) => texts.get(path));
+  };
+  const SAFE: [string, string[]][] = [
+    ["key.ts", ["export const ai = new Client({", "  apiKey: import.meta.env.VITE_OPENAI_API_KEY,", OPTION, "});"]],
+    ["literal.ts", ["export const ai = new Client({", `  apiKey: "${G}",`, OPTION, "});"]],
+    ["last.js", ["export const ai = new Client({", OPTION, "  other: load(),", "});"]],
+    ["crlf.ts", ["export const ai = new Client({\r", `${OPTION}\r`, "});"]],
+  ];
+  // Each file is one match from its first line to its last, and no line of it prints.
+  const HELD_WHOLE: [string, string[]][] = [
+    ["next-line.ts", ["export const ai = new Client({", "  apiKey:", `    "${G}",`, OPTION, "});"]],
+    ["unrecognised.ts", ["export const ai = new Client({", `  phrase: "${G}",`, `  other: ["${H}"],`, OPTION, "});"]],
+    ["template.ts", ["export const ai = client(`", OPTION, `${G}`, "`);"]],
+    ["substitution.ts", ["export const ai = client(`${wrap({", OPTION, `})}${G}`, "`);"]],
+    ["block.ts", ["export const ai = client(`", ["-----BEGIN", "PRIVATE", "KEY-----"].join(" "), marker(9, 48), ["-----END", "PRIVATE", "KEY-----"].join(" "), "`);"]],
+    ["json-text.js", ["export const ai = client('{\\", `  "apiKey": "${G}",\\`, "  \"dangerouslyAllowBrowser\": true}');"]],
+    ["joined.ts", ["export const ai = new Client({", `  apiKey: "${G}" +`, `    "${H}",`, OPTION, "});"]],
+    ["trailing-comment.ts", ["export const ai = new Client({", `${OPTION} // ${G}`, `  apiKey: load(), // ${H}`, "});"]],
+    ["comment.ts", ["export const ai = new Client({", `  // apiKey: ${G}`, `  /* ${H} */`, OPTION, "});"]],
+    ["block-comment.ts", ["export const ai = new Client({ /*", OPTION, `  ${G} */`, "});"]],
+    ["name.ts", ["export const ai = new Client({", `  ${marker(10, 20).replace(/\d/g, "x")}: true,`, `  "${G}": true,`, OPTION, "});"]],
+    ["two-on-a-line.ts", ["export const ai = new Client({", `${OPTION} phrase: "${G}",`, "});"]],
+    ["does-not-parse.ts", ["export const ai = new Client({", OPTION, `  = "${G}`, "});"]],
+    ["not-a-script.txt", ["client({", OPTION, `  ${G}`, "});"]],
+  ];
+
+  it.each([["in order", [...SAFE, ...HELD_WHOLE]], ["in reverse", [...HELD_WHOLE, ...SAFE].reverse()]] as [string, [string, string[]][]][])("prints with a key's name, in the finding's own excerpt, with every file in one run, %s", (_label, files) => {
+    const out = excerpts(files);
+    const linesOf = (file: string): string[] => out.find((row) => row.location === `${file}:1`)!.sourceSnippet!.lines;
+    expect(linesOf("key.ts")).toEqual([WITHHELD_LINE, "  apiKey: [REDACTED]", OPTION]);
+    expect(linesOf("literal.ts")).toEqual([WITHHELD_LINE, WITHHELD_LINE, OPTION]);
+    expect(linesOf("last.js")).toEqual([WITHHELD_LINE, OPTION, WITHHELD_LINE]);
+    expect(linesOf("crlf.ts")).toEqual([WITHHELD_LINE, OPTION, WITHHELD_LINE]);
+    for (const value of [G, H]) expect(JSON.stringify(out)).not.toContain(value);
+  });
+
+  it.each(HELD_WHOLE)("does not print where a value is or may be: %s", (...file) => {
+    const [row] = excerpts([file]);
+    expect(row!.sourceSnippet!.lines).toEqual(row!.sourceSnippet!.lines.map(() => WITHHELD_LINE));
+  });
+
+  it.each([
+    ["arrays", "[", "]"], ["object literals", "{a:", "}"], ["object literals passed to calls", "f({a:", "})"], ["parentheses", "(", ")"],
+  ])("stays withheld in a file whose %s nest too deep to parse, and prints in the ordinary file read after it", (_label, open, close) => {
+    // Both files hold `(q)` at one place.
+    const deep = ["const p = (q); export const ai = new Client({", OPTION, "});", `export const nested = ${open.repeat(20_000)}1${close.repeat(20_000)};`];
+    const ordinary = ["const p = (q) => q; export const ai = new Client({", OPTION, "});"];
+    const texts: Record<string, string> = { "deep.ts": deep.join("\n"), "ordinary.ts": ordinary.join("\n") };
+    const parsed = parseSemgrepFindings({ results: annotateSemgrepResults("/scan", [matchOf("deep.ts", 1, 3), matchOf("ordinary.ts", 1, 3)]) });
+    const out = attachSourceExcerpts(parsed, (path) => texts[path]);
+    expect(out[0]!.sourceSnippet!.lines).toEqual([WITHHELD_LINE, WITHHELD_LINE, WITHHELD_LINE]);
+    expect(out[1]!.sourceSnippet!.lines).toEqual([WITHHELD_LINE, OPTION, WITHHELD_LINE]);
+  });
+
+  it("stays withheld where another credential finding names the line, and in every other finding's excerpt", () => {
+    const [file, lines] = SAFE[0]!;
+    const named = excerpts([[file, lines]], secretRow([file, 3, [3, 3], lines]));
+    expect(named[0]!.sourceSnippet!.lines).toEqual([WITHHELD_LINE, "  apiKey: [REDACTED]", WITHHELD_LINE]);
+    const beside = excerpts([[file, lines]], neighbour(file, 1));
+    expect(beside[1]!.sourceSnippet!.lines).toEqual([WITHHELD_LINE, WITHHELD_LINE, WITHHELD_LINE]);
+  });
+});
+
 describe("a file too large to read for its values", () => {
   it("has every trace line withheld, since the end of the value is not read", () => {
     const lines = ["// first", `const api_key = \`${A}`, B, `${C}\`;`, "use(api_key);"];
@@ -226,6 +302,17 @@ describe("credentialValueLines keeps to the value", () => {
 
   it("withholds from the reported line on when the file nests too deep to parse", () => {
     expect(extra("a.ts", `const a = 1;\nconst key = "x";\nconst b = ${"(".repeat(200_000)};\n`, 2)).toEqual([3, 4]);
+  });
+
+  it("a file that nests too deep leaves the reader clean for the next file", () => {
+    // Both files hold `(q)` at one place.
+    const deep = ["const key = `${(q)}`;", `const nested = ${"[".repeat(20_000)}1${"]".repeat(20_000)};`];
+    const next = [`const key = \`\${(q) => q}${A}`, B, `${C}\`;`, "export const z = 1;"];
+    const texts: Record<string, string> = { "deep.ts": deep.join("\n"), "next.ts": next.join("\n") };
+    const rows = [secretRow(["deep.ts", 1, [1, 2], deep]), secretRow(["next.ts", 1, [1, 3], next]), neighbour("next.ts", 3)];
+    const out = attachSourceExcerpts(rows, (path) => texts[path]);
+    expect(out[1]!.sourceSnippet!.lines).toEqual([WITHHELD_LINE, WITHHELD_VALUE_LINE, WITHHELD_VALUE_LINE]);
+    expect(out[2]!.sourceSnippet!.lines).toEqual([WITHHELD_LINE, WITHHELD_VALUE_LINE, WITHHELD_VALUE_LINE, "export const z = 1;"]);
   });
 
   it("reads a value in a run of commented-out lines", () => {

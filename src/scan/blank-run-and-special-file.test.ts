@@ -576,7 +576,7 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     expect(sbomNote(target)).toContain("could not extract components from it (EACCES: permission denied, open 'package-lock.json'). ");
     lock("package.json");
     const note = sbomNote(target);
-    expect(note).toContain("package.json is not valid JSON (EACCES: permission denied, open 'package.json'), so NO dependency inventory");
+    expect(note).toContain("package.json is not valid JSON (EACCES: permission denied, open 'package.json'), so NO dependency inventory could be built");
     lock("pnpm-workspace.yaml");
     const observations = discoverWorkspaceInventory(target).observations;
     expect(observations).toContainEqual(expect.objectContaining({ reason: "pnpm-workspace.yaml could not be parsed: EACCES: permission denied, open 'pnpm-workspace.yaml'" }));
@@ -786,10 +786,13 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
   it("leaves a parser's echo of the client's file alone and withholds a compiler message it has no structure for", () => {
     const target = scratch();
     writeFileSync(join(target, "package.json"), "{\"a\": /api/users }");
-    expect(sbomNote(target)).toContain("package.json is not valid JSON (Unexpected token '/', \"{\"a\": /api/users }\" is not valid JSON)");
+    // GitLab#3712: a JSON parser's echo of a manifest or lockfile is not carried into the SBOM note at all.
+    expect(sbomNote(target)).toContain("package.json is not valid JSON, so no dependency inventory could be built.");
+    expect(sbomNote(target)).not.toContain("/api/users");
     writeFileSync(join(target, "package.json"), "{\"name\":\"l\",\"dependencies\":{\"a\":\"1\"}}\n");
     writeFileSync(join(target, "package-lock.json"), "{\"packages\": /srv/app }");
-    expect(sbomNote(target)).toContain("\"ackages\": /srv/app }");
+    expect(sbomNote(target)).toContain("package-lock.json is present but Harvey could not extract components from it. ");
+    expect(sbomNote(target)).not.toContain("/srv/app");
     writeFileSync(join(target, "pnpm-workspace.yaml"), "packages: /x: [");
     expect(JSON.stringify(discoverWorkspaceInventory(target).observations)).toContain("packages: /x: [");
     const config = scratch();
