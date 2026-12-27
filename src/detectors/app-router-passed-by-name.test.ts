@@ -124,6 +124,21 @@ describe("a write in a function a Server Action passes by name (GitLab #3685)", 
     expect(authRows(files)).toEqual([]);
   });
 
+  // The issue measured the same gap on next-safe-action actions.
+  it("reports a next-safe-action action that passes the function, and stays silent behind a middleware that denies", () => {
+    const nsa = 'import { createSafeActionClient } from "next-safe-action";\nimport { getServerSession } from "next-auth";\n';
+    const denies = ".use(async ({ next }) => { const s = await getServerSession(); if (!s) throw new Error('no'); return next({ ctx: { user: s.user } }); })";
+    const files = (chain: string, save = SAVE) => ({
+      "lib/c.ts": `${nsa}export const c = createSafeActionClient()${chain};\n`,
+      "app/a.ts": `"use server";\nimport { c } from "@/lib/c";\nimport { db } from "@/lib/db";\nimport { requireUser } from "@/lib/auth";\n${save}export const go = c.inputSchema(S).action(async ({ parsedInput: { items } }) => { await Promise.all(items.map(save)); });\n`,
+    });
+    const rows = authRows(files(""));
+    expect(rows.map((f) => f.location)).toEqual(["app/a.ts:6"]);
+    expect(rows[0]!.evidence).toContain("is in `save`, which `go` hands by name to the call at line 6");
+    expect(authRows(files(denies))).toEqual([]);
+    expect(authRows(files("", SAVE_CHECKED))).toEqual([]);
+  });
+
   it("draws the input-validation row for such an action as for one that writes itself", () => {
     const titles = scan({ "app/a.ts": `${HEADER}${SAVE}${action("items.map(save);")}` }).filter((f) => f.severity !== "Info").map((f) => f.title);
     expect(titles).toEqual(["Server Action `run` mutates data with no visible auth check", "Server Action `run` has no input schema validation"]);

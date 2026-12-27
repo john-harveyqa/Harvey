@@ -1969,8 +1969,8 @@ function writeSites(fn: ts.Node, everywhere = false): ts.CallExpression[] {
 // receives the name is then a write of the action, placed and judged where it stands, so a caller check the action
 // makes before it still guards it. Not read: a function imported from another file, a method (`repo.save`,
 // `this.save`), a name bound to the function first (`const f = save`), a name the action declares itself, a
-// function handed to a call whose own name is a caller check (`withAuth(save)`), and a write behind a direct call
-// (`await save(x)`).
+// function handed to a call whose own name is a caller check (`withAuth(save)`), all GitLab #3825; and a write
+// behind a direct call (`await save(x)`), GitLab #2288.
 interface PassedWrite { fn: ts.Node; name: string; inner: ts.CallExpression }
 // The receiving calls that are a write of their action, set by passedOpenWrites before the action is judged.
 const PASSED_OPEN = new WeakMap<ts.CallExpression, PassedWrite>();
