@@ -6040,5 +6040,53 @@
     "approvedAt": "2026-12-28",
     "appliedAt": "2026-12-28",
     "appliedHash": "6d91843bbc0208a05dbf89871367b018d430e1ac72419df815e25608df811f51"
+  },
+  {
+    "id": "DD-0381",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "The packet step 3c builds is scoped with `--hotspots`, so it covers only the hotspot files and M6\nreads `partial` unless the hotspots match every source file. When the engagement calls for a\ncomplete M6, build a second packet without `--hotspots`\n(`pnpm simplify-scan <target-dir> --out packet-full.md`), have the reviewers read that packet,\nand record the verdict with `--packet-omissions packet-full.md.omissions.json`. The full packet\nputs every source file before the reviewers, so it costs more review time than the hotspot\npacket.\n",
+    "recommended": "The packet step 3c builds is scoped with `--hotspots`, so it covers only the hotspot files and M6\nreads `partial` unless the hotspots match every file the packet takes. For a wider M6, build a\nsecond packet without `--hotspots` (`pnpm simplify-scan <target-dir> --out packet-full.md`), have\nthe reviewers read that packet, and record the verdict with\n`--packet-omissions packet-full.md.omissions.json`. That packet holds every `.ts`, `.tsx`, `.js`,\n`.jsx` and `.mjs` file that is not a test, outside `node_modules`, `dist`, `build`, `.next` and\n`coverage`. Other source, such as `.cjs`, `.mts` and `.cts` files, is neither put before the\nreviewers nor listed, and M6 can still read `ran` (GitLab #3876). It costs more review time than\nthe hotspot packet.\n",
+    "claim": "The full-packet step promised a complete M6 over every source file; the packet builder leaves some source out unlisted (review finding 440-R1-2)",
+    "provenance": "MEASURED 2026-12-28 - src/cli/simplify-scan.ts SKIP_DIRS and isSourceName; a fixture with .cjs and .mts files and a build folder read RAN M6 with empty omission lists",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-28",
+    "status": "applied",
+    "approvedWording": "The packet step 3c builds is scoped with `--hotspots`, so it covers only the hotspot files and M6\nreads `partial` unless the hotspots match every file the packet takes. For a wider M6, build a\nsecond packet without `--hotspots` (`pnpm simplify-scan <target-dir> --out packet-full.md`), have\nthe reviewers read that packet, and record the verdict with\n`--packet-omissions packet-full.md.omissions.json`. That packet holds every `.ts`, `.tsx`, `.js`,\n`.jsx` and `.mjs` file that is not a test, outside `node_modules`, `dist`, `build`, `.next` and\n`coverage`. Other source, such as `.cjs`, `.mts` and `.cts` files, is neither put before the\nreviewers nor listed, and M6 can still read `ran` (GitLab #3876). It costs more review time than\nthe hotspot packet.\n",
+    "approvedBy": "Marcus",
+    "approvedAt": "2026-12-28",
+    "appliedAt": "2026-12-28",
+    "appliedHash": "05101eeb117da5cb36cd0437d5284afb581fa9b695bdd2d3ebcd18c6b7797932"
+  },
+  {
+    "id": "DD-0382",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "links it did not follow) and how many of the source files it covered.",
+    "recommended": "links it did not follow) and how many of the source files it takes it covered (step 3d says\nwhich files those are).",
+    "claim": "Step 3c said the omissions file counts the source files without saying which files the packet takes (review finding 440-R1-2)",
+    "provenance": "MEASURED 2026-12-28 - src/cli/simplify-scan.ts counts only the files isSourceName accepts outside SKIP_DIRS",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-28",
+    "status": "applied",
+    "approvedWording": "links it did not follow) and how many of the source files it takes it covered (step 3d says\nwhich files those are).",
+    "approvedBy": "Marcus",
+    "approvedAt": "2026-12-28",
+    "appliedAt": "2026-12-28",
+    "appliedHash": "96fac59913898b4e24defffa4f49999c43f390fd6a22f16f4a2178fd91c768b4"
+  },
+  {
+    "id": "DD-0383",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- **Reader report.** The check's download of GitHub's copy of main's manifest is refused here (MEASURED 2026-12-28: the download host is not on the cloud environment's allowed list). Run it with `HARVEY_GITLAB_PROJECT_ID=87481294 GITLAB_TOKEN=proxy-injected NODE_USE_ENV_PROXY=1` and without `GH_TOKEN` and `HARVEY_GITHUB_REPOSITORY`; it then reads the copy GitLab's `main` published, which the nightly mirror keeps at most a day behind. Name the commit it prints in the handoff.",
+    "recommended": "- **Reader report.** The supervisor's check is not run in a cloud session and is owed from the shared Mac. Its download of GitHub's copy of main's manifest is refused here (MEASURED 2026-12-28: the download host is not on the cloud environment's allowed list), and GitLab's copy has not been published since 2026-12-14 (GitLab #3877). Say in the handoff that it is owed.",
+    "claim": "The reader-report bullet said GitLab's copy of the manifest is at most a day behind; nothing has published it since 2026-12-14 (review finding 440-R1-1)",
+    "provenance": "MEASURED 2026-12-28 - the newest GitLab package upload is 2026-12-14T01:19Z at aa0a2f37, 1907 commits behind origin/main; light:verify has rule when: never in .gitlab-ci.yml",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-28",
+    "status": "applied",
+    "approvedWording": "- **Reader report.** The supervisor's check is not run in a cloud session and is owed from the shared Mac. Its download of GitHub's copy of main's manifest is refused here (MEASURED 2026-12-28: the download host is not on the cloud environment's allowed list), and GitLab's copy has not been published since 2026-12-14 (GitLab #3877). Say in the handoff that it is owed.",
+    "approvedBy": "Marcus",
+    "approvedAt": "2026-12-28",
+    "appliedAt": "2026-12-28",
+    "appliedHash": "83745b0ede209008f8f086cc3ae4fbb47ac162e6be98150d64e897d8abaabe21"
   }
 ]

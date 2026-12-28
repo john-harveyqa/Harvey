@@ -171,7 +171,8 @@ thing that clears M6's `partial` status.
 
 With `--out packet.md` the command also writes `packet.md.omissions.json` beside the packet: the
 list of what the packet left out (files it could not read, files that are not regular files,
-links it did not follow) and how many of the source files it covered. Always build the packet
+links it did not follow) and how many of the source files it takes it covered (step 3d says
+which files those are). Always build the packet
 with `--out`, keep that file beside `packet.md`, and do not edit or rebuild the packet after the
 reviewers have read it: step 3d hands the file to `record-pass`, which refuses it when the packet
 beside it is not the one it was written with (GitLab #2942).
@@ -199,12 +200,14 @@ when the file names something the packet left out, or when the packet covered on
 source files; the report then names what was not put before the reviewers.
 
 The packet step 3c builds is scoped with `--hotspots`, so it covers only the hotspot files and M6
-reads `partial` unless the hotspots match every source file. When the engagement calls for a
-complete M6, build a second packet without `--hotspots`
-(`pnpm simplify-scan <target-dir> --out packet-full.md`), have the reviewers read that packet,
-and record the verdict with `--packet-omissions packet-full.md.omissions.json`. The full packet
-puts every source file before the reviewers, so it costs more review time than the hotspot
-packet.
+reads `partial` unless the hotspots match every file the packet takes. For a wider M6, build a
+second packet without `--hotspots` (`pnpm simplify-scan <target-dir> --out packet-full.md`), have
+the reviewers read that packet, and record the verdict with
+`--packet-omissions packet-full.md.omissions.json`. That packet holds every `.ts`, `.tsx`, `.js`,
+`.jsx` and `.mjs` file that is not a test, outside `node_modules`, `dist`, `build`, `.next` and
+`coverage`. Other source, such as `.cjs`, `.mts` and `.cts` files, is neither put before the
+reviewers nor listed, and M6 can still read `ran` (GitLab #3876). It costs more review time than
+the hotspot packet.
 
 ## 4. Dynamic M2 — stand up Harvey's own two-tenant stack
 
