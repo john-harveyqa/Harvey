@@ -33,13 +33,15 @@ No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch t
 
 ## Bringing a reviewed branch up to date: merge `main`, do not rebase
 
-Once a branch has a review verdict, bring it up to date by merging `main` into it (`git merge origin/main`, a merge commit on the branch, pushed without force). Do not rebase it. A rebase voids every verdict and the operator's sign-off unless `git range-diff` pairs every commit as identical, which a conflict never allows; a merge of `main` keeps them when nobody chose anything in it (GitLab #3495, `src/review-policy-merge.ts`).
+Once a branch has a review verdict, bring it up to date by merging `main` into it: fetch, read `main`'s commit id from GitHub, and merge that commit (`git merge <sha>`, a merge commit on the branch, pushed without force), not a ref of the checkout that may be stale. Do not rebase it. A rebase voids every verdict and the operator's sign-off unless `git range-diff` pairs every commit as identical, which a conflict never allows; a merge of `main` keeps them when nobody chose anything in it (GitLab #3495, `src/review-policy-merge.ts`).
 
-The gate carries the verdicts across the merge only when all three hold:
+The gate carries the verdicts and the operator's sign-off across the merge only when all three hold, and none of the refusals below applies:
 
 - Each new commit on the branch is a merge of two parents whose second parent is a commit `main` itself pointed at. Any other commit after the reviewed head ends the carry.
-- Git's own merge of the two parents gives the merge commit's tree in every path except `src/secret-spawn-policy.json`. A conflict resolved by hand in any other file ends the carry: say so in the handoff and ask for a review of the resolution.
+- Git's own merge of the two parents gives the merge commit's tree in every path except `src/secret-spawn-policy.json`. A conflict resolved by hand in any other file ends the carry: say so in the handoff; each review the PR owes then reads the resolution and writes a verdict naming the new head.
 - `src/secret-spawn-policy.json` is `main`'s file, in `main`'s order, differing only in rows the branch had already changed, with the fingerprints the guard prints. Resolve it as "Rebasing over the spawn policy" below describes.
+
+The gate also refuses when the branch itself added, removed or reordered a policy row or changed the policy outside its rows; when `main` removed a row the branch changed; when both changed the same field of a row (other than evidence both extended); when a row the branch did not change names a file that differs from `main` and its fingerprint would have to move; and when the merge commit message names `Census-Ack`.
 
 Rebase only a branch that has no verdict yet, or when the operator asks for it. Either way, report which you did and whether the gate carried the verdicts.
 
