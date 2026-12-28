@@ -11,7 +11,7 @@ export const CREDENTIAL_SHAPED_NAME = "(a file whose name looks like a credentia
 /** Whether a printed name is the placeholder, for a folder with its trailing `/`. */
 export const isWithheld = (printed: string): boolean => printed === CREDENTIAL_SHAPED_NAME || printed === `${CREDENTIAL_SHAPED_NAME}/`;
 
-export interface NameCheck {
+interface NameCheck {
   /** A further redactor the text's route passes through, for one whose rules the shared redactor does not hold. */
   readonly alsoMasks?: (text: string) => string;
   /** The same for each name in the path alone, where a caller's `alsoMasks` is asked once per path. Default: the shared redactor only. */
