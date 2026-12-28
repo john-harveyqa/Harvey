@@ -59,6 +59,9 @@ interface RuntimeAdvisory {
   // record can open a range mid-line, and a pin below the start is not affected. A line absent here is affected from its
   // first release.
   introducedIn?: Readonly<Record<string, string>>;
+  // The CVE record is a bundled library's and names no release of the runtime, so the lines and fix come from the
+  // runtime's release notes. The end-of-life row's sentence about the runtime's own CVE records leaves it out.
+  libraryRecord?: true;
 }
 
 export interface RuntimeTable {
@@ -90,9 +93,8 @@ export interface RuntimeTable {
 //          some ranges mid-line (CVE-2026-127960 at 8.2.28, 8.3.18 and 8.4.5; CVE-2026-129291 at
 //          8.2.7), which `introducedIn` carries so that a pin below the start is not told of the CVE
 //          (GitLab #2033; both records re-read 2026-11-23). The 8.5.13 entry also names CVE-2026-48841, a
-//          uriparser CVE with an "Upgrade to uriparser 1.0.3" note: cveawg.mitre.org answered 404 for it on
-//          2026-11-19 and 2026-11-23, so it is not read and not in the table. It is in PENDING_ADVISORIES below,
-//          which the freshness check asks the registry about (GitLab #2036). Security-support end dates for 8.2 to 8.6 from
+//          uriparser CVE with an "Upgrade to uriparser 1.0.3" note; its record was unpublished then (see
+//          2026-12-28 below). Security-support end dates for 8.2 to 8.6 from
 //          php.net/supported-versions.php and https://www.php.net/releases/branches.php (8.6: initial
 //          release 2026-11-19, active support 2028-12-31, security support 2030-12-31).
 //          2026-12-20: php.net/ChangeLog-8.php, the 17 Dec 2026 entries for 8.6.1, 8.5.14, 8.4.29, 8.3.38 and
@@ -101,7 +103,13 @@ export interface RuntimeTable {
 //          line's first release (8.3 to 8.6) and end below the five fixed releases, so none needs `introducedIn`,
 //          and whose CVSS v4 scores give the severities. 8.6.1 is the first fix on the 8.6 line, so the 8.6 row
 //          moves from its first release to 8.6.1. php.net/releases/index.php?json&version=8 tags all five security.
-//          CVE-2026-48841 (PENDING_ADVISORIES) still answered 404 on 2026-12-20.
+//          CVE-2026-48841 still answered 404 on 2026-12-20.
+//          2026-12-28 (CVE-2026-48841 only; no other PHP or Node.js row was re-read, so the as-of date stands):
+//          cveawg.mitre.org/api/cve/CVE-2026-48841, published 2026-12-27 (CNA: MITRE), is a uriparser record:
+//          affected below uriparser 1.0.3, CVSS v3.1 4.8 MEDIUM, no PHP release named. The PHP line comes from the
+//          php-src NEWS files: the tags php-8.5.13, php-8.6.0 and php-8.6.1 name the id; php-8.2.36, php-8.3.37 and
+//          php-8.4.28 do not, and php-8.4.28 has no ext/uri/uriparser. 8.5.0 bundles uriparser 0.9.9, so the 8.5 line
+//          is affected from its first release; 8.6 shipped with the fix.
 //   Node — 2026-10-22: nodejs.org/en/blog/vulnerability/october-2026-security-releases (fixed 22.23.4,
 //          24.22.1, 26.12.1; per-CVE affected lines and severities as listed there).
 //          2026-11-18: nodejs.org/en/blog/vulnerability/november-2026-security-releases (fixed 22.23.5,
@@ -140,9 +148,7 @@ export interface PendingAdvisory {
   readUnpublishedOn: string;
 }
 
-export const PENDING_ADVISORIES: readonly PendingAdvisory[] = [
-  { id: "CVE-2026-48841", runtime: "php", release: "8.5.13", readUnpublishedOn: "2026-11-19" },
-];
+export const PENDING_ADVISORIES: readonly PendingAdvisory[] = [];
 
 export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
   php: {
@@ -179,6 +185,7 @@ export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
       { id: "CVE-2026-129501", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-x8r7-mg3g-74hg`, lines: ["8.4", "8.5"], fixedIn: { "8.4": "8.4.28", "8.5": "8.5.13" } },
       { id: "CVE-2026-129506", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-4646-p932-gw34`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
       { id: "CVE-2026-129292", severity: "medium, CVSS v4 5.3", url: `${GHSA}GHSA-3mg3-cr28-46gc`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-48841", severity: "medium, CVSS v3.1 4.8, rated for the bundled uriparser library", url: "https://github.com/php/php-src/blob/php-8.5.13/NEWS", lines: ["8.5"], fixedIn: { "8.5": "8.5.13" }, libraryRecord: true },
       { id: "CVE-2026-151070", severity: "critical, CVSS v4 9.3", url: `${GHSA}GHSA-2pc2-jj6q-5rph`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
       { id: "CVE-2026-151113", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-6mvj-rw88-vq2q`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
       { id: "CVE-2026-150630", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-q3c8-9r63-7m6r`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
@@ -667,7 +674,8 @@ function eolFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: 
   const table = RUNTIME_TABLE[runtime];
   const spans = [...hits.entries()];
   const allowed = spans.map(([label, version]) => exact ? `(${label})` : `${table.label} ${show(version)} (${label})`).join("; ");
-  const urls = [...new Set([table.supportSource, ...table.advisories.map((a) => a.url)])];
+  const own = table.advisories.filter((a) => !a.libraryRecord);
+  const urls = [...new Set([table.supportSource, ...own.map((a) => a.url)])];
   return mechanicalFinding({
     id: findingId("EOL", p),
     title: exact
@@ -677,7 +685,7 @@ function eolFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: 
     category: "Dependency CVE",
     taxonomy: "EOL runtime interpreter",
     location: locationOf(p),
-    evidence: `${subject(p, table.label, exact)} ${allowed}, a line that no longer receives security fixes (${table.supportSource}). It received no fix in ${table.release}; ${runtime === "php" ? `PHP's own CVE records for ${table.advisories.map((a) => a.id).join(", ")} name fixes only on 8.2 and newer, and most state the affected range with no lower bound (${table.advisories.map((a) => a.url).join(", ")})` : `the Node.js project states that end-of-life lines are always affected when a security release occurs (${NODE_OCTOBER_2026}, ${NODE_NOVEMBER_2026}, ${NODE_DECEMBER_2026})`}.${exact ? "" : " A constraint, partial version or floating image tag admits a range; this shows the declared pin does not exclude an end-of-life version, not which version is deployed."} ${PROVENANCE}`,
+    evidence: `${subject(p, table.label, exact)} ${allowed}, a line that no longer receives security fixes (${table.supportSource}). It received no fix in ${table.release}; ${runtime === "php" ? `PHP's own CVE records for ${own.map((a) => a.id).join(", ")} name fixes only on 8.2 and newer, and most state the affected range with no lower bound (${own.map((a) => a.url).join(", ")})` : `the Node.js project states that end-of-life lines are always affected when a security release occurs (${NODE_OCTOBER_2026}, ${NODE_NOVEMBER_2026}, ${NODE_DECEMBER_2026})`}.${exact ? "" : " A constraint, partial version or floating image tag admits a range; this shows the declared pin does not exclude an end-of-life version, not which version is deployed."} ${PROVENANCE}`,
     impact: `${table.impact} An end-of-life line receives none of these fixes, nor any future one.`,
     fix: `Move to a supported ${table.label} line at or above ${table.supported.filter((s) => s.supportEnds >= RUNTIME_TABLE_AS_OF).map((s) => s.fixed).join(" / ")} and raise the pin in ${p.file}. ${table.fixNote}`,
     precisionTier: exact ? "high" : "review",
