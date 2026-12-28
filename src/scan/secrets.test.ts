@@ -1074,7 +1074,7 @@ describe("credential testing is checked with made-up credentials before it is tr
     expect(titles(findings)).toEqual(["source Credential found, not tested: Gitlab", "source Verified secret: Stripe"]);
     expect(row(findings)?.title).toBe("Credential testing could not be trusted on the scanning machine for Gitlab");
     expect(row(findings)?.evidence).toMatch(/The check did not finish for (Github and )?Gitlab/);
-    expect(row(findings)?.evidence).not.toContain("reported the made-up");
+    expect(row(findings)?.evidence).not.toContain("reported a made-up");
     const clean = scan({ ...setup, hits: [["Stripe", "app.js"]] }).findings;
     expect(titles(clean)).toEqual(["source Verified secret: Stripe"]);
     expect(row(clean)).toBeUndefined();
