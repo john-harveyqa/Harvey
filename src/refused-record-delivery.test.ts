@@ -12,6 +12,8 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { type Finding, type ReportMeta, validateFindings } from "./findings.js";
+import { runStorageProbe } from "./pentest/storage-probe.js";
+import type { HttpClient } from "./pentest/types.js";
 import { toSarif } from "./sarif.js";
 import { renderReport } from "../report-template/render.mjs";
 
@@ -628,8 +630,8 @@ describe("a recorded finding whose id the report cannot use is refused (GitLab#3
     ["empty", [""]],
     ["a space", [" "]],
     ["a line break", ["\n"]],
-    ["text holding a line break", ["SEM-1\nSEM-2"]],
-    ["text holding a line separator", ["SEM-1\u2028"]],
+    ["only whitespace and line breaks", [" \r\n\u2028\u2029\t"]],
+    ["an unpaired surrogate", ["\ud800"]],
     ["two unpaired surrogates, which share a link target", ["\ud800", "\udc00"]],
   ];
 
@@ -646,10 +648,47 @@ describe("a recorded finding whose id the report cannot use is refused (GitLab#3
     expect(existsSync(join(artifacts, "M9.pass.json"))).toBe(false);
   });
 
-  it("keeps an id with spaces, quotes or a paired surrogate, and renders it", async () => {
+  it("refuses unpaired surrogates that would share a link target from two modules' records", async () => {
     const { target, artifacts } = folders();
-    writePassArtifact(artifacts, pass(target, [" SEM 1 ", 'SEM-"<2>', "SEM-\ud83d\ude00"]));
+    for (const [module, id] of [["M5", "\ud800"], ["M9", "\udc00"]] as const) {
+      writeFileSync(join(artifacts, `${module}.pass.json`), JSON.stringify({ ...pass(target, [id]), module }));
+    }
+    const row = await deliver(target, artifacts, ["M5", "M9"]);
+    for (const module of ["M5", "M9"] as const) expect(row(module)).toContain(`pass artifact for ${module} is malformed: one of its findings does not fit`);
+  });
+
+  it.each([
+    ["spaces around text", [" SEM 1 "]],
+    ["quotes and angle brackets", ['SEM-"<2>']],
+    ["a paired surrogate", ["SEM-\ud83d\ude00"]],
+    ["a line feed inside text", ["SEM-1\nSEM-2"]],
+    ["a carriage return inside text", ["SEM-1\rSEM-2"]],
+    ["a line separator after text", ["SEM-1\u2028"]],
+  ])("records and renders an id with %s", async (_name, ids) => {
+    const { target, artifacts } = folders();
+    writePassArtifact(artifacts, pass(target, ids));
     const row = (await deliver(target, artifacts, ["M9"], {}, false))("M9");
+    expect(row).not.toContain("found but rejected");
+  });
+
+  // Finding 433-R1-1: the producer copies the bucket's name into the id as the database holds it.
+  it("keeps an M2 pass whose storage bucket name holds a line feed, with its other findings", async () => {
+    const buckets = [{ name: "docs\narchive", public: true }, { name: "payroll", public: false }];
+    const client: HttpClient = {
+      send: async (request) => ({ status: 200, headers: {}, body: request.method === "GET" ? buckets : [{ name: "file.png", id: "obj-1" }] }),
+    };
+    const findings = await runStorageProbe(client, {
+      apiUrl: "http://127.0.0.1:54321",
+      oracleHeaders: { Authorization: "Bearer service" },
+      attackers: [{ label: "anon", headers: {} }],
+      safeScope: { allowDestructive: true },
+    });
+    const ids = ["M2-STORAGE-PUBLIC-docs\narchive", "M2-STORAGE-BOLA-payroll-anon"];
+    expect(findings.map((f) => f.id)).toEqual(expect.arrayContaining(ids));
+    const { target, artifacts } = folders();
+    writePassArtifact(artifacts, buildPassArtifact({ module: "M2", target, pass: "dynamic", generatedAt: AT, findings }));
+    // `says` holds the report itself to the pass's other finding.
+    const row = (await deliver(target, artifacts, ["M2"], {}, "M2-STORAGE-BOLA-payroll-anon"))("M2");
     expect(row).not.toContain("found but rejected");
   });
 });

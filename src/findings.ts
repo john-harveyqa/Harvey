@@ -1632,9 +1632,11 @@ function findingFieldErrors(f: Record<string, unknown>, at: string, errors: stri
   }
 }
 
-// The report renderer refuses a blank id, and two ids holding unpaired surrogates share one link target
-// (report-template/render.mjs, report-template/navigation.mjs). A line break is refused wherever it sits (GitLab#3855).
-const UNUSABLE_ID = /[\n\r\u2028\u2029]|\p{Surrogate}/u;
+// The report renderer refuses a blank id, and ids whose unpaired surrogates encode to the same UTF-8 bytes share one link
+// target (report-template/render.mjs, report-template/navigation.mjs). One such id renders alone, but its partner can be in
+// another module's record, which this per-finding check never sees. A line break beside other text renders, and Harvey's
+// producers copy client object names into ids, so it is accepted (GitLab#3855).
+const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
 
 // The fields of a recorded finding that do not fit, by name only: a value or an undeclared key is the record's own text.
 // Assembly writes `origin` again and keeps only its producer id (report-template/dispositions.mjs, prepareFindings).
@@ -1644,7 +1646,7 @@ export function recordedFindingDefects(finding: Record<string, unknown>): string
     const errors: string[] = [];
     findingFieldErrors(rest, "finding", errors);
     const fields = errors.map((error) => /^finding\.(\w+)/.exec(error)?.[1] ?? "a field");
-    if (typeof rest.id === "string" && (!rest.id.trim() || UNUSABLE_ID.test(rest.id))) fields.push("id");
+    if (typeof rest.id === "string" && (!rest.id.trim() || UNPAIRED_SURROGATE.test(rest.id))) fields.push("id");
     if (findingsAdmissionDecisions({ findings: [rest] }).some((decision) => decision.verdict === "refuse")) fields.push("an undeclared field");
     const producerId = (origin as { producerId?: unknown } | undefined)?.producerId;
     if (producerId !== undefined && typeof producerId !== "string") fields.push("origin");
