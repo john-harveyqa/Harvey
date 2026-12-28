@@ -721,6 +721,20 @@ grant execute on function public.promote_to_admin(uuid) to authenticated;`;
     expect(findings[0]!.location).toContain("0001_secdef.sql:2 (public.promote_to_admin(target_user_id))");
   });
 
+  // GitLab #3845: the seam a client's committed migration takes into the report. The value sits in a function that is
+  // reported, on its own line, so the finding must still fire and must carry no part of it.
+  it("hides a credential in a committed function's body from the finding (GitLab #3845)", () => {
+    const planted = "madeUpValue0000Planted";
+    const dir = writeMigrations({
+      "0001_secdef.sql": promoteToAdmin.replace("begin\n", `begin\n  perform net.http_post(\n    url := 'https://hooks.example/x',\n    headers := jsonb_build_object('Authorization', 'Bearer ${planted}'));\n`),
+    });
+    const findings = checkMigrationDefinerAuthz(dir);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain("net.http_post(");
+    expect(findings[0]!.evidence).toContain("update public.profiles set role = 'admin' where id = target_user_id;");
+    expect(JSON.stringify(findings)).not.toContain(planted);
+  });
+
   // #1470: the exact tree proposit ships — one function declared in an initial schema and redefined
   // by a later `create or replace` migration. Both rows are real (each names a file:line a reviewer
   // has to open), and under the old signature-only id they arrived as ONE id twice, which failed the
