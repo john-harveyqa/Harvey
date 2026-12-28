@@ -23,6 +23,11 @@ vi.mock("node:child_process", async (importOriginal) => ({
     if (file === "git" && args.includes("core.hooksPath")) return "/dev/null\n";
     if (file === "git" && args.includes("config")) return "";
     if (file === "git" && binary.tracked) {
+      // GitLab #3763: the launcher first asks where the repository is kept, and reads its list only from the folder's own.
+      const root = args[args.indexOf("-C") + 1]!;
+      if (args.includes("--absolute-git-dir")) return `${root}\n${root}\nfalse\nfalse\n${root}\n`;
+      if (args.includes("--show-toplevel")) return `${root}\n`;
+      if (args.includes("count-objects")) return "count: 0\n";
       if (args.includes("rev-parse")) return "true\n";
       if (args.includes("ls-files")) return binary.tracked.join("\0");
     }
