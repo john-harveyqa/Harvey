@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { definerReviewFindings } from "../definer-review.js";
 import {
   checkEdgeFunctionVerifyJwt,
   checkMigrationDefinerAnonGrant,
@@ -734,6 +735,79 @@ grant execute on function public.promote_to_admin(uuid) to authenticated;`;
     expect(findings[0]!.evidence).toContain("update public.profiles set role = 'admin' where id = target_user_id;");
     expect(JSON.stringify(findings)).not.toContain(planted);
   });
+
+  // GitLab #3853: the migration feed blanks `--` runs, and a key's BEGIN line and a connection string can both hold one.
+  // Each row is read through both feeds: the committed migration, and the body as a connected database returns it.
+  const keyLines = ["madeUpKeyLineOne0000AAAAbbbbCCCC", "madeUpKeyLineTwo1111DDDDeeeeFFFF"];
+  const key = ["-----BEGIN PRIVATE", "KEY-----\n"].join(" ") + keyLines.join("\n") + ["\n-----END PRIVATE", "KEY-----"].join(" ");
+  const quotedInBody: [string, string, string[]][] = [
+    ["a dollar-quoted key", `  perform private.sign($k$${key}$k$);\n`, keyLines],
+    ["a quoted key after a block comment holding an apostrophe", `  /* the client's key */\n  perform private.sign('${key}');\n`, keyLines],
+    ["a quoted key after dollar-quoted text holding an apostrophe", `  perform private.note($n$the client's key$n$);\n  perform private.sign('${key}');\n`, keyLines],
+    ["a key inside a block comment", `  /* old key:\n${key}\n  */\n`, keyLines],
+    ["a dollar-quoted connection string whose value holds a double dash", "  perform private.dial($c$postgres://app:madeUpFirst--madeUpSecond@db.example/app$c$);\n", ["madeUpFirst", "madeUpSecond"]],
+    // A comment between a label and its value: hidden only once the comment is blanked, so both readings are needed.
+    ["a value one comment away from its label, beside a key", `  perform private.sign($k$${key}$k$);\n  password := -- set by hand\n    'madeUpValue0000Planted';\n`, [...keyLines, "madeUpValue0000Planted"]],
+  ];
+  const statement = "update public.profiles set role = 'admin' where id = target_user_id;";
+  for (const [name, lines, planted] of quotedInBody) {
+    it(`hides ${name} and keeps the privileged statement (GitLab #3853)`, () => {
+      const findings = checkMigrationDefinerAuthz(writeMigrations({ "0001_secdef.sql": promoteToAdmin.replace("begin\n", `begin\n${lines}`) }));
+      expect(findings).toHaveLength(1);
+      expect(findings[0]!.evidence).toContain(statement);
+      for (const value of planted) expect(JSON.stringify(findings)).not.toContain(value);
+    });
+  }
+  for (const [name, lines, planted] of quotedInBody.slice(0, 5)) {
+    it(`hides ${name} on the live-database feed (GitLab #3853)`, () => {
+      const findings = definerReviewFindings([{ schema: "public", name: "f", argNames: [], exposedTo: ["anon"], body: `\nbegin\n${lines}  ${statement}\nend;\n` }]);
+      expect(findings).toHaveLength(1);
+      expect(findings[0]!.evidence).toContain(statement);
+      for (const value of planted) expect(JSON.stringify(findings)).not.toContain(value);
+    });
+  }
+
+  it("prints no text of a line comment, with or without a credential in the body (GitLab #3853)", () => {
+    for (const lines of ["", `  perform private.sign($k$${key}$k$);\n`]) {
+      const sql = promoteToAdmin.replace("begin\n", `begin\n${lines}  -- api key: madeUpNote0000\n  -- auth.uid() is checked by the caller\n`);
+      const findings = checkMigrationDefinerAuthz(writeMigrations({ "0001_secdef.sql": sql }));
+      expect(findings, "a comment naming auth.uid() does not clear the function").toHaveLength(1);
+      expect(findings[0]!.evidence).not.toContain("madeUpNote0000");
+      expect(findings[0]!.evidence).not.toContain("checked by the caller");
+      expect(findings[0]!.evidence).toContain(statement);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #3854: both checks print the parameter names in the id and the location.
+  const defaults: [string, string][] = [
+    ["compact JSON", `p_cfg jsonb default '{"mode":"x","key":"madeUpValue0000Planted"}', target_user_id uuid default null`],
+    ["a dollar-quoted value", "p_cfg text default $d$x,madeUpValue0000Planted$d$, target_user_id uuid default null"],
+    ["a call holding a comma", "p_cfg jsonb default jsonb_build_object('key', 'madeUpValue0000Planted'), target_user_id uuid default null"],
+    ["a value holding a bracket", "p_cfg text default 'a) b,madeUpValue0000Planted', target_user_id uuid default null"],
+    ["an escape string", String.raw`p_cfg text default E'it\'s,madeUpValue0000Planted', target_user_id uuid default null`],
+  ];
+  for (const [name, parameters] of defaults) {
+    it(`keeps a parameter default out of the id and location: ${name} (GitLab #3854)`, () => {
+      const write = promoteToAdmin.replace("target_user_id uuid", () => parameters);
+      const read = `
+create or replace function public.dump_users(${parameters})
+returns setof public.users language plpgsql security definer as $$
+begin
+  return query select * from public.users;
+end;
+$$;
+grant execute on function public.dump_users(jsonb, uuid) to anon;`;
+      const dir = writeMigrations({ "0001_secdef.sql": write, "0002_dump.sql": read });
+      const authz = checkMigrationDefinerAuthz(dir);
+      const anon = checkMigrationDefinerAnonGrant(dir);
+      expect(authz.map((f) => f.id)).toEqual(["SB-DEFINER-AUTHZ-public.promote_to_admin(p_cfg, target_user_id)@0001_secdef.sql"]);
+      expect(anon.map((f) => f.id)).toEqual(["SB-DEFINER-ANON-GRANT-public.dump_users(p_cfg, target_user_id)"]);
+      expect(authz[0]!.location).toMatch(/0001_secdef\.sql:2 \(public\.promote_to_admin\(p_cfg, target_user_id\)\)$/);
+      expect(anon[0]!.location).toMatch(/0002_dump\.sql:2 \(public\.dump_users\(p_cfg, target_user_id\)\)$/);
+      expect(JSON.stringify([authz, anon])).not.toContain("madeUpValue0000Planted");
+    });
+  }
 
   // #1470: the exact tree proposit ships — one function declared in an initial schema and redefined
   // by a later `create or replace` migration. Both rows are real (each names a file:line a reviewer

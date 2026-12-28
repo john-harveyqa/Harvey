@@ -270,6 +270,59 @@ describe("parseDefinerFunctions", () => {
     expect(fns[0]).toMatchObject({ schema: "public", name: "current_tenant_id", argNames: [] });
     expect(fns[0]!.body).toContain("auth.uid()");
   });
+
+  // GitLab #3854: the names go into a finding's id and location, so a default's text must never be read as one.
+  const lists: [string, string[]][] = [
+    [`p_cfg jsonb default '{"a":1,"b":"x"}', p_b uuid`, ["p_cfg", "p_b"]],
+    ["p_a text default 'it''s,x', p_b uuid", ["p_a", "p_b"]],
+    ["p_a text default $q$x,y$q$, p_b text default $$z,w$$", ["p_a", "p_b"]],
+    ["p_a text default E'\\',x', p_b uuid", ["p_a", "p_b"]],
+    ["p_a numeric(10,2) default round(1, 2), p_b int[] default array[1,2]", ["p_a", "p_b"]],
+    ["p_a text default 'a)b,c', p_b uuid", ["p_a", "p_b"]],
+    ["p_a text, -- the caller's id, checked\n  /* one, two */ p_b uuid", ["p_a", "p_b"]],
+    [`"odd, name" text default '', p_b uuid`, [`"odd, name"`, "p_b"]],
+    ["text='x,y', public.role_kind='z', text[]", ["text", "public.role_kind", "text[]"]],
+    // Inside a statement written as a string, the quotes are doubled.
+    ["p_a text default ''x,y'', p_b uuid", ["p_a", "p_b"]],
+    ["", []],
+    // A list that never closes names what came before the unread part and nothing of the rest.
+    ["p_a text, p_b text default 'x,y), p_c uuid", ["p_a", "p_b"]],
+  ];
+  for (const [list, names] of lists) {
+    it(`names the parameters of (${list.replace(/\s+/g, " ")})`, () => {
+      const fns = parseDefinerFunctions(`create function public.f(${list}) returns void language sql security definer as $$ select 1 $$;`);
+      expect(fns.map((fn) => fn.argNames)).toEqual([names]);
+    });
+  }
+
+  // Counts the characters handed to a search, not time: a list left open must not read the rest of the file, per function.
+  it("reads a file of parameter lists that never close in one pass", () => {
+    const sql = "create function f(p text default $q$x) returns void security definer as $$ select 1 $$;\n".repeat(400);
+    const search = String.prototype.indexOf;
+    let searched = 0;
+    String.prototype.indexOf = function (this: string, needle: string, from = 0): number {
+      searched += this.length - from;
+      return search.call(this, needle, from);
+    };
+    let fns: ReturnType<typeof parseDefinerFunctions>;
+    try { fns = parseDefinerFunctions(sql); } finally { String.prototype.indexOf = search; }
+    expect(fns).toHaveLength(400);
+    expect(fns.every((fn) => fn.argNames.join() === "p")).toBe(true);
+    expect(searched).toBeLessThan(2 * sql.length);
+  });
+
+  it("keeps each function's own names and written body when several share a file", () => {
+    const one = (name: string, list: string, body: string): string => `create function public.${name}(${list}) returns void language sql security definer as $b$${body}$b$;\n`;
+    const a = one("a", "p_a text default 'x,y'", " select 1; -- one\n");
+    const b = one("b", "p_b text default 'z,w', p_c uuid", " select 2; -- two\n");
+    for (const [sql, order] of [[a + b, ["a", "b"]], [b + a, ["b", "a"]]] as const) {
+      const fns = parseDefinerFunctions(sql);
+      expect(fns.map((fn) => fn.name)).toEqual(order);
+      const byName = Object.fromEntries(fns.map((fn) => [fn.name, fn]));
+      expect(byName.a).toMatchObject({ argNames: ["p_a"], body: " select 1;       \n", source: " select 1; -- one\n" });
+      expect(byName.b).toMatchObject({ argNames: ["p_b", "p_c"], body: " select 2;       \n", source: " select 2; -- two\n" });
+    }
+  });
 });
 
 describe("parseRlsState", () => {

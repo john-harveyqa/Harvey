@@ -46,7 +46,10 @@ interface ParsedDefinerFunction {
   schema: string;
   name: string;
   argNames: string[];
+  /** The body with `--` runs blanked, position for position: the text a check judges. */
   body: string;
+  /** The same stretch of the file as written, for the step that redacts what is printed. */
+  source: string;
 }
 
 interface ParsedRlsTable {
@@ -591,21 +594,89 @@ export function parseClassifiableColumns(sql: string): ClassifiableColumns {
 const DEFINER_FUNCTION =
   /create\s+(?:or\s+replace\s+)?function\s+(?:(\w+)\.)?(\w+)\s*\(([^)]*)\)[\s\S]*?security\s+definer[\s\S]*?as\s+\$(\w*)\$([\s\S]*?)\$\4\$/gi;
 
-function parseArgNames(argsRaw: string): string[] {
-  return argsRaw
-    .split(",")
-    .map((a) => a.trim())
-    .filter(Boolean)
-    .map((a) => a.split(/\s+/)[0]!);
+// GitLab #3854: a parameter's leading identifier (or, for an unnamed one, its type name). Only this is ever printed, so
+// no text of a default can reach a finding's id or location.
+const PARAMETER_PART = String.raw`(?:"(?:[^"]|"")*"|[\p{L}_][\p{L}\p{N}_$]*)`;
+const PARAMETER_NAME = new RegExp(`^${PARAMETER_PART}(?:\\.${PARAMETER_PART})*(?:\\[\\])*`, "u");
+const WORD_RUN = /[\p{L}\p{N}_$]+/uy;
+const DOLLAR_TAG = /\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/uy;
+
+// Where the quoted text or comment that starts at `i` ends (past its closer), or `i` when none starts there. One that is
+// not closed before `limit` ends at `limit`.
+function endOfQuotedOrComment(sql: string, i: number, limit: number): number {
+  const after = (closer: string, from: number): number => {
+    // Searched up to `limit` only, so many lists that never close do not each read the rest of the file.
+    const at = sql.slice(from, limit).indexOf(closer);
+    return at < 0 ? limit : from + at + closer.length;
+  };
+  const c = sql[i]!;
+  if (sql.startsWith("--", i)) return after("\n", i);
+  if (sql.startsWith("/*", i)) {
+    let depth = 1;
+    let j = i + 2;
+    for (; j < limit && depth > 0; j++) {
+      if (sql.startsWith("/*", j)) { depth++; j++; }
+      else if (sql.startsWith("*/", j)) { depth--; j++; }
+    }
+    return Math.min(j, limit);
+  }
+  if (c === "$") {
+    DOLLAR_TAG.lastIndex = i;
+    const tag = DOLLAR_TAG.exec(sql)?.[0];
+    return tag ? after(tag, i + tag.length) : i;
+  }
+  if (c !== "'" && c !== '"') return i;
+  // A statement written inside a string doubles its quotes: '' with text right behind it opens a value, it is not an empty one.
+  if (/^''[^\s',;:|)\]]/.test(sql.slice(i, i + 3))) return after("''", i + 2);
+  const escapes = c === "'" && /(?:^|[^\p{L}\p{N}_$])[eE]$/u.test(sql.slice(Math.max(0, i - 2), i));
+  for (let j = i + 1; j < limit; j++) {
+    if (escapes && sql[j] === "\\") j++;
+    else if (sql[j] === c && sql[j + 1] === c) j++;
+    else if (sql[j] === c) return j + 1;
+  }
+  return limit;
+}
+
+// The names in the parameter list whose "(" is at `open`, split on the commas that separate parameters: not one inside
+// quotes, dollar quotes, a comment, or nested brackets. Reads nothing past `limit`, where the function's body starts.
+function parseArgNames(sql: string, open: number, limit: number): string[] {
+  const parameters = [""];
+  let depth = 0;
+  for (let i = open + 1; i < limit;) {
+    const c = sql[i]!;
+    WORD_RUN.lastIndex = i;
+    const word = c === "$" ? undefined : WORD_RUN.exec(sql)?.[0];
+    const end = word ? i + word.length : endOfQuotedOrComment(sql, i, limit);
+    if (end > i) {
+      const comment = sql.startsWith("--", i) || sql.startsWith("/*", i);
+      parameters[parameters.length - 1] += comment ? " " : sql.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (c === ")" && depth === 0) break;
+    if (c === "(" || c === "[") depth++;
+    else if (c === ")" || c === "]") depth--;
+    if (c === "," && depth === 0) parameters.push("");
+    else parameters[parameters.length - 1] += c;
+    i++;
+  }
+  return parameters.map((parameter) => PARAMETER_NAME.exec(parameter.trim())?.[0] ?? "").filter(Boolean);
 }
 
 export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
-  return [...stripLineComments(sql).matchAll(DEFINER_FUNCTION)].map((m) => ({
-    schema: m[1] ?? "public",
-    name: m[2]!,
-    argNames: parseArgNames(m[3]!),
-    body: m[5]!,
-  }));
+  // stripLineComments keeps every position, so a match in its output addresses the file's own text.
+  return [...stripLineComments(sql).matchAll(DEFINER_FUNCTION)].map((m) => {
+    const body = m[5]!;
+    const bodyEnd = m.index + m[0].length - `$${m[4]!}$`.length;
+    const bodyStart = bodyEnd - body.length;
+    return {
+      schema: m[1] ?? "public",
+      name: m[2]!,
+      argNames: parseArgNames(sql, m.index + m[0].indexOf("("), bodyStart),
+      body,
+      source: sql.slice(bodyStart, bodyEnd),
+    };
+  });
 }
 
 const CREATE_POLICY = new RegExp(`\\bcreate\\s+policy\\s+${IDENT}\\s+on\\s+(?:${IDENT}\\s*\\.\\s*)?${IDENT}`, "gi");
