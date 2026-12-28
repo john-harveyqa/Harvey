@@ -103,7 +103,7 @@ beforeAll(async () => {
   // Padded so the publisher prints several lines, as main's 880 KB manifest does.
   const manifest = JSON.stringify({ version: 3, generator: Array.from({ length: 400 }, (_, i) => sha256(Buffer.from(String(i)))).join(""), commit: traced, paths: { "src/x.ts": "h" }, listings: {}, contents: {}, tests: { "src/x.test.ts": row } });
   staged = gzipSync(manifest);
-}, 60_000);
+});
 
 afterAll(() => {
   server.close();
@@ -131,7 +131,7 @@ describe("main's manifest through the job log (GitLab #3877)", () => {
     expect(local.stdout).toContain("nothing to print");
     expect(local.stdout).not.toContain("test-deps-manifest-log ");
     expect((JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts["verify:steps"]).toContain("-- pnpm test:select -- pnpm manifest:log ");
-  }, 30_000);
+  });
 
   it("rebuilds the publisher's lines when the artifact download is refused, and says so", async () => {
     state.latest = [{ head_sha: traced, conclusion: "success" }];
@@ -147,7 +147,7 @@ describe("main's manifest through the job log (GitLab #3877)", () => {
     expect(direct.status, direct.stderr).toBe(0);
     expect(direct.stderr).not.toContain("manifest-log:");
     expect(direct.stdout).toBe(run.stdout);
-  }, 60_000);
+  });
 
   it("uses no log copy that is missing, short a line, or not the recorded bytes", async () => {
     state.latest = [{ head_sha: traced, conclusion: "success" }];
@@ -166,7 +166,7 @@ describe("main's manifest through the job log (GitLab #3877)", () => {
       expect(run.stderr).toContain("returned HTTP 403");
       expect(run.stdout).toBe("");
     }
-  }, 90_000);
+  });
 
   it("refuses a manifest older than main's latest completed push run, skipping superseded runs", async () => {
     state.zip = 200;
@@ -180,7 +180,7 @@ describe("main's manifest through the job log (GitLab #3877)", () => {
     state.latest = [{ head_sha: head, conclusion: "cancelled" }, { head_sha: traced, conclusion: "success" }];
     const superseded = await template();
     expect(superseded.status, superseded.stderr).toBe(0);
-  }, 90_000);
+  });
 
   it("refuses when GitHub cannot say how old the manifest is", async () => {
     state.zip = 200;
@@ -188,7 +188,7 @@ describe("main's manifest through the job log (GitLab #3877)", () => {
     const run = await template();
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("cannot be judged");
-  }, 30_000);
+  });
 
   it("refuses a head holding a test file from outside the change that the manifest never traced", async () => {
     state.zip = 200;
@@ -199,7 +199,7 @@ describe("main's manifest through the job log (GitLab #3877)", () => {
     expect(merged.status).toBe(2);
     expect(merged.stderr).toContain("never saw 1 test file(s) the head holds from outside this change");
     expect(merged.stderr).toContain("src/later.test.ts");
-  }, 60_000);
+  });
 
   it("refuses to print more lines than a reader accepts", () => {
     expect(() => manifestLogLines(Buffer.alloc(13 * 1024 * 1024))).toThrow(/over the 4096/);

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 // GitLab #3877. GitHub serves an artifact download by redirecting to storage that a cloud session's network
 // policy refuses, while a job's log is served. So a publishing run of main also prints the staged manifest
-// into its `verify` job log, and a reader that cannot download the artifact rebuilds it from those lines.
+// into its `verify` job log, and a reader whose artifact download fails rebuilds it from those lines.
 // The log is transport only: the bytes are used only when their SHA-256 is the digest GitHub records for
 // the artifact, and every provenance check on that artifact then runs as for a downloaded one.
 
@@ -76,7 +76,7 @@ async function fromJobLog(base: typeof fetch, repo: string, id: string, init: Re
 
 /**
  * `base`, except that an artifact download which fails is answered from the uploading run's job log when
- * that log holds the recorded bytes. `note` is told which happened; a log that cannot answer leaves the
+ * that log holds the recorded bytes. `note` is told which happened; a log with no copy leaves the
  * download's own failure as the result.
  */
 export function withJobLogFallback(base: typeof fetch, note: (line: string) => void): typeof fetch {
