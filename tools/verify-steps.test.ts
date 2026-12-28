@@ -56,7 +56,7 @@ function harness(statuses: Record<string, number> = {}, during: Record<string, (
 const argvOf = (...steps: string[][]): string[] => steps.flatMap((step) => ["--", ...step]);
 const USAGE = "usage: node tools/verify-steps.mjs [--needs=<step>=<step>[,<step>...] ...] -- <step> [args...] [-- <step> [args...] ...]";
 const SCRIPTS = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts as Record<string, string>;
-const STEPS = ["typecheck:measured", "validate:typecheck-memory", "lint", "test:select", "knip", "test-only-exports", "validate:precision", "validate:doctrine", "validate:env-census"];
+const STEPS = ["typecheck:measured", "validate:typecheck-memory", "lint", "test:select", "manifest:log", "knip", "test-only-exports", "validate:precision", "validate:doctrine", "validate:env-census"];
 /** The words `pnpm verify:steps` hands the runner, read from package.json. */
 const REAL_ARGV = SCRIPTS["verify:steps"]!.split(" ").slice(2);
 const NOTICE = "node tools/local-yield.mjs --notice verify:steps";
@@ -268,10 +268,10 @@ describe("tools/verify-steps.mjs runs every step and reports each", () => {
       for (const step of STEPS) expect(SCRIPTS[step], step).toBeTypeOf("string");
     });
 
-    it("runs all nine after a notice step that failed, and the run then fails with the notice's status", async () => {
+    it("runs all ten after a notice step that failed, and the run then fails with the notice's status", async () => {
       const result = await realRun(["verify:steps"]);
       expect(result).toMatchObject({ status: 1, ran: STEPS });
-      expect(result.logs).toContain("verify-steps: 10 step(s): 9 passed, 1 FAILED, 0 skipped, 0 not run");
+      expect(result.logs).toContain("verify-steps: 11 step(s): 10 passed, 1 FAILED, 0 skipped, 0 not run");
     });
 
     // Review 408-R1-1. pnpm starts a script as `sh -c "<script>"`. The shell replaces itself with a script that is one
@@ -307,19 +307,19 @@ describe("tools/verify-steps.mjs runs every step and reports each", () => {
       // 143 from the runner where the shell had replaced itself with it; the shell's own end by the signal where it had not.
       expect([{ code: 143, signal: null }, { code: null, signal: "SIGTERM" }], stderr).toContainEqual(await closed);
       expect(STEPS.filter((step) => existsSync(join(markers, step.replace(":", "-"))))).toEqual(["typecheck:measured"]);
-      expect(stderr).toContain("verify-steps: STOPPED by SIGTERM during `pnpm typecheck:measured`: 8 step(s) did not run");
+      expect(stderr).toContain("verify-steps: STOPPED by SIGTERM during `pnpm typecheck:measured`: 9 step(s) did not run");
     });
 
-    it("runs all nine when they pass, and all nine when only the test step fails", async () => {
+    it("runs all ten when they pass, and all ten when only the test step fails", async () => {
       expect(await realRun([])).toMatchObject({ status: 0, ran: STEPS });
       expect(await realRun(["test:select"])).toMatchObject({ status: 1, ran: STEPS });
     });
 
-    it.each([["typecheck:measured"], ["lint"]])("skips only the test step when %s fails: the memory gate and the five steps after the tests still run", async (failing) => {
+    it.each([["typecheck:measured"], ["lint"]])("skips only the test step when %s fails: the memory gate and the six steps after the tests still run", async (failing) => {
       const result = await realRun([failing]);
       expect(result).toMatchObject({ status: 1, ran: withoutTests });
       expect(result.logs).toContain(`verify-steps:   skipped  pnpm test:select (skipped because pnpm ${failing} failed)`);
-      expect(result.logs).toContain("verify-steps: 10 step(s): 8 passed, 1 FAILED, 1 skipped, 0 not run");
+      expect(result.logs).toContain("verify-steps: 11 step(s): 9 passed, 1 FAILED, 1 skipped, 0 not run");
     });
 
     it.each([["a failure of any other step", STEPS.filter((step) => !["typecheck:measured", "lint", "test:select"].includes(step))]])("does not skip the test step on %s", async (_label, others) => {
