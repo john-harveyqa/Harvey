@@ -22,7 +22,8 @@
 //     evidence proves two distinct impacts.
 
 import type { Finding } from "../findings.js";
-import { MAX_PASS_AGE_MS, type PassArtifact } from "../audit-pass-artifact.js";
+import type { PassArtifact } from "../audit-pass-artifact.js";
+import { MAX_PASS_AGE_MS } from "../audit-pass-freshness.js";
 
 export interface SemanticEntry {
   id: string;
