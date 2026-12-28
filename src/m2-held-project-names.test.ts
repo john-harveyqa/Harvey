@@ -137,6 +137,13 @@ describe("a project folder named after a value a stand-up holds is withheld (Git
     expect(delivered.findings.find((f) => f.id === "M2-STUB-apps-[REDACTED]")!.location).toBe("apps/(name-withheld): apps/(name-withheld)/app/api/docs/route.ts");
   });
 
+  it("a folder name that holds the value with a terminal control inside it is withheld", async () => {
+    const held = "apps/Held-\u00073661x";
+    const delivered = await deliver([held, "apps/web"], { "apps/web": [SHORT] });
+    expectAbsent(delivered, [SHORT]);
+    expect(delivered.documents.coverage).toContain("Project apps/(name-withheld):");
+  });
+
   // GitLab #2946's sentence goes into the pass summary under the project's label, and names a file under its folder.
   it("the sentence about example environment files a stand-up did not read prints no folder name", async () => {
     const held = `apps/${SHORT}`;

@@ -28,7 +28,7 @@ import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { heldRedactor, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
+import { heldRedactor, NOTHING_REMOVED, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 import { childOutputExcerpt, childOutputText, joinedExcerpt, pathSpellings, relativizeChildOutput } from "./terminal-text.js";
 import { environmentCredentialValues, hideQuotedValuesThrough, isOrdinaryHeld, redactSecretsKeepingNames, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
@@ -1037,10 +1037,9 @@ interface PrintedProject {
 // withheld folder inside text a project's own run wrote.
 function printedProjects(tree: string, targetDir: string, projects: readonly ProjectLayout[], credentialValues: readonly string[]): { printed: PrintedProject[]; hide: (text: string) => string } {
   const held = [...credentialValues, ...environmentCredentialValues(process.env)];
-  const isHeld = (name: string): boolean => {
-    const written = stripTerminalControls(name);
-    return redactSecretsKeepingNames(written, held, () => true) !== written || redactArtifact(written) !== written;
-  };
+  // Each name is read as written and without its terminal controls, which a later pass removes.
+  const readers = [heldRedactor(held, (text, values) => redactSecretsKeepingNames(text, values, () => true)), { redact: (text: string) => redactArtifact(text), read: (text: string) => redactArtifact(text) }];
+  const isHeld = (name: string): boolean => readers.some((reader) => redactTerminalText(name, reader, { removes: NOTHING_REMOVED }) !== name);
   const inTree = projects.map((p) => targetRelativeName(tree, p.appDir).split("/").map(decodeURIComponent));
   const parent = (segments: readonly string[], at: number): string => segments.slice(0, at).join("/");
   // Withheld names that share a folder are numbered in name order, so two projects never share a label or an id.
