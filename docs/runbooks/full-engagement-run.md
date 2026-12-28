@@ -121,6 +121,15 @@ with a reason for tiers that need an environment not yet in scope. On a monorepo
 Read the printed coverage table. Every module should show `ran` (mechanical scope), `partial`
 (some classes ran, reason given), or `requires-live-run` (reason given) — never a missing row.
 
+**Credential testing is off unless the client has agreed to it** (operator ruling 2026-12-24,
+GitLab #2898). Without `--verify-credentials` no credential the scan finds is tested or sent to
+any service: each is reported as "found, not tested", and the report's `SEC-SCOPE-00` row says
+so. Pass `--verify-credentials` to `run-audit` only after the client has agreed to have found
+credentials tested against live services; the flag is the record that they did. With it, the
+full audit tests each found credential against the service it belongs to, including a database
+or other host named in the client's code (GitLab #2909). `quick-scan` takes the same flag, and
+on its default free tier still never contacts a host named in the scanned code.
+
 ## 3. Operator/LLM passes — in dependency order
 
 `run-audit` cannot run these itself (they're operator/skill passes, not CLI subprocesses), but it
@@ -160,6 +169,13 @@ and produces the actual triage (which indicators are genuine reinventions, and w
 the replacement). Printing the packet is not running M6 (#351); the reviewed verdict is the
 thing that clears M6's `partial` status.
 
+With `--out packet.md` the command also writes `packet.md.omissions.json` beside the packet: the
+list of what the packet left out (files it could not read, files that are not regular files,
+links it did not follow) and how many of the source files it covered. Always build the packet
+with `--out`, keep that file beside `packet.md`, and do not edit or rebuild the packet after the
+reviewers have read it: step 3d hands the file to `record-pass`, which refuses it when the packet
+beside it is not the one it was written with (GitLab #2942).
+
 ### 3d. Bank each pass as evidence
 
 Every out-of-orchestrator pass above needs to leave a `<module>.pass.json` so a later `run-audit`
@@ -169,12 +185,26 @@ run can derive `ran` from evidence instead of staying honestly not-run:
 pnpm record-pass --module M1 --target <target-dir> --pass semantic --out <artifacts-dir> \
   --findings vuln-scan-findings.json --summary "42 findings, 7 high" --hotspot-focus
 pnpm record-pass --module M6 --target <target-dir> --pass verdict --out <artifacts-dir> \
-  --summary "reviewed packet.md — 3 confirmed reinventions"
+  --summary "reviewed packet.md — 3 confirmed reinventions" \
+  --packet-omissions packet.md.omissions.json
 ```
 
 `--target` must equal the exact path string `run-audit` will be given (`docs/design/
 audit-pass-artifacts.md`); a mismatched, stale (>30 days), or far-future (>5 minutes ahead of the evaluation clock) artifact is rejected, not silently
 accepted.
+
+An M6 verdict recorded without `--packet-omissions` still counts, but M6 then reads `partial`
+and the report says that what the reviewed packet left out is not known. M6 also reads `partial`
+when the file names something the packet left out, or when the packet covered only part of the
+source files; the report then names what was not put before the reviewers.
+
+The packet step 3c builds is scoped with `--hotspots`, so it covers only the hotspot files and M6
+reads `partial` unless the hotspots match every source file. When the engagement calls for a
+complete M6, build a second packet without `--hotspots`
+(`pnpm simplify-scan <target-dir> --out packet-full.md`), have the reviewers read that packet,
+and record the verdict with `--packet-omissions packet-full.md.omissions.json`. The full packet
+puts every source file before the reviewers, so it costs more review time than the hotspot
+packet.
 
 ## 4. Dynamic M2 — stand up Harvey's own two-tenant stack
 
