@@ -42,8 +42,21 @@ describe("definerReviewFindings", () => {
     expect(findings[0]?.confidence).toBe("Review");
   });
 
-  it("carries the raw function body into the evidence for offline adjudication", () => {
+  it("carries the function body into the evidence for offline adjudication", () => {
     const findings = definerReviewFindings([promoteToAdmin]);
-    expect(findings[0]?.evidence).toContain("UPDATE public.profiles SET role = 'admin'");
+    expect(findings[0]?.evidence).toContain("UPDATE public.profiles SET role = 'admin' WHERE id = target_user_id;");
+  });
+
+  // GitLab #3845: evidence is printed in the client report as it stands, so a credential in the body must be hidden here.
+  it("hides a credential in the body and keeps the statements a reviewer judges", () => {
+    const planted = "madeUpValue0000Planted";
+    const findings = definerReviewFindings([{
+      ...promoteToAdmin,
+      body: `PERFORM net.http_post(url := 'https://hooks.example/x', headers := jsonb_build_object('Authorization', 'Bearer ${planted}')); ${promoteToAdmin.body}`,
+    }]);
+    expect(findings).toHaveLength(1);
+    expect(JSON.stringify(findings)).not.toContain(planted);
+    expect(findings[0]?.evidence).toContain("PERFORM net.http_post(url := 'https://hooks.example/x'");
+    expect(findings[0]?.evidence).toContain("UPDATE public.profiles SET role = 'admin' WHERE id = target_user_id;");
   });
 });

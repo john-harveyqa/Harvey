@@ -117,6 +117,12 @@ export function redactedPath(path: string): string {
   return redactSecrets(path);
 }
 
+// GitLab #3845: the shared step for SQL a finding quotes whole, which has no syntax tree here. Only the shared
+// credential patterns are hidden, so the statements and role names a reviewer has to judge print as written.
+export function redactedSqlText(sql: string): string {
+  return redactSecrets(sql);
+}
+
 // The printable names of a property/element-access chain rooted at an identifier, outermost last,
 // or undefined when the chain does not bottom out in one. Every element key, literal or computed,
 // prints as the placeholder; property names and the root identifier print as written.
