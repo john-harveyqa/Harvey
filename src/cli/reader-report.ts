@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { storedObjectsGit } from "../client-git.js";
+import { manifestStaleness } from "../manifest-freshness.js";
+import { withJobLogFallback } from "../manifest-log.js";
 import { runningCodeRefusal, runReaderReport } from "../reader-report.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { fetchManifest } from "./test-deps.js";
@@ -28,13 +30,29 @@ import { fetchManifest } from "./test-deps.js";
 // The readers come from main's manifest, fetched and verified in this run (GitLab #2647, #2676), never from a copy on
 // disk: the checkout under test is the executor's. It needs the environment `pnpm test-deps:fetch` sets (GitLab #2722):
 // `HARVEY_GITHUB_REPOSITORY` with `GH_TOKEN` (gh's token) reads GitHub main's artifact first, and `HARVEY_GITLAB_PROJECT_ID`
-// with `GITLAB_TOKEN` (glab's) reads GitLab's registry when GitHub has none; either pair alone is enough. The refs are
-// resolved to commits and the two shas are diffed.
+// with `GITLAB_TOKEN` (glab's) reads GitLab's registry when GitHub has none. The refs are resolved to commits and the
+// two shas are diffed.
+//
+// GitLab #3877: whichever source the manifest came from, it is refused (exit 2) when it is older than main's latest
+// completed push run or has no row for a test file the head holds from outside the change, so the GitHub pair is
+// required. Where the artifact download is refused (a cloud session), the copy main's run printed in its job log is
+// used, held to the artifact's recorded digest (src/manifest-log.ts).
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));
 const SHA = /^[0-9a-f]{40}$/;
 const FLAGS = ["--base", "--head", "--report", "--repo", "--main"];
+
+/** The fetch with the job-log copy behind a failed artifact download, for the manifest fetch alone. */
+async function viaJobLog<T>(work: () => Promise<T>): Promise<T> {
+  const fetched = globalThis.fetch;
+  globalThis.fetch = withJobLogFallback(fetched, console.error);
+  try {
+    return await work();
+  } finally {
+    globalThis.fetch = fetched;
+  }
+}
 
 /** fetchManifest reports its source on stdout; here stdout is the template's JSON, so that line goes to stderr. */
 async function quietly<T>(work: () => Promise<T>): Promise<T> {
@@ -78,7 +96,12 @@ async function main(argv: string[]): Promise<number> {
   try {
     const result = await runReaderReport(
       { mode, base, head, main: arg("--main", argv) ?? "origin/main", report },
-      { git, manifest: () => quietly(() => fetchManifest(join(scratch, "test-deps-manifest.json"))), readReport: (path) => readFileSync(resolve(path), "utf8") },
+      {
+        git,
+        manifest: () => quietly(() => viaJobLog(() => fetchManifest(join(scratch, "test-deps-manifest.json")))),
+        staleness: (commit) => manifestStaleness(process.env, commit),
+        readReport: (path) => readFileSync(resolve(path), "utf8"),
+      },
     );
     for (const line of result.stdout) console.log(line);
     for (const line of result.stderr) console.error(line);

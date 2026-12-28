@@ -151,6 +151,8 @@ export interface ReaderReportDeps {
   /** main's manifest, fetched and verified in this run. */
   manifest: () => Promise<{ manifest: Manifest } | { reason: string }>;
   readReport: (path: string) => string;
+  /** GitLab #3877: why a manifest traced at `commit` is too old to answer from, or undefined. */
+  staleness: (commit: string) => Promise<string | undefined>;
 }
 
 interface ReaderReportOptions {
@@ -172,7 +174,9 @@ const SHA = /^[0-9a-f]{40}$/;
 /**
  * The comparison the CLI runs. Exit 2 means it could not answer: a ref that is not a commit, a base that is not an ancestor of the head or
  * not an ancestor of `main`, an empty change list (swapped refs, a head that is an ancestor of the base, a
- * check run before the commit), no verified manifest, or an unreadable report. Exit 1 is an unmet reader.
+ * check run before the commit), no verified manifest, a manifest older than main's latest completed push run
+ * or one that never traced a test file the head holds (GitLab #3877), or an unreadable report. Exit 1 is an
+ * unmet reader.
  */
 export async function runReaderReport(options: ReaderReportOptions, deps: ReaderReportDeps): Promise<ReaderReportResult> {
   const out: ReaderReportResult = { code: 0, stdout: [], stderr: [] };
@@ -200,6 +204,18 @@ export async function runReaderReport(options: ReaderReportOptions, deps: Reader
   if (changed.length === 0) return refuse(`no changed files between --base ${options.base} (${base}) and --head ${options.head} (${head}); nothing was examined`);
   const fetched = await deps.manifest();
   if ("reason" in fetched) return refuse(`no manifest: ${fetched.reason}`);
+  const { commit } = fetched.manifest;
+  const stale = await deps.staleness(commit);
+  if (stale !== undefined) return refuse(stale);
+  if (deps.git(["cat-file", "-e", `${commit}^{commit}`]) === undefined) return refuse(`the manifest's commit ${commit} is not in this checkout, so the test files added since it cannot be listed; run \`git fetch origin main\``);
+  // Three dots: what the head adds since it last shared history with the manifest's commit, so a test main has deleted since is not one.
+  const added = deps.git(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", `${commit}...${head}`]);
+  if (added === undefined) return refuse(`git could not list the files added between the manifest's commit ${commit} and ${head}`);
+  // A changed test file is already its own reader; targets/ holds fixtures the light suite never collects.
+  const untraced = added.split("\0").filter((path) => TEST_FILE.test(path) && !path.startsWith("targets/") && !changed.includes(path) && !Object.hasOwn(fetched.manifest.tests, path));
+  if (untraced.length > 0) {
+    return refuse(`the manifest traced at ${commit} never saw ${untraced.length} test file(s) the head holds from outside this change, so what they read is unknown: ${untraced.slice(0, 5).join(", ")}${untraced.length > 5 ? `, +${untraced.length - 5} more` : ""}. Run again once a push run of main that holds them has published its manifest`);
+  }
   if (options.mode === "template") {
     const template = reportTemplate(fetched.manifest, changed, deleted);
     out.stdout.push(JSON.stringify({ reader_report: template }, null, 2));
