@@ -8,10 +8,15 @@
 // and src/scan (with every first-party module they import) and follows each value written to a finding
 // text field back to where its text came from.
 //
-// PRODUCERS ELSEWHERE (GitLab #3333). A module of src outside those two directories is a producer when it builds
-// a finding (findingBuilders, below, reads that from the code): it calls mechanicalFinding, writes a text field of
-// the Finding type or of mechanicalFinding's input, or holds an object literal that is assignable to Finding. A new
-// one is examined without an edit here. They are followed in a second program over all of src, apart from the first:
+// PRODUCERS ELSEWHERE (GitLab #3333). A module of src outside those two directories is a producer when it writes
+// a finding's text (findingBuilders, below, reads that from the code): it calls mechanicalFinding, writes a text field
+// of the Finding type or of mechanicalFinding's input with `=`, `+=` or an object literal, or holds an object literal
+// that names a text field and is assignable to Finding. A new one is examined without an edit here. A module that
+// builds a finding in other shapes only is found as well but NOT examined (371-R1-1): an object literal assignable to
+// Finding that names no text field of it (`{ ...finding }`), Object.assign that gives or changes a finding, `??=` or
+// `||=` on a field, or a write to a field that holds an object with text (suggestedFix) or to a text field in one.
+// Each such module is named in NOT_FOLLOWED (below) with its reason, and a new one fails the check until it is
+// examined or named there. The examined modules are followed in a second program over all of src, apart from the first:
 // put in the first, their calls would join the trails of the parameters every src/scan producer shares. Each is the
 // only producer of its own analysis, so a parameter of its functions is followed to every call site and a helper in
 // any other file call by call; one analysis over all of them joins their trails and runs out of memory. There a
@@ -82,7 +87,10 @@
 // (`parser.parse(text)`) is followed through its own returns instead, so a result it builds with code the walk
 // does not follow is not seen. A function handed to a parameter and called through it is followed only when
 // it is written inline at the call (an arrow or function expression); a named function or an arrow held in a
-// const is not (510-R2-2). A row that names no entry point (a bare `[wider walk]` row) and is reached by several
+// const is not (510-R2-2). A module that builds a finding by a means findingBuilders does not read (a copy made by
+// `structuredClone`, a value typed `any` throughout, a class) is neither examined nor reported missing, and in an examined
+// module a finding's field written by `??=`, `||=` or `Object.assign(finding, edits)` is no sink, unless `edits` is a
+// literal that names the field there. A row that names no entry point (a bare `[wider walk]` row) and is reached by several
 // routes from the same read hides a leak brought back on any one of them, and so does a row whose entry point
 // carries other text from the same read beside the leaking value. Measured for DEP-OSV-00 and SUP-SCOPE-00 after
 // GitLab #2688's fix (merge request !509): their 4 rows entered through `parsed.components` (package names) and
@@ -245,8 +253,9 @@ function holdsString(checker: ts.TypeChecker, type: ts.Type): boolean {
     || (checker.isArrayType(part) && checker.getTypeArguments(part as ts.TypeReference).some((element) => holdsString(checker, element))));
 }
 
-/** mechanicalFinding, the Finding type, and the text fields of Finding and of mechanicalFinding's input. */
-interface FindingFields { builder: ts.FunctionDeclaration; finding: ts.Type; names: Set<string>; declarations: Set<ts.Node> }
+/** mechanicalFinding, the Finding type, the text fields of Finding and of mechanicalFinding's input, and `nested`: the
+ * fields of Finding that hold an object with a text field, and those text fields. */
+interface FindingFields { builder: ts.FunctionDeclaration; finding: ts.Type; names: Set<string>; declarations: Set<ts.Node>; nested: Set<ts.Node> }
 function findingFields(program: ts.Program): FindingFields {
   const checker = program.getTypeChecker();
   const builder = program.getSourceFile(COMMON_FILE)?.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === "mechanicalFinding");
@@ -255,13 +264,34 @@ function findingFields(program: ts.Program): FindingFields {
   const finding = checker.getTypeAtLocation(declared.name);
   const fields = [finding, checker.getTypeAtLocation(builder.parameters[0])].flatMap((type) => type.getProperties())
     .filter((property) => holdsString(checker, checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(property, declared))));
-  return { builder, finding, names: new Set(fields.map((field) => field.name)), declarations: new Set(fields.flatMap((field) => field.declarations ?? [])) };
+  // First-party object types only, so no field of a built-in type is one.
+  const nested = new Set<ts.Node>();
+  const holdsNested = (type: ts.Type, seen: readonly ts.Type[]): boolean => {
+    let holds = false;
+    for (const part of type.isUnion() ? type.types : [type]) {
+      const element = checker.isArrayType(part) ? checker.getTypeArguments(part as ts.TypeReference)[0]! : part;
+      if (seen.includes(element) || !(element.flags & ts.TypeFlags.Object)) continue;
+      for (const property of element.getProperties()) {
+        const own = (property.declarations ?? []).filter((d) => d.getSourceFile().fileName.startsWith(SRC));
+        const value = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(property, declared));
+        if (own.length === 0 || !(holdsString(checker, value) || holdsNested(value, [...seen, element]))) continue;
+        for (const d of own) nested.add(d);
+        holds = true;
+      }
+    }
+    return holds;
+  };
+  for (const property of finding.getProperties()) {
+    if (holdsNested(checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(property, declared)), [finding])) for (const d of property.declarations ?? []) nested.add(d);
+  }
+  return { builder, finding, names: new Set(fields.map((field) => field.name)), declarations: new Set(fields.flatMap((field) => field.declarations ?? [])), nested };
 }
 
-/** The files among `fileNames` that build a finding (PRODUCERS ELSEWHERE, above). */
-function findingBuilders(program: ts.Program, fileNames: readonly string[]): string[] {
+/** The files among `fileNames` that build a finding: `producers` write a text field of one, `others` build one only in
+ * the other shapes (PRODUCERS ELSEWHERE, above). */
+function findingBuilders(program: ts.Program, fileNames: readonly string[]): { producers: string[]; others: string[] } {
   const checker = program.getTypeChecker();
-  const { builder, finding, names, declarations } = findingFields(program);
+  const { builder, finding, names, declarations, nested } = findingFields(program);
   const isField = (symbol: ts.Symbol | undefined): boolean => (symbol?.declarations ?? []).some((d) => declarations.has(d));
   const builds = (node: ts.Node): boolean => {
     if (ts.isIdentifier(node) && node.text === "mechanicalFinding" && !ts.isImportSpecifier(node.parent)) {
@@ -281,11 +311,30 @@ function findingBuilders(program: ts.Program, fileNames: readonly string[]): str
     }
     return ts.forEachChild(node, builds) ?? false;
   };
-  return fileNames.filter((fileName) => {
+  // An `any` is assignable to everything, so it says nothing here.
+  const isFinding = (type: ts.Type | undefined): boolean => type !== undefined && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) && checker.isTypeAssignableTo(checker.getNonNullableType(type), finding);
+  const isWritten = (symbol: ts.Symbol | undefined): boolean => isField(symbol) || (symbol?.declarations ?? []).some((d) => nested.has(d));
+  const buildsOtherwise = (node: ts.Node): boolean => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const contextual = checker.getContextualType(node);
+      if (isFinding(checker.getTypeAtLocation(node)) || isFinding(contextual)) return true;
+      const targets = contextual ? (contextual.isUnion() ? contextual.types : [contextual]) : [];
+      if (node.properties.some((property) => (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) && targets.some((target) => isWritten(target.getProperty(propertyName(property.name)))))) return true;
+    }
+    if (ts.isCallExpression(node) && node.expression.getText() === "Object.assign" && (isFinding(checker.getTypeAtLocation(node)) || (node.arguments[0] !== undefined && isFinding(checker.getTypeAtLocation(node.arguments[0]))))) return true;
+    if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken].includes(node.operatorToken.kind)) {
+      const left = unwrap(node.left);
+      if ((ts.isPropertyAccessExpression(left) && isWritten(checker.getSymbolAtLocation(left.name))) || (ts.isElementAccessExpression(left) && isWritten(checker.getSymbolAtLocation(left.argumentExpression)))) return true;
+    }
+    return ts.forEachChild(node, buildsOtherwise) ?? false;
+  };
+  const files = fileNames.map((fileName) => {
     const file = program.getSourceFile(fileName);
     if (!file) throw new Error(`${fileName} is not in the program`);
-    return builds(file);
+    return file;
   });
+  const producers = files.filter(builds);
+  return { producers: producers.map((file) => file.fileName), others: files.filter((file) => !producers.includes(file) && buildsOtherwise(file)).map((file) => file.fileName) };
 }
 
 // Writes indexed before the walk, over every first-party file, by the name written (no type is
@@ -1090,7 +1139,8 @@ function plantRows(order: "forward" | "reverse"): Map<string, string[]> {
 // GitLab #3333: plants outside src/detectors and src/scan. A `leaks-*` plant builds a finding in one of the ways
 // the population is derived from and quotes file text in it; `clean-fixed` builds one from fixed words;
 // `clean-reread` prints another finding's text, which the leaks-* plants filled and answer for;
-// `other-note` quotes file text into an object that is no finding, so it is no producer.
+// each `shape-*` plant builds one in a
+// shape that is found and not followed; `other-note` quotes file text into an object that is no finding, so it is no producer.
 const OUTSIDE_PLANT_DIRECTORY = join(ROOT, "src", "__evidence_source_outside_plants__");
 const OUTSIDE_PLANT_HEADER = `import { readFileSync } from "node:fs";\nimport type { Finding } from "../findings.js";\nimport { mechanicalFinding } from "../scan/common.js";\nconst fixed = { id: "PLANT-01", title: "t", severity: "Info", category: "c", taxonomy: "x", location: "l", impact: "i", fix: "f", precisionTier: "review" } as const;\nconst rest = { id: "PLANT-01", title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "x", location: "l", status: "Open", impact: "i", fix: "f", value: 1, ease: 1, safety: 1 } as const;\n`;
 const OUTSIDE_PLANTS: Record<string, string> = {
@@ -1100,15 +1150,38 @@ const OUTSIDE_PLANTS: Record<string, string> = {
   "leaks-assignment": `export function f(path: string, row: Finding) { row.evidence = readFileSync(path, "utf8"); return row; }`,
   "clean-reread": `export const f = (rows: Finding[]) => mechanicalFinding({ ...fixed, evidence: rows.map((row) => row.evidence + JSON.stringify(row)).join(", ") });`,
   "clean-fixed": `export const f = () => mechanicalFinding({ ...fixed, evidence: "nothing was read" });`,
+  // 371-R1-1: a finding built only in a shape that is found but not followed.
+  "shape-spread": `export const f = (row: Finding): Finding => ({ ...row });`,
+  "shape-spread-untyped": `export function f(row: Finding) { const copy = { ...row, value: 2 }; return [copy]; }`,
+  "shape-object-assign": `export function f(row: Finding, edits: Partial<Finding>) { Object.assign(row, edits); return row; }`,
+  "shape-object-assign-new": `export const f = (row: Finding, edits: Partial<Finding>) => Object.assign({}, row, edits);`,
+  "shape-nullish-assignment": `export function f(path: string, row: Finding) { row.note ??= readFileSync(path, "utf8"); return row; }`,
+  "shape-or-assignment": `export function f(path: string, row: Finding) { row.note ||= readFileSync(path, "utf8"); return row; }`,
+  "shape-nested-field": `export function f(path: string, row: Finding) { if (row.suggestedFix) row.suggestedFix.diff = readFileSync(path, "utf8"); return row; }`,
+  "shape-nested-object": `export function f(row: Finding, made: Finding["suggestedFix"]) { row.suggestedFix = made; return row; }`,
+  "shape-nested-partial": `export const f = (path: string): Partial<Finding> => ({ suggestedFix: { diff: readFileSync(path, "utf8"), verified: true } });`,
   "other-note": `export const f = (path: string) => ({ note: readFileSync(path, "utf8") });`,
 };
 
 // The outside producers' rows name no entry point (operator ruling 2026-12-28, GitLab #3333): one read reaches one of
 // their sinks by many routes, and naming each gave over eight rows for each sink and source. So a new route from a
-// listed read to the same sink is no new row there. The capacity rows were listed after reading what their two
+// listed read to the same sink is no new row there. Such a row also covers another field written in the same sink function,
+// a redaction step taken off a route it stands for, and, where its source is the shared file reader (src/fs-walk.ts),
+// any other client file read through that reader. The capacity rows were listed after reading what their two
 // functions print, and keep theirs.
 const ENTRY_POINTS_KEPT = "src/capacity-findings.ts";
 const outsideRow = (path: string, row: string): string => (path === ENTRY_POINTS_KEPT ? row : row.replace(/ \[wider walk via .*\]$/, " [wider walk]"));
+
+// The modules outside the two directories that build a finding only in the shapes this check does not follow yet
+// (PRODUCERS ELSEWHERE, above), each with why. The census test fails on such a module that is missing here and on one
+// named here that is no longer one. The figures are rows with no entry point, measured 2026-12-28.
+const NOT_FOLLOWED: Record<string, string> = {
+  "src/audit-replay-delivery.ts": "writes each retained finding, printed again by reprintStoredFindings, over the finding it came from (Object.assign); its text was written by the producer that made it. Followed as a producer it gives 64 rows, none read (GitLab #3842)",
+  "src/fix/attach.ts": "a real producer that is not examined: it adds suggestedFix, whose diff and verification sentence hold text from diff files, workflow files and package scripts. Followed as a producer it gives 7 rows, none read or listed (GitLab #3842)",
+  "src/render-fidelity.ts": "copies a finding with its assessment only to ask whether it is a coverage row, and drops the copy; no finding leaves it. Followed as a producer it gives 66 rows, all from the breach records its gate prints and other objects whose field names match a finding's (GitLab #3842)",
+};
+/** The files of `others` (findingBuilders) that are neither examined with a producer directory nor named above. */
+const unaccounted = (others: readonly string[]): string[] => others.map(repoPathOf).filter((path) => !inProducerDirectory(path) && !Object.hasOwn(NOT_FOLLOWED, path));
 
 const repoPathOf = (file: string): string => relative(ROOT, file).split(sep).join("/");
 /** The listed rows whose sink `keep` accepts, as `source file -> rows`. */
@@ -1120,7 +1193,7 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
   it("examines a finding producer planted outside src/detectors and src/scan (GitLab #3333)", () => {
     const overlay = new Map(Object.entries(OUTSIDE_PLANTS).map(([name, body]) => [join(OUTSIDE_PLANT_DIRECTORY, `${name}.ts`), `${OUTSIDE_PLANT_HEADER}${body}\n`]));
     const program = programOver([...overlay.keys(), COMMON_FILE], overlay);
-    const population = findingBuilders(program, [...overlay.keys()]);
+    const { producers: population, others } = findingBuilders(program, [...overlay.keys()]);
     const plantNames = (files: Iterable<string>): string[] => [...files].map((file) => file.replace(/^.*[\\/]/, "").replace(/\.ts$/, "")).sort();
     const leaking = population.filter((file) => {
       const analysis = analyse([file], overlay, "sink", program, findingFields(program));
@@ -1129,6 +1202,7 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     });
     expect(plantNames(leaking), "each planted quote is a row").toEqual(["leaks-assignment", "leaks-call", "leaks-return", "leaks-untyped"]);
     expect(plantNames(population), "only a module that builds a finding is a producer").toEqual(["clean-fixed", "clean-reread", "leaks-assignment", "leaks-call", "leaks-return", "leaks-untyped"]);
+    expect(plantNames(unaccounted(others)), "a module that builds a finding only in a shape not followed is reported by the census, once for each shape").toEqual(Object.keys(OUTSIDE_PLANTS).filter((name) => name.startsWith("shape-")).sort());
   });
 
   it("finds every planted leak and nothing in the planted clean producers, in either file order", () => {
@@ -1262,13 +1336,20 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
 describe("source text in the finding text of producers outside src/detectors and src/scan (GitLab #3333)", () => {
   const files = sourceFiles(["src"]);
   // Derived here so each producer is a test of its own; the program is not kept, so the first suite has its memory.
-  const producers = findingBuilders(programOver(files, new Map()), files).filter((file) => !inProducerDirectory(repoPathOf(file)));
+  const builders = findingBuilders(programOver(files, new Map()), files);
+  const producers = builders.producers.filter((file) => !inProducerDirectory(repoPathOf(file)));
   let program: ts.Program | undefined;
 
   it("derives them from the code, and lists a row only for one of them", () => {
     const paths = producers.map(repoPathOf);
     expect(paths, "producers known to be outside the two directories").toEqual(expect.arrayContaining(["src/capacity-findings.ts", "src/dynamic-validate.ts", "src/pentest/report.ts"]));
     expect(listedRowsWhere((row) => !inProducerDirectory(row) && !paths.includes(row.slice(0, row.indexOf("#"))))).toEqual({});
+  });
+
+  it("examines every other module that builds a finding, or names it with the reason it does not (371-R1-1)", () => {
+    expect(unaccounted(builders.others), "these build a finding only in a shape this check does not follow: follow them, or name them in NOT_FOLLOWED with a reason").toEqual([]);
+    const outside = builders.others.map(repoPathOf);
+    expect(Object.keys(NOT_FOLLOWED).filter((path) => !outside.includes(path)), "named in NOT_FOLLOWED, but no longer such a module: take it out").toEqual([]);
   });
 
   it.each(producers.map(repoPathOf))("finds no source text outside the listed rows in %s, and every listed row still", (path) => {
