@@ -1105,7 +1105,8 @@ const OUTSIDE_PLANTS: Record<string, string> = {
 
 // The outside producers' rows name no entry point (operator ruling 2026-12-28, GitLab #3333): one read reaches one of
 // their sinks by many routes, and naming each gave over eight rows for each sink and source. So a new route from a
-// listed read to the same sink is no new row there. The capacity rows were read one by one and keep theirs.
+// listed read to the same sink is no new row there. The capacity rows were listed after reading what their two
+// functions print, and keep theirs.
 const ENTRY_POINTS_KEPT = "src/capacity-findings.ts";
 const outsideRow = (path: string, row: string): string => (path === ENTRY_POINTS_KEPT ? row : row.replace(/ \[wider walk via .*\]$/, " [wider walk]"));
 
@@ -1391,6 +1392,10 @@ const ISSUE_REASON_ROUTES: Partial<Record<Reason, readonly string[]>> = {
 // `dependencyName`, `strip`, `callee`, `keyParts`, `rethrow`, `pattern`), went to no added row (63-R1-1): an added row
 // enters by another route, which that reason does not describe. ISSUE_REASON_ROUTES (above) holds the rule for the
 // reasons that name an issue.
+// A row whose sink is anywhere else is GitLab #3842 (operator ruling 2026-12-28, GitLab #3333). The rows of
+// src/capacity-findings.ts are `pattern`: every text its findings print goes through its redactText. The other
+// reasons there were assigned by rule and not by reading the row: the one the listed rows of the same source agree on,
+// when it is one of the five that say what a source is; else `text` for a `{ path, text }` input; else `unread`.
 const REASONS = {
   name: "a string literal that names what the finding is about (a table, column, cookie, property, variable or test title); it needs a printing rule for names, such as redactedSourceText's `names` set",
   imports: "an import's module specifier or imported name; most reach finding text only as the module a finding names, and each needs the same rule for names or a reading that it never prints",
