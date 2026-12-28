@@ -113,7 +113,14 @@ export const packetDigest = (packet: string | Buffer): string => createHash("sha
 // GitLab #2942: the lists a verdict recorder stores with the verdict. The file must name the target it was written for and
 // match the packet beside it, so another engagement's file, or one a different run of simplify-scan wrote, is refused.
 export function readPacketOmissions(path: string, target: string): PacketOmissions {
-  const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
+  const text = readFileSync(path, "utf8");
+  let value: unknown;
+  // GitLab#3564: the parser's own message quotes the file.
+  try {
+    value = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error("the omissions file is not valid JSON");
+  }
   const lists = parseUnreadableSidecar(value);
   const scanned = (value as { target?: unknown } | null)?.target;
   if (!lists || typeof scanned !== "string") throw new Error("not a simplify-scan omissions file (it needs a target and the lists of what the packet left out)");

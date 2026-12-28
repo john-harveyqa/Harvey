@@ -39,7 +39,7 @@ const identityRows: ScopeRow[] = [
   { surface: 'identity: tenant A member (role "member")', status: "probed", detail: "a" },
   { surface: 'identity: tenant B member (role "member")', status: "probed", detail: "b" },
 ];
-const FINDING = { id: "M2-IDOR-1", severity: "High", confidence: "High", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f" } as unknown as Finding;
+const FINDING = { id: "M2-IDOR-1", severity: "High", confidence: "Confirmed", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 } as unknown as Finding;
 
 // The families a complete run must account for, with the wording the verdict gives each; the first test below holds this list to the
 // verdict, so a family added to or dropped from the module fails there.
