@@ -408,7 +408,7 @@ describe("a gitleaks row on the line of a listed untested match", () => {
     expect(render(report)).toContain("(3 lower-confidence signals were found and deliberately left out of your grade");
   });
 
-  // The limit of matching by file and line: neither row carries the value, so a second credential there cannot be told apart.
+  // Pins the match rule: file and line, whatever the two values are.
   it("does not count a different value on the same line either", () => {
     expect(buildQuickScanReport([...listed("src/pay.ts", 1, key), ...gitleaks(["src/pay.ts", 1], ["src/pay.ts", 1])]).reviewTierExcluded).toBe(0);
   });
