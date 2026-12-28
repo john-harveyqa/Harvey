@@ -59,7 +59,7 @@ const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{7,12})$/;
 const NUMBER = /^(?:\d{1,12}|\d{1,6}[.,]\d{1,6})%?$/;
 // Words a review uses that mix case or digits: a closed list. Other camelCase names are left off it on
 // purpose: a mixed-case secret has the same shape.
-const REVIEW_PIECE = /^(?:GitHub|GitLab|TypeScript|JavaScript|macOS|base64(?:url)?|sha256|sha512|(?:CLI|PR|MR|ID|API|URL|SHA)s|M(?:10|[1-9])|P[0-4])$/;
+const REVIEW_PIECE = /^(?:GitHub|GitLab|TypeScript|JavaScript|macOS|base64(?:url)?|sha256|sha512|(?:CLI|PR|MR|ID|API|URL|SHA)s|M(?:1[01]|[1-9])|P[0-4])$/;
 // A number is prose only as the whole token (253-S3-2): joined to a word or to more numbers it is how a
 // passphrase or a recovery code is written.
 const REVIEW_TOKEN = /^(?:\d{1,5}-[RS]\d{1,2}-\d{1,3}|20\d\d-[01]\d-[0-3]\d|\d{1,4}(?:\.\d{1,3})?(?:ms|s|m|h|x|K|KB|MB|GB))$/;

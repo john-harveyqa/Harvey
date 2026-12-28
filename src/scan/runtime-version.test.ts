@@ -214,6 +214,30 @@ describe("table boundaries, exact pins (#1498)", () => {
   });
 });
 
+// GitLab #2165: CVE-2026-48841 is a uriparser record that names no PHP release; php-src's NEWS names it in 8.5.13,
+// and only 8.5 and later bundle uriparser (read 2026-12-28).
+describe("the bundled-uriparser advisory (GitLab #2165)", () => {
+  const ID = "CVE-2026-48841";
+  const rows = (version: string): Finding[] => scanFiles({ ".php-version": `${version}\n` });
+
+  it.each(["8.5.0", "8.5.12"])("an exact pin on %s is told of it, rated as the library's", (version) => {
+    const evidence = byId(rows(version), "RUNTIME-PHP-CVE")!.evidence;
+    expect(evidence).toContain(`${ID} (medium, CVSS v3.1 4.8, rated for the bundled uriparser library)`);
+    expect(evidence).toContain("https://github.com/php/php-src/blob/php-8.5.13/NEWS");
+  });
+
+  it.each(["8.2.35", "8.4.27", "8.5.13", "8.6.0"])("an exact pin on %s is not told of it", (version) => {
+    expect(byId(rows(version), "RUNTIME-PHP-CVE")!.evidence).not.toContain(ID);
+  });
+
+  it("the end-of-life row does not count it among PHP's own CVE records", () => {
+    const eol = byId(rows("8.1.0"), "RUNTIME-PHP-EOL")!;
+    expect(eol.evidence).toContain("PHP's own CVE records for CVE-2026-109618");
+    expect(eol.evidence).not.toContain(ID);
+    expect(eol.references).not.toContain("https://github.com/php/php-src/blob/php-8.5.13/NEWS");
+  });
+});
+
 // GitLab #2033: a CVE record can open its affected range mid-line, so a pin below the start is not affected.
 // CVE-2026-127960 starts at 8.2.28, 8.3.18 and 8.4.5 and CVE-2026-129291 at 8.2.7 (cveawg.mitre.org, read 2026-11-23).
 describe("advisories that start mid-line (GitLab #2033)", () => {

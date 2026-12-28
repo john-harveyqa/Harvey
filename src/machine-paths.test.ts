@@ -127,8 +127,8 @@ describe("a machine path in document metadata does not reach a client document",
   });
 
   it("keeps what a withheld scope limitation is about", () => {
-    const { document, withheld } = withholdReportMachinePaths({ auditContext: { limitations: [`M4 (.): spawn ${PATH}`, `Source configuration tsconfig.json is unresolved: ${PATH}`] } });
-    expect(document.auditContext.limitations).toEqual([`M4 (.): ${WITHHELD_META_TEXT}`, `Source configuration tsconfig.json is unresolved: ${WITHHELD_META_TEXT}`]);
+    const { document, withheld } = withholdReportMachinePaths({ auditContext: { limitations: [`M4 (.): spawn ${PATH}`, `M11 (.): spawn ${PATH}`, `Source configuration tsconfig.json is unresolved: ${PATH}`] } });
+    expect(document.auditContext.limitations).toEqual([`M4 (.): ${WITHHELD_META_TEXT}`, `M11 (.): ${WITHHELD_META_TEXT}`, `Source configuration tsconfig.json is unresolved: ${WITHHELD_META_TEXT}`]);
     expect(withheldNotice(withheld)).toContain("The run wrote the auditContext text");
     expect(withheldNotice(["meta.headline"])).not.toContain("auditContext text");
   });

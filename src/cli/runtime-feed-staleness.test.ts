@@ -8,7 +8,9 @@ const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const CLI = join(ROOT, "src/cli/runtime-feed-staleness.ts");
 const FETCH = join(ROOT, "src/__fixtures__/runtime-feed-staleness/fetch.mjs");
 const FEED_COUNT = 3 + new Set(RUNTIME_TABLE.php.supported.map((line) => line.floor.split(".")[0])).size;
-const PENDING = PENDING_ADVISORIES[0]!;
+// The entry the fetch fixture plants after the shipped ones.
+const PENDING = { id: "CVE-2026-00001", readUnpublishedOn: "2026-11-19" };
+const PENDING_COUNT = PENDING_ADVISORIES.length + 1;
 
 async function runCli(scenario: string, today = RUNTIME_TABLE_AS_OF): Promise<{ code: number | null; output: string }> {
   const child = spawn(process.execPath, ["--import", "tsx", "--import", FETCH, CLI], {
@@ -33,8 +35,8 @@ const plusDays = (date: string, days: number): string => new Date(Date.parse(`${
 describe("shipping runtime-feed-staleness CLI (#1503)", () => {
   it("exits 0 when every feed agrees with the table and the table is inside its window", async () => {
     const result = await runCli("current");
-    expect(result.output).toContain(`OFFLINE_FETCH_REQUESTS=${FEED_COUNT + PENDING_ADVISORIES.length}`);
-    expect(result.output).toContain(`Runtime table current against ${FEED_COUNT} feed(s) and ${PENDING_ADVISORIES.length} pending CVE id(s).`);
+    expect(result.output).toContain(`OFFLINE_FETCH_REQUESTS=${FEED_COUNT + PENDING_COUNT}`);
+    expect(result.output).toContain(`Runtime table current against ${FEED_COUNT} feed(s) and ${PENDING_COUNT} pending CVE id(s).`);
     expect(result.output).toContain(`ok     ${PENDING.id}: no record yet`);
     expect(result.code, result.output).toBe(0);
   });

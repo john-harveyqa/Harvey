@@ -31,7 +31,7 @@ import { dirname, join, resolve } from "node:path";
 import { unnamedRecallMisses } from "../calibration-verdict.js";
 import { recordMeasured } from "../ci-liveness.js";
 import { readEntriesSafe } from "../fs-walk.js";
-import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, independentAnswerKeyRows, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, unkeyedPositives, validateParityExemptions, type CorpusEntry, type MatrixRow } from "../scan/calibration.js";
+import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, independentAnswerKeyRows, m1TaggedMechanicalCorpus, m11TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, unkeyedPositives, validateParityExemptions, type CorpusEntry, type MatrixRow } from "../scan/calibration.js";
 import { negativeGateFailures } from "../scan/calibration/scoring.js";
 import { scoreKnipCalibration } from "../scan/knip-calibration.js";
 import { allSelfMatchingKeys, undeclaredMatchKeyedShapes } from "../scan/match-keyed-corpora.js";
@@ -118,9 +118,11 @@ const SEEDED_UNTIERED: CorpusEntry = {
 const scoredCorpus = process.argv.includes("--seed-untiered-miss")
   ? [...mechanicalCorpus(CORPUS), SEEDED_UNTIERED]
   : mechanicalCorpus(CORPUS);
-const m1Tagged = m1TaggedMechanicalCorpus(CORPUS);
+// GitLab #3499: the M11-tagged rows (workflow token permissions) are produced by the same mechanical scan, so they are
+// scored in the tagged block too and a miss on one stays fatal, as it was while they sat in the untagged corpus.
+const m1Tagged = [...m1TaggedMechanicalCorpus(CORPUS), ...m11TaggedMechanicalCorpus(CORPUS)];
 console.log(
-  `Scoring ${scoredCorpus.length}/${CORPUS.length} corpus entries against runMechanicalScan (M1 mechanical), plus ${m1Tagged.length} explicitly M1-tagged entries in their own block below (#1447); ` +
+  `Scoring ${scoredCorpus.length}/${CORPUS.length} corpus entries against runMechanicalScan (M1 mechanical), plus ${m1Tagged.length} explicitly M1- or M11-tagged entries in their own block below (#1447); ` +
     `${CORPUS.length - scoredCorpus.length - m1Tagged.length} module-tagged entries are excluded by design — see the per-module census below for where each is gated instead.`,
 );
 
@@ -256,7 +258,7 @@ for (const c of census) {
   // #1371: M6 is scored by this gate too, in its own block below (its findings are not in
   // runMechanicalScan's default output, so it is scored outside the matrix above). Saying "own
   // unit suite" here would understate where its rows are actually held to account.
-  const where = c.module === "M1" ? "SCORED BY THIS GATE" : c.module === "M6" ? "SCORED BY THIS GATE — M6 indicator block below" : exemptModules.has(c.module) ? "NO CORPUS — substitute gate named below" : "own scorer under `pnpm verify` — numbers in `tools/harvey-tsx src/cli/effectiveness-result.ts`";
+  const where = c.module === "M1" ? "SCORED BY THIS GATE" : c.module === "M6" ? "SCORED BY THIS GATE — M6 indicator block below" : c.module === "M11" ? "SCORED BY THIS GATE — tagged-rows block" : exemptModules.has(c.module) ? "NO CORPUS — substitute gate named below" : "own scorer under `pnpm verify` — numbers in `tools/harvey-tsx src/cli/effectiveness-result.ts`";
   const flag = shortfall ? `  THIN (${shortfall.missing})` : "";
   console.log(`  ${c.module.padEnd(4)} positives=${String(c.positivesStatic).padEnd(3)}${connected.padEnd(14)} negatives=${String(c.negatives).padEnd(3)}  ${where}${flag}`);
 }
@@ -641,7 +643,7 @@ if (!gatePass) {
   if (unkeyed.length) console.log(`\nGATE FAIL — unkeyed positive (#1388): ${unkeyed.map((e) => e.id).join(", ")} — a positive with no \`match\` list accepts every finding at its own location, so the detection it exists to score can go silent while the row stays green. Give it a key from the taxonomy vocabulary of the finding it scores.`);
   if (selfMatching.length) console.log(`\nGATE FAIL — corpus self-match (#1355/#1560): ${selfMatching.map((r) => r.id).join(", ")} — a key that is a substring of its own location scores every finding on that fixture`);
   if (undeclaredShapes.length) console.log(`\nGATE FAIL — unregistered match-keyed corpus (#1560): ${undeclaredShapes.join(", ")} declare(s) a \`match: string[]\` answer-key field, so it carries location+keyword rows this sweep never reads. Register it in src/scan/match-keyed-corpora.ts — that is how SemanticEntry stayed unswept while the rule read as repo-wide.`);
-  if (m1TaggedMisses.length || m1TaggedFps.length) console.log(`\nGATE FAIL — explicitly M1-tagged rows (#1447): ${[...m1TaggedMisses, ...m1TaggedFps].map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
+  if (m1TaggedMisses.length || m1TaggedFps.length) console.log(`\nGATE FAIL — explicitly M1- or M11-tagged rows (#1447): ${[...m1TaggedMisses, ...m1TaggedFps].map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
   if (knipFailures.length) console.log(`\nGATE FAIL — M5 knip rows (#1448): ${knipFailures.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
   if (negFps.length) console.log(`\nGATE FAIL — free-count false positives: ${negFps.map((r) => r.id).join(", ")}`);
   if (staleAlarms.length) console.log(`GATE FAIL — stale known-false-alarm record (GitLab #2002): ${staleAlarms.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);

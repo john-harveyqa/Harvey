@@ -56,7 +56,7 @@ const NOT_TENANT_SCOPING_STEPS = {
     "structural-ast:express-powered-by", "structural-ast:express-security-headers", "structural-ast:raw-body-limit",
     "structural-ast:ssr-sanitizer", "structural-ast:prop-overshare", "structural-ast:env-schema", "structural-ast:m1-exception-flow",
     "configuration:migration-dynamic-sql", "configuration:web-extension-manifest", "configuration:infrastructure-scope",
-    "configuration:compose-misconfiguration", "configuration:workflow-permissions", "configuration:runtime-interpreter-version",
+    "configuration:compose-misconfiguration", "configuration:runtime-interpreter-version",
   ],
   "a data-consistency or performance check": [
     "structural-ast:counter-race", "structural-ast:migration-column-drift", "structural-ast:idempotency",

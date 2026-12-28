@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AUDIT_MODULES } from "./audit-coverage.js";
 import { discoverReadinessPlan, type ReadinessPlanV1, type ReadinessStageKind } from "./audit-readiness.js";
 import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
 import { parseReadinessArtifactsV1 } from "./audit-readiness-artifacts.js";
@@ -184,7 +185,7 @@ async function materialize(shape: Shape, direction: Direction, root: string, evi
 function assertOrdinaryModules(document: FindingsDocument, baseline?: FindingsDocument): void {
   const validation = validateFindings(document);
   expect(validation.ok, validation.errors.join("\n")).toBe(true);
-  expect(new Set(document.coverage?.map((row) => row.module))).toEqual(new Set(["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"]));
+  expect(new Set(document.coverage?.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
   expect(document.findings.length).toBeGreaterThan(0);
   expect(document.conservation?.ok).toBe(true);
   expect(document.auditContext?.provenance?.moduleObservations.length).toBeGreaterThan(0);
@@ -434,7 +435,7 @@ describe.skipIf(!ENABLED).each(SHAPES)("Audit Readiness E2E %s", (shape) => {
     else console.warn(`Readiness fixture retained at ${root}: the last invoked workload has no validated terminal cleanup observation.`);
   });
 
-  it.each(["adverse", "supported"] as const)("%s: shipping orchestrator → JSON → shipping HTML preserves every outcome and M1–M10", async (direction) => {
+  it.each(["adverse", "supported"] as const)("%s: shipping orchestrator → JSON → shipping HTML preserves every outcome and every module", async (direction) => {
     expect(ownedWorkSettled, "A prior workload needs explicit cleanup before another fixture can execute").toBe(true);
     const sourceKey = shape === "missing-scripts" || shape === "unsupported-tooling" ? direction : "same-source";
     let target = targets.get(sourceKey);

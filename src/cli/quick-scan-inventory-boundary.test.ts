@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { AUDIT_MODULES } from "../audit-coverage.js";
 import { type Finding } from "../findings.js";
 import { CLI, MECHANICAL_BINARIES_PRESENT, QUICK_SCAN_TEST_TIMEOUT_MS, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 import { writeFakeJscpdPreload } from "../__tests__/fake-jscpd.js";
@@ -228,7 +229,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     if (git) expect(evidence).toContain("pgdata/ (a directory");
     expect(evidence).toContain("src/lib/ (a directory");
     const report = JSON.parse(readFileSync(jsonOut, "utf8")) as { scorecard: { dimensions: Array<{ module: string; status: string; scope: string }> } };
-    expect(report.scorecard.dimensions.map((row) => row.module)).toEqual(["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"]);
+    expect(report.scorecard.dimensions.map((row) => row.module)).toEqual([...AUDIT_MODULES]);
     for (const module of ["M5", "M7", "M9"]) {
       const row = report.scorecard.dimensions.find((dimension) => dimension.module === module)!;
       expect(row.status, module).toBe("graded");

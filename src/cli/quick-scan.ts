@@ -64,6 +64,7 @@ import { coveragePresentation } from "../coverage-presentation.mjs";
 import { checkUnassessedAliases, checkUnreadablePaths, isConfigurationInput } from "../scan/path-identity-coverage.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { CI_PIPELINE_CATEGORY } from "../scan/semgrep.js";
+import { isPipelineFinding, pipelineWorkflowPopulation, type PipelineWorkflowPopulation } from "../pipeline-security.js";
 import { COMPOSE_CATEGORY } from "../scan/compose-config.js";
 import { buildSbom } from "../sbom.js";
 import { buildHealthScorecard, type HealthDimension, type HealthScorecard, type PiiTableBand, type ScorecardInput } from "../health-scorecard.js";
@@ -90,13 +91,16 @@ import type { DependencyAdvisoryRollup } from "../quick-scan-dependency-rollup.j
 // partial export to a near-empty one. It captures on --sarif-out alone now, so the sentence is true.
 // Falsifier: `run-audit targets/calibration --sarif-out a.sarif` and check the printed result count
 // against the same run with --findings-out (src/cli/run-audit.test.ts asserts they match).
-function emittedModule(finding: Pick<Finding, "id">): string | undefined {
-  return /^(M(?:10|[1-9]))(?:\s|$|[—:-])/.exec(finding.id)?.[1];
+function emittedModule(finding: Pick<Finding, "id" | "category">): string | undefined {
+  // GitLab #3499: a delivery-pipeline row is M11's whatever its id (CI-GHA-*, SEM-*).
+  if (isPipelineFinding(finding)) return "M11";
+  return /^(M(?:1[01]|[1-9]))(?:\s|$|[—:-])/.exec(finding.id)?.[1];
 }
 
+const PARTIAL_SCOPE = " (partial: a core step did not run or did not reach part of its population)";
 function scorecardDescription(dimension: HealthDimension): string {
-  if (dimension.status === "graded") return `graded ${dimension.module}${dimension.partial ? " (partial: a core step did not run or did not reach part of its population)" : ""}`;
-  if (dimension.status === "indicator-only") return `produced indicators for ${dimension.module}`;
+  if (dimension.status === "graded") return `graded ${dimension.module}${dimension.partial ? PARTIAL_SCOPE : ""}`;
+  if (dimension.status === "indicator-only") return `produced indicators for ${dimension.module}${dimension.partial ? PARTIAL_SCOPE : ""}`;
   return `produced a ${dimension.band} data-exposure rating for ${dimension.module}`;
 }
 
@@ -521,7 +525,7 @@ export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] 
         : d.status === "risk-band"
           ? `${d.band} data-exposure risk (not a letter grade)`
           : d.status === "indicator-only"
-            ? "indicators only — not graded"
+            ? `indicators only — not graded${d.partial ? " (partial)" : ""}`
             : "NOT ASSESSED by this scan";
     lines.push(`    ${d.module.padEnd(4)} ${d.label} — ${head}`);
     if (d.measure) lines.push(`         ${d.measure}`);
@@ -729,7 +733,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
 
 // The four output files. GitLab !481 481-R1-1: a run whose mechanical scan did not run for a directory-link loop also puts
 // the M1-LOOP-00 row, which names every looping link, in the free report itself, because its reasons point the reader there.
-function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanReport, scorecard: HealthScorecard, m1SourcePopulation: MechanicalSourcePopulation, m1AssessmentGap: string | undefined): void {
+function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanReport, scorecard: HealthScorecard, m1SourcePopulation: MechanicalSourcePopulation, m1AssessmentGap: string | undefined, m11WorkflowPopulation?: PipelineWorkflowPopulation): void {
   const loopRow = rawFindings.find((finding) => finding.id === "M1-LOOP-00");
   const findingsOut = arg("--findings-out");
   if (findingsOut) writeFileSync(findingsOut, `${JSON.stringify(rawFindings, null, 2)}\n`);
@@ -751,7 +755,8 @@ function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanRepo
 
   const out = arg("--out");
   const body = process.argv.includes("--json")
-    ? JSON.stringify({ ...report, scorecard, ...(loopRow ? { mechanicalScanNotRun: loopRow } : {}) }, null, 2)
+    // GitLab #3499: the M11 probe reads the workflow-file count from this receipt; absent when the scan did not run.
+    ? JSON.stringify({ ...report, scorecard, ...(m11WorkflowPopulation ? { m11WorkflowPopulation } : {}), ...(loopRow ? { mechanicalScanNotRun: loopRow } : {}) }, null, 2)
     : render(report, scorecard, m1AssessmentGap, loopRow);
   if (out) writeFileSync(out, body);
   else console.log(body);
@@ -863,6 +868,8 @@ async function main(): Promise<void> {
       : "No JS/TS product source was available for this scan. The product-source inventory admitted zero application files in the selected target. Supply authored JS/TS source, or correct the target and configured source boundaries, then rerun."
     : undefined;
   const m1SourcePopulation = mechanical.sourcePopulation;
+  // GitLab #3499: the workflow files this scan read, from the workflow producer's own receipt; no receipt when it did not run.
+  const m11WorkflowPopulation = "phases" in mechanical ? pipelineWorkflowPopulation(mechanical) : undefined;
   const m1AssessmentGap = m1SourcePopulation.productJsTs.files === 0
     ? [
         unstaged?.reason ?? sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${size.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
@@ -886,7 +893,7 @@ async function main(): Promise<void> {
   // #1305 — the per-dimension health scorecard. Deliberately built from its OWN detector runs rather
   // than from `rawFindings`: that array is the M1 mechanical feed the orchestrator's probe reads
   // (--findings-out), and widening it here would change what M1 reports it examined. The scorecard
-  // reads the same tree, separately, and composes a health grade across all ten dimensions.
+  // reads the same tree, separately, and composes a health grade across every dimension.
   // The FULL set, tests included: buildHealthScorecard splits it (product code for M5/M7/M9, test
   // files for M8's census), so the split lives in one place rather than at each call site.
   const { sources, unwalkable } = loadSourcesScreened(absDir, sourceScope);
@@ -937,6 +944,7 @@ async function main(): Promise<void> {
     ...(unstaged ? { mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs } } : {}),
     testRunnerDeclared: declaresTestScript(absDir),
     ...(sourcePopulationGap ? { sourcePopulationGap } : {}),
+    ...(m11WorkflowPopulation ? { pipeline: { workflowFiles: m11WorkflowPopulation.workflowFiles.files, semgrepGap: m11WorkflowPopulation.semgrepGap, findings: rawFindings.filter(isPipelineFinding) } } : {}),
     m1SourcePopulation,
     ...(m1AssessmentGap ? { m1AssessmentGap } : {}),
     ...(m5SourceAssessment ? { m5SourceAssessment } : {}),
@@ -947,7 +955,7 @@ async function main(): Promise<void> {
     ...(mechanical.unadmittedPaths.length > 0 ? { unadmittedPaths: [...mechanical.unadmittedPaths].sort() } : {}),
   });
 
-  writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap);
+  writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap, m11WorkflowPopulation);
 }
 
 if (isCliEntryPoint(import.meta.url)) {
