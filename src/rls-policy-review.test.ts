@@ -258,4 +258,16 @@ describe("policyReviewFindings", () => {
     expect(wrong?.evidence).toContain("auth.uid() = created_by");
     expect(weak?.evidence).toContain("WITH CHECK: true");
   });
+
+  // GitLab #3848: each clause is quoted whole. One value per clause, so a clause left raw is named by its own value.
+  it("hides a credential in the quoted USING and WITH CHECK clauses (GitLab #3848)", () => {
+    const inUsing = "madeUpValue0000Using";
+    const inCheck = "madeUpValue0000Check";
+    const compared = (value: string): string => `created_by = auth.uid() and current_setting('request.headers', true)::json->>'x-api-key' = '${value}'`;
+    const findings = policyReviewFindings([{ ...wrongColumn, cmd: "ALL", qual: compared(inUsing), withCheck: compared(inCheck) }], model);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence.split("created_by = auth.uid() and current_setting('request.headers', true)::json->>'x-api-key' = ")).toHaveLength(3);
+    expect(JSON.stringify(findings)).not.toContain(inUsing);
+    expect(JSON.stringify(findings)).not.toContain(inCheck);
+  });
 });

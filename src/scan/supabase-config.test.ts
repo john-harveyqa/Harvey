@@ -557,6 +557,17 @@ describe("checkCronJobs", () => {
     expect(findings.map((f) => f.taxonomy)).toContain("pg_cron job calls a SECURITY DEFINER function");
   });
 
+  // GitLab #3848: the whole command is quoted, so a job that also sends a key in a header carried the key into the report.
+  it("hides a credential in the quoted command and keeps the statements around it (GitLab #3848)", () => {
+    const planted = "madeUpValue0000Planted";
+    const command = `select net.http_post(url := 'https://hooks.example/x', headers := '{"Authorization": "Bearer ${planted}"}'::jsonb); select public.rollup_daily_stats();`;
+    const findings = checkCronJobs([{ ...baseJob, command }], ["rollup_daily_stats"]);
+    expect(findings.map((f) => f.id)).toEqual(["SB-CRON-DEFINER-1"]);
+    expect(findings[0]!.evidence).toContain("select net.http_post(url := 'https://hooks.example/x'");
+    expect(findings[0]!.evidence).toContain("select public.rollup_daily_stats();");
+    expect(JSON.stringify(findings)).not.toContain(planted);
+  });
+
   it("does not flag when the command calls no known SECURITY DEFINER function", () => {
     const findings = checkCronJobs([baseJob], ["some_other_function"]);
     expect(findings.map((f) => f.taxonomy)).not.toContain("pg_cron job calls a SECURITY DEFINER function");
