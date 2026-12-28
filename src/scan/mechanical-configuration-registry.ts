@@ -38,7 +38,7 @@ import { producerAssurance, type MechanicalEngineEvidence } from "./mechanical-r
 interface MechanicalEngineDefinition<Input> {
   id: string;
   order: number;
-  module: "M1";
+  module: "M1" | "M11";
   phase: "configuration";
   implementation: { file: string; exportName: string };
   additionalImplementations?: readonly { file: string; exportName: string }[];
@@ -80,7 +80,7 @@ const fixtureFor = (file: string): string | undefined => ({
 
 function definition(input: Pick<MechanicalEngineDefinition<ConfigurationInput>, "id" | "order" | "implementation" | "taxonomies" | "applicableFiles" | "invoke"> & Partial<MechanicalEngineDefinition<ConfigurationInput>>): MechanicalEngineDefinition<ConfigurationInput> {
   return Object.freeze({
-    module: "M1", phase: "configuration",
+    module: "M1" as const, phase: "configuration",
     countExaminedUnits: (_full, selected) => selected.length,
     examinedUnitIdentities: (_full: ConfigurationInput, selected: readonly unknown[]) => targetPathExaminedUnits(input.id, selected.map(configurationUnitPath)),
     prerequisites: Object.freeze([]),
@@ -134,7 +134,9 @@ export const CONFIGURATION_DETECTORS: readonly MechanicalEngineDefinition<Config
   definition({ id: "infrastructure-scope", order: 170, implementation: { file: "src/scan/infra-scope.ts", exportName: "checkInfrastructureScope" }, taxonomies: ["Coverage — infrastructure/IaC out of scope", "Coverage — infrastructure as code checked; live infrastructure not probed"], applicableFiles: surface("Docker, Terraform, Kubernetes, Helm, and Compose files", ({ context }) => context.paths.filter((path) => /(^|\/)(Dockerfile|docker-compose[^/]*|compose([.-][^/]*)?\.ya?ml|.*\.(tf|tfvars)|Chart\.yaml|values\.ya?ml)$/.test(path) || /(^|\/)(k8s|kubernetes|helm)\//.test(path))), invoke: ({ context }) => checkInfrastructureScope(context) }),
   // GitLab #3102: Compose files in the audited tree, read through the context's admitted files only.
   definition({ id: "compose-misconfiguration", order: 175, implementation: { file: "src/scan/compose-config.ts", exportName: "checkComposeFiles" }, additionalImplementations: [{ file: "src/scan/compose-config.ts", exportName: "composeFilePaths" }], taxonomies: ["Compose service runs a privileged container", "Compose service adds a dangerous Linux capability", "Compose service disables container confinement", "Compose service shares a host namespace", "Compose service mounts the container engine socket", "Compose service mounts a sensitive host path", "Compose service publishes a data-store or admin port on all interfaces", "Compose service runs as root", "Compose service sets a credential inline in environment", "Compose service image uses a mutable tag", "Coverage — Compose file not parsed", "Coverage — Compose construct not evaluated", "Coverage — Compose include or extends inside the project not read", "Coverage — Compose include or extends outside the project"], applicableFiles: surface("Docker Compose files (compose.yaml, docker-compose*.yml and their overrides) outside build and vendored directories", ({ context }) => composeFilePaths(context)), fallback: "A target with no Compose file selects no unit and records not-applicable at the producer level, with no report row; a Compose file that does not parse is named in COMPOSE-PARSE-00 (core-not-run), a construct the file alone does not decide is counted in COMPOSE-SCOPE-00 (method-limit), and an include or extends target outside the project is COMPOSE-OUTSIDE-00 (optional-scope) while one inside it that was not read is COMPOSE-UNREAD-00 (core-not-run).", invoke: ({ context }) => checkComposeFiles(context) }),
-  definition({ id: "workflow-permissions", order: 180, implementation: { file: "src/scan/gha-permissions.ts", exportName: "checkWorkflowPermissions" }, taxonomies: ["GitHub Actions workflow grants write-all token permissions", "GitHub Actions workflow declares no token permissions"], applicableFiles: surface("GitHub Actions workflow YAML files", ({ context }) => context.paths.filter((path) => /^\.github\/workflows\/.*\.ya?ml$/.test(path))), invoke: ({ context }) => checkWorkflowPermissions(context) }),
+  // GitLab #3499: the delivery pipeline is its own module (M11), so this producer is registered to it and the M11 probe
+  // delivers its rows. The finding ids are unchanged, so a re-audit diff against an earlier findings.json still pairs them.
+  definition({ id: "workflow-permissions", order: 180, module: "M11", implementation: { file: "src/scan/gha-permissions.ts", exportName: "checkWorkflowPermissions" }, taxonomies: ["GitHub Actions workflow grants write-all token permissions", "GitHub Actions workflow declares no token permissions"], applicableFiles: surface("GitHub Actions workflow YAML files", ({ context }) => context.paths.filter((path) => /^\.github\/workflows\/.*\.ya?ml$/.test(path))), invoke: ({ context }) => checkWorkflowPermissions(context) }),
   // #1498: a target with no pin file examines zero units, so the phase receipt says so; the
   // producer still emits RUNTIME-VERSION-00, which carries that gap to the client report.
   definition({ id: "runtime-interpreter-version", order: 190, implementation: { file: "src/scan/runtime-version.ts", exportName: "checkRuntimeVersions" }, additionalImplementations: [{ file: "src/scan/runtime-version.ts", exportName: "runtimePinCandidates" }], taxonomies: ["Known-vulnerable runtime interpreter", "EOL runtime interpreter", "Coverage — runtime interpreter version not assessed"],

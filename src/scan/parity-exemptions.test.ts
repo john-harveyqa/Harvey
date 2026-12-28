@@ -104,8 +104,8 @@ describe("#1454 a parity exemption is held to the recorded-reasons registry", ()
     expect(errorsFor(modify({ substituteGates: [{ what: "covered by the pentest suite", invokes: "pentest", cadence: { kind: "none", issue: 1483 } }] })).join(" ")).toMatch(/names no path in this checkout/);
   });
 
-  it("CONTROL — an exemption for a module outside M1–M10 exempts nothing and is refused", () => {
-    expect(errorsFor(modify({ module: "M11" })).join(" ")).toMatch(/is not one of the ten audited modules/);
+  it("CONTROL — an exemption for a module outside the audited list exempts nothing and is refused", () => {
+    expect(errorsFor(modify({ module: "M12" })).join(" ")).toMatch(/is not one of the audited modules/);
   });
 });
 

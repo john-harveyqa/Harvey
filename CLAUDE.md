@@ -26,7 +26,7 @@ Launch Harvey CLIs with `tools/harvey-tsx src/cli/<name>.ts …` whenever the en
 
 Harvey is an external code-audit service for multi-tenant web applications. It contains scanner code (`src/`), functional audit briefs (`briefs/`, runtime scanner input, not prose), venture and design documents (`docs/`), a report renderer (`report-template/`, needs `pnpm exec playwright install chromium` once), standalone tools (`tools/`), and calibration targets (`targets/`).
 
-The product is a complete ten-module codebase-health audit, not a security-only scanner. M1–M10 have equal weight. Do not prioritize, narrate, or rank non-security modules as secondary. An M4 duplicate or M8 untested branch is part of the deliverable, not garnish. Dismissive words attached to a non-M1 finding ("low-stakes", "maintainability-only", "cosmetic", "just a nit", "noise") are the tell of this failure; if volume is the problem, use a threshold or disclosed rollup without demoting the module.
+The product is a complete eleven-module codebase-health audit, not a security-only scanner. M1–M11 have equal weight. Do not prioritize, narrate, or rank non-security modules as secondary. An M4 duplicate or M8 untested branch is part of the deliverable, not garnish. Dismissive words attached to a non-M1 finding ("low-stakes", "maintainability-only", "cosmetic", "just a nit", "noise") are the tell of this failure; if volume is the problem, use a threshold or disclosed rollup without demoting the module.
 
 ## Read the relevant source of truth
 
@@ -35,7 +35,7 @@ Do not duplicate these files into prompts or rely on remembered counts.
 | Need | Read or invoke |
 |---|---|
 | Execute an audit or determine tier/prerequisites | `.agents/skills/run-audit/SKILL.md` (the single copy; `.claude/skills/run-audit/SKILL.md` is a symlink to it) |
-| Authoritative M1–M10 scope | `briefs/audit-modules.md` |
+| Authoritative M1–M11 scope | `briefs/audit-modules.md` |
 | Concise module capability map | `MODULES.md` |
 | Sweep open issues | `.claude/agents/` (`sweep-executor`, `acceptance-verifier`, `defect-reviewer`, `security-reviewer`) and the user-level issue-sweep skill; run its merge-request steps as GitHub PRs (`gh`) and its issue steps on GitLab (`glab`) |
 | Score a reviewer profile, tool or model change | `tools/harvey-tsx src/cli/review-replay.ts` (`--dry-run`, `--execute --case <id>`, `--reviewer <name>` for a negative recorded as clean for another reviewer, `--profiles-ref origin/main` for the before score, `--rescore <dir>`); cases in `src/review-replay-cases.json` |
@@ -64,7 +64,7 @@ At session start read `MEMORY-INDEX.md`, not the full `MEMORY.md`. Search `MEMOR
 
 ## Audit invariants
 
-- Account for every module M1–M10 against every enumerated target. A tier that does not run is `partial` or `requires-live-run` with a concrete reason, provenance, and falsifier; it is never silently skipped.
+- Account for every module M1–M11 against every enumerated target. A tier that does not run is `partial` or `requires-live-run` with a concrete reason, provenance, and falsifier; it is never silently skipped.
 - Prefer `tools/harvey-tsx src/cli/run-audit.ts <target>`; it derives coverage from probe results. `pnpm audit-coverage` is only for modules that ran outside the orchestrator, and its ledger proves bookkeeping, not ground truth.
 - A disclosure row is incomplete unless its reason reaches the rendered client deliverable. An internal finding or green ledger is not sufficient.
 - Preserve the conservation equation: `produced == delivered + deduped + suppressed + capped + not-applicable + within-budget`. Every non-delivered finding needs a reason. A requested export that produced no file is a failure.

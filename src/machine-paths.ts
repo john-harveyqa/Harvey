@@ -96,7 +96,7 @@ export function namesMachinePath(text: string): boolean {
 export const WITHHELD_META_TEXT = "[withheld: this text holds what reads as a machine file path]";
 
 // A scope limitation opens with what it is about (`M4 (.): `); that stays, so the reader knows what was limited.
-const LIMITATION_SUBJECT = /^(?:Engine: )?(?:M(?:10|[1-9])(?: \([^()\n]*\))?|Source configuration [^:\n]*): /;
+const LIMITATION_SUBJECT = /^(?:Engine: )?(?:M(?:1[01]|[1-9])(?: \([^()\n]*\))?|Source configuration [^:\n]*): /;
 const withheldText = (value: string): string => {
   const subject = LIMITATION_SUBJECT.exec(value)?.[0] ?? "";
   return (namesMachinePath(subject) ? "" : subject) + WITHHELD_META_TEXT;

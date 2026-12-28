@@ -536,7 +536,7 @@ describe("a record holding what the report cannot carry is refused on its row (G
     ["receipts that are text", { producerExecutionReceipts: VALUE }, receipts],
   ])("%s, on every module that folds it in", async (_name, fields, said) => {
     const { target, artifacts } = folders();
-    const folded: AuditModule[] = ["M4", "M5", "M8", "M9", "M10"];
+    const folded: AuditModule[] = ["M4", "M5", "M8", "M9", "M10", "M11"];
     for (const module of folded) write(artifacts, module, target, fields);
     const row = await deliver(target, artifacts, folded);
     for (const module of folded) {

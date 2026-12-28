@@ -1,6 +1,6 @@
 # Harvey issue priority rubric, version 2 (operator decision 2026-12-05)
 
-Harvey is an external code-audit service: ten audit modules M1-M10 of EQUAL weight. The client deliverable is a findings file and a rendered report. Priority measures harm, not module.
+Harvey is an external code-audit service: eleven audit modules M1-M11 of EQUAL weight. The client deliverable is a findings file and a rendered report. Priority measures harm, not module.
 
 ## P1 — only these five classes (1-4 in a path a real engagement runs on current main)
 1. **Client-visible leak**: a client secret or credential, or an operator machine path, name or token, printed or stored in the client deliverable or in output an operator hands on, where it should be hidden.

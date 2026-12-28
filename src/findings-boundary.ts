@@ -74,7 +74,7 @@ export const FINDING_BOUNDARY: readonly BoundaryRow[] = [
   row("location", "open", "string"),
   row("lowConfidenceMatch", "open", "string"),
   row("mechanical", "open", "boolean"),
-  row("module", "closed", "M1-M10"),
+  row("module", "closed", "M1-M11"),
   row("notOkWhen", "open", "string"),
   row("note", "open", "string"),
   row("okWhen", "open", "string"),

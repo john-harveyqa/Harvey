@@ -87,7 +87,7 @@ beforeAll(async () => {
       fix: "Rollback the transition when the downstream response fails.",
     });
   }
-  writeAuditReplayBundle(bundle, { binding: createAuditReplayBinding(target, { network: false, model: false }), scopes: passes.slice(0, 11).map((pass) => pass.scope), passes, meta, sbomPath: sbom });
+  writeAuditReplayBundle(bundle, { binding: createAuditReplayBinding(target, { network: false, model: false }), scopes: passes.slice(0, AUDIT_MODULES.length + 1).map((pass) => pass.scope), passes, meta, sbomPath: sbom });
   delivery = await run(["--findings-out", join(root, "findings.json"), "--sarif-out", join(root, "findings.sarif"), "--sbom-out", join(root, "inventory.json"), "--out", join(root, "coverage.json"), "--html-out", join(root, "report.html"), "--conservation-out", join(root, "ledger.json")]);
 });
 afterAll(async () => {
@@ -296,7 +296,7 @@ describe("run-audit assembly capability boundary", () => {
     expect(html).toContain("M3-TREND-00"); expect(html).toContain("39.7"); expect(html).toContain("58.6");
     expect(html).toContain("724 configured; 709 reported; 15 missing");
     expect(html).toContain("HTTP 403: project.read denied"); expect(html).toContain("rerun permitted advisor command");
-    expect(JSON.parse(readFileSync(join(root, "coverage.json"), "utf8"))).toHaveLength(10);
+    expect(JSON.parse(readFileSync(join(root, "coverage.json"), "utf8"))).toHaveLength(AUDIT_MODULES.length);
     expect(JSON.parse(readFileSync(join(root, "inventory.json"), "utf8")).bomFormat).toBe("CycloneDX");
     expect(JSON.parse(readFileSync(join(root, "ledger.json"), "utf8")).unaccounted).toBe(0);
   });
