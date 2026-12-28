@@ -1133,6 +1133,50 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     expect(rowsWith(text.replace(converted, "fn.body.trim()")), "the body put back raw is a row").toEqual(["src/definer-review.ts#definerReviewFindings <- (module): file.read: readFileSync(\"m.sql\", \"utf8\")"]);
   });
 
+  // GitLab #3848: four more quotes of a client's SQL the walk gives no row for, each now ended at the shared step. Two take
+  // their SQL from a caller (a live database's rows, a parsed migration), so a planted caller hands them a file's text; the
+  // other two lose it in a first-party parser inside the producer itself, so the read is planted there. Each sink
+  // must give no row as converted, and the named row once its step is taken out. Only the sink's own rows are read: a
+  // plant that writes a policy's clause also reaches checkMigrationRlsInitplanStatic, which prints only the call names it matched.
+  it.each([
+    {
+      name: "the pg_cron command", path: "src/scan/supabase-config.ts", converted: "redactedSqlText(job.command)", raw: "job.command", sink: "checkCronJobs",
+      caller: `import { checkCronJobs } from "../supabase-config.js";\nexport const found = checkCronJobs([{ jobid: 1, schedule: "", command: readFileSync("m.sql", "utf8"), nodename: "", database: "", username: "", active: true, isSuperuser: false }], ["f"]);\n`,
+    },
+    {
+      name: "a policy's USING clause", path: "src/rls-policy-review.ts", converted: 'redactedSqlText(r.qual ?? "(none)")', raw: 'r.qual ?? "(none)"', sink: "policyReviewFindings",
+      caller: `import { policyReviewFindings } from "../../rls-policy-review.js";\nexport const found = policyReviewFindings([{ schema: "public", table: "t", name: "p", cmd: "ALL", qual: readFileSync("m.sql", "utf8"), withCheck: null }], { tenantKey: "tenant_id" });\n`,
+    },
+    {
+      name: "a policy's WITH CHECK clause", path: "src/rls-policy-review.ts", converted: 'redactedSqlText(r.withCheck ?? "(none)")', raw: 'r.withCheck ?? "(none)"', sink: "policyReviewFindings",
+      caller: `import { policyReviewFindings } from "../../rls-policy-review.js";\nexport const found = policyReviewFindings([{ schema: "public", table: "t", name: "p", cmd: "ALL", qual: null, withCheck: readFileSync("m.sql", "utf8") }], { tenantKey: "tenant_id" });\n`,
+    },
+    {
+      name: "a storage policy's USING clause", path: "src/scan/supabase-static.ts", converted: "redactedSqlText(p.qual.trim())", raw: "p.qual.trim()", sink: "checkMigrationStorageBuckets",
+      plant: ["if (p.qual === null || CALLER_PREDICATE.test(p.qual)) continue;", `if (p.qual === null || CALLER_PREDICATE.test(p.qual)) continue;\n    p.qual = readFileSync("m.sql", "utf8");`],
+    },
+    {
+      name: "a BYPASSRLS role statement", path: "src/scan/supabase-static.ts", converted: "redactedSqlText(m.text.trim())", raw: "m.text.trim()", sink: "checkMigrationRlsBypass",
+      plant: ["const role = quoteIdentifier(m.role);", `const role = quoteIdentifier(m.role);\n      m.text = readFileSync("m.sql", "utf8");`],
+    },
+  ])("ends the quote of $name at the shared step (GitLab #3848)", ({ path, converted, raw, sink, caller, plant }) => {
+    const file = join(ROOT, path);
+    const text = ts.sys.readFile(file);
+    if (text === undefined) throw new Error(`${file} was not read`);
+    expect(text.split(converted), "the evidence quotes the SQL through the shared step, once").toHaveLength(2);
+    if (plant) expect(text.split(plant[0]!), "the plant has one place to go").toHaveLength(2);
+    const callerFile = join(PLANT_DIRECTORY, "sql-quote-caller.ts");
+    const planted = `import { readFileSync } from "node:fs";\n${caller ?? "export {};\n"}`;
+    const rowsWith = (source: string): string[] => {
+      const analysis = analyse([file, callerFile], new Map([[file, plant ? source.replace(plant[0]!, plant[1]!) : source], [callerFile, planted]]));
+      analysis.visit([file]);
+      return [...analysis.rows().values()].flat().filter((row) => row.startsWith(`${path}#${sink} <- `) && row.includes('readFileSync("m.sql", "utf8")'));
+    };
+    expect(rowsWith(text)).toEqual([]);
+    const row = `${path}#${sink} <- ${caller ? "(module)" : sink}: file.read: readFileSync("m.sql", "utf8")`;
+    expect(rowsWith(text.replace(converted, raw)), "the SQL put back raw is a row").toEqual([row]);
+  });
+
   it("gives every listed row a reason that is used", () => {
     const used = new Set(Object.values(NOT_YET_CONVERTED).flatMap((listedRows) => listedRows.map(([, reason]) => reason)));
     expect([...used].sort()).toEqual(Object.keys(REASONS).sort());
