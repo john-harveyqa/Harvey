@@ -418,18 +418,23 @@ new row, and row identity carries no line number, so moving code re-gates nothin
 Typecheck memory (GitLab #2053, #2061). `pnpm verify` starts with `pnpm typecheck:measured`, which
 runs tools/typecheck-parts.sh: one tsc process per tsconfig.part-<name>.json in the repository root,
 one after another and never side by side, each under the heap limit the script states
-(--max-old-space-size, in MiB). `source` checks every file under src/ that is not a *.test.* file and
-writes declaration files to .harvey-verify/typecheck-parts/; `tests-top` (src/*.test.*) and
-`tests-nested` (src/*/**/*.test.*) read those declarations in place of the source they import
-(TypeScript project references), so no process loads the whole project. The declarations are
-deleted when the run ends. Each part's `tsc --extendedDiagnostics` output is saved to
+(--max-old-space-size, in MiB). There are six parts since GitLab #3490. Two check the files under
+src/ that are not a *.test.* file and write declaration files to .harvey-verify/typecheck-parts/:
+`source-cli` takes the folders src/cli, src/fix, src/trackers, src/epic-builder,
+src/functional-proof and src/__tests__, and `source`, which runs first, takes everything else,
+plus the files in those folders that it imports (listed in its "files"). Four check the tests:
+`tests-top` and `tests-top-n-z` (src/*.test.*, the second holding names that start n to z),
+`tests-nested` and `tests-nested-scan` (src/*/**/*.test.*, the second holding src/scan). The test
+parts read those declarations in place of the source they import (TypeScript project
+references), so no process loads the whole project. The declarations are deleted when the run
+ends. Each part's `tsc --extendedDiagnostics` output is saved to
 .harvey-verify/typecheck-diagnostics/<part>.txt, which GitLab uploaded with the job's artifacts until GitLab #2922.
 `pnpm validate:typecheck-memory` then fails when any part's `Memory used` figure (V8's heapUsed at the
 end of that part's run, in tsc's K of 1000 bytes) is above ceilingKilobytes in
 typecheck-memory.baseline.json, when any part has no figure, or when the ceiling leaves less than 25%
 of the heap limit free, and prints every part's figure and the largest on one line. light:verify ran
 one job at a time with 3g until GitLab #2922, so the budget is the largest part's peak, not the sum of the parts:
-MEASURED 2026-11-20 locally at merge request !278's head, the largest part (`source`) reported up to
+MEASURED 2026-11-20 locally at merge request !278's head, when there were three parts, the largest (`source`) reported up to
 919,252K and peaked at about 1.17 GB resident, against 1.72-1.79 million K for the single program it
 replaced. The figure grows with src/: one merge later (!279, hosted job 18238294793) it read
 933,157K, and 936,855K locally. The current figure is on the `typecheck-memory:` line of the latest
