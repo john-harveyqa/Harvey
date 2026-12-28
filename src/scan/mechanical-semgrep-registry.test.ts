@@ -15,7 +15,7 @@ import { diffAgainstBaseline } from "../audit-diff.js";
 const binary = vi.hoisted(() => ({ unavailable: false, calls: 0, tracked: undefined as string[] | undefined, respond: undefined as ((args: string[]) => string | undefined) | undefined }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
-  execFileSync: vi.fn((file: string, args: string[]) => {
+  execFileSync: vi.fn((file: string, args: string[], options?: { cwd?: string }) => {
     // src/client-git.ts first checks the git it will start (its version, and the override channel read back), once per
     // process, then lists the keys the checkout's configuration names (none here) before each command (GitLab #2348).
     // Answered whatever `binary.tracked` is: the launcher keeps its first answer for the rest of the file.
@@ -24,7 +24,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
     if (file === "git" && args.includes("config")) return "";
     if (file === "git" && binary.tracked) {
       // GitLab #3763: the launcher first asks where the repository is kept, and reads its list only from the folder's own.
-      const root = args[args.indexOf("-C") + 1]!;
+      const root = options!.cwd!;
       if (args.includes("--absolute-git-dir")) return `${root}\n${root}\nfalse\nfalse\n${root}\n`;
       if (args.includes("--show-toplevel")) return `${root}\n`;
       if (args.includes("count-objects")) return "count: 0\n";
