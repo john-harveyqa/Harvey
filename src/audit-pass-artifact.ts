@@ -173,7 +173,7 @@ const isFreshAt = (generatedAt: unknown, now: number): boolean => {
 
 // The rows that fold a recorded pass in (foldRecordedPass, src/audit-runners.ts) are the ones that take its test-quality
 // table and its execution receipts.
-const FOLDED_MODULES: ReadonlySet<AuditModule> = new Set(["M4", "M5", "M8", "M9", "M10"]);
+const FOLDED_MODULES: ReadonlySet<AuditModule> = new Set(["M4", "M5", "M8", "M9", "M10", "M11"]);
 
 const receiptsFit = (pass: PassArtifact): boolean => {
   try {
