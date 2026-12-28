@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { CoverageRow, Finding, FindingsDocument, Severity } from "./findings.js";
+import { AUDIT_MODULES } from "./audit-coverage.js";
 import { aggregateCorpus, type CorpusSummary, renderSummaryText } from "./corpus-aggregate.js";
 
 function finding(severity: Severity, taxonomy: string, title = "t"): Finding {
@@ -123,7 +124,27 @@ describe("aggregateCorpus", () => {
     const m1 = s.moduleCoverage.find((m) => m.module === "M1")!;
     expect(m1.appsRan).toBe(1);
     expect(m1.appsTotal).toBe(2);
-    expect(s.moduleCoverage).toHaveLength(10);
+    expect(s.moduleCoverage.map((m) => m.module)).toEqual([...AUDIT_MODULES]);
+  });
+
+  // GitLab #3499: M11 became a module after some corpora were captured. Every kind of document in one corpus, in more than
+  // one order: the denominator is the apps audited for M11, and an earlier audit is named apart from a run that fell short.
+  const ledger = (m11?: CoverageRow["status"]): CoverageRow[] =>
+    AUDIT_MODULES.filter((module) => module !== "M11" || m11).map((module) => ({ module, name: module, status: module === "M11" ? m11! : "ran", reason: "r" }));
+  const mixed = [doc("a", [], ledger("ran")), doc("b", [], ledger()), doc("c", [], ledger("requires-live-run")), doc("d", [], ledger()), doc("e", [])];
+  it.each([["as given", mixed], ["reversed", [...mixed].reverse()]])("counts an audit from before M11 as not audited for M11, never as M11 not running (%s)", (_order, docs) => {
+    const s = aggregateCorpus(docs);
+    expect(s.moduleCoverage.find((m) => m.module === "M11")).toEqual({ module: "M11", appsRan: 1, appsTotal: 3, appsNotAudited: 2 });
+    expect(s.moduleCoverage.find((m) => m.module === "M10")).toEqual({ module: "M10", appsRan: 4, appsTotal: 5, appsNotAudited: 0 });
+    const text = renderSummaryText(s);
+    expect(text).toContain("- M10: ran on 4/5\n");
+    expect(text).toContain("- M11: ran on 1/3 (2 app(s) not audited for M11: their audits predate the module)\n");
+  });
+
+  it("states no ran-on fraction for M11 when every audit in the corpus predates it", () => {
+    const text = renderSummaryText(aggregateCorpus([doc("a", [], ledger()), doc("b", [], ledger())]));
+    expect(text).toContain("- M11: 2 app(s) not audited for M11: their audits predate the module\n");
+    expect(text).not.toContain("M11: ran on");
   });
 });
 

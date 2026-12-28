@@ -3,10 +3,12 @@
 // violation shape and asserting the gate fails on it. A gate nobody has watched fail is not
 // evidence that it can — #350's guard was true of the code and could never fire for nine months.
 
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CALIBRATION_PLANTS, checkConservation, conservationRunProblems, formatConservation, UNEXERCISED } from "./audit-conservation.js";
 import { AUDIT_MODULES, type AuditModule, type ModuleCoverage } from "./audit-coverage.js";
 import type { Finding } from "./findings.js";
+import { checkWorkflowPermissions } from "./scan/gha-permissions.js";
 
 const M7_PLANT = CALIBRATION_PLANTS.find((p) => p.module === "M7")!;
 
@@ -31,13 +33,49 @@ function healthy(): { findingsByModule: Partial<Record<AuditModule, Finding[]>>;
 }
 
 describe("conservation gate — the registry cannot silently omit a module", () => {
-  it("accounts for every one of M1–M10 as either planted or explicitly unexercised", () => {
+  it("accounts for every module as either planted or explicitly unexercised", () => {
     const covered = [...CALIBRATION_PLANTS.map((p) => p.module), ...UNEXERCISED.map((u) => u.module)].sort();
     expect(covered).toEqual([...AUDIT_MODULES].sort());
   });
 
   it("names an executable falsifier for every unexercised module, so the excuse can expire", () => {
     for (const u of UNEXERCISED) expect(u.reason).toMatch(/validate-conservation\.ts --require/);
+  });
+});
+
+// GitLab #3499: M11's plant is a workflow in the calibration target. The signature here is held to the row the real
+// token-permission pass writes for that file, and the gate counts it only when M11's own probe produced it.
+describe("conservation gate — the M11 plant", () => {
+  const plant = CALIBRATION_PLANTS.find((entry) => entry.module === "M11")!;
+  const produced = checkWorkflowPermissions(join(import.meta.dirname, "..", "targets", "calibration")).filter((finding) => finding.taxonomy.startsWith(plant.taxonomy) && finding.location.includes(plant.location));
+
+  it("is the row the real workflow pass writes for the planted file", () => {
+    expect(produced.map((finding) => finding.id)).toEqual(["CI-GHA-WRITE-ALL-token-write-all.yml"]);
+  });
+
+  it("passes when M11's probe produced the plant and the deliverable carries it", () => {
+    const input = healthy();
+    input.findingsByModule.M11 = produced;
+    input.delivered = [...input.delivered.filter((finding) => finding.id !== "M11-plant"), ...produced];
+    expect(checkConservation(input).rows.find((row) => row.module === "M11")).toMatchObject({ verdict: "delivered", produced: 1, delivered: 1 });
+  });
+
+  // The #1062 shape: the row is in the deliverable, but M1's capture carried it and M11 produced nothing.
+  it("FAILS when the plant was delivered by M1's capture and M11 produced nothing", () => {
+    const input = healthy();
+    input.findingsByModule.M1 = [...(input.findingsByModule.M1 ?? []), ...produced];
+    input.findingsByModule.M11 = [];
+    input.delivered = [...input.delivered.filter((finding) => finding.id !== "M11-plant"), ...produced];
+    const report = checkConservation(input);
+    expect(report.ok).toBe(false);
+    expect(report.rows.find((row) => row.module === "M11")).toMatchObject({ verdict: "not-produced", produced: 0, delivered: 1 });
+  });
+
+  it("FAILS when M11 produced the plant and the deliverable lost it", () => {
+    const input = healthy();
+    input.findingsByModule.M11 = produced;
+    input.delivered = input.delivered.filter((finding) => finding.id !== "M11-plant");
+    expect(checkConservation(input).rows.find((row) => row.module === "M11")?.verdict).toBe("lost-in-assembly");
   });
 });
 
@@ -151,7 +189,8 @@ describe("conservation gate — seeded violations", () => {
 
   it("emits conservation evidence only for a plant actually consumed at the accounting boundary", () => {
     const report = checkConservation(healthy());
-    expect(report.producerExecutionReceipts).toHaveLength(10);
+    expect(report.producerExecutionReceipts).toHaveLength(CALIBRATION_PLANTS.length);
+    expect(report.producerExecutionReceipts.map((receipt) => receipt.producerId)).toContain("plant:M11");
     expect(report.producerExecutionReceipts.find((receipt) => receipt.producerId === "plant:M7")?.edges[0]?.kind).toBe("conservation-consume");
 
     const missing = healthy();

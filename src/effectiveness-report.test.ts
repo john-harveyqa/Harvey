@@ -97,7 +97,7 @@ describe("effectiveness section: built from the upstream artifact without recomp
     expect(section.source).toEqual({ sha256: createHash("sha256").update(serialized).digest("hex"), schema: 1, measuredAt: "2026-12-01", sourceRevision: REVISION, command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json" });
     expect(section.rows.map((row) => row.id)).toEqual(a.observations.map((o) => o.id));
     expect(section.cells.map((cell) => `${cell.module}/${cell.tier}`)).toEqual(AUDIT_MODULES.flatMap((module) => PRODUCER_TIERS.map((tier) => `${module}/${tier}`)));
-    expect(section.accounting).toEqual({ rows: { produced: a.observations.length, delivered: a.observations.length, withheld: 0 }, cells: { produced: 40, delivered: 40, withheld: 0 } });
+    expect(section.accounting).toEqual({ rows: { produced: a.observations.length, delivered: a.observations.length, withheld: 0 }, cells: { produced: AUDIT_MODULES.length * 4, delivered: AUDIT_MODULES.length * 4, withheld: 0 } });
     expect(validateEffectivenessSectionV1(section)).toEqual([]);
     expect(effectivenessLedger(section, section)).toMatchObject({ ok: true, errors: [] });
   });
@@ -256,10 +256,10 @@ describe("effectiveness section: the rendered client report", () => {
   const body = sectionHtml(html);
   const text = visible(body);
 
-  it("shows every module with equal weight: ten headings in order and all four tiers of each", () => {
+  it("shows every module with equal weight: a heading for each in order and all four tiers of each", () => {
     expect([...body.matchAll(/<h3 data-effectiveness-module="([^"]*)">([^<]*)<\/h3>/g)].map((match) => match[2])).toEqual(AUDIT_MODULES.map((module) => `${module} ${MODULES[module].name}`.replace(/&/g, "&amp;")));
     for (const module of AUDIT_MODULES) for (const tier of PRODUCER_TIERS) expect(body).toContain(`data-effectiveness-cell="${module}/${tier}"`);
-    expect(text).toContain("All ten modules are listed, with equal weight.");
+    expect(text).toContain("Every module is listed, with equal weight.");
     // Every row of every module is in the report, a non-security module's unscored tier included.
     for (const row of section.rows) expect(text).toContain(effectivenessHeadline(row));
     expect(text).toContain("M6, connected tier. Not assessed: 2 producer(s), 1 planted defect(s) and 0 benign lookalike(s) with no score. A gap, not a clean result");
@@ -301,10 +301,10 @@ describe("effectiveness section: the rendered client report", () => {
     ["an appendix headline that hides the denominator", (page) => page.replace(article("M5/free/seeded-pair"), (match) => match.replace("recall 7 of 8 planted defects caught (87.5%)", "recall 87.5%")), /row M5\/free\/seeded-pair: the visible headline differs from the row/],
     ["an up-front headline removed", (page) => page.replace(/<li data-effectiveness-headline="M8\/connected\/seeded-gap">[^<]*<\/li>/, ""), /M8\/connected\/seeded-gap: the headline is not up front exactly once/],
     ["the appendix removed", (page) => page.replace(appendixHtml(page), ""), /effectiveness: missing or duplicated appendix/],
-    ["a module's appendix heading dropped", (page) => page.replace(/<h3 data-effectiveness-appendix-module="M7">[^<]*<\/h3>/, ""), /the appendix does not list each of the ten modules once, in order/],
+    ["a module's appendix heading dropped", (page) => page.replace(/<h3 data-effectiveness-appendix-module="M7">[^<]*<\/h3>/, ""), /the appendix does not list each module once, in order/],
     ["a not-assessed cell shown as scored", (page) => page.replace('data-effectiveness-cell="M6/connected" data-effectiveness-state="not-assessed"', 'data-effectiveness-cell="M6/connected" data-effectiveness-state="scored"'), /cell M6\/connected|cells: M6\/connected reached the deliverable changed/],
-    ["a non-security module's heading dropped", (page) => page.replace(/<h3 data-effectiveness-module="M7">[^<]*<\/h3>/, ""), /the ten modules are not each listed once, in order/],
-    ["the modules reordered behind M1", (page) => page.replace(/(<h3 data-effectiveness-module="M2">[\s\S]*?)(<h3 data-effectiveness-module="M3">[\s\S]*?)(?=<h3 data-effectiveness-module="M4">)/, "$2$1"), /the ten modules are not each listed once, in order/],
+    ["a non-security module's heading dropped", (page) => page.replace(/<h3 data-effectiveness-module="M7">[^<]*<\/h3>/, ""), /the modules are not each listed once, in order/],
+    ["the modules reordered behind M1", (page) => page.replace(/(<h3 data-effectiveness-module="M2">[\s\S]*?)(<h3 data-effectiveness-module="M3">[\s\S]*?)(?=<h3 data-effectiveness-module="M4">)/, "$2$1"), /the modules are not each listed once, in order/],
     ["the count-is-not-a-score statement removed", (page) => page.replace("is an inventory and is never a measure of how well it detects", "shows how well it detects"), /a count is not a score did not reach the section/],
     ["the accounting edited", (page) => page.replace(/(data-effectiveness-field="\[&quot;rows&quot;,&quot;delivered&quot;\]" data-effectiveness-type="number">)\d+</, "$11<"), /effectiveness accounting: declared totals differ from the actual rendered rows/],
     ["the section removed", (page) => page.replace(frontHtml(page), ""), /effectiveness: missing or duplicated section/],
@@ -606,7 +606,7 @@ describe("a projection this report's own checks refuse is withheld, not delivere
     const section = withheld(sectionOf((a) => { delete (a.observations.find((o) => o.id === "M3/free/seeded-recall-only")!.pairing as Record<string, unknown>).unpaired; }));
     expect(section.reasonCode).toBe("effectiveness-section-invalid");
     expect(section.reason).toMatch(/a one-sided score needs the reason its other side is empty/);
-    expect(section.accounting).toEqual({ rows: { produced: artifact().observations.length, delivered: 0, withheld: artifact().observations.length }, cells: { produced: 40, delivered: 0, withheld: 40 } });
+    expect(section.accounting).toEqual({ rows: { produced: artifact().observations.length, delivered: 0, withheld: artifact().observations.length }, cells: { produced: AUDIT_MODULES.length * 4, delivered: 0, withheld: AUDIT_MODULES.length * 4 } });
     expect(validateFindings(doc({ effectiveness: section }))).toEqual({ ok: true, errors: [] });
   });
 });
@@ -658,7 +658,7 @@ describe("a path on the measuring machine does not reach the client", () => {
 // GitLab #3364: nothing internal reaches the client, whatever the result carries. Every free-text field of every row is
 // seeded with a job number and a command of its own, the producer's client words included.
 describe("no job id, run id or shell command reaches the rendered report", () => {
-  const INTERNAL = /Zzinternal|\b\d{8,}\b|\b[Pp][Nn][Pp][Mm]\b|harvey-tsx|test -f|exit \d|\bgh run\b|\bglab\b|\bjob \d|pipeline|\.gitlab-ci|heavy[:-]|\bpython scan|\byarn\b|\bmake verify\b|\.py\b|\.toml\b|Dockerfile|\brun \d{3,}/;
+  const INTERNAL = /Zzinternal|\b\d{8,}\b|\b[Pp][Nn][Pp][Mm]\b|harvey-tsx|test -f|exit \d|\bgh run\b|\bglab\b|\bjob \d|\bpipeline \d|\.gitlab-ci|heavy[:-]|\bpython scan|\byarn\b|\bmake verify\b|\.py\b|\.toml\b|Dockerfile|\brun \d{3,}/;
   const SHAPES = ["GitLab job 19210721165", "pipeline 2244668800", "gh run view 36117042211", "pnpm validate:calibration", "test -f src/x.ts || exit 127", "tools/harvey-tsx src/cli/x.ts --json", ".gitlab-ci.yml job heavy:connected", "python scan.py", "yarn test", "make verify", "PNPM verify", "capture.toml", "the Dockerfile", "run 12345", "heavy-connected"];
   const SEEDS = SHAPES.map((shape) => `Zzinternal ${shape}`);
   let next = 0;
@@ -905,7 +905,7 @@ describe("effectiveness section: the shape is closed (GitLab #3407)", () => {
 
   it("admits every row id this checkout's producer emits or spells out", () => {
     const result = buildEffectivenessResult({});
-    const spelled = ["./effectiveness-result.ts", "./effectiveness-m2-dynamic.ts"].flatMap((file) => [...readFileSync(new URL(file, import.meta.url), "utf8").matchAll(/"(M(?:10|[1-9])\/(?:free|connected|dynamic|paid)\/[^"$]*)"/g)].map((match) => match[1]!));
+    const spelled = ["./effectiveness-result.ts", "./effectiveness-m2-dynamic.ts"].flatMap((file) => [...readFileSync(new URL(file, import.meta.url), "utf8").matchAll(/"(M(?:1[01]|[1-9])\/(?:free|connected|dynamic|paid)\/[^"$]*)"/g)].map((match) => match[1]!));
     expect(spelled.length).toBeGreaterThan(10);
     const section = clean();
     for (const id of [...spelled, ...result.observations.map((o) => o.id)]) {

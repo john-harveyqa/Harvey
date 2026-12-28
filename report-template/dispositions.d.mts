@@ -10,3 +10,4 @@ export declare function populationSummary(findings: Finding[]): { total: number;
 export declare function baselineIntegrityErrors(baseline: unknown, findings: Finding[]): string[];
 export declare function conservationIntegrityErrors(ledger: unknown, findings: Finding[]): string[];
 export declare function ledgerWithinBudget(ledger: { withinBudget?: number }): number;
+export declare const PIPELINE_CATEGORY: string;

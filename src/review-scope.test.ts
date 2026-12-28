@@ -3480,7 +3480,10 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     gitIn(repo, "commit", "-qm", "base");
   };
   populate(tool);
-  populate(other);
+  // GitLab #3852: `other` is cloned, not populated again. The row below passes its base to the tool running from
+  // `tool`, which refuses a base outside its own history (GitLab #2614); two separate "base" commits of the same files
+  // have one sha only when both are made in the same second.
+  gitIn(dir, "clone", "-q", tool, other);
   symlinkSync(tool, link);
   mkdirSync(join(tool, "src/zz"), { recursive: true });
   writeFileSync(join(tool, "src/zz/probe.ts"), 'execFileSync("curl", ["-d", String(process.env.PROBE_VALUE)]);\n');

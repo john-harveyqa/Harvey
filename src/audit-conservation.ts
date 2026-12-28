@@ -83,6 +83,9 @@ export const CALIBRATION_PLANTS: ModulePlant[] = [
   { module: "M8", plant: "an assertion-free test in test-quality/audit-log.deletion-surviving.test.ts", taxonomy: "M8 — Assertion-free test", location: "test-quality/audit-log.deletion-surviving.test.ts" },
   { module: "M9", plant: "a server→client data leak in app/documents/detail-page.tsx", taxonomy: "M9 — Server→client data leak", location: "app/documents/detail-page.tsx" },
   { module: "M10", plant: "a table of regulated columns (public.profiles) in the migration schema", taxonomy: "M10 — Data classification (PII/PHI/PCI)", location: "profiles" },
+  // GitLab #3499: M11's rows carry no "M11 — " taxonomy prefix (their ids and bodies are unchanged from when M1 delivered
+  // them, so a re-audit diff still pairs them), so the plant matches the producer's own taxonomy.
+  { module: "M11", plant: "a workflow that grants its job token every permission (.github/workflows/token-write-all.yml)", taxonomy: "GitHub Actions workflow grants write-all token permissions", location: ".github/workflows/token-write-all.yml" },
 ];
 
 // #1155 falsified M2's UNEXERCISED reason: the recorded blocker claimed M2 "cannot be plant-and-
@@ -132,7 +135,7 @@ export function writeM2ConservationPlant(artifactsDir: string, target: string, g
   const missing = AUDIT_MODULES.filter((m) => !covered.has(m));
   if (missing.length) {
     throw new Error(
-      `Conservation gate does not account for ${missing.join(", ")} — every module of M1–M10 needs either a plant in CALIBRATION_PLANTS or an entry in UNEXERCISED with its reason (#1064). A module in neither is one the gate cannot know it skipped.`,
+      `Conservation gate does not account for ${missing.join(", ")} — every module of ${AUDIT_MODULES[0]}–${AUDIT_MODULES.at(-1)} needs either a plant in CALIBRATION_PLANTS or an entry in UNEXERCISED with its reason (#1064). A module in neither is one the gate cannot know it skipped.`,
     );
   }
   const both = CALIBRATION_PLANTS.map((p) => p.module).filter((m) => UNEXERCISED.some((u) => u.module === m));
