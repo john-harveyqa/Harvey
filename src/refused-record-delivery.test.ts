@@ -620,3 +620,36 @@ describe("the recorder writes nothing run-audit would refuse (GitLab#3562, GitLa
     expect(existsSync(destination)).toBe(false);
   });
 });
+
+describe("a recorded finding whose id the report cannot use is refused (GitLab#3855)", () => {
+  const finding = (id: string): Finding => ({ id, title: "t", severity: "High", confidence: "Likely", category: "Auth", taxonomy: "M1 — Test", location: "app/page.tsx:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 });
+  const pass = (target: string, ids: string[]) => buildPassArtifact({ module: "M9", target, pass: "semantic", generatedAt: AT, findings: ids.map(finding) });
+  const refused: [string, string[]][] = [
+    ["empty", [""]],
+    ["a space", [" "]],
+    ["a line break", ["\n"]],
+    ["text holding a line break", ["SEM-1\nSEM-2"]],
+    ["text holding a line separator", ["SEM-1\u2028"]],
+    ["two unpaired surrogates, which share a link target", ["\ud800", "\udc00"]],
+  ];
+
+  it.each(refused)("run-audit refuses an id that is %s on its row, and the report renders", async (_name, ids) => {
+    const { target, artifacts } = folders();
+    writeFileSync(join(artifacts, "M9.pass.json"), JSON.stringify(pass(target, ids)));
+    expect((await deliver(target, artifacts, ["M9"]))("M9")).toContain("pass artifact for M9 is malformed: one of its findings does not fit the report's finding format");
+    expect(console_.join("\n")).toContain("Fields that do not fit: id.");
+  });
+
+  it.each(refused)("the recorder refuses an id that is %s and writes nothing", (_name, ids) => {
+    const { target, artifacts } = folders();
+    expect(() => writePassArtifact(artifacts, pass(target, ids))).toThrow("Fields that do not fit: id. Nothing was written.");
+    expect(existsSync(join(artifacts, "M9.pass.json"))).toBe(false);
+  });
+
+  it("keeps an id with spaces, quotes or a paired surrogate, and renders it", async () => {
+    const { target, artifacts } = folders();
+    writePassArtifact(artifacts, pass(target, [" SEM 1 ", 'SEM-"<2>', "SEM-\ud83d\ude00"]));
+    const row = (await deliver(target, artifacts, ["M9"], {}, false))("M9");
+    expect(row).not.toContain("found but rejected");
+  });
+});
