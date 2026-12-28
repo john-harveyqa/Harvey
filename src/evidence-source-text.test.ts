@@ -21,7 +21,8 @@
 // text gives no row. A finding such a module gets by handing file text to a parameter of a function under src/scan
 // or src/detectors is written there, not in the module, so the second program has no sink for it, and the first
 // sees the call only when it loads the module; that route gives no row (GitLab #3122). Modules that are not
-// TypeScript (`.mjs`) and code outside src are not read.
+// TypeScript (`.mjs`) and code outside src are not read. The rows of these producers name no entry point
+// (outsideRow, below).
 //
 // SINKS. Every string field of the Finding type in src/findings.ts, read from the type, so a new field is a
 // sink without an edit here; every string field of an object type a Finding field holds (a source snippet,
@@ -1102,6 +1103,12 @@ const OUTSIDE_PLANTS: Record<string, string> = {
   "other-note": `export const f = (path: string) => ({ note: readFileSync(path, "utf8") });`,
 };
 
+// The outside producers' rows name no entry point (operator ruling 2026-12-28, GitLab #3333): one read reaches one of
+// their sinks by many routes, and naming each gave over eight rows for each sink and source. So a new route from a
+// listed read to the same sink is no new row there. The capacity rows were read one by one and keep theirs.
+const ENTRY_POINTS_KEPT = "src/capacity-findings.ts";
+const outsideRow = (path: string, row: string): string => (path === ENTRY_POINTS_KEPT ? row : row.replace(/ \[wider walk via .*\]$/, " [wider walk]"));
+
 const repoPathOf = (file: string): string => relative(ROOT, file).split(sep).join("/");
 /** The listed rows whose sink `keep` accepts, as `source file -> rows`. */
 const listedRowsWhere = (keep: (row: string) => boolean): Record<string, string[]> => Object.fromEntries(Object.entries(NOT_YET_CONVERTED).map(([path, listedRows]): [string, string[]] => [path, listedRows.map(([row]) => row).filter(keep).sort()]).filter(([, rows]) => rows.length > 0));
@@ -1271,8 +1278,9 @@ describe("source text in the finding text of producers outside src/detectors and
     analysis.visit([file]);
     const listed = listedRowsWhere((row) => row.startsWith(`${path}#`));
     const listedRows = new Set(Object.values(listed).flat());
-    const found = Object.fromEntries(analysis.rows());
-    expect([...new Set(Object.values(found).flat())].filter((row) => !listedRows.has(row)).sort(), `source text in the finding text of ${path}, a producer outside src/detectors and src/scan: print it through the shared step, or have the row reviewed and listed with its reason`).toEqual([]);
+    const found = Object.fromEntries([...analysis.rows()].map(([source, rows]): [string, string[]] => [source, [...new Set(rows.map((row) => outsideRow(path, row)))].sort()]));
+    // Each printed as `<source file>: <row>`: the list is keyed by the source file.
+    expect(Object.entries(found).flatMap(([source, rows]) => rows.filter((row) => !listedRows.has(row)).map((row) => `${source}: ${row}`)).sort(), `source text in the finding text of ${path}, a producer outside src/detectors and src/scan: print it through the shared step, or have the row reviewed and listed with its reason`).toEqual([]);
     expect(found).toEqual(listed);
   });
 });
