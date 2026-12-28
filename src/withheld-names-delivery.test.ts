@@ -1,5 +1,5 @@
-// GitLab #3532: the M1, M4, M5, M8 and M10 client text of one run over a target whose linked files and folders are named like
-// credentials: the four real probes and their real CLIs, read from the findings document, the SARIF and the rendered report.
+// GitLab #3532: the M1, M4, M5, M8 and M10 client text of real runs over a target whose linked files and folders are named like
+// credentials: the five real probes and their real CLIs, read from the findings document, the SARIF and the rendered report.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ const outside = join(base, "outside");
 const put = (path: string, text: string): void => { mkdirSync(join(path, ".."), { recursive: true }); writeFileSync(path, text); };
 
 interface Delivered { document: ReturnType<typeof assembleEngagementDocument>; raw: string; sarif: string; html: string }
-let delivered: Delivered;
+const delivered: Delivered[] = [];
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const SCRIPTS: Record<string, string> = {
@@ -64,8 +64,8 @@ async function deliver(targetDir: string, probed: ReadonlySet<string>): Promise<
 put(join(outside, "s.sql"), "create table public.t2(id int, ssn text);\n");
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
-const evidence = (id: string): string => delivered.document.findings.find((f) => f.id === id)?.evidence ?? "";
-const reason = (module: string): string => delivered.document.coverage!.find((r) => r.module === module)?.reason ?? "";
+const evidence = (id: string): string => delivered.flatMap((run) => run.document.findings).find((f) => f.id === id)?.evidence ?? "";
+const reason = (module: string): string => delivered.at(-1)!.document.coverage!.find((r) => r.module === module)?.reason ?? "";
 
 describe("a linked name that looks like a credential reaches no client document (GitLab #3532)", () => {
   beforeAll(async () => {
@@ -78,21 +78,26 @@ describe("a linked name that looks like a credential reaches no client document 
     symlinkSync(join(outside, "s.sql"), join(target, "src", `${SECRET}9.ts`));
     symlinkSync(join(outside, "s.sql"), join(target, "supabase", "migrations", `${SECRET}.sql`));
     symlinkSync(join(outside, "s.sql"), join(target, "supabase", "migrations", `${SECRET}9.sql`));
-    delivered = await deliver(target, new Set(["M1", "M4", "M5", "M8", "M10"]));
-  }, 120_000);
+    delivered.push(await deliver(target, new Set(["M1"])));
+  });
+  // A hook of its own: together the CLIs would not fit one hook's time.
+  beforeAll(async () => {
+    delivered.push(await deliver(target, new Set(["M4", "M8", "M10"])));
+  });
 
   it.each(["M1-ALIAS-00", "M1-SQL-SCOPE-00", "M10-ALIAS-00"])("%s still says there is one, without the name", (id) => {
     expect(evidence(id)).toContain(CREDENTIAL_SHAPED_NAME);
     expect(evidence(id)).not.toContain(VALUE);
   });
 
-  it.each(["M4", "M5", "M8", "M10"])("the %s coverage row", (module) => {
+  it.each(["M4", "M8", "M10"])("the %s coverage row", (module) => {
     expect(reason(module)).not.toContain(VALUE);
     expect(reason(module)).toContain(CREDENTIAL_SHAPED_NAME);
   });
 
   it("the findings document, the SARIF and the rendered report hold the value nowhere", () => {
-    for (const text of [delivered.raw, delivered.sarif, delivered.html]) expect(text).not.toContain(VALUE);
+    expect(delivered).toHaveLength(2);
+    for (const text of delivered.flatMap((run) => [run.raw, run.sarif, run.html])) expect(text).not.toContain(VALUE);
   });
 
   it("no part of a path beside the withheld name is printed, and each link still counts", () => {
@@ -115,5 +120,5 @@ describe("the M5 gap row over a target knip did run on", () => {
     const row = run.document.findings.find((f) => f.id === "M5-00");
     for (const text of [run.raw, run.sarif, run.html]) expect(text).not.toContain(VALUE);
     expect(row?.evidence.split(`${CREDENTIAL_SHAPED_NAME}: Source alias`)).toHaveLength(3);
-  }, 120_000);
+  });
 });

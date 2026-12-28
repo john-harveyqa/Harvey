@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { readRepoLayout, runMultiProjectDynamicValidation, splitLayoutByProject } from "./dynamic-validate.js";
-import { clientSurfaceFindings, surveyClientSurface } from "./pentest/client-surface.js";
+import { clientSurfaceFindings, clientSurfaceRunFindings, surveyClientSurface } from "./pentest/client-surface.js";
 import { buildHealthScorecard } from "./health-scorecard.js";
 import { detectCustomAuth } from "./pentest/custom-auth.js";
 import { discoverRoutes } from "./pentest/discovery.js";
@@ -105,7 +105,7 @@ describe("the M2 walkers name a credential-shaped link without it (GitLab #3515)
     expect(JSON.stringify([report.outsideLinks, findings])).not.toContain(VALUE);
     expect(report.outsideLinks).toHaveLength(2);
     expect(findings[0]!.location).toBe(CREDENTIAL_SHAPED_NAME);
-    expect(clientSurfaceFindings(report, 1)[0]!.id).toBe(`${findings[0]!.id}#2`);
+    expect(clientSurfaceRunFindings([report, report]).map((f) => f.id)).toEqual([...findings.map((f) => f.id), ...findings.map((f) => `${f.id}#2`)]);
   });
 
   it("custom-auth detection", () => {
