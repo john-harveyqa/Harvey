@@ -81,3 +81,29 @@ describe("M5 exception-flow AST classifier", () => {
     expect(disabled).toHaveLength(0);
   });
 });
+
+describe("an ignore rationale is read where the parser says it is (GitLab #2162)", () => {
+  const caught = (path: string, body: string): number =>
+    detectM5ExceptionFlowFindings([{ path, text: `export function f(g: () => void, s: string) {\n  try { g(); } catch (e) {\n${body}\n    return null;\n  }\n}\n` }]).length;
+
+  it.each([
+    ["a regular expression holding a backtick", "src/a.ts", "    s.replace(/[`]/g, \"\");"],
+    ["JSX text holding an apostrophe", "src/a.tsx", "    const p = <p>We've sent it</p>;"],
+    ["a template literal with a substitution", "src/a.ts", "    log(`v ${s}`);"],
+  ])("honours the rationale after %s", (_name, path, statement) => {
+    // The comment shares the statement's line: a swallowed quote stops at the end of a line.
+    expect(caught(path, `${statement} // best-effort`)).toBe(0);
+    expect(caught(path, statement)).toBe(1);
+  });
+
+  it("does not take a rationale from inside a template or JSX text", () => {
+    expect(caught("src/a.ts", "    log(`${s} // best-effort`);")).toBe(1);
+    expect(caught("src/a.tsx", "    log(<p>// best-effort</p>);")).toBe(1);
+  });
+
+  it("judges each catch of one file by its own comments", () => {
+    const one = (comment: string) => `  try { g(); } catch (e) {\n    log(\`v \${s}\`); ${comment}\n    return null;\n  }`;
+    const text = `export function f(g: () => void, s: string) {\n${one("")}\n${one("// best-effort")}\n${one("")}\n}\n`;
+    expect(detectM5ExceptionFlowFindings([{ path: "src/a.ts", text }]).map((f) => f.location)).toEqual(["src/a.ts:2", "src/a.ts:10"]);
+  });
+});

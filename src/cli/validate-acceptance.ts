@@ -210,7 +210,7 @@ const glab = (path: string): GlabResult => {
 
 const rateLimit = {
   budget: gateRetryBudget(),
-  onRetry: (seconds: number) => console.error(`validate-acceptance: GitLab answered 429 (rate limit); retrying in ${seconds} s`),
+  onRetry: (seconds: number, answer: string) => console.error(`validate-acceptance: GitLab answered ${answer}; retrying in ${seconds} s`),
 };
 const retriedGlab = retryingGlabApi(glab, { ...rateLimit, sleep: blockingSleep });
 

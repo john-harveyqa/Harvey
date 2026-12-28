@@ -16,9 +16,11 @@
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { redactedPath } from "./scan/evidence-label.js";
 import { stripVTControlCharacters } from "node:util";
-import { safeNativeDiagnostic } from "./secret-redact.js";
-import { stripTerminalControls } from "./terminal-text.js";
+import { heldCredentials, hideDottedPasswdThrough, isOrdinaryHeld, redactSecrets, redactSecretsWithoutQuotedValues, safeNativeDiagnostic } from "./secret-redact.js";
+import { heldRedactor, NODE_REMOVED, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripTerminalControls, withControls } from "./terminal-controls.js";
+import { childOutputText, clientPathText, joinedExcerpt } from "./terminal-text.js";
 import ts from "typescript";
 import type { Finding, TestQuality, TestQualityRow } from "./findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -151,10 +153,10 @@ export function mutationExecutionFailureReason(artifact: unknown): string | unde
     if (!["complete", "bounded"].includes(workspace.state)) continue;
     for (const receipt of workspace.receipts ?? []) {
       const reason = mutationCommandFailureReason(receipt);
-      if (reason) return `${workspace.id}: ${reason}`;
+      if (reason) return `${projectWorkspaceId(workspace.id)}: ${reason}`;
     }
     const reason = mutationExecutionFailureReason(workspace.artifact);
-    if (reason) return `${workspace.id}: ${reason}`;
+    if (reason) return `${projectWorkspaceId(workspace.id)}: ${reason}`;
   }
   return undefined;
 }
@@ -237,7 +239,7 @@ export function compareMutationRuns(current: { rawReport: StrykerReport; executi
     const currentMutant = currentPopulation.get(key), previousMutant = previousPopulation.get(key);
     return currentMutant?.status === previousMutant?.status ? [] : [{ file: (currentMutant ?? previousMutant)!.file, mutantId: (currentMutant ?? previousMutant)!.mutantId, previous: previousMutant?.status ?? null, current: currentMutant?.status ?? null }];
   });
-  return { schemaVersion: 1, status: changes.length ? "unstable" : "stable", reason: changes.length ? `Mutation status is unstable: ${changes.length} of ${keys.length} mutant outcomes changed across two bound invocations. Affected mutants: ${changes.map((change) => `${change.file}#${change.mutantId} ${change.previous ?? "absent"}→${change.current ?? "absent"}`).join("; ")}. Repeat these mutants under the same timeout policy before treating their score as settled.` : `All ${keys.length} mutant outcomes matched across these two bound invocations; this comparison does not establish future stability.`, invocationIds: [prior.invocationId, receipt.invocationId], comparedMutants: keys.length, changes };
+  return { schemaVersion: 1, status: changes.length ? "unstable" : "stable", reason: changes.length ? `Mutation status is unstable: ${changes.length} of ${keys.length} mutant outcomes changed across two bound invocations. Affected mutants: ${changes.map((change) => `${projectPath(change.file)}#${change.mutantId} ${change.previous ?? "absent"}→${change.current ?? "absent"}`).join("; ")}. Repeat these mutants under the same timeout policy before treating their score as settled.` : `All ${keys.length} mutant outcomes matched across these two bound invocations; this comparison does not establish future stability.`, invocationIds: [prior.invocationId, receipt.invocationId], comparedMutants: keys.length, changes };
 }
 
 /**
@@ -543,7 +545,7 @@ export function summarizeMutationReport(report: StrykerReport, hotspotFiles: rea
 // misrepresentation this guards against (proposit in the corpus).
 export function coveredScopeLine(summary: MutationSummary): string {
   const n = summary.coveredScope.length;
-  const files = n <= 3 ? summary.coveredScope.join(", ") : `${summary.coveredScope.slice(0, 3).join(", ")} +${n - 3} more`;
+  const files = `${projectPaths(summary.coveredScope.slice(0, 3)).join(", ")}${n > 3 ? ` +${n - 3} more` : ""}`;
   return `score is over ${n} mutated file(s) (${files}) — a scoped subset, NOT a whole-repo coverage claim`;
 }
 
@@ -881,9 +883,67 @@ function scriptNamesTestFiles(script: string): boolean {
   return script.length <= SCRIPT_READ_LIMIT && script.split(/&&|\|\||[;|]/).some(segmentNamesTestFiles);
 }
 
-/** A project-chosen script name as it may be printed: quoted only when it is a plain identifier. */
+// Controls, direction and other format marks, unpaired surrogates, and line and paragraph separators.
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
+
+// GitLab #3641: an ordinary word held as a credential (a local default password) is also a name projects use.
+// GitLab #2433: the audit runner, which reads what this command wrote, decides where such a word stays.
+const withheldValues = (): string[] => heldCredentials().filter((value) => !isOrdinaryHeld(value));
+
+// GitLab #3641: the one way M8 quotes text the audited project chose. On one line with none of the above, and `undefined`
+// when the redactor would hide any of it or it is longer than `limit`: the caller then says so in its own words.
+function printable(text: string, limit: number, held = withheldValues()): string | undefined {
+  const plain = stripTerminalControls(text);
+  const line = plain.replace(UNPRINTABLE, "");
+  // Text that holds controls is also read each way redactTerminalText reads it (GitLab #3614).
+  if (plain !== text && redactTerminalText(text, heldRedactor(held, redactSecrets)) !== plain) return undefined;
+  // What is returned also went through the shared step for quoted text, which source-text discovery reads as its end.
+  return line.length <= limit && redactSecrets(line, held) === line ? redactedPath(line) : undefined;
+}
+
+export const projectText = (text: string, limit = 1000): string => printable(text, limit) ?? "[text not printed]";
+
+// An encoded path keeps what a terminal sequence carries, so a path is read twice: with the sequences removed, and with
+// only the unprintable characters removed.
+function passesAsPath(path: string, held: string[]): boolean {
+  const carried = path.replace(UNPRINTABLE, "");
+  return printable(path, 512, held) !== undefined && redactSecrets(carried, held) === carried;
+}
+
+// What a reader does not see as written: controls, direction and other format marks, unpaired surrogates, private and
+// unassigned code points, line and paragraph separators, and characters that are drawn as nothing.
+const NOT_SHOWN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+
+// How a path that passed those checks is printed (GitLab #3641): as written, and percent-encoded only when it holds a
+// character that does not show. This is the one place that chooses between the two.
+const printedPathForm = (path: string): string => (NOT_SHOWN.test(path) ? encodedTargetPath(path.replace(/\p{Cs}/gu, "\ufffd")) : path);
+
+/** Paths the project chose, as a sentence prints them. */
+export function projectPaths(paths: readonly string[]): string[] {
+  const held = withheldValues();
+  // The printed form goes through the shared step for quoted paths too, which source-text discovery reads as its end.
+  return paths.map((path) => (passesAsPath(path, held) ? redactedPath(printedPathForm(path)) : "[path not printed]"));
+}
+export const projectPath = (path: string): string => projectPaths([path])[0]!;
+
+/** A folder as a command to copy names it: its real name, and `undefined` when that would need quoting or hiding. */
+export function commandFolder(directory: string): string | undefined {
+  return /^(?!-)[A-Za-z0-9/._@-]+$/.test(directory) ? printable(directory, 512) : undefined;
+}
+
+/** A workspace's id as a sentence prints it: the id holds its folder. */
+export function projectWorkspaceId(id: string): string {
+  const [, dir = id, configuration = ""] = /^workspace:(.*?)(:configuration-[0-9a-f]{12})?$/s.exec(id) ?? [];
+  return `workspace:${projectPath(dir)}${configuration}`;
+}
+
+// A script name is quoted only as written: one that needs anything removed is not named at all.
+const scriptName = (name: string): string | undefined => (/^[A-Za-z0-9:_.@/*+=, -]{1,64}$/.test(name) && printable(name, 64) === name ? name : undefined);
+const namedScript = (name: string, owner: string): string => (scriptName(name) === undefined ? `${owner} test script` : `${owner} "${name}" script`);
+
+/** A project-chosen script name as it may be printed. */
 export function scriptLabel(name: string): string {
-  return /^[A-Za-z0-9:_-]{1,64}$/.test(name) ? `the "${name}" script` : "a test script";
+  return scriptName(name) === undefined ? "a test script" : `the "${name}" script`;
 }
 
 /** What, beside the file names the census reads, may tell a test runner which files are tests (GitLab #3612). */
@@ -899,7 +959,7 @@ export function testSelection(pkg: PackageJsonForTestDetection | undefined, root
   for (const { path, text } of rootFiles) {
     const jasmine = path === "spec/support/jasmine.json";
     if (!jasmine && (path.includes("/") || !(RUNNER_CONFIG_NAME.test(path) || (VITE_CONFIG_NAME.test(path) && (text === undefined || VITE_TEST_BLOCK.test(text)))))) continue;
-    namedBy.push(path);
+    namedBy.push(projectPath(path));
     choosesFiles ||= text === undefined || FILE_SELECTION_KEY.test(text);
   }
   for (const key of MANIFEST_RUNNER_KEYS) {
@@ -925,10 +985,10 @@ export function testSelectionGapReason(selection: TestSelection, testFiles: read
   // A test folder whose files load a runner, none of them read as a test: Harvey may be missing how they call it.
   const unread = candidates.filter((file) => countedByFolderAlone(file.path) && RUNNER_IMPORT.test(file.text) && !isCensusTestFile(file.path, file.text));
   if (unread.length && (testFiles.length === 0 || (lonePlaceholder && countedByFolderAlone(testFiles[0]!.path)))) {
-    return `${unread.length} file${unread.length === 1 ? "" : "s"} in a test folder (the first: ${encodedTargetPath(unread[0]!.path)}) load${unread.length === 1 ? "s" : ""} a test runner, and Harvey read no test in ${unread.length === 1 ? "it" : "them"}, so whether this project has an automated test suite is not assessed, not absent`;
+    return `${unread.length} file${unread.length === 1 ? "" : "s"} in a test folder (the first: ${projectPath(unread[0]!.path)}) load${unread.length === 1 ? "s" : ""} a test runner, and Harvey read no test in ${unread.length === 1 ? "it" : "them"}, so whether this project has an automated test suite is not assessed, not absent`;
   }
   if (!selection.namedBy.length || (testFiles.length > 0 && !(lonePlaceholder && selection.choosesFiles))) return undefined;
-  const counted = testFiles.length === 0 ? "no file Harvey recognises as a test" : `only one placeholder test file (${encodedTargetPath(testFiles[0]!.path)})`;
+  const counted = testFiles.length === 0 ? "no file Harvey recognises as a test" : `only one placeholder test file (${projectPath(testFiles[0]!.path)})`;
   return `${selection.namedBy.join(", ")} may tell the test runner to run files that Harvey does not recognise as tests by their name or folder, and Harvey found ${counted}, so whether this project has an automated test suite is not assessed, not absent`;
 }
 
@@ -965,7 +1025,7 @@ export function detectNoTestSuite(
   }
   if (!hasRealTestScript && !hasRunnerDep && !hasStrykerConfig) {
     const reason = [
-      pkg ? (testScript ? `"scripts.test" is the npm-init placeholder ("${testScript}")` : `no "scripts.test" in package.json`) : manifestUnreadable ? `package.json ${manifestUnreadable}, so its test script and dependencies were not read` : "no package.json found",
+      pkg ? (testScript ? `"scripts.test" is the npm-init placeholder ("${projectText(testScript, 200)}")` : `no "scripts.test" in package.json`) : manifestUnreadable ? `package.json ${manifestUnreadable}, so its test script and dependencies were not read` : "no package.json found",
       "no known test-runner dependency (vitest/jest/mocha/ava/...)",
       "no stryker.conf.* found",
     ].join("; ");
@@ -983,7 +1043,7 @@ export function detectNoTestSuite(
       const verdict = isPlaceholderSpec(only.text);
       if (verdict.placeholder && !isPlainAssertionScript(only)) {
         if (censusGap) return { missing: false, censusIncomplete: true, reason: censusGapReason(unreadableTestPaths.length) };
-        return { missing: true, reason: `the harness's ONLY test file (${only.path}) is a placeholder/smoke spec: ${verdict.why} — a single placeholder counts as suite absent (#252)` };
+        return { missing: true, reason: `the harness's ONLY test file (${projectPath(only.path)}) is a placeholder/smoke spec: ${verdict.why} — a single placeholder counts as suite absent (#252)` };
       }
     }
   }
@@ -1078,14 +1138,18 @@ export interface AncestorTestSignals {
 // finding+record builders — no name needs exporting.
 interface RootWorkspaceTestSuite {
   root: string;
+  // How many folders above the target `root` is: sentences name it that way, never by its path on this machine.
+  levels: number;
   reason: string;
 }
+
+export const folderAbove = (levels: number): string => Array<string>(levels).fill("..").join("/");
 
 function ancestorTestSuite(a: AncestorTestSignals): string | undefined {
   if (a.hasVitestWorkspaceConfig) return "a vitest workspace/projects config";
   const scripts = a.pkg?.scripts ?? {};
   const testScript = Object.entries(scripts).find(([k, v]) => TEST_SCRIPT_KEY.test(k) && !PLACEHOLDER_TEST_SCRIPT.test(v));
-  if (testScript) return `a root "${testScript[0]}" script`;
+  if (testScript) return namedScript(testScript[0], "a root");
   const deps = { ...a.pkg?.dependencies, ...a.pkg?.devDependencies };
   const dep = KNOWN_TEST_RUNNER_DEPS.find((d) => d in deps);
   if (dep) return `a root ${dep} dependency`;
@@ -1102,10 +1166,10 @@ function isWorkspaceRoot(a: AncestorTestSignals): string | undefined {
 // `ancestors` are the target's ancestors nearest-first (excluding the target itself); the caller
 // bounds the walk at the repo root (a `.git`-bearing dir).
 export function detectRootWorkspaceTestSuite(ancestors: readonly AncestorTestSignals[]): RootWorkspaceTestSuite | undefined {
-  for (const a of ancestors) {
+  for (const [index, a] of ancestors.entries()) {
     const rootMarker = isWorkspaceRoot(a);
     const suite = ancestorTestSuite(a);
-    if (rootMarker && suite) return { root: a.dir, reason: `${suite}; ${rootMarker} marks it a monorepo root` };
+    if (rootMarker && suite) return { root: a.dir, levels: index + 1, reason: `${suite}; ${rootMarker} marks it a monorepo root` };
     if (a.hasGit) break;
   }
   return undefined;
@@ -1121,7 +1185,7 @@ export function rootWorkspaceTestFinding(info: RootWorkspaceTestSuite): Finding 
     confidence: "Confirmed",
     taxonomy: "M8 — Root-workspace test suite not reachable per-app",
     location: "package.json",
-    evidence: `This package declares no test script/runner of its own, but a workspace-root test suite was detected at ${info.root} (${info.reason}). A per-app mutation scan runs only this package, so it cannot execute the root suite — this is a measurement gap, NOT an absent suite.`,
+    evidence: `This package declares no test script/runner of its own, but a workspace-root test suite was detected at ${folderAbove(info.levels)} from the scanned folder (${info.reason}). A per-app mutation scan runs only this package, so it cannot execute the root suite — this is a measurement gap, NOT an absent suite.`,
     impact: "M8 could not measure this app from a per-app invocation, and the app may in fact be covered by the root workspace suite — reported as a coverage gap rather than a false 'no automated test suite' (which would read as zero coverage on a tested app).",
     fix: "Run M8 from the monorepo root with the root test command, scoping the mutate globs to this app (e.g. select this app's project in the root vitest workspace), so the root suite's coverage of the app is measured.",
     value: 3,
@@ -1133,7 +1197,7 @@ export function rootWorkspaceTestFinding(info: RootWorkspaceTestSuite): Finding 
 export function rootWorkspaceTestModuleRecord(info: RootWorkspaceTestSuite): { status: "partial"; note: string } {
   return {
     status: "partial",
-    note: `A workspace-root test suite was detected at ${info.root} (${info.reason}) but this per-app invocation cannot run it — M8 here is a measurement GAP, not suite-absent (#623). Re-run M8 from the monorepo root (scoping mutate globs to this app) to measure it.`,
+    note: `A workspace-root test suite was detected at ${folderAbove(info.levels)} from the scanned folder (${info.reason}) but this per-app invocation cannot run it — M8 here is a measurement GAP, not suite-absent (#623). Re-run M8 from the monorepo root (scoping mutate globs to this app) to measure it.`,
   };
 }
 
@@ -1152,7 +1216,7 @@ interface WorkspaceTestSuite {
 function workspaceOwnTestSuite(pkg: PackageJsonForTestDetection | undefined): string | undefined {
   const scripts = pkg?.scripts ?? {};
   const testScript = Object.entries(scripts).find(([k, v]) => TEST_SCRIPT_KEY.test(k) && !PLACEHOLDER_TEST_SCRIPT.test(v));
-  if (testScript) return `a "${testScript[0]}" script`;
+  if (testScript) return namedScript(testScript[0], "a");
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const dep = KNOWN_TEST_RUNNER_DEPS.find((d) => d in deps);
   if (dep) return `a ${dep} dependency`;
@@ -1172,7 +1236,7 @@ export function detectWorkspaceTestSuites(workspaces: readonly { path: string; p
 }
 
 export function workspaceTestSuiteFinding(suites: readonly WorkspaceTestSuite[]): Finding {
-  const examples = suites.slice(0, 5).map((s) => `${s.path} (${s.reason})`).join(", ");
+  const examples = suites.slice(0, 5).map((s) => `${projectPath(s.path)} (${s.reason})`).join(", ");
   const more = suites.length > 5 ? `, +${suites.length - 5} more` : "";
   return {
     id: "M8-04",
@@ -1193,7 +1257,7 @@ export function workspaceTestSuiteFinding(suites: readonly WorkspaceTestSuite[])
 }
 
 export function workspaceTestSuiteModuleRecord(suites: readonly WorkspaceTestSuite[]): { status: "partial"; note: string } {
-  const names = suites.map((s) => s.path).join(", ");
+  const names = projectPaths(suites.map((s) => s.path)).join(", ");
   return {
     status: "partial",
     note: `${suites.length} workspace(s) carry their own test suite (${names}) but this root-level invocation cannot run them — M8 here is a measurement GAP, not suite-absent (#932). Re-run M8 per workspace to measure it.`,
@@ -1294,33 +1358,71 @@ export function detectTestEnv(files: readonly { path: string; text: string }[]):
 // at all — the exact "absent status, not a wrong one" hazard this file's doctrine forbids.
 const DRY_RUN_FAILURE = /failed tests in the initial test run|initial test run (?:failed|timed out)|something went wrong in the initial test run/i;
 // Best-effort first failing test out of the runner output Stryker echoes (vitest ×/✗, jest ●/FAIL).
-const FAILING_TEST_LINE = /^.*(?:✗|✖|×|✘|●|\bFAIL\b).*$/m;
+const FAILING_TEST_LINE = /^.*(?:✗|✖|×|✘|●|\bFAIL\b).*$/dm;
 
 // stripTerminalControls leaves the zero-width and bidirectional format characters, which can reorder a client-facing line.
 const BIDI_FORMAT = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
 
 type DryRunFailureKind = "tests-failed" | "timed-out" | "errored";
 
-export function detectDryRunFailure(output: string): { failed: boolean; detail?: string; kind?: DryRunFailureKind } {
+// The audit runner redacts the M8 note, which quotes both texts below, again.
+const secondRead = (text: string): string => redactSecrets(text, heldCredentials());
+
+/** An error's text for the client: the folders are rewritten and the text cut as without the dotted keys, whose values are hidden in what is left. */
+export function clientFailureExcerpt(message: string, limit: number, folders: readonly string[]): string {
+  // The paths are written twice: the first pass can leave one path beside another, which only a second pass reads.
+  return redactTerminalText(message, heldRedactor(heldCredentials(), redactSecrets), { removes: NOTHING_REMOVED, rewrite: (whole) => childOutputText(clientPathText(whole, folders)), cut: (whole) => joinedExcerpt(whole, limit), again: secondRead });
+}
+
+// `paths` writes this machine's folders in the detail; it runs before the dotted keys' values are hidden, which can end inside a folder name.
+export function detectDryRunFailure(output: string, paths: (detail: string) => string = (detail) => detail): { failed: boolean; detail?: string; kind?: DryRunFailureKind } {
   if (!DRY_RUN_FAILURE.test(output)) return { failed: false };
+  const { kind, quoted } = dryRunFailure(output);
+  // The detail quotes the client's test output, which can carry a credential its assertion message interpolated. Only the lines
+  // it quotes are read again with the controls they were written with: what stands before them in the output hides nothing.
+  const redactor = heldRedactor(heldCredentials(), redactSecretsWithoutQuotedValues);
+  const detail = redactTerminalText(quoted, redactor, {
+    removes: [...NODE_REMOVED, ...REMOVED_BY_LINE],
+    rewrite: (whole) => paths(whole.slice(0, 4_096).replace(BIDI_FORMAT, "")),
+    finish: (_shown, text) => hideDottedPasswdThrough(() => paths(safeNativeDiagnostic(text).replace(BIDI_FORMAT, "")), (shown) => shown, secondRead),
+  });
+  return { failed: true, kind, detail };
+}
+
+/** `quoted` is the lines that name the failure, as the output wrote them. */
+function dryRunFailure(output: string): { kind: DryRunFailureKind; quoted: string } {
   // Stryker colours its log lines, and its INFO line "Starting initial test run" also names the phase: neither is a reason.
   // Only Stryker's own output is evidence: Harvey's mutation child ends its output with an echo of its own verdict, carrying a
   // failure mark, which is neither a test nor an error and must not be read back as one.
-  const text = stripVTControlCharacters(output).split("\n").filter((line) => !/^[✗✖×✘]\s*(?:Stryker's initial dry run failed|M8 mutation tier did not run)/.test(line)).join("\n");
+  // No sequence Node removes holds a line end, so a line of `text` is a line of the output.
+  const written = output.split("\n").filter((line) => !/^[✗✖×✘]\s*(?:Stryker's initial dry run failed|M8 mutation tier did not run)/.test(stripVTControlCharacters(line)));
+  const text = written.map((line) => stripVTControlCharacters(line)).join("\n");
+  const asWritten = (match: RegExpMatchArray | null, groups: readonly number[] = [0]): string | undefined => match === null ? undefined : groups.flatMap((group) => {
+    const [from, to] = match.indices![group] ?? [0, 0];
+    if (to === from) return [];
+    const line = text.slice(0, from).split("\n").length - 1;
+    const start = from - (text.lastIndexOf("\n", from - 1) + 1);
+    const blank = group === 0 ? match[0].length - match[0].trimStart().length : 0;
+    const end = group === 0 ? match[0].trimEnd().length : to - from;
+    const [piece, plain] = [withControls(written[line]!, NODE_REMOVED, start + blank, start + end), text.slice(from + blank, from + end)];
+    return [stripVTControlCharacters(piece) === plain ? piece : plain];
+  }).join(": ");
   // Stryker's own list of failed tests, or of tests that errored, first. GitLab #3312: its command runner names every suite
   // "All tests", so there the first test the suite's own output marks as failed (node:test's spec or TAP line) is named.
-  const failing = (/tests failed in the initial test run:[ \t]*\n[ \t]*All tests[ \t]*\n/.test(text) ? text.match(/^.*(?:✖|\bnot ok \d+ - ).*$/m)?.[0].trim() : undefined)
-    ?? text.match(/tests failed in the initial test run:[ \t]*\n[ \t]*(\S[^\n]*)\n[ \t]*(\S[^\n]*)?/)?.slice(1).filter(Boolean).join(": ")
-    ?? text.match(/tests resulted in an error:[ \t]*\n[ \t]*(\S[^\n]*)/)?.[1]
-    ?? text.match(FAILING_TEST_LINE)?.[0].trim();
-  const configError = text.match(/^(?!.*\bINFO\b).*initial test run.*$/im)?.[0].trim();
+  const failing = (/tests failed in the initial test run:[ \t]*\n[ \t]*All tests[ \t]*\n/.test(text) ? asWritten(text.match(/^.*(?:✖|\bnot ok \d+ - ).*$/dm)) : undefined)
+    ?? asWritten(text.match(/tests failed in the initial test run:[ \t]*\n[ \t]*(\S[^\n]*)\n[ \t]*(\S[^\n]*)?/d), [1, 2])
+    ?? asWritten(text.match(/tests resulted in an error:[ \t]*\n[ \t]*(\S[^\n]*)/d), [1])
+    ?? asWritten(text.match(FAILING_TEST_LINE));
+  const configError = asWritten(text.match(/^(?!.*\bINFO\b).*initial test run.*$/dim));
   const kind: DryRunFailureKind = /failed tests in the initial test run/i.test(text) ? "tests-failed" : /initial test run timed out/i.test(text) ? "timed-out" : "errored";
-  // The detail quotes the client's test output, which can carry a credential its assertion message interpolated.
-  return { failed: true, kind, detail: safeNativeDiagnostic(stripTerminalControls(failing ?? configError ?? "Stryker reported a failed initial test run")).replace(BIDI_FORMAT, "") };
+  return { kind, quoted: failing ?? configError ?? "Stryker reported a failed initial test run" };
 }
 
+// detectTestEnv's sources are files of the project, but for the one label the command gives package.json's scripts.
+export const envSourceLabel = (source: string): string => (source === "package.json (scripts)" ? source : projectPath(source));
+
 const describeEnv = (env: readonly DetectedEnvVar[]): string =>
-  env.length ? env.map((e) => `${e.key}=${e.value} (from ${e.source})`).join(", ") : "no target-declared test env detected; ambient process env only";
+  env.length ? env.map((e) => `${e.key}=${projectText(e.value)} (from ${envSourceLabel(e.source)})`).join(", ") : "no target-declared test env detected; ambient process env only";
 
 export function dryRunFailureFinding(detail: string, env: readonly DetectedEnvVar[]): Finding {
   return {
@@ -1556,7 +1658,7 @@ export function verifyMutationScope(
   }
   const unsupported = mutateGlobs.find((g) => UNSUPPORTED_GLOB.test(g));
   if (unsupported) {
-    return { ...base, configuredGlobs: [...mutateGlobs], verified: false, scoped: false, note: `configured mutate glob "${unsupported}" uses syntax this scope check cannot evaluate — full-scope coverage is unverified` };
+    return { ...base, configuredGlobs: [...mutateGlobs], verified: false, scoped: false, note: `configured mutate glob "${projectText(unsupported, 200)}" uses syntax this scope check cannot evaluate — full-scope coverage is unverified` };
   }
   // .d.ts files carry no executable code, so Stryker configs rarely bother excluding them; leaving
   // them in `expected` would flag honest full runs as scoped.
@@ -1624,7 +1726,7 @@ export function verifyMutationScope(
       files,
       verified: true,
       scoped: true,
-      note: `run covered ${reportFiles.length} file(s) but the configured mutate globs match ${expected.length} — ${missing.length} file(s) were never mutated (e.g. ${missing.slice(0, 3).join(", ")})`,
+      note: `run covered ${reportFiles.length} file(s) but the configured mutate globs match ${expected.length} — ${missing.length} file(s) were never mutated (e.g. ${projectPaths(missing.slice(0, 3)).join(", ")})`,
     };
   }
   return { ...base, configuredGlobs: [...mutateGlobs], configuredFileCount: configured.length, expectedFileCount: expected.length, files, verified: true, scoped: false, note: `run covered all ${expected.length} inventory-included file(s) matched by the configured mutate globs` };
@@ -2036,7 +2138,7 @@ export function survivingMutantFindings(summary: MutationSummary): Finding[] {
         id: `M8-02-${String(++n).padStart(2, "0")}`,
         status: "Open",
         category: "Test quality",
-        title: `Denial/boundary path untested: ${b.file}`,
+        title: `Denial/boundary path untested: ${projectPath(b.file)}`,
         severity: hotspot ? "High" : "Medium",
         confidence: mostlyStatic ? "Review" : "Confirmed",
         taxonomy: "M8 — Denial/boundary path untested",
@@ -2090,13 +2192,13 @@ export function vacuousTestFiles(report: StrykerReport): VacuousTestFile[] {
 export function vacuousTestFindings(report: StrykerReport): Finding[] {
   let n = 0;
   return vacuousTestFiles(report).map((v) => {
-    const names = v.vacuousTests.slice(0, 5).map((t) => t.name).join("; ");
+    const names = v.vacuousTests.slice(0, 5).map((t) => projectText(t.name, 200)).join("; ");
     const more = v.vacuousTests.length > 5 ? `, +${v.vacuousTests.length - 5} more` : "";
     return {
       id: `M8-06-${String(++n).padStart(2, "0")}`,
       status: "Open",
       category: "Test quality",
-      title: `Vacuous test file: executes code, kills zero mutants: ${v.path}`,
+      title: `Vacuous test file: executes code, kills zero mutants: ${projectPath(v.path)}`,
       severity: "Medium",
       confidence: "Confirmed",
       taxonomy: "M8 — Vacuous test (executes code, kills zero mutants)",
@@ -2137,7 +2239,7 @@ export function noCoverageFindings(summary: MutationSummary): Finding[] {
         id: `M8-05-${String(++n).padStart(2, "0")}`,
         status: "Open",
         category: "Test quality",
-        title: `No test coverage at all: ${m.module}`,
+        title: `No test coverage at all: ${projectPath(m.module)}`,
         severity: ratio >= 90 ? "High" : "Medium",
         confidence: "Confirmed",
         taxonomy: "M8 — Module has no mutation test coverage",
@@ -2189,7 +2291,7 @@ export function wideDirectoryDisclosure(directories: readonly { path: string; re
   })[0];
   if (!row) return undefined;
   const listed = [...directories].sort((a, b) => a.path.localeCompare(b.path));
-  const names = `${listed.slice(0, 5).map((directory) => encodedTargetPath(directory.path)).join(", ")}${listed.length > 5 ? `, and ${listed.length - 5} more` : ""}`;
+  const names = `${projectPaths(listed.slice(0, 5).map((directory) => directory.path)).join(", ")}${listed.length > 5 ? `, and ${listed.length - 5} more` : ""}`;
   const note = `Not assessed: ${listed.length} folder${listed.length === 1 ? "" : "s"} wider than the per-directory enumeration bound (${names}) ${listed.length === 1 ? "was" : "were"} left out of the copy, so the source files and tests beneath ${listed.length === 1 ? "it" : "them"} were not examined by mutation testing (M8-WIDE-00).`;
   return { row, note };
 }
@@ -2214,7 +2316,7 @@ export function unreadableDisclosure(inTarget: readonly string[], outside: reado
   const everything = checkUnreadablePaths([...inTarget, ...outside], "M8-UNREAD-00", { evidenceLead: "", impact: M8_UNREAD_IMPACT })[0]!;
   const row: Finding = { ...everything, evidence: [inRow?.evidence, outRow?.evidence].filter(Boolean).join(" "), impact: M8_UNREAD_IMPACT };
   const count = inTarget.length + outside.length;
-  const listed = (paths: readonly string[]): string => `${paths.slice(0, 5).map(encodedTargetPath).join(", ")}${paths.length > 5 ? `, and ${paths.length - 5} more` : ""}`;
+  const listed = (paths: readonly string[]): string => `${projectPaths(paths.slice(0, 5)).join(", ")}${paths.length > 5 ? `, and ${paths.length - 5} more` : ""}`;
   const parts = [
     inTarget.length ? `${listed(inTarget)}` : undefined,
     outside.length ? `beside the target in the same checkout, with paths relative to the workspace root: ${listed(outside)}` : undefined,

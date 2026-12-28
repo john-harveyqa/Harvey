@@ -1332,11 +1332,11 @@ export async function installCorpusDependencyExtras(preparation: DependencyPrepa
       observation.reason = combineReasons(observation.reason, "selected package-manager identity changed after dependency preparation; tool installation rejected");
     }
     preparation.installation!.stages.push(observation);
-    options.onEvent?.(`DEPENDENCY PREP TOOL ${describePreparationStages([observation])}`);
+    options.onEvent?.(`DEPENDENCY PREP TOOL ${describePreparationStages(manager, [observation])}`);
     if (observation.outcome === "failed") {
       preparation.complete = false;
       preparation.status = "incomplete";
-      preparation.reason = combineReasons(preparation.reason, describePreparationStages([observation]))!;
+      preparation.reason = combineReasons(preparation.reason, describePreparationStages(manager, [observation]))!;
       removeInstalledTrees(session.targetDir);
       throw new Error(`tool installation failed: ${preparation.reason}`);
     }
@@ -1410,7 +1410,7 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
   };
   if (operatorInputs) operatorInputs.failure = {
     status: "incomplete", complete: false, cacheable: false, packageManager: manager,
-    packageManagerVersion: version, lockfileDigest: lockDigest, installation, reason: describePreparationStages(stages),
+    packageManagerVersion: version, lockfileDigest: lockDigest, installation, reason: describePreparationStages(manager, stages),
     sourceTreeCacheable: false,
   };
   let identityRejected = false;
@@ -1431,17 +1431,17 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
       if (selected && !matchesSelectedPackageManager(selected, probe?.selected)) {
         identityRejected = true;
         observation.outcome = "failed";
-        observation.reason = combineReasons(observation.reason, `selected package-manager identity changed after version-probe (${probe?.selected?.executable}@${version}); this attempt cannot share its preparation receipt`);
+        observation.reason = combineReasons(observation.reason, `selected package-manager identity changed after version-probe (${manager}@${version}, executable ${probe?.selected?.executable}); this attempt cannot share its preparation receipt`);
       } else if (!observation.selected) identityRejected = true;
     }
     stages.push(observation);
-    options.onEvent?.(`DEPENDENCY PREP ATTEMPT ${describePreparationStages([observation])}`);
+    options.onEvent?.(`DEPENDENCY PREP ATTEMPT ${describePreparationStages(manager, [observation])}`);
     if (observation.outcome === "failed") throw new Error(observation.reason ?? `${stage} install failed`);
   };
-  options.onEvent?.(`DEPENDENCY PREP SETUP ${describePreparationStages(stages)}; ${installation.managerProvisioning.reason}`);
+  options.onEvent?.(`DEPENDENCY PREP SETUP ${describePreparationStages(manager, stages)}; ${installation.managerProvisioning.reason}`);
   const incomplete = (reason: string): DependencyPreparationResult => {
     if (!policy) removeInstalledTrees(options.targetDir);
-    const failure = `${combineReasons(reason, policy ? `operator policy: ${policy.provenance}; original source resolution: ${resolution.status === "not-assessed" ? resolution.detail : resolution.status}` : undefined)}\n${describePreparationStages(stages)}`;
+    const failure = `${combineReasons(reason, policy ? `operator policy: ${policy.provenance}; original source resolution: ${resolution.status === "not-assessed" ? resolution.detail : resolution.status}` : undefined)}\n${describePreparationStages(manager, stages)}`;
     options.onEvent?.(`DEPENDENCY PREP INCOMPLETE ${manager}: ${failure}; M5-knip will preserve its did-not-run/degraded semantics`);
     return {
       status: "incomplete", complete: false, cacheable: false, packageManager: manager,

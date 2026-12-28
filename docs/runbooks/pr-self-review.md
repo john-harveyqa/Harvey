@@ -7,11 +7,12 @@ Run this before opening a GitHub pull request (PR). It does not replace the pipe
 ```bash
 git remote get-url origin              # must name github.com/john-harveyqa/Harvey (CLAUDE.md, "Hosting")
 git fetch origin
-pnpm typecheck:measured && pnpm lint   # the only verify steps that run on this Mac
+pnpm typecheck:measured && pnpm lint
+pnpm prepush                         # the fast push-time checks, also run by the pre-push hook; --full runs every gate
 git diff origin/main...HEAD            # read the whole diff once, against the list below
 ```
 
-No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch to GitHub and read the PR's hosted checks for the pushed head. The hosted `verify` job runs the full step list `CLAUDE.md` gives under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). The chain stops at the first failing step: after fixing a failure, push again and read the steps that were skipped before reporting the gate.
+No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch to GitHub and read the PR's hosted checks for the pushed head. The hosted `verify` job runs the full step list `CLAUDE.md` gives under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). The steps run past a failed one (`tools/verify-steps.mjs`), and the end of the job's log lists each step as passed, FAILED, skipped or not run: fix every FAILED step before pushing again. Only the test step is ever skipped, when the typecheck or lint failed; read it on the next run before reporting the gate.
 
 ## Diff-read checklist
 

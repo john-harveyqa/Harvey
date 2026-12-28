@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RecordedPass } from "./audit-pass-artifact.js";
 import { writeCapacityArtifacts } from "./capacity-artifact.js";
 import { collectCapacityEvidence } from "./capacity-evidence.js";
@@ -168,6 +168,41 @@ describe("every verdict row and not-assessed record has exactly one place in the
     return { document, evidenceSha256, ...capacityEvidenceFindings(document, evidenceSha256, secrets) };
   };
 
+  it("reads each text of the document through redactTerminalText (GitLab #3614)", () => {
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    const body = "Zk4nBy6cQx7vLm2pRt9wAbCd";
+    const reasonOf = (reason: string): string => JSON.stringify(capacityEvidenceFindings({ ...document, notAssessed: document.notAssessed.map((record) => ({ ...record, reason })) }, evidenceSha256, secrets).findings);
+    const planted = reasonOf(`the pool answered word\u0007${["glpat", body].join("-")} and stopped`);
+    expect(planted).toContain("the pool answered ");
+    expect(planted).not.toContain(body);
+    expect(reasonOf("the pool\u0007 answered nothing")).toEqual(reasonOf("the pool answered nothing"));
+  });
+
+  it("converts a document of many rows that hold controls with work proportional to the rows (GitLab #3614)", () => {
+    const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(ACCEPTED);
+    const value = ["Zk4nBy6cQx7v", "Lm2pRt9wAbCd"].join("");
+    const kept = Uint8Array;
+    let bytes = 0;
+    vi.stubGlobal("Uint8Array", new Proxy(kept, { construct: (target, args: unknown[]) => {
+      if (typeof args[0] === "number") bytes += args[0];
+      return Reflect.construct(target, args) as object;
+    } }));
+    const marksOf = (count: number): number => {
+      bytes = 0;
+      const notAssessed = Array.from({ length: count }, (_, i) => ({ ...document.notAssessed[0]!, subject: `pool ${i}`, reason: `row ${i} says password\u001b[31mpassword: "${value}" done` }));
+      const text = JSON.stringify(capacityEvidenceFindings({ ...document, notAssessed }, evidenceSha256, secrets).findings);
+      expect(text).toContain(`row ${count - 1} says`);
+      expect(text).not.toContain(value);
+      return bytes;
+    };
+    try {
+      expect(marksOf(400) / marksOf(100)).toBeLessThan(6);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    marksOf(1_600);
+  });
+
   // GitLab #2127: the route in a verdict subject reaches the title, location, evidence and scope rows. A credential in
   // its path is hidden; an ordinary query stays readable, and every other pair is hidden whole (review 317-R1-1/S1-1,
   // round 1). Made-up values; each row fails with the route reading reverted to the URL reading or to round 1's.
@@ -175,6 +210,12 @@ describe("every verdict row and not-assessed record has exactly one place in the
     ["/reset/MadeUpPathTok0012", "/reset/[REDACTED]", "MadeUpPathTok0012"],
     ["/invite/Zq9inviteCode77/accept", "/invite/[REDACTED]/accept", "Zq9inviteCode77"],
     ["/u:MadeUpUserPass11@x/orders", "/[REDACTED]@x/orders", "MadeUpUserPass11"],
+    ["/u:Pw12@x/orders", "/[REDACTED]x/orders", "u:Pw12@"],
+    // 337-S1-1: a short code with no name is hidden where the address carries it, its mark with it. Built from parts.
+    ["/join?" + ["Ab", "3dE"].join(""), "/join[REDACTED]", ["Ab", "3dE"].join("")],
+    ["/join?page=2&" + ["Qx", "7kP2"].join(""), "/join?page=2[REDACTED]", ["Qx", "7kP2"].join("")],
+    ["/join#" + ["Zt", "4mR"].join(""), "/join[REDACTED]", ["Zt", "4mR"].join("")],
+    ["/join?" + ["739", "164"].join(""), "/join[REDACTED]", ["739", "164"].join("")],
     ["/orders?page=2", "/orders?page=2", undefined],
     ["/orders?sort=asc&q=shoes", "/orders?sort=asc&q=shoes", undefined],
     // The narrowing #2127 asks for: a plain number under a name that names no credential prints.
@@ -521,6 +562,25 @@ describe("a capacity tier that was asked for and measured nothing is recorded wi
     expect(pass.artifact.findings).toHaveLength(6);
     expect(JSON.stringify(pass.artifact)).not.toContain(value);
     expect(pass.artifact.findings![0]!.title).toContain("[REDACTED]");
+  });
+
+  // GitLab#3616: `(https://…?access_token=value)` read the bracket as part of the value, so the bare value printed.
+  it.each([")", "]", "}", ">", ")."])("hides a value whose address has %s set against it", (closing) => {
+    const value = ["made", "up", "Zq7", "bracketed", "value"].join("");
+    const dir = copyOfAccepted((document) => {
+      for (const row of document.verdicts as { subject: string }[]) row.subject = `${row.subject} ${value} (seen at https://example.invalid/orders?access_token=${value}${closing}`;
+    });
+    const pass = capacityPassFromEvidence(dir, "/audited", NOW);
+    expect(pass.measured).toBe(true);
+    expect(JSON.stringify(pass.artifact)).not.toContain(value);
+  });
+
+  // 337-R1-1: a short word in prose read as an address's fragment blanked that digit in every measurement.
+  it.each(["capacity-fixture (ticket #2)", "capacity-fixture ticket #2"])("leaves the measurements as they are when the owner reads %s", (owner) => {
+    const read = (change?: (document: Record<string, unknown>) => unknown) => JSON.stringify(capacityPassFromEvidence(copyOfAccepted(change), "/audited", NOW).artifact.findings);
+    const changed = read((document) => void ((document.contract as { testData: { owner: string } }).testData.owner = owner));
+    expect(changed).toContain("2000 ms");
+    expect(changed.split("[REDACTED]")).toHaveLength(read().split("[REDACTED]").length);
   });
 
   it("refuses evidence already past the freshness window, or dated after it was recorded", () => {

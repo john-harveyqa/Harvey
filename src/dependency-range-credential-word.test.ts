@@ -316,6 +316,9 @@ describe("GitLab#2971: a tab or line break the URL parser deletes never joins a 
       range: `${scheme}://example.com/org/${path}#${fragment}`, clean: `${scheme}://example.com/org/${plain}#${fragment}`, version })))));
   }
 
+  // GitLab#3756: a full commit after the hash mark prints as its prefix, as it does in a source without the character.
+  const commitShortened = (range: string): string => range.replace(/#([0-9a-f]{12})[0-9a-f]{28}$/, "#$1…");
+
   it("reloads a document that stored such a source beside a row naming the same repository, unchanged", () => {
     for (const { range, clean } of plainFragmentRows(randomness(29715))) {
       const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range: clean }]);
@@ -323,11 +326,19 @@ describe("GitLab#2971: a tab or line break the URL parser deletes never joins a 
       // The printer before GitLab#2971 stored the source as it was written.
       const stored = { ...finding!, evidence: `Non-registry: lib@${range}.`, dependencyRangeEvidence: { ...evidence, edges: [{ ...evidence.edges[0]!, range, redacted: false }] } } as Finding;
       const sibling = { ...finding!, id: "SIBLING-01", evidence: `The repository ${clean.split("#")[0]!.replace(/^git\+/, "")} has no release.`, dependencyRangeEvidence: undefined } as Finding;
+      const now = commitShortened(range);
       for (const findings of [[stored, sibling], [sibling, stored]]) {
-        expect(reprintStoredFindings(findings), JSON.stringify(range)).toEqual({ findings, changed: 0, errors: [] });
+        const reprinted = reprintStoredFindings(findings);
+        if (now === range) expect(reprinted, JSON.stringify(range)).toEqual({ findings, changed: 0, errors: [] });
+        else {
+          // GitLab#3756: the stored full commit is reprinted as its prefix, and nothing else of the document changes.
+          expect(reprinted.errors, JSON.stringify(range)).toEqual([]);
+          expect(reprinted.changed, JSON.stringify(range)).toBe(1);
+          expect(JSON.stringify(reprinted.findings)).toBe(JSON.stringify(findings).split(JSON.stringify(range).slice(1, -1)).join(JSON.stringify(now).slice(1, -1)).replace('"redacted":false', '"redacted":true'));
+        }
         const admitted = admitStoredFindings({ ...example, findings });
         expect(admitted.errors, JSON.stringify(range)).toEqual([]);
-        expect(admitted.changed).toBe(0);
+        expect(admitted.changed).toBe(now === range ? 0 : 1);
       }
     }
   });
@@ -454,7 +465,7 @@ describe("GitLab#2971: a tab or line break the URL parser deletes never joins a 
     // The shared redactor rewrites whatever follows the hash mark of an http address, so a plain fragment was read as a credential.
     const next = randomness(29714);
     for (const { range, clean, version } of plainFragmentRows(next)) {
-      expect(redactDependencyRange(range)).toBe(range);
+      expect(redactDependencyRange(range)).toBe(commitShortened(range));
       const printed = lockfileSourceForReport(range);
       expect(printed, JSON.stringify(range)).toBe(lockfileSourceForReport(clean));
       expect(printed, JSON.stringify(range)).toContain(version);
