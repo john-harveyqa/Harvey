@@ -1111,12 +1111,15 @@ function runTruffleHogPasses(target: string, source: "filesystem" | "git", tier:
 }
 
 const CANARY_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+// TruffleHog can leave an unverified value out of its output when it contains a false-positive word, so one missing
+// record says nothing: any value accepted condemns the test, and one clean refusal among them is enough to trust it.
+const CANARY_VALUES_PER_DETECTOR = 3;
 
 interface CredentialTestingCheck {
   /** Detectors whose test accepted a made-up credential. */
   accepted: string[];
   /**
-   * Detectors whose made-up credential got no answer: the test errored (a rate limit, HTTP 429), or TruffleHog did not
+   * Detectors where no made-up credential got an answer: the test errored (a rate limit, HTTP 429), or TruffleHog did not
    * report it back. The scan's own request, seconds later, may be answered, so their answers are discarded too.
    */
   incomplete: string[];
@@ -1124,10 +1127,10 @@ interface CredentialTestingCheck {
 
 // GitLab#3519 (operator ruling 2026-12-25): a proxy between the scanning machine and a provider can attach its own
 // credential to every request, and TruffleHog then calls any string live. So before a run tests what it found, it sends
-// one made-up credential per CANARY_CREDENTIALS detector through the same TruffleHog runner. The values come from the
+// made-up credentials for each CANARY_CREDENTIALS detector through the same TruffleHog runner. The values come from the
 // operating system's random source, live in a private temporary folder for this one child, and are never put in an argv,
-// a finding or a log line. COST: one extra TruffleHog run per agreed scan, and one failed sign-in per detector at its
-// provider (a provider that accepts the value may be asked a follow-up question or two). Nothing is sent when credential
+// a finding or a log line. COST: one extra TruffleHog run per agreed scan, and CANARY_VALUES_PER_DETECTOR failed sign-ins per
+// detector at its provider (a provider that accepts the value may be asked a follow-up question or two). Nothing is sent when credential
 // testing is off.
 function checkCredentialTesting(): CredentialTestingCheck {
   const detectors = Object.keys(CANARY_CREDENTIALS);
@@ -1135,8 +1138,10 @@ function checkCredentialTesting(): CredentialTestingCheck {
   try {
     for (const detector of detectors) {
       const { prefix, length } = CANARY_CREDENTIALS[detector]!;
-      const value = prefix + Array.from({ length }, () => CANARY_ALPHABET[randomInt(CANARY_ALPHABET.length)]).join("");
-      writeFileSync(join(dir, `${detector}.txt`), `${detector.toLowerCase()}_token = ${value}\n`, { mode: 0o600 });
+      for (let n = 1; n <= CANARY_VALUES_PER_DETECTOR; n++) {
+        const value = prefix + Array.from({ length }, () => CANARY_ALPHABET[randomInt(CANARY_ALPHABET.length)]).join("");
+        writeFileSync(join(dir, `${detector}-${n}.txt`), `${detector.toLowerCase()}_token = ${value}\n`, { mode: 0o600 });
+      }
     }
     // Every result, not only verified ones: a made-up credential the tool never reported was not tested.
     const run = runTruffleHogJson(["--no-update", "filesystem", "--results=verified,unverified,unknown", "--json", `--include-detectors=${detectors.join(",")}`, dir]);
@@ -1158,7 +1163,8 @@ export function credentialTestingCheckFinding(check: CredentialTestingCheck, con
   const untrusted = [...check.accepted, ...check.incomplete.filter((name) => discarded.includes(name))];
   if (untrusted.length === 0) return undefined;
   const checked = Object.keys(CANARY_CREDENTIALS);
-  const unchecked = [...new Set(confirmed.filter((name) => !checked.includes(name)))].sort();
+  // Names come from the reviewed list, never from what TruffleHog printed, as in every finding's text (GitLab #1959).
+  const unchecked = TRUFFLEHOG_DETECTOR_LIST.detectorTypes.filter((name) => confirmed.includes(name) && !checked.includes(name));
   const refused = checked.filter((name) => !check.accepted.includes(name) && !check.incomplete.includes(name));
   return {
     id: "SEC-TH-CANARY-00",
@@ -1172,11 +1178,11 @@ export function credentialTestingCheckFinding(check: CredentialTestingCheck, con
     location: "(repo-wide)",
     status: "Open",
     evidence: [
-      `Before testing credentials found in your code, this run sent one made-up credential for each of ${checked.join(" and ")} through the same test, one extra sign-in attempt per service; none of it came from your code.`,
-      ...(accepted ? [`The scanning machine reported the made-up ${accepted} credential as working. That happens when the network between the machine and the service adds its own sign-in to every request, so any string would pass and the answer for ${accepted} says nothing about yours.`] : []),
+      `Before testing credentials found in your code, this run sent ${CANARY_VALUES_PER_DETECTOR} made-up credentials for each of ${checked.join(" and ")} through the same test, up to ${CANARY_VALUES_PER_DETECTOR} extra sign-in attempts per service; none of it came from your code.`,
+      ...(accepted ? [`The scanning machine reported a made-up ${accepted} credential as working. That happens when the network between the machine and the service adds its own sign-in to every request, so any string would pass and the answer for ${accepted} says nothing about yours.`] : []),
       ...(check.incomplete.length ? [`The check did not finish for ${check.incomplete.join(" and ")} (the service may have limited or not answered the request), so whether that test can be trusted here is not known.`] : []),
       discarded.length === 0 ? "No match in your code depended on it." : `${discarded.length} ${discarded.length === 1 ? "match" : "matches"} called working by a test that could not be trusted ${discarded.length === 1 ? "is" : "are"} reported as found, not tested, instead of verified.`,
-      ...(refused.length ? [`The made-up ${refused.join(" and ")} credential was refused, as expected.`] : []),
+      ...(refused.length ? [`For ${refused.join(" and ")}, a made-up credential was refused, as expected.`] : []),
       `Tests for every other service were not checked this way${unchecked.length ? `, including the ones behind the verified ${unchecked.join(", ")} matches in this report` : ""}.`,
     ].join(" "),
     impact: "Which of the affected credentials still work is not known. Treat each one as live until you have rotated it: a disclosed coverage gap, not a finding that they are safe.",
