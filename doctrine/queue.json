@@ -6008,5 +6008,37 @@
     "approvedAt": "2026-12-28",
     "appliedAt": "2026-12-28",
     "appliedHash": "e27fefb99036c17e5e3b0dd8de54f1232985de9175cde6dfabc2c875344fabce"
+  },
+  {
+    "id": "DD-0379",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "cannot run here: it reads the issue through a request path the session's proxy rejects (GitLab #3463)",
+    "recommended": "exits 2 here (MEASURED 2026-12-28): it reads the issue through a request path the session's proxy rejects with HTTP 403 (GitLab #3463)",
+    "claim": "The close-check sentence states an impossibility without its measurement (recorded-reasons ratchet)",
+    "provenance": "MEASURED 2026-12-28 - validate-acceptance.ts --forge gitlab --closed-issue 2942 exited 2 in a cloud session on glab api ../graphql HTTP 403",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-28",
+    "status": "applied",
+    "approvedWording": "exits 2 here (MEASURED 2026-12-28): it reads the issue through a request path the session's proxy rejects with HTTP 403 (GitLab #3463)",
+    "approvedBy": "Marcus",
+    "approvedAt": "2026-12-28",
+    "appliedAt": "2026-12-28",
+    "appliedHash": "456e74d31cd08b6f1c6358857128008aeb33953013fcc5d2c0f5a3f50d3253ab"
+  },
+  {
+    "id": "DD-0380",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "The check cannot download GitHub's copy of main's manifest here.",
+    "recommended": "The check's download of GitHub's copy of main's manifest is refused here (MEASURED 2026-12-28: the download host is not on the cloud environment's allowed list).",
+    "claim": "The reader-report sentence states an impossibility without its measurement (recorded-reasons ratchet)",
+    "provenance": "MEASURED 2026-12-28 - reader-report.ts exited 2 in a cloud session; the manifest download is redirected to a host the environment's network policy refuses",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-28",
+    "status": "applied",
+    "approvedWording": "The check's download of GitHub's copy of main's manifest is refused here (MEASURED 2026-12-28: the download host is not on the cloud environment's allowed list).",
+    "approvedBy": "Marcus",
+    "approvedAt": "2026-12-28",
+    "appliedAt": "2026-12-28",
+    "appliedHash": "6d91843bbc0208a05dbf89871367b018d430e1ac72419df815e25608df811f51"
   }
 ]
