@@ -37,7 +37,7 @@ import type { Finding } from "./findings.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import type { SourceInput } from "./detectors/common.js";
 import { FRAMEWORK_LABELS, type TargetFramework, type WorkspaceFramework } from "./scan/framework-detect.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { listedName } from "./withheld-names.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
@@ -880,7 +880,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   // before, a free scan graded the rest of the tree and the report never named the file it skipped.
   if (input.unreadablePaths && input.unreadablePaths.length > 0) {
     const paths = input.unreadablePaths;
-    const shown = paths.slice(0, 5).map(encodedTargetPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+    const shown = paths.slice(0, 5).map(listedName).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
     const note = ` Not read by this row: ${paths.length} path(s) the audit could not read (${shown}); M1-UNREAD-00 names each, and an absence of findings in them is not assessed.`;
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += note;
   }
@@ -892,7 +892,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   ];
   for (const [paths, sentence] of withheld) {
     if (!paths || paths.length === 0) continue;
-    const shown = paths.slice(0, 5).map(encodedTargetPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+    const shown = paths.slice(0, 5).map(listedName).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += sentence(paths.length, shown);
   }
 

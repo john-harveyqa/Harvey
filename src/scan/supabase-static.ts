@@ -36,6 +36,7 @@ import type { AdmittedFiles, LeftOutEntries } from "./mechanical-context.js";
 import { countLeftOut, LEFT_OUT_ROWS } from "./path-identity-coverage.js";
 import { blankBlockComments, squeezeBlanks } from "./sql-linear.js";
 import { bypassRlsRoles, executeGrantLookup, quoteIdentifier, storageBucketInserts } from "./supabase-sql-statements.js";
+import { withheldName } from "../withheld-names.js";
 
 // What the SQL checks read: a directory they list themselves (a direct caller with no scan context),
 // or a mechanical scan context's admitted files (GitLab #2116).
@@ -1401,10 +1402,10 @@ export function checkUnreadSqlSurfaces(target: SqlTarget): Finding[] {
   }
   const supported = [...(byPlacement.get("supabase-migration") ?? []), ...(byPlacement.get("schema-snapshot") ?? [])];
   const policyParse = parseLivePolicies(supported.map((file) => ({ file, sql: readSql(file) })));
-  const failures = policyParse.unparsed.map((row) => `${row.file}:${row.line} (${row.reason})`);
+  const failures = policyParse.unparsed.map((row) => `${withheldName(row.file)}:${row.line} (${row.reason})`);
 
   const NAMED = 8;
-  const shown = unread.slice(0, NAMED).join(", ");
+  const shown = unread.slice(0, NAMED).map((file) => withheldName(file)).join(", ");
   const rest = unread.length > NAMED ? `, and ${unread.length - NAMED} more` : "";
   return [
     {

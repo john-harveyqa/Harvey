@@ -14,7 +14,7 @@ import { createAuditReplayBinding } from "./audit-replay.js";
 import { redactHeldKeepingNames } from "./audit-runners.js";
 import { discoverMigrationDirs } from "./dynamic-validate.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
-import { resolvesInsideTarget, targetRelativeName } from "./pentest/target-links.js";
+import { resolvesInsideTarget, checkedTargetName } from "./pentest/target-links.js";
 import { reviewSourceEncryptionBoundaries } from "./pii-protection-review-catalog.js";
 import { buildResidualScopeInventory } from "./residual-scope.js";
 import { ignoreFilesAboveTarget } from "./scan/ignore-above-target.js";
@@ -119,7 +119,7 @@ describe("a containment check judges a path by its real path (GitLab #3378)", ()
     mkdirSync(spelled);
     const alias = join(spelled, "tree");
     spawnSync("/bin/ln", ["-s", target, alias]);
-    expect(targetRelativeName(alias, join(target, "linked", "f.ts"))).toBe("(a path outside the audited tree, not named)");
+    expect(checkedTargetName(alias, join(target, "linked", "f.ts"))).toBe("(a path outside the audited tree, not named)");
   });
 
   it("lists the project's own journeys beside a link that leads outside", () => {

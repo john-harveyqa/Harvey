@@ -69,13 +69,14 @@ import { COMPOSE_CATEGORY } from "../scan/compose-config.js";
 import { buildSbom } from "../sbom.js";
 import { buildHealthScorecard, type HealthDimension, type HealthScorecard, type PiiTableBand, type ScorecardInput } from "../health-scorecard.js";
 import { comparedFilesByFormat, duplicationSummary, jscpdToFindings } from "../quality-scan.js";
-import { productSourceInventoryForTarget } from "../source-inventory.js";
+import { gapLines, productSourceInventoryForTarget } from "../source-inventory.js";
 import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
 import { buildQuickScanReport, selectGradedFindings, selectScorecardM5Rows, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
 import { toSarif } from "../sarif.js";
 import { loadValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import type { Finding } from "../findings.js";
 import type { DependencyAdvisoryRollup } from "../quick-scan-dependency-rollup.js";
+import { withheldName } from "../withheld-names.js";
 
 // What a quick-scan SARIF export does and does not cover. Stated in the export itself because a
 // SARIF file outlives the terminal session that produced it: an importer who sees only results has
@@ -862,7 +863,7 @@ async function main(): Promise<void> {
     ? size.excludedFiles > 0
       ? `All ${size.excludedFiles} discovered JS/TS source file(s) were excluded from product input by configuration-derived boundaries: ${
         (configuredExclusions.length ? configuredExclusions : sourceInventory.excludedDirectories)
-          .map((entry) => `${entry.path} (${entry.reason})`)
+          .map((entry) => `${withheldName(entry.path)} (${entry.reason})`)
           .join("; ")
       }. No JS/TS product source was inspected.`
       : "No JS/TS product source was available for this scan. The product-source inventory admitted zero application files in the selected target. Supply authored JS/TS source, or correct the target and configured source boundaries, then rerun."
@@ -885,9 +886,7 @@ async function main(): Promise<void> {
     gap.kind !== "source-alias" || isConfigurationInput(gap.path) || isJscpdRuleFile(gap.path);
   const duplicationGaps = sourceInventory.unresolvedConfigurations.filter(stopsDuplication);
   const inventoryGap = duplicationGaps.length > 0
-    ? duplicationGaps
-      .map((gap) => `${gap.path}: ${gap.reason}`)
-      .join("; ")
+    ? gapLines(duplicationGaps).join("; ")
     : undefined;
 
   // #1305 — the per-dimension health scorecard. Deliberately built from its OWN detector runs rather

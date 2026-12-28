@@ -19,6 +19,7 @@ import { dirname, relative, resolve } from "node:path";
 import { recordedFor } from "./audit-pass-artifact.js";
 import type { Finding } from "./findings.js";
 import { readFileInside } from "./fs-walk.js";
+import { withheldPath } from "./scan/evidence-label.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 // The brief's M6 section only — the file also carries M5/M8 sections that would dilute the pass.
@@ -155,7 +156,7 @@ export function parseUnreadableSidecar(value: unknown): PacketOmissions | undefi
 // permission was refused): this one says what the file is and that it was not opened, and gives no permission advice.
 export function notRegularFileFinding(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
-  const shown = [...paths].sort().slice(0, 10).map(encodedTargetPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = [...paths].sort().slice(0, 10).map(withheldPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-UNREAD-01",
     // A named pipe, device or link to one holds no reviewable source and the audit never opens it by design: left out of the packet, listed (GitLab #3046).
@@ -182,7 +183,7 @@ export function notRegularFileFinding(paths: readonly string[]): Finding[] {
 export function outsideTargetLinkFinding(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
   const many = paths.length !== 1;
-  const shown = [...paths].sort().slice(0, 10).map(encodedTargetPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = [...paths].sort().slice(0, 10).map(withheldPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-ALIAS-00",
     // A link whose real path leaves the target points outside the audited tree, which the audit never follows: scope left out, listed (GitLab #3046).
@@ -209,7 +210,7 @@ export function outsideTargetLinkFinding(paths: readonly string[]): Finding[] {
 export function unresolvedLinkFinding(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
   const many = paths.length !== 1;
-  const shown = [...paths].sort().slice(0, 10).map(encodedTargetPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = [...paths].sort().slice(0, 10).map(withheldPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-ALIAS-01",
     title: many ? `${paths.length} symbolic links that could not be resolved not assessed` : "1 symbolic link that could not be resolved not assessed",

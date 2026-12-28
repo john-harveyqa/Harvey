@@ -15,7 +15,13 @@
 import type { Finding } from "../findings.js";
 import { SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import type { ContextAlias, LeftOutEntries } from "./mechanical-context.js";
+import { redactorChanges } from "../withheld-names.js";
+import { withheldPath } from "./evidence-label.js";
 import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
+
+// GitLab #3532: a path that reads as a credential is withheld whole. An ordinary one is written here, not in the shared step,
+// so the source-text walk (src/evidence-source-text.test.ts) still follows it.
+const shown = (path: string): string => (redactorChanges(path) ? withheldPath(path) : encodedTargetPath(path));
 
 const SHOWN = 10;
 
@@ -48,7 +54,7 @@ export function leftOutCountNote(unread: number): string {
 export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN)
-    .map((path) => `${encodedTargetPath(path)} (${targetPathIdentityProblem(path) ?? "refused"})`)
+    .map((path) => `${shown(path)} (${targetPathIdentityProblem(path) ?? "refused"})`)
     .join("; ");
   const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
   return [{
@@ -81,7 +87,8 @@ export function checkUnassessedAliases(aliases: readonly ContextAlias[], id = "M
   if (aliases.length === 0) return [];
   const listed = [...aliases].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
     // The inventory's reason quotes the name raw; a control character in it would reach the client text, so it is spelled encoded too.
-    .map((alias) => `${encodedTargetPath(alias.path)} (${alias.reason.replaceAll(alias.path, encodedTargetPath(alias.path))})`)
+    .map((alias) => ({ reason: alias.reason, path: alias.path, name: shown(alias.path) }))
+    .map(({ reason, path, name }) => `${name} (${reason.replaceAll(path, name)})`)
     .join("; ");
   const more = aliases.length > SHOWN ? `; and ${aliases.length - SHOWN} more` : "";
   // GitLab #2129: a FIFO or device is not a link, so a row that holds one names it instead of calling it a symbolic link.
@@ -144,7 +151,7 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN).map((path) => {
     const consequence = unreadableConsequence(path);
-    return consequence ? `${encodedTargetPath(path)} (${consequence})` : encodedTargetPath(path);
+    return consequence ? `${shown(path)} (${consequence})` : shown(path);
   }).join("; ");
   const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
   const directories = paths.some((path) => path.endsWith("/"));
@@ -186,7 +193,7 @@ export const OVERSIZE_SETTINGS_WORDS = {
 export function checkWideDirectories(directories: readonly { path: string; reason: string }[], id = "M1-WIDE-00", words?: { impact: string }): Finding[] {
   if (directories.length === 0) return [];
   const listed = [...directories].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
-    .map((directory) => `${encodedTargetPath(directory.path)} (${directory.reason})`)
+    .map((directory) => `${shown(directory.path)} (${directory.reason})`)
     .join("; ");
   const more = directories.length > SHOWN ? `; and ${directories.length - SHOWN} more` : "";
   return [{

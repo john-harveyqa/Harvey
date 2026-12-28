@@ -57,6 +57,7 @@ import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../src/client-child-env.js";
 import { readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe, WalkedFolders } from "../src/fs-walk.js";
 import { encodedTargetPath } from "../src/scan/target-path-identity.js";
+import { listedName } from "../src/withheld-names.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
 import { loadProtectionCatalog, protectionScopeClass, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
@@ -1339,8 +1340,9 @@ async function columnsFromPrismaSchema(schemaPath) {
 // client's file name cannot hold a line break, a control character or a token a reader would parse, a folder with a
 // trailing `/`, on stdout as `Not assessed: ...` and one `M10-SCHEMA-REFUSED: <name>` stderr line each. The rule is
 // readFileInside's (src/fs-walk.ts); GitLab #2921 unifies the copies of the inside-the-target predicate.
-const refusedLinks = new Set();
-const refusedSpecial = new Set();
+// Name by path as written: two withheld names read alike and stay two refusals (GitLab #3532).
+const refusedLinks = new Map();
+const refusedSpecial = new Map();
 
 function containmentRoot(own) {
   const given = flagPath("--root");
@@ -1361,7 +1363,7 @@ function refuse(root, path, folder = false, kind = "outside") {
   const rel = relative(resolve(root), resolve(path));
   const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
   const shown = (outside ? basename(path) : rel.split(sep).join("/")) + (folder ? "/" : "");
-  (kind === "outside" ? refusedLinks : refusedSpecial).add(encodedTargetPath(shown));
+  (kind === "outside" ? refusedLinks : refusedSpecial).set(shown, listedName(shown));
 }
 
 const refusalKind = (error) => (/regular file/.test(error.message) ? "not-regular" : "outside");
@@ -1452,7 +1454,7 @@ async function classifyFromSchema() {
   const unknownType = results.flatMap((r) => r.unknownType);
   const all = [...columns, ...unknownType];
   if (refusedLinks.size || refusedSpecial.size) {
-    const named = [...[...refusedLinks].map((name) => [name, "outside"]), ...[...refusedSpecial].map((name) => [name, "not-regular"])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const named = [...[...refusedLinks.values()].map((name) => [name, "outside"]), ...[...refusedSpecial.values()].map((name) => [name, "not-regular"])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const of = (kind) => named.filter(([, k]) => k === kind).map(([name]) => name);
     if (of("outside").length) console.log(`Not assessed: ${of("outside").length} schema path(s) not read, because their real path leaves the audited tree: ${of("outside").join("; ")}.`);
     if (of("not-regular").length) console.log(`Not assessed: ${of("not-regular").length} schema path(s) not opened, because they are not regular files (a FIFO, a socket or a device): ${of("not-regular").join("; ")}.`);

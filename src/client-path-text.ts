@@ -14,7 +14,8 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getSystemErrorMessage } from "node:util";
 import { RefusedTargetFileError } from "./fs-walk.js";
-import { redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
+import { withheldName } from "./withheld-names.js";
 
 /** Harvey's own words, with each path held as a value. It is the same for every report, so causes are compared on it. */
 export type ClientText = readonly (string | { readonly absolutePath: string })[];
@@ -32,6 +33,8 @@ export interface ReportFrame {
   readonly views: readonly FrameView[];
   readonly ancestorNames: ReadonlySet<string>;
   readonly operatorDirectories: readonly string[];
+  /** The environment's credential values, read once per frame: a report can name many paths (334-S1-3). */
+  readonly held: readonly string[];
 }
 
 const OUTSIDE = "<outside the scanned target>";
@@ -82,6 +85,7 @@ export function reportFrame(scope: string, boundary = scope): ReportFrame {
     views,
     ancestorNames: new Set(namedDirectories.flatMap((dir) => dir.split(sep).filter(Boolean))),
     operatorDirectories: [...operatorDirectories],
+    held: environmentCredentialValues(process.env),
   };
 }
 
@@ -100,9 +104,10 @@ function pathLabel(path: string, frame: ReportFrame): string {
     const label = relative(view.scope, absolute) || ".";
     if (best === undefined || climbs(label) < climbs(best)) best = label;
   }
-  if (best !== undefined) return best.split(sep).join("/");
+  // GitLab #3532: a path of the client's tree that reads as a credential is not printed.
+  if (best !== undefined) return withheldName(best.split(sep).join("/"), frame);
   const name = basename(absolute);
-  return name && !frame.ancestorNames.has(name) ? `${OUTSIDE}/${name}` : OUTSIDE;
+  return name && !frame.ancestorNames.has(name) ? `${OUTSIDE}/${withheldName(name, frame)}` : OUTSIDE;
 }
 
 // A `/` that starts a path component at the start of the text or after anything a relative path would not put before

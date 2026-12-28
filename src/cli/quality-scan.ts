@@ -38,7 +38,8 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { renderClientText, reportFrame } from "../client-path-text.js";
-import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
+import { withheldName } from "../withheld-names.js";
+import { gapLines, literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
@@ -1175,8 +1176,7 @@ const jscpdReports: JscpdReport[] = [];
 const jscpdGaps: ScanGap[] = [];
 const knipReports: KnipReport[] = [];
 const knipGaps: ScanGap[] = knipWorkspaceDiscoveryFailures.map((reason) => ({ scope: "(repo root)", reason }));
-for (const gap of sourceInventory.unresolvedConfigurations) {
-  const reason = `${gap.path}: ${gap.reason}`;
+for (const reason of gapLines(sourceInventory.unresolvedConfigurations)) {
   jscpdGaps.push({ scope: "(whole repo product inventory)", reason });
 }
 const knipUncertainScopes: ScanGap[] = [];
@@ -1297,9 +1297,8 @@ for (const run of knipRuns) {
   // !367 367-S2-1: a run from a graph root above the target reads that repository's inventory; a gap elsewhere in it is
   // counted, not named, because its path and reason belong to folders outside the audit target.
   const elsewhere = run.stripPrefix ? runInventory.unresolvedConfigurations.filter((gap) => !`${gap.path}/`.startsWith(run.stripPrefix!)) : [];
-  for (const gap of runInventory.unresolvedConfigurations) {
-    if (elsewhere.includes(gap)) continue;
-    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${gap.path}: ${gap.reason}` });
+  for (const reason of gapLines(runInventory.unresolvedConfigurations.filter((gap) => !elsewhere.includes(gap)))) {
+    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason });
   }
   if (elsewhere.length > 0) {
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${elsewhere.length} source configuration(s) elsewhere in the repository knip runs from could not be resolved, so the dead-code result for this target may be incomplete` });
@@ -1472,7 +1471,7 @@ for (const path of observedProductSources) {
   if (paths) paths.push(path);
   else sourcePathsByScope.set(label, [path]);
   // Knip skips a file it may not read, so its scope is not complete for the population this receipt counts.
-  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit could not read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
+  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${withheldName(path)}: the audit could not read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
 }
 for (const [dir, reason] of excludedWorkspaceReasons) {
   const paths = sourcePathsByScope.get(dir) ?? [];
@@ -1490,7 +1489,7 @@ const zeroSourceDisposition = eligibleFileCount === 0 ? {
   status: "not-assessed" as const,
   reason: [
     "quality-scan read no eligible JavaScript/TypeScript product sources; its source passes were not assessed.",
-    ...sourceInventory.unresolvedConfigurations.map((gap) => `${gap.path}: ${gap.reason}`),
+    ...gapLines(sourceInventory.unresolvedConfigurations),
   ].join(" "),
   provenance: "MEASURED: quality-scan completed its in-process product-source walk with 0 admitted files after applying the target source inventory.",
   falsifier: "Rerun quality-scan --scope-out after adding an admitted product source or repairing the disclosed source boundary; a nonempty observed path digest invalidates this zero-source disposition.",

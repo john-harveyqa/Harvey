@@ -9,6 +9,7 @@
 // chains into one string.
 import ts from "typescript";
 import { redactSecrets } from "../secret-redact.js";
+import { listedName } from "../withheld-names.js";
 
 export const EVIDENCE_PLACEHOLDER = "[…]";
 
@@ -143,4 +144,10 @@ export function accessChainLabel(node: ts.Expression): string[] | undefined {
       return undefined;
     }
   }
+}
+
+// GitLab #3532: the shared step for a path a coverage row lists: percent-encoded, or withheld whole when any of it reads as
+// a credential.
+export function withheldPath(path: string): string {
+  return listedName(path);
 }

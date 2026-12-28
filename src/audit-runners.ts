@@ -43,7 +43,6 @@ import { detectOrm, mayHoldSupabase, ORM_LABELS, type TargetOrm } from "./scan/f
 import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar, unresolvedLinkFinding, type PacketOmissions } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
@@ -55,6 +54,7 @@ import { heldRedactor, redactTerminalText, type TerminalRedactor } from "./termi
 import { childOutputExcerpt, childOutputText, joinedExcerpt, relativizeRunPaths } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
 import { environmentCredentialValues, heldCredentials, hideQuotedValuesJoined, hideQuotedValuesThrough, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames, withMainRedaction } from "./secret-redact.js";
+import { CREDENTIAL_SHAPED_NAME, isWithheld, listedName } from "./withheld-names.js";
 
 // The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
 // excerpts here; run-audit and its tests set them through this module, as before, and run-audit names them to its
@@ -771,9 +771,13 @@ const m10DataMapSources = (ctx: ExcerptContext, stderr: string): string[] =>
 // `M10-SCHEMA-REFUSED: <name>[ not-regular]` stderr line each (the tool percent-encodes the name). Only whole lines the tool writes are
 // read, so no client text can add one.
 type M10Refusal = { name: string; kind: "outside" | "not-regular" };
+const M10_REFUSED_LINE = new RegExp(`^M10-SCHEMA-REFUSED: (\\S+|${CREDENTIAL_SHAPED_NAME.replace(/[()]/g, "\\$&")}/?)(?: (not-regular))?$`, "gm");
 const m10RefusedPaths = (stderr: string): M10Refusal[] => {
   const seen = new Map<string, M10Refusal>();
-  for (const match of stderr.matchAll(/^M10-SCHEMA-REFUSED: (\S+)(?: (not-regular))?$/gm)) seen.set(match[1]!, { name: match[1]!, kind: match[2] ? "not-regular" : "outside" });
+  // A withheld name stands for any number of paths, so each of its lines counts (GitLab #3532); a line per path is the tool's.
+  for (const { 0: line, 1: name = "", 2: special, index } of stderr.matchAll(M10_REFUSED_LINE)) {
+    seen.set(isWithheld(name) ? `${line}\0${index}` : name, { name, kind: special ? "not-regular" : "outside" });
+  }
   return [...seen.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 };
 
@@ -1981,7 +1985,7 @@ const handrolledFindings = (findings: Finding[]): Finding[] => findings.filter((
 // (#350), not its exit code, so an empty/non-source target still reads requires-live-run honestly.
 const M6_PATHS_NAMED = 10;
 // The M6 reason sentences name as many paths as their coverage rows do (GitLab #2942).
-const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().slice(0, M6_PATHS_NAMED).map(encodedTargetPath).join(", ")}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
+const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().slice(0, M6_PATHS_NAMED).map(listedName).join(", ")}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
 
 // The M6 module reason for the folders and files simplify-scan left out of the packet, worded as the packet note and the
 // M6-UNREAD-00 row word them: folders are listed and have files beneath them, a file is read and has nothing beneath it.
