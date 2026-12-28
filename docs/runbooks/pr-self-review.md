@@ -31,6 +31,18 @@ No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch t
 - [ ] Comments say why, not what; no single-call helpers, rethrow-only try/catch, or TODOs without an issue.
 - [ ] The PR's Risk and How to revert sections (`.github/pull_request_template.md`) are filled in.
 
+## Bringing a reviewed branch up to date: merge `main`, do not rebase
+
+Once a branch has a review verdict, bring it up to date by merging `main` into it (`git merge origin/main`, a merge commit on the branch, pushed without force). Do not rebase it. A rebase voids every verdict and the operator's sign-off unless `git range-diff` pairs every commit as identical, which a conflict never allows; a merge of `main` keeps them when nobody chose anything in it (GitLab #3495, `src/review-policy-merge.ts`).
+
+The gate carries the verdicts across the merge only when all three hold:
+
+- Each new commit on the branch is a merge of two parents whose second parent is a commit `main` itself pointed at. Any other commit after the reviewed head ends the carry.
+- Git's own merge of the two parents gives the merge commit's tree in every path except `src/secret-spawn-policy.json`. A conflict resolved by hand in any other file ends the carry: say so in the handoff and ask for a review of the resolution.
+- `src/secret-spawn-policy.json` is `main`'s file, in `main`'s order, differing only in rows the branch had already changed, with the fingerprints the guard prints. Resolve it as "Rebasing over the spawn policy" below describes.
+
+Rebase only a branch that has no verdict yet, or when the operator asks for it. Either way, report which you did and whether the gate carried the verdicts.
+
 ## Rebasing over the spawn policy
 
 `src/secret-spawn-policy.json` is AUDITED, not generated. Taking either side of a rebase conflict in it is wrong in both directions: `--theirs` reinstates stale fingerprints for files the branch never touched, and `--ours` drops real re-stamps.
