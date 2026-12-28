@@ -423,10 +423,10 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const dependencyRollups = rollUpDependencyAdvisories(nonGrading.filter(isDependencyAdvisoryRow), findings, (f) => toDiagnosis(f, unlocked));
   const indicators = selectIndicators(findings);
   const handrolled = rollupHandrolled(findings);
-  // GitLab#3470 (operator decision 2026-12-28): a gitleaks row on the line of a listed untested match is that credential
-  // again. Neither row carries the value, so a different value on that line is left out of the count too.
-  const untestedLines = new Set([...graded, ...nonGrading].filter((f) => f.id.startsWith("SEC-TH-UNTESTED-")).map((f) => f.location));
-  const repeated = findings.filter((f) => f.id.startsWith("SEC-GL-") && untestedLines.has(f.location));
+  // GitLab#3470 (operator decision 2026-12-28): a second tool's row for a credential the report already lists is shown
+  // elsewhere. The secret scan marks it where it holds both values (repeatsFinding); an unmarked row is counted.
+  const listedIds = new Set([...graded, ...nonGrading].map((f) => f.id));
+  const repeated = findings.filter((f) => f.repeatsFinding !== undefined && listedIds.has(f.repeatsFinding));
   const shownElsewhere = new Set([...indicators, ...selectHandrolledIndicators(findings), ...unconfirmed, ...selectScorecardM5Rows(findings), ...repeated]);
   const { grade, score } = computeGrade(graded);
   const m1AssessmentGap = opts.m1AssessmentGap || (opts.m1SourcePopulation?.productJsTs.files === 0
