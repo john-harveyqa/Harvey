@@ -1111,7 +1111,7 @@ function runTruffleHogPasses(target: string, source: "filesystem" | "git", tier:
 }
 
 const CANARY_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-// TruffleHog can leave an unverified value out of its output when it contains a false-positive word, so one missing
+// TruffleHog can leave a value it did not confirm out of its output when it contains a false-positive word, so one missing
 // record says nothing: any value accepted condemns the test, and one clean refusal among them is enough to trust it.
 const CANARY_VALUES_PER_DETECTOR = 3;
 
