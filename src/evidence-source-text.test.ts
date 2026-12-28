@@ -1112,6 +1112,27 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     expect(listedKeys.has(plantedRow), "the planted read is not a listed row").toBe(false);
   });
 
+  // GitLab #3845: src/definer-review.ts is outside the producer directories, and the walk loses a migration's function
+  // body in parseDefinerFunctions (KNOWN LIMITS: a first-party parser's result), so the review's quote of the body gave
+  // no row. Its evidence now ends at the shared step. Read as a producer here, beside a planted caller that hands it a
+  // file's text as the body, it must give no row, and must give the row once the step is taken out.
+  it("ends the definer review's quote of a function body at the shared step (GitLab #3845)", () => {
+    const file = join(ROOT, "src", "definer-review.ts");
+    const text = ts.sys.readFile(file);
+    if (text === undefined) throw new Error(`${file} was not read`);
+    const converted = "redactedSqlText(fn.body.trim())";
+    expect(text.split(converted), "the evidence quotes the body through the shared step, once").toHaveLength(2);
+    const caller = join(PLANT_DIRECTORY, "definer-body-caller.ts");
+    const planted = `import { readFileSync } from "node:fs";\nimport { definerReviewFindings } from "../../definer-review.js";\nexport const found = definerReviewFindings([{ schema: "public", name: "f", argNames: [], exposedTo: [], body: readFileSync("m.sql", "utf8") }]);\n`;
+    const rowsWith = (source: string): string[] => {
+      const analysis = analyse([file, caller], new Map([[file, source], [caller, planted]]));
+      analysis.visit([file]);
+      return [...analysis.rows().values()].flat();
+    };
+    expect(rowsWith(text)).toEqual([]);
+    expect(rowsWith(text.replace(converted, "fn.body.trim()")), "the body put back raw is a row").toEqual(["src/definer-review.ts#definerReviewFindings <- (module): file.read: readFileSync(\"m.sql\", \"utf8\")"]);
+  });
+
   it("gives every listed row a reason that is used", () => {
     const used = new Set(Object.values(NOT_YET_CONVERTED).flatMap((listedRows) => listedRows.map(([, reason]) => reason)));
     expect([...used].sort()).toEqual(Object.keys(REASONS).sort());
