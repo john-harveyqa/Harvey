@@ -9,8 +9,9 @@ import type * as TS from "typescript";
 import { errorCause, foreignText, renderClientText, reportFrame, type ClientText, type ReportFrame } from "./client-path-text.js";
 import { isUnreadablePathError, readBytesInside, readEntriesSafe, readFileInside, readRegularFileBytes, readRegularFileText, realPathUnanswered, RefusedTargetFileError } from "./fs-walk.js";
 import { isStackOverflow, jsonNestingReason } from "./json-nesting.js";
-import { withheldName } from "./withheld-names.js";
 import { lineRest } from "./line-rest.js";
+import { environmentCredentialValues } from "./secret-redact.js";
+import { withheldName } from "./withheld-names.js";
 import { discoverWorkspaceInventory } from "./workspaces.js";
 
 // GitLab #1408: the compiler is loaded on first use, not at import. Only a target's TypeScript or
@@ -33,10 +34,15 @@ export interface SourceExclusion {
 export interface SourceInventoryGap {
   /** `unreadable`: a directory the audit was not permitted to list, its path ending in `/` (GitLab #2152). */
   kind?: "source-alias" | "unreadable";
+  /** The raw path, for matching and reading. Client text names a gap through gapLines, never through this. */
   path: string;
   reason: string;
-  /** How client text names `path`, set only when a name in it reads as a credential (GitLab #3532). */
-  label?: string;
+}
+
+/** Each gap as client text states it, its path withheld when it reads as a credential (GitLab #3532, 334-S1-1). */
+export function gapLines(gaps: readonly SourceInventoryGap[]): string[] {
+  const held = environmentCredentialValues(process.env);
+  return gaps.map((gap) => `${withheldName(gap.path, { held })}: ${gap.reason}`);
 }
 
 // A gap as the inventory holds it: the reason's paths are still values, so one cause is one RawGap whichever
@@ -912,6 +918,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const exclusions: Record<string, string> = {};
   const exactFiles: Record<string, string> = {};
   const gaps: RawGap[] = [];
+  const held = environmentCredentialValues(process.env);
   // A path this function computed goes into a gap's cause as a path value, not as words: client text is searched for
   // the operator's folders and a path value is not, so a client folder that repeats those names still prints (GitLab
   // !359 359-R1-1).
@@ -986,7 +993,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
         const [lead, rest] = outside
           ? ["Source alias ", " resolves outside the selected source tree; its external population is not assessed"]
           : ["Source directory alias ", " forms a cycle; its recursive population is not assessed"];
-        sourceAliases.push({ path: rel, directory: entry.isDirectory, reason: `${lead}${withheldName(root, rel)}${rest}`, cause: [lead, at(rel), rest] });
+        sourceAliases.push({ path: rel, directory: entry.isDirectory, reason: `${lead}${withheldName(rel, { held })}${rest}`, cause: [lead, at(rel), rest] });
         continue;
       }
       if (identity && lstatSync(entry.path).isSymbolicLink()) internalAliases.push({
@@ -1311,11 +1318,7 @@ function inventoryFrom(
 ): ProductSourceInventory {
   // Each reason is written here, once, for the directory this inventory is about: the directory its gap paths are
   // relative to (GitLab !335 335-R3-1). Two causes that read the same to a client are one line.
-  const scope = frame.views[0]!.scope;
-  const written = gaps.map((gap): SourceInventoryGap => {
-    const label = withheldName(scope, gap.path);
-    return { ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame), ...(label === gap.path ? {} : { label }) };
-  });
+  const written = gaps.map((gap): SourceInventoryGap => ({ ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame) }));
   const unresolvedConfigurations = [...new Map(written.map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
     .sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason));
   type IndexedExclusion = { entry: SourceExclusion; order: number };

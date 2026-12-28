@@ -1,20 +1,20 @@
-// GitLab #3515, #3532: a client's own file or folder name that reads as a credential is not printed in client text. The
-// folder it sits in is kept, and two such names in one folder are numbered, so two files never read as one.
+// GitLab #3515, #3532: a client's own file or folder name that reads as a credential is not printed in client text:
+// the whole path is withheld when any of it does, and two withheld paths still count as two.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { readRepoLayout, runMultiProjectDynamicValidation, splitLayoutByProject } from "./dynamic-validate.js";
 import { clientSurfaceFindings, surveyClientSurface } from "./pentest/client-surface.js";
 import { buildHealthScorecard } from "./health-scorecard.js";
 import { detectCustomAuth } from "./pentest/custom-auth.js";
 import { discoverRoutes } from "./pentest/discovery.js";
-import { CREDENTIAL_SHAPED_NAME, withheldName } from "./withheld-names.js";
+import { artifactMask, checkedTargetName, operatorFileName } from "./pentest/target-links.js";
+import { CREDENTIAL_SHAPED_NAME, listedName, withheldName } from "./withheld-names.js";
 
 const VALUE = "Zq9fakeValue1234";
 const SECRET = ["password", VALUE].join("=");
 const OTHER = `${SECRET}9`;
-const numbered = (n: number, of: number): string => `${CREDENTIAL_SHAPED_NAME.slice(0, -1)}, number ${n} of ${of} such names in its folder, in name order)`;
 
 const roots: string[] = [];
 const folder = (): string => { const d = realpathSync(mkdtempSync(join(tmpdir(), "harvey-withheld-"))); roots.push(d); return d; };
@@ -29,19 +29,49 @@ describe("withheldName", () => {
       "app/api/token/route.ts", "app/api/secrets/[id]/route.ts", "pages/api/oauth/callback.ts", "app/api/coupon/redeem/route.ts",
       "src/lib/session-token.ts", "apps/web/.env.example", "tsconfig.base.json", "src/(marketing)/@modal/page.tsx", "../shared/lib",
     ];
-    for (const name of names) expect(withheldName(folder(), name)).toBe(name);
+    for (const name of names) expect(withheldName(name)).toBe(name);
   });
 
-  it("withholds the one part that reads as a credential and keeps the folders around it", () => {
-    expect(withheldName(folder(), `src/${SECRET}/a.ts`)).toBe(`src/${CREDENTIAL_SHAPED_NAME}/a.ts`);
-    expect(withheldName(folder(), `${SECRET}/`)).toBe(`${CREDENTIAL_SHAPED_NAME}/`);
+  it("withholds the whole path when any part of it reads as a credential", () => {
+    for (const path of [`src/${SECRET}/a.ts`, `${SECRET}.sql`, `supabase/migrations/${SECRET}.sql`]) expect(withheldName(path)).toBe(CREDENTIAL_SHAPED_NAME);
+    expect(withheldName(`src/${SECRET}/`)).toBe(`${CREDENTIAL_SHAPED_NAME}/`);
   });
 
-  it("numbers two such names in one folder, so they stay two names", () => {
-    const root = folder();
-    put(join(root, "src", `${SECRET}.ts`), "");
-    put(join(root, "src", `${OTHER}.ts`), "");
-    expect([withheldName(root, `src/${SECRET}.ts`), withheldName(root, `src/${OTHER}.ts`)]).toEqual([`src/${numbered(1, 2)}`, `src/${numbered(2, 2)}`]);
+  it("reads each name alone too, for a signed link the rest of the path would hide", () => {
+    expect(withheldName(`x?X-Amz-Signature=${VALUE}${VALUE}/a.ts`, { partMasks: artifactMask })).toBe(CREDENTIAL_SHAPED_NAME);
+  });
+});
+
+// 334-S1-2: a slash splits a credential over two names of the path, so withholding only the one that matches prints the rest.
+describe("a credential split by a slash prints no part of itself", () => {
+  const HELD = "Hv7qLmPz/9KtWx3Rb";
+  const split = [
+    ["a value the run holds", HELD, HELD],
+    ["a value the run holds, in a folder", `docs/${HELD}`, HELD],
+    ["an assignment", `password=Zq9fake/${VALUE}`, `Zq9fake/${VALUE}`],
+    ["a bearer header", `Authorization: Bearer Zq9fake/${VALUE}`, `Zq9fake/${VALUE}`],
+    ["a basic header", `Authorization: Basic Zq9fake/${VALUE}`, `Zq9fake/${VALUE}`],
+    ["a cookie header", `Cookie: sid=Zq9fake/${VALUE}`, `Zq9fake/${VALUE}`],
+    ["a signed link", `x?X-Amz-Signature=Zq9fakeZq9fakeZq9fake/${VALUE}`, `Zq9fakeZq9fakeZq9fake/${VALUE}`],
+  ] as const;
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each(split)("%s", (_, name, value) => {
+    vi.stubEnv("ACME_API_TOKEN", HELD);
+    const tree = folder();
+    for (const shown of [operatorFileName(tree, join(tree, name)), checkedTargetName(tree, join(tree, name)), checkedTargetName(tree, join(tree, "src", name, "a.ts"))]) {
+      expect(shown).toBe(CREDENTIAL_SHAPED_NAME);
+      for (const part of value.split("/")) expect(shown).not.toContain(part);
+    }
+  });
+
+  it("a route file in a private folder, whose reason would quote the folder", () => {
+    vi.stubEnv("ACME_API_TOKEN", "_Hv7qLmPz/9KtWx3Rb");
+    const tree = folder();
+    put(join(tree, "app", "api", "_Hv7qLmPz", "9KtWx3Rb", "route.ts"), "export async function GET() {}\n");
+    const notRouted: string[] = [];
+    discoverRoutes([join(tree, "app", "api")], [], notRouted, tree);
+    expect(notRouted).toEqual([`${CREDENTIAL_SHAPED_NAME} (not a route: a private folder opts itself and its subfolders out of Next.js routing)`]);
   });
 });
 
@@ -64,8 +94,7 @@ describe("the M2 walkers name a credential-shaped link without it (GitLab #3515)
     const notRouted: string[] = [];
     discoverRoutes([join(tree, "app", "api")], unreadable, notRouted, tree);
     expect([...unreadable, ...notRouted].join("\n")).not.toContain(VALUE);
-    expect(unreadable.filter((name) => name.startsWith("app/api/(a file"))).toHaveLength(2);
-    expect(new Set(unreadable).size).toBe(2);
+    expect(unreadable.filter((name) => name.startsWith(`${CREDENTIAL_SHAPED_NAME}/ (`))).toHaveLength(2);
     expect(notRouted).toHaveLength(1);
   });
 
@@ -75,14 +104,16 @@ describe("the M2 walkers name a credential-shaped link without it (GitLab #3515)
     const findings = clientSurfaceFindings(report);
     expect(JSON.stringify([report.outsideLinks, findings])).not.toContain(VALUE);
     expect(report.outsideLinks).toHaveLength(2);
-    expect(findings[0]!.location).toBe(`apps/${CREDENTIAL_SHAPED_NAME}`);
+    expect(findings[0]!.location).toBe(CREDENTIAL_SHAPED_NAME);
+    expect(clientSurfaceFindings(report, 1)[0]!.id).toBe(`${findings[0]!.id}#2`);
   });
 
   it("custom-auth detection", () => {
     const { tree } = linked("lib");
     const detection = detectCustomAuth(tree);
     expect(JSON.stringify(detection)).not.toContain(VALUE);
-    expect(detection.outsideLinks).toEqual([`lib/${numbered(1, 2)}/`, `lib/${numbered(2, 2)}/`]);
+    expect(detection.outsideLinks).toEqual([`${CREDENTIAL_SHAPED_NAME}/`, `${CREDENTIAL_SHAPED_NAME}/`]);
+    expect(detection.reason).toContain("2 link(s) in the target");
   });
 });
 
@@ -95,7 +126,7 @@ describe("the stand-up's findings name a credential-shaped project folder withou
     }
     put(join(tree, "package.json"), JSON.stringify({ scripts: { start: "next start" } }));
     const layout = readRepoLayout(tree);
-    expect(splitLayoutByProject(tree, layout).map((p) => p.label)).toEqual([numbered(1, 2), numbered(2, 2)]);
+    expect(splitLayoutByProject(tree, layout).map((p) => p.label)).toEqual([CREDENTIAL_SHAPED_NAME, CREDENTIAL_SHAPED_NAME]);
     let projects = 0;
     const result = runMultiProjectDynamicValidation({
       targetDir: tree,
@@ -118,21 +149,20 @@ describe("the stand-up's findings name a credential-shaped project folder withou
     expect(JSON.stringify([result.findings, result.limitations, result.notes])).not.toContain(VALUE);
     const rows = result.findings.filter((f) => /^M2-(DEPPRUNE|PROVISION)/.test(f.id));
     expect(new Set(result.findings.map((f) => f.id)).size).toBe(result.findings.length);
-    expect(rows.map((f) => f.location).sort()).toEqual([`${numbered(1, 2)}: ${numbered(1, 2)}`, `${numbered(2, 2)}: ${numbered(2, 2)}/package.json`]);
+    expect(rows.map((f) => f.location).sort()).toEqual([`${CREDENTIAL_SHAPED_NAME}: ${CREDENTIAL_SHAPED_NAME}`, `${CREDENTIAL_SHAPED_NAME}: ${CREDENTIAL_SHAPED_NAME}`]);
+    expect(rows.filter((f) => f.id.endsWith("#2"))).toHaveLength(1);
   });
 });
 
 describe("the free scorecard's note on unread paths (GitLab #3532)", () => {
-  it("names two credential-shaped links apart, without the value", () => {
-    const root = folder();
-    for (const name of [SECRET, OTHER]) symlinkSync(folder(), join(root, name));
+  it("counts two credential-shaped links, without the value", () => {
     const text = JSON.stringify(buildHealthScorecard({
       m1: { grade: "A", score: 100, gradedCount: 0, indicatorCount: 0, findings: [], coverageRows: [] },
       sources: [], kloc: 0, framework: { kind: "unknown" } as never, nonNextWorkspaces: [], orm: { kind: "none" } as never,
       duplicationGap: "not measured here", handrolledClasses: 0, handrolledTotal: 0, testRunnerDeclared: false, piiGap: "none",
-      unfollowedPaths: [SECRET, OTHER], root,
+      unfollowedPaths: [SECRET, OTHER],
     }));
     expect(text).not.toContain(VALUE);
-    expect(text).toContain(`${numbered(1, 2)}, ${numbered(2, 2)}`);
+    expect(text).toContain(`${listedName(SECRET)}, ${listedName(OTHER)}`);
   });
 });

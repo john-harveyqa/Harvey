@@ -40,7 +40,7 @@ import { withheldName } from "../withheld-names.js";
 
 // What the SQL checks read: a directory they list themselves (a direct caller with no scan context),
 // or a mechanical scan context's admitted files (GitLab #2116).
-type SqlTarget = string | (AdmittedFiles & { readonly namingRoot?: string });
+type SqlTarget = string | AdmittedFiles;
 
 // What the sign-in reader takes: it also answers from what it did not find, so it needs the context's record of what was left out.
 type AuthTarget = string | (AdmittedFiles & LeftOutEntries);
@@ -1402,13 +1402,10 @@ export function checkUnreadSqlSurfaces(target: SqlTarget): Finding[] {
   }
   const supported = [...(byPlacement.get("supabase-migration") ?? []), ...(byPlacement.get("schema-snapshot") ?? [])];
   const policyParse = parseLivePolicies(supported.map((file) => ({ file, sql: readSql(file) })));
-  // GitLab #3532: a file whose name reads as a credential is counted and placed, not named.
-  const root = typeof target === "string" ? target : target.namingRoot ?? "";
-  const shownName = (file: string): string => withheldName(root, file);
-  const failures = policyParse.unparsed.map((row) => `${shownName(row.file)}:${row.line} (${row.reason})`);
+  const failures = policyParse.unparsed.map((row) => `${withheldName(row.file)}:${row.line} (${row.reason})`);
 
   const NAMED = 8;
-    const shown = unread.slice(0, NAMED).map(shownName).join(", ");
+  const shown = unread.slice(0, NAMED).map((file) => withheldName(file)).join(", ");
   const rest = unread.length > NAMED ? `, and ${unread.length - NAMED} more` : "";
   return [
     {

@@ -9,8 +9,7 @@
 // chains into one string.
 import ts from "typescript";
 import { redactSecrets } from "../secret-redact.js";
-import { withheldName } from "../withheld-names.js";
-import { encodedTargetPath } from "./target-path-identity.js";
+import { listedName } from "../withheld-names.js";
 
 export const EVIDENCE_PLACEHOLDER = "[…]";
 
@@ -147,8 +146,8 @@ export function accessChainLabel(node: ts.Expression): string[] | undefined {
   }
 }
 
-// GitLab #3532: the shared step for a path whose name reads as a credential. The part is withheld and `root`, the folder
-// the path is read in, numbers two such names beside each other.
-export function withheldPath(root: string, path: string): string {
-  return withheldName(root, path, undefined, encodedTargetPath);
+// GitLab #3532: the shared step for a path a coverage row lists: percent-encoded, or withheld whole when any of it reads as
+// a credential.
+export function withheldPath(path: string): string {
+  return listedName(path);
 }

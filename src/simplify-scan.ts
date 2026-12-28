@@ -19,9 +19,8 @@ import { dirname, relative, resolve } from "node:path";
 import { recordedFor } from "./audit-pass-artifact.js";
 import type { Finding } from "./findings.js";
 import { readFileInside } from "./fs-walk.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
-import { redactorChanges } from "./withheld-names.js";
 import { withheldPath } from "./scan/evidence-label.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 // The brief's M6 section only — the file also carries M5/M8 sections that would dilute the pass.
 // Delimited by the "## " headings in briefs/quality-extras.txt.
@@ -153,15 +152,11 @@ export function parseUnreadableSidecar(value: unknown): PacketOmissions | undefi
     : undefined;
 }
 
-// GitLab #3532: each name percent-encoded, or withheld where it reads as a credential; `root` is the scanned folder.
-const shownPaths = (root: string, paths: readonly string[]): string[] =>
-  paths.map(encodedTargetPath).map((shown, at) => (redactorChanges(paths[at]!) ? withheldPath(root, paths[at]!) : shown));
-
 // The M6 row for files that are not regular files. A sibling of the unreadable-path row `M6-UNREAD-00` (which says a
 // permission was refused): this one says what the file is and that it was not opened, and gives no permission advice.
-export function notRegularFileFinding(paths: readonly string[], root = ""): Finding[] {
+export function notRegularFileFinding(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
-  const shown = shownPaths(root, [...paths].sort().slice(0, 10)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = [...paths].sort().slice(0, 10).map(withheldPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-UNREAD-01",
     // A named pipe, device or link to one holds no reviewable source and the audit never opens it by design: left out of the packet, listed (GitLab #3046).
@@ -185,10 +180,10 @@ export function notRegularFileFinding(paths: readonly string[], root = ""): Find
 
 // The M6 row for links whose real path leaves the target (GitLab #2920). simplify-scan reads the target in place, not a
 // scratch copy, so this does not reuse checkUnassessedAliases, whose wording says a scratch copy. A name ending in / is a folder.
-export function outsideTargetLinkFinding(paths: readonly string[], root = ""): Finding[] {
+export function outsideTargetLinkFinding(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
   const many = paths.length !== 1;
-  const shown = shownPaths(root, [...paths].sort().slice(0, 10)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = [...paths].sort().slice(0, 10).map(withheldPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-ALIAS-00",
     // A link whose real path leaves the target points outside the audited tree, which the audit never follows: scope left out, listed (GitLab #3046).
@@ -212,10 +207,10 @@ export function outsideTargetLinkFinding(paths: readonly string[], root = ""): F
 
 // The M6 row for links the audit could not resolve (GitLab #2923): a link to nothing, or to a place it may not search.
 // Unlike M6-ALIAS-00 it does not say the link leaves the tree, because that is not known.
-export function unresolvedLinkFinding(paths: readonly string[], root = ""): Finding[] {
+export function unresolvedLinkFinding(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
   const many = paths.length !== 1;
-  const shown = shownPaths(root, [...paths].sort().slice(0, 10)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = [...paths].sort().slice(0, 10).map(withheldPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-ALIAS-01",
     title: many ? `${paths.length} symbolic links that could not be resolved not assessed` : "1 symbolic link that could not be resolved not assessed",

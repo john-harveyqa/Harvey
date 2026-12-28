@@ -30,12 +30,15 @@ const outside = (path: string): boolean => path === ".." || path.startsWith(`../
 function snapshot(root: string, paths = ["."], product = false, skipStores = true): Snapshot {
   const entries: unknown[] = [];
   const gaps: string[] = [];
+  // GitLab #3532: these sentences are limitations a client reads.
+  const held = environmentCredentialValues(process.env);
+  const named = (path: string): string => withheldName(path, { held });
   let exclusion: ((path: string) => boolean) | undefined;
   if (product) {
     try {
       const inventory = productSourceInventoryForTarget(root);
       exclusion = (path) => Boolean(inventory.excludedDirectoryFor(path));
-      for (const gap of inventory.unresolvedConfigurations) gaps.push(`Source configuration ${gap.label ?? gap.path} is unresolved: ${gap.reason}`);
+      for (const gap of inventory.unresolvedConfigurations) gaps.push(`Source configuration ${named(gap.path)} is unresolved: ${gap.reason}`);
     } catch { gaps.push("Product-source configuration could not be inventoried."); }
   }
   const walk = (path: string, label: string, ancestors: Set<string>): void => {
@@ -45,16 +48,16 @@ function snapshot(root: string, paths = ["."], product = false, skipStores = tru
       if (stat.isSymbolicLink()) {
         entries.push([label, "link", sha(readlinkSync(path))]);
         const destination = realpathSync.native(path);
-        if (outside(relative(root, destination))) { gaps.push(`Source alias ${withheldName(root, label)} leaves the observed tree.`); return; }
+        if (outside(relative(root, destination))) { gaps.push(`Source alias ${named(label)} leaves the observed tree.`); return; }
         walk(destination, label, ancestors);
       } else if (stat.isDirectory()) {
         const real = realpathSync.native(path);
-        if (ancestors.has(real)) { gaps.push(`Source alias ${withheldName(root, label)} forms a directory cycle.`); return; }
+        if (ancestors.has(real)) { gaps.push(`Source alias ${named(label)} forms a directory cycle.`); return; }
         const next = new Set([...ancestors, real]);
         for (const entry of readEntriesLstatSafe(path).sort((a, b) => a.name.localeCompare(b.name))) walk(entry.path, label === "." ? entry.name : `${label}/${entry.name}`, next);
       } else if (stat.isFile()) entries.push([label, sha(readFileSync(path)), stat.mode & 0o111]);
-      else gaps.push(`Unsupported source object ${withheldName(root, label)}.`);
-    } catch { gaps.push(`Source input ${withheldName(root, label)} could not be read completely.`); }
+      else gaps.push(`Unsupported source object ${named(label)}.`);
+    } catch { gaps.push(`Source input ${named(label)} could not be read completely.`); }
   };
   for (const path of paths) walk(resolve(root, path), path, new Set());
   return { contentSha256: auditContextDigest(entries), complete: gaps.length === 0, gaps };

@@ -284,8 +284,6 @@ export class MechanicalScanContext {
   readonly #parsedPaths = new Set<string>();
   readonly #admittedPaths: ReadonlySet<string>;
   readonly #root: string;
-  /** The folder the scan was asked for, which names in client text are read against (GitLab #3532). */
-  readonly namingRoot: string;
   readonly #sourceScope: SourceInventoryScope;
   #orm?: TargetOrm;
   readonly #supabaseSigns?: readonly SupabaseSign[];
@@ -296,10 +294,9 @@ export class MechanicalScanContext {
   readonly #producerScopes: string[] = [];
   #disposed = false;
 
-  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[]; readonly supabaseSigns?: readonly SupabaseSign[]; readonly targetSearchGaps?: SearchGaps; readonly namingRoot?: string } = {}) {
+  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[]; readonly supabaseSigns?: readonly SupabaseSign[]; readonly targetSearchGaps?: SearchGaps } = {}) {
     const started = performance.now();
     this.#supabaseSigns = options.supabaseSigns;
-    this.namingRoot = options.namingRoot ?? root;
     // GitLab #2152: on a directory the scan scope did not copy first, a file or directory the process may not read
     // is skipped and named in M1-UNREAD-00 instead of ending the construction with EACCES.
     const unreadable: string[] = [];

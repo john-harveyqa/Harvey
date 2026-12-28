@@ -69,7 +69,7 @@ import { COMPOSE_CATEGORY } from "../scan/compose-config.js";
 import { buildSbom } from "../sbom.js";
 import { buildHealthScorecard, type HealthDimension, type HealthScorecard, type PiiTableBand, type ScorecardInput } from "../health-scorecard.js";
 import { comparedFilesByFormat, duplicationSummary, jscpdToFindings } from "../quality-scan.js";
-import { productSourceInventoryForTarget } from "../source-inventory.js";
+import { gapLines, productSourceInventoryForTarget } from "../source-inventory.js";
 import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
 import { buildQuickScanReport, selectGradedFindings, selectScorecardM5Rows, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
 import { toSarif } from "../sarif.js";
@@ -839,14 +839,14 @@ async function main(): Promise<void> {
   const disclosedUnreadable: Disclosed = new Set([...withDirectories(named), ...entriesOfTooLongFolders(absDir, named)]);
   // The report passes' extra paths join the mechanical scan's in its one M1-UNREAD-00 row.
   const unreadablePaths = [...new Set([...mechanical.unreadablePaths, ...outsideScope])].sort();
-  const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths, undefined, undefined, absDir) : [];
+  const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths) : [];
   // GitLab #2254: the inventory also finds a link out of the target the scope copy never held (an untracked one in a Git
   // checkout), so M1-ALIAS-00 names those as well, in the one row, and the scorecard's rows say they were not read.
   const inventoryAliases = sourceInventory.unresolvedConfigurations
     .filter((gap) => gap.kind === "source-alias" && !gap.path.startsWith("../") && !mechanical.unassessedAliases.some((alias) => alias.path === gap.path))
-    .map((gap) => ({ path: gap.path, reason: gap.reason, ...(gap.label === undefined ? {} : { label: gap.label }) }));
+    .map((gap) => ({ path: gap.path, reason: gap.reason }));
   const unfollowed = [...mechanical.unassessedAliases, ...inventoryAliases];
-  const aliasRow = inventoryAliases.length > 0 ? checkUnassessedAliases(unfollowed, undefined, absDir) : [];
+  const aliasRow = inventoryAliases.length > 0 ? checkUnassessedAliases(unfollowed) : [];
   const rawFindings = [
     ...mechanical.findings.filter((f) => (unreadableRow.length === 0 || f.id !== "M1-UNREAD-00") && (aliasRow.length === 0 || f.id !== "M1-ALIAS-00")).map((f) => ({
       ...f,
@@ -863,7 +863,7 @@ async function main(): Promise<void> {
     ? size.excludedFiles > 0
       ? `All ${size.excludedFiles} discovered JS/TS source file(s) were excluded from product input by configuration-derived boundaries: ${
         (configuredExclusions.length ? configuredExclusions : sourceInventory.excludedDirectories)
-          .map((entry) => `${withheldName(absDir, entry.path)} (${entry.reason})`)
+          .map((entry) => `${withheldName(entry.path)} (${entry.reason})`)
           .join("; ")
       }. No JS/TS product source was inspected.`
       : "No JS/TS product source was available for this scan. The product-source inventory admitted zero application files in the selected target. Supply authored JS/TS source, or correct the target and configured source boundaries, then rerun."
@@ -886,9 +886,7 @@ async function main(): Promise<void> {
     gap.kind !== "source-alias" || isConfigurationInput(gap.path) || isJscpdRuleFile(gap.path);
   const duplicationGaps = sourceInventory.unresolvedConfigurations.filter(stopsDuplication);
   const inventoryGap = duplicationGaps.length > 0
-    ? duplicationGaps
-      .map((gap) => `${gap.label ?? gap.path}: ${gap.reason}`)
-      .join("; ")
+    ? gapLines(duplicationGaps).join("; ")
     : undefined;
 
   // #1305 — the per-dimension health scorecard. Deliberately built from its OWN detector runs rather
@@ -954,7 +952,6 @@ async function main(): Promise<void> {
     ...(unreadablePaths.length > 0 ? { unreadablePaths } : {}),
     ...(unfollowed.length > 0 ? { unfollowedPaths: unfollowed.map((alias) => alias.path).sort() } : {}),
     ...(mechanical.unadmittedPaths.length > 0 ? { unadmittedPaths: [...mechanical.unadmittedPaths].sort() } : {}),
-    root: absDir,
   });
 
   writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap, m11WorkflowPopulation);

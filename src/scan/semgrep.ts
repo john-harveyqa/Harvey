@@ -31,6 +31,7 @@ import { mechanicalFinding, proportionateGap } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
 import { hideDottedPasswdThrough, redactSecrets } from "../secret-redact.js";
+import { withheldName } from "../withheld-names.js";
 import { relativizeRunPaths } from "../terminal-text.js";
 import { scannerChildEnv, scannerPathRefusal, singleFileScanRoot } from "./scanner-root.js";
 import { CODE_HANDLER_TREE, FRAMEWORK_ROUTE_PATH, isNonShippingPath, isTestPath } from "./shipping-path.js";
@@ -3124,7 +3125,7 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
   const assessments = execution.families.filter((family) => family.status !== "succeeded") as SemgrepFamilyAssessmentReceipt[];
   return assessments.map((family) => {
       const population = family.applicability.population;
-      const shown = population.candidatePaths.slice(0, 25);
+      const shown = population.candidatePaths.slice(0, 25).map((path) => withheldName(path));
       const identity = `${family.id.replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").toUpperCase()}-${sha256(family.id).slice(0, 8).toUpperCase()}`;
       if (family.status === "not-applicable") {
         // Operator ruling 2026-12-19, corrected (GitLab#3165, review 181-R2-2): a family that owns no rule of its own (each rule it

@@ -1,4 +1,4 @@
-// GitLab #3532: the M1, M4, M8 and M10 client text of one run over a target whose linked files and folders are named like
+// GitLab #3532: the M1, M4, M5, M8 and M10 client text of one run over a target whose linked files and folders are named like
 // credentials: the four real probes and their real CLIs, read from the findings document, the SARIF and the rendered report.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +17,6 @@ import { renderReport } from "../report-template/render.mjs";
 
 const VALUE = "Zq9fakeValue1234";
 const SECRET = ["password", VALUE].join("=");
-const WITHHELD = CREDENTIAL_SHAPED_NAME.slice(0, -1);
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-withheld-run-")));
 const target = join(base, "target");
@@ -32,26 +31,15 @@ const SCRIPTS: Record<string, string> = {
   "quick-scan": "src/cli/quick-scan.ts", "quality-scan": "src/cli/quality-scan.ts", "detect-static": "src/cli/static-detect.ts",
   "mutation-scan": "src/cli/mutation-scan.ts", "pii-classify": "tools/pii-classify.mjs",
 };
-const probed = new Set(["M1", "M4", "M8", "M10"]);
 const meta: ReportMeta = {
   client: "C", subtitle: "s", date: "2026-12-25", commit: "abc", auditor: "a", confidential: true,
   overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none",
 };
 
-beforeAll(async () => {
-  put(join(target, "package.json"), JSON.stringify({ name: "t", version: "1.0.0", dependencies: { next: "15.0.0", "@supabase/supabase-js": "2.0.0" } }));
-  put(join(target, "src", "a.ts"), "export const a = 1;\n");
-  put(join(target, "supabase", "migrations", "0001.sql"), "create table public.users(id int, email text);\n");
-  put(join(target, `${SECRET}-dir`, `${SECRET}.sql`), "create table public.z(id int, phone text);\n");
-  put(join(outside, "s.sql"), "create table public.t2(id int, ssn text);\n");
-  symlinkSync(outside, join(target, SECRET));
-  symlinkSync(join(outside, "s.sql"), join(target, "src", `${SECRET}.ts`));
-  symlinkSync(join(outside, "s.sql"), join(target, "src", `${SECRET}9.ts`));
-  symlinkSync(join(outside, "s.sql"), join(target, "supabase", "migrations", `${SECRET}.sql`));
-  const captureDir = join(base, "capture");
-  mkdirSync(captureDir);
+async function deliver(targetDir: string, probed: ReadonlySet<string>): Promise<Delivered> {
+  const captureDir = mkdtempSync(join(base, "capture-"));
   const ctx: RunContext = {
-    targetDir: target,
+    targetDir,
     env: { connected: false, dynamic: false, llm: false },
     exec: (command, argv, options) => {
       const [name, ...rest] = argv[0] === "--silent" ? argv.slice(1) : argv;
@@ -68,32 +56,64 @@ beforeAll(async () => {
     : { module, producers: [], run: () => ({ status: "ran" as const, detail: `ran ${module}` }) }));
   const result = await runAudit(runners, ctx);
   const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, meta);
-  const htmlPath = join(base, "report.html");
+  const htmlPath = join(captureDir, "report.html");
   await renderReport(document, { htmlPath });
-  delivered = { document, raw: JSON.stringify(document), sarif: JSON.stringify(toSarif(document.findings, { coverage: document.coverage! })), html: readFileSync(htmlPath, "utf8") };
-});
+  return { document, raw: JSON.stringify(document), sarif: JSON.stringify(toSarif(document.findings, { coverage: document.coverage! })), html: readFileSync(htmlPath, "utf8") };
+}
+
+put(join(outside, "s.sql"), "create table public.t2(id int, ssn text);\n");
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
 const evidence = (id: string): string => delivered.document.findings.find((f) => f.id === id)?.evidence ?? "";
 const reason = (module: string): string => delivered.document.coverage!.find((r) => r.module === module)?.reason ?? "";
 
 describe("a linked name that looks like a credential reaches no client document (GitLab #3532)", () => {
+  beforeAll(async () => {
+    put(join(target, "package.json"), JSON.stringify({ name: "t", version: "1.0.0", dependencies: { next: "15.0.0", "@supabase/supabase-js": "2.0.0" } }));
+    put(join(target, "src", "a.ts"), "export const a = 1;\n");
+    put(join(target, "supabase", "migrations", "0001.sql"), "create table public.users(id int, email text);\n");
+    put(join(target, `${SECRET}-dir`, `${SECRET}.sql`), "create table public.z(id int, phone text);\n");
+    symlinkSync(outside, join(target, SECRET));
+    symlinkSync(join(outside, "s.sql"), join(target, "src", `${SECRET}.ts`));
+    symlinkSync(join(outside, "s.sql"), join(target, "src", `${SECRET}9.ts`));
+    symlinkSync(join(outside, "s.sql"), join(target, "supabase", "migrations", `${SECRET}.sql`));
+    symlinkSync(join(outside, "s.sql"), join(target, "supabase", "migrations", `${SECRET}9.sql`));
+    delivered = await deliver(target, new Set(["M1", "M4", "M5", "M8", "M10"]));
+  }, 120_000);
+
   it.each(["M1-ALIAS-00", "M1-SQL-SCOPE-00", "M10-ALIAS-00"])("%s still says there is one, without the name", (id) => {
-    expect(evidence(id)).toContain(WITHHELD);
+    expect(evidence(id)).toContain(CREDENTIAL_SHAPED_NAME);
     expect(evidence(id)).not.toContain(VALUE);
   });
 
-  it.each(["M4", "M8", "M10"])("the %s coverage row", (module) => {
-    expect(reason(module)).toContain(WITHHELD);
+  it.each(["M4", "M5", "M8", "M10"])("the %s coverage row", (module) => {
     expect(reason(module)).not.toContain(VALUE);
+    expect(reason(module)).toContain(CREDENTIAL_SHAPED_NAME);
   });
 
   it("the findings document, the SARIF and the rendered report hold the value nowhere", () => {
     for (const text of [delivered.raw, delivered.sarif, delivered.html]) expect(text).not.toContain(VALUE);
   });
 
-  it("two such links in one folder stay two entries", () => {
-    expect(evidence("M1-ALIAS-00")).toContain(`src/${WITHHELD}, number 1 of 2 such names`);
-    expect(evidence("M1-ALIAS-00")).toContain(`src/${WITHHELD}, number 2 of 2 such names`);
+  it("no part of a path beside the withheld name is printed, and each link still counts", () => {
+    expect(evidence("M1-ALIAS-00")).not.toContain(`src/${CREDENTIAL_SHAPED_NAME}`);
+    expect(evidence("M1-ALIAS-00").split(`${CREDENTIAL_SHAPED_NAME} (`).length - 1).toBeGreaterThanOrEqual(3);
+    expect(evidence("M10-ALIAS-00")).toContain("2 schema paths");
   });
+});
+
+// 334-S1-1: a migration link leaves knip able to run, so M5 delivers its gaps as the M5-00 row, whose text is not redacted
+// again the way a coverage reason is.
+describe("the M5 gap row over a target knip did run on", () => {
+  it("prints neither linked name, in the document, the SARIF or the report", async () => {
+    const app = join(base, "knip-target");
+    put(join(app, "package.json"), JSON.stringify({ name: "t", version: "1.0.0", main: "src/a.ts" }));
+    put(join(app, "src", "a.ts"), "export const a = 1;\n");
+    put(join(app, "supabase", "migrations", "0001.sql"), "create table public.users(id int, email text);\n");
+    for (const name of [SECRET, `${SECRET}9`]) symlinkSync(join(outside, "s.sql"), join(app, "supabase", "migrations", `${name}.sql`));
+    const run = await deliver(app, new Set(["M5"]));
+    const row = run.document.findings.find((f) => f.id === "M5-00");
+    for (const text of [run.raw, run.sarif, run.html]) expect(text).not.toContain(VALUE);
+    expect(row?.evidence.split(`${CREDENTIAL_SHAPED_NAME}: Source alias`)).toHaveLength(3);
+  }, 120_000);
 });

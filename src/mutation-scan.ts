@@ -2285,10 +2285,10 @@ export function unreadableFolderName(target: string, root: string, absolute: str
  * (GitLab #1440, operator ruling 2026-12-10): the `M8-WIDE-00` row and the sentence for the module record. The run goes
  * on over the rest of the copy. Paths are target-relative with a trailing `/`; one beside the target starts with `../`.
  */
-export function wideDirectoryDisclosure(directories: readonly { path: string; reason: string }[], root = ""): { row: Finding; note: string } | undefined {
+export function wideDirectoryDisclosure(directories: readonly { path: string; reason: string }[]): { row: Finding; note: string } | undefined {
   const row = checkWideDirectories(directories, "M8-WIDE-00", {
     impact: "No source file or test beneath these folders was copied for mutation testing, so none was counted, mutated or checked, and an absence of M8 findings in them is not assessed, not clean. Every other folder was copied and tested.",
-  }, root)[0];
+  })[0];
   if (!row) return undefined;
   const listed = [...directories].sort((a, b) => a.path.localeCompare(b.path));
   const names = `${projectPaths(listed.slice(0, 5).map((directory) => directory.path)).join(", ")}${listed.length > 5 ? `, and ${listed.length - 5} more` : ""}`;
@@ -2303,16 +2303,16 @@ const M8_UNREAD_IMPACT = "No source file or test beneath these folders, and none
  * record. In-target paths render as every module's rows do. Folders beside the target in the same checkout are named
  * in plain words and only their paths are encoded (467-R2-1).
  */
-export function unreadableDisclosure(inTarget: readonly string[], outside: readonly string[], root = "", outsideRoot = ""): { row: Finding; note: string } | undefined {
+export function unreadableDisclosure(inTarget: readonly string[], outside: readonly string[]): { row: Finding; note: string } | undefined {
   if (inTarget.length + outside.length === 0) return undefined;
   const inRow = checkUnreadablePaths(inTarget, "M8-UNREAD-00", {
     evidenceLead: "mutation-scan reads the target in place. These folders could not be listed or these files read (access was refused, or a path is longer than the system allows), so it did not read the source files or tests beneath them or the files named:",
     impact: M8_UNREAD_IMPACT,
-  }, root)[0];
+  })[0];
   const outRow = checkUnreadablePaths(outside, "M8-UNREAD-00", {
     evidenceLead: `${inRow ? "The same checkout holds more folders or files beside the target that it could not read either" : "mutation-scan reads the target in place, and the checkout holds folders or files beside the target that it could not list or read (access was refused, or a path is longer than the system allows)"} (the paths below are relative to the workspace root, not to the target), so it did not read the source files or tests beneath them or the files named:`,
     impact: M8_UNREAD_IMPACT,
-  }, outsideRoot)[0];
+  })[0];
   const everything = checkUnreadablePaths([...inTarget, ...outside], "M8-UNREAD-00", { evidenceLead: "", impact: M8_UNREAD_IMPACT })[0]!;
   const row: Finding = { ...everything, evidence: [inRow?.evidence, outRow?.evidence].filter(Boolean).join(" "), impact: M8_UNREAD_IMPACT };
   const count = inTarget.length + outside.length;
