@@ -206,6 +206,22 @@ describe("dry-run provenance and conservation at the repository/validator/report
     expect(restoredA["findings-report.json"].artifactLinkage.semgrepRegistryIdentity).toBe(source.semgrepRegistry.identity);
   });
 
+  // GitLab#3519: a proxy that answers for the provider turns the target's made-up strings into "verified" secrets.
+  it("refuses to publish a calibration family holding a verified secret, and keeps the previous one", () => {
+    publishDryRunFamily(out, family(), []);
+    const before = readFileSync(join(out, "findings.json"), "utf8");
+    const verified: Finding = { ...row("SEC-TH-source-1"), title: "Verified secret: Gitlab" };
+    expect(() => publishDryRunFamily(out, family([row("RETAINED"), verified]), [])).toThrow(/1 verified secret\(s\).*\(Gitlab\).*cannot be trusted/);
+    expect(readFileSync(join(out, "findings.json"), "utf8")).toBe(before);
+    // The scan's own check of this machine (SEC-TH-CANARY-00) refuses as well, though no row is still called verified.
+    const untrusted: Finding = { ...row("SEC-TH-CANARY-00"), evidence: "the made-up Gitlab credential was accepted" };
+    expect(() => publishDryRunFamily(out, family([row("RETAINED"), untrusted]), [])).toThrow(/ENVIRONMENTAL: this host's credential verification is untrustworthy.*the made-up Gitlab credential was accepted.*Previous artifacts were not updated/);
+    expect(readFileSync(join(out, "findings.json"), "utf8")).toBe(before);
+    // Another target may hold a real live credential, so its verified row is published.
+    publishDryRunFamily(out, buildDryRunFamily([verified], {}, { ...source, target: "targets/elsewhere" }), []);
+    expect(read(out, "findings.json")).toEqual([verified]);
+  });
+
   it("refuses independent scorecard rebuilding inside the published family", async () => {
     publishDryRunFamily(out, family(), []);
     const before = readFileSync(join(out, "scorecard.json"), "utf8");
