@@ -18,6 +18,9 @@ const artifact = (over: Partial<PassArtifact> = {}): PassArtifact => ({
   ...over,
 });
 
+// A pass is written only when every finding fits the report's format (GitLab#3562).
+const whole = (id: string) => ({ id, ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 } }) as never;
+
 describe("schema-v3 pass effectiveness evidence", () => {
   const execution = () => createProducerExecutionReceipt({
     executionId: "m2-run",
@@ -274,7 +277,7 @@ describe("write → derive round-trip (#448 ↔ #416)", () => {
       pass: "semantic",
       generatedAt: iso(DAY),
       summary: "triaged",
-      findings: [{ id: "TRIAGE-1" } as never],
+      findings: [whole("TRIAGE-1")],
     });
     const path = writePassArtifact(dir, built);
     expect(path).toBe(join(dir, "M1.pass.json"));
@@ -291,7 +294,7 @@ describe("write → derive round-trip (#448 ↔ #416)", () => {
   // taking its findings with it. The file is the seam an engagement actually uses.
   it("a second tier written to the same slot keeps the first — both tiers' findings come back", () => {
     const write = (pass: string, id: string, msAgo: number) =>
-      writePassArtifact(dir, buildPassArtifact({ module: "M1", target: "/engagement/target", pass, generatedAt: iso(msAgo), findings: [{ id } as never] }));
+      writePassArtifact(dir, buildPassArtifact({ module: "M1", target: "/engagement/target", pass, generatedAt: iso(msAgo), findings: [whole(id)] }));
     write("semantic", "TRIAGE-1", 2 * DAY);
     const path = write("connected", "SB-DRIFT-01", DAY);
 

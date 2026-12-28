@@ -12,11 +12,13 @@ import { relative, resolve } from "node:path";
 import { parseHarveyReporterReport } from "./journey-run-report-reporter.js";
 import { parseVitestJsonReport } from "./journey-run-report-vitest.js";
 import { executionProfileFor, type JourneyExecutionProfile } from "./journey-run-registry.js";
-import type { JourneyInventoryV1, JourneyProject, JourneyTest } from "./journey-schema.js";
+import { matchesGeneratedTitlePath, type JourneyInventoryV2, type JourneyProject, type JourneyTest } from "./journey-schema.js";
+import { NOTHING_REMOVED, redactTerminalText, stripTerminalControls, type TerminalRedactor } from "./terminal-controls.js";
 import {
   emptyEvidence,
   emptyHealthCounts,
   type JourneyClassificationEvidence,
+  type JourneyGeneratedCaseV1,
   type JourneyHealthCounts,
   type JourneyHealthEvidence,
   type JourneyHealthState,
@@ -74,6 +76,8 @@ export interface FlattenedSpec {
   titlePath: string[];
   projectName: string;
   results: PlaywrightResult[];
+  /** The 1-based source line of the test call, when the report states one. */
+  line?: number;
 }
 
 const RESULT_STATUSES = new Set(["passed", "failed", "timedOut", "skipped", "interrupted"]);
@@ -122,7 +126,7 @@ export function flattenPlaywrightReport(report: PlaywrightJsonReport, targetRoot
     for (const spec of suite.specs ?? []) {
       const absolute = resolve(report.config.rootDir, spec.file);
       const path = relative(root, absolute).split("\\").join("/");
-      for (const test of spec.tests) rows.push({ path, titlePath: [...own, spec.title], projectName: test.projectName, results: test.results });
+      for (const test of spec.tests) rows.push({ path, titlePath: [...own, spec.title], projectName: test.projectName, results: test.results, ...(Number.isInteger(spec.line) && spec.line > 0 ? { line: spec.line } : {}) });
     }
     for (const child of suite.suites ?? []) walk(child, own);
   };
@@ -191,13 +195,24 @@ interface TestClassification {
 }
 
 // Playwright colorizes expect() messages inside the JSON report even under NO_COLOR/FORCE_COLOR=0
-// (MEASURED 2026-10-20); diagnostics are plain text for the client deliverable.
-const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, "g");
+// (MEASURED 2026-10-20); diagnostics are plain text for the client deliverable, so its colours go.
+const COLOUR = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, "g");
+const MAX_DIAGNOSTIC = 512;
 
-function classifyResults(results: readonly PlaywrightResult[], profile: JourneyExecutionProfile, repeatEach: number, retries: number, redact: (text: string) => string): TestClassification {
+/** A redaction, with the one other readings of a text are given when it is not the same. */
+type Redaction = ((text: string) => string) | TerminalRedactor;
+const redactorOf = (redaction: Redaction): TerminalRedactor => (typeof redaction === "function" ? { redact: redaction, read: redaction } : redaction);
+
+/** `text`, a string of the parsed report, as a reason or a row quotes it. */
+export const quotedFromReport = (text: string, redact: Redaction, cut = (whole: string): string => whole): string => {
+  if (typeof redact === "function" && stripTerminalControls(text) === text) return cut(text);
+  return redactTerminalText(text, { ...redactorOf(redact), redact: (written) => written }, { removes: NOTHING_REMOVED, cut });
+};
+
+function classifyResults(results: readonly PlaywrightResult[], profile: JourneyExecutionProfile, repeatEach: number, retries: number, redact: Redaction): TestClassification {
   const evidence = evidenceOf(results, repeatEach, retries);
   const messages = resultMessages(results);
-  const diagnostics = messages.slice(0, 3).map((message) => redact(message.replace(ANSI_ESCAPE, "")).slice(0, 512));
+  const diagnostics = messages.slice(0, 3).map((message) => redactTerminalText(message, redactorOf(redact), { removes: [COLOUR], cut: (whole) => whole.slice(0, MAX_DIAGNOSTIC) }));
   const browser = matches(profile.classifiers.missingBrowser, messages);
   if (browser.length > 0) {
     return { health: "present-unrun", evidence, diagnostics, reason: { reasonCode: "missing-browser", reason: `The framework could not launch the declared browser (${diagnostics[0] ?? "launch failure"}); this is missing provisioning, not a product failure.`, falsifier: "Install the browser the suite declares (for Playwright: `npx playwright install <browser>` in the target) so the launch error disappears, then rerun." } };
@@ -252,12 +267,69 @@ function counts(states: readonly JourneyHealthState[]): JourneyHealthCounts {
   return result;
 }
 
+/** A parametrised test's row always says which generated tests were bound to it, also when no report was read. */
+function noGeneratedCases(test: JourneyTest): { generatedCases?: [] } {
+  return test.parametrised ? { generatedCases: [] } : {};
+}
+
+interface SpecBinding {
+  /** The report rows bound to each discovered test of each suite. */
+  bySuite: Map<string, Map<string, FlattenedSpec[]>>;
+  /** Parametrised tests that fit report rows another parametrised test fits equally, with how many such rows. */
+  tied: Map<string, number>;
+  /** Parametrised tests whose own title has no fixed text, with how many rows only their shape fits and no stated line attributes. */
+  shapeOnly: Map<string, number>;
+  claimed: Set<FlattenedSpec>;
+}
+
+/**
+ * Decide which report rows belong to which discovered test, for every suite one task ran. A suite's
+ * literal tests bind by file and exact title path. A parametrised test (GitLab #1918) then takes each
+ * remaining row of its file that its title pieces can have generated. Where the report gives the row's
+ * source line, only a test declared on that line takes it: a row another call declared stays
+ * report-only. Where it gives none, the test with the most fixed text takes it, but only on the
+ * evidence of fixed text in the test's own title: a title that is all computed (`test(c.name, fn)`)
+ * fits every row of its file, so such a row stays report-only and the test says so. No test takes a
+ * row two fit equally. The whole task is decided before any row is called report-only, so a row one
+ * suite's test owns is never listed as undiscovered while another suite of the task is read.
+ *
+ * MEASURED 2026-12-25 with the Playwright JSON reporter (report version 1.65.2): a spec's `line` is
+ * the line of the `test(...)` call that declared it, the same for every title a loop or a helper
+ * generates from that call. The Vitest and Harvey-reporter translations state no line.
+ */
+function bindSpecs(report: ParsedTaskReport, suiteIds: readonly string[], testsBySuite: ReadonlyMap<string, readonly JourneyTest[]>): SpecBinding {
+  const binding: SpecBinding = { bySuite: new Map(), tied: new Map(), shapeOnly: new Map(), claimed: new Set() };
+  const key = (path: string, titlePath: readonly string[]): string => `${path}\0${JSON.stringify(titlePath)}`;
+  for (const suiteId of suiteIds) {
+    const suiteTests = testsBySuite.get(suiteId) ?? [];
+    const bound = new Map<string, FlattenedSpec[]>(suiteTests.map((test) => [test.id, []]));
+    const literal = new Map<string, JourneyTest>();
+    for (const test of suiteTests) if (!test.parametrised) literal.set(key(test.location.path, test.titlePath), test);
+    const parametrised = suiteTests.filter((test) => test.parametrised);
+    for (const spec of report.specs) {
+      const exact = literal.get(key(spec.path, spec.titlePath));
+      if (exact) { bound.get(exact.id)!.push(spec); binding.claimed.add(spec); continue; }
+      let candidates = parametrised.filter((test) => test.location.path === spec.path && matchesGeneratedTitlePath(test.parametrised!.titlePieces, spec.titlePath));
+      if (spec.line !== undefined) candidates = candidates.filter((test) => test.location.line === spec.line);
+      const fixedText = (test: JourneyTest): number => test.parametrised!.titlePieces.reduce((sum, pieces) => sum + pieces.join("").length, 0);
+      const most = Math.max(...candidates.map(fixedText));
+      candidates = candidates.filter((test) => fixedText(test) === most);
+      const [only] = candidates;
+      if (only && candidates.length === 1 && spec.line === undefined && only.parametrised!.titlePieces.at(-1)!.join("") === "") binding.shapeOnly.set(only.id, (binding.shapeOnly.get(only.id) ?? 0) + 1);
+      else if (only && candidates.length === 1) { bound.get(only.id)!.push(spec); binding.claimed.add(spec); }
+      else for (const test of candidates) binding.tied.set(test.id, (binding.tied.get(test.id) ?? 0) + 1);
+    }
+    binding.bySuite.set(suiteId, bound);
+  }
+  return binding;
+}
+
 /**
  * Close every inventory suite/project/test on exactly one health row. Tasks that never produced a
  * machine report pass their own health/reason down; parsed reports bind per-test results by file
- * path and title path, and report rows nobody discovered are kept as report-only evidence.
+ * path and title path (bindSpecs), and report rows nobody discovered are kept as report-only evidence.
  */
-export function buildHealthRows(inventory: JourneyInventoryV1, tasks: readonly JourneyRunTaskV1[], parsed: ReadonlyMap<string, ParsedTaskReport>, redact: (text: string) => string): HealthRows {
+export function buildHealthRows(inventory: JourneyInventoryV2, tasks: readonly JourneyRunTaskV1[], parsed: ReadonlyMap<string, ParsedTaskReport>, redact: Redaction): HealthRows {
   const taskBySuite = new Map<string, JourneyRunTaskV1>();
   for (const task of tasks) for (const suiteId of task.suiteIds) taskBySuite.set(suiteId, task);
   const projectsBySuite = new Map<string, JourneyProject[]>();
@@ -271,6 +343,7 @@ export function buildHealthRows(inventory: JourneyInventoryV1, tasks: readonly J
   const suites: JourneySuiteHealthV1[] = [];
   const reportOnly: JourneyReportOnlyTestV1[] = [];
   const consumedSpecs = new Set<FlattenedSpec>();
+  const bindings = new Map<string, SpecBinding>();
 
   for (const suite of inventory.suites) {
     const task = taskBySuite.get(suite.id);
@@ -282,7 +355,7 @@ export function buildHealthRows(inventory: JourneyInventoryV1, tasks: readonly J
       const reason: JourneyRunReason = { reasonCode: "no-task", reason: "The planner produced no task for this suite.", falsifier: "Rerun the planner; every suite must map to exactly one task." };
       suites.push({ id: suite.id, taskId, health: "not-assessed", reason, evidence: emptyEvidence() });
       for (const project of suiteProjects) projects.push({ id: project.id, suiteId: suite.id, taskId, health: "not-assessed", reason, evidence: emptyEvidence() });
-      for (const test of suiteTests) tests.push({ id: test.id, suiteId: suite.id, taskId, health: "not-assessed", reason, evidence: emptyEvidence(), diagnostics: [] });
+      for (const test of suiteTests) tests.push({ id: test.id, suiteId: suite.id, taskId, health: "not-assessed", reason, evidence: emptyEvidence(), diagnostics: [], ...noGeneratedCases(test) });
       continue;
     }
     if (!report) {
@@ -292,29 +365,53 @@ export function buildHealthRows(inventory: JourneyInventoryV1, tasks: readonly J
         : { health: task.health, reason: inherited };
       suites.push({ id: suite.id, taskId, health: task.health, reason: task.health === "passing" || task.health === "failing" || task.health === "flaky" ? null : inherited, evidence: emptyEvidence() });
       for (const project of suiteProjects) projects.push({ id: project.id, suiteId: suite.id, taskId, health: perTest.health, reason: perTest.reason, evidence: emptyEvidence() });
-      for (const test of suiteTests) tests.push({ id: test.id, suiteId: suite.id, taskId, health: perTest.health, reason: perTest.reason, evidence: emptyEvidence(), diagnostics: [] });
+      for (const test of suiteTests) tests.push({ id: test.id, suiteId: suite.id, taskId, health: perTest.health, reason: perTest.reason, evidence: emptyEvidence(), diagnostics: [], ...noGeneratedCases(test) });
       continue;
     }
     const profile = executionProfileFor(task.adapterId);
     const suiteClassifications: TestClassification[] = [];
     const perProject = new Map<string, TestClassification[]>();
-    for (const test of suiteTests) {
-      const specs = report.specs.filter((spec) => spec.path === test.location.path && JSON.stringify(spec.titlePath) === JSON.stringify(test.titlePath));
-      for (const spec of specs) consumedSpecs.add(spec);
-      // Flakiness is judged inside one (test, project) cell across repetitions and retries; a test
-      // that passes in one browser and fails in another is failing there, not flaky.
+    let binding = bindings.get(task.id);
+    if (!binding) {
+      binding = bindSpecs(report, task.suiteIds, testsBySuite);
+      bindings.set(task.id, binding);
+      for (const spec of binding.claimed) consumedSpecs.add(spec);
+    }
+    const unobserved = classifyResults([], profile, report.repeatEach, report.retries, redact);
+    // Flakiness is judged inside one cell across repetitions and retries: one title in one project.
+    // A test that passes in one browser and fails in another is failing there, not flaky, and one
+    // generated case that passes beside one that fails is a failing parametrised test, not a flaky one.
+    // Rows that share a title are one test only where the run repeated it (Playwright's repeat-each,
+    // which refuses two tests of one title in a file). Without repetition they are different tests:
+    // a table title with no placeholder, or a loop label that repeats, which Vitest and Mocha accept.
+    const cellsOf = (group: readonly FlattenedSpec[], cellKey: (spec: FlattenedSpec) => string): { spec: FlattenedSpec; classification: TestClassification }[] => {
       const cells = new Map<string, FlattenedSpec[]>();
-      for (const spec of specs) cells.set(spec.projectName, [...(cells.get(spec.projectName) ?? []), spec]);
-      const cellClassifications = [...cells.values()].map((group) => classifyResults(group.flatMap((spec) => spec.results), profile, report.repeatEach, report.retries, redact));
-      const unobserved = classifyResults([], profile, report.repeatEach, report.retries, redact);
-      const classification = cellClassifications.length === 0 ? unobserved : aggregateClassifications(cellClassifications, unobserved.reason!);
-      tests.push({ id: test.id, suiteId: suite.id, taskId, health: classification.health, reason: classification.reason, evidence: classification.evidence, diagnostics: classification.diagnostics });
-      if (classification.reason?.reasonCode !== "not-observed") suiteClassifications.push(classification);
+      for (const [index, spec] of group.entries()) {
+        const cell = report.repeatEach > 1 ? cellKey(spec) : String(index);
+        cells.set(cell, [...(cells.get(cell) ?? []), spec]);
+      }
+      return [...cells.values()].map((cell) => ({ spec: cell[0]!, classification: classifyResults(cell.flatMap((spec) => spec.results), profile, report.repeatEach, report.retries, redact) }));
+    };
+    for (const test of suiteTests) {
+      const specs = binding.bySuite.get(suite.id)?.get(test.id) ?? [];
+      const cells = cellsOf(specs, (spec) => `${spec.projectName}\0${JSON.stringify(spec.titlePath)}`);
+      const tied = binding.tied.get(test.id) ?? 0;
+      const shapeOnly = binding.shapeOnly.get(test.id) ?? 0;
+      const classification: TestClassification = cells.length > 0 ? aggregateClassifications(cells.map((cell) => cell.classification), unobserved.reason!)
+        : shapeOnly > 0 ? { health: "not-assessed", evidence: emptyEvidence(), diagnostics: [], reason: { reasonCode: "generated-results-unattributed", reason: `This parametrised test's own title has no fixed text, so it fits any title, and the framework report does not state which call declared a result. ${shapeOnly} result(s) of its file that no other discovered test owns are therefore not bound to it and are listed with the tests discovery did not list.`, falsifier: "Give the test call a title with fixed text (for example a prefix before the computed part), then rerun discovery and the run." } }
+        : tied === 0 ? (test.parametrised ? { ...unobserved, reason: { ...unobserved.reason!, reason: "No result in the framework report has a title this parametrised test can generate, so none of its generated tests was observed in this run." } } : unobserved)
+          : { health: "not-assessed", evidence: emptyEvidence(), diagnostics: [], reason: { reasonCode: "generated-results-tied", reason: `${tied} result(s) in the framework report fit this parametrised test and another parametrised test of the same file equally, so they are bound to neither and are listed with the tests discovery did not list.`, falsifier: "Give the two test calls titles whose fixed text differs, then rerun discovery and the run." } };
+      const generatedCases: JourneyGeneratedCaseV1[] | undefined = test.parametrised
+        ? cells.map((cell) => ({ titlePath: cell.spec.titlePath.map((title) => quotedFromReport(title, redact)), projectName: quotedFromReport(cell.spec.projectName, redact), health: cell.classification.health })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+        : undefined;
+      tests.push({ id: test.id, suiteId: suite.id, taskId, health: classification.health, reason: classification.reason, evidence: classification.evidence, diagnostics: classification.diagnostics, ...(generatedCases ? { generatedCases } : {}) });
+      if (cells.length > 0 && classification.reason?.reasonCode !== "not-observed") suiteClassifications.push(classification);
       for (const projectId of test.projectIds) {
         const name = projectName.get(projectId) ?? "default";
         const projectSpecs = specs.filter((spec) => (spec.projectName === "" ? "default" : spec.projectName) === name || (spec.projectName === "" && suiteProjects.length === 1));
-        const projectClassification = classifyResults(projectSpecs.flatMap((spec) => spec.results), profile, report.repeatEach, report.retries, redact);
+        const projectCells = cellsOf(projectSpecs, (spec) => JSON.stringify(spec.titlePath)).map((cell) => cell.classification);
         const bucket = perProject.get(projectId) ?? [];
+        const projectClassification = projectCells.length === 0 ? unobserved : projectCells.length === 1 ? projectCells[0]! : aggregateClassifications(projectCells, unobserved.reason!);
         if (projectClassification.reason?.reasonCode !== "not-observed") bucket.push(projectClassification);
         perProject.set(projectId, bucket);
       }
@@ -327,7 +424,7 @@ export function buildHealthRows(inventory: JourneyInventoryV1, tasks: readonly J
     const unbound = report.specs.filter((spec) => !consumedSpecs.has(spec));
     for (const spec of unbound) {
       const classification = classifyResults(spec.results, profile, report.repeatEach, report.retries, redact);
-      reportOnly.push({ taskId: task.id, path: spec.path, titlePath: spec.titlePath, projectName: spec.projectName, health: classification.health });
+      reportOnly.push({ taskId: task.id, path: quotedFromReport(spec.path, redact), titlePath: spec.titlePath.map((title) => quotedFromReport(title, redact)), projectName: quotedFromReport(spec.projectName, redact), health: classification.health });
       suiteClassifications.push(classification);
       consumedSpecs.add(spec);
     }
@@ -367,6 +464,7 @@ interface TaskClassificationInput {
   outputText: string;
   report: { status: "parsed"; value: PlaywrightJsonReport } | { status: "absent" } | { status: "unreadable"; problem: string } | { status: "not-expected" };
   timeoutMs: number;
+  redact: Redaction;
 }
 
 interface TaskClassification {
@@ -402,16 +500,17 @@ export function classifyTask(input: TaskClassificationInput): TaskClassification
   }
   const report = input.report.value;
   const errors = reportErrorMessages(report);
+  const firstError = (cut: (text: string) => string): string | undefined => (errors[0] === undefined ? undefined : quotedFromReport(errors[0], input.redact, cut));
   if (countSpecs(report) === 0) {
     const browser = matches(profile.classifiers.missingBrowser, [...errors, ...output]);
     if (browser.length > 0) return { health: "present-unrun", matched: browser, evidence: "machine-report", reason: { reasonCode: "missing-browser", reason: "The framework could not launch the declared browser and collected no results; this is missing provisioning, not a product failure.", falsifier: "Install the browser the suite declares (for Playwright-backed runners: `npx playwright install <browser>` in the target) so the launch error disappears, then rerun." } };
     const service = matches(profile.classifiers.missingService, [...errors, ...output]);
-    if (service.length > 0) return { health: "present-unrun", matched: service, evidence: "machine-report", reason: { reasonCode: "missing-service", reason: `The suite's declared web server did not start (${errors[0]?.slice(0, 200) ?? "webServer failure"}); the tests are present but their service was missing.`, falsifier: "Start the declared web server command successfully (or point webServer.url at a reachable loopback service), then rerun." } };
+    if (service.length > 0) return { health: "present-unrun", matched: service, evidence: "machine-report", reason: { reasonCode: "missing-service", reason: `The suite's declared web server did not start (${firstError((text) => text.slice(0, 200)) ?? "webServer failure"}); the tests are present but their service was missing.`, falsifier: "Start the declared web server command successfully (or point webServer.url at a reachable loopback service), then rerun." } };
     const noTests = matches(profile.classifiers.noTests, [...errors, ...output]);
     const load = matches(profile.classifiers.suiteLoadError, errors);
-    if (load.length > 0) return { health: "crashed", matched: load, evidence: "machine-report", reason: { reasonCode: "suite-load-error", reason: `A spec file failed to load (${errors[0]?.split("\n")[0]?.slice(0, 200) ?? "load error"}); no test executed.`, falsifier: "Fix the module/import error in the spec file so the framework collects its tests, then rerun." } };
+    if (load.length > 0) return { health: "crashed", matched: load, evidence: "machine-report", reason: { reasonCode: "suite-load-error", reason: `A spec file failed to load (${firstError((text) => text.split("\n")[0]!.slice(0, 200)) ?? "load error"}); no test executed.`, falsifier: "Fix the module/import error in the spec file so the framework collects its tests, then rerun." } };
     if (noTests.length > 0 || input.exitCode === 0) return { health: "present-unrun", matched: noTests, evidence: "machine-report", reason: { reasonCode: "no-tests-found", reason: "The framework collected zero tests for the declared command even though discovery found this suite.", falsifier: "Align the framework's testDir/testMatch with the discovered spec files so the framework collects at least one test, then rerun." } };
-    return { health: "crashed", matched: [], evidence: "machine-report", reason: { reasonCode: "framework-error", reason: `The framework exited ${input.exitCode} with no tests and errors Harvey could not classify: ${errors[0]?.slice(0, 200) ?? "none"}.`, falsifier: "Resolve the framework error reported in the retained logs, then rerun." } };
+    return { health: "crashed", matched: [], evidence: "machine-report", reason: { reasonCode: "framework-error", reason: `The framework exited ${input.exitCode} with no tests and errors Harvey could not classify: ${firstError((text) => text.slice(0, 200)) ?? "none"}.`, falsifier: "Resolve the framework error reported in the retained logs, then rerun." } };
   }
   return { health: "passing", matched: [], evidence: "machine-report", reason: null };
 }
@@ -447,10 +546,13 @@ export function parseFrameworkReport(kind: Exclude<JourneyReportExpectation["kin
  * double is seen as written; a redacted number becomes a string, and an untouched one keeps its bytes.
  * Two keys that redact to the same text both survive, the later one suffixed `#2`, `#3`, ...
  */
-export function redactJsonReport(text: string, redact: (text: string) => string): string {
+export function redactJsonReport(text: string, redaction: Redaction): string {
+  const redactor = redactorOf(redaction);
   let changed = false;
   const scrub = (value: string): string => {
-    const next = redact(value);
+    // A plain function is applied as it is. A stored value keeps its controls, so what is hidden is written `*`: the `[` of
+    // a `[REDACTED]` after an escape character would start a sequence.
+    const next = typeof redaction === "function" ? redaction(value) : redactTerminalText(value, redactor, { removes: NOTHING_REMOVED, sameLength: true });
     if (next !== value) changed = true;
     return next;
   };
@@ -473,7 +575,7 @@ export function redactJsonReport(text: string, redact: (text: string) => string)
       return rebuilt;
     });
   } catch (error) {
-    if (error instanceof SyntaxError) return redact(text);
+    if (error instanceof SyntaxError) return redactor.redact(text);
     throw error;
   }
   return changed ? JSON.stringify(redacted) : text;

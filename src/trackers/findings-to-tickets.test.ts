@@ -103,10 +103,13 @@ describe("findingToTicket mapping", () => {
       symlinkSync("src/a.ts", join(root, "alias.ts"));
       const options = { root, caseSensitive: true };
       const equivalent = [
-        "src/a.ts:7", "./src//a.ts:19", "src\\.\\a.ts#L42",
+        "src/a.ts:7", "./src//a.ts:19",
         join(root, "src", "a.ts") + ":88", "alias.ts:3",
       ];
       expect(new Set(equivalent.map((location) => findingMarker(finding({ location }), "harvey", options))).size).toBe(1);
+      // GitLab #1471: a backslash is part of a file name here, so this is another file's marker and gets its own ticket.
+      expect(findingMarker(finding({ location: "src\\a.ts:7" }), "harvey", options)).not.toBe(findingMarker(finding({ location: "src/a.ts:7" }), "harvey", options));
+      expect(findingMarker(finding({ location: "src\\a.ts:7" }), "harvey", { root: "C:\\repo" })).toBe(findingMarker(finding({ location: "src/a.ts:7" }), "harvey", { root: "C:\\repo" }));
       expect(findingMarker(finding({ location: "src/Foo.ts" }), "harvey", options)).not.toBe(
         findingMarker(finding({ location: "src/foo.ts" }), "harvey", options),
       );

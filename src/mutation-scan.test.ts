@@ -1,4 +1,7 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -24,6 +27,12 @@ import {
   invalidManifestFinding,
   invalidManifestModuleRecord,
   isPlaceholderSpec,
+  isCensusTestFile,
+  isSuiteTestFile,
+  scriptLabel,
+  testSelection,
+  testSelectionGapModuleRecord,
+  testSelectionGapReason,
   mutationNotRunModuleRecord,
   mutationCommandFailureReason,
   mutationExecutionFailureReason,
@@ -67,6 +76,7 @@ import {
   type IstanbulCoverageSummary,
   type StrykerMutant,
   type StrykerReport,
+  projectPath,
 } from "./mutation-scan.js";
 
 // GitLab #2522, #2525: the record says whether the client's tests ran sandboxed and where --install put their runner, and
@@ -1642,10 +1652,11 @@ describe("detectRootWorkspaceTestSuite (#623)", () => {
   });
 
   it("emits an M8-04 measurement-gap finding and partial record — NOT the M8-00 zero-coverage shape", () => {
-    const info = { root: "/repo", reason: 'a root "test:cross-tenant" script; package.json workspaces marks it a monorepo root' };
+    const info = { root: "/repo", levels: 2, reason: 'a root "test:cross-tenant" script; package.json workspaces marks it a monorepo root' };
     const finding = rootWorkspaceTestFinding(info);
     expect(finding.id).toBe("M8-04");
-    expect(finding.evidence).toContain("/repo");
+    expect(finding.evidence).toContain("at ../.. from the scanned folder");
+    expect(finding.evidence).not.toContain("/repo");
     expect(finding.evidence).toMatch(/measurement gap/i);
     const record = rootWorkspaceTestModuleRecord(info);
     expect(record.status).toBe("partial");
@@ -1998,11 +2009,12 @@ describe("unreadableFolderName and unreadableDisclosure (467-R1-3, 467-R2-1)", (
     expect(rendered.row.title).toContain("2 ");
   });
 
+  // The row is built by the disclosure builder every module shares; the note is M8's own sentence.
   it("encodes only the path of a sibling folder whose name needs it", () => {
-    const odd = unreadableDisclosure([], ["apps/my app/secret/"])!;
-    expect(odd.row.evidence).toContain("apps/my%20app/secret/");
-    expect(odd.row.evidence).not.toContain("%5B");
-    expect(odd.note).toContain("apps/my%20app/secret/");
+    const odd = unreadableDisclosure([], ["apps/my\napp/secret/", "apps/[id] a/"])!;
+    for (const text of [odd.row.evidence, odd.note]) expect(text).toContain("apps/my%0Aapp/secret/");
+    expect(odd.row.evidence).toContain("apps/%5Bid%5D%20a/");
+    expect(odd.note).toContain("apps/[id] a/");
   });
 
   it("renders in-target folders exactly as before and says nothing about beside the target", () => {
@@ -2040,12 +2052,401 @@ describe("wideDirectoryDisclosure (GitLab #1440)", () => {
       expect(disclosed.row).toMatchObject({ id: "M8-WIDE-00", title: "2 directories wider than the per-directory enumeration bound not assessed", category: "Coverage" });
       expect(disclosed.row.evidence).toContain(`a%20b/ (${reason}); z/ (${reason})`);
       expect(disclosed.row.impact).toContain("mutation testing");
-      expect(disclosed.note).toBe("Not assessed: 2 folders wider than the per-directory enumeration bound (a%20b/, z/) were left out of the copy, so the source files and tests beneath them were not examined by mutation testing (M8-WIDE-00).");
+      expect(disclosed.note).toBe("Not assessed: 2 folders wider than the per-directory enumeration bound (a b/, z/) were left out of the copy, so the source files and tests beneath them were not examined by mutation testing (M8-WIDE-00).");
     }
   });
 
   it("words one folder as one, and is undefined when none was left out", () => {
     expect(wideDirectoryDisclosure([{ path: "./", reason }])!.note).toBe("Not assessed: 1 folder wider than the per-directory enumeration bound (./) was left out of the copy, so the source files and tests beneath it were not examined by mutation testing (M8-WIDE-00).");
     expect(wideDirectoryDisclosure([])).toBeUndefined();
+  });
+});
+
+describe("the one definition of a test file (#3612)", () => {
+  it.each(["test/pay.js", "tests/unit/pay.ts", "__tests__/pay.js", "src/pay.test.ts", "pay.spec.mjs", "packages/a/test/pay.cjs"])("counts %s", (path) => {
+    expect(isSuiteTestFile(path)).toBe(true);
+  });
+
+  it.each(["src/pay.js", "test/data.json", "tests/types.d.ts", "contest/pay.js", "latest/pay.js"])("does not count %s", (path) => {
+    expect(isSuiteTestFile(path)).toBe(false);
+  });
+
+  it.each([
+    ["test/pay.js", "it('adds', () => {});\n", true],
+    ["tests/pay.js", "assert.equal(add(1, 2), 3);\n", true],
+    ["test/setup.js", "process.env.TZ = 'UTC';\n", false],
+    ["test/factory.js", "export const ok = (s) => /@/.test(s);\n", false],
+    ["app/test/page.tsx", "export default function Page() { return <main />; }\n", false],
+    ["test/always.js", "assert(true);\n", false],
+    ["src/pay.test.js", "", true],
+    ["__tests__/pay.js", "", true],
+    ["test/tap.js", "const tap = require('tap');\ntap.test('adds', (t) => { t.equal(a, 1); });\n", true],
+    ["test/tape.js", "const tape = require('tape');\ntape('adds', (t) => { t.equal(a, 1); });\n", true],
+    ["test/named.mjs", "import { test as check } from 'node:test';\ncheck('adds', () => { t.ok(a); });\n", true],
+    ["test/regex.js", "export const no = (re) => re.test('abc');\n", false],
+    ["test/setup.js", "import { vi } from 'vitest';\nvi.mock('./db', () => ({}));\n", false],
+    ["test/table.js", "it.each\x60\n a\n $\x7b1\x7d\n\x60('adds', () => {});\n", true],
+  ])("census verdict on %s holding %j", (path, text, counted) => {
+    expect(isCensusTestFile(path, text)).toBe(counted);
+  });
+
+  it("reports a gap when test folder files load a runner and none is read as a test", () => {
+    const unread = [{ path: "test/math.js", text: "const t = require('tap');\nt.equal(add(1, 2), 3);\n" }];
+    const none = { namedBy: [], choosesFiles: false };
+    expect(testSelectionGapReason(none, [], unread)).toContain("load");
+    expect(testSelectionGapReason(none, [], [{ path: "test/factory.js", text: "export const b = 2;\n" }])).toBeUndefined();
+    expect(testSelectionGapReason(none, [{ path: "src/smoke.test.js", text: "it('x', () => expect(true).toBe(true));\n" }], unread)).toBeUndefined();
+  });
+
+  it("does not call a plain assertion script in test/ a placeholder, and still calls a constant one that", () => {
+    const harness = { scripts: { test: "node test/pay.js" } };
+    const verdict = (text: string) => detectNoTestSuite(harness, false, [{ path: "test/pay.js", text }]).missing;
+    expect(verdict("assert(add(1, 2) === 3);\n")).toBe(false);
+    expect(verdict("assert(true);\n")).toBe(true);
+    expect(verdict("module.exports = {};\n")).toBe(true);
+  });
+});
+
+describe("test settings that choose files (#3612)", () => {
+  const vitest = (test: string) => ({ scripts: { test }, devDependencies: { vitest: "1.0.0" } });
+  const gap = (pkg: Parameters<typeof testSelection>[0], files: { path: string; text?: string }[] = [], counted: { path: string; text: string }[] = []) => testSelectionGapReason(testSelection(pkg, files), counted);
+
+  it.each([
+    ["a runner configuration", vitest("vitest run"), [{ path: "vitest.config.js", text: "export default {};" }]],
+    ["a vite configuration with a test block", vitest("vitest run"), [{ path: "vite.config.ts", text: "export default { test: {} };" }]],
+    ["package.json runner settings", { jest: { testMatch: ["checks/**"] } } as object, []],
+    ["a script naming files", vitest("mocha 'checks/*.js'"), []],
+    ["a script naming a configuration", vitest("jest --config ./e2e.json"), []],
+    ["node's runner given files", vitest("node --import tsx --test checks/*.ts"), []],
+  ] as const)("cannot say a suite is absent beside %s", (_name, pkg, files) => {
+    expect(gap(pkg, [...files])).toContain("not assessed, not absent");
+  });
+
+  it.each([
+    ["nothing but a runner script", vitest("vitest run"), []],
+    ["a vite configuration that says nothing about tests", vitest("vitest run"), [{ path: "vite.config.js", text: "export default { server: {} };" }]],
+    ["a script naming only the usual test folder", vitest("mocha 'test/**/*.js'"), []],
+    ["a script preloading a module", vitest("mocha --require ts-node/register"), []],
+    ["a lint step naming a folder", vitest("eslint src/ && vitest run"), []],
+    ["a configuration of an example inside the tree", vitest("vitest run"), [{ path: "examples/a/vitest.config.js", text: "export default {};" }]],
+    ["the runner's own program path", vitest("node --experimental-vm-modules node_modules/jest/bin/jest.js"), []],
+    ["a coverage folder", vitest("jest --coverage --coverageDirectory ./coverage"), []],
+    ["a report output file", vitest("vitest run --outputFile reports/junit.xml"), []],
+    ["a helper script beside a bare runner", { scripts: { test: "vitest run", "test:types": "node scripts/check-types.js" } }, []],
+    ["a positional after an option Harvey does not know", vitest("mocha --reporter-option output reports/out.xml"), []],
+    ["a redirect to a file", vitest("mocha > reports/out.txt"), []],
+    ["a mocha colour flag", vitest("mocha -c"), []],
+    ["a script too long to read", vitest(`mocha ${"'".repeat(100000)} checks/*.js`), []],
+    ["mocha ./test", vitest("mocha ./test"), []],
+    ["mocha --recursive ./test", vitest("mocha --recursive ./test"), []],
+    ["mocha src/tests", vitest("mocha src/tests"), []],
+    ["node's runner on ./test", vitest("node --test ./test"), []],
+    ["a test-or-spec brace glob", vitest("mocha 'src/**/*.{test,spec}.ts'"), []],
+    ["a --test belonging to a script", vitest("node scripts/build.js --test"), []],
+    ["an extension brace after a test ending", vitest("mocha \"src/**/*.test.{js,ts}\""), []],
+    ["a --spec naming the usual folder", vitest("mocha --spec ./test"), []],
+    ["a jest pattern over test files", vitest("jest --testMatch \"**/test/**/*.js\""), []],
+    ["the project folder itself", vitest("mocha ./"), []],
+  ] as const)("leaves the absent verdict beside %s", (_name, pkg, files) => {
+    expect(gap(pkg, [...files])).toBeUndefined();
+  });
+
+  it("keeps the placeholder verdict unless the settings choose files", () => {
+    const counted = [{ path: "test/setup.js", text: "globalThis.x = 1;\n" }];
+    const real = [{ path: "a.test.js", text: "it('a', () => { expect(add(1, 2)).toBe(3); });\n" }];
+    expect(gap(vitest("vitest run"), [{ path: "vitest.config.js", text: 'export default { test: { include: ["checks/**"] } };' }], real)).toBeUndefined();
+    expect(gap(vitest("vitest run"), [{ path: "vitest.config.js", text: "export default {};" }], counted)).toBeUndefined();
+    expect(gap(vitest("vitest run"), [{ path: "vitest.config.js", text: 'export default { test: { include: ["checks/**"] } };' }], counted)).toContain("test/setup.js");
+  });
+
+});
+
+// The command itself, for what only it prints: its stderr, its record and the falsifier it hands the reader.
+describe("the not-assessed record of the command (#3612)", () => {
+  const ROOT = fileURLToPath(new URL("../", import.meta.url));
+  const project = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-3612-cli-"));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    return dir;
+  };
+  const manifest = (scripts: Record<string, string>): string => JSON.stringify({ name: "p", scripts, devDependencies: { vitest: "1.0.0" } });
+  const INCLUDE = 'export default { test: { include: ["checks/**"] } };\n';
+
+  it("prints no control character from a script name or a test file name", () => {
+    const hostile = "\u001b]0;owned\u0007\n\u202e";
+    const dir = project({ "package.json": manifest({ test: "vitest run", [`test:${hostile}`]: "node --test checks/a.js" }), "vitest.config.js": INCLUDE, [`test/sm${"\u001b[2J\n"}oke.js`]: "it('x', () => { expect(true).toBe(true); });\n" });
+    try {
+      const out = join(dir, "m8.json");
+      const scope = join(dir, "scope.json");
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", dir, "--detect-only", "--out", out, "--scope-out", scope], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      const record = (JSON.parse(readFileSync(out, "utf8")) as { moduleRecord: { note: string } }).moduleRecord.note;
+      expect(record).toContain("only one placeholder test file (test/sm%1B%5B2J%0Aoke.js)");
+      for (const text of [run.stderr, record, readFileSync(scope, "utf8")]) {
+        expect(text).not.toContain("\u001b");
+        expect(text).not.toContain("\u202e");
+        expect(text).not.toContain("owned");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a falsifier that exits 1 while the census leaves the gap, and 0 once it counts a test", () => {
+    const dir = project({ "package.json": manifest({ test: "vitest run" }), "vitest.config.js": INCLUDE, "tsconfig.json": '{ "compilerOptions": { "outDir": "dist" } }\n', "tests/globals.d.ts": "declare const x: 1;\n", "dist/test/pay.js": "it('x', () => {});\n" });
+    try {
+      const exit = () => spawnSync("sh", ["-c", testSelectionGapModuleRecord("why").falsifier], { cwd: ROOT, env: { ...process.env, TARGET: dir } }).status;
+      expect(exit()).toBe(1);
+      mkdirSync(join(dir, "test"));
+      writeFileSync(join(dir, "test", "pay.js"), "it('x', () => { expect(add(1, 2)).toBe(3); });\n");
+      expect(exit()).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a gap for test folder files that load tap and hold no test it reads", () => {
+    const body = "const t = require('tap');\nt.equal(add(1, 2), 3);\n";
+    const dir = project({ "package.json": manifest({ test: "tap" }), "test/a.js": body, "test/b.js": body });
+    try {
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", dir, "--detect-only"], { cwd: ROOT, encoding: "utf8" });
+      expect(run.stdout).toContain("Not assessed, not absent: 2 files in a test folder (the first: test/a.js) load a test runner");
+      expect(run.stdout).not.toContain("M8-00");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes only a plain script name", () => {
+    expect(scriptLabel("test:unit-2")).toBe('the "test:unit-2" script');
+    expect(scriptLabel("test:\u001b[2J")).toBe("a test script");
+    expect(scriptLabel(`test:${"a".repeat(80)}`)).toBe("a test script");
+  });
+});
+
+describe("script names and paths quoted by the command", () => {
+  const ROOT = fileURLToPath(new URL("../", import.meta.url));
+  const MARKS = "\u001b]0;title\u0007\u001b[2J\n\u202e";
+  // Joined here so that no literal of this shape is committed.
+  const SAMPLE = ["ghp", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("_");
+  const tree = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m8-quote-"));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    return dir;
+  };
+  // `--scope-out` is asked only of a tree with a test file or none found above or below it: its receipt takes no other.
+  const scan = (dir: string, mode: string | readonly string[], scoped = false, env: Record<string, string> = {}) => {
+    const out = join(dir, "..", `${basename(dir)}.m8.json`);
+    const scope = join(dir, "..", `${basename(dir)}.scope.json`);
+    try {
+      const run = spawnSync(join(ROOT, "node_modules/.bin/tsx"), ["src/cli/mutation-scan.ts", dir, ...[mode].flat(), "--out", out, ...(scoped ? ["--scope-out", scope] : [])], { cwd: ROOT, encoding: "utf8", env: { ...process.env, ...env } });
+      expect(run.status, run.stderr).toBe(0);
+      type Row = { title: string; evidence: string };
+      const record = JSON.parse(readFileSync(out, "utf8")) as { finding?: Row; findings?: Row[]; moduleRecord?: { note: string } };
+      const rows = [...(record.findings ?? []), ...(record.finding ? [record.finding] : [])];
+      return { stderr: run.stderr, note: record.moduleRecord?.note ?? "", evidence: rows.map((row) => row.evidence).join("\n"), titles: rows.map((row) => row.title).join("\n"), scope: existsSync(scope) ? readFileSync(scope, "utf8") : "" };
+    } finally {
+      rmSync(out, { force: true });
+      rmSync(scope, { force: true });
+    }
+  };
+  const expectClean = (texts: readonly string[]) => {
+    for (const text of texts) for (const piece of ["\u001b", "\u0007", "\u202e", "\\u001b", "\\u202e", "title", SAMPLE]) expect(text).not.toContain(piece);
+  };
+  const monorepo = (script: string) => tree({ ".git/HEAD": "ref: refs/heads/main\n", "package.json": JSON.stringify({ workspaces: ["apps/*"], scripts: { [script]: "vitest run" } }), "apps/web/package.json": JSON.stringify({ name: "web" }), "apps/web/src/a.ts": "export const a = 1;\n" });
+
+  // GitLab #2433: the local Supabase default makes `postgres` a held value, and projects use the word in their names.
+  describe("with an ordinary word held as a credential", () => {
+    const env = { SUPABASE_DB_URL: "postgresql://postgres:postgres@127.0.0.1:54322/postgres" };
+
+    it("keeps a file named after the word in the report titles", () => {
+      const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+      const mutants = ["1", "2"].map((id) => ({ id, mutatorName: "ConditionalExpression", status: "NoCoverage", location, replacement: "true" }));
+      const dir = tree({ "package.json": "{}", "src/lib/postgres.ts": "export const a = 1;\n", "report.json": JSON.stringify({ schemaVersion: "1", files: { "src/lib/postgres.ts": { mutants } } }) });
+      try {
+        const run = scan(dir, ["--report", join(dir, "report.json")], false, env);
+        expect(run.titles).toContain("src/lib/postgres.ts");
+        for (const text of [run.titles, run.evidence, run.note]) expect(text).not.toContain("not printed");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps a workspace folder named after the word, and still withholds a value of another shape", () => {
+      const dir = tree({
+        "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+        "packages/postgres/package.json": JSON.stringify({ name: "a", scripts: { "test:postgres": "vitest run" } }),
+        [`packages/${SAMPLE}/package.json`]: JSON.stringify({ name: "b", scripts: { test: "vitest run" } }),
+      });
+      try {
+        const run = scan(dir, "--detect-only", false, env);
+        expect(run.evidence).toContain('packages/postgres (a "test:postgres" script)');
+        expect(run.evidence).toContain("[path not printed]");
+        for (const text of [run.stderr, run.evidence, run.note]) expect(text).not.toContain(SAMPLE);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it("reads a path with its terminal sequences kept as well as removed", () => {
+    const dir = tree({ "package.json": JSON.stringify({ scripts: { test: "vitest run" } }), [`test/a\u001b]0;${SAMPLE}\u0007.js`]: "it('x', () => { expect(true).toBe(true); });\n" });
+    try {
+      const run = scan(dir, "--detect-only", true);
+      expect(run.evidence).toContain("ONLY test file ([path not printed]) is a placeholder");
+      expectClean([run.stderr, run.evidence, run.note, run.scope]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // How a path that passed the checks is printed. A change to that choice changes these rows.
+  it.each([
+    "src/a.ts",
+    "packages/postgres-client/test/x.test.ts",
+    "src/app/[id]/page.tsx",
+    "apps/@scope/core",
+    "src/routes/+page.svelte",
+    "app/routes/$slug.tsx",
+    "docs/a b.md",
+    "docs/a, b.md",
+    "docs/#1.md",
+    "docs/café.md",
+    "docs/日本語.md",
+    "docs/<a> & \"b\" `c`.md",
+    "docs/100%.md",
+  ])("prints the path %j as written", (path) => {
+    expect(projectPath(path)).toBe(path);
+  });
+
+  it.each([
+    ["control character", "a\u001bb.ts", "a%1Bb.ts"],
+    ["line break", "a\nb.ts", "a%0Ab.ts"],
+    ["line separator", "a\u2028b.ts", "a%E2%80%A8b.ts"],
+    ["direction override", "a\u202eb.ts", "a%E2%80%AEb.ts"],
+    ["direction mark", "a\u200fb.ts", "a%E2%80%8Fb.ts"],
+    ["zero-width space", "a\u200bb.ts", "a%E2%80%8Bb.ts"],
+    ["byte-order mark", "a\ufeffb.ts", "a%EF%BB%BFb.ts"],
+    ["soft hyphen", "a\u00adb.ts", "a%C2%ADb.ts"],
+    ["blank filler letter", "a\u3164b.ts", "a%E3%85%A4b.ts"],
+    ["private-use code point", "a\ue000b.ts", "a%EE%80%80b.ts"],
+    ["unpaired surrogate", "a\ud800b.ts", "a%EF%BF%BDb.ts"],
+  ])("prints a path holding a %s encoded", (_what, path, printed) => {
+    expect(projectPath(path)).toBe(printed);
+  });
+
+  it("names the root script in the examined-scope record through the shared helper", () => {
+    const dir = tree({
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "package.json": JSON.stringify({ workspaces: ["apps/*"], scripts: { [`test:${SAMPLE}`]: "vitest run" } }),
+      "apps/web/package.json": JSON.stringify({ name: "web", scripts: { test: "vitest run" } }),
+      "apps/web/test/a.test.js": "it('x', () => { expect(true).toBe(true); });\n",
+    });
+    try {
+      const run = scan(join(dir, "apps/web"), "--detect-only", true);
+      expect(run.scope).toContain('"ancestorWorkspaceSuite": "a root test script;');
+      expectClean([run.scope]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a command for a node:test workspace only under its real, plain folder name", () => {
+    const member = (name: string) => JSON.stringify({ name, scripts: { test: "node --test" } });
+    const test = "require('node:test');\n";
+    const dir = tree({
+      "package.json": JSON.stringify({ workspaces: ["packages/*", "packages/@acme/*"] }),
+      "packages/@acme/core/package.json": member("core"),
+      "packages/@acme/core/src/a.js": "module.exports = 1;\n",
+      "packages/@acme/core/test/a.test.js": test,
+      "packages/b c/package.json": member("bc"),
+      "packages/b c/src/a.js": "module.exports = 1;\n",
+      "packages/b c/test/a.test.js": test,
+    });
+    try {
+      const run = scan(dir, []);
+      expect(run.evidence).toContain("its own folder (`mutation-scan packages/@acme/core`)");
+      expect(run.evidence).toContain("when the scan target is the folder this row's location is in, through");
+      expect(run.evidence.match(/`mutation-scan /g)).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names a folder above the target by its distance, and an ordinary script as written", () => {
+    const dir = monorepo("test:unit.ci");
+    try {
+      const run = scan(join(dir, "apps/web"), "--detect-only");
+      const where = 'a workspace-root test suite was detected at ../.. from the scanned folder (a root "test:unit.ci" script; package.json workspaces marks it a monorepo root)';
+      expect(run.evidence).toContain(where);
+      expect(run.note.toLowerCase()).toContain(where);
+      for (const text of [run.evidence, run.note]) expect(text).not.toContain(basename(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([["first", `test:${MARKS}`], ["second", `test:${SAMPLE}`]])("quotes a root script name through the shared helper, %s sample", (_what, script) => {
+    const dir = monorepo(script);
+    try {
+      const run = scan(join(dir, "apps/web"), "--detect-only");
+      expect(run.evidence).toContain("(a root test script; package.json workspaces marks it a monorepo root)");
+      expectClean([run.stderr, run.evidence, run.note]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes a member's script name and folder name through the shared helper", () => {
+    const folder = `packages/a${MARKS}b`;
+    const dir = tree({ "package.json": JSON.stringify({ workspaces: ["packages/*"] }), [`${folder}/package.json`]: JSON.stringify({ name: "a", scripts: { [`test:${SAMPLE}`]: "vitest run" } }) });
+    try {
+      const run = scan(dir, "--detect-only");
+      expect(run.evidence).toContain("test suite: packages/a%1B%5D0%3Btitle%07%1B%5B2J%0A%E2%80%AEb (a test script)");
+      for (const text of [run.stderr, run.evidence, run.note]) for (const piece of ["\u001b", "\u202e", SAMPLE]) expect(text).not.toContain(piece);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes a lone placeholder test's file name through the shared helper", () => {
+    const dir = tree({ "package.json": JSON.stringify({ scripts: { test: "vitest run" } }), [`test/${SAMPLE}\u001b[2J\u202e.js`]: "it('x', () => { expect(true).toBe(true); });\n" });
+    try {
+      const run = scan(dir, "--detect-only", true);
+      expect(run.evidence).toContain("ONLY test file ([path not printed]) is a placeholder");
+      expectClean([run.stderr, run.evidence, run.note]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes a test file name through the shared helper in the scope record", () => {
+    const dir = tree({ "package.json": JSON.stringify({ scripts: { test: "tap" }, devDependencies: { tap: "1.0.0" } }), [`test/${SAMPLE}.js`]: "const t = require('tap');\nt.equal(add(1, 2), 3);\n" });
+    try {
+      const run = scan(dir, "--detect-only", true);
+      expect(run.scope).toContain("the first: [path not printed]");
+      expectClean([run.stderr, run.note, run.scope]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes a planned workspace's folder and sources the same way", () => {
+    const folder = "packages/a\u202eb";
+    const source = `src/${SAMPLE}.vue`;
+    const dir = tree({ "package.json": JSON.stringify({ workspaces: ["packages/*"] }), [`${folder}/package.json`]: JSON.stringify({ name: "a" }), [`${folder}/${source}`]: "<template />\n", "packages/c/package.json": JSON.stringify({ name: "c" }), "packages/c/src/c.ts": "export const c = 1;\n" });
+    try {
+      const run = scan(dir, "--plan");
+      expect(run.titles).toContain("Mutation coverage: packages/a%E2%80%AEb — ");
+      for (const text of [run.titles, run.evidence, run.note]) for (const piece of ["\u202e", SAMPLE]) expect(text).not.toContain(piece);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

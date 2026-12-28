@@ -1,5 +1,14 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildHtml } from "../../report-template/render.mjs";
+import { esc } from "../../report-template/sections.mjs";
+import { assembleEngagementDocument } from "../audit-report.js";
+import type { ReportMeta } from "../findings.js";
 import { detectJobTenantScopeFindings } from "./job-tenant-scope.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
 
 // #681 — a service-role query in a background-job path with NO tenant predicate. Each negative
 // differs from the positive by exactly one gate (a tenant .eq, the allow annotation, the job
@@ -170,7 +179,7 @@ export const importInbound = inngest.createFunction({ id: "import-inbound" }, { 
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({ id: "M1-JOBPATH-00", severity: "Info", confidence: "N/A", category: "Coverage" });
     expect(findings[0]?.title).toContain("1 file(s) in 1 directory");
-    expect(findings[0]?.evidence).toContain("src/tasks/ (1 file)");
+    expect(findings[0]?.evidence).toContain("src/tasks/ (1 file: import-inbound.ts)");
     expect(findings[0]?.evidence).toContain("Matched and assessed: none");
   });
 
@@ -182,7 +191,7 @@ export const importInbound = inngest.createFunction({ id: "import-inbound" }, { 
     const row = findings.find((f) => f.id === "M1-JOBPATH-00");
     expect(row?.evidence).toContain("Matched and assessed: src/jobs/ (1 file)");
     expect(row?.evidence).toContain("NOT assessed");
-    expect(row?.evidence).toContain("src/tasks/ (1 file)");
+    expect(row?.evidence).toContain("src/tasks/ (1 file: import-inbound.ts)");
   });
 
   it("emits NO row when every job-runtime file is already inside a conventional job path", () => {
@@ -198,5 +207,151 @@ export const importInbound = inngest.createFunction({ id: "import-inbound" }, { 
 
   it("does not count a non-shipping copy of job code as an unassessed directory", () => {
     expect(detectJobTenantScopeFindings([{ path: "tests/tasks/import.test.ts", text: unconventional }])).toHaveLength(0);
+  });
+
+  it("names every file up to the cap and states how many names it left out", () => {
+    const names = ["g", "b", "a", "f", "c", "e", "d"];
+    const findings = detectJobTenantScopeFindings(names.map((name) => ({ path: `src/tasks/${name}.ts`, text: unconventional })));
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.title).toContain("7 file(s) in 1 directory");
+    expect(findings[0]?.evidence).toContain("src/tasks/ (7 files: a.ts, b.ts, c.ts, d.ts, e.ts, +2 more)");
+  });
+
+  // GitLab #3704. The registry handed the detector only the files its selector admitted, so the
+  // row above was computed from a list that held no outside file, and no audit carried it. These
+  // rows run the shipping registry over a tree on disk, where the rows above call the detector.
+  describe("through the detector registry (GitLab #3704)", () => {
+    const reportMeta: ReportMeta = {
+      client: "job-path control", subtitle: "delivery control", date: "2026-12-26", commit: "test", auditor: "Harvey", confidential: true,
+      overallHealth: 100, tenantIsolation: "not relevant", authModel: "not relevant", headline: "delivery control", scope: "fixture",
+      methodology: "mechanical registry", outOfScope: "none",
+    };
+    const plain = "export const value = 1;\n";
+
+    function audit<T>(files: Record<string, string>, read: (run: ReturnType<typeof runRegisteredMechanicalDetectors>) => T): T {
+      const dir = mkdtempSync(join(tmpdir(), "harvey-job-path-"));
+      let context: MechanicalScanContext | undefined;
+      try {
+        for (const [path, text] of Object.entries(files)) {
+          mkdirSync(dirname(join(dir, path)), { recursive: true });
+          writeFileSync(join(dir, path), text);
+        }
+        context = new MechanicalScanContext(dir);
+        return read(runRegisteredMechanicalDetectors(context));
+      } finally {
+        context?.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    const jobRows = (run: ReturnType<typeof runRegisteredMechanicalDetectors>) =>
+      run.findings.filter((f) => f.id === "M1-JOBPATH-00" || f.id === "M1-PATHSCOPE-JOB-00" || f.taxonomy === TAX).map((f) => f.id);
+    const examined = (run: ReturnType<typeof runRegisteredMechanicalDetectors>) => run.records.find((record) => record.detector === "job-tenant-scope")?.unitsExamined;
+
+    it("names the job file outside the convention when another job file sits inside it, and the client reads it", () => {
+      audit({ "src/jobs/reconcile.ts": positive, "src/tasks/import-inbound.ts": unconventional, "src/lib/plain.ts": plain }, (run) => {
+        expect(jobRows(run)).toEqual(["AUTH-job-tenant-scope-gmail_inbound_messages-src-jobs-reconcile-ts", "M1-JOBPATH-00"]);
+        const row = run.findings.find((f) => f.id === "M1-JOBPATH-00")!;
+        expect(row.title).toContain("1 file(s) in 1 directory");
+        expect(row.evidence).toContain("Matched and assessed: src/jobs/ (1 file)");
+        expect(row.evidence).toContain("src/tasks/ (1 file: import-inbound.ts)");
+        // The outside file is disclosed, not examined: the examined units stay the admitted files.
+        expect(examined(run)).toBe(1);
+        const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: false, dynamic: false, llm: false }, run.findings, reportMeta, undefined, {});
+        expect(document.findings.filter((f) => f.id === "M1-JOBPATH-00")).toHaveLength(1);
+        const html = buildHtml(document);
+        expect(html).toContain(esc("src/tasks/ (1 file: import-inbound.ts)"));
+        expect(html).toContain(esc(row.evidence));
+      });
+    });
+
+    it("counts several outside files across directories in one run, beside several inside", () => {
+      const files = {
+        "src/jobs/reconcile.ts": positive, "src/inngest/sync.ts": unconventional,
+        "src/tasks/import-inbound.ts": unconventional, "src/tasks/export.ts": unconventional, "lib/mailer.ts": unconventional,
+      };
+      for (const entries of [Object.entries(files), Object.entries(files).reverse()]) {
+        audit(Object.fromEntries(entries), (run) => {
+          const row = run.findings.find((f) => f.id === "M1-JOBPATH-00");
+          expect(row?.title).toContain("3 file(s) in 2 directories");
+          expect(row?.evidence).toContain("these directories import a background-job runtime but do not match that convention: src/tasks/ (2 files: export.ts, import-inbound.ts); lib/ (1 file: mailer.ts).");
+          expect(run.findings.filter((f) => f.taxonomy === TAX).map((f) => f.location.split(":")[0]).sort()).toEqual(["src/inngest/sync.ts", "src/jobs/reconcile.ts"]);
+          expect(examined(run)).toBe(2);
+        });
+      }
+    });
+
+    it("writes both rows when no file sits inside the convention and a job file sits outside it", () => {
+      audit({ "src/tasks/import-inbound.ts": unconventional }, (run) => {
+        expect(jobRows(run).sort()).toEqual(["M1-JOBPATH-00", "M1-PATHSCOPE-JOB-00"]);
+        expect(run.findings.find((f) => f.id === "M1-JOBPATH-00")?.evidence).toContain("Matched and assessed: none");
+        expect(examined(run)).toBe(0);
+      });
+    });
+
+    // GitLab #3755. MEASURED 2026-12-26 on main at b2728b186: every shape of the first list was a candidate, and so
+    // were the words of an import inside a comment or a string.
+    const TYPE_ONLY: Record<string, string> = {
+      "import type": 'import type { Job } from "bull";\nexport const a: Job | undefined = undefined;\n',
+      "every name marked type": 'import { type Job, type JobOptions } from "bull";\nexport const a: Job | JobOptions | undefined = undefined;\n',
+      "a default type import": 'import type Bull from "bull";\nexport type Q = Bull.Queue;\n',
+      "export type from": 'export type { Job } from "bull";\n',
+      "every exported name marked type": 'export { type Job, type JobOptions } from "bull";\n',
+      "import type = require": 'import type Bull = require("bull");\nexport type Q = Bull.Queue;\n',
+      "the words in a comment": '// moved away from "bull"\nexport const a = 1;\n',
+      "the words in a string": 'export const hint = `import { Queue } from "bullmq"`;\n',
+    };
+    const KEPT: Record<string, string> = {
+      "one value beside a type": 'import { type Job, Queue } from "bullmq";\nexport const q = new Queue("x");\nexport type J = Job;\n',
+      "a default beside types": 'import Bull, { type Job } from "bull";\nexport const q = new Bull("x");\nexport type J = Job;\n',
+      "a default import": 'import cron from "node-cron";\ncron.schedule("* * * * *", () => {});\n',
+      "a namespace import": 'import * as Bull from "bull";\nexport type S = Bull.JobStatus;\n',
+      "a value re-export": 'export { Queue } from "bullmq";\n',
+      "a star re-export": 'export * from "bullmq";\n',
+      "require": 'const { Queue } = require("bullmq");\nexport const q = new Queue("x");\n',
+      "import = require": 'import Bull = require("bull");\nexport const q = new Bull("x");\n',
+      // Counted on purpose, and the row says so: a Nest class takes its queue as the type of a constructor parameter.
+      "a plain import used only as a type": 'import { JobStatus } from "bull";\nexport interface Row { status: JobStatus }\n',
+      "a type import beside a value import of the same runtime": 'import type { Job } from "bullmq";\nimport { Worker } from "bullmq";\nexport const w = new Worker("x", async (job: Job) => job.id);\n',
+      "a type import of one runtime beside a value import of another": 'import type { Job } from "bull";\nimport { Inngest } from "inngest";\nexport const i = new Inngest({ id: "a" });\nexport type J = Job;\n',
+    };
+
+    it.each(Object.entries(TYPE_ONLY))("leaves out a file whose only import from a job runtime is %s (GitLab #3755)", (_name, text) => {
+      audit({ "src/lib/types.ts": text, "src/tasks/import-inbound.ts": unconventional }, (run) => {
+        const row = run.findings.find((f) => f.id === "M1-JOBPATH-00")!;
+        expect(row.title).toContain("1 file(s) in 1 directory");
+        expect(row.evidence).toContain("do not match that convention: src/tasks/ (1 file: import-inbound.ts).");
+        expect(row.evidence).not.toContain("src/lib/");
+      });
+      // Alone in the tree, it leaves no outside-file row at all.
+      audit({ "src/lib/types.ts": text }, (run) => expect(run.findings.filter((f) => f.id === "M1-JOBPATH-00")).toEqual([]));
+    });
+
+    it.each(Object.entries(KEPT))("keeps a file with %s (GitLab #3755)", (_name, text) => {
+      audit({ "src/lib/queue.ts": text }, (run) => {
+        const row = run.findings.find((f) => f.id === "M1-JOBPATH-00");
+        expect(row?.title).toContain("1 file(s) in 1 directory");
+        expect(row?.evidence).toContain("src/lib/ (1 file: queue.ts)");
+      });
+    });
+
+    it("counts each file once in one run, type-only files beside kept ones in either order, and the client reads the rule (GitLab #3755)", () => {
+      const files = { ...Object.fromEntries(Object.values(TYPE_ONLY).map((text, i) => [`src/types/t${i}.ts`, text])), ...Object.fromEntries(Object.values(KEPT).map((text, i) => [`src/queues-v2/k${i}.ts`, text])) };
+      for (const entries of [Object.entries(files), Object.entries(files).reverse()]) {
+        audit(Object.fromEntries(entries), (run) => {
+          const row = run.findings.find((f) => f.id === "M1-JOBPATH-00")!;
+          expect(row.title).toContain(`${Object.keys(KEPT).length} file(s) in 1 directory`);
+          expect(row.evidence).not.toContain("src/types/");
+          expect(row.evidence).toContain("an import written `import type`, or with every name marked `type`, is not counted, and a plain import is counted even where the file uses the name only as a type.");
+          expect(buildHtml(assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: false, dynamic: false, llm: false }, run.findings, reportMeta, undefined, {}))).toContain(esc(row.evidence));
+        });
+      }
+    });
+
+    it("writes no outside-file row when every job file sits inside the convention", () => {
+      audit({ "src/jobs/reconcile.ts": positive, "src/lib/plain.ts": plain }, (run) => {
+        expect(jobRows(run)).toEqual(["AUTH-job-tenant-scope-gmail_inbound_messages-src-jobs-reconcile-ts"]);
+        expect(examined(run)).toBe(1);
+      });
+    });
   });
 });

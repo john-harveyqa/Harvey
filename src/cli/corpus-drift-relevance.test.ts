@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { EXTERNAL_CORPUS } from "../scan/external-corpus.js";
 import {
   CORPUS_DRIFT_RUNTIME_ROOTS,
   defaultCorpusInputOwnership,
@@ -276,6 +277,10 @@ describe("corpus-drift-relevance CLI", () => {
       expect.objectContaining({ consumer: ".github/workflows/corpus-drift.yml", path: ".nvmrc" }),
       expect.objectContaining({ consumer: ".github/workflows/corpus-drift.yml", path: "tsconfig.json" }),
     ]));
+    // GitLab #2078: one baseline file per pinned target, owned by the loader that reads them at import.
+    const baselines = generated.nonImportInputs.filter((input) => input.consumer === "src/scan/corpus-baseline-schema.ts");
+    expect(baselines.map((input) => input.path).sort()).toEqual(EXTERNAL_CORPUS.map((target) => `src/scan/corpus-baselines/${target.slug}.json`).sort());
+    expect(baselines.length).toBeGreaterThan(10);
     expect(generated.nonImportInputs.every((input) => input.targetSelection.targets.length > 0
       && input.targetSelection.provenance.length > 0
       && input.targetSelection.falsifier.length > 0)).toBe(true);

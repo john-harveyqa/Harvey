@@ -36,7 +36,7 @@ import { execFileSync } from "node:child_process";
 import { arg, assertKnownFlags } from "./args.js";
 import { collectEscapeReport, formatEscapeReport, type RedSource } from "../escape-rate.js";
 import { GITHUB_REPO, githubApi } from "../github-read.js";
-import { blockingSleep, retryOnRateLimit } from "../rate-limit-retry.js";
+import { blockingSleep, glabJsonReader, PACE_SECONDS } from "../rate-limit-retry.js";
 
 const FLAGS = ["--days", "--since", "--until", "--ref", "--json", "--ci", "--github-since", "--github-repo"] as const;
 assertKnownFlags(FLAGS);
@@ -47,12 +47,9 @@ function parseDate(flag: string, value: string): Date {
   return d;
 }
 
-function glab(path: string): unknown {
-  return JSON.parse(execFileSync("glab", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
-}
 
-// A run reads a few hundred pages, so one HTTP 429 must not end it (GitLab #2249); a limit that does not clear still does.
-const glabWithBackoff = (path: string): unknown => retryOnRateLimit(() => glab(path), path, { sleep: blockingSleep, onRetry: (s) => console.error(`escape-rate: GitLab answered 429 (rate limit); retrying in ${s} s`) });
+// A run reads a few hundred pages from an account other sessions share, so it paces itself and waits out HTTP 429 (GitLab #2249, #3507).
+const glab = glabJsonReader("escape-rate", { paceSeconds: PACE_SECONDS, sleep: blockingSleep });
 
 const now = new Date();
 const until = parseDate("--until", arg("--until") ?? now.toISOString());
@@ -70,7 +67,7 @@ if (!/^[\w.-]+\/[\w.-]+$/.test(githubRepo)) { console.error(`--github-repo: not 
 
 try {
   const report = collectEscapeReport({
-    api: glabWithBackoff,
+    api: glab,
     mergeCount: (from, to, r) => Number(execFileSync("git", ["rev-list", "--merges", "--first-parent", "--count", `--since=${from.toISOString()}`, `--until=${to.toISOString()}`, r], { encoding: "utf8" }).trim()),
     github: { repo: githubRepo, api: githubApi },
   }, since, until, now, ref, { redSource: ci as RedSource, githubSince });

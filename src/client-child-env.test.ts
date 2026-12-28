@@ -101,7 +101,7 @@ const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandb
   "src/client-app-run.ts#runClientStep": { runs: "the target's npm build (both stand-ups and Lighthouse) and its Prisma CLI through npx (the Prisma stand-up), in the copy Harvey made for the run", grants: "the stand-ups' app values (the disposable stack's URLs and keys or database URL, NEXTAUTH_SECRET, .env.example placeholders, a forced custom-auth secret), PORT, HOSTNAME, CI; for the Prisma CLI the database URL in every datasource name and its package cache", sandbox: "seatbelt" },
   "src/client-app-run.ts#startClientApp": { runs: "the target's start script, `next start` or `vite preview` (both stand-ups and Lighthouse), in the copy Harvey made for the run", grants: "the stand-ups' app values, PORT, HOSTNAME, CI; nothing for Lighthouse", sandbox: "seatbelt" },
   "src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>": { runs: "the target's package manager and install (lifecycle scripts), in the clone Harvey made", grants: "the caller's preparation environment cut to the allowlist, Harvey's NODE_OPTIONS preload and HARVEY_MANAGER_TRACE", sandbox: "seatbelt" },
-  "src/cli/quality-scan.ts#execKnip": { runs: "knip, which evaluates the client's configuration files (GitLab #2349)", grants: "knipChildEnv: its own PATH, HOME and TMPDIR, the locale", sandbox: "seatbelt" },
+  "src/cli/quality-scan.ts#execKnip": { runs: "knip, which evaluates the client's configuration files (GitLab #2349)", grants: "knipChildEnv: its own PATH, HOME and TMPDIR, the locale, the loader cache setting", sandbox: "seatbelt" },
 };
 
 const CLIENT_PROGRAMS = new Set(["npm", "npx", "node", "yarn", "bun", "corepack", "pnpm"]);
@@ -134,7 +134,6 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/cli/environment-dependency-census.ts#generateInOwnProcess": HARVEY_REPO,
   "src/cli/environment-dependency-census.ts#git": HARVEY_REPO,
   "src/cli/epic.ts#openEditor": "the operator's own EDITOR on an operator file",
-  "src/cli/escape-rate.ts#glab": FORGE,
   "src/cli/escape-rate.ts#mergeCount": HARVEY_REPO,
   "src/github-read.ts#githubApi": FORGE,
   "src/cli/fixture-drift.ts#gitleaksDrift.<callback:requireBinary:1>": "a scanner --version probe",
@@ -154,11 +153,9 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/cli/osv-fixture-drift.ts#osvVersion": "a scanner --version probe",
   "src/cli/osv-fixture-drift.ts#runOsvScanner": "osv-scanner on Harvey's own calibration lockfile",
   "src/cli/path-scope-census.ts#git": HARVEY_REPO,
-  "src/cli/priority-census.ts#api": FORGE,
   "src/cli/recapture-trufflehog-fixtures.ts#<module>": "a scanner --version probe",
   "src/cli/relay-census.ts#<module>": FORGE,
   "src/cli/review-replay.ts#git": HARVEY_REPO,
-  "src/cli/review-replay.ts#glab": FORGE,
   "src/cli/review-replay.ts#runReviewer.<callback:Promise:0>": "claude on a checkout of Harvey's own repository",
   "src/path-holders.ts#runLsof": "lsof on a temporary directory the replay itself created: no client file or script",
   "src/cli/secbench-tree.ts#build": "npm with Harvey-written package.json and --ignore-scripts or --package-lock-only: no client file or script",
@@ -167,7 +164,6 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/cli/test-deps.ts#lightSuite": HARVEY_REPO,
   "src/cli/validate-acceptance.ts#currentRepo": FORGE,
   "src/cli/validate-acceptance.ts#gh": FORGE,
-  "src/cli/validate-acceptance.ts#glab": FORGE,
   "src/cli/validate-alert-paths.ts#<module>": HARVEY_REPO,
   "src/cli/validate-alert-paths.ts#runGh.<callback:retrying:0>": FORGE,
   "src/cli/validate-free-recall.ts#<module>": GIT,
@@ -216,12 +212,17 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/local-verify.ts#capture": HARVEY_REPO,
   "src/local-verify.ts#run": HARVEY_REPO,
   "src/probe-exec.ts#executeChild.<callback:Promise:0>": "run-audit's probe runner: every ctx.exec call starts pnpm with a Harvey script (checked below)",
+  "src/prepush.ts#runCommand": "pnpm prepush: Harvey's own gate tests, effectiveness digest, census, knip and git, over its own checkout, never a client's tree (GitLab #3779)",
   "src/process-group-cpu.ts#processGroupCpuMs.<callback:Promise:0>": "the system ps",
   "src/cli/signal-guard-test-support.ts#readOwnTable": "test support: a fixed /bin/ps read of the process table for the signal guard, no client data in argv (GitLab#2604)",
   "src/cli/process-start-test-support.ts#startOf": "test support: a fixed /bin/ps read of one process a test started, no client data in argv (GitLab#2604)",
+  "src/owned-group-watch.ts#startedAt": "a fixed /bin/ps read of the start time of one child Harvey just spawned, with a constructed environment; no client data in argv (GitLab#2968)",
+  "src/owned-group-watch.ts#watchOwnedGroup": "Harvey's own committed watcher script, given a pid, a start time and a two-constant environment; it runs no client code and receives none of the client child's grants (GitLab#2968)",
+  "src/owned-group-watcher.mjs#leader": "the watcher's fixed /bin/ps read of who holds one pid, under the two-constant environment it was started with; no client data in argv (GitLab#2968)",
   "src/process-tree.ts#readProcessTable": "a fixed /bin/ps read of the process table with a constructed environment; no client data in argv (GitLab#2604)",
   "src/python-child.ts#runIsolatedPython": "python3 -I running Harvey's own program text",
   "src/python-child.ts#runIsolatedPythonAsync.<callback:Promise:0>": "python3 -I running Harvey's own program text",
+  "src/rate-limit-retry.ts#glabReader.<anonymous-function>": FORGE,
   "src/review-threads-github.ts#createGhApi.graphql": FORGE,
   "src/review-threads.ts#createGlabApi.run": FORGE,
   "src/review-threads-cloud.ts#ghRest.run": FORGE,
@@ -530,9 +531,9 @@ const TOOLS_NOT_CLIENT_CODE: Record<string, { calls: number; reason: string }> =
   "tools/funes-memory.ts#requireFunesVersion": { calls: 1, reason: "the operator's funes binary, --version, with its own sanitized environment" },
   "tools/funes-memory.ts#runFunes": { calls: 1, reason: "the operator's funes binary on Harvey's own session index, with its own sanitized environment" },
   "tools/issue-reference-census.mjs#git": { calls: 1, reason: HARVEY_REPO },
-  "tools/issue-reference-census.mjs#writeIndex": { calls: 1, reason: FORGE },
-  "tools/local-yield.mjs#glabList": { calls: 1, reason: FORGE },
+  "tools/local-yield.mjs#glabOnce": { calls: 1, reason: FORGE },
   "tools/local-yield.mjs#runChild": { calls: 1, reason: "the command the operator or package.json hands the yield wrapper: Harvey's own test and verify steps" },
+  "tools/verify-steps.mjs#runStep": { calls: 1, reason: "each step package.json's verify:steps hands the runner on its own command line: Harvey's own verify steps, in Harvey's own repository" },
   "tools/memory-apply-patch-guard.mjs#memoryAt": { calls: 2, reason: HARVEY_REPO },
   "tools/memory-apply-patch-guard.mjs#isBranchLocalRenumber": { calls: 1, reason: HARVEY_REPO },
   "tools/mutation-workspace-acceptance.mjs#run": { calls: 1, reason: "Harvey's own mutation-scan CLI on a fixture this script writes" },
@@ -557,6 +558,7 @@ const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string
   "tools/funes-memory.ts#requireFunesVersion": { program: "its executable parameter", callers: { name: "requireFunesVersion", index: 1, programs: ["executable"] } },
   "tools/funes-memory.ts#runFunes": { program: "funesExecutable(): the operator's FUNES_BIN, else funes on PATH" },
   "tools/local-yield.mjs#runChild": { program: "the command after `--` on the yield wrapper's own command line, through its injected exec", callers: { name: "exec", index: 0, programs: ["command", '["taskpolicy", "-b", ...command]'] } },
+  "tools/verify-steps.mjs#runStep": { program: "the first word of each step after a `--` on the runner's own command line, through its injected exec", callers: { name: "exec", index: 0, programs: ["step"] } },
   "tools/sample-app-proof.mjs#proveSampleApp.step": { program: "its command parameter: npm, or the running node for the route load", callers: { name: "step", index: 1, programs: ['"npm"', "process.execPath"] } },
   "tools/sample-neutral-root.mjs#sh": { program: "its command parameter", callers: { name: "sh", index: 0, programs: ['"docker"', '"git"', '"tar"'] } },
   "tools/report-pdf-acceptance.mjs#run": { program: "its command parameter", callers: { name: "run", index: 0, programs: ["process.execPath", "python"] } },
@@ -567,6 +569,7 @@ const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string
 
 /** Files classified whole: every line of a shell script can start a program, and the tracer wraps child_process. */
 const TOOLS_FILES: Record<string, string> = {
+  "tools/git-hooks/pre-push": "git reads of the checkout being pushed, then `pnpm prepush` over Harvey's own tree (GitLab #3779): never client code",
   "tools/harvey-tsx": "Harvey's guarded launcher: execs Harvey's own tsx on a Harvey script, after refusing unsafe debug settings",
   "tools/typecheck-parts.sh": "tsc over Harvey's own tsconfig parts",
   "tools/quick-scan-after-verify-repro.sh": "pnpm verify:changed and a vitest run, in Harvey's own repository",
@@ -927,11 +930,12 @@ describe("client-code children outside src/ get a built environment (GitLab #239
   });
 
   // The probes live in src/audit-runners.ts. A file that takes a RunContext elsewhere could run a step this census never
-  // reads, so each one is reviewed here and only the probes file may call a context's exec.
+  // reads, so each one is reviewed here and only the probes file may start a step through a context's exec. The one other
+  // call hands the probes' own command, arguments and options on unchanged, to note which steps started (GitLab #3469).
   it("reads steps only where run-audit's probes live, and reviews every other file that takes a RunContext", () => {
     const RUN_CONTEXT_FILES: Record<string, string> = {
       "src/audit-runners.ts": "the probes: every step is read by stepCalls",
-      "src/audit-runner.ts": "declares RunContext and runs the registry",
+      "src/audit-runner.ts": "declares RunContext, runs the registry and forwards the probes' exec calls",
       "src/cli/run-audit.ts": "builds run-audit's context; its exec is probeExec with the run's receipt",
       "src/cli/validate-conservation.ts": "builds the calibration gate's context with probeExec",
       "src/audit-pass-artifact.ts": "reads a context's pass-artifact fields, never its exec",
@@ -943,7 +947,7 @@ describe("client-code children outside src/ get a built environment (GitLab #239
       .filter((path) => readFileSync(join(ROOT, path), "utf8").includes("RunContext"));
     expect(found.sort()).toEqual(Object.keys(RUN_CONTEXT_FILES).sort());
     const elsewhere = found.filter((path) => path !== "src/audit-runners.ts").flatMap((path) => stepCalls(path).calls.map((call) => `${path}: ${call.getText().slice(0, 60)}`));
-    expect(elsewhere).toEqual([]);
+    expect(elsewhere).toEqual(["src/audit-runner.ts: ctx.exec(command, args, opts)"]);
   });
 });
 

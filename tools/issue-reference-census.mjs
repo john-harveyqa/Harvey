@@ -35,6 +35,7 @@ import { join } from "node:path";
 import { URL } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { isCliEntryPoint } from "../src/cli-entry-point.ts";
+import { glabJsonReader, PACE_SECONDS } from "../src/rate-limit-retry.ts";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
@@ -223,8 +224,10 @@ function ruleMessages() {
 function writeIndex(target) {
   const iids = [];
   const open = [];
+  // Waits out HTTP 429 (GitLab #3582); a read that never clears throws, so no partial index is written.
+  const api = glabJsonReader("issue-reference-census", { paceSeconds: PACE_SECONDS });
   for (let page = 1; ; page++) {
-    const issues = JSON.parse(execFileSync("glab", ["api", `projects/:id/issues?state=all&per_page=100&order_by=created_at&sort=asc&page=${page}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }));
+    const issues = api(`projects/:id/issues?state=all&per_page=100&order_by=created_at&sort=asc&page=${page}`);
     if (!Array.isArray(issues) || issues.length === 0) break;
     for (const issue of issues) {
       iids.push(issue.iid);

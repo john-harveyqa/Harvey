@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "./discover-journeys.js";
-import { focusedForwardingTokens, parseJourneyInventoryV1 } from "../journey-schema.js";
+import { focusedForwardingTokens, parseJourneyInventoryV2 } from "../journey-schema.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = "src/cli/discover-journeys.ts";
@@ -31,13 +31,13 @@ function target(): string {
 }
 
 describe("discover-journeys CLI", () => {
-  it("writes one normalized JourneyInventoryV1 artifact without leaking target shell bodies or URL queries", () => {
+  it("writes one normalized JourneyInventoryV2 artifact without leaking target shell bodies or URL queries", () => {
     const root = target();
     const output = join(root, "journeys.json");
     expect(() => main(["node", CLI, root, "--out", output])).not.toThrow();
     const serialized = readFileSync(output, "utf8");
-    const inventory = parseJourneyInventoryV1(serialized);
-    expect(inventory.schemaVersion).toBe(1);
+    const inventory = parseJourneyInventoryV2(serialized);
+    expect(inventory.schemaVersion).toBe(2);
     expect(inventory.suites).toEqual([expect.objectContaining({ adapterId: "playwright", configFamilyId: "playwright:script-only" })]);
     expect(inventory.tests.map((test) => test.title)).toEqual(["user logs in"]);
     expect(inventory.commands).toEqual(expect.arrayContaining([
@@ -53,7 +53,7 @@ describe("discover-journeys CLI", () => {
     let stdout = "";
     vi.spyOn(process.stdout, "write").mockImplementation((chunk) => { stdout += String(chunk); return true; });
     main(["node", CLI, "--target", root]);
-    expect(parseJourneyInventoryV1(stdout).tests).toHaveLength(1);
+    expect(parseJourneyInventoryV2(stdout).tests).toHaveLength(1);
 
     const errors: string[] = [];
     vi.spyOn(console, "error").mockImplementation((message) => { errors.push(String(message)); });

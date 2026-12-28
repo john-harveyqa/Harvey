@@ -103,6 +103,13 @@ describe("checkVitalsContract", () => {
     const broken: VitalsReport = { ...fixture, hotspots: fixture.hotspots.map((h) => ({ ...h, risk_score: String(h.risk_score) as unknown as number })) };
     expect(checkVitalsContract(broken).join("\n")).toContain(".risk_score is");
   });
+  it("fires when a recorded trend's degrading row loses its delta (GitLab #3447)", () => {
+    const trend = load<VitalsReport>("../__fixtures__/vitals-report-trend-degrading.json");
+    expect(checkVitalsContract(trend)).toEqual([]);
+    const trends = trend.trends!;
+    const broken: VitalsReport = { ...trend, trends: { ...trends, degrading: trends.degrading.map((f) => ({ ...f, delta: undefined as unknown as number })) } };
+    expect(checkVitalsContract(broken).join("\n")).toContain("trends.degrading[0]");
+  });
   it("fires when a top-level array is missing", () => {
     expect(checkVitalsContract({ ...fixture, hotspots: undefined as unknown as VitalsReport["hotspots"] }).join("\n")).toContain("hotspots is not an array");
   });

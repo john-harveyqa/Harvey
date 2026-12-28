@@ -176,7 +176,7 @@ export interface HeuristicEntry {
   // #896 added "M1": the tenant-scope/BOLA detector's precision corpus, whose negatives are
   // distilled from third-party libraries whose PURPOSE is correct tenant isolation — code written
   // in idioms we did not anticipate, which is the case planted-clean fixtures cannot test.
-  module: "M1" | "M7" | "M8";
+  module: "M1" | "M5" | "M7" | "M8";
   kind: CorpusKind;
   cls: string;
   // Fixture dir relative to src/detectors/__fixtures__/ (e.g. "perf/sort-in-jsx/positive").

@@ -345,10 +345,53 @@ NOTE = (
 )
 
 
+# GitLab #3447: the two analyses with a previous snapshot. vitals compares against the newest snapshot
+# saved before today, so the first run's snapshot is moved back in time (an input, like the history).
+TREND_BASELINE_DAYS = 14
+TREND_NOTES = {
+    "degrading": "the second analysis follows one commit that replaces core/a.ts with a much more deeply nested, longer body",
+    "steady": "the second analysis follows further commits to core/reporting.ts and core/billing.ts that leave their code "
+              "as it was; each file's health slips, by less than the 0.5 vitals counts as degrading",
+}
+
+
+def add_snapshot_tables(repo):
+    """The provenance DB seeded above has no snapshot tables, and vitals skips saving a snapshot without
+    them. vitals' own init_db creates them, as it does in a repository where the plugin is installed."""
+    sys.path.insert(0, os.path.dirname(VITALS_CLI))
+    import db  # vitals' own module
+    db.init_db(os.path.join(repo, ".vitals", "store.db"))
+
+
+def backdate_snapshots(repo):
+    conn = sqlite3.connect(os.path.join(repo, ".vitals", "store.db"))
+    moved = conn.execute("UPDATE health_snapshots SET timestamp = timestamp - ?", (TREND_BASELINE_DAYS * DAY,)).rowcount
+    conn.commit()
+    conn.close()
+    if moved != 1:
+        sys.exit(f"expected the first analysis to save exactly one snapshot, found {moved}")
+
+
+def further_history(repo, trend):
+    """What happens to the repo between the two analyses, as (file, body, authors) commits."""
+    if trend == "degrading":
+        commits = [("core/a.ts", deep_body("a", 6, 200), TRIO)]
+    else:
+        # Enough commits to move each file across one of vitals' churn steps (15 and 25 changes).
+        commits = [("core/reporting.ts", FILES["core/reporting.ts"][0], TRIO)] * 10
+        commits += [("core/billing.ts", FILES["core/billing.ts"][0], [ALICE])] * 2
+    for i, (path, body, authors) in enumerate(commits):
+        write_file(repo, path, body, 10_000 + i)
+        git(repo, "add", path)
+        git(repo, "commit", "-q", "-m", f"later {path} {i}", author=authors[i % len(authors)], when=NOW - DAY + i)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=DEFAULT_OUT)
     ap.add_argument("--keep-repo", action="store_true")
+    ap.add_argument("--trend", choices=sorted(TREND_NOTES),
+                    help="capture a second analysis of the same repo, compared with the first")
     args = ap.parse_args()
 
     # realpath: on macOS $TMPDIR is a /var -> /private/var symlink, and vitals derives the repo root
@@ -359,13 +402,28 @@ def main():
         build_repo(repo)
         seed_provenance(repo)
         sanity = git_scope_sanity(repo)
+        if args.trend:
+            add_snapshot_tables(repo)
         report = run_vitals(repo)
+        if args.trend:
+            backdate_snapshots(repo)
+            further_history(repo, args.trend)
+            report = run_vitals(repo)
         assert_no_background_gc(repo)
 
         # Prepend a provenance _note (metadata, not a tool field) — mirrors the lighthouse fixtures.
         # Absolute capture-machine path leaks nothing useful; normalize `scope`/path-ish fields.
         # _gitScopeSanity is likewise metadata (#1206), not a vitals field.
-        out = {"_note": NOTE, "_gitScopeSanity": sanity}
+        note = NOTE
+        if args.trend:
+            note = (
+                "CAPTURED, not hand-written. Real `vitals 0.2.0 report --json` output of a SECOND analysis of the "
+                "repo seed.py builds: " + TREND_NOTES[args.trend] + ". The first analysis's saved snapshot is moved "
+                f"{TREND_BASELINE_DAYS} days back between the two. To re-capture: python3 "
+                f"src/__fixtures__/vitals-recapture/seed.py --trend {args.trend} --out "
+                f"src/__fixtures__/vitals-report-trend-{args.trend}.json"
+            )
+        out = {"_note": note, "_gitScopeSanity": sanity}
         out.update(report)
         with open(args.out, "w") as f:
             json.dump(out, f, indent=2)

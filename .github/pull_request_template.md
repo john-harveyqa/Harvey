@@ -22,8 +22,8 @@ After it exists, with GITLAB_TOKEN set to a read_api token:
 `tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-enterprises-group/Harvey --github-repo john-harveyqa/Harvey --github-pr <number>`.
 
 DISPOSITIONS: one line per criterion the issue states, numbered positionally by the bullets of its
-`## Acceptance` section, starting at 1. One line each, a colon (not an em-dash) after the verdict,
-and nothing in parentheses before it.
+`## Acceptance` section (every such section, numbered on in order), starting at 1. One line each,
+a colon (not an em-dash) after the verdict, and nothing in parentheses before it.
 
   ACCEPTANCE GitLab#<issue>.<n> met: <evidence>
   ACCEPTANCE GitLab#<issue>.<n> split: <remainder issue GitLab#, which must exist, be open and be linked from GitLab#<issue>>

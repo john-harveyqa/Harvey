@@ -25,7 +25,7 @@ import "./sync-stdio.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { AUDIT_MODULES, type AuditModule } from "../audit-coverage.js";
-import { buildPassArtifact, type PassArtifact, realFolder, writePassArtifact } from "../audit-pass-artifact.js";
+import { buildPassArtifact, failureCode, type PassArtifact, realFolder, writePassArtifact } from "../audit-pass-artifact.js";
 import type { Finding } from "../findings.js";
 import { assertUniqueProducerExecutionReceipts, type ProducerExecutionReceipt } from "../producer-execution-receipt.js";
 import { findingsFromRecordPassInput, recordedAdvisorInput } from "../triage-findings.js";
@@ -64,14 +64,24 @@ if (!AUDIT_MODULES.includes(module as AuditModule)) {
   process.exit(2);
 }
 
+// GitLab#3564: a parser's message quotes the file's own text, so only the path and a code or fixed phrase are printed.
+const readInput = (name: string, path: string): unknown => {
+  if (!existsSync(path)) {
+    console.error(`${name} file not found: ${path}`);
+    process.exit(1);
+  }
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    console.error(`${name} could not be read or is not valid JSON: ${path}. ${failureCode(error)}`);
+    process.exit(1);
+  }
+};
+
 let findings: Finding[] | undefined;
 let inputKind: "recorded-advisor-input" | undefined;
 if (findingsPath) {
-  if (!existsSync(findingsPath)) {
-    console.error(`--findings file not found: ${findingsPath}`);
-    process.exit(1);
-  }
-  const parsed = JSON.parse(readFileSync(findingsPath, "utf8")) as unknown;
+  const parsed = readInput("--findings", findingsPath);
   try {
     // The interactive triage skill writes a completed object so every dropped/duplicate candidate
     // remains auditable. The pass contains only its confirmed true positives; the legacy bare-array
@@ -87,11 +97,7 @@ if (findingsPath) {
 
 let hotspots: string[] | undefined;
 if (hotspotsPath) {
-  if (!existsSync(hotspotsPath)) {
-    console.error(`--hotspots file not found: ${hotspotsPath}`);
-    process.exit(1);
-  }
-  const parsed = JSON.parse(readFileSync(hotspotsPath, "utf8"));
+  const parsed = readInput("--hotspots", hotspotsPath);
   if (!Array.isArray(parsed) || !parsed.every((h) => typeof h === "string")) {
     console.error(`--hotspots must be a JSON array of file-path strings (the top-K hotspot ranking): ${hotspotsPath}`);
     process.exit(1);
@@ -101,11 +107,7 @@ if (hotspotsPath) {
 
 let producerExecutionReceipts: ProducerExecutionReceipt[] | undefined;
 if (executionReceiptsPath) {
-  if (!existsSync(executionReceiptsPath)) {
-    console.error(`--execution-receipts file not found: ${executionReceiptsPath}`);
-    process.exit(1);
-  }
-  const parsed = JSON.parse(readFileSync(executionReceiptsPath, "utf8")) as unknown;
+  const parsed = readInput("--execution-receipts", executionReceiptsPath);
   if (!Array.isArray(parsed)) {
     console.error(`--execution-receipts must be a JSON array: ${executionReceiptsPath}`);
     process.exit(1);
@@ -121,8 +123,10 @@ if (args.includes("--require-effectiveness-receipts") && !producerExecutionRecei
   process.exit(1);
 }
 
+const mutationArtifact = mutationArtifactPath ? readInput("--mutation-artifact", mutationArtifactPath) : undefined;
+
 try {
-  const testQuality = mutationArtifactPath ? testQualityFromArtifact(JSON.parse(readFileSync(mutationArtifactPath, "utf8"))) : undefined;
+  const testQuality = mutationArtifactPath ? testQualityFromArtifact(mutationArtifact) : undefined;
   if (mutationArtifactPath && !testQuality) throw new Error("--mutation-artifact contains no measured M8 test-quality table");
   if (args.includes("--packet-omissions") && (!omissionsPath || module !== "M6")) throw new Error("--packet-omissions needs a file, and is M6's only");
   const folder = realFolder(resolve(target));

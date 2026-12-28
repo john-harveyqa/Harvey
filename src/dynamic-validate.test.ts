@@ -324,7 +324,7 @@ describe("buildProvisioningPlan (#514 — own stack, client migrations, generic 
   });
 });
 
-const FINDING = { id: "M2-IDOR-1", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f" } as unknown as Finding;
+const FINDING = { id: "M2-IDOR-1", severity: "High", confidence: "Confirmed", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 } as unknown as Finding;
 
 // A fake runner: each step's success is configurable, so the orchestration's decisions are tested
 // without Docker/supabase.
@@ -377,6 +377,23 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     const r = run({ runner: runner({ runApp: () => ({ ok, output: ok ? "app booted" : "npm run build failed", installNote: note }) }) });
     expect(r.notes).toContain(note);
     expect(run().notes.some((line) => line.includes("--checkout-root"))).toBe(false);
+  });
+
+  // GitLab #2946: what the stand-up's environment readers refused reaches the M2 row as a limitation, on a run that probed.
+  it("carries the probe step's sources-not-read sentence into the run's limitations (GitLab #2946)", () => {
+    const note = "example environment files or source folders of the target were found and not read, so no name or value behind them was given to the app or used to sign a session: .env.example (a link that resolves outside the audited tree; not followed or read)";
+    const r = run({ runner: runner({ pentest: () => ({ ok: true, findings: [FINDING], output: "", sourcesNotRead: note }) }) });
+    expect(r.limitations).toContain(note);
+    // 388-R1-1: the WRITTEN pass is what run-audit's M2 row reads. The app booted and coverage reads as probed, so the
+    // sentence is in the summary the row names and in a "not probed" row of the scope statement.
+    expect(r.coverage).toBe("full");
+    const text = readFileSync(r.artifactPath as string, "utf8"); // read before the next run writes the same file
+    expect(run().limitations.some((line) => line.includes("found and not read"))).toBe(false);
+    const written = JSON.parse(text) as { summary: string; findings: Finding[] };
+    expect(written.summary).toBe(`dynamic validation (full coverage); ${written.findings.length} finding(s); ${note}`);
+    expect(text.split(note).length - 1).toBeGreaterThanOrEqual(2);
+    expect(written.findings.some((f) => JSON.stringify(f).includes("example environment files or source folders found and not read") && JSON.stringify(f).includes(note))).toBe(true);
+    expect(readFileSync(run().artifactPath as string, "utf8")).not.toContain("found and not read");
   });
 
   it("keeps the unreadable-manifest note as a limitation when the app still booted (GitLab #1784)", () => {
@@ -779,6 +796,19 @@ describe("runMultiProjectDynamicValidation (#610 — stand up + probe EVERY proj
     expect(r.limitations.join("\n")).toMatch(/DB "apps\/rag": coverage=full/);
   });
 
+  // 388-R1-1: each project's sentence reaches the written rolled-up pass, under the project it belongs to.
+  it("writes one project's sources-not-read sentence into the rolled-up pass summary, under its label (GitLab #2946)", () => {
+    const note = "example environment files or source folders of the target were found and not read, so no name or value behind them was given to the app or used to sign a session: apps/rag/.env.example (a link that resolves outside the audited tree; not followed or read)";
+    const r = runMultiProjectDynamicValidation({
+      targetDir: repo, layout: mono, artifactsDir: dir, now,
+      makeProject: (project) => ({ runner: runner(project.label === "apps/rag" ? { pentest: () => ({ ok: true, findings: [FINDING], output: "", sourcesNotRead: note }) } : {}), stop: () => undefined }),
+    });
+    expect(r.coverage).toBe("full");
+    const written = JSON.parse(readFileSync(r.artifactPath as string, "utf8")) as { summary: string };
+    expect(written.summary.endsWith(`finding(s); DB "apps/rag": ${note}`)).toBe(true);
+    expect(written.summary).not.toContain(`DB "apps/main": example environment`);
+  });
+
   it("continues after a project harness exception, cleans each acquired resource once, and does not emit failed-project evidence", () => {
     const stops: string[] = [];
     const r = runMultiProjectDynamicValidation({
@@ -981,8 +1011,8 @@ describe("the connected drift pass reaches M2's scope statement (#1280)", () => 
         pass: "connected",
         generatedAt: "2026-07-17T09:00:00.000Z",
         findings: [
-          { id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 3 committed migration files." },
-          { id: "SB-DRIFT-RLS-public-quotes", evidence: "rls off live" },
+          { ...FINDING, id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 3 committed migration files." },
+          { ...FINDING, id: "SB-DRIFT-RLS-public-quotes", evidence: "rls off live" },
         ],
       }),
     );
@@ -1019,8 +1049,8 @@ describe("the connected drift pass reaches M2's scope statement (#1280)", () => 
         pass: "connected",
         generatedAt: "2026-07-17T09:00:00.000Z",
         findings: [
-          { id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 1 committed migration file." },
-          { id: "SB-DRIFT-RLS-public-docs", evidence: "rls off live" },
+          { ...FINDING, id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 1 committed migration file." },
+          { ...FINDING, id: "SB-DRIFT-RLS-public-docs", evidence: "rls off live" },
         ],
       }),
     );

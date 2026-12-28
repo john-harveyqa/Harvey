@@ -1,0 +1,17 @@
+describe('checkout', () => {
+  it('literal title', async () => { await browser.url('/checkout'); });
+
+  for (const n of [1, 2]) {
+    it(`adds ${n}`, async () => {
+      await browser.url('/cart');
+    });
+  }
+
+  ['owner', 'guest'].forEach((role) => {
+    describe('as ' + role, () => {
+      it('opens the dashboard', async () => { await browser.url('/dashboard'); });
+    });
+  });
+
+  it('pending, with no body');
+});

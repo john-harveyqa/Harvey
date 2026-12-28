@@ -20,22 +20,22 @@ import {
 const temporary: string[] = [];
 afterEach(() => { for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function target(): string {
+function target(spec = "import { test, expect } from 'playwright/test';\ntest('one', () => { expect(1).toBe(1); });\n"): string {
   const root = mkdtempSync(join(tmpdir(), "harvey-journey-schema-"));
   temporary.push(root);
   writeFileSync(join(root, "package.json"), JSON.stringify({ name: "t", private: true, scripts: { "test:e2e": "playwright test" }, devDependencies: { playwright: "1.61.1" } }));
   writeFileSync(join(root, "package-lock.json"), JSON.stringify({ name: "t", lockfileVersion: 3 }));
   writeFileSync(join(root, "playwright.config.ts"), "import { defineConfig } from 'playwright/test';\nexport default defineConfig({ testDir: './e2e' });\n");
   mkdirSync(join(root, "e2e"));
-  writeFileSync(join(root, "e2e", "a.spec.ts"), "import { test, expect } from 'playwright/test';\ntest('one', () => { expect(1).toBe(1); });\n");
+  writeFileSync(join(root, "e2e", "a.spec.ts"), spec);
   mkdirSync(join(root, "node_modules", "playwright"), { recursive: true });
   writeFileSync(join(root, "node_modules", "playwright", "package.json"), JSON.stringify({ name: "playwright", version: "1.61.1" }));
   return root;
 }
 
 /** A plan-only artifact built through the production modules, so the validator is exercised on real rows. */
-function planOnlyArtifact() {
-  const root = target();
+function planOnlyArtifact(spec?: string) {
+  const root = target(spec);
   const inventory = discoverJourneyInventory(root);
   const inventoryText = JSON.stringify(inventory);
   const plan = planJourneyRun(inventory, { root, repeatEach: 1 });
@@ -58,6 +58,31 @@ function planOnlyArtifact() {
 }
 
 describe("JourneyRunArtifactV1 validator", () => {
+  // GitLab #1918: the run row of a parametrised test names the generated tests bound to it.
+  it("holds a parametrised test's row to its generated tests, and a literal test's row to having none", () => {
+    const { artifact, inventory } = planOnlyArtifact("import { test } from 'playwright/test';\ntest('one', () => {});\nfor (const n of [1, 2]) test(`adds ${n}`, () => {});\n");
+    expect(validateJourneyRunArtifactV1(artifact, inventory)).toEqual([]);
+    const parametrisedId = inventory.tests.find((test) => test.parametrised)!.id;
+    const mutated = (change: (row: Record<string, unknown>, literal: Record<string, unknown>) => void): string => {
+      const copy = structuredClone(artifact);
+      change(copy.tests.find((row) => row.id === parametrisedId) as unknown as Record<string, unknown>, copy.tests.find((row) => row.id !== parametrisedId) as unknown as Record<string, unknown>);
+      return validateJourneyRunArtifactV1(copy, inventory).join("\n");
+    };
+    expect(artifact.tests.find((row) => row.id === parametrisedId)!.generatedCases).toEqual([]);
+    expect(mutated((row) => { delete row.generatedCases; })).toMatch(/artifact\.tests\[\d\]: missing field generatedCases/);
+    expect(mutated((_row, literal) => { literal.generatedCases = []; })).toMatch(/artifact\.tests\[\d\]: unexpected field generatedCases/);
+    expect(mutated((row) => { row.generatedCases = "none"; })).toMatch(/generatedCases: expected array/);
+    expect(mutated((row) => { row.generatedCases = [{ titlePath: [], projectName: "", health: "passing" }]; })).toMatch(/generatedCases\[0\]\.titlePath: expected non-empty string array/);
+    expect(mutated((row) => { row.generatedCases = [{ titlePath: ["adds 1"], projectName: "", health: "green", line: 3 }]; })).toMatch(/generatedCases\[0\]: unexpected field line[\s\S]*generatedCases\[0\]\.health: unsupported health state/);
+    // A verdict on the call is read from its generated tests: a passing row with no passing generated test was not.
+    const verdict = (health: string, cases: { titlePath: string[]; projectName: string; health: string }[]) => mutated((row) => {
+      Object.assign(row, { health, reason: null, evidence: { denominator: 1, passed: health === "passing" ? 1 : 0, failed: health === "passing" ? 0 : 1, timedOut: 0, skipped: 0, interrupted: 0, mechanism: "single-run" }, generatedCases: cases });
+    });
+    expect(verdict("passing", [])).toMatch(/generatedCases: a passing parametrised test requires a generated test in that state/);
+    expect(verdict("failing", [{ titlePath: ["adds 1"], projectName: "", health: "passing" }])).toMatch(/generatedCases: a failing parametrised test requires a generated test in that state/);
+    expect(verdict("failing", [{ titlePath: ["adds 1"], projectName: "", health: "passing" }, { titlePath: ["adds 2"], projectName: "", health: "failing" }])).not.toMatch(/generatedCases/);
+  });
+
   it("accepts a plan-only artifact built through the production modules and serializes it", () => {
     const { artifact, inventory } = planOnlyArtifact();
     expect(validateJourneyRunArtifactV1(artifact, inventory)).toEqual([]);

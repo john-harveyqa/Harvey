@@ -2,3 +2,7 @@ export function build() {
   // Deliberately returns an empty array when the feature flag is off — see PR #412.
   return [];
 }
+export function list() {
+  // Callers rely on the existing implementation returning an empty list here rather than null.
+  return [];
+}

@@ -6,10 +6,9 @@
 // CLI: `tools/harvey-tsx src/cli/scan.ts --mechanical --dir <path> [--bundle <path>]`
 
 import { createHash } from "node:crypto";
-import { basename, join, sep } from "node:path";
+import { basename, sep } from "node:path";
 import { CONFIG_FILE, SOURCE_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
-import { statSafe } from "../fs-walk.js";
 import type { SecretVerificationTier } from "./secrets.js";
 import { auditedFolderSpellings, resolveAuditedFolder, WITHHELD_LOCATION } from "./common.js";
 import { assertOsvExecution, type OsvAssessment, type OsvExecutionReceipt, type OsvScanResult } from "./dependencies.js";
@@ -33,6 +32,7 @@ import {
 import { MechanicalScanContext, type ContextAlias, type MechanicalContextMetrics } from "./mechanical-context.js";
 import { runRegisteredMechanicalDetectors, type DetectorExecutionRecord } from "./mechanical-detector-registry.js";
 import { supabaseSigns } from "./framework-detect.js";
+import { treeSearchGaps } from "../workspaces.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { lonePackageTree, provenEmptyLockfile, targetLockfileEntries } from "../sbom.js";
 import { observeOsvInputs, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
@@ -199,7 +199,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
   let ownedContext: MechanicalScanContext | undefined;
   try {
     // GitLab#3276: searched in the audited folder, which the M1 coverage probe also searches; the copy leaves things out.
-    ownedContext = new MechanicalScanContext(scanDir, { unassessedAliases, unreadablePaths, wideDirectories, supabaseSigns: supabaseSigns(dir) });
+    ownedContext = new MechanicalScanContext(scanDir, { unassessedAliases, unreadablePaths, wideDirectories, supabaseSigns: supabaseSigns(dir), targetSearchGaps: treeSearchGaps(dir) });
     const context = ownedContext;
     const population = (paths: readonly string[]) => {
       const canonical = [...new Set(paths.map((path) => path.split(sep).join("/")))].sort();
@@ -210,7 +210,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
       namespace: "mechanical-context/target-relative-posix-paths/v1",
       // The context's path inventory includes directories; match its regular-file predicate
       // without rewalking or restricting admission to the text/extension-specific inventories.
-      admitted: population(context.paths.filter((path) => statSafe(join(context.identity.root, path))?.isFile())),
+      admitted: population(context.paths.filter((path) => context.admittedFileSize(path) !== undefined)),
       productJsTs: population(context.productSourceFiles
         .filter((file) => SOURCE_FILE.test(file.path) && !CONFIG_FILE.test(basename(file.path)))
         .map((file) => file.path)),

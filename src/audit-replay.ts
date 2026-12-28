@@ -5,7 +5,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule, type EngagementEnv } from "./audit-coverage.js";
-import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS } from "./audit-pass-artifact.js";
+import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, shownTimestamp } from "./audit-pass-artifact.js";
 import { runAudit, toOutcome, type AuditRunResult, type ModuleRunner, type ProbeReport, type ProbeResult } from "./audit-runner.js";
 import { validateEffectivenessSectionV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import type { ReportMeta, TestQuality } from "./findings.js";
@@ -13,6 +13,8 @@ import { readEntriesLstatSafe } from "./fs-walk.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, parseReadinessBuiltBundleRetainedSourceV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleRetainedSourceV1 } from "./audit-built-bundle-evidence.js";
 import { validateReadinessBuiltBundleCatalogV1 } from "./audit-built-bundle-catalog.js";
+import { heldCredentials, redactSecrets } from "./secret-redact.js";
+import { heldRedactor, redactTerminalText } from "./terminal-controls.js";
 import { pathSpellings } from "./terminal-text.js";
 
 /** Scope identity is independent of a pass's display name. One surface never replaces another. */
@@ -126,6 +128,29 @@ const canonical = (value: unknown): string => {
 const objectDigest = (value: unknown): string => digest(canonical(value));
 const scopeKey = (scope: AuditEvidenceScope): string => canonical([scope.module, scope.workspace, scope.tier, scope.surface]);
 
+// GitLab#3616: a scope's names are stored text (a legacy import builds a surface from a mutation artifact's file list), so
+// they are printed only through this. Identity, selection, supersession and digests keep reading the raw scope.
+function shownScopeText(value: string): string {
+  const shown = redactTerminalText(value, heldRedactor(heldCredentials(), redactSecrets));
+  return shown.trim() ? shown : "[unprintable name]";
+}
+const shownScope = (scope: AuditEvidenceScope): AuditEvidenceScope => ({ ...scope, workspace: shownScopeText(scope.workspace), tier: shownScopeText(scope.tier), surface: shownScopeText(scope.surface) });
+
+/** `shownScope` over one run's scopes: a scope is a key in the audit context, so two that differ only in what is hidden are numbered. */
+function scopePrinter(scopes: readonly AuditEvidenceScope[]): (scope: AuditEvidenceScope) => AuditEvidenceScope {
+  const shown = new Map<string, AuditEvidenceScope>();
+  const taken = new Set<string>();
+  // A missing scope is also a planned one, so the callers' list can name one scope twice.
+  for (const scope of [...new Map(scopes.map((row) => [scopeKey(row), row])).values()].sort((a, b) => scopeKey(a).localeCompare(scopeKey(b)))) {
+    const base = shownScope(scope);
+    let next = base;
+    for (let nth = 2; taken.has(scopeKey(next)); nth++) next = { ...base, surface: `${base.surface} (${nth})` };
+    taken.add(scopeKey(next));
+    shown.set(scopeKey(scope), next);
+  }
+  return (scope) => ({ ...shown.get(scopeKey(scope))!, wholeModule: scope.wholeModule });
+}
+
 function revision(root: string): string {
   const dotGit = join(root, ".git");
   if (!existsSync(dotGit)) return "unversioned";
@@ -209,7 +234,7 @@ function assertScope(scope: AuditEvidenceScope): void {
 function assertFresh(generatedAt: string, now: number): void {
   const timestamp = Date.parse(generatedAt);
   if (!Number.isFinite(timestamp) || timestamp > now + MAX_PASS_FUTURE_SKEW_MS || now - timestamp > MAX_PASS_AGE_MS) {
-    throw new Error(`Stale or invalid evidence timestamp ${generatedAt}; record a fresh pass for the bound target/configuration`);
+    throw new Error(`Stale or invalid evidence timestamp ${shownTimestamp(generatedAt)}; record a fresh pass for the bound target/configuration`);
   }
 }
 
@@ -451,7 +476,11 @@ function validateImports(value: unknown, binding: AuditReplayBinding, generatedA
     if (identities.has(identity)) throw new Error("Duplicate built-bundle import lineage");
     identities.add(identity);
   }
-  return structuredClone(value) as OriginalBundleProvenanceV1[];
+  return (structuredClone(value) as OriginalBundleProvenanceV1[]).map((row) => ({
+    ...row,
+    manifestGeneratedAt: shownTimestamp(row.manifestGeneratedAt),
+    ownerReceipts: row.ownerReceipts.map((owner) => ({ ...owner, generatedAt: shownTimestamp(owner.generatedAt) })),
+  }));
 }
 
 /** Create a portable bundle only after execution has stopped; raw owning-run outputs stay intact. */
@@ -644,6 +673,16 @@ function readRaw(dir: string, ref: FileReceipt): Buffer {
 
 interface AuditReplayReadOptions { now?: number; effectiveConfig?: Record<string, unknown>; expectedManifestSha256?: string }
 
+// GitLab#3545: Date.parse accepts text beside a date, so every time a bundle stored is replaced by the parsed one once it
+// has passed its integrity check. Freshness, the replayed rows and the delivered receipts then all read that one value.
+function shownReceiptTimes(stored: AuditEvidenceReceipt): AuditEvidenceReceipt {
+  return {
+    ...stored,
+    generatedAt: shownTimestamp(stored.generatedAt),
+    ...(stored.supersedes ? { supersedes: stored.supersedes.map((ref) => ({ ...ref, generatedAt: shownTimestamp(ref.generatedAt) })) } : {}),
+  };
+}
+
 /** Validate the original transport before selecting current or historical receipts. No re-signing or execution. */
 export function readAuditReplayBundle(dir: string, target: string, options: AuditReplayReadOptions = {}) {
   dir = realpathSync.native(dir);
@@ -668,9 +707,10 @@ export function readAuditReplayBundle(dir: string, target: string, options: Audi
   if (new Set(manifest.scopes.map(scopeKey)).size !== manifest.scopes.length) throw new Error("Replay plan repeats a scope identity");
   const retainedPasses: RetainedPass[] = [];
   const receipts = manifest.receipts.map((ref) => {
-    const receipt = JSON.parse(readRaw(dir, ref).toString("utf8")) as AuditEvidenceReceipt;
-    const { id, ...payload } = receipt;
-    if (objectDigest(payload) !== id || receipt.bindingSha256 !== objectDigest(manifest.binding)) throw new Error("Misbound or tampered pass receipt");
+    const stored = JSON.parse(readRaw(dir, ref).toString("utf8")) as AuditEvidenceReceipt;
+    const { id, ...payload } = stored;
+    if (objectDigest(payload) !== id || stored.bindingSha256 !== objectDigest(manifest.binding)) throw new Error("Misbound or tampered pass receipt");
+    const receipt = shownReceiptTimes(stored);
     assertFresh(receipt.generatedAt, now);
     assertScope(receipt.scope);
     assertResult(receipt.result);
@@ -687,7 +727,7 @@ export function readAuditReplayBundle(dir: string, target: string, options: Audi
   const manifestSha256 = digest(manifestBytes);
   if (retainedBuiltBundle?.imports?.some((lineage) => lineage.manifestSha256 === manifestSha256)) throw new Error("Built-bundle import lineage cannot reference its own manifest");
   const sbom = Object.hasOwn(manifest, "sbom") ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readRaw(dir, manifest.sbom!))) as unknown : undefined;
-  return { dir, manifest, receipts, effectiveness, effectivenessCarrierJson: effectivenessJsonText, selection: selectReceipts(manifest, receipts), readiness, retainedReadiness, builtBundle, retainedBuiltBundle, builtBundleOwnership,
+  return { dir, manifest: { ...manifest, generatedAt: shownTimestamp(manifest.generatedAt) }, receipts, effectiveness, effectivenessCarrierJson: effectivenessJsonText, selection: selectReceipts(manifest, receipts), readiness, retainedReadiness, builtBundle, retainedBuiltBundle, builtBundleOwnership,
     retentionIntegrity: { manifestSha256, callerPinned: options.expectedManifestSha256 !== undefined, executionAuthenticity: "not-established" as const }, sbom };
 }
 
@@ -696,7 +736,7 @@ type SupersessionCandidate = Pick<AuditEvidenceInput, "scope" | "producer" | "ge
 function supersessionTargets<T extends SupersessionCandidate>(correction: T, pool: readonly T[]): T[] {
   return (correction.supersedes ?? []).map((ref) => {
     const matches = pool.filter((receipt) => receipt !== correction && scopeKey(receipt.scope) === scopeKey(correction.scope)
-      && receipt.producer.name === ref.producer && receipt.generatedAt === ref.generatedAt);
+      && receipt.producer.name === ref.producer && shownTimestamp(receipt.generatedAt) === shownTimestamp(ref.generatedAt));
     if (matches.length !== 1) throw new Error("Supersession must name exactly one receipt for the same module/workspace/tier/surface");
     return matches[0]!;
   });
@@ -708,7 +748,7 @@ function selectScope<T extends SupersessionCandidate>(candidates: readonly T[]):
   const superseded = new Set(ordered.flatMap((candidate) => supersessionTargets(candidate, ordered)));
   const eligible = ordered.filter((receipt) => !superseded.has(receipt));
   if (!eligible.length) throw new Error("Cyclic evidence supersession");
-  if (eligible.length > 1 && eligible[0]!.generatedAt === eligible[1]!.generatedAt) throw new Error(`Ambiguous simultaneous receipts for ${scopeKey(ordered[0]!.scope)}`);
+  if (eligible.length > 1 && Date.parse(eligible[0]!.generatedAt) === Date.parse(eligible[1]!.generatedAt)) throw new Error(`Ambiguous simultaneous receipts for ${scopeKey(shownScope(ordered[0]!.scope))}`);
   return { ordered, superseded, selected: eligible[0]! };
 }
 
@@ -750,6 +790,8 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
   const { manifest, readiness, builtBundle, selection: { current, history, missing } } = original;
   const testQualityByScope: AuditEvidenceReconciliation["testQualityByScope"] = [];
   const findingSources: AuditEvidenceReceipt[] = [];
+  const printedScope = scopePrinter([...manifest.scopes, ...missing]);
+  const label = (scope: AuditEvidenceScope): string => `${printedScope(scope).tier}/${printedScope(scope).surface}`;
   const runners: ModuleRunner[] = AUDIT_MODULES.map((module) => ({
     module, producers: [], typed: true,
     run: (): ProbeResult[] => {
@@ -765,23 +807,25 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
           return outcome.findings ?? [];
         });
         const outcomes = selected.map((receipt) => ({ receipt, outcome: "kind" in receipt.result ? toOutcome(receipt.result) : receipt.result }));
+        const shownWorkspace = printedScope(scopes.find((scope) => scope.workspace === workspace)!).workspace;
+        // The instance stays raw: it names the coverage row and its finding ids, and the document prints it (GitLab#3369).
+        const instance = workspace !== "." ? { instance: workspace } : {};
         // An unchanged retained module assessment is already the authoritative typed result.
         // Preserve its examined units and reason byte-for-byte, including synthesized disclosures.
         if (selected.length === 1 && !absent.length && selected[0]!.scope.wholeModule && !selected[0]!.legacyReason && "kind" in selected[0]!.result) {
-          return { ...selected[0]!.result, ...(workspace !== "." ? { instance: workspace } : {}) } as ProbeResult;
+          return { ...selected[0]!.result, ...instance } as ProbeResult;
         }
         const reasons = [
           ...outcomes.flatMap(({ receipt, outcome }) => [
-            ...(outcome.status !== "ran" ? [`${receipt.scope.tier}/${receipt.scope.surface}: ${outcome.reason}`] : []),
+            ...(outcome.status !== "ran" ? [`${label(receipt.scope)}: ${outcome.reason}`] : []),
             ...(receipt.legacyReason ? [`Legacy evidence is not current execution proof: ${receipt.legacyReason}`] : []),
           ]),
-          ...absent.map((scope) => `${scope.tier}/${scope.surface}: no retained evidence [MEASURED from bundle inventory; falsifier: record the missing ${scope.module} pass for workspace ${workspace}]`),
+          ...absent.map((scope) => `${label(scope)}: no retained evidence [MEASURED from bundle inventory; falsifier: record the missing ${scope.module} pass for workspace ${shownWorkspace}]`),
         ];
         if (!scopes.some((scope) => scope.workspace === workspace && scope.wholeModule)) reasons.push("Only the explicitly listed surfaces were assessed; full module coverage is unverified [ASSUMED; falsifier: record a complete module scope assessment]");
-        const instance = workspace !== "." ? { instance: workspace } : {};
         const journeyCoverage = outcomes.flatMap(({ outcome }) => (outcome.journeyCoverage ? [outcome.journeyCoverage] : [])).at(-1);
-        if (!outcomes.some(({ outcome }) => outcome.status !== "requires-live-run")) return { kind: "not-assessed", reason: reasons.join("; "), provenance: "MEASURED", falsifier: `record missing ${module} evidence for ${workspace}`, findings, ...instance, ...(journeyCoverage ? { journeyCoverage } : {}) };
-        const detail = outcomes.map(({ receipt, outcome }) => `${receipt.scope.tier}/${receipt.scope.surface} — ${outcome.status === "requires-live-run" ? "not assessed" : outcome.detail} [receipt ${receipt.id}; producer ${receipt.producer.name}@${receipt.producer.version}; ${receipt.generatedAt}]`).join("; ");
+        if (!outcomes.some(({ outcome }) => outcome.status !== "requires-live-run")) return { kind: "not-assessed", reason: reasons.join("; "), provenance: "MEASURED", falsifier: `record missing ${module} evidence for ${shownWorkspace}`, findings, ...instance, ...(journeyCoverage ? { journeyCoverage } : {}) };
+        const detail = outcomes.map(({ receipt, outcome }) => `${label(receipt.scope)} — ${outcome.status === "requires-live-run" ? "not assessed" : outcome.detail} [receipt ${receipt.id}; producer ${receipt.producer.name}@${receipt.producer.version}; ${receipt.generatedAt}]`).join("; ");
         const measured = outcomes.filter(({ outcome }) => outcome.status !== "requires-live-run");
         const hotspots = measured.flatMap(({ outcome }) => outcome.status !== "requires-live-run" ? outcome.hotspots ?? [] : []);
         const maps = measured.flatMap(({ outcome }) => outcome.status !== "requires-live-run" && outcome.dataMap ? [outcome.dataMap] : []);
@@ -807,7 +851,14 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
     findingOwners.set(finding.id, owner);
   });
   const evidence: AuditEvidenceReconciliation = { binding: manifest.binding, current, history, missing, findingOwners: [...findingOwners.values()], testQualityByScope };
-  return { result, evidence, readiness, builtBundle,
+  const printedReceipt = (receipt: AuditEvidenceReceipt): AuditEvidenceReceipt => {
+    const scope = printedScope(receipt.scope);
+    return { ...receipt, scope, ...(receipt.result.instance ? { result: { ...receipt.result, instance: scope.workspace } } : {}) };
+  };
+  // The reconciliation as a document carries it; `evidence` stays raw for the context check and its digests.
+  const printed: AuditEvidenceReconciliation = { ...evidence, current: current.map(printedReceipt), history: history.map((row) => ({ ...row, receipt: printedReceipt(row.receipt) })),
+    missing: missing.map(printedScope), testQualityByScope: testQualityByScope.map((row) => ({ ...row, scope: printedScope(row.scope) })) };
+  return { result, evidence, printed, readiness, builtBundle,
     builtBundleRetention: original.builtBundleOwnership ? { ownership: original.builtBundleOwnership, imports: original.retainedBuiltBundle?.imports ?? [] } : undefined,
     retentionIntegrity: original.retentionIntegrity, meta: manifest.meta, sbom: original.sbom, effectiveness: original.effectiveness };
 }

@@ -32,7 +32,7 @@
 // 2026-10-20 on 8243a389; GitLab #1418).
 
 import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
   name: string;
@@ -78,9 +78,37 @@ export function readNamesBounded(dir: string, limit: number, exceeded: () => Err
   return names.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
 }
 
-/** Read directory entries without following links, for transport/shape validation. */
-export function readEntriesLstatSafe(dir: string): SafeLstatDirEntry[] {
-  return readdirSync(dir, { withFileTypes: true }).map((entry) => {
+/** A directory entry whose name is not valid UTF-8, with the name as it reads (U+FFFD for each byte that does not decode). */
+export interface UndecodableEntry {
+  name: string;
+  isDirectory: boolean;
+}
+
+interface ListedEntry {
+  name: string;
+  isDirectory(): boolean;
+  isSymbolicLink(): boolean;
+}
+
+/**
+ * A directory's entries. `undecodable` (GitLab #3740): a name whose bytes are not valid UTF-8 (Linux allows any byte but `/` and
+ * NUL) reads as a string that names no entry, or names a sibling whose name holds a real U+FFFD. Without the list such an entry
+ * is returned as it reads, as before. With it, the entry goes to the list and not to the result, for the caller to disclose.
+ */
+function listEntries(dir: string, undecodable?: UndecodableEntry[]): ListedEntry[] {
+  if (undecodable === undefined) return readdirSync(dir, { withFileTypes: true });
+  const listed: ListedEntry[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true, encoding: "buffer" })) {
+    const name = entry.name.toString("utf8");
+    if (Buffer.from(name, "utf8").equals(entry.name)) listed.push({ name, isDirectory: () => entry.isDirectory(), isSymbolicLink: () => entry.isSymbolicLink() });
+    else undecodable.push({ name, isDirectory: entry.isDirectory() });
+  }
+  return listed;
+}
+
+/** Read directory entries without following links, for transport/shape validation. `undecodable`: see listEntries. */
+export function readEntriesLstatSafe(dir: string, undecodable?: UndecodableEntry[]): SafeLstatDirEntry[] {
+  return listEntries(dir, undecodable).map((entry) => {
     const path = join(dir, entry.name);
     const stat = lstatSync(path);
     return {
@@ -94,6 +122,14 @@ export function readEntriesLstatSafe(dir: string): SafeLstatDirEntry[] {
   });
 }
 
+/** readEntriesLstatSafe with each name as its bytes: a name that is not UTF-8 decodes to another file's name, or to none (390-S2-1). */
+export function readByteEntriesSafe(dir: Buffer): { name: Buffer; isDirectory: boolean; isSymbolicLink: boolean }[] {
+  return readdirSync(dir, { encoding: "buffer" }).map((name) => {
+    const stat = lstatSync(Buffer.concat([dir, Buffer.from(sep), name]));
+    return { name, isDirectory: stat.isDirectory(), isSymbolicLink: stat.isSymbolicLink() };
+  });
+}
+
 // MEASURED 2026-07-28 (node 24, darwin) against the three ways a committed link fails to resolve:
 // a link to a missing path throws ENOENT, a link THROUGH a non-directory throws ENOTDIR, and a link
 // cycle throws ELOOP. `{ throwIfNoEntry: false }` absorbs the first two and returns undefined; it
@@ -102,7 +138,7 @@ export function readEntriesLstatSafe(dir: string): SafeLstatDirEntry[] {
 // have quietly narrowed it. Anything else (EACCES on an unreadable tree) still throws: swallowing
 // that would turn a permissions problem into a silently unscanned file, which is the inversion the
 // disclosure-row family exists to prevent.
-export function statSafe(path: string): Stats | undefined {
+export function statSafe(path: string | Buffer): Stats | undefined {
   try {
     return statSync(path, { throwIfNoEntry: false });
   } catch (err) {
@@ -213,11 +249,20 @@ export function realPathUnanswered(error: unknown, path: string): boolean {
   return !["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "") && !pathIsTooLong(path);
 }
 
+// GitLab #3428: the client settings files Harvey reads whole and then splits or parses. Splitting a very large one aborts
+// the process, which no catch handles, so every reader here refuses these names above the bound.
+export const SETTINGS_FILE_BYTE_LIMIT = 1024 * 1024;
+const SETTINGS_FILES: ReadonlySet<string> = new Set([".npmrc", "pnpm-workspace.yaml"]);
+
+export const isSettingsFile = (path: string): boolean => SETTINGS_FILES.has(basename(path).toLowerCase());
+
+const settingsBound = (path: string): number | undefined => (isSettingsFile(path) ? SETTINGS_FILE_BYTE_LIMIT : undefined);
+
 /**
  * readFileInside's bytes, for a caller that hashes them. GitLab #3324: `native`, the system's own resolution, because on a
  * link pair such as `hop -> ../x/y`, `k -> hop/../k` in the client's tree Node's resolver never returns.
  */
-export function readBytesInside(root: string, path: string, maxBytes?: number): Buffer {
+export function readBytesInside(root: string, path: string, maxBytes = settingsBound(path)): Buffer {
   const realRoot = realpathSync.native(root);
   const outside = (): RefusedTargetFileError => new RefusedTargetFileError("not read: it resolves outside the scanned target");
   let real: string;
@@ -243,7 +288,7 @@ export function readRegularFileText(path: string): string {
 
 /** readRegularFileText's bytes, for a caller that decodes them itself. */
 export function readRegularFileBytes(path: string): Buffer {
-  return readOpenedRegularFile(path, 0);
+  return readOpenedRegularFile(path, 0, settingsBound(path));
 }
 
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
@@ -286,10 +331,11 @@ export function isDirectorySafe(path: string): boolean {
 // M1-EXT-00 counts them so the omission is stated instead of chosen silently. A link whose target the audit may not
 // reach (EACCES through a directory it may not search) is one too (GitLab #2218): before, that one link's error failed
 // the listing of the whole directory, and every readable sibling went unread under it.
-export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; dangling: string[] } {
+// `undecodable`: see listEntries.
+export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): { entries: SafeDirEntry[]; dangling: string[] } {
   const entries: SafeDirEntry[] = [];
   const dangling: string[] = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
+  for (const e of listEntries(dir, undecodable)) {
     const path = join(dir, e.name);
     if (!e.isSymbolicLink()) {
       entries.push({ name: e.name, path, isDirectory: e.isDirectory() });
@@ -457,10 +503,14 @@ const NAMED_ENTRY_WALK_LIMIT = 500_000;
 interface NamedEntryWalk {
   /** Target-relative POSIX paths of every entry called `name`, of any kind (a link included), in walk order. */
   found: string[];
-  /** False when the walk stopped before it had met every entry: `found` may then be missing some. */
+  /** False when the walk did not meet every entry: `found` may then be missing some. */
   complete: boolean;
   /** Why the walk stopped: a raw target-relative folder, then ": " and the cause (a caller prints the folder encoded). */
   stopped?: string;
+  /** With `keepGoing`: the folders the walk passed over, each written as `stopped` is. */
+  skipped: string[];
+  /** Target-relative POSIX paths of the links met that match no name and no skipped folder name. */
+  links: string[];
 }
 
 /**
@@ -472,14 +522,26 @@ interface NamedEntryWalk {
  * A folder the process is refused a listing of, a folder wider than the per-directory bound or a tree past `limit` entries ends the walk as
  * incomplete instead of being skipped, so "none found" is only read from a walk that finished. A folder called one of `skipFolders` is
  * not entered (its own name still matches when it is one of `names`).
+ * With `keepGoing` (GitLab #3554), an unlisted or over-wide folder is named in `skipped` and the walk goes on; an over-wide folder
+ * is still asked for each of `names`. Only the `limit` then ends the walk.
  */
-export function findEntriesNamed(root: string, names: readonly string[], options: { limit?: number; skipFolders?: readonly string[] } = {}): NamedEntryWalk {
+export function findEntriesNamed(root: string, names: readonly string[], options: { limit?: number; width?: number; skipFolders?: readonly string[]; keepGoing?: boolean } = {}): NamedEntryWalk {
   const limit = options.limit ?? NAMED_ENTRY_WALK_LIMIT;
+  const width = options.width ?? DIRECTORY_ENTRY_LIMIT;
   const skip = new Set(options.skipFolders ?? []);
   const found: string[] = [];
   const wanted = new Set(names.map((name) => name.toLowerCase()));
   let visited = 0;
   const pending: string[] = [""];
+  const skipped: string[] = [];
+  const links: string[] = [];
+  const ended = (stopped?: string): NamedEntryWalk => ({ found, complete: stopped === undefined && skipped.length === 0, stopped, skipped, links });
+  // The reason to end the walk on, or nothing when the folder is named and passed over.
+  const passOver = (gap: string): string | undefined => {
+    if (!options.keepGoing) return gap;
+    skipped.push(gap);
+    return undefined;
+  };
   while (pending.length > 0) {
     const prefix = pending.pop()!;
     const dir = prefix === "" ? root : join(root, prefix);
@@ -488,13 +550,19 @@ export function findEntriesNamed(root: string, names: readonly string[], options
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch (error) {
-      return { found, complete: false, stopped: `${where}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}` };
+      const stopped = passOver(`${where}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}`);
+      if (stopped) return ended(stopped);
+      continue;
     }
-    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: `${where}: wider than ${DIRECTORY_ENTRY_LIMIT} entries` };
+    if (entries.length > width) {
+      const stopped = passOver(`${where}: wider than ${width} entries`);
+      if (stopped) return ended(stopped);
+      entries = [];
+    }
     const listed = new Set<string>();
     for (const entry of entries) {
       visited += 1;
-      if (visited > limit) return { found, complete: false, stopped: `${where}: more than ${limit} entries` };
+      if (visited > limit) return ended(`${where}: more than ${limit} entries`);
       const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
       const lower = entry.name.toLowerCase();
       if (wanted.has(lower)) {
@@ -505,15 +573,19 @@ export function findEntriesNamed(root: string, names: readonly string[], options
       }
       // A link is not entered, whether or not it resolves: the type comes from the entry itself, not from following it.
       if (entry.isDirectory() && !skip.has(entry.name)) pending.push(path);
+      else if (entry.isSymbolicLink() && !skip.has(entry.name)) links.push(path);
     }
     for (const name of names) {
       if (listed.has(name.toLowerCase())) continue;
       try {
         if (lstatSync(join(dir, name), { throwIfNoEntry: false }) !== undefined) found.push(prefix === "" ? name : `${prefix}/${name}`);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { found, complete: false, stopped: `${where}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}` };
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        const stopped = passOver(`${where}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}`);
+        if (stopped) return ended(stopped);
+        break;
       }
     }
   }
-  return { found, complete: true };
+  return ended();
 }

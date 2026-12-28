@@ -847,7 +847,7 @@ const FAKE_GLAB = `#!${process.execPath}
 const fs = require("node:fs");
 const [verb, path] = process.argv.slice(2);
 if (process.env.HARVEY_GLAB_LOG) fs.appendFileSync(process.env.HARVEY_GLAB_LOG, process.argv.slice(2).join(" ") + "\\n");
-if (verb !== "api" || process.argv.length !== 4) { console.error("stub glab: unexpected invocation"); process.exit(1); }
+if (verb !== "api" || process.argv.slice(4).join(" ") !== "--include") { console.error("stub glab: unexpected invocation"); process.exit(1); }
 const fixtures = JSON.parse(fs.readFileSync(process.env.HARVEY_GLAB_FIXTURES, "utf8"));
 const [route, query = ""] = path.split("?");
 const page = Number((/(?:^|&)page=(\\d+)/.exec(query) || [])[1] || "1");
@@ -911,7 +911,7 @@ describe("validate-acceptance --forge gitlab (GitLab #1385)", () => {
     expect(pass.code, pass.out).toBe(0);
     expect(pass.out).toContain("GitLab project acme/widgets (id 42)");
     expect(pass.out).toContain("1 closing reference(s) — #700");
-    expect(pass.calls).toContain("api projects/42/merge_requests/7");
+    expect(pass.calls).toContain("api projects/42/merge_requests/7 --include");
     const dropped = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`refs #700\n\n${disposition(700, 1)}\n`), ...issueAt(700) });
     expect(dropped.code, dropped.out).toBe(1);
     expect(dropped.out).toContain("UNMAPPED");
@@ -923,8 +923,8 @@ describe("validate-acceptance --forge gitlab (GitLab #1385)", () => {
     expect(r.out).toContain("NO-OP");
   });
 
-  // Real glab prints no retry-after line. The two permanent-limit fixtures carry one so the run ends at once
-  // instead of after 127 s of real waits; the text glab does print is the test with `$after` below.
+  // The two permanent-limit fixtures carry the retry-after line src/rate-limit-retry.ts appends, so the run ends at
+  // once instead of after 127 s of real waits; the header glab really prints is the next test.
   it.each([
     ["a rate limit on the issue", { "projects/42/issues/700": { $status: 1, $stdout: '{"message":"429 Too Many Requests"}', $stderr: "glab: 429 Too Many Requests (HTTP 429)\nretry-after: 121" } }],
     ["an empty answer for the MR", { "projects/42/merge_requests/7": { $status: 0, $stdout: "", $stderr: "" } }],
@@ -933,6 +933,16 @@ describe("validate-acceptance --forge gitlab (GitLab #1385)", () => {
     const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`refs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700), ...broken });
     expect(r.code, r.out).toBe(2);
     expect(r.out).not.toContain("✓ every acceptance bullet");
+  });
+
+  // Answered once: a run that does not read the header retries after 1 s, gets the $after notes and passes.
+  it("honours the Retry-After header glab prints with --include (GitLab #3507)", async () => {
+    const stdout = 'HTTP/2.0 429 Too Many Requests\nContent-Type: text/plain\r\nRetry-After: 121\r\n\r\nRetry later\n';
+    const notes = "projects/42/issues/700/notes";
+    const r = await gitlab(["--forge", "gitlab", "--mr", "7"], { ...mr(`refs #700\n\n${disposition(700, 2)}\n`), ...issueAt(700), [notes]: { $status: 1, $stdout: stdout, $stderr: "glab: HTTP 429", $after: [] } });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain("GitLab rate limit: answered HTTP 429 with Retry-After 121 s");
+    expect(r.calls.filter((c) => c.startsWith(`api ${notes}?`))).toHaveLength(1);
   });
 
   it("says a rate limit that will not clear left GitLab unread, which is not an acceptance failure (GitLab #3441)", async () => {
@@ -980,9 +990,9 @@ describe("validate-acceptance --forge gitlab (GitLab #1385)", () => {
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("NOT ASSESSED  closing reference `victim-group/secret#7` names an issue in another project");
     // GitLab #2716: the rendered page is read over GraphQL, and its query names the pinned project only.
-    const pages = r.calls.filter((c) => c.startsWith("api ../graphql?query=")).map((c) => decodeURIComponent(c.slice("api ../graphql?query=".length)));
+    const pages = r.calls.filter((c) => c.startsWith("api ../graphql?query=")).map((c) => decodeURIComponent(c.slice("api ../graphql?query=".length).replace(/ --include$/, "")));
     expect(pages).toEqual(['{project(fullPath:"acme/widgets"){issue(iid:"700"){description descriptionHtml}}}']);
-    expect(r.calls.filter((c) => c !== "api projects/:id" && !c.startsWith("api projects/42/") && !c.startsWith("api ../graphql?query="))).toEqual([]);
+    expect(r.calls.filter((c) => c !== "api projects/:id --include" && !c.startsWith("api projects/42/") && !c.startsWith("api ../graphql?query="))).toEqual([]);
   });
 
   // 478-R1-1: the shipping line orders the MR under test by its merge time against the slice MR merged before it.

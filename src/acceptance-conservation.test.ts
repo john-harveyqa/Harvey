@@ -506,10 +506,11 @@ describe("parseAcceptanceCriteria", () => {
     it.each(["===", "---", "prose\n==="])("a setext underline after the comment's paragraph (%s): it is not read", (after) => {
       expect(texts(`## Acceptance\n- one\n\ntext <!-- a\nNotes:\n--> more\n${after}\n\n- two\n`)).toEqual(["one"]);
     });
-    // The page shows `Notes:` alone on that line once the comment is hidden: a label, which ends the section there.
+    // The page shows `Notes:` alone on that line once the comment is hidden: a label, which ends the section there. The
+    // `Acceptance:` line left in the comment then starts a second list (GitLab #3573), so `two` is asked for.
     it("an inline comment whose visible line is a label is not read", () => {
       expect(texts("## Acceptance\n- one\n\nNotes: <!-- a\nplain\n-->\n\n- two\n")).toEqual(["one", "two"]);
-      expect(texts("## Acceptance\n- one\n\nNotes: <!-- a\nAcceptance:\n-->\n\n- two\n")).toEqual(["one"]);
+      expect(texts("## Acceptance\n- one\n\nNotes: <!-- a\nAcceptance:\n-->\n\n- two\n")).toEqual(["one", "two"]);
     });
     it("a list item right after the closer line ends the paragraph as a paragraph: it is read", () => {
       expect(texts("## Acceptance\n- one\n\ntext <!-- a\nNotes:\n--> more\n- two\n")).toEqual(["one", "two"]);
@@ -656,11 +657,12 @@ describe("parseAcceptanceCriteria", () => {
       expect(texts(`${real}\n## Example\n\n${tmpl("```", "```")}`)).toEqual(["real one", "real two", "real three"]);
     });
 
-    it("a first section outside a code block is the criteria even when a later unfenced Acceptance section has bullets", () => {
+    it("a first section outside a code block is read first and keeps its numbers when a later unfenced Acceptance section has bullets (#3573)", () => {
       // The #1491 shape: `## Acceptance criteria still unmet` (numbered list), a later `##` heading, then `## Acceptance`.
       const body = "## What shipped\n\n- a\n\n## Acceptance criteria still unmet\n\n1. first unmet\n2. second unmet\n\n## Evidence\n\nprose\n\n## Acceptance\n\n- later one\n- later two\n- later three\n";
-      expect(texts(body)).toEqual(["first unmet", "second unmet"]);
-      expect(texts(`${tmpl("```", "```")}${body}`)).toEqual(["first unmet", "second unmet"]);
+      const both = ["first unmet", "second unmet", "later one", "later two", "later three"];
+      expect(texts(body)).toEqual(both);
+      expect(texts(`${tmpl("```", "```")}${body}`)).toEqual(both);
     });
 
     it("a template with no real section after it is read as before", () => {
@@ -678,6 +680,72 @@ describe("parseAcceptanceCriteria", () => {
       expect(problems(two, lookupOf(record))).toEqual([expect.stringContaining("UNMAPPED")]);
       const three = `${two}ACCEPTANCE #10.3 met: src/bar.ts:3 throws too\n`;
       expect(checkAcceptance(three, lookupOf(record)).ok).toBe(true);
+    });
+  });
+
+  // GitLab #3573. Only the first Acceptance list was read, so the criteria of a second one could close with no
+  // disposition, and a merged change that numbered them failed every later change for the issue.
+  describe("more than one Acceptance list (#3573)", () => {
+    const parsed = (body: string) => parseAcceptanceCriteria(body);
+    const texts = (body: string): string[] => parsed(body).criteria.map((c) => c.text);
+    const list = (word: string, head = "### Acceptance criteria"): string => `## Part ${word}\n\nprose\n\n${head}\n\n1. ${word} a\n2. ${word} b\n3. ${word} c\n\n`;
+    const six = ["first a", "first b", "first c", "second a", "second b", "second c"];
+    const fenced = (inner: string): string => `\`\`\`\`text\n${inner}\`\`\`\`\n\n`;
+
+    it.each([
+      ["outside a code block", `${list("first")}${list("second")}## Notes\n- outside\n`],
+      ["inside one code block, as a migrated original holds them", fenced(`${list("first")}${list("second")}## Notes\n- outside\n`)],
+      ["in two code blocks", `${fenced(list("first"))}${fenced(list("second"))}`],
+      ["under bold headings", `${list("first", "**Acceptance**")}${list("second", "**Acceptance**")}`],
+      ["under labels", `${list("first", "Acceptance:")}${list("second", "Acceptance:")}`],
+      ["under a heading, then a label", `${list("first")}${list("second", "Acceptance:")}`],
+    ])("reads two lists of three %s as six criteria, numbered on in order", (_name, body) => {
+      expect(parsed(body).criteria).toEqual(six.map((text, i) => ({ index: i + 1, text })));
+      expect(parsed(body).lists).toEqual([3, 3]);
+      expect(parsed(body).unreadLists).toBeUndefined();
+    });
+
+    it("reads three lists, and folds nested bullets by each list's own indent", () => {
+      const body = "## Acceptance\n- a\n  - detail\n\n## X\n\n## Acceptance\n  - b\n    - detail\n  - c\n\n## Y\n\n## Acceptance\n- d\n";
+      expect(texts(body)).toEqual(["a", "b", "c", "d"]);
+      expect(parsed(body)).toMatchObject({ nestedFolded: 2, lists: [1, 2, 1] });
+    });
+
+    it("reads the later list when the first Acceptance heading has no bullet", () => {
+      expect(texts("## Acceptance evidence\n\nprose\n\n## Acceptance\n- one\n- two\n")).toEqual(["one", "two"]);
+    });
+
+    it("an Acceptance heading below the section's own level stays in that section, read once", () => {
+      expect(parsed("## Acceptance\n- one\n\n### Acceptance tests\n- two\n")).toEqual({ criteria: [{ index: 1, text: "one" }, { index: 2, text: "two" }], nestedFolded: 0, source: "acceptance-section" });
+    });
+
+    it("a list in a code block beside lists outside one is not a criterion, before, between or after them, and is counted", () => {
+      const quoted = fenced("## Acceptance\n- quoted\n");
+      for (const body of [`${quoted}${list("first")}${list("second")}`, `${list("first")}## Q\n\n${quoted}${list("second")}`, `${list("first")}${list("second")}## Q\n\n${quoted}`]) {
+        expect(texts(body)).toEqual(six);
+        expect(parsed(body).unreadLists).toBe(1);
+      }
+    });
+
+    it("a quoted list that is not read does not take a deeper list after it with it", () => {
+      expect(texts(`## Acceptance\n- one\n\n## Q\n\n${fenced("# Acceptance\n- quoted\n")}### Acceptance\n- two\n`)).toEqual(["one", "two"]);
+    });
+
+    it("the closing gate: the first list's dispositions alone do not close the issue, all six do, and the report names the lists", () => {
+      const lookup = lookupOf(issue({ number: 10, body: fenced(`${list("first")}${list("second")}`) }));
+      const body = (n: number): string => `Closes #10\n\n${Array.from({ length: n }, (_, i) => `ACCEPTANCE #10.${i + 1} met: \`pnpm verify\` green`).join("\n")}\n`;
+      expect(problems(body(3), lookup)).toEqual([4, 5, 6].map((n) => expect.stringContaining(`UNMAPPED — no disposition. Add \`ACCEPTANCE #10.${n} `)));
+      const all = checkAcceptance(body(6), lookup);
+      expect(all.ok).toBe(true);
+      expect(formatAcceptance(all)).toContain("ℹ 2 Acceptance lists in the issue body, numbered on in order: 10.1 to 10.3, 10.4 to 10.6");
+      expect(problems(body(7), lookup)).toEqual([expect.stringContaining("names criterion #10.7, but #10 states 6")]);
+    });
+
+    it("the report names a list it does not read, and says nothing of lists for an issue with one", () => {
+      const report = (body: string): string => formatAcceptance(checkAcceptance("Closes #10\n\nACCEPTANCE #10.1 met: `pnpm verify` green\n", lookupOf(issue({ number: 10, body }))));
+      expect(report(`${fenced("## Acceptance\n- quoted\n")}## Acceptance\n- one\n`)).toContain("ℹ 1 other Acceptance list(s) in the issue body not read as criteria");
+      expect(report("## Acceptance\n- one\n")).not.toContain("Acceptance list");
+      expect(report("## Acceptance\n- one\n\n## X\n\n## Acceptance\nprose\n")).not.toContain("Acceptance list");
     });
   });
 
@@ -735,7 +803,7 @@ describe("parseAcceptanceCriteria", () => {
 
     it("two sections in one body each keep their own end: a block in the first leaves the second alone", () => {
       const two = `${body("# c")}\n## Notes\n\nprose\n\n## Acceptance\n- later one\n- later two\n`;
-      expect(texts(two)).toEqual(all3);
+      expect(texts(two)).toEqual([...all3, "later one", "later two"]);
     });
 
     it("a fenced template ahead of a real section that holds a code block: the real section is read to its own end", () => {

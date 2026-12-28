@@ -39,7 +39,7 @@ const identityRows: ScopeRow[] = [
   { surface: 'identity: tenant A member (role "member")', status: "probed", detail: "a" },
   { surface: 'identity: tenant B member (role "member")', status: "probed", detail: "b" },
 ];
-const FINDING = { id: "M2-IDOR-1", severity: "High", confidence: "High", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f" } as unknown as Finding;
+const FINDING = { id: "M2-IDOR-1", severity: "High", confidence: "Confirmed", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 } as unknown as Finding;
 
 // The families a complete run must account for, with the wording the verdict gives each; the first test below holds this list to the
 // verdict, so a family added to or dropped from the module fails there.
@@ -378,11 +378,10 @@ describe("an upload the server refused before inspecting it reaches the M2 cover
     expect(html).toContain("no answer in time from /api/upload");
   });
 
-  // GitLab #3439: an images-only endpoint takes the PNG control and refuses the text control, so the row may not say an acceptable file was refused.
+  // GitLab #3439: a control upload can be a file the endpoint would not take either, so the row may not say an acceptable file was refused.
   it("says only that the comparison upload was not accepted, in the row and the rendered report", async () => {
-    // The only byte body the suite sends is the PNG control.
-    const imagesOnly: HttpClient = { async send(req) { return req.body instanceof Uint8Array ? { status: 201, headers: {}, body: {} } : { status: 400, headers: {}, body: { error: "Invalid file type" } }; } };
-    const results = await runUploadAttackSuite({ client: imagesOnly, safeScope: { allowDestructive: true }, targets: [targets[1]!] });
+    const refusing: HttpClient = { async send() { return { status: 400, headers: {}, body: { error: "Invalid file type" } }; } };
+    const results = await runUploadAttackSuite({ client: refusing, safeScope: { allowDestructive: true }, targets: [targets[1]!] });
     expect(results.map((r) => r.unread)).toContain("control-refused");
     const out = join(scratch(), "upload.json");
     writeFileSync(out, JSON.stringify({ results, findings: [], coverage: uploadSuiteCoverage(results), requestsDispatched: 5 }));

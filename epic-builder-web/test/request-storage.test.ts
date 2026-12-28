@@ -53,8 +53,10 @@ const scratchDirs = () => new Set(readdirSync(tmpdir()).filter((name) => name.st
 
 beforeEach(() => {
   db = new LocalSupabase();
-  scratchBefore = scratchDirs();
   dataDir = mkdtempSync(join(tmpdir(), "epic-deps-data-"));
+  // GitLab #3617: flow.test.ts makes epic-web- folders in the shared temporary directory while this file runs.
+  vi.stubEnv("TMPDIR", dataDir);
+  scratchBefore = scratchDirs();
   client.createClient.mockReset().mockReturnValue(db);
   vi.mocked(resolveUserId).mockReset().mockResolvedValue("user-a");
   vi.stubEnv("EPIC_BUILDER_STORAGE", "supabase");
@@ -65,8 +67,9 @@ beforeEach(() => {
   vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "fixture-service-key");
 });
 afterEach(() => {
+  const scratchAfter = scratchDirs();
   vi.unstubAllEnvs();
-  expect(scratchDirs()).toEqual(scratchBefore);
+  expect(scratchAfter).toEqual(scratchBefore);
   rmSync(dataDir, { recursive: true, force: true });
 });
 

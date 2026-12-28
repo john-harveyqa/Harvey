@@ -14,6 +14,28 @@
     "disclosureIssue": 216
   },
   "modules": {
+    "M1-bola-owner": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "unitsExamined": 42,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The bola-owner detector read 42 files and reported 0. None of those files contains a Supabase `.from(...)` query, the only query shape this detector reads, so 0 findings says nothing about how their own data access is scoped."
+    },
+    "M1-job-tenant-scope": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "unitsExamined": 0,
+      "measuredOn": "2026-12-25",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "GitLab #1769: MEASURED 2026-12-25 on the pinned tree through the production detector registry. The job-tenant-scope detector read 0 files: this target has no file in a background-job directory (`inngest/`, `jobs/`, `queues/`, `workers/`, `app/api/cron/`). NOT ASSESSED here, not clean; the 1 Info row in `total` is its M1-PATHSCOPE-JOB-00 disclosure."
+    },
     "M1-boundary": {
       "kind": "finding-count",
       "counted": 0,

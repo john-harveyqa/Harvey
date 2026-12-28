@@ -12,7 +12,7 @@
 //     a `passing` row says the client's test passed, never that Harvey proved the application works.
 import { createHash } from "node:crypto";
 import { JOURNEY_HEALTH_STATES, type JourneyHealthEvidence, type JourneyHealthState, type JourneyRunReason, type JourneyRunRepetition, type JourneyRunShuffle, type JourneyTaskId } from "./journey-run-schema.js";
-import type { JourneyAdapterId, JourneyInventoryV1, JourneyLocation, JourneyProjectId, JourneySuiteId, JourneyTestId } from "./journey-schema.js";
+import type { JourneyAdapterId, JourneyInventoryV2, JourneyLocation, JourneyProjectId, JourneySuiteId, JourneyTestId } from "./journey-schema.js";
 
 export const JOURNEY_GRADE_STATUSES = ["absent", "present-unrun", "passing", "failing", "flaky", "weakly-asserted", "not-assessed"] as const;
 export type JourneyGradeStatus = (typeof JOURNEY_GRADE_STATUSES)[number];
@@ -81,6 +81,12 @@ export interface JourneyGradedTestV1 {
   evidence: JourneyHealthEvidence;
   diagnostics: string[];
   quality: Record<JourneyQualityDimension, JourneyQualityCell>;
+  /**
+   * Present exactly when the row is one parametrised source call (GitLab #1918): `titlePath` is then
+   * the title as the source writes it, the status is the worst of the generated tests the run bound
+   * to the call, and each of those is listed here with its own run state.
+   */
+  parametrised?: { form: "each" | "computed-title"; generatedCases: { titlePath: string[]; projectName: string; runHealth: JourneyHealthState }[] };
 }
 
 export interface JourneyGradedJourneyV1 {
@@ -239,7 +245,7 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[], at: 
   for (const key of keys) if (!(key in value)) problems.push(`${at}: missing field ${key}`);
 }
 
-export function parseJourneyConfirmationV1(value: unknown, inventory: JourneyInventoryV1, inventorySha256: string): { ok: true; confirmation: JourneyConfirmationV1 } | { ok: false; problems: string[] } {
+export function parseJourneyConfirmationV1(value: unknown, inventory: JourneyInventoryV2, inventorySha256: string): { ok: true; confirmation: JourneyConfirmationV1 } | { ok: false; problems: string[] } {
   const problems: string[] = [];
   if (!isObject(value)) return { ok: false, problems: ["confirmation: expected object"] };
   exactKeys(value, ["schemaVersion", "kind", "inventorySha256", "confirmedBy", "confirmedAt", "source", "journeys"], "confirmation", problems);
@@ -287,6 +293,23 @@ function checkCell(value: unknown, at: string, problems: string[]): void {
     exactKeys(value, ["status", "reason", "falsifier"], at, problems);
     for (const key of ["reason", "falsifier"]) if (!text(value[key])) problems.push(`${at}.${key}: expected non-empty string`);
   } else problems.push(`${at}.status: expected examined or not-assessed`);
+}
+
+function checkParametrised(value: unknown, runHealth: unknown, at: string, problems: string[]): void {
+  if (!isObject(value)) { problems.push(`${at}: expected object`); return; }
+  exactKeys(value, ["form", "generatedCases"], at, problems);
+  if (value.form !== "each" && value.form !== "computed-title") problems.push(`${at}.form: expected each or computed-title`);
+  const cases = Array.isArray(value.generatedCases) ? value.generatedCases : [];
+  if (!Array.isArray(value.generatedCases)) problems.push(`${at}.generatedCases: expected array`);
+  for (const [index, entry] of cases.entries()) {
+    if (!isObject(entry)) { problems.push(`${at}.generatedCases[${index}]: expected object`); continue; }
+    exactKeys(entry, ["titlePath", "projectName", "runHealth"], `${at}.generatedCases[${index}]`, problems);
+    if (!Array.isArray(entry.titlePath) || entry.titlePath.length === 0 || !entry.titlePath.every((title) => typeof title === "string")) problems.push(`${at}.generatedCases[${index}].titlePath: expected non-empty string array`);
+    if (typeof entry.projectName !== "string") problems.push(`${at}.generatedCases[${index}].projectName: expected string`);
+    if (!(JOURNEY_HEALTH_STATES as readonly string[]).includes(String(entry.runHealth))) problems.push(`${at}.generatedCases[${index}].runHealth: unsupported run state`);
+  }
+  // A verdict on the call is read from its generated tests, so one of them holds it.
+  if ((runHealth === "passing" || runHealth === "failing" || runHealth === "flaky") && !cases.some((entry) => isObject(entry) && entry.runHealth === runHealth)) problems.push(`${at}.generatedCases: a ${String(runHealth)} parametrised test requires a generated test in that state`);
 }
 
 function uniqueIds(rows: unknown, at: string, problems: string[]): Record<string, unknown>[] {
@@ -338,7 +361,8 @@ export function validateJourneyCoverageV1(value: unknown): string[] {
 
   tests.forEach((row, index) => {
     const at = `journeyCoverage.tests[${index}]`;
-    exactKeys(row, ["id", "suiteId", "projectIds", "titlePath", "location", "criticality", "journeyIds", "status", "runHealth", "reason", "evidence", "diagnostics", "quality"], at, problems);
+    exactKeys(row, ["id", "suiteId", "projectIds", "titlePath", "location", "criticality", "journeyIds", "status", "runHealth", "reason", "evidence", "diagnostics", "quality", ...("parametrised" in row ? ["parametrised"] : [])], at, problems);
+    if ("parametrised" in row) checkParametrised(row.parametrised, row.runHealth, `${at}.parametrised`, problems);
     if (!(JOURNEY_GRADE_STATUSES as readonly string[]).includes(String(row.status)) || row.status === "absent") problems.push(`${at}.status: a discovered test is never absent`);
     if (!(JOURNEY_HEALTH_STATES as readonly string[]).includes(String(row.runHealth))) problems.push(`${at}.runHealth: unsupported run state`);
     const mapped = Array.isArray(row.journeyIds) ? row.journeyIds : [];

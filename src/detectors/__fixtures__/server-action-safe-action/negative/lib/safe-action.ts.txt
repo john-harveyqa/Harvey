@@ -1,0 +1,10 @@
+import { createSafeActionClient } from "next-safe-action";
+import { getServerSession } from "next-auth";
+
+export const actionClient = createSafeActionClient();
+
+export const authActionClient = actionClient.use(async ({ next }) => {
+  const session = await getServerSession();
+  if (!session?.user) throw new Error("Unauthorized");
+  return next({ ctx: { user: session.user } });
+});

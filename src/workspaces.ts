@@ -17,7 +17,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
-import { findEntriesNamed, readEntriesSafe, readFileInside } from "./fs-walk.js";
+import { findEntriesNamed, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 
 interface WorkspaceManifest {
   /** Path relative to the target root — "package.json" for the root manifest. */
@@ -38,6 +38,12 @@ interface WorkspaceScope {
   source: string;
   /** Declared globs that matched no directory holding a package.json. */
   unresolvedGlobs: string[];
+  /** GitLab#3428: the root declaration was not read or not usable, which is not a glob that matched nothing. */
+  declarationUnread?: true;
+  /** It was refused for its size, so members were looked for in the tree. */
+  treeSearch?: true;
+  /** GitLab#3554: what that search did not read. */
+  searchGaps?: SearchGaps;
   /** Manifests that exist but could not be parsed — counted, never silently treated as empty. */
   unreadable: string[];
 }
@@ -278,6 +284,7 @@ function parseWorkspaceGlobs(repoRoot: string): {
   sourceField: WorkspaceDiscoveryEvidence["sourceField"];
   declarationError?: string;
   declarationGlob?: string;
+  treeSearch?: true;
 } {
   const pnpm = join(repoRoot, "pnpm-workspace.yaml");
   if (existsSync(pnpm)) {
@@ -293,7 +300,9 @@ function parseWorkspaceGlobs(repoRoot: string): {
     try {
       text = readFileInside(repoRoot, pnpm);
     } catch (err) {
-      return unparsed(errorCause(err));
+      // GitLab#3428: a file refused for its size may name any member, so none is assumed absent.
+      const oversize = err instanceof RefusedTargetFileError && err.limit !== undefined;
+      return { ...unparsed(errorCause(err)), ...(oversize ? { treeSearch: true as const } : {}) };
     }
     try {
       const parsed = parseYaml(text) as { packages?: unknown } | null;
@@ -326,7 +335,7 @@ function parseWorkspaceGlobs(repoRoot: string): {
           source: "package.json#workspaces",
           sourceField: Array.isArray(pkg.workspaces) ? "workspaces" : "workspaces.packages",
           declarationError: "package.json#workspaces must be a string array",
-          declarationGlob: "package.json#workspaces",
+          declarationGlob: MANIFEST_DECLARATION,
         };
       }
       if (Array.isArray(ws) && ws.length) {
@@ -347,6 +356,42 @@ const GLOB_SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "build", ".next", "coverage", ".turbo", ".vercel",
 ]);
 const IMPLICIT_WORKSPACE_EXCLUDE_DIRS = new Set(["generated", "vendor", "fixtures", "fixture", "examples"]);
+
+/** What discovery records as the pattern of a declaration it could not use. */
+const PNPM_DECLARATION = "pnpm-workspace.yaml#packages";
+const MANIFEST_DECLARATION = "package.json#workspaces";
+
+export const isUnusedDeclaration = (scope: string): boolean => scope === PNPM_DECLARATION || scope === MANIFEST_DECLARATION;
+
+/** The sentence, without its period, for a root declaration that was not read or not usable. */
+export function declarationNotUsed(treeSearch: boolean | undefined): string {
+  return "the workspace declaration at the audited root was not used, so the packages enumerated may differ from the ones the declaration names"
+    + (treeSearch ? " (packages were taken from the audited root and the repository's folders instead)" : "");
+}
+
+/** Folders a tree search passed over, and why it ended early, each a raw `<folder>: <why>`. */
+export interface SearchGaps {
+  skipped: string[];
+  stopped?: string;
+}
+
+/** A search gap as a row prints it: the folder is the repository's text. */
+export function printedSearchGap(gap: string, print: (name: string) => string): { folder: string; why: string } {
+  const at = gap.lastIndexOf(": ");
+  return { folder: print(gap.slice(0, at)), why: gap.slice(at + 2) };
+}
+
+/** GitLab#3554: what a row says, each sentence without its period, about what the tree search did not read. */
+export function treeSearchSentences(gaps: SearchGaps | undefined, print: (name: string) => string): string[] {
+  const named = (gap: string): string => {
+    const { folder, why } = printedSearchGap(gap, print);
+    return `\`${folder}\` (${why})`;
+  };
+  return [
+    "That search did not enter `node_modules` or `.git` folders",
+    ...(gaps?.skipped.length ? [`Folders that search could not read in full, so a package inside them may not be a target: ${gaps.skipped.map(named).join(", ")}`] : []),
+  ];
+}
 
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
 // GitLab#3308: beside build output, dependencies and the implicit workspace excludes, test and vendored folders.
@@ -375,6 +420,44 @@ interface UndeclaredPackages {
   leftOutStopped?: string;
   /** Root workspace patterns that were not expanded. */
   unreadPatterns?: { glob: string; reason: string }[];
+  declarationUnread?: true;
+  treeSearch?: true;
+  searchGaps?: SearchGaps;
+}
+
+// GitLab#3554: the targets of an unread declaration, with the packages a link in the source tree names inside a
+// dependency folder.
+function searchPackageTree(repoRoot: string): { dirs: string[]; gaps: SearchGaps } {
+  const search = (skipFolders: string[]) => findEntriesNamed(repoRoot, ["package.json"], { skipFolders, keepGoing: true });
+  const everywhere = search(NEVER_SEARCHED_DIRS);
+  const walks = everywhere.stopped ? [everywhere, search(NEVER_SEARCHED_DIRS.concat(leftOutFolderNames()))] : [everywhere];
+  const dirs = new Set(walks.flatMap((walk) => walk.found).map((path) => posix.dirname(path)));
+  for (const link of walks.flatMap((walk) => walk.links)) {
+    const dir = canonicalWorkspaceDir(repoRoot, join(repoRoot, link));
+    if (dir?.split("/").includes("node_modules")) dirs.add(link);
+  }
+  const skipped = new Set(walks.flatMap((walk) => walk.skipped));
+  // A folder that lists but is not entered still shows its package.json by name.
+  for (const dir of dirs) {
+    try {
+      statSafe(join(repoRoot, dir, "package.json"));
+    } catch (error) {
+      skipped.add(`${dir}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}`);
+    }
+  }
+  return { dirs: [...dirs].sort(), gaps: { skipped: [...skipped].sort(), stopped: everywhere.stopped } };
+}
+
+/** The gaps of a tree search of `repoRoot`; undefined when its declaration is read. Asked of the target, not a scan's copy. */
+export function treeSearchGaps(repoRoot: string): SearchGaps | undefined {
+  return parseWorkspaceGlobs(resolve(repoRoot)).treeSearch ? searchPackageTree(resolve(repoRoot)).gaps : undefined;
+}
+
+function findPackageEntries(repoRoot: string, names: readonly string[]) {
+  const everywhere = findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS });
+  // A walk that stops inside a left-out folder must not cost the packages outside them.
+  const outside = everywhere.complete ? everywhere : findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS.concat(leftOutFolderNames()) });
+  return { everywhere, outside, found: new Set([...everywhere.found, ...outside.found]) };
 }
 
 /**
@@ -383,15 +466,11 @@ interface UndeclaredPackages {
  * apart (GitLab#3387). Dependency folders and linked folders are not searched.
  */
 export function findUndeclaredPackages(repoRoot: string): UndeclaredPackages {
-  const names = ["package.json", ...LOCKFILES];
   const leftOutNames = new Set(leftOutFolderNames());
-  const everywhere = findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS });
-  // A walk that stops inside a left-out folder must not cost the packages outside them.
-  const outside = everywhere.complete ? everywhere : findEntriesNamed(repoRoot, names, { skipFolders: NEVER_SEARCHED_DIRS.concat(Array.from(leftOutNames)) });
-  const inventory = discoverWorkspaceInventory(repoRoot);
+  const { everywhere, outside, found } = findPackageEntries(repoRoot, ["package.json", ...LOCKFILES]);
+  const { inventory, declarationUnread, treeSearch, searchGaps } = discoverWorkspaceRecords(repoRoot);
   const declared = new Set(inventory.packages.map((entry) => entry.dir));
   const byName = (dir: string): boolean => dir.split("/").some((segment) => segment.startsWith(".") || leftOutNames.has(segment));
-  const found = new Set([...everywhere.found, ...outside.found]);
   const undeclared = [...found]
     .filter((path) => posix.basename(path) === "package.json")
     .map((path) => posix.dirname(path))
@@ -407,7 +486,10 @@ export function findUndeclaredPackages(repoRoot: string): UndeclaredPackages {
     packages: undeclared.filter((entry) => !byName(entry.dir)),
     ...(leftOut.length ? { leftOut } : {}),
     ...(unreadPatterns.length ? { unreadPatterns } : {}),
-    ...(!existsSync(repoRoot) ? {} : !outside.complete ? { stopped: outside.stopped } : everywhere.complete ? {} : { leftOutStopped: everywhere.stopped }),
+    ...(declarationUnread ? { declarationUnread } : {}),
+    ...(treeSearch ? { treeSearch, searchGaps } : {}),
+    // Under the tree search every package it met is a target, so what bounds the list is what that search did not read.
+    ...(!existsSync(repoRoot) ? {} : treeSearch ? { stopped: searchGaps?.stopped } : !outside.complete ? { stopped: outside.stopped } : everywhere.complete ? {} : { leftOutStopped: everywhere.stopped }),
   };
 }
 
@@ -650,9 +732,12 @@ function discoverWorkspaceRecords(repoRoot: string): {
   records: WorkspaceRecord[];
   unresolvedGlobs: string[];
   unreadable: string[];
+  declarationUnread?: true;
+  treeSearch?: true;
+  searchGaps?: SearchGaps;
 } {
   const logicalRoot = resolve(repoRoot);
-  const { globs, source, sourceField, declarationError, declarationGlob = "pnpm-workspace.yaml#packages" } = parseWorkspaceGlobs(logicalRoot);
+  const { globs, source, sourceField, declarationError, declarationGlob = PNPM_DECLARATION, treeSearch } = parseWorkspaceGlobs(logicalRoot);
   const sourceDetails = workspaceSourceDetails(source, sourceField);
   const observations: WorkspaceInventoryObservation[] = [];
   if (declarationError) {
@@ -664,7 +749,7 @@ function discoverWorkspaceRecords(repoRoot: string): {
     });
   }
   const excluded = new Set<string>();
-  const unresolvedGlobs: string[] = declarationError ? [declarationGlob] : [];
+  const unresolvedGlobs: string[] = [];
   const expansion: Expansion = { work: EXPANSION_WORK_LIMIT, children: new Map() };
   const refuse = (glob: string, reason: string): void => {
     observations.push({ kind: "invalid-glob", glob, sourcePath: sourceDetails.sourcePath, reason });
@@ -801,6 +886,17 @@ function discoverWorkspaceRecords(repoRoot: string): {
       observations.push({ kind: "unresolved-glob", glob, sourcePath: sourceDetails.sourcePath, reason: "glob matched no included directory containing package.json" });
     }
   }
+  // GitLab#3428: what the unread file names is not known, so the root and every folder with a package.json are targets.
+  let searchGaps: SearchGaps | undefined;
+  if (treeSearch) {
+    const searched = searchPackageTree(logicalRoot);
+    searchGaps = searched.gaps;
+    for (const dir of searched.dirs) {
+      if (dir === "." || !existsSync(join(logicalRoot, dir, "package.json"))) continue;
+      read(join(logicalRoot, dir), { kind: "workspace-glob", ...sourceDetails, glob: "**" }, true);
+    }
+    applicationWorkspaceIds.add(workspaceIdForDir("."));
+  }
   const packages = inventoryPackages.map((entry) => ({
     id: entry.id,
     dir: entry.dir,
@@ -821,6 +917,8 @@ function discoverWorkspaceRecords(repoRoot: string): {
     records,
     unresolvedGlobs,
     unreadable,
+    ...(declarationError ? { declarationUnread: true as const } : {}),
+    ...(treeSearch ? { treeSearch, searchGaps } : {}),
   };
 }
 
@@ -829,6 +927,7 @@ export function discoverWorkspaceInventory(repoRoot: string): WorkspaceInventory
 }
 
 export function collectWorkspaceManifests(repoRoot: string): WorkspaceScope {
-  const { inventory, records, unresolvedGlobs, unreadable } = discoverWorkspaceRecords(repoRoot);
-  return { manifests: records.map((record) => record.manifest), source: inventory.declarationSource, unresolvedGlobs, unreadable };
+  // Each field is written by name: the finding-text guard follows a value by its write, which a spread hides.
+  const { inventory, records, unresolvedGlobs, unreadable, declarationUnread, treeSearch, searchGaps } = discoverWorkspaceRecords(repoRoot);
+  return { manifests: records.map((record) => record.manifest), source: inventory.declarationSource, unresolvedGlobs, unreadable, declarationUnread, treeSearch, searchGaps };
 }

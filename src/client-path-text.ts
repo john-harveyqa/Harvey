@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getSystemErrorMessage } from "node:util";
 import { RefusedTargetFileError } from "./fs-walk.js";
+import { redactSecrets } from "./secret-redact.js";
 
 /** Harvey's own words, with each path held as a value. It is the same for every report, so causes are compared on it. */
 export type ClientText = readonly (string | { readonly absolutePath: string })[];
@@ -169,4 +170,17 @@ export function renderClientText(cause: ClientText, frame: ReportFrame): string 
   const words = folded(cause.map((part) => (typeof part === "string" ? part : "\0")).join(""));
   if (frame.operatorDirectories.some((dir) => holdsDirectory(words, dir))) return WITHHELD;
   return cause.map((part) => (typeof part === "string" ? part : pathLabel(part.absolutePath, frame))).join("");
+}
+
+// Controls, invisible and format characters, every kind of space, `%` (so the encoding reads one way) and the backtick
+// rows quote a name with. Everything else, `@` and `[` included, is printed as written so a quoted command still runs.
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Z}\p{Default_Ignorable_Code_Point}\s%`]/gu;
+
+/**
+ * A folder, app or pattern name the audited repository chose, as a row or console line prints it: redacted first, then
+ * encoded, so it stays one plain word (GitLab#3369). The raw name stays the key rows are matched by.
+ */
+export function printedTreeName(name: string, held: readonly string[]): string {
+  // Encoding throws on half of a surrogate pair, which a manifest string can hold.
+  return redactSecrets(Buffer.from(name).toString(), held).replace(UNPRINTABLE, (char) => encodeURIComponent(char));
 }

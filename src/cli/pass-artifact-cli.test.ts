@@ -680,3 +680,57 @@ describe("a record for a target named through a link (GitLab#3423)", () => {
     expect(derives(into, "M2", audited(join(real, "app"))).fresh).toBe(true);
   });
 });
+
+describe("record-pass and run-audit refuse bad input out loud (GitLab#3562, GitLab#3563, GitLab#3564, GitLab#3565)", () => {
+  const target = join(dir, "refusals-target");
+  const out = join(dir, "refusals-artifacts");
+  const SECRET = "zqsecretvalue";
+  const record = (...extra: string[]) => runCli("src/cli/record-pass.ts", ["--module", "M9", "--target", target, "--pass", "semantic", "--out", out, ...extra]);
+  const input = (name: string, text: string): string => {
+    mkdirSync(target, { recursive: true });
+    const path = join(dir, name);
+    writeFileSync(path, text);
+    return path;
+  };
+
+  it("a findings list holding a non-object leaves the existing record unchanged", async () => {
+    input("refusals-seed", "");
+    await record();
+    const before = readFileSync(join(out, "M9.pass.json"), "utf8");
+    await expect(record("--findings", input("null-findings.json", "[null]"))).rejects.toThrow(/refusing to record the M9 semantic pass: its findings or earlier passes are not a list of objects/);
+    expect(readFileSync(join(out, "M9.pass.json"), "utf8")).toBe(before);
+  });
+
+  it.each(["--findings", "--hotspots", "--execution-receipts", "--mutation-artifact"])("%s with a syntax error beside a value prints the path and not the value", async (flag) => {
+    const path = input(`broken${flag}.json`, `{"t": ${SECRET}}`);
+    const said = await record(flag, path).then(() => "recorded", (error: Error) => error.message);
+    expect(said).toContain(`${flag} could not be read or is not valid JSON: ${path}. The file is not valid JSON.`);
+    expect(said).not.toContain(SECRET.slice(0, 6));
+  });
+
+  it("--packet-omissions with a syntax error beside a value does not print the value", async () => {
+    const path = input("broken-omissions.json", `{"t": ${SECRET}}`);
+    const said = await runCli("src/cli/record-pass.ts", ["--module", "M6", "--target", target, "--pass", "verdict", "--out", out, "--packet-omissions", path]).then(() => "recorded", (error: Error) => error.message);
+    expect(said).toContain("the omissions file is not valid JSON");
+    expect(said).not.toContain(SECRET.slice(0, 6));
+  });
+
+  it("a record's place held by a link that leads nowhere is not written through", async () => {
+    const linked = join(dir, "refusals-linked");
+    const destination = join(dir, "outside-the-artifacts.json");
+    mkdirSync(linked);
+    symlinkSync(destination, join(linked, "M9.pass.json"));
+    input("refusals-link-seed", "");
+    await expect(runCli("src/cli/record-pass.ts", ["--module", "M9", "--target", target, "--pass", "semantic", "--out", linked])).rejects.toThrow(/is a link that could not be followed to a file/);
+    expect(existsSync(destination)).toBe(false);
+  });
+
+  it.each([
+    ["that is not there", () => ["--artifacts-dir", join(dir, "never-made")]],
+    ["that is a file", () => ["--artifacts-dir", input("not-a-folder", "")]],
+    ["given no value", () => ["--artifacts-dir"]],
+  ])("run-audit does not start with an --artifacts-dir %s", async (_name, flags) => {
+    input("refusals-run-seed", "");
+    await expect(runCli("src/cli/run-audit.ts", [target, ...flags()])).rejects.toThrow(/--artifacts-dir is not an existing folder/);
+  });
+});

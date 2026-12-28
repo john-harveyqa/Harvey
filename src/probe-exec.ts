@@ -6,9 +6,8 @@
 // fixture — did not, so the gate failed on a difference between two spellings of "run the tool".
 // A probe's view of the outside world has to be identical in both, so there is one of these.
 //
-// Await both child streams: quality-scan prints the jscpd/knip scope counts M4 and M5 need on
-// stderr, and the event loop must remain available while a module CLI runs. Keep stderr separate
-// from `output`: M4/M5 parse stdout as bare Finding[] JSON, so merging the streams would break it.
+// Await both child streams: the event loop must remain available while a module CLI runs. Keep stderr
+// separate from `output`: M4/M5 parse stdout as bare Finding[] JSON, so merging the streams would break it.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";

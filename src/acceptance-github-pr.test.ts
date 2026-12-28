@@ -189,6 +189,24 @@ describe("the gate reads the pull request from GitHub and its issues from GitLab
     expect(formatAcceptance(r.report)).toContain(`LATER MR SUPERSEDES (GitLab #1385): this \`met\`, from the latest MR (an unmerged MR under test counts as latest), retires the \`met\` line at linked PR ${REPO}#10`);
   });
 
+  // GitLab #3573: a merged change dispositioned both lists of an issue. Its lines for the second one named criteria the
+  // reader did not list, and failed every later pull request for the issue.
+  it("a merged change that numbered a second Acceptance list does not fail a later pull request that maps every criterion", async () => {
+    const two = `\`\`\`\`text\n## One\n\n#${CRITERIA(3)}\n## Two\n\n#${CRITERIA(3, "second")}\`\`\`\`\n`;
+    const six = [1, 2, 3, 4, 5, 6].map((n) => met(5, n));
+    const mr = { iid: 166, state: "merged", merged_at: "2026-12-01T00:00:00Z", project_id: 42, description: six.join("\n").replace(/GitLab#/g, "#") };
+    const issues = { 5: { description: two, related: [mr] } };
+    const later = await gate(issues, [{ number: 3, body: six.join("\n") }], 3);
+    expect(later.report.venuesContributing).toEqual(["the PR body", "linked PR !166"]);
+    expect(later.report.ok, formatAcceptance(later.report)).toBe(true);
+    const shown = formatPublicAcceptance(later.report, "rerun");
+    expect(shown).toContain("✓ GitLab#5: 6/6 criteria dispositioned");
+    expect(shown).toContain("ℹ 2 Acceptance lists in the issue body, numbered on in order: 5.1 to 5.3, 5.4 to 5.6");
+    // The first list's lines alone do not account for the issue.
+    const half = await gate({ 5: { description: two } }, [{ number: 3, body: six.slice(0, 3).join("\n") }], 3);
+    expect(half.report.issues[0]!.criteria.filter((c) => c.problems.length > 0).map((c) => c.index)).toEqual([4, 5, 6]);
+  });
+
   it("does not read the pull request under test as its own linked venue once it is merged", async () => {
     const r = await gate({ 5: { description: CRITERIA(1) } }, [{ number: 3, body: `${met(5, 1)}\n`, merged_at: "2026-12-01T00:00:00Z" }], 3);
     expect(r.report.ok, formatAcceptance(r.report)).toBe(true);

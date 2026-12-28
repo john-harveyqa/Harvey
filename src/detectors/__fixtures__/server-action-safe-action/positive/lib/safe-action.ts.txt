@@ -1,0 +1,8 @@
+import { createSafeActionClient } from "next-safe-action";
+
+export const actionClient = createSafeActionClient().use(async ({ next, metadata }) => {
+  const started = Date.now();
+  const result = await next();
+  console.log("action", metadata, Date.now() - started);
+  return result;
+});

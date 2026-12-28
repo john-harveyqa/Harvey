@@ -1,0 +1,21 @@
+"use server";
+import { getServerSession } from "next-auth";
+import { z } from "zod";
+import { db } from "@/lib/db";
+import { actionClient, authActionClient } from "@/lib/safe-action";
+
+export const deletePost = authActionClient
+  .inputSchema(z.object({ id: z.string() }))
+  .action(async ({ parsedInput: { id }, ctx: { user } }) => {
+    await db.post.delete({ where: { id, authorId: user.id } });
+  });
+
+export const registerProvider = actionClient
+  .metadata({ name: "registerProvider" })
+  .inputSchema(z.object({ domain: z.string() }))
+  .action(async ({ parsedInput: { domain } }) => {
+    const session = await getServerSession();
+    const userId = session?.user?.id;
+    if (!userId) throw new Error("Unauthorized");
+    await db.provider.create({ data: { domain, userId } });
+  });

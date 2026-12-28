@@ -23,6 +23,7 @@
 // MODULE_LIMITATIONS. It describes the module, never this engagement's result.
 
 import { AUDIT_MODULES, MODULES, modulesOfLedger, type AuditModule } from "./audit-coverage.js";
+import { withholdReportMachinePaths } from "./machine-paths.js";
 import type { CoverageRow, FindingDisposition, FindingsDocument } from "./findings.js";
 import { baselineIntegrityErrors, DISPOSITION_LABELS, DISPOSITIONS, findingModule, prepareFindings } from "../report-template/dispositions.mjs";
 import { DRAFT_NOTICE, DRAFT_TERMS, draftTermsBadge, esc } from "../report-template/sections.mjs";
@@ -246,7 +247,8 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
 }
 
 /** Every figure of the summary with the ids it counts: the file a reader traces a number through. */
-export function summaryFigures(data: FindingsDocument): { schemaVersion: 1; report: { client: string; date: string; commit: string }; figures: SummaryFigure[] } {
+export function summaryFigures(input: FindingsDocument): { schemaVersion: 1; report: { client: string; date: string; commit: string }; figures: SummaryFigure[] } {
+  const { document: data } = withholdReportMachinePaths(input);
   return { schemaVersion: 1, report: { client: data.meta.client, date: data.meta.date, commit: data.meta.commit }, figures: [...investorSummaryModel(data).figures.values()] };
 }
 
@@ -287,7 +289,8 @@ const STYLE = `
   [data-figure]{font-weight:800}`;
 
 /** The summary as HTML. `sampleNotice` is set only by the synthetic sample (src/cli/investor-summary.ts sample). */
-export function buildInvestorSummaryHtml(data: FindingsDocument, options: { sampleNotice?: string } = {}): string {
+export function buildInvestorSummaryHtml(input: FindingsDocument, options: { sampleNotice?: string } = {}): string {
+  const { document: data } = withholdReportMachinePaths(input);
   const model = investorSummaryModel(data);
   const m = data.meta;
   const n = (key: string): string => {

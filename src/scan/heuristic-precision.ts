@@ -1,9 +1,9 @@
-// Heuristic precision gate (#823, extended to M1 tenant-scope by #896). The M1 MECHANICAL corpus
+// Heuristic precision gate (#823, extended to M1 tenant-scope by #896 and to M5 slop by GitLab #3446). The M1 MECHANICAL corpus
 // has a scored recall/precision gate (cli/validate-calibration.ts); the noisiest HEURISTIC
 // detectors — M7 code tier (src/detectors/perf-code.ts), M8 test intent (test-intent.ts +
-// vitest-intent.ts) and the M1 Prisma tenant-scope/BOLA pass (scan/prisma-tenant-scope.ts) — had
+// vitest-intent.ts), the M5 slop detector (slop.ts) and the M1 Prisma tenant-scope/BOLA pass (scan/prisma-tenant-scope.ts) — had
 // per-class fixture pairs but no aggregated precision NUMBER. This module scores the labeled
-// fixture corpus (calibration/m1-tenant-scope.entries.ts, m7-code.entries.ts, m8-intent.entries.ts)
+// fixture corpus (calibration/m1-tenant-scope.entries.ts, m5-slop.entries.ts, m7-code.entries.ts, m8-intent.entries.ts)
 // against the live detectors and derives, per module:
 //
 //   recall    = positives caught / positives total
@@ -28,6 +28,7 @@ import { readEntriesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPerfCodeFindings } from "../detectors/perf-code.js";
+import { detectSlopFindings } from "../detectors/slop.js";
 import { detectTestIntentFindings } from "../detectors/test-intent.js";
 import { detectVitestIntentFindings } from "../detectors/vitest-intent.js";
 import type { Finding } from "../findings.js";
@@ -35,13 +36,14 @@ import { detectionMetrics, type DetectionMetrics } from "./detection-metrics.js"
 import { detectPrismaTenantScopeFindings } from "./prisma-tenant-scope.js";
 import { detectClientSuppliedTenantFindings } from "./client-supplied-tenant.js";
 import { m1TenantScopeEntries } from "./calibration/m1-tenant-scope.entries.js";
+import { m5SlopEntries } from "./calibration/m5-slop.entries.js";
 import { m7CodeEntries } from "./calibration/m7-code.entries.js";
 import { m8IntentEntries } from "./calibration/m8-intent.entries.js";
 import type { HeuristicEntry } from "./calibration/types.js";
 
 export type { HeuristicEntry } from "./calibration/types.js";
 
-export const HEURISTIC_CORPUS: HeuristicEntry[] = [...m1TenantScopeEntries, ...m7CodeEntries, ...m8IntentEntries];
+export const HEURISTIC_CORPUS: HeuristicEntry[] = [...m1TenantScopeEntries, ...m5SlopEntries, ...m7CodeEntries, ...m8IntentEntries];
 
 const FIXTURES_ROOT = fileURLToPath(new URL("../detectors/__fixtures__/", import.meta.url));
 
@@ -76,6 +78,7 @@ function runDetectors(entry: HeuristicEntry): Finding[] {
   // test of a rule that reads tenant predicates — a new tenant-scope detector that is not held to
   // them is not measured against anything it did not already expect.
   if (entry.module === "M1") return [...detectPrismaTenantScopeFindings(files), ...detectClientSuppliedTenantFindings(files)];
+  if (entry.module === "M5") return detectSlopFindings(files);
   if (entry.module === "M7") {
     return detectPerfCodeFindings(entry.compilerOn ? [...files, COMPILER_ON] : files, entry.framework);
   }

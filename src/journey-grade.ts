@@ -29,7 +29,9 @@ import {
   type JourneyTierV1,
 } from "./journey-grade-schema.js";
 import { sha256Text, validateJourneyRunArtifactV1, type JourneyHealthState, type JourneyRunArtifactV1, type JourneyRunReason, type JourneyRunTaskV1 } from "./journey-run-schema.js";
-import { FRAMEWORK_BY_ADAPTER, parseJourneyInventoryV1, type JourneyInventoryV1, type JourneyLocation, type JourneyNotAssessedReason, type JourneyObservation, type JourneyTest } from "./journey-schema.js";
+import { journeyCallTitle } from "./journey-title.js";
+import { FRAMEWORK_BY_ADAPTER, parseJourneyInventoryV2, type JourneyInventoryV2, type JourneyLocation, type JourneyNotAssessedReason, type JourneyObservation, type JourneyTest } from "./journey-schema.js";
+import { declarationNotUsed, isUnusedDeclaration } from "./workspaces.js";
 
 /** A target file's text as it is now, by repository-relative path; undefined when it is not readable. */
 type SourceReader = (path: string) => string | undefined;
@@ -78,7 +80,7 @@ function readFindings(text: string): Finding[] {
   return value as Finding[];
 }
 
-function readRun(runText: string, inventory: JourneyInventoryV1, inventorySha256: string): JourneyRunArtifactV1 {
+function readRun(runText: string, inventory: JourneyInventoryV2, inventorySha256: string): JourneyRunArtifactV1 {
   let value: unknown;
   try { value = JSON.parse(runText); } catch { throw new JourneyGradeInputError(["run artifact: not valid JSON"]); }
   const problems = validateJourneyRunArtifactV1(value, inventory);
@@ -88,7 +90,7 @@ function readRun(runText: string, inventory: JourneyInventoryV1, inventorySha256
   return run;
 }
 
-function confirmationState(text: string | undefined, inventory: JourneyInventoryV1, inventorySha256: string): { state: JourneyConfirmationStateV1; confirmation?: JourneyConfirmationV1 } {
+function confirmationState(text: string | undefined, inventory: JourneyInventoryV2, inventorySha256: string): { state: JourneyConfirmationStateV1; confirmation?: JourneyConfirmationV1 } {
   if (text === undefined) {
     return { state: { state: "absent", reason: "No client confirmation was supplied, so every discovered test is an unconfirmed candidate and no journey can be called absent.", falsifier: `Have the client confirm its journeys in a harvey-journey-confirmation file bound to inventory ${inventorySha256} and rerun with --confirmation.` } };
   }
@@ -117,11 +119,13 @@ const DISCOVERY_REASON: Record<JourneyNotAssessedReason, (row: DiscoveryGap, fra
   "generated-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} is a generated file, so no suite was read from it.`,
   "malformed-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} could not be parsed, so no suite was read from it.`,
   "dynamic-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} is computed when it runs, so its suite could not be read without executing it.`,
-  "zero-tests": (row, framework, where) => `Discovery read the ${framework} config ${row.scope} in ${where} and found no test with a literal title under it.`,
+  "zero-tests": (row, framework, where) => `Discovery read the ${framework} config ${row.scope} in ${where} and found no test with a title under it.`,
   "missing-script": (row, framework, where) => `The ${framework} suite configured by ${row.scope} in ${where} has no package script that runs it, so there is no declared command to run.`,
   "package-manager-unresolved": (row) => `Discovery could not tell which package manager the repository uses (${/\(([^)]+)\)\s*$/.exec(row.scope)?.[1] ?? row.scope}), so no command to run a suite could be formed.`,
   // The scope is the manifest itself when it could not be read, and a glob when the glob matched nothing.
-  "workspace-inventory-incomplete": (row) => (row.provenance.some((evidence) => evidence.path === row.scope)
+  "workspace-inventory-incomplete": (row) => (isUnusedDeclaration(row.scope)
+    ? `T${declarationNotUsed(false).slice(1)}.`
+    : row.provenance.some((evidence) => evidence.path === row.scope)
     ? `The workspace manifest ${row.scope} could not be read, so discovery could not list that workspace's end-to-end suites.`
     : `The workspace pattern ${row.scope} declared in ${row.provenance[0]?.path ?? "the workspace manifest"} matched no package in the repository, so discovery could not list the workspaces it names.`),
 };
@@ -145,7 +149,8 @@ const TEST_INTENT_ABSENT: Extract<JourneyTestIntentInputV1, { state: "absent" }>
 /**
  * The last line of the test call discovery recorded at `location`. Discovery took that position from
  * the start of the call in the same parse, so the outermost call starting there is the test. A file
- * with no call of that title at that position has changed since discovery, and yields nothing.
+ * with no call of that title at that position has changed since discovery, and yields nothing. The
+ * title is read the way discovery read it, so a parametrised call is recognised by its source title.
  */
 function testEndLine(text: string, location: JourneyLocation, title: string): number | undefined {
   const source = ts.createSourceFile(location.path, text, ts.ScriptTarget.Latest, true, location.path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
@@ -159,8 +164,7 @@ function testEndLine(text: string, location: JourneyLocation, title: string): nu
   };
   visit(source);
   // A different call at the same position means the file was edited; its range is not this test's.
-  const [named] = found?.arguments ?? [];
-  if (!found || !named || !ts.isStringLiteralLike(named) || named.text !== title) return undefined;
+  if (!found || journeyCallTitle(found)?.text !== title) return undefined;
   return source.getLineAndCharacterOfPosition(found.getEnd()).line + 1;
 }
 
@@ -190,8 +194,9 @@ function qualityFor(test: JourneyTest, row: JourneyRunArtifactV1["tests"][number
   });
   const assertions: JourneyQualityCell = { status: "not-assessed", reason: TEST_INTENT_ABSENT.reason, falsifier: TEST_INTENT_ABSENT.falsifier };
   const evidence = row.evidence;
+  const generated = row.generatedCases ? ` across ${row.generatedCases.length} generated test(s) of this parametrised call` : "";
   const retries: JourneyQualityCell = evidence.denominator > 0
-    ? { status: "examined", observation: `${evidence.denominator} result(s) by ${evidence.mechanism}: ${evidence.passed} passed, ${evidence.failed} failed, ${evidence.timedOut} timed out, ${evidence.skipped} skipped, ${evidence.interrupted} interrupted.`, refs: [] }
+    ? { status: "examined", observation: `${evidence.denominator} result(s)${generated} by ${evidence.mechanism}: ${evidence.passed} passed, ${evidence.failed} failed, ${evidence.timedOut} timed out, ${evidence.skipped} skipped, ${evidence.interrupted} interrupted.`, refs: [] }
     : notRun("Repetition and retry behaviour");
   const order = task?.execution?.order;
   const isolation: JourneyQualityCell = task && task.shuffle.mechanism === "sequence-shuffle" && order?.source === "verbose-reporter-stdout"
@@ -244,7 +249,7 @@ function journeyRow(journey: Pick<JourneyConfirmationV1["journeys"][number], "id
   return { ...base, status, reason };
 }
 
-function tierOf(inventory: JourneyInventoryV1, tests: readonly JourneyGradedTestV1[], journeys: readonly JourneyGradedJourneyV1[], blockers: readonly JourneyBlockerV1[], confirmation: JourneyConfirmationStateV1, run: JourneyRunArtifactV1): JourneyTierV1 {
+function tierOf(inventory: JourneyInventoryV2, tests: readonly JourneyGradedTestV1[], journeys: readonly JourneyGradedJourneyV1[], blockers: readonly JourneyBlockerV1[], confirmation: JourneyConfirmationStateV1, run: JourneyRunArtifactV1): JourneyTierV1 {
   const verdicts = tests.filter((test) => test.status !== "present-unrun" && test.status !== "not-assessed").length;
   const examinedUnits: JourneyTierV1["examinedUnits"] = [
     { subject: "workspaces", count: inventory.summary.workspaces },
@@ -279,8 +284,8 @@ function tierOf(inventory: JourneyInventoryV1, tests: readonly JourneyGradedTest
 
 /** Convert one run directory's artifacts into the graded artifact. Throws JourneyGradeInputError when an input is refused. */
 export function gradeJourneys(input: JourneyGradeInput): JourneyGradeV1 {
-  let inventory: JourneyInventoryV1;
-  try { inventory = parseJourneyInventoryV1(input.inventoryText); }
+  let inventory: JourneyInventoryV2;
+  try { inventory = parseJourneyInventoryV2(input.inventoryText); }
   catch (error) { throw new JourneyGradeInputError([error instanceof Error ? error.message : String(error)]); }
   const inventorySha256 = sha256Text(input.inventoryText);
   const run = readRun(input.runText, inventory, inventorySha256);
@@ -301,6 +306,7 @@ export function gradeJourneys(input: JourneyGradeInput): JourneyGradeV1 {
       id: test.id, suiteId: test.suiteId, projectIds: [...test.projectIds], titlePath: [...test.titlePath], location: { ...test.location },
       criticality: journeyIds.length > 0 ? "client-confirmed" : "unconfirmed", journeyIds, status, runHealth: row.health, reason: row.reason, evidence: { ...row.evidence }, diagnostics: [...row.diagnostics],
       quality: qualityFor(test, row, status, taskBySuite.get(test.suiteId)),
+      ...(test.parametrised ? { parametrised: { form: test.parametrised.form, generatedCases: (row.generatedCases ?? []).map((entry) => ({ titlePath: [...entry.titlePath], projectName: entry.projectName, runHealth: entry.health })) } } : {}),
     };
   });
   const testById = new Map(tests.map((test) => [test.id as string, test]));

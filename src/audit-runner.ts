@@ -15,18 +15,21 @@
 //      hand back the exact silent pass the gate exists to prevent. It goes in `failures`, which
 //      fails loud on its own.
 
-import { relative, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { AUDIT_MODULES, type AuditModule, type EngagementEnv, type ModuleCoverage, type ModuleSubStatus, MODULES, printedTreeName } from "./audit-coverage.js";
 import type { DataClassMap } from "./data-class-escalation.js";
 import type { ProductionProducerBinding } from "./effectiveness-schema.js";
 import { assertUniqueProducerExecutionReceipts, type CommandExecutionReceipt, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
-import { findUndeclaredPackages, leftOutFolderNames } from "./workspaces.js";
+import { declarationNotUsed, findUndeclaredPackages, leftOutFolderNames, printedSearchGap, treeSearchSentences } from "./workspaces.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
-import { pathSpellings, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
+import { heldRedactor, redactTerminalText } from "./terminal-controls.js";
+import { pathSpellings, relativizeRunPaths } from "./terminal-text.js";
+import { findFreshPass, type PassArtifact, passSlotCensus, recordedFor, type RecordedPass, shownPassName, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
+import { otherStepsFinding } from "./scan/egress.js";
 
 // What a probe reports about its OWN execution. It is deliberately not ModuleCoverage: a probe may
 // only describe what it did, and cannot claim a status for a module it isn't registered under.
@@ -181,9 +184,15 @@ const FOLDED_PACKAGE_MODULES: readonly AuditModule[] = ["M2", "M4", "M5", "M8", 
 const PER_APP_MODULES: readonly AuditModule[] = ["M4", "M9", "M10"];
 const NAMES_LISTED = 5;
 
+// The modules whose pass over the audited root reads the folders the other passes read; the wording is operator-approved.
+const ROOT_REPEAT_SENTENCES: Partial<Record<AuditModule, string>> = {
+  M4: "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name.",
+  M5: "The `root` pass also reads the other targets' folders, so a finding inside one of them can be listed more than once: under an id ending `@root` and under one ending `@` and that folder's name.",
+};
+
 // `failed` is a search that ended on an error, whose text is not printed: it can quote the audited repository.
 type FoldedRow = ReturnType<typeof findUndeclaredPackages>["packages"][number] & { parent?: string };
-type FoldedPackages = Omit<ReturnType<typeof findUndeclaredPackages>, "packages" | "leftOut"> & { packages: FoldedRow[]; leftOut?: FoldedRow[]; failed?: true };
+type FoldedPackages = Omit<ReturnType<typeof findUndeclaredPackages>, "packages" | "leftOut"> & { packages: FoldedRow[]; leftOut?: FoldedRow[]; failed?: true; rootPass?: string };
 
 function listed<T>(items: readonly T[], shown: (item: T) => string): string {
   return `${items.slice(0, NAMES_LISTED).map(shown).join(", ")}${items.length > NAMES_LISTED ? `, and ${items.length - NAMES_LISTED} more` : ""}`;
@@ -191,8 +200,8 @@ function listed<T>(items: readonly T[], shown: (item: T) => string): string {
 
 // findEntriesNamed stops with `<folder>: <why>`; the folder is the repository's text.
 function stoppedAt(stopped: string, held: readonly string[]): string {
-  const at = stopped.lastIndexOf(": ");
-  return `(it stopped at \`${printedTreeName(stopped.slice(0, at), held)}\`: ${stopped.slice(at + 2)})`;
+  const { folder, why } = printedSearchGap(stopped, (name) => printedTreeName(name, held));
+  return `(it stopped at \`${folder}\`: ${why})`;
 }
 
 const PATTERN_SHOWN = 120;
@@ -206,8 +215,18 @@ function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], left
     const into = pkg.parent === undefined ? "inside no enumerated package" : `folded into ${pkg.parent === "root" ? "the root package" : `\`${printedTreeName(pkg.parent, held)}\``}`;
     return `\`${printedTreeName(pkg.dir, held)}/\` (${pkg.lockfile}, ${into})`;
   };
+  // GitLab#3428: a declaration that was not used says nothing about what it includes.
+  if (folded.declarationUnread) {
+    const notUsed = declarationNotUsed(folded.treeSearch);
+    sentences.push(`${notUsed.charAt(0).toUpperCase()}${notUsed.slice(1)}.`);
+    if (folded.treeSearch) sentences.push(...treeSearchSentences(folded.searchGaps, (name) => printedTreeName(name, held)).map((sentence) => `${sentence}.`));
+    downgrades = true;
+  }
   if (rows.length) {
-    sentences.push(`Not enumerated as ${rows.length === 1 ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it: ${listed(rows, entry)}.`);
+    const own = folded.declarationUnread
+      ? `${rows.length === 1 ? "a target of its own, although it has" : "targets of their own, although each has"} its own package.json and lockfile`
+      : `${rows.length === 1 ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and the workspace declaration Harvey reads at the audited root (pnpm-workspace.yaml, otherwise package.json) does not include it`;
+    sentences.push(`Not enumerated as ${own}: ${listed(rows, entry)}.`);
   }
   if (leftOut.length) {
     sentences.push(`Not enumerated as ${leftOut.length === 1 ? "a target of its own, although it has" : "targets of their own, although each has"} its own package.json and lockfile, because Harvey's search for undeclared packages leaves out, by name, the folders ${leftOutFolderNames().join(", ")} and any folder whose name starts with a dot: ${listed(leftOut, entry)}.`);
@@ -252,7 +271,12 @@ function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], left
 function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded: FoldedPackages): ProbeReport {
   if (!FOLDED_PACKAGE_MODULES.includes(module) || !isTyped(report)) return report;
   const onThisRow = (pkg: FoldedRow): boolean => report.instance === undefined || pkg.parent === undefined || pkg.parent === report.instance;
-  const { text, downgrades } = foldedPackageText(module, folded.packages.filter(onThisRow), (folded.leftOut ?? []).filter(onThisRow), folded, heldCredentials());
+  const gaps = foldedPackageText(module, folded.packages.filter(onThisRow), (folded.leftOut ?? []).filter(onThisRow), folded, heldCredentials());
+  const { downgrades } = gaps;
+  // GitLab#3554, GitLab#3678: the two passes are both delivered, so the row says why one result can repeat.
+  const repeat = ROOT_REPEAT_SENTENCES[module];
+  const twice = repeat && (report.kind === "examined" || Boolean(report.findings?.length)) && folded.rootPass !== undefined && report.instance === folded.rootPass ? repeat : "";
+  const text = [gaps.text, twice].filter(Boolean).join(" ");
   if (!text) return report;
   if (report.kind === "not-assessed") return { ...report, reason: `${report.reason} ${text}` };
   return downgrades
@@ -270,7 +294,8 @@ function foldedPackagesOf(ctx: RunContext): FoldedPackages {
       .map((app) => ({ name: app.name, dir: relative(resolve(ctx.targetDir), app.path).split(sep).join("/") }))
       .sort((a, b) => b.dir.length - a.dir.length);
     const placed = (pkg: FoldedRow): FoldedRow => ({ ...pkg, parent: apps.find((app) => app.dir === "" || pkg.dir.startsWith(`${app.dir}/`))?.name });
-    return { ...found, packages: found.packages.map(placed), leftOut: found.leftOut?.map(placed) };
+    const rootPass = apps.length > 1 ? apps.find((app) => app.dir === "")?.name : undefined;
+    return { ...found, packages: found.packages.map(placed), leftOut: found.leftOut?.map(placed), rootPass };
   } catch {
     // It runs before the first module, outside the per-module catch: an error here must not end the audit.
     return { packages: [], failed: true };
@@ -302,9 +327,8 @@ export interface RunContext {
   // child's inherited environment, so the M10 live tier can point pii-classify at a different
   // SUPABASE_DB_URL per enumerated project; absent ⇒ the child inherits the parent env unchanged.
   // `stderr` (#1109): the child's error stream, kept SEPARATE from `output` because several probes
-  // parse stdout as JSON. It is where quality-scan reports the jscpd/knip scope counts M4 and M5
-  // need to state what they examined — the real runner always supplies it; a test double that does
-  // not is telling those probes their tool printed no scope summary, which they report as such.
+  // parse stdout as JSON. It is a log: what a child examined is read from a file the child writes
+  // (quality-scan's --counts-out), not from here.
   exec: (command: string, args: string[], opts?: {
     env?: Record<string, string>;
     cwd?: string;
@@ -592,6 +616,19 @@ export function assertRegistryComplete(runners: ModuleRunner[]): void {
   }
 }
 
+/** Every pass a module's file holds, for a file the lookup refused; empty when none can be read out of it. */
+function passesIn(ctx: RunContext, module: AuditModule): RecordedPass[] {
+  try {
+    const path = join(ctx.artifactsDir!, `${module}.pass.json`);
+    if (!ctx.exists(path)) return [];
+    const raw = ctx.readArtifact?.(path) as Partial<PassArtifact> | null | undefined;
+    const earlier: unknown = raw?.priorPasses;
+    return [raw, ...(Array.isArray(earlier) ? (earlier as unknown[]) : [])].filter((p): p is RecordedPass => typeof p === "object" && p !== null && "pass" in p);
+  } catch {
+    return [];
+  }
+}
+
 // Runs every module and derives the coverage ledger from what each probe actually reported.
 export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promise<AuditRunResult> {
   assertRegistryComplete(runners);
@@ -620,6 +657,46 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
   const checkoutPaths = [...(ctx.checkoutRoot === undefined ? [] : pathSpellings(ctx.checkoutRoot)), ...(ctx.recordedClientPaths?.checkout ?? [])];
   const clientText = (text: string): string => relativizeRunPaths(text, targetPaths, checkoutPaths);
   const folded = foldedPackagesOf(ctx);
+  // GitLab #3469: every command a module starts, so the last module can carry the run's account of them.
+  const commands: (readonly string[])[] = [];
+  let scanFailed = false;
+  const probeCtx: RunContext = { ...ctx, exec: async (command, args, opts) => {
+    commands.push(args);
+    const result = await ctx.exec(command, args, opts);
+    scanFailed ||= !result.ok && args.includes("quick-scan");
+    return result;
+  } };
+  const lastModule = AUDIT_MODULES[AUDIT_MODULES.length - 1];
+  // Retained evidence holds the row of the run that recorded it. The row rides on a report, so retention and replay carry it.
+  const otherSteps = (module: AuditModule, own: readonly ProbeReport[]): Finding | undefined => {
+    if (module !== lastModule || ctx.retainedEvidence) return undefined;
+    let unreadablePassFile = false;
+    let foreignPassRecord = false;
+    let unknownPassFile = false;
+    const passes = AUDIT_MODULES.flatMap((m) => {
+      const lookup = findFreshPass(ctx, m);
+      if (!lookup.fresh && !lookup.reason) return [];
+      // GitLab #3544: a path that could not be examined is not a file that was found.
+      if (!lookup.fresh && lookup.reason?.startsWith(UNKNOWN_RECORD)) {
+        unknownPassFile = true;
+        return [];
+      }
+      // A file refused for age or damage still records work that was done, so its passes are named too (GitLab #3469).
+      const { fresh, stale } = lookup.fresh ? passSlotCensus(lookup.artifact, ctx.now ?? Date.now()) : { fresh: [], stale: passesIn(ctx, m) };
+      // A record the lookup would refuse as another folder's or module's can name another client (GitLab #3479), so
+      // neither its name nor its kind is taken.
+      const own = [...fresh, ...stale].filter((p) => p.module === m && typeof p.target === "string" && recordedFor(p.target, ctx.targetDir));
+      foreignPassRecord ||= own.length < fresh.length + stale.length;
+      unreadablePassFile ||= !lookup.fresh && stale.length === 0;
+      return own.map((p) => ({
+        name: clientText(shownPassName(p.pass)),
+        accepted: fresh.includes(p),
+        ...(p.pass === "semantic" || p.pass === "verdict" ? { kind: p.pass } as const : {}),
+      }));
+    });
+    const scanAccounted = [...findings, ...own.flatMap((r) => r.findings ?? [])].some((f) => f.id.split("@")[0] === "SEC-EGRESS-00");
+    return otherStepsFinding({ commands, connected: ctx.env.connected, passes, unreadablePassFile, unknownPassFile, foreignPassRecord, scanUnaccounted: scanFailed && !scanAccounted });
+  };
 
   // Iterate AUDIT_MODULES, not `runners`: the ledger's shape is owned by the module enumeration,
   // so a registry can never shorten the audit by reordering or under-listing itself.
@@ -628,7 +705,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
     if (!runner) continue; // unreachable — assertRegistryComplete has already thrown.
     let outcomes: ProbeOutcome[];
     try {
-      const result = await runner.run(ctx);
+      const result = await runner.run(probeCtx);
       const reports = (Array.isArray(result) ? result : [result]).map((r) => discloseFoldedPackages(module, r, folded));
       // #1096: a runner that declares itself migrated and hands back a legacy outcome means a
       // helper somewhere laundered the typed result back into the untyped shape — the compile-time
@@ -641,6 +718,8 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
           );
         }
       }
+      const sentRow = otherSteps(module, reports);
+      if (sentRow && reports[0]) reports[0] = { ...reports[0], findings: [...(reports[0].findings ?? []), sentRow] };
       outcomes = reports.map((r) => (isTyped(r) ? toOutcome(r) : r));
       ctx.retainModuleResult?.(module, structuredClone(reports));
     } catch (err) {
@@ -653,8 +732,13 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       // Reason column) take one text, made once: every held value and pattern hidden on the whole message, then the run's
       // paths written relativizeRunPaths's way. A crash message is the runner's own error and can quote a child's or a
       // library's text; before, the coverage row was only path-rewritten and the observation took the message as it was.
-      const reason = clientText(redactSecrets(stripTerminalControls(`runner failed: ${message}`), heldCredentials()));
+      const reason = redactTerminalText(`runner failed: ${message}`, heldRedactor(heldCredentials(), redactSecrets), { rewrite: clientText, again: (shown) => redactSecrets(shown, heldCredentials()) });
       recorded.push({ module, status: "requires-live-run", reason });
+      const sentRow = otherSteps(module, []);
+      if (sentRow) {
+        findings.push(sentRow);
+        findingsByModule[module] = [sentRow];
+      }
       try {
         ctx.retainModuleResult?.(module, [{ kind: "not-assessed", reason, provenance: "TRIED", falsifier: `repair the ${module} runner failure and retain a fresh audit` }]);
       } catch (retentionError) {
@@ -729,6 +813,6 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
 export function formatFailures(failures: ModuleFailure[]): string {
   return [
     `AUDIT FAIL — ${failures.length} module runner(s) crashed. A crashed runner is a bug, not a tier:`,
-    ...failures.map((f) => `  ${f.module} (${MODULES[f.module].name}): ${f.error}`),
+    ...failures.map((f) => `  ${f.module} (${MODULES[f.module].name}): ${redactTerminalText(f.error, heldRedactor(heldCredentials(), redactSecrets))}`),
   ].join("\n");
 }

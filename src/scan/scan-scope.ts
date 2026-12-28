@@ -26,7 +26,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { runClientGit } from "../client-git.js";
+import { REVIEWED_REPOSITORY_VARIABLE, runClientGit } from "../client-git.js";
 import { runGuardCommand, type GuardCommandResult } from "../guard-mutation-process.js";
 import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
@@ -71,11 +71,16 @@ export interface UnassessedAlias {
   readonly kind?: "special-file";
 }
 
+// GitLab #3114: which files git tracks under the folder is asked of whatever repository holds it (a target is often a
+// sub-folder of one); no history is read through these calls. The launcher refuses a repository the folder only points to
+// (a `.git` file or link, a linked worktree) unless the run names it, and the copy then falls back to the working tree (GitLab #3763).
+const INVENTORY = { repository: "work-tree-inventory" } as const;
+
 // "Not a repository" is an answer. Any other git failure is a refusal: the scan still completes,
 // over the working tree, and the refusal travels with the scope so it is disclosed (#1663).
 function gitWorkTreeState(dir: string): { workTree: boolean; refusal?: string } {
   try {
-    return { workTree: runClientGit(dir, ["rev-parse", "--is-inside-work-tree"]).trim() === "true" };
+    return { workTree: runClientGit(dir, ["rev-parse", "--is-inside-work-tree"], INVENTORY).trim() === "true" };
   } catch (error) {
     const refusal = gitProbeRefusal(error);
     if (refusal === undefined) return { workTree: false };
@@ -88,7 +93,7 @@ function gitWorkTreeState(dir: string): { workTree: boolean; refusal?: string } 
 // `git -C dir ls-files -z` (no pathspec) lists tracked files with paths relative to `dir`
 // itself, not the repo root — exactly what we need to mirror into the scratch copy.
 function trackedFiles(dir: string): string[] {
-  const out = runClientGit(dir, ["ls-files", "-z"], { maxBuffer: 1024 * 1024 * 64 });
+  const out = runClientGit(dir, ["ls-files", "-z"], { maxBuffer: 1024 * 1024 * 64, ...INVENTORY });
   return out.split("\0").filter(Boolean);
 }
 
@@ -352,12 +357,14 @@ async function policyObservation(root: string, limits: Partial<VerifiedSourceCop
   const owned = observeDirectoryIdentity(transport, "Verified source policy transport");
   const outputs: ReturnType<typeof readPolicyOutput>[] = [];
   let acknowledged = true;
+  // GitLab #3763: the one operator value the worker needs, or a named linked worktree is refused there and nowhere else.
+  const reviewed = process.env[REVIEWED_REPOSITORY_VARIABLE];
   try {
     const result = await runGuardCommand({
       command: [process.execPath, "--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href, fileURLToPath(new URL("../cli/verified-source-policy.ts", import.meta.url))],
       cwd: fileURLToPath(new URL("../../", import.meta.url)), bundleDir: transport, outputPrefix: "policy",
       cpuBound, killGraceMs: 250, maxOutputBytes, stdin: JSON.stringify({ schemaVersion: 1, sourceRoot: root, limits }),
-      env: { PATH: "/usr/bin:/bin:/usr/local/bin", TSX_DISABLE_CACHE: "1", LC_ALL: "C" },
+      env: { PATH: "/usr/bin:/bin:/usr/local/bin", TSX_DISABLE_CACHE: "1", LC_ALL: "C", ...(reviewed ? { [REVIEWED_REPOSITORY_VARIABLE]: reviewed } : {}) },
     });
     acknowledged = result.terminationAcknowledged;
     if (!acknowledged) throw new SourceCopyError(`Verified source policy process termination was not acknowledged; transport retained at ${transport}`);

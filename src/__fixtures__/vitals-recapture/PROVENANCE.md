@@ -62,3 +62,24 @@ recorded REASON. The 40 assertions in `src/hotspot-scan.test.ts` pass against th
   author and collapses `truck_factor` to 1. Files are created on first churn touch instead.
 - On macOS, `$TMPDIR` is a `/var → /private/var` symlink; vitals resolves the repo root via git while
   scoping against the path handed to it, so the seed hands vitals the `realpath` of the repo.
+
+## The two second analyses (`vitals-report-trend-*.json`, GitLab #3447)
+
+A health trend needs a previous analysis, so these are second runs over the seeded repo:
+
+```
+python3 src/__fixtures__/vitals-recapture/seed.py --trend degrading --out src/__fixtures__/vitals-report-trend-degrading.json
+python3 src/__fixtures__/vitals-recapture/seed.py --trend steady --out src/__fixtures__/vitals-report-trend-steady.json
+```
+
+The first run saves a snapshot, the seed moves it 14 days back (vitals compares only against a
+snapshot from an earlier day), adds history, and runs vitals again. The seeded DB needs vitals' own
+`init_db` first: without its snapshot tables vitals saves nothing and reports no trend.
+
+| Capture | History added | Observed (MEASURED 2026-12-25) |
+| --- | --- | --- |
+| degrading | one commit nesting `core/a.ts` much deeper | `trends.degrading` holds `core/a.ts`, health 5.7 to 4.3; `overall_delta` -0.2 |
+| steady | 10 commits to `core/reporting.ts`, 2 to `core/billing.ts`, code unchanged | each slips 4.8 to 4.4; `trends.degrading` empty; `overall_delta` -0.1 |
+
+The fixture-drift check validates the shape of all three committed captures, and its fresh run
+repeats only the first.

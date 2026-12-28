@@ -226,7 +226,8 @@ function traceRun(dir: string, files: string[], rules: HarvestedRule[]): Map<str
 /**
  * Attach `harvey.sourceSnippet` to every result whose file can be read, and `harvey.taintTrace` to every
  * result of a taint-mode rule (Harvey's, or a registry pack's in `registryConfigs`) whose trace Semgrep
- * prints. Results come back in their input order; the input is not mutated.
+ * prints, and `harvey.credentialEndLine` to every credential-class result whose match runs over several lines:
+ * the finding's location names only the first (GitLab #3147). Results come back in their input order; the input is not mutated.
  */
 export function annotateSemgrepResults(dir: string, results: readonly SemgrepResult[], registryConfigs: readonly string[] = []): SemgrepResult[] {
   const texts = new Map<string, string[] | undefined>();
@@ -259,7 +260,9 @@ export function annotateSemgrepResults(dir: string, results: readonly SemgrepRes
     : new Map<string, ParsedTrace>();
   return results.map((result, index) => {
     const line = result.start?.line;
-    const text = line && !isSecretClassResult(result) ? textOf(result.path) : undefined;
+    const endLine = result.end?.line;
+    if (isSecretClassResult(result)) return line && endLine && endLine > line ? { ...result, harvey: { credentialEndLine: endLine } } : result;
+    const text = line ? textOf(result.path) : undefined;
     const masked = flagged.get(relative(dir, isAbsolute(result.path) ? result.path : resolve(dir, result.path)));
     const snippet = text !== undefined && line ? snippetFor(text, line) : undefined;
     const sourceSnippet = snippet && masked ? { ...snippet, lines: snippet.lines.map((entry, i) => masked.has(snippet.startLine + i) ? WITHHELD_LINE : entry) } : snippet;

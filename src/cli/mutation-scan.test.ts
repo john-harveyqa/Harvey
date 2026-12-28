@@ -305,6 +305,23 @@ describe("mutation-scan --detect-only (#470/#252, child process, no stryker on P
     expect(parsed.finding.evidence).toContain("ZERO test files");
   });
 
+  it("counts a test/ folder without a .test suffix (#3612)", async () => {
+    const repo = fixtureRepo({ "test/add.js": REAL_SPEC });
+    const { status, out } = await runCli(repo, ["--detect-only"]);
+    expect(status).toBe(0);
+    expect(JSON.parse(out)).toEqual([]);
+  });
+
+  it("reports a gap, not M8-00, when a runner configuration is present and nothing was counted (#3612)", async () => {
+    const repo = fixtureRepo({ "vitest.config.js": `export default { test: { include: ["checks/**/*.check.js"] } };\n`, "checks/add.check.js": REAL_SPEC });
+    const { status, out } = await runCli(repo, ["--detect-only"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { finding?: Finding; moduleRecord: { status: string; note: string } };
+    expect(parsed.finding).toBeUndefined();
+    expect(parsed.moduleRecord.status).toBe("partial");
+    expect(parsed.moduleRecord.note).toContain("Not assessed, not absent: vitest.config.js");
+  });
+
   // Negative control, updated for #513: WITHOUT --detect-only the same repo now proceeds to the
   // mutation rung — no config, so it reaches the scaffold path and (lacking --install and any
   // Stryker packages) degrades to the machine-readable partial verdict instead of the old ENOENT
@@ -1463,8 +1480,9 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
   });
 
   // 239-S3-1: a member link that leads outside the target must not put that folder's names where the suite can list
-  // them. The suite here prints whatever it finds at the mirror's place; the artifact names the link instead.
-  it("does not mirror a member's node_modules link that leads outside the target, and names it", async () => {
+  // them. The suite here prints whatever it finds at the mirror's place; the artifact names the link instead. Only the
+  // sandbox withholds it: with no sandbox the link is mirrored by design (239-R4-1, the next test).
+  it.runIf(clientSandbox().kind === "seatbelt")("does not mirror a member's node_modules link that leads outside the target, and names it", async () => {
     const outsideDir = mkdtempSync(join(tmpdir(), "harvey-m8-outside-"));
     dirs.push(outsideDir);
     writeFileSync(join(outsideDir, "payroll-names.txt"), "x");

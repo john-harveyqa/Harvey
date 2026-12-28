@@ -2,8 +2,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitRefusalOf } from "./scan/git-probe.js";
 import { isGitRepoRoot } from "./scan/secrets.js";
@@ -146,15 +147,11 @@ const cleanOutput = (argv: string[]): string => {
   return "";
 };
 
-// #1109: quality-scan reports the jscpd line total and knip's scope count on STDERR (stdout carries
-// its Finding[]), so the clean-run double has to speak both streams.
-const cleanStderr = (argv: string[]): string => {
-  const cmd = argv.join(" ");
-  if (cmd.includes("quality-scan")) return "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 2 scope(s): 1 unused file(s)";
-  return "";
-};
-
-const cleanRun = (argv: string[]): { ok: true; output: string; stderr: string } => ({ ok: true, output: cleanOutput(argv), stderr: cleanStderr(argv) });
+// quality-scan writes the jscpd line total and knip's scope count to the file named by --counts-out; a double states them
+// as `counts`, which ctx() below serves as that file.
+type QualityCounts = { linesCompared?: number; noCodeCompared?: boolean; knipScopes?: number };
+const cleanRun = (argv: string[]): { ok: true; output: string; counts?: QualityCounts } =>
+  ({ ok: true, output: cleanOutput(argv), ...(argv.includes("quality-scan") ? { counts: { linesCompared: 5000, knipScopes: 2 } } : {}) });
 
 // #1593: the real quick-scan writes its JSON report to the file named by --out and leaves stdout
 // empty. The doubles here still describe that report as the tool's `output`; this moves it to where
@@ -166,7 +163,12 @@ const quickScanWritesReport = (context: RunContext): RunContext => {
   if (reportWriters.has(context.exec)) return context;
   const reports = new Map<string, string>();
   const exec: RunContext["exec"] = async (command, argv, opts) => {
-    const result = await context.exec(command, argv, opts);
+    const result: Awaited<ReturnType<RunContext["exec"]>> & { counts?: QualityCounts } = await context.exec(command, argv, opts);
+    const countsAt = argv.indexOf("--counts-out");
+    if (countsAt >= 0) {
+      reports.delete(argv[countsAt + 1]!);
+      if (result.counts) reports.set(argv[countsAt + 1]!, JSON.stringify(result.counts));
+    }
     const at = argv.indexOf("--out");
     // An empty stdout is a double that already wrote the file itself. grade-journeys writes its
     // grade to --out the same way (GitLab #1160), so its double is moved to the file too.
@@ -677,7 +679,7 @@ describe("the real probes (AUDIT_RUNNERS)", () => {
     const noScope = ctx({
       exec: async (_c, argv) =>
         argv.includes("quality-scan")
-          ? { ok: true, output: JSON.stringify([{ id: "M5-00" }]), stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code: skipped (knip failed on every scope — see warnings above)" }
+          ? { ok: true, output: JSON.stringify([{ id: "M5-00" }]), counts: { linesCompared: 5000, knipScopes: 0 } }
           : cleanRun(argv),
     });
     const { recorded } = await runAudit(AUDIT_RUNNERS, noScope);
@@ -702,7 +704,7 @@ describe("the real probes (AUDIT_RUNNERS)", () => {
         targetDir: target,
         exec: async (_c, argv) =>
           argv.includes("quality-scan")
-            ? { ok: true, output: JSON.stringify([{ id: "M5-00", evidence: `knip did not complete: (repo root): ${refusal}` }]), stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code: skipped (knip failed on every scope — see warnings above)" }
+            ? { ok: true, output: JSON.stringify([{ id: "M5-00", evidence: `knip did not complete: (repo root): ${refusal}` }]), counts: { linesCompared: 5000, knipScopes: 0 } }
             : cleanRun(argv),
       });
       const audit = await runAudit(AUDIT_RUNNERS, noScope);
@@ -722,7 +724,7 @@ describe("the real probes (AUDIT_RUNNERS)", () => {
         targetDir: target,
         exec: async (_c, argv) =>
           argv.includes("quality-scan")
-            ? { ok: true, output: JSON.stringify([{ id: "M5-00", evidence: `knip did not complete: (repo root): ERROR: could not load ${homedir()}/other-client/knip.ts` }]), stderr: "M5 dead code: skipped (knip failed on every scope — see warnings above)" }
+            ? { ok: true, output: JSON.stringify([{ id: "M5-00", evidence: `knip did not complete: (repo root): ERROR: could not load ${homedir()}/other-client/knip.ts` }]), counts: { knipScopes: 0 } }
             : cleanRun(argv),
       });
       const audit = await runAudit(AUDIT_RUNNERS, noScope);
@@ -744,7 +746,7 @@ describe("the real probes (AUDIT_RUNNERS)", () => {
       readFindings: (p) => (p.endsWith("M5.json") ? captured : []),
       exec: async (_c, argv) =>
         argv.includes("quality-scan")
-          ? { ok: true, output: "", stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 1 scope(s): 1 unused file(s), 0 file(s) with unused exports, 0 unused dependenc(ies) (#1050), 1/2 scope(s) incomplete (#505, see M5-00)" }
+          ? { ok: true, output: "", counts: { linesCompared: 5000, knipScopes: 1 } }
           : cleanRun(argv),
     });
     const { recorded, findings, findingsByModule } = await runAudit(AUDIT_RUNNERS, partial);
@@ -785,7 +787,7 @@ describe("the real probes (AUDIT_RUNNERS)", () => {
       readFindings: (p) => captured[p.split("/").at(-1)!] ?? [],
       exec: async (_c, argv) =>
         argv.includes("quality-scan")
-          ? { ok: true, output: "", stderr: "M4 duplication: 39.71% (27/68 lines) — 1 clone cluster(s)\nM5 dead code: the target holds no JavaScript or TypeScript source for knip to read (GitLab#3179, see M5-00)" }
+          ? { ok: true, output: "", counts: { linesCompared: 68, knipScopes: 0 } }
           : argv.includes("detect-static")
             ? { ok: true, output: `loaded 0 source files from /target\nidentified 3 source files across the polyglot inventory\nHARVEY_SOURCE_POPULATION M5 ${python}\nHARVEY_SOURCE_POPULATION M6 ${python.replace('"M5"', '"M6"')}`, stderr: "" }
             : cleanRun(argv),
@@ -818,7 +820,7 @@ describe("the real probes (AUDIT_RUNNERS)", () => {
         readFindings: (p) => (p.endsWith("M5.json") ? captured : []),
         exec: async (_c, argv) =>
           argv.includes("quality-scan")
-            ? { ok: true, output: "", stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 1 scope(s): 0 unused file(s), 1 file(s) with unused exports, 0 unused dependenc(ies) (#1050)" }
+            ? { ok: true, output: "", counts: { linesCompared: 5000, knipScopes: 1 } }
             : cleanRun(argv),
       });
       const { recorded, findings, findingsByModule } = await runAudit(AUDIT_RUNNERS, run);
@@ -851,7 +853,7 @@ describe("the real probes (AUDIT_RUNNERS)", () => {
         readFindings: (p) => (p.endsWith("M5.json") ? captured : []),
         exec: async (_c, argv) =>
           argv.includes("quality-scan")
-            ? { ok: true, output: "", stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 1 scope(s): 0 unused file(s), 1 file(s) with unused exports, 1 unused dependenc(ies) (#1050)" }
+            ? { ok: true, output: "", counts: { linesCompared: 5000, knipScopes: 1 } }
             : cleanRun(argv),
       });
       const { findingsByModule } = await runAudit(AUDIT_RUNNERS, run);
@@ -1275,14 +1277,14 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     // quality-scan exits 0 by design (#223) so M4 keeps its findings; the M5-00 finding is the tell.
     // #1109: knip having run on NO scope is a not-assessed, not a partial — the typed result draws
     // the line the old `partial` blurred, because a partial with no unit count reads as coverage.
-    // #1137: "no scope" is the ABSENCE of the "M5 dead code across N scope(s)" stderr line — knip
-    // skipped every scope. (M5-00 WITH a scope count is the partial case, tested below.) The stderr
+    // #1137: "no scope" is a scope count of 0 — knip
+    // skipped every scope. (M5-00 WITH a scope count is the partial case, tested below.) The count
     // is overridden here so it does not contradict the M5-00 the output emits.
     const knipFailed = {
       exec: async (_c: string, argv: string[]) => ({
         ...cleanRun(argv),
         output: JSON.stringify([{ id: "M4-00" }, { id: "M5-00", title: "M5 dead-code scan (knip) did not run" }]),
-        ...(argv.includes("quality-scan") ? { stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code: skipped (knip failed on every scope — see warnings above)" } : {}),
+        ...(argv.includes("quality-scan") ? { counts: { linesCompared: 5000, knipScopes: 0 } } : {}),
       }),
     };
     const m5 = await status(AUDIT_RUNNERS, knipFailed, "M5");
@@ -1319,27 +1321,26 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
   });
 
   // GitLab#3199 (operator ruling 2026-12-20): lines of manifest, lockfile, configuration and data files are not code compared. The
-  // CLI says so with an M4-99 row and a marker on the line total's own stderr line; the module reads not assessed, not ran.
+  // CLI says so with an M4-99 row and a marker in its counts file; the module reads not assessed, not ran.
   it("M4 — jscpd compared lines but no file in a programming language is NOT recorded ran (GitLab#3199)", async () => {
     const row = { id: "M4-99", title: "M4 duplication scan (jscpd) compared no file in a programming language", coverageClass: "core-not-run", evidence: "It compared json 1 file, yaml 2 files." };
-    const quality = (stderr: string) => ({ exec: async (_c: string, argv: string[]) => argv.includes("quality-scan") ? { ok: true, output: JSON.stringify([row]), stderr } : cleanRun(argv) });
-    const line = "M4 duplication: 0% (0/17 lines) — 0 clone cluster(s)";
-    const noCode = await status(AUDIT_RUNNERS, quality(`${line}, compared no file in a programming language (see M4-99)`), "M4");
+    const quality = (noCodeCompared: boolean) => ({ exec: async (_c: string, argv: string[]) => argv.includes("quality-scan") ? { ok: true, output: JSON.stringify([row]), counts: { linesCompared: 17, noCodeCompared } } : cleanRun(argv) });
+    const noCode = await status(AUDIT_RUNNERS, quality(true), "M4");
     expect(noCode).toMatchObject({ status: "requires-live-run", reason: expect.stringContaining("compared no file in a programming language") });
     expect(noCode?.reason).toContain("It compared json 1 file, yaml 2 files.");
     expect(noCode?.detail).toBeUndefined();
     // 197-R1-1: the module's own rows travel with the not-assessed result, so the row and the clones found are delivered.
-    const delivered = await runAudit(AUDIT_RUNNERS, ctx({ exec: async (_c: string, argv: string[]) => argv.includes("quality-scan") ? { ok: true, output: JSON.stringify([row, { id: "M4-01", title: "clone" }, { id: "M5-01", title: "dead" }]), stderr: `${line}, compared no file in a programming language (see M4-99)` } : cleanRun(argv) }));
+    const delivered = await runAudit(AUDIT_RUNNERS, ctx({ exec: async (_c: string, argv: string[]) => argv.includes("quality-scan") ? { ok: true, output: JSON.stringify([row, { id: "M4-01", title: "clone" }, { id: "M5-01", title: "dead" }]), counts: { linesCompared: 17, noCodeCompared: true } } : cleanRun(argv) }));
     expect(delivered.findings.map((finding) => finding.id).filter((id) => id.startsWith("M4-"))).toEqual(["M4-99", "M4-01"]);
     // The same row without the marker is the existing partial: the marker is the measurement, not the row's id.
-    expect((await status(AUDIT_RUNNERS, quality(line), "M4"))?.status).toBe("partial");
+    expect((await status(AUDIT_RUNNERS, quality(false), "M4"))?.status).toBe("partial");
   });
 
   it("M4 — zero compared lines retain the excluded source-alias reason in the assessment", async () => {
     const sourceGap = "external-src points outside the selected target; its source population was excluded and not assessed";
     const qualityZero = {
       exec: async (_c: string, argv: string[]) => argv.includes("quality-scan")
-        ? { ok: true, output: JSON.stringify([{ id: "M4-99", evidence: sourceGap }]), stderr: "M4 duplication: 0% (0/0 lines) — 0 clone clusters" }
+        ? { ok: true, output: JSON.stringify([{ id: "M4-99", evidence: sourceGap }]), counts: { linesCompared: 0 } }
         : cleanRun(argv),
     };
     const m4 = await status(AUDIT_RUNNERS, qualityZero, "M4");
@@ -1572,7 +1573,7 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     expect(m8.notes?.join(" ")).toContain("M8 stub check did not run: there is no test suite for it to run.");
   });
 
-  const AT_ROOT = { root: "/root", reason: "root script" };
+  const AT_ROOT = { root: "/root", levels: 2, reason: "root script" };
   const IN_WORKSPACES = [{ path: "packages/lib", reason: 'a "test" script' }];
   const SUITE_ELSEWHERE = "the test suites found for this project are in its workspaces or at the workspace root, and the stub check starts its test command in the audited folder only";
   it.each([
@@ -2174,12 +2175,12 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
   });
 
   it("M4 — quality-scan exiting 0 with no jscpd line total is not a duplication measurement", async () => {
-    const m4 = await status(AUDIT_RUNNERS, withTool("quality-scan", "[]", "jscpd: nothing to report"), "M4");
+    const m4 = await status(AUDIT_RUNNERS, withTool("quality-scan", "[]", "M4 duplication: 1.2% (60/5000 lines)\nM5 dead code across 2 scope(s)"), "M4");
     expect(m4?.status).toBe("requires-live-run");
     expect(m4?.reason).toMatch(/no jscpd line total/);
   });
 
-  it("M4/M5 — the counts quality-scan prints on STDERR reach the ledger row (the #1109 blocker)", async () => {
+  it("M4/M5 — the counts quality-scan writes to its counts file reach the ledger row (the #1109 blocker)", async () => {
     expect((await status(AUDIT_RUNNERS, {}, "M4"))?.detail).toContain("examined 5000 source lines compared by jscpd");
     expect((await status(AUDIT_RUNNERS, {}, "M5"))?.detail).toContain("examined 2 workspace scopes analysed by knip");
   });
@@ -2300,6 +2301,42 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
     });
   });
 
+  it("M10 — the data-map source line reads the CLI's text through the shared control reader (GitLab #3614)", async () => {
+    const body = "Zk4nBy6cQx7vLm2pRt9wAbCd";
+    await withMarkerPrisma([`printf 'engine \\033[33mstopped\\033[0m early\\nsee word\\007${["glpat", body].join("-")} there\\n' >&2`, "exit 1"], async (_dir, _marker, context, stderr) => {
+      const m10 = await m10Row(context);
+      expect(m10?.reason).toContain("which failed: it exited 1: engine stopped early");
+      expect(m10?.reason).not.toContain(body);
+      expect(stderr.join("")).toContain("M10-DATAMAP-SOURCE: ");
+      expect(stderr.join("")).not.toContain(body);
+    });
+    // The part that prints starts at the same place whatever the text around the value holds.
+    const fill = "the step ran over a tree and wrote rows ok ".repeat(8);
+    await withMarkerPrisma([`printf 'start ${fill.slice(0, 60)} word\\033[31m${["glpat", body].join("-")}\\033[0m ${fill}\\n' >&2`, "exit 1"], async (_dir, _marker, context) => {
+      const m10 = await m10Row(context);
+      expect(m10?.reason).toContain("wrote rows ok");
+      expect(m10?.reason).not.toContain("start ");
+    });
+    // The row redacts the source line again, and finds a quoted text by the label before it.
+    await withMarkerPrisma([`printf 'password\\033[31mpassword: "Dk4n By6c\\nQx7v Lm2p" done\\n' >&2`, "exit 1"], async (_dir, _marker, context) => {
+      const m10 = await m10Row(context);
+      expect(m10?.reason).toContain("which failed: it exited 1: password");
+      expect(m10?.reason).toContain("done. That CLI runs");
+      for (const part of ["Dk4n", "By6c", "Qx7v", "Lm2p"]) expect(m10?.reason).not.toContain(part);
+    });
+  });
+
+  it("M10 — the data-map source line makes each of its two path passes once (GitLab #3614)", async () => {
+    await withMarkerPrisma(["echo 'the step wrote rows ok' >&2", "exit 1"], async (dir) => {
+      const root = join(import.meta.dirname, "..");
+      // A pass is known by the capture folder it looks for.
+      const counting = `data:text/javascript,${encodeURIComponent('const replace = String.prototype.replace; let written = 0; String.prototype.replace = function (...args) { if (args[0] instanceof RegExp && args[0].source.includes("harvey-audit-") && this.includes("the step wrote rows ok")) written++; return replace.apply(this, args); }; process.on("exit", () => console.error("path passes: " + written));')}`;
+      const { stderr } = await probeExec(process.execPath, ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href, "--import", counting, join(root, "tools", "pii-classify.mjs"), "--schema", join(dir, "prisma", "schema.prisma")]);
+      expect(stderr).toContain("the step wrote rows ok");
+      expect(stderr).toContain("path passes: 2\n");
+    });
+  });
+
   // Review 384-R1-2: a malformed passthrough lever fails M10 loudly; it is never read as "no Prisma CLI".
   it("M10 — a malformed HARVEY_CLIENT_ENV_PASSTHROUGH fails the step instead of switching parsers", async () => {
     vi.stubEnv("HARVEY_CLIENT_ENV_PASSTHROUGH", "DATABASE_URL,not a name");
@@ -2320,6 +2357,8 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
     ["a database URL whose window starts after postgresql://", "db-pass-2391-hunter", window240("Error: P1001 datasource postgresql://", "app:db-pass-2391-hunter@db.internal:5432/app is unreachable")],
     ["a password= key cut through the middle", "pw-2391-hunter-value", window240("Error: config line password", "=pw-2391-hunter-value rejected by the engine")],
     ["an Authorization header whose window starts after Bearer", "bearer-2391-hunter-token-value", window240("Error: registry said 401 for Authorization: Bearer ", "bearer-2391-hunter-token-value on the engine fetch")],
+    // Review 361-S3-2: the first value is hidden with the next label in it, and the audit redacts the row again.
+    ["a dotted key whose value runs over a second label", "lantern", `Error: a.userPwd:";,first-2100-value at token=";,harborfog lantern quayside`],
     ["ESC[31m and OSC sequences", "\u001b", "\u001b[31mError:\u001b[0m schema engine \u001b]8;;https://example.invalid\u0007failed\u001b]8;;\u0007 to start"],
   ])("M10 — a failing target Prisma CLI's stderr with %s reaches no output in clear", async (_shape, secret, line) => {
     await withMarkerPrisma(["cat <<'ERR' >&2", line, "ERR", "exit 1"], async (_dir, _marker, context, piiStderr) => {
@@ -2754,13 +2793,21 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
   const DAY = 24 * 60 * 60 * 1000;
   const iso = (msAgo: number) => new Date(NOW - msAgo).toISOString();
 
+  // A recorded finding has to fit the report's format (GitLab#3555); these rows state only the fields a test reads.
+  const whole = (rows: unknown) => (rows as object[]).map((row) => ({ ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }, ...row }));
+  const completed = (pass: Record<string, unknown>): Record<string, unknown> => ({
+    ...pass,
+    ...(pass.findings ? { findings: whole(pass.findings) } : {}),
+    ...(pass.priorPasses ? { priorPasses: (pass.priorPasses as Record<string, unknown>[]).map(completed) } : {}),
+  });
+
   // A context whose artifacts dir holds a <module>.pass.json for `module` with the given fields.
   const withPass = (module: AuditModule, fields: Record<string, unknown>, over: Partial<RunContext> = {}) =>
     ctx({
       artifactsDir: "/artifacts",
       now: NOW,
       readArtifact: (p: string) =>
-        p.endsWith(`${module}.pass.json`) ? { module, target: "/target", pass: "results", generatedAt: iso(DAY), findings: [], ...fields } : undefined,
+        p.endsWith(`${module}.pass.json`) ? { module, target: "/target", pass: "results", generatedAt: iso(DAY), findings: [], ...completed(fields) } : undefined,
       ...over,
     });
 
@@ -4877,7 +4924,7 @@ describe("every issue the assembled run-audit document cites names its host (Git
     exec: async (_c: string, argv: string[]) => ({
       ...cleanRun(argv),
       output: JSON.stringify([{ id: "M4-00" }, { id: "M5-00", title: "M5 dead-code scan (knip) did not run" }]),
-      ...(argv.includes("quality-scan") ? { stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code: skipped (knip failed on every scope — see warnings above)" } : {}),
+      ...(argv.includes("quality-scan") ? { counts: { linesCompared: 5000, knipScopes: 0 } } : {}),
     }),
   };
   const shapes: [string, Partial<RunContext>][] = [
@@ -5163,7 +5210,7 @@ describe("ran with notes: the status word and the limits of the method are separ
     ["no connected execution intent", () => connectedM7([measuredLighthouse], true, { env: { connected: false, dynamic: false, llm: false } }), /DB advisors were not invoked/],
     ["a stale capacity pass beside a fresh measured Lighthouse pass", () => connectedM7([measuredLighthouse, { ...m7Pass("capacity", [{ id: "M7CAP-SCOPE-00" }]), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() }]), /Capacity tier not run|capacity/i],
     ["a stale pass of another name beside a fresh measured Lighthouse pass", () => connectedM7([measuredLighthouse, { ...m7Pass("results", []), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() }]), /rejected: .*stale/],
-    ["a capacity pass that was requested and measured nothing", () => connectedM7([measuredLighthouse, m7Pass("capacity", [{ id: "M7CAP-00" }])]), /capacity tier was requested and NOT measured/],
+    ["a capacity pass that was requested and measured nothing", () => connectedM7([measuredLighthouse, m7Pass("capacity", [{ id: "M7CAP-00", title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M7 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }])]), /capacity tier was requested and NOT measured/],
   ])("M7 stays partial with %s, because a tier did not execute", async (_name, build, reason) => {
     const row = await m7Row(build());
     expect(row?.status).toBe("partial");

@@ -264,14 +264,12 @@ const toolOutput = (argv: string[]): string => {
   return "";
 };
 
-// #1109: M4's jscpd line total and M5's knip scope count are stderr-side.
-const toolStderr = (argv: string[]): string =>
-  argv.join(" ").includes("quality-scan") ? "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code across 2 scope(s): 1 unused file(s)" : "";
-
 // #420: the bare-Finding[] emitters (M4/M5/M9) are read via readFindings; the object-artifact
 // emitters (M3 = { findings }, M8 no-suite = { finding, moduleRecord }) are read via readArtifact.
 const artifactFor = (p: string): unknown => {
   const m = basename(p, ".json");
+  // M4's jscpd line total and M5's knip scope count, from quality-scan's counts file.
+  if (m === "M4-counts" || m === "M5-counts") return { linesCompared: 5000, knipScopes: 2 };
   if (m === "M3") return { hotspots: [], findings: [finding("M3")] };
   if (m === "M8") return { finding: finding("M8"), moduleRecord: { status: "partial", note: "No automated test suite found — mutation scan could not run." } };
   if (m === "M1.quick-scan-report") return JSON.parse(mechanicalFixtureOutput);
@@ -282,7 +280,7 @@ const artifactFor = (p: string): unknown => {
 // that rejected the assembled deliverable for duplicate ids.
 const qualityScanRows = [finding("M4-01"), finding("M5-01")];
 const capturingCtx = ctx({
-  exec: async (_c, argv) => ({ ok: true, output: toolOutput(argv), stderr: toolStderr(argv) }),
+  exec: async (_c, argv) => ({ ok: true, output: toolOutput(argv) }),
   captureDir: "/cap",
   readFindings: (p) => (["M4", "M5"].includes(basename(p, ".json")) ? qualityScanRows : [finding(basename(p, ".json"))]),
   readArtifact: artifactFor,

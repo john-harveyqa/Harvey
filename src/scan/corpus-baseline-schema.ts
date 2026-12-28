@@ -8,10 +8,16 @@
 // audits them where they are. Keeping the two apart is the point: while they share a file, every
 // re-measured number makes each audited row that names the file stale.
 //
-// STAGE 1 OF 2. The scorer still reads the constants in external-corpus.ts. These files are held
-// equal to them, value for value, by corpus-baseline-parity.ts (`corpus-baselines.ts check` and the
-// light suite), which is the proof that has to exist BEFORE the constants are removed. Removal is
-// GitLab #2078.
+// THE ONLY COPY (GitLab #2078). external-corpus.ts builds EXTERNAL_CORPUS, FREE_TIER_EXPECTATIONS and
+// FLOOR_CLAIM_TRIAGE from these files when it loads, through loadCorpusBaselines and scorerModules
+// below, so every importer of the corpus stops at start on a missing, malformed or wrong-pin file.
+// The constants the files were first held equal to are gone, and so is the parity module that
+// compared the two.
+//
+// What "stale" means to this loader: a file measured against a pin the registry no longer names, a
+// measurement dated after today (where the caller passes today), and a date the row's note does
+// not state. An OLD date is not refused: a baseline holds for its pin until a run moves it, and the
+// date says when that was last confirmed. Re-measurement cadence belongs to the drift job.
 //
 // Shape decisions, each with the alternative it was chosen over:
 //   - One file per target, discovered from the directory. Not one corpus-wide file (every
@@ -22,8 +28,9 @@
 //   - The pin is BOUND here, not moved here. A file records the tree its numbers were measured
 //     against and the loader refuses a file whose pin is not the registry's, so a pin bump does
 //     not carry the old tree's baselines along.
-//   - `kind` names the row's shape. The constants tell a count from a mutation score from a not-run
-//     by which fields happen to be present, which accepts a row carrying the fields of two.
+//   - `kind` names the row's shape. The scorers' record types tell a count from a mutation score
+//     from a not-run by which fields happen to be present, which accepts a row carrying the fields
+//     of two; the file says which it is.
 //   - `measuredOn` and `toolchain` are required, and each may be a REASONED absence instead of a
 //     blank. `toolchain` has no recorded form yet: the record it would name is GitLab #1165's to
 //     define, and the three scanner revisions the notes state in full are GitHub-era branch
@@ -41,7 +48,8 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "../fs-walk.js";
-import type { ExternalTarget, FreeTierExpectation, ModuleBaseline, ModuleNotRun, MutationBaseline, Provenance } from "./external-corpus.js";
+import { SCHEDULED_ONLY_MODULES } from "./corpus-module-classification.js";
+import type { ExternalTarget, FreeTierExpectation, ModuleBaseline, ModuleNotRun, MutationBaseline, Provenance } from "./corpus-records.js";
 
 export const CORPUS_BASELINE_DIR = resolve(import.meta.dirname, "corpus-baselines");
 const KIND = "harvey-external-corpus-baselines";
@@ -51,7 +59,7 @@ type ModuleKey = keyof ExternalTarget["modules"];
 // compiling here instead of loading as an unknown or missing module. Insertion order is the order
 // every loaded target lists its modules in, whatever order its file uses.
 const MODULE_KEYS: Record<ModuleKey, true> = {
-  "M1-boundary": true, M4: true, "M4-diverged": true, "M5-knip": true, "M5-slop": true, "M6-indicator": true,
+  "M1-boundary": true, "M1-bola-owner": true, "M1-job-tenant-scope": true, M4: true, "M4-diverged": true, "M5-knip": true, "M5-slop": true, "M6-indicator": true,
   M7: true, M8: true, "M8-intent": true, M9: true, M10: true,
 };
 export const CORPUS_MODULE_KEYS = Object.keys(MODULE_KEYS) as ModuleKey[];
@@ -75,8 +83,10 @@ type FindingCountEntry = Measurement & {
   counted: number;
   total: number;
   fpFloor?: true;
-  /** Why this row is NOT a flagged floor although its note uses floor vocabulary (the FLOOR_CLAIM_TRIAGE entry). */
+  /** Why this row is NOT a flagged floor although its note uses floor vocabulary. external-corpus.ts lists these as FLOOR_CLAIM_TRIAGE. */
   floorClaimDisposition?: string;
+  /** Files the detector read. Required on a scheduled-only row and refused on any other (corpus-records.ts). */
+  unitsExamined?: number;
   note: string;
 };
 type MutationScoreEntry = Measurement & { kind: "mutation-score"; mutationScore: number; killed: number; valid: number; tolerance?: number; coveredScope: string[]; note: string };
@@ -135,7 +145,7 @@ function keyProblem(text: string): string | undefined {
  * typo can never load as "no baseline". `today`, when given, also refuses a measurement dated after it.
  * It is a parameter and not a clock read so that importing the corpus never depends on the clock.
  */
-export function parseCorpusBaselineFile(text: string, file: string, today?: string): CorpusBaselineFile {
+function parseCorpusBaselineFile(text: string, file: string, today?: string): CorpusBaselineFile {
   const bad: (where: string, problem: string) => never = (where, problem) => {
     throw new Error(`corpus baseline ${file}: ${where ? `${where}: ` : ""}${problem}`);
   };
@@ -219,13 +229,16 @@ export function parseCorpusBaselineFile(text: string, file: string, today?: stri
     if (typeof value !== "object" || value === null || Array.isArray(value)) bad(where, "expected an object");
     const kind = (value as Record<string, unknown>).kind;
     if (kind === "finding-count") {
-      const entry = object(where, value, ["kind", "counted", "total", "measuredOn", "toolchain", "note"], ["fpFloor", "floorClaimDisposition"]);
+      const entry = object(where, value, ["kind", "counted", "total", "measuredOn", "toolchain", "note"], ["fpFloor", "floorClaimDisposition", "unitsExamined"]);
       if (count(`${where}.counted`, entry.counted) > count(`${where}.total`, entry.total)) bad(where, "counted exceeds total");
       if (entry.fpFloor !== undefined && entry.fpFloor !== true) bad(`${where}.fpFloor`, "expected true, or no fpFloor key at all");
       if (entry.floorClaimDisposition !== undefined) {
         str(`${where}.floorClaimDisposition`, entry.floorClaimDisposition);
         if (entry.fpFloor) bad(`${where}.floorClaimDisposition`, "a flagged floor is not an unflagged floor claim; drop one of the two");
       }
+      if (Object.hasOwn(SCHEDULED_ONLY_MODULES, module)) {
+        if (count(`${where}.unitsExamined`, entry.unitsExamined) === 0 && (entry.counted !== 0 || entry.total === 0)) bad(where, "a detector that read no file has no finding to count, and total must include its not-assessed row");
+      } else if (entry.unitsExamined !== undefined) bad(`${where}.unitsExamined`, "only a scheduled-only module records the files its detector read");
       measurement(where, entry, str(`${where}.note`, entry.note));
     } else if (kind === "mutation-score") {
       if (module !== "M8") bad(where, "a mutation score is an M8 baseline only");
@@ -308,7 +321,7 @@ export function scorerModules(file: CorpusBaselineFile): ExternalTarget["modules
     } else if (entry.kind === "mutation-score") {
       modules[module] = { mutationScore: entry.mutationScore, killed: entry.killed, valid: entry.valid, ...(entry.tolerance === undefined ? {} : { tolerance: entry.tolerance }), coveredScope: entry.coveredScope, note: entry.note };
     } else {
-      modules[module] = { counted: entry.counted, total: entry.total, ...(entry.fpFloor ? { fpFloor: true as const } : {}), note: entry.note };
+      modules[module] = { counted: entry.counted, total: entry.total, ...(entry.fpFloor ? { fpFloor: true as const } : {}), ...(entry.unitsExamined === undefined ? {} : { unitsExamined: entry.unitsExamined }), note: entry.note };
     }
   }
   return modules as ExternalTarget["modules"];
@@ -318,7 +331,7 @@ function expected(entry: CorpusBaselineEntry | undefined): string {
   if (!entry) return "no schema input";
   if (entry.kind === "not-assessed") return "not assessed";
   if (entry.kind === "mutation-score") return `${entry.mutationScore}% (${entry.killed}/${entry.valid}${entry.tolerance ? `, ±${entry.tolerance}` : ""})`;
-  return `${entry.counted}/${entry.total}${entry.fpFloor ? " floor" : ""}`;
+  return `${entry.counted}/${entry.total}${entry.fpFloor ? " floor" : ""}${entry.unitsExamined === undefined ? "" : ` over ${entry.unitsExamined} files`}`;
 }
 
 /** The baselines as Markdown tables, generated so no hand-kept copy of these numbers has to exist. */
@@ -334,7 +347,7 @@ export function renderCorpusBaselineTable(files: Iterable<CorpusBaselineFile>): 
   ]]));
   const notAssessed = rows.flatMap(({ file, module, entry }) => (entry.kind === "not-assessed" ? [[file.slug, module, entry.reason]] : []));
   return [
-    "Expected values per target and module. Counts are counted/total: counted is the number the drift check compares (rows above Info; every row for M6-indicator), total adds the Info rows. `floor` marks a declared false-positive floor, whose counted value must stay 0. A mutation row is score (killed/valid, ± its measured tolerance).",
+    "Expected values per target and module. Counts are counted/total: counted is the number the drift check compares (rows above Info; every row for M6-indicator), total adds the Info rows. `floor` marks a declared false-positive floor, whose counted value must stay 0. `over N files` is what the detector of a scheduled-only module read; over 0 files the module is not assessed on that target. A mutation row is score (killed/valid, ± its measured tolerance).",
     "",
     ...table(["Target", "Pin", ...CORPUS_MODULE_KEYS], all.map((file) => [file.slug, `${file.pin.repo}@${file.pin.commit.slice(0, 12)}`, ...CORPUS_MODULE_KEYS.map((module) => expected(file.modules[module]))])),
     ...table(["Target", "Module", "Expected", "Measured on", "Toolchain"], measured),

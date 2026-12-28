@@ -1,0 +1,23 @@
+import { test, expect } from 'playwright/test';
+
+test('literal title', () => { expect(1).toBe(1); });
+
+for (const n of [1, 2]) {
+  test(`adds ${n}`, () => {
+    expect(n + 0).toBe(n);
+  });
+}
+
+for (const role of ['owner', 'guest']) {
+  test.describe(`as ${role}`, () => {
+    test('opens the dashboard', () => {
+      expect(role).not.toBe('guest');
+    });
+  });
+}
+
+test.describe('annotations are not tests', () => {
+  test.skip(({ browserName }) => browserName === 'webkit', 'a condition callback, not a title');
+  test.skip(process.env.HARVEY_FIXTURE_NEVER_SET === '1', 'a condition, not a title');
+  test('runs once', () => { expect(true).toBe(true); });
+});

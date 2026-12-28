@@ -1,0 +1,17 @@
+describe('checkout', () => {
+  it('literal title', () => { cy.visit('/checkout'); });
+
+  for (const n of [1, 2]) {
+    it(`adds ${n}`, () => {
+      cy.visit('/cart');
+    });
+  }
+
+  ['owner', 'guest'].forEach((role) => {
+    context('as ' + role, () => {
+      it('opens the dashboard', () => { cy.visit('/dashboard'); });
+    });
+  });
+
+  it('pending, with no body');
+});

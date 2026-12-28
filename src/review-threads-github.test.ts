@@ -1109,3 +1109,94 @@ describe("paths in quoted log lines, and excerpts of a refused body (GitLab #328
     expect(message).not.toContain("hunter2xyz");
   });
 });
+
+// GitLab #3314: forms main missed too, found by the reviews of GitHub PR 238.
+describe("the remaining quoted path forms (GitLab #3314)", () => {
+  const user = "/home/" + "someone";
+  const esc = user.replaceAll("/", "\\/");
+  it.each([["a four-hex-digit escape", "\\u00e9"], ["a two-hex-digit escape", "\\xc3\\xa9"], ["an octal escape", "\\303\\251"]])("replaces an escaped-slash user directory whose name starts with %s", (_name, first) => {
+    expect(publishable([{ id: "9-R1-1", body: `{"cwd":"\\/Users\\/${first}` + `milie\\/work"} done` }], []).sent[0]).toBe('{"cwd":"[local path]"} done');
+  });
+
+  it.each([["a colour with colon separators", "\u001b[38:2:255:0:0m"], ["a written-out colour with colon separators", "\\u001b[38:5:196m"], ["an erase-line sequence", "\u001b[2K"], ["a written-out erase-line sequence", "\\x1b[K"], ["a private-mode sequence", "\u001b[?25l"]])("replaces a user-directory path directly after %s", (_name, control) => {
+    for (const path of [user, esc]) expect(publishable([{ id: "9-R1-1", body: `FAIL ${control}${path}/work/x.test.ts done` }], []).sent[0]).toBe(`FAIL ${control}[local path] done`);
+  });
+
+  it.each(["item[2K/tmp/x stays", "a list[0]/home is not a control sequence", "see [K/root for the key"])("leaves ordinary text alone: %s", (body) => {
+    expect(publishable([{ id: "9-R1-1", body }], [])).toEqual({ sent: [body], rewritten: [] });
+  });
+
+  // From the security review of PR 238, round 3: a run that opened at an earlier root ended at the
+  // space inside this machine's own home directory, and the rest of the account name was sent.
+  it("takes this machine's home directory whole when its name holds a space and a run reaches it after a backslash", () => {
+    const home = process.env.HOME;
+    process.env.HOME = "/Users/" + "Some One";
+    try {
+      const own = process.env.HOME;
+      expect(publishable([{ id: "9-R1-1", body: `saw /tmp\\${own}/work and ${own}/x done` }], []).sent[0]).toBe("saw [local path] and [local path] done");
+    } finally {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
+  });
+
+  // 240-R1-1, 240-S1-1: the same home directory written with a backslash before each slash, reached
+  // by a run that opened at an earlier root, was cut at the space.
+  it.each([
+    ["a bare user-directory root and a written-out line break", "\\/home\\n"],
+    ["a bare user-directory root", "\\/home"],
+    ["an escaped-slash user directory that starts with an escape, in a path list", "\\/Users\\/\\u00e9" + "milie\\/bin:"],
+    ["a temp file after an erase-line sequence, in a path list", "\u001b[2K/tmp/x.log:"],
+    ["an escaped-slash temp root", "\\/tmp"],
+  ])("takes this machine's home directory whole when its name holds a space, written with escaped slashes after %s", (_name, before) => {
+    const home = process.env.HOME;
+    process.env.HOME = "/Users/" + "Some One";
+    try {
+      const own = process.env.HOME.replaceAll("/", "\\/");
+      const sent = publishable([{ id: "9-R1-1", body: `{"out":"${before}${own}\\/work"} done` }], []).sent[0];
+      expect(sent).not.toContain("One");
+      expect(sent).not.toContain("work");
+      expect(sent?.endsWith('"} done')).toBe(true);
+    } finally {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
+  });
+
+  // 240-S2-1: taken whole, the home directory took the credential name behind it, and the value
+  // after the quote was sent where main had refused the body. The name stands before the last slash of
+  // its path, so the check of names inside a path (283-R1-1) does not read it: only the check of the
+  // text to be sent does.
+  it.each([["a bare user-directory root and a backslash", "/home\\"], ["a temp root and a backslash", "/tmp\\"], ["an escaped-slash path list", "\\/home\\/bob\\/bin:"]])("still refuses a credential assignment behind this machine's home directory when its name holds a space, after %s", (_name, before) => {
+    const home = process.env.HOME;
+    process.env.HOME = "/Users/" + "Some One";
+    try {
+      const body = `grep: ${before}${process.env.HOME}/process.env.API_` + `KEY/??"` + "kq7Lm2Zx9TfR4bVn" + `" found`;
+      expect(() => publishable([{ id: "9-R1-1", body }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
+    } finally {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
+  });
+
+  // 240-S3-1: a new opening starts a run main does not start. That run ends inside the first spelling
+  // of this machine's own root, so the second one opens a run of its own and takes the credential name,
+  // which main leaves standing and refuses on.
+  it.each(["/Users/" + "Some One", "/Users/" + "Some(One)"].flatMap((root) => [
+    ["a raw erase-line sequence", "\u001b[2K/home/bob"],
+    ["a written-out erase-line sequence", "\\x1b[K/home/bob"],
+    ["a raw colour with colon separators", "\u001b[38:5:196m/home/bob"],
+    ["a written-out colour with colon separators", "\\u001b[38:5:196m/home/bob"],
+    ["a directory name that is a written-out line break", "\\/Users\\/\\n"],
+  ].map(([name, opening]) => [name!, root, opening!])))("still refuses a credential assignment when its own root stands twice in one run, after %s (home %s)", (_name, root, opening) => {
+    const home = process.env.HOME;
+    process.env.HOME = root;
+    try {
+      const body = `grep: ${opening}:${root.replaceAll("/", "\\/")}\\/bin:${root}/process.env.API_` + `KEY/??"` + "kq7Lm2Zx9TfR4bVn" + `" found`;
+      expect(() => publishable([{ id: "9-R1-1", body }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
+    } finally {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
+  });
+});

@@ -477,11 +477,45 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     await expect(deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut })).rejects.toThrow("Replay exports must not overwrite retained evidence, source or configuration inputs");
   });
 
+  // GitLab #3536: a retained finding that needs cleaning is delivered, and matches itself on a re-audit.
+  it("delivers a retained finding that holds this machine's home folder, and matches it again", async () => {
+    const f = retention(state, { M2: { evidence: "dial unix:///Users/zz-operator/run/a.sock failed", location: `${state.target}/source.ts:1` } }); f.write();
+    const first = join(f.root, "first.json"), again = join(f.root, "again.json"), sarifOut = join(f.root, "again.sarif"), htmlOut = join(f.root, "again.html");
+    vi.stubEnv("HOME", "/Users/zz-operator");
+    try {
+      await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: first });
+      await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: again, sarifOut, htmlOut, baselinePath: first });
+    } finally { vi.unstubAllEnvs(); }
+    for (const path of [first, again, sarifOut, htmlOut]) expect(readFileSync(path, "utf8")).not.toContain("zz-operator");
+    const doc = JSON.parse(readFileSync(again, "utf8")) as FindingsDocument;
+    const planted = doc.findings.find((row) => row.origin?.producerId === "M2-OTHER")!;
+    expect(planted.evidence).toBe("dial unix://[machine path withheld] failed");
+    // Both assemblies read one retained run, so a matched pair is a checkpoint; an unmatched one would be unresolved.
+    expect(planted.baselineStatus).toBe("checkpoint");
+    expect(doc.baseline!.unresolved!.filter((row) => row.origin?.producerId === "M2-OTHER")).toEqual([]);
+  });
+
+  it("writes a ledger row and its finding owner under one id", async () => {
+    const planted = { id: "M2-/Users/zz-operator/acme/.env", evidence: "stored" };
+    const f = retention(state, { M2: [planted, planted] }); f.write();
+    const conservationOut = join(f.root, "conservation.json");
+    vi.stubEnv("HOME", "/Users/zz-operator");
+    try { await deliverAuditReplay({ target: f.target, bundle: f.bundle, conservationOut }); } finally { vi.unstubAllEnvs(); }
+    const written = readFileSync(conservationOut, "utf8");
+    expect(written).not.toContain("zz-operator");
+    const ledger = JSON.parse(written) as { rows: { id: string }[]; findingOwners: { id: string }[] };
+    const rows = ledger.rows.filter((row) => row.id.startsWith("M2-"));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(ledger.findingOwners.map((owner) => owner.id)).toContain(row.id);
+  });
+
   it("delivers every population and one normal candidate through written JSON, SARIF-only and HTML", async () => {
     const f = retention(state); f.write();
     const findingsOut = join(f.root, "findings.json"), sarifOut = join(f.root, "results.sarif"), htmlOut = join(f.root, "report.html");
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut, sarifOut, htmlOut });
     const doc = JSON.parse(readFileSync(findingsOut, "utf8")) as FindingsDocument;
+    // GitLab #3536: the replay replaces its own machine folders before it writes, and says it did.
+    expect(doc.machinePathPass).toBe("exact-machine-folders/v1");
     const sarif = JSON.parse(readFileSync(sarifOut, "utf8"));
     const html = readFileSync(htmlOut, "utf8");
     expect(doc.builtBundle).toEqual(state.member);
@@ -502,6 +536,21 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     const only = join(f.root, "only.sarif");
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, sarifOut: only });
     expect(reconcileBuiltBundleSarif(state.member, state.readiness, doc.findings, JSON.parse(readFileSync(only, "utf8")), { baseUri: f.target }).ok).toBe(true);
+  });
+
+  // GitLab #3416: the renderer withholds a prior audit's label that names a machine path, so the written page is checked
+  // against the document the renderer read.
+  it("delivers HTML against a baseline whose commit names a machine path", async () => {
+    const f = retention(state); f.write();
+    const baselinePath = join(f.root, "prior.json"), htmlOut = join(f.root, "report.html");
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: baselinePath });
+    const prior = JSON.parse(readFileSync(baselinePath, "utf8")) as FindingsDocument;
+    prior.meta.commit = "/Users/operator-marker/checkout";
+    writeFileSync(baselinePath, JSON.stringify(prior));
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, baselinePath, htmlOut });
+    const html = readFileSync(htmlOut, "utf8");
+    expect(html).toContain("[withheld: this text holds what reads as a machine file path]");
+    expect(html).not.toContain("operator-marker");
   });
 
   // GitLab #3222: the replay assembly wrote its --out ledger, and chose the M2 tenant-isolation wording, from the raw

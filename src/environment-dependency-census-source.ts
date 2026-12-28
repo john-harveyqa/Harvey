@@ -7,6 +7,60 @@ type Closure = { node: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionEx
 interface CensusSourceRecord { value: Record<string, unknown>; file: CensusFile; node: ts.Node }
 interface CensusImportBoundary { file: CensusFile; node: ts.Node; dependency: string }
 
+const modulePath = (file: CensusFile, specifier: string): string => posix.normalize(posix.join(posix.dirname(file.path), specifier)).replace(/\.js$/, ".ts");
+const shadows = (name: string, file: CensusFile): boolean => file.source!.statements.some((s) => {
+  if (ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) return s.name?.text === name;
+  if (ts.isVariableStatement(s)) return s.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name);
+  if (!ts.isImportDeclaration(s) || s.importClause?.isTypeOnly) return false;
+  const clause = s.importClause;
+  return clause?.name?.text === name || !!clause?.namedBindings && (ts.isNamespaceImport(clause.namedBindings) ? clause.namedBindings.name.text === name : clause.namedBindings.elements.some((e) => !e.isTypeOnly && e.name.text === name));
+});
+const importsEntryHelper = (file: CensusFile): boolean => file.source!.statements.some((s) => ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text.startsWith(".")
+  && modulePath(file, s.moduleSpecifier.text) === "src/cli-entry-point.ts" && !!s.importClause && !s.importClause.isTypeOnly && !!s.importClause.namedBindings && ts.isNamedImports(s.importClause.namedBindings)
+  && s.importClause.namedBindings.elements.some((e) => !e.isTypeOnly && !e.propertyName && e.name.text === "isCliEntryPoint"));
+// Only this exact main-entry guard is false when this dependency is imported. It is not
+// a license to discard arbitrary conditional initialization or a shadowed process value.
+function isEntryGuard(statement: ts.Statement, file: CensusFile, sourcePath: string, path: string): boolean {
+  const condition = ts.isIfStatement(statement) && !statement.elseStatement ? statement.expression.getText().replace(/\s/g, "") : "";
+  // The hand-written comparison stays admitted: the census gate also generates from the base tree, which still holds it.
+  const entryGuard = sourcePath !== path && (condition === "isCliEntryPoint(import.meta.url)" && importsEntryHelper(file)
+    || condition === 'import.meta.url===`file://${process.argv[1]}`' && !shadows("process", file));
+  return entryGuard;
+}
+/** A type-only import loads no module; every other one does, bindings used or not. */
+function loadsModule(statement: ts.ImportDeclaration): boolean {
+  const clause = statement.importClause;
+  return !(clause?.isTypeOnly || clause?.namedBindings && ts.isNamedImports(clause.namedBindings) && !clause.name && clause.namedBindings.elements.length > 0 && clause.namedBindings.elements.every((e) => e.isTypeOnly));
+}
+
+/**
+ * The native and package imports, and the main-entry guards, of every module that loading `path` loads:
+ * the same boundaries censusSourceRecords reports, found by reading import and re-export declarations
+ * alone. Nothing is interpreted, so this also covers a module whose initializers the registry grammar
+ * refuses (one that reads files while it loads); it says what the graph imports, not what a module does.
+ */
+export function censusImportBoundaries(files: Map<string, CensusFile>, path: string, boundary: (record: CensusImportBoundary) => void): void {
+  const seen = new Set<string>();
+  const visit = (sourcePath: string, from: string | null): void => {
+    if (seen.has(sourcePath)) return;
+    seen.add(sourcePath);
+    const file = files.get(sourcePath);
+    if (file && !file.source && sourcePath.endsWith(".json")) return;
+    if (!file?.source || file.gitMode === "120000" || file.gitMode === "160000") throw new Error(`environment census: unresolved import graph source ${sourcePath}${from ? ` imported by ${from}` : ""}`);
+    for (const statement of file.source.statements) if (isEntryGuard(statement, file, sourcePath, path)) boundary({ file, node: statement, dependency: "standalone-entry-point" });
+    for (const statement of file.source.statements) {
+      const loads = ts.isImportDeclaration(statement) ? loadsModule(statement)
+        : ts.isExportDeclaration(statement) && !!statement.moduleSpecifier && !statement.isTypeOnly && !(statement.exportClause && ts.isNamedExports(statement.exportClause) && statement.exportClause.elements.length > 0 && statement.exportClause.elements.every((e) => e.isTypeOnly));
+      if (!loads) continue;
+      const specifier = (statement as ts.ImportDeclaration | ts.ExportDeclaration).moduleSpecifier!;
+      if (!ts.isStringLiteral(specifier)) throw new Error(`environment census: nonliteral import in ${sourcePath}`);
+      if (specifier.text.startsWith(".")) visit(modulePath(file, specifier.text), sourcePath);
+      else boundary({ file, node: statement, dependency: specifier.text });
+    }
+  };
+  visit(path, null);
+}
+
 /** Interpret only the finite data-construction grammar used by the registry. No module is executed. */
 export function censusSourceRecords(files: Map<string, CensusFile>, path: string, symbol: string, boundary?: (record: CensusImportBoundary) => void): CensusSourceRecord[] {
   const scopes = new Map<string, Scope>();
@@ -28,22 +82,11 @@ export function censusSourceRecords(files: Map<string, CensusFile>, path: string
   const importGuards = new WeakSet<ts.Node>();
   const fail = (node: ts.Node, message: string): never => { throw new Error(`environment census: unresolved registry construction ${node.getSourceFile().fileName}:${node.getSourceFile().getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${message}`); };
   const tick = (node: ts.Node): void => { if (--remaining < 0) fail(node, "finite data-construction budget exhausted"); };
-  const modulePath = (file: CensusFile, specifier: string): string => posix.normalize(posix.join(posix.dirname(file.path), specifier)).replace(/\.js$/, ".ts");
   const builtin = (key: string): object => { const value = {}; builtins.set(value, key); return value; };
   const snapshotPath = (name: string, kind: "module-url" | "source-url" | "opaque-path"): object => { const value = {}; snapshotPaths.set(value, { path: name, kind }); return value; };
   const isOpaque = (value: unknown): boolean => !!value && typeof value === "object" && (snapshotPaths.has(value) || builtins.has(value));
   const known = (value: unknown, at: ts.Node): unknown => { if (isOpaque(value)) fail(at, "unknown semantic value at an import boundary"); return value; };
   const inertOnly = (at: ts.Node): void => { if (mutationAllowed) fail(at, "native metadata cannot determine registry membership"); };
-  const shadows = (name: string, file: CensusFile): boolean => file.source!.statements.some((s) => {
-    if (ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) return s.name?.text === name;
-    if (ts.isVariableStatement(s)) return s.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name);
-    if (!ts.isImportDeclaration(s) || s.importClause?.isTypeOnly) return false;
-    const clause = s.importClause;
-    return clause?.name?.text === name || !!clause?.namedBindings && (ts.isNamespaceImport(clause.namedBindings) ? clause.namedBindings.name.text === name : clause.namedBindings.elements.some((e) => !e.isTypeOnly && e.name.text === name));
-  });
-  const importsEntryHelper = (file: CensusFile): boolean => file.source!.statements.some((s) => ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text.startsWith(".")
-    && modulePath(file, s.moduleSpecifier.text) === "src/cli-entry-point.ts" && !!s.importClause && !s.importClause.isTypeOnly && !!s.importClause.namedBindings && ts.isNamedImports(s.importClause.namedBindings)
-    && s.importClause.namedBindings.elements.some((e) => !e.isTypeOnly && !e.propertyName && e.name.text === "isCliEntryPoint"));
   const hasDecorator = (node: ts.Node): boolean => ts.isDecorator(node) || !!ts.forEachChild(node, (child) => hasDecorator(child) || undefined);
   const reserveBinding = (name: ts.Identifier, names: Set<string>): void => {
     if (names.has(name.text)) fail(name, `duplicate lexical binding ${name.text}; ambiguous value declarations are outside the registry grammar`);
@@ -86,12 +129,7 @@ export function censusSourceRecords(files: Map<string, CensusFile>, path: string
         }
       }
       const throwGuard = ts.isIfStatement(statement) && !statement.elseStatement && ts.isBlock(statement.thenStatement) && statement.thenStatement.statements.length === 1 && ts.isThrowStatement(statement.thenStatement.statements[0]!);
-      // Only this exact main-entry guard is false when this dependency is imported. It is not
-      // a license to discard arbitrary conditional initialization or a shadowed process value.
-      const condition = ts.isIfStatement(statement) && !statement.elseStatement ? statement.expression.getText().replace(/\s/g, "") : "";
-      // The hand-written comparison stays admitted: the census gate also generates from the base tree, which still holds it.
-      const entryGuard = sourcePath !== path && (condition === "isCliEntryPoint(import.meta.url)" && importsEntryHelper(file)
-        || condition === 'import.meta.url===`file://${process.argv[1]}`' && !shadows("process", file));
+      const entryGuard = isEntryGuard(statement, file, sourcePath, path);
       if (entryGuard) { importGuards.add(statement); boundary?.({ file, node: statement, dependency: "standalone-entry-point" }); }
       const inertClass = ts.isClassDeclaration(statement) && !hasDecorator(statement) && !statement.members.some((m) => ts.isClassStaticBlockDeclaration(m) || ts.canHaveModifiers(m) && ts.getModifiers(m)?.some((v) => v.kind === ts.SyntaxKind.StaticKeyword) || m.name && ts.isComputedPropertyName(m.name)) && (!statement.heritageClauses?.length || statement.heritageClauses.length === 1 && statement.heritageClauses[0]!.token === ts.SyntaxKind.ExtendsKeyword && statement.heritageClauses[0]!.types.length === 1 && statement.heritageClauses[0]!.types[0]!.expression.getText() === "Error" && !shadows("Error", file));
       const inertDeclaration = ts.isImportDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isFunctionDeclaration(statement) || ts.isEmptyStatement(statement) || ts.isExportDeclaration(statement) && statement.isTypeOnly || inertClass;
@@ -102,7 +140,7 @@ export function censusSourceRecords(files: Map<string, CensusFile>, path: string
     // Walk the entire committed relative graph before resolving any selected declaration.
     for (const statement of file.source.statements) if (ts.isImportDeclaration(statement)) {
       const clause = statement.importClause;
-      if (clause?.isTypeOnly || clause?.namedBindings && ts.isNamedImports(clause.namedBindings) && !clause.name && clause.namedBindings.elements.length > 0 && clause.namedBindings.elements.every((e) => e.isTypeOnly)) continue;
+      if (!loadsModule(statement)) continue;
       if (!ts.isStringLiteral(statement.moduleSpecifier)) fail(statement, "nonliteral import is not modeled");
       const specifier = (statement.moduleSpecifier as ts.StringLiteral).text;
       if (specifier.startsWith(".")) {

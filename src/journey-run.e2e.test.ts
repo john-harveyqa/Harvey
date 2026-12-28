@@ -19,7 +19,7 @@ import { readEntriesSafe, readNamesSafe } from "./fs-walk.js";
 import { checkoutDrift, checkoutSnapshot } from "./cli/journey-run-checkout-test-support.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { sha256Text, validateJourneyRunArtifactV1, type JourneyRunArtifactV1 } from "./journey-run-schema.js";
-import { serializeJourneyInventoryV1 } from "./journey-schema.js";
+import { serializeJourneyInventoryV2 } from "./journey-schema.js";
 import { assertCommandExecutionReceipt, verifyCommandExecutionReceiptArtifacts } from "./producer-execution-receipt.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -71,7 +71,7 @@ async function run(fixture: string, options: RunOptions = {}) {
   const out = mkdtempSync(join(tmpdir(), "harvey-journey-e2e-out-"));
   temporary.push(out);
   const inventory = discoverJourneyInventory(target);
-  const inventoryText = serializeJourneyInventoryV1(inventory);
+  const inventoryText = serializeJourneyInventoryV2(inventory);
   const inventoryPath = join(out, "journeys.json");
   writeFileSync(inventoryPath, inventoryText);
   const argv = ["node", CLI, "--target", target, "--inventory", inventoryPath, "--out", join(out, "run"), "--timeout-ms", String(options.timeoutMs ?? CHILD_DEADLINE_MS)];

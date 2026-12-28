@@ -1,6 +1,7 @@
 // Heuristic-detector precision gate CLI (#823; M1 tenant-scope added by #896) — the sibling of
 // validate-calibration.ts for the heuristic detectors. Scores the labeled fixture corpus
-// (src/scan/calibration/m1-tenant-scope.entries.ts + m7-code.entries.ts + m8-intent.entries.ts)
+// (src/scan/calibration/m1-tenant-scope.entries.ts + m5-slop.entries.ts +
+// m7-code.entries.ts + m8-intent.entries.ts)
 // against the LIVE detectors and reports per-module corpus precision/recall. Pure TS — needs none
 // of the mechanical binaries, so it runs anywhere:
 //

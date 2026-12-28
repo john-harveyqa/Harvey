@@ -291,6 +291,7 @@
     "M1|tax:input finding taxonomy preserved",
     "M1|tax:Env var completeness — framework convention not modelled",
     "M1|tax:M1 — Client-supplied owner id — scope",
+    "M1|tax:M1 — next-safe-action Server Actions — scope",
     "M9|tax:${taxonomy} — not assessed",
     "M9|tax:M9 — ${checkLabel} — not assessed (${label})",
     "M9|tax:M9 — Not assessed (framework unsupported)",

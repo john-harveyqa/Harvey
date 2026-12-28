@@ -1073,7 +1073,7 @@ describe("effectiveness producer inventory (#1910)", () => {
     expect([...new Set([...unscored.flatMap((row) => row.applicableProducerIds), ...(outside?.applicableProducerIds ?? [])])].sort()).toEqual(expected);
     expect(unscored.every((row) => row.cadence === "none" && row.applicableProducerIds.length === 1)).toBe(true);
     expect(new Set(unscored.map((row) => row.reason)).size).toBe(unscored.length);
-    expect(detectionClaims(inventory, "analytics:m3-facts")).toEqual(["scored-outside-gates", "unscored"]);
+    expect(detectionClaims(inventory, "analytics:m3-facts")).toEqual(["scored-outside-gates"]);
     expect(detectionClaims(inventory, "quality:jscpd")).toEqual(["scored-outside-gates"]);
     expect(detectionClaims(inventory, "m10:data-map")).toEqual(["scored-outside-gates"]);
   });

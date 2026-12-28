@@ -4,11 +4,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { readEntriesSafe } from "./fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
-import { detectTestRunner, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope } from "./mutation-scan.js";
+import { detectTestRunner, inTestLocation, projectPath, projectPaths, projectText, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
 import type { Finding } from "./findings.js";
 
 const sourcePattern = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
-const testPattern = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:__tests__|test|tests)\/)/;
 const configPattern = /(?:^|\/)(?:[^/]*\.)?(?:config|setup)\.[cm]?[jt]sx?$/;
 const strykerPattern = /^stryker(?:\.[^.]+)*\.(?:json|jsonc|[cm]?[jt]s)$/;
 const runnerPattern = /^(?:vitest|vite|jest|mocha)\.(?:config|workspace)\.[cm]?[jt]s$|^\.mocharc\./;
@@ -69,28 +68,28 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   const root = realpathSync.native(rootInput);
   const inventory = discoverWorkspaceInventory(root);
   const sourceInventory = productSourceInventoryForTarget(root);
-  const gaps = inventory.observations.filter(row => row.kind !== "excluded").map(row => JSON.stringify(row));
-  gaps.push(...sourceInventory.unresolvedConfigurations.map(row => `${row.path}: ${row.reason}`));
+  const gaps = inventory.observations.filter(row => row.kind !== "excluded").map(row => JSON.stringify(row, (_key, value: unknown) => typeof value === "string" ? projectText(value) : value));
+  gaps.push(...sourceInventory.unresolvedConfigurations.map(row => `${projectPath(row.path)}: ${projectText(row.reason)}`));
   const files: MutationWorkspacePlan["files"] = [];
   const visited = new Set<string>();
   const walk = (directory: string): void => {
     let physical: string;
-    try { physical = realpathSync.native(directory); } catch { gaps.push(`Unreadable source directory: ${posix(relative(root, directory))}`); return; }
-    if (!within(root, physical) || visited.has(physical)) { gaps.push(`Unresolved source directory alias: ${posix(relative(root, directory))}`); return; }
+    try { physical = realpathSync.native(directory); } catch { gaps.push(`Unreadable source directory: ${projectPath(posix(relative(root, directory)))}`); return; }
+    if (!within(root, physical) || visited.has(physical)) { gaps.push(`Unresolved source directory alias: ${projectPath(posix(relative(root, directory)))}`); return; }
     visited.add(physical);
     let entries: ReturnType<typeof readEntriesSafe>;
-    try { entries = readEntriesSafe(directory); } catch { gaps.push(`Unreadable source directory: ${posix(relative(root, directory))}`); return; }
-    gaps.push(...entries.dangling.map(name => `Unresolved source link: ${posix(relative(root, join(directory, name)))}`));
+    try { entries = readEntriesSafe(directory); } catch { gaps.push(`Unreadable source directory: ${projectPath(posix(relative(root, directory)))}`); return; }
+    gaps.push(...entries.dangling.map(name => `Unresolved source link: ${projectPath(posix(relative(root, join(directory, name))))}`));
     for (const entry of entries.entries) {
       const path = posix(relative(root, entry.path));
       if (path.split("/").some(part => part === "node_modules" || part === ".git")) continue;
       if (entry.isDirectory) walk(entry.path);
       else {
         try {
-          if (!within(root, realpathSync.native(entry.path))) { gaps.push(`Source alias escapes target: ${path}`); continue; }
+          if (!within(root, realpathSync.native(entry.path))) { gaps.push(`Source alias escapes target: ${projectPath(path)}`); continue; }
           const excluded = sourceInventory.exclusionsFor(path).map(row => row.reason).join("; ");
           files.push({ path, sha256: createHash("sha256").update(readFileSync(entry.path)).digest("hex"), ...(excluded ? { inventoryExcluded: excluded } : {}) });
-        } catch { gaps.push(`Unreadable source input: ${path}`); }
+        } catch { gaps.push(`Unreadable source input: ${projectPath(path)}`); }
       }
     }
   };
@@ -108,7 +107,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     const scope = verifyMutationScope([], globs, localSources);
     return { file, directory, value: parsed.value, sources: (scope.files ?? []).map(row => posix(join(directory, row.path))), error: parsed.error ?? (!globs ? "No statically readable mutate array" : scope.files === undefined || scope.expectedFileCount === 0 ? scope.note : undefined) };
   });
-  const allTests = allSource.filter(file => !file.inventoryExcluded && testPattern.test(file.path)).map(file => file.path);
+  const allTests = allSource.filter(file => !file.inventoryExcluded && inTestLocation(file.path)).map(file => file.path);
   const rootManifest = readManifestObject(join(root, "package.json")).manifest;
   // 247-R1-3: a runner installed at the root serves its members; a node:test script there is the root's own suite alone.
   const installedAtRoot = detectTestRunner(rootManifest);
@@ -116,7 +115,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   const workspaces = inventory.packages.flatMap(pkg => {
     const manifestRead = readManifestObject(join(root, pkg.manifestPath));
     const manifest = manifestRead.manifest;
-    const productionSources = allSource.filter(file => owner(file.path) === pkg.id && !file.inventoryExcluded && !testPattern.test(file.path) && !configPattern.test(file.path)).map(file => file.path);
+    const productionSources = allSource.filter(file => owner(file.path) === pkg.id && !file.inventoryExcluded && !inTestLocation(file.path) && !configPattern.test(file.path)).map(file => file.path);
     const relevantConfigurations = configs.filter(config => config.directory === pkg.dir || config.sources.some(path => owner(path) === pkg.id));
     const localRunner = detectTestRunner(manifest);
     const groups = new Map<string, typeof configs>();
@@ -134,7 +133,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     return [...groups.values()].map((ordered, groupIndex) => {
       const relevant = ordered.length ? ordered : relevantConfigurations;
       const selected = ordered.find(config => config.value && !config.error);
-      const configuredSources = [...new Set(relevant.flatMap(config => config.sources).filter(path => owner(path) === pkg.id && !testPattern.test(path)))].sort();
+      const configuredSources = [...new Set(relevant.flatMap(config => config.sources).filter(path => owner(path) === pkg.id && !inTestLocation(path)))].sort();
       const runner = typeof selected?.value?.testRunner === "string" ? selected.value.testRunner : localRunner?.runner ?? rootRunner ?? "unknown";
       const invocationDirectory = selected?.directory ?? (localRunner ? pkg.dir : ".");
       const config = structuredClone(selected?.value ?? { ...strykerRunnerOptions(runner), reporters: ["json"], thresholds: { break: null } });
@@ -144,15 +143,15 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       const runnerConfig = explicitRunnerConfig ?? runnerConfigurations.find(path => basename(path).startsWith(`${runner}.config`)) ?? runnerConfigurations.find(path => basename(path).startsWith("vite.config"));
       const candidates = configuredSources.length ? configuredSources : productionSources;
       const selectedSources = options.selection ? candidates.filter(path => options.selection!.includes(path)) : [...candidates];
-      const workspaceGaps = relevant.flatMap(row => row.error ? [`${row.file.path}: ${row.error}`] : []);
-      if (manifestRead.gap) workspaceGaps.push(`${pkg.manifestPath}: ${manifestRead.gap}, so this workspace's test script and runner dependencies were not read`);
+      const workspaceGaps = relevant.flatMap(row => row.error ? [`${projectPath(row.file.path)}: ${projectText(row.error)}`] : []);
+      if (manifestRead.gap) workspaceGaps.push(`${projectPath(pkg.manifestPath)}: ${manifestRead.gap}, so this workspace's test script and runner dependencies were not read`);
       if (runner === "vitest" && invocationDirectory !== ".") {
         if (typeof config.tsconfigFile === "string") config.tsconfigFile = posix(join(invocationDirectory, config.tsconfigFile));
         if (typeof config.disableTypeChecks === "string") config.disableTypeChecks = posix(join(invocationDirectory, config.disableTypeChecks));
         if (config.files !== undefined || config.buildCommand !== undefined) workspaceGaps.push("Package-local Stryker files/buildCommand requires an explicit repository-root adaptation; its configured population remains unassessed");
       }
       const excludedConfigured = configuredSources.filter(path => files.find(file => file.path === path)?.inventoryExcluded);
-      if (excludedConfigured.length) workspaceGaps.push(`Configured production sources excluded by inventory: ${excludedConfigured.join(", ")}`);
+      if (excludedConfigured.length) workspaceGaps.push(`Configured production sources excluded by inventory: ${projectPaths(excludedConfigured).join(", ")}`);
       if (selectedSources.some(path => /\.(?:vue|svelte)$/.test(path))) workspaceGaps.push("Stryker source instrumentation for Vue/Svelte requires target-specific support; these sources remain unassessed");
       return {
         id: groupIndex === 0 ? pkg.id : `${pkg.id}:configuration-${createHash("sha256").update(ordered[0]!.file.path).digest("hex").slice(0, 12)}`, directory: pkg.dir, manifest: pkg.manifestPath, runner, configurationDirectory: invocationDirectory, invocationDirectory: runner === "vitest" ? "." : invocationDirectory, runnerConfigurations,
@@ -171,7 +170,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     const explicitPath = existsSync(options.configPath) ? realpathSync.native(options.configPath) : resolve(options.configPath);
     const chosen = configs.find(config => resolve(root, config.file.path) === explicitPath);
     if (chosen) {
-      if (chosen.error || !chosen.sources.length) gaps.push(`Explicit mutation configuration ${chosen.file.path} cannot be reconciled relative to ${chosen.directory}: ${chosen.error ?? "configured mutate globs matched zero source files"}`);
+      if (chosen.error || !chosen.sources.length) gaps.push(`Explicit mutation configuration ${projectPath(chosen.file.path)} cannot be reconciled relative to ${projectPath(chosen.directory)}: ${chosen.error === undefined ? "configured mutate globs matched zero source files" : projectText(chosen.error)}`);
       for (const workspace of workspaces) {
         const ownsConfiguration = workspace.strykerConfigurations.some(config => config.path === chosen.file.path);
         workspace.selectedSources = ownsConfiguration ? workspace.selectedSources.filter(path => chosen.sources.includes(path)) : [];
@@ -181,7 +180,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       const override = readStaticConfigObject(resolve(options.configPath));
       const mutate = Array.isArray(override.value?.mutate) && override.value.mutate.every(value => typeof value === "string") ? override.value.mutate as string[] : undefined;
       const scope = verifyMutationScope([], mutate, allSource.map(file => file.path));
-      const error = !override.value || !scope.files?.length ? `Explicit mutation configuration ${options.configPath} cannot be reconciled relative to the repository root: ${override.error ?? scope.note}` : undefined;
+      const error = !override.value || !scope.files?.length ? `Explicit mutation configuration ${options.configPath} cannot be reconciled relative to the repository root: ${override.error === undefined ? scope.note : projectText(override.error)}` : undefined;
       if (error) gaps.push(error);
       const paths = new Set(scope.files?.map(file => file.path) ?? []);
       for (const workspace of workspaces) {
@@ -201,8 +200,8 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     for (const workspace of workspaces) workspace.unselectedSources = [...new Set([...workspace.productionSources, ...workspace.configuredSources])].filter(path => !workspace.selectedSources.includes(path));
     if (!workspaces.some(workspace => workspace.selectedSources.length)) gaps.push(`Explicit mutation configuration ${options.configPath} selects zero planned production sources; this is unresolved configuration scope, not a completed mutation run`);
   }
-  gaps.push(...configs.filter(config => config.error && !workspaces.some(workspace => workspace.strykerConfigurations.some(row => row.path === config.file.path))).map(config => `${config.file.path}: ${config.error}`));
-  for (const path of options.selection ?? []) if (!workspaces.some(workspace => workspace.selectedSources.includes(path))) gaps.push(`Requested production source was not assigned to a workspace: ${path}`);
+  gaps.push(...configs.filter(config => config.error && !workspaces.some(workspace => workspace.strykerConfigurations.some(row => row.path === config.file.path))).map(config => `${projectPath(config.file.path)}: ${projectText(config.error!)}`));
+  for (const path of options.selection ?? []) if (!workspaces.some(workspace => workspace.selectedSources.includes(path))) gaps.push(`Requested production source was not assigned to a workspace: ${projectPath(path)}`);
   return { schemaVersion: 1, root, inventory, files, sourceSha256: createHash("sha256").update(JSON.stringify(files)).digest("hex"), gaps, workspaces };
 }
 
@@ -213,11 +212,74 @@ export function mutationWorkspaceFinding(workspace: MutationWorkspace, state: st
     // so production files of it were left unassessed on this run (GitLab #3046).
     coverageClass: "core-not-run",
     status: "Open", category: "Test quality", severity: "Info", confidence: "N/A",
-    title: `Mutation coverage: ${workspace.directory} — ${state}`,
+    title: `Mutation coverage: ${projectPath(workspace.directory)} — ${state}`,
     taxonomy: "M8 — Workspace mutation coverage", location: workspace.manifest,
-    evidence: `${reason} Production population: ${workspace.productionSources.length}; configured: ${workspace.configuredSources.length}; selected: ${workspace.selectedSources.length}; candidate test files: ${workspace.candidateTests.length}. Unselected sources: ${workspace.unselectedSources.join(", ") || "none"}.`,
+    evidence: `${reason} Production population: ${workspace.productionSources.length}; configured: ${workspace.configuredSources.length}; selected: ${workspace.selectedSources.length}; candidate test files: ${workspace.candidateTests.length}. Unselected sources: ${projectPaths(workspace.unselectedSources).join(", ") || "none"}.`,
     impact: "This workspace contributes only its observed mutation results; unassessed source and related-test populations remain outside the score.",
     fix: "Use the retained workspace plan, configuration and command receipts to resolve this limitation, then rerun the remaining production population and prove related tests complete.",
     value: 1, ease: 1, safety: 5,
   };
+}
+
+export function readPackageJsonAt(dir: string): PackageJsonForTestDetection | undefined {
+  const pkgPath = join(dir, "package.json");
+  if (!existsSync(pkgPath)) return undefined;
+  try {
+    return parseJsonObject(readFileSync(pkgPath, "utf8")) as PackageJsonForTestDetection | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// #623: a per-app invocation whose package.json has no test suite might still be an app in a
+// workspace monorepo whose tests live at the ROOT (vitest workspace/projects, root test:* scripts).
+// Walk the target's ancestors (bounded at the repo root) so detectRootWorkspaceTestSuite can tell
+// "this app has no tests" from "this app's tests are run from the workspace root".
+const VITEST_WORKSPACE_FILES = ["vitest.workspace.ts", "vitest.workspace.js", "vitest.workspace.mjs", "vitest.workspace.cjs", "vitest.workspace.json"];
+const VITEST_CONFIG_FILES = ["vitest.config.ts", "vitest.config.js", "vitest.config.mjs", "vitest.config.cjs", "vite.config.ts", "vite.config.js", "vite.config.mjs"];
+const VITEST_PROJECTS_KEY = /\b(?:projects|workspace)\s*:/;
+
+function hasVitestWorkspaceConfig(dir: string): boolean {
+  if (VITEST_WORKSPACE_FILES.some((f) => existsSync(join(dir, f)))) return true;
+  for (const f of VITEST_CONFIG_FILES) {
+    const p = join(dir, f);
+    if (existsSync(p)) {
+      try {
+        if (VITEST_PROJECTS_KEY.test(readFileSync(p, "utf8"))) return true;
+      } catch {
+        /* unreadable config — no signal from it */
+      }
+    }
+  }
+  return false;
+}
+
+// `boundary` ends the walk at a folder that stands for a repository root without holding .git (the planted trees).
+export function collectAncestorSignals(dir: string, boundary?: string): AncestorTestSignals[] {
+  const out: AncestorTestSignals[] = [];
+  let cur = resolve(dir);
+  for (let i = 0; i < 12 && cur !== boundary; i++) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+    const pkgPath = join(cur, "package.json");
+    let pkg: PackageJsonForTestDetection | undefined;
+    if (existsSync(pkgPath)) {
+      try {
+        pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as PackageJsonForTestDetection;
+      } catch {
+        /* unparseable ancestor package.json — no signal from it */
+      }
+    }
+    const hasGit = existsSync(join(cur, ".git"));
+    out.push({
+      dir: cur,
+      pkg,
+      hasPnpmWorkspaceYaml: existsSync(join(cur, "pnpm-workspace.yaml")) || existsSync(join(cur, "pnpm-workspace.yml")),
+      hasVitestWorkspaceConfig: hasVitestWorkspaceConfig(cur),
+      hasGit,
+    });
+    if (hasGit) break;
+  }
+  return out;
 }

@@ -298,7 +298,9 @@ describe("scoreExternalBaseline", () => {
     if (!m7 || isNotRun(m7)) throw new Error("ghostfolio M7 baseline must be measured");
 
     expect(ghostfolio.commit).toBe(measurement.targetCommit);
-    expect([m7.counted, m7.total]).toEqual([measurement.m7.counted, measurement.m7.total]);
+    // The counts are the loaded row's alone (GitLab #2078): the row-level constant no longer repeats them.
+    expect([m7.counted, m7.total]).toEqual([78, 78]);
+    expect(Object.keys(measurement)).not.toContain("m7");
     expect(measurement.wholeLibrary.before).toEqual({ serverSideSupported: 23, reachabilityUnsupported: 36 });
     expect(measurement.wholeLibrary.after).toEqual({ serverSideSupported: 24, reachabilityUnsupported: 35 });
     expect(measurement.wholeLibrary.after.serverSideSupported + measurement.wholeLibrary.after.reachabilityUnsupported)

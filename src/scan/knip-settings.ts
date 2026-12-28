@@ -34,9 +34,10 @@
 // is checked inside the knip child, after it resolves (src/cli/quality-scan.ts, execKnip).
 
 import { existsSync, realpathSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 import { braceSpellingBound, MAX_PATTERN_SPELLINGS } from "./glob-spelling-bound.js";
 
 const KNIP_PACKAGE_JSON = join(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."), "node_modules", "knip", "package.json");
@@ -319,6 +320,9 @@ function physicalOf(boundary: string): string {
  */
 const UNCHECKED_CHILD_REFUSAL = "the project's executable knip configuration resolved to a setting this scan does not apply, so the dead-code pass was not run; check the location-bearing settings it returns";
 
+/** The refusal for a run whose workspace folders were not all confirmed. It names no cause and no client folder. */
+export const UNCONFIRMED_WORKSPACES_REFUSAL = "the folders the dead-code engine takes as this project's workspaces could not all be confirmed to lie inside the project, so the dead-code pass was not run; check the workspace declarations in the project's package manager files and knip configuration";
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -341,6 +345,7 @@ export function childRefusalSentence(text: unknown): string {
     `the knip setting ${label}${position} (?:${why}|is \\d{1,7} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies), ${escapeRegExp(ADVICE)}`,
     `the knip setting ${label}${position} can expand to more than \\d{1,7} spellings, the most this scan checks, so the dead-code pass was not run; use fewer or shorter brace lists in ${escapeRegExp(WHERE)}`,
     escapeRegExp("the project's knip configuration could not be checked against the dead-code engine's own pattern handling, so the dead-code pass was not run"),
+    escapeRegExp(UNCONFIRMED_WORKSPACES_REFUSAL),
   ];
   return new RegExp(`^(?:${shapes.join("|")})$`).test(text) ? text : UNCHECKED_CHILD_REFUSAL;
 }
@@ -365,6 +370,107 @@ export function refuseUnusableKnipSettings(config: Record<string, unknown>, runD
       checkWorkspaceConfig(ctx, workspaceConfig as Record<string, unknown>, key, dirs);
     }
   }
+}
+
+interface KnipOwnRun {
+  createOptions: (options: { cwd: string; args: { config: string } }) => Promise<{ parsedConfig?: Record<string, unknown> }>;
+  ConfigurationChief: new (options: object) => { getWorkspaces: () => Promise<unknown>; availableWorkspaceDirs: string[] };
+  /** What knip's loader (dist/util/loader.js) evaluates a JavaScript or TypeScript configuration file with. */
+  jiti: { import: (path: string, options?: object) => Promise<unknown> };
+}
+
+/** The parts of knip that read its options, compute its workspaces and load a configuration file; undefined when that fails. */
+function knipOwnRun(): KnipOwnRun | undefined {
+  try {
+    const knipRequire = createRequire(realpathSync.native(KNIP_PACKAGE_JSON));
+    const { createOptions } = knipRequire("./dist/util/create-options.js") as Partial<KnipOwnRun>;
+    const { ConfigurationChief } = knipRequire("./dist/ConfigurationChief.js") as Partial<KnipOwnRun>;
+    const { jiti } = knipRequire("./dist/util/jiti.js") as Partial<KnipOwnRun>;
+    if (typeof createOptions !== "function" || typeof ConfigurationChief !== "function" || typeof jiti?.import !== "function") return undefined;
+    return { createOptions, ConfigurationChief, jiti };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * GitLab #3535: called inside the knip child before any of the project's code, by the first import of the configuration
+ * Harvey hands knip. From then on each module is judged by the real path of the file the loader resolved to: one that
+ * lies in none of `allowed` (real paths of folders or files) is not run, and `onOutsideLoad` is told. There are two
+ * places: Node's resolve hook, which require(), import() and require.resolve() all pass before any loader the project
+ * installs, and node:vm, where jiti evaluates what it transpiles, naming the file. JSON is data and is not judged. A
+ * path that resolves to no file is refused by neither, so the loader's own error stands.
+ */
+export function judgeModuleLoads(allowed: readonly string[], onOutsideLoad: () => void): void {
+  const judge = (file: string): void => {
+    if (!isAbsolute(file) || file.endsWith(".json")) return;
+    let real: string | undefined;
+    try {
+      real = realpathSync.native(file);
+    } catch {
+      // Not confirmed.
+    }
+    if (real !== undefined && allowed.some((place) => isInside(place, real))) return;
+    onOutsideLoad();
+    throw new Error("Harvey did not load a module that was not confirmed to lie inside the project");
+  };
+  const run = vm.runInThisContext;
+  vm.runInThisContext = (code, options) => {
+    const file = typeof options === "string" ? options : options?.filename;
+    if (file !== undefined) judge(file.startsWith("file:") ? fileURLToPath(file) : file);
+    return run(code, options);
+  };
+  registerHooks({
+    resolve: (specifier, context, nextResolve) => {
+      const resolved = nextResolve(specifier, context);
+      if (resolved.url.startsWith("file:")) judge(fileURLToPath(resolved.url));
+      return resolved;
+    },
+  });
+}
+
+/**
+ * GitLab #3535: called inside the knip child by the configuration Harvey hands knip, before knip reads a workspace. The
+ * workspace folders are the ones knip's own code computes from `config` (its `workspaces` and `ignoreWorkspaces`) and the
+ * package manager's declarations, so no second reading of those rules is kept here. Each must resolve inside `boundary`
+ * (a real path), or the run is refused; what a configuration file loads is judgeModuleLoads' part. When knip's code
+ * throws while computing the folders, `onUnjudged` is told and knip's loader is left with nothing it may load: knip stops
+ * at the same step with its own message, and the caller refuses a run that did not stop. `configPath` is the static part
+ * of the configuration, which knip's option reader needs.
+ */
+export async function keepKnipInside(
+  config: Record<string, unknown>,
+  configPath: string,
+  boundary: string,
+  onUnjudged: () => void,
+): Promise<void> {
+  const knip = knipOwnRun();
+  if (!knip) throw new KnipConfigRefusal(UNCONFIRMED_WORKSPACES_REFUSAL);
+  const inside = (path: string): boolean => {
+    try {
+      return isInside(boundary, realpathSync.native(path));
+    } catch {
+      return false;
+    }
+  };
+  let confirmed = false;
+  const load = knip.jiti.import.bind(knip.jiti);
+  knip.jiti.import = async (path, options) => {
+    if (confirmed) return load(path, options);
+    throw new Error("Harvey did not load a configuration file before the project's workspace folders were confirmed");
+  };
+  let folders: string[];
+  try {
+    const options = await knip.createOptions({ cwd: process.cwd(), args: { config: configPath } });
+    const chief = new knip.ConfigurationChief({ ...options, parsedConfig: { ...options.parsedConfig, workspaces: config.workspaces, ignoreWorkspaces: config.ignoreWorkspaces } });
+    await chief.getWorkspaces();
+    folders = [process.cwd(), ...chief.availableWorkspaceDirs];
+  } catch {
+    onUnjudged();
+    return;
+  }
+  if (!folders.every(inside)) throw new KnipConfigRefusal(UNCONFIRMED_WORKSPACES_REFUSAL);
+  confirmed = true;
 }
 
 /**

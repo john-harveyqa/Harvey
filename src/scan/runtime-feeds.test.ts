@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MAX_PENDING_DAYS, MAX_TABLE_AGE_DAYS, checkPendingAdvisories, checkRuntimeFeeds, feedExitCode, tableAgeProblem, type FeedReport, type FeedTable, type FetchCveRecord } from "./runtime-feeds.js";
-import { PENDING_ADVISORIES, type PendingAdvisory, type Runtime } from "./runtime-version.js";
+import { PENDING_ADVISORIES, RUNTIME_TABLE, type PendingAdvisory, type Runtime } from "./runtime-version.js";
 
 // Real feed responses recorded 2026-10-22, trimmed to 2026 releases (node-dist-index.json,
 // php-releases-8.json) or kept whole (node-schedule.json, php-branches.json), from the four URLs
@@ -331,8 +331,9 @@ describe("pending CVE records", () => {
   const run = (fetchRecord: FetchCveRecord, today = "2026-11-23") => checkPendingAdvisories(fetchRecord, { today, pending: [pending] });
   const published = (state: string): FetchCveRecord => async () => ({ status: 200, body: { cveMetadata: { state, datePublished: "2026-11-30T10:00:00.000Z" } } });
 
-  it("the shipped table lists CVE-2026-48841 as its first pending entry", () => {
-    expect(PENDING_ADVISORIES[0]).toEqual({ id: "CVE-2026-48841", runtime: "php", release: "8.5.13", readUnpublishedOn: "2026-11-19" });
+  it("CVE-2026-48841, published 2026-12-27, is a table row and no longer pending (GitLab #2165)", () => {
+    expect(PENDING_ADVISORIES.map((p) => p.id)).not.toContain("CVE-2026-48841");
+    expect(RUNTIME_TABLE.php.advisories.map((a) => a.id)).toContain("CVE-2026-48841");
   });
 
   it("a record the registry does not have is still unpublished: no drift, no unchecked row", async () => {

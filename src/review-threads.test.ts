@@ -180,6 +180,14 @@ describe("createGlabApi placeholder safety", () => {
     expect(rec.argv).not.toContain("--raw-field");
     expect(rec.argv.join(" ")).not.toContain("the :id route");
   });
+  it("waits out an HTTP 429 on a read and answers with the next response (GitLab #3507)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fake-glab-"));
+    const bin = join(dir, "glab");
+    const mark = join(dir, "answered");
+    writeFileSync(bin, `#!/bin/sh\nif [ ! -e "${mark}" ]; then touch "${mark}"; echo "glab: HTTP 429" >&2; exit 1; fi\necho '[]'\n`);
+    chmodSync(bin, 0o755);
+    expect(createGlabApi(bin).get("projects/:id/merge_requests/9/discussions")).toEqual([]);
+  });
   it("refuses a path outside the discussions and merge-request listing endpoints", () => {
     expect(() => createGlabApi("true").get("projects/:id/issues/1")).toThrow(/refusing/);
     expect(() => createGlabApi("true").send("POST", "projects/:id/merge_requests/1/merge", {})).toThrow(/refusing/);

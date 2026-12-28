@@ -27,8 +27,9 @@ import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { childOutputExcerpt, relativizeChildOutput, stripTerminalControls } from "./terminal-text.js";
-import { environmentCredentialValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import { heldRedactor, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
+import { childOutputExcerpt, childOutputText, joinedExcerpt, relativizeChildOutput } from "./terminal-text.js";
+import { environmentCredentialValues, hideQuotedValuesThrough, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { redactArtifact } from "./pentest/report.js";
 import { settleOutcomes } from "./pentest/surface-outcomes.js";
@@ -313,6 +314,13 @@ function sourcesNote(layout: RepoLayout): string | undefined {
 
 // The scope ledger row (M2-SCOPE-RECONSTRUCTION) for those sources on a run that did stand up: the reconstruction it
 // describes is missing them, so the statement says so beside what was replayed.
+// GitLab #2946 (388-R1-1): the same for the example environment files and source folders the stand-up's environment readers
+// refused. The row goes into the scope statement and the sentence into the pass summary the M2 row names, so a run whose
+// app booted without them does not read as an ordinary pass. Coverage is left as probed: the routes and the matrix did run.
+export function environmentSourcesRow(note: string | undefined): ScopeRow[] {
+  return note ? [{ surface: "example environment files or source folders found and not read", status: "not probed", detail: note }] : [];
+}
+
 function refusedSourcesRows(layout: RepoLayout): ScopeRow[] {
   const refused = layout.refusedSources ?? [];
   return refused.length ? [{ surface: "folders or files found and not read", status: "not probed", detail: refusedSourcesNote(refused) }] : [];
@@ -644,7 +652,9 @@ export interface StandUpRunner {
   // 438-S6-1 — `installNote`: --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote).
   runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean; installNote?: string };
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
-  pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[]; surfaceOutcomes?: SurfaceOutcome[] };
+  // GitLab #2946 — `sourcesNotRead`: example environment files or source folders the stand-up found and refused (a link
+  // out of the audited tree); the M2 row carries the sentence as a limitation.
+  pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[]; surfaceOutcomes?: SurfaceOutcome[]; sourcesNotRead?: string };
   clientSuite?: (targetDir: string, suite: ClientSecuritySuite) => { ok: boolean; output: string };
   // GitLab #2082 — the environment the stand-up gives its children (HARVEY_APP_COOKIE_A/B, the session JWTs, the keys),
   // so text quoted from a child's output is redacted by those values as well as by pattern.
@@ -665,8 +675,10 @@ export const standUpCredentials = (runner: Pick<StandUpRunner, "credentialEnviro
 // GitLab #2495 (461-S2-1's rule): main's redaction (the quoted-value pass off). The stand-ups cut what this returns in
 // many places (`.slice(-400)`, `.slice(0, 300)`), and a cut made on a redaction that hides more is made at another
 // place, so it could keep text main's cut left out; on main's redaction every cut is main's.
-export function redactChildOutput(output: string, credentialValues: readonly string[]): string {
-  return redactSecretsWithoutQuotedValues(stripTerminalControls(output), [...credentialValues, ...environmentCredentialValues(process.env)]);
+// The text keeps the length it has without what other readings hide on top, since callers cut it. `then` is a caller's
+// own rewrite of the redacted text (its paths), made before anything is hidden on top.
+export function redactChildOutput(output: string, credentialValues: readonly string[], then: (redacted: string) => string = (redacted) => redacted): string {
+  return redactTerminalText(output, heldRedactor([...credentialValues, ...environmentCredentialValues(process.env)], redactSecretsWithoutQuotedValues), { rewrite: then, sameLength: true, ends: true });
 }
 
 // GitLab #3480: a file name is judged as written, before percent-encoding hides from every later pass a value the stand-up
@@ -700,6 +712,7 @@ interface ProbeResult {
   notes: string[];
   findings: Finding[];
   producedEvidence: boolean; // stood up + probed, OR a migration-apply M2 finding — warrants an artifact
+  sourcesNotRead?: string; // GitLab #2946: the probe step's sentence, for the pass summary
   artifactSummary?: string; // the summary to use when this project's evidence is the whole artifact
   producerExecutionReceipts?: ProducerExecutionReceipt[];
   scopeRows?: ScopeRow[]; // GitLab #3002 — the ledger rows the scope receipt carries; absent when no ledger was built
@@ -725,7 +738,7 @@ function probeOneProject(opts: {
 }): ProbeResult {
   const { targetDir, appDir, layout, plan, runner, clientSuite, driftPass, tree } = opts;
   const appName = targetRelativeName(tree ?? targetDir, appDir);
-  const scrub = (output: string): string => relativizeChildOutput(redactChildOutput(output, standUpCredentials(runner)), tree ?? targetDir);
+  const scrub = (output: string): string => redactChildOutput(output, standUpCredentials(runner), (redacted) => relativizeChildOutput(redacted, tree ?? targetDir));
 
   const root = tree ?? targetDir;
   const verdict = assessStandUpAbility(layout, root);
@@ -794,6 +807,8 @@ function probeOneProject(opts: {
     return { standUp: false, coverage, reason: `pen-test failed against the local stack: ${scrub(pt.output)}`, limitations, notes, findings: [], producedEvidence: false };
   }
   if (pt.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(pt.producerExecutionReceipts);
+  const sourcesNotRead = pt.sourcesNotRead ? scrub(pt.sourcesNotRead) : undefined;
+  if (sourcesNotRead) limitations.push(sourcesNotRead);
 
   const findings = [...pt.findings];
   if (appNotRun !== undefined) findings.push(appRouteNotRunFinding(appName, coverage, appNotRun, appRefused));
@@ -823,7 +838,7 @@ function probeOneProject(opts: {
     revision: db.revision ?? null,
     ...(db.revisionRefusal ? { revisionRefusal: db.revisionRefusal } : {}),
     coverage,
-    rows: [...identityRows, ...(pt.scopeRows ?? []), ...refusedSourcesRows(layout)], // #1833: a door's own outcome overrides the seed-time "probed"
+    rows: [...identityRows, ...(pt.scopeRows ?? []), ...refusedSourcesRows(layout), ...environmentSourcesRow(sourcesNotRead)], // #1833: a door's own outcome overrides the seed-time "probed"
     ...(pt.surfaceOutcomes || db.surfaceOutcomes ? { surfaceOutcomes } : {}), // a runner that reports no outcomes leaves the ledger as given; the receipt then records none, which is not assessed
     standUpNotes: db.reconstructionNotes,
     softDeleteProbed: db.softDeleteTables,
@@ -848,7 +863,7 @@ function probeOneProject(opts: {
     }
   }
 
-  return { standUp: true, coverage, reason: `dynamic validation ran (${coverage})`, limitations, notes, findings, producedEvidence: true, producerExecutionReceipts: pt.producerExecutionReceipts ?? [], scopeRows: scope.rows, surfaceOutcomes };
+  return { standUp: true, coverage, reason: `dynamic validation ran (${coverage})`, limitations, notes, findings, producedEvidence: true, producerExecutionReceipts: pt.producerExecutionReceipts ?? [], scopeRows: scope.rows, surfaceOutcomes, ...(sourcesNotRead ? { sourcesNotRead } : {}) };
 }
 
 // Orchestrate one target: assess → stand up DB (apply client migrations + seed two tenants) →
@@ -903,11 +918,18 @@ const withRefusedNote = (text: string, note: string | undefined): string => (not
 // is redacted by them, the process's and the shared patterns, whatever path built it. GitLab #2155: the target root and
 // temp scratch paths are written stably.
 export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: string; now: () => string; path: "Supabase" | "Prisma"; reason: string; credentialValues?: readonly string[] }): string {
+  const held = [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)];
+  const reason = redactTerminalText(opts.reason, heldRedactor(held, redactSecretsWithoutQuotedValues), {
+    ends: true,
+    rewrite: (whole) => childOutputText(relativizeChildOutput(whole, opts.targetDir), opts.targetDir),
+    cut: (whole) => joinedExcerpt(whole, 1500),
+    finish: (shown, text, redacted) => hideQuotedValuesThrough(text, redacted, (whole) => (whole === redacted ? shown() : childOutputExcerpt(relativizeChildOutput(whole, opts.targetDir), 1500, opts.targetDir))),
+  });
   return writeNotAssessedRecord(opts.artifactsDir, {
     module: "M2",
     target: opts.targetDir,
     generatedAt: opts.now(),
-    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${redactSecretsThen(stripTerminalControls(opts.reason), [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)], (redacted) => childOutputExcerpt(relativizeChildOutput(redacted, opts.targetDir), 1500, opts.targetDir))}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
+    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${reason}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
     provenance: "MEASURED",
     falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out <artifacts-dir>\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
   });
@@ -947,7 +969,7 @@ function emitDynamicPass(
     r.findings = redactFindingsByValue(r.findings, credentialValues);
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
-      summary: withRefusedNote(r.artifactSummary ?? `dynamic validation (${r.coverage} coverage); ${r.findings.length} finding(s)`, refusedNote),
+      summary: withRefusedNote(withRefusedNote(r.artifactSummary ?? `dynamic validation (${r.coverage} coverage); ${r.findings.length} finding(s)`, refusedNote), r.sourcesNotRead),
       findings: r.findings,
       producerExecutionReceipts: r.producerExecutionReceipts,
       m2Scope: { version: 1, projects: [buildM2ScopeProject(basename(targetDir), r.coverage, r.scopeRows ?? [], r.surfaceOutcomes ?? [])] },
@@ -1106,11 +1128,13 @@ export function runMultiProjectDynamicValidation(opts: {
   if (producedEvidence) {
     findings.splice(0, findings.length, ...redactFindingsByValue(findings, credentialValues));
     const perDb = projects.map((p, i) => `${p.label}=${results[i]!.coverage}`).join(", ");
+    // GitLab #2946: each project's own sentence, under its label when there is more than one.
+    const environmentNote = results.flatMap((r, i) => (r.sourcesNotRead ? [`${projects.length > 1 ? `DB "${projects[i]!.label}": ` : ""}${r.sourcesNotRead}`] : [])).join("; ") || undefined;
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
-      summary: withRefusedNote(projects.length > 1
+      summary: withRefusedNote(withRefusedNote(projects.length > 1
         ? `dynamic validation across ${projects.length} Supabase project(s) [${perDb}]; ${findings.length} finding(s)`
-        : `dynamic validation (${coverage} coverage); ${findings.length} finding(s)`, refusedNote),
+        : `dynamic validation (${coverage} coverage); ${findings.length} finding(s)`, refusedNote), environmentNote),
       findings,
       producerExecutionReceipts,
       m2Scope: { version: 1, projects: projects.map((p, i) => buildM2ScopeProject(p.label, results[i]!.coverage, results[i]!.scopeRows ?? [], results[i]!.surfaceOutcomes ?? [])) },

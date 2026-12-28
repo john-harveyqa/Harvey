@@ -175,6 +175,85 @@ describe("bound audit replay", () => {
     expect(() => duplicate.write()).toThrow(/repeats command invocation same-id/);
   });
 
+  // GitLab#3545: Date.parse accepts a bracketed remark and control characters beside a date; neither may reach a client.
+  it("delivers only the parsed time of a stored receipt, never the text beside it", async () => {
+    const f = fixture();
+    const stored = (at: number) => `${new Date(at).toUTCString()} (/srv/clients/zq-private\u0007)`;
+    const iso = (at: number) => new Date(Date.parse(stored(at))).toISOString();
+    for (const pass of f.passes) pass.generatedAt = stored(f.now - 2000);
+    const older = { ...f.passes[0]!, generatedAt: stored(f.now - 60_000) };
+    f.passes[0]!.supersedes = [{ producer: older.producer.name, generatedAt: older.generatedAt }];
+    f.passes.push(older);
+    // A single-surface receipt is rebuilt into a row that names the receipt and its time.
+    f.scopes[1]!.wholeModule = false;
+    f.write();
+    const out = (name: string) => join(f.root, name);
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: out("d.json"), sarifOut: out("d.sarif"), htmlOut: out("d.html"), conservationOut: out("d.ledger.json") });
+    for (const name of ["d.json", "d.sarif", "d.html", "d.ledger.json"]) expect(readFileSync(out(name), "utf8"), name).not.toContain("zq-private");
+    const doc = JSON.parse(readFileSync(out("d.json"), "utf8"));
+    expect(JSON.stringify(doc.coverage)).toContain(`producer M2@test-v1; ${iso(f.now - 2000)}]`);
+    expect(doc.auditEvidence.current[0].generatedAt).toBe(iso(f.now - 2000));
+    expect(doc.auditEvidence.current[0].supersedes).toEqual([{ producer: "M1", generatedAt: iso(f.now - 60_000) }]);
+    expect(doc.auditEvidence.history[0].receipt.generatedAt).toBe(iso(f.now - 60_000));
+    expect(readFileSync(out("d.html"), "utf8")).toContain(`${iso(f.now - 2000)}<br>M2@test-v1`);
+  });
+
+  // GitLab#3616: a scope's names are stored text. Two keys that hide to one marker must still be two scopes everywhere.
+  it("prints a receipt's workspace, tier and surface redacted, and keeps scopes that differ only in a hidden part apart", async () => {
+    const f = fixture();
+    const [one, two, folder] = ["QZ7XPL3MNV9KWT2R", "HB4DYC8FJS6GQE5U", "MW2NVT5RKA9XJC7D"].map((tail) => ["AK", "IA", tail].join("")) as [string, string, string];
+    const scope = (workspace: string, tier: string, surface: string): AuditEvidenceScope => ({ module: "M2", workspace, tier, surface, wholeModule: false });
+    f.scopes.splice(1, 1, scope(".", "source", `routes ${one}\u0007`), scope(".", "source", `routes ${two}\u0007`), scope(`apps/${folder}`, `tier-${two}`, `gone ${one}`));
+    const pass = f.passes[1]!;
+    const examined = pass.result as Examined;
+    const m8 = f.scopes.find((row) => row.module === "M8")!;
+    Object.assign(m8, { surface: `mutation ${one}`, wholeModule: false });
+    const m8Pass = f.passes.find((row) => row.scope.module === "M8")!;
+    m8Pass.result = { ...(m8Pass.result as Examined), testQuality: quality(41.2) };
+    f.passes.splice(1, 1,
+      { ...pass, scope: f.scopes[1]!, result: { ...examined, findings: [] }, generatedAt: new Date(f.now - 60_000).toISOString() },
+      { ...pass, scope: f.scopes[1]! },
+      { ...pass, scope: f.scopes[2]!, result: { ...examined, findings: [] } });
+    f.write();
+    const out = (name: string) => join(f.root, name);
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: out("d.json"), coverageOut: out("d.coverage.json"), sarifOut: out("d.sarif"), htmlOut: out("d.html"), conservationOut: out("d.ledger.json") });
+    for (const name of ["d.json", "d.coverage.json", "d.sarif", "d.html", "d.ledger.json"]) {
+      // The --out coverage ledger keeps a row's raw app folder on purpose: audit-coverage matches rows by it (GitLab#3405).
+      for (const hidden of [one, two, ...(name === "d.coverage.json" ? [] : [folder]), "\u0007", "\\u0007"]) expect(readFileSync(out(name), "utf8"), name).not.toContain(hidden);
+    }
+    const doc = JSON.parse(readFileSync(out("d.json"), "utf8")) as FindingsDocument & { auditEvidence: { current: { scope: AuditEvidenceScope }[]; history: { receipt: { scope: AuditEvidenceScope } }[]; missing: AuditEvidenceScope[] } };
+    const surfaces = doc.auditEvidence.current.map((receipt) => receipt.scope).filter((row) => row.module === "M2").map((row) => row.surface).sort();
+    expect(surfaces).toEqual(["routes [REDACTED]", "routes [REDACTED] (2)"]);
+    expect((doc.auditEvidence as unknown as { testQualityByScope: { scope: AuditEvidenceScope }[] }).testQualityByScope.map((row) => row.scope.surface)).toEqual(["mutation [REDACTED]"]);
+    expect(doc.auditEvidence.history.map((row) => row.receipt.scope.surface)).toEqual([expect.stringMatching(/^routes \[REDACTED\]/)]);
+    expect(doc.auditEvidence.missing.find((row) => row.module === "M2")).toMatchObject({ workspace: "apps/[REDACTED]", tier: "tier-[REDACTED]", surface: "gone [REDACTED]" });
+    expect(doc.auditContext!.assessedScope.filter((row) => row.startsWith('["M2"'))).toHaveLength(2);
+    expect(new Set(doc.auditContext!.assessedScope).size).toBe(doc.auditContext!.assessedScope.length);
+    expect(Object.keys(doc.auditContext!.producerAssignments!).filter((row) => row.startsWith('["M2"'))).toHaveLength(2);
+    expect(readFileSync(out("d.html"), "utf8")).toContain("source / routes [REDACTED] (2)");
+    expect(JSON.stringify(doc.coverage)).toContain("tier-[REDACTED]/gone [REDACTED]: no retained evidence");
+    // The bundle itself keeps the raw names, which its identity and digests are computed from.
+    const replay = await replayAuditBundle(f.bundle, f.target, { now: f.now });
+    expect(replay.evidence.missing.find((row) => row.module === "M2")?.surface).toBe(`gone ${one}`);
+  });
+
+  it.each([["after", "routes ", "\u0007"], ["before", "routes\u0007", ""]])("refuses simultaneous receipts without quoting the scope's hidden text, a control %s it", (_where, before, after) => {
+    const f = fixture();
+    const key = ["glpat", "Zk4nBy6cQx7vLm2pRt9w"].join("-");
+    f.scopes[1]!.surface = `${before}${key}${after}`;
+    f.passes.push({ ...f.passes[1]!, producer: { name: "second", version: "test-v1" } });
+    let message = "";
+    try { f.write(); } catch (error) { message = (error as Error).message; }
+    expect(message).toMatch(/^Ambiguous simultaneous receipts for \["M2","\.","source","routes ?\[REDACTED\]"\]$/);
+  });
+
+  it("names only the parsed time when a stored receipt time is out of the freshness window", () => {
+    const f = fixture();
+    const stored = `${new Date(f.now - 31 * 24 * 60 * 60 * 1000).toUTCString()} (/srv/clients/zq-private)`;
+    f.passes[0]!.generatedAt = stored;
+    expect(f.write).toThrow(`Stale or invalid evidence timestamp ${new Date(Date.parse(stored)).toISOString()}; record a fresh pass`);
+  });
+
   it("conserves fresh producer findings and explicit scopes without invoking any runner", async () => {
     const f = fixture();
     const env = { connected: false, dynamic: false, llm: false };

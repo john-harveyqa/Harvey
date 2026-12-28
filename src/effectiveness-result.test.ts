@@ -8,12 +8,13 @@
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { M2_DYNAMIC_CAPTURE, M2_DYNAMIC_REPLAY } from "./effectiveness-m2-dynamic.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
+import { suiteAbsenceFindings } from "./mutation-workspace-runner.js";
 import { PRODUCER_TIERS } from "./effectiveness-schema.js";
 import {
   buildEffectivenessResult,
@@ -202,9 +203,9 @@ describe("effectiveness result — the clean build (#1167)", () => {
     }
     // The rows whose scorer hands back its findings are checked; the per-fixture scorers say why not.
     expect(clean.observations.filter((o) => o.state === "scored" && o.pairing.masking.state === "checked").map((o) => o.id).sort()).toEqual([
-      "M1/free/mechanical-corpus-committed-artifact", "M1/free/module-tagged-rows-committed-artifact", "M2/dynamic/vuln-seam-app-recorded-probe-run", "M3/free/m3-boolean-facts", "M4/free/m4-diverged-clones",
+      "M1/free/mechanical-corpus-committed-artifact", "M1/free/module-tagged-rows-committed-artifact", "M2/dynamic/vuln-seam-app-recorded-probe-run", "M3/free/m3-boolean-facts", "M3/free/m3-health-trend", "M4/free/m4-diverged-clones",
       "M5/free/static-detectors-committed-artifact", "M6/free/source-coverage-disclosure-committed-artifact", "M7/free/m7-owasp-blocking-loop",
-      "M8/connected/m8-stryker-captures", "M8/free/vacuous-assertion-committed-artifact", "M9/free/app-router-corpus", "M10/free/m10-column-classifier",
+      "M8/connected/m8-stryker-captures", "M8/connected/m8-suite-absence", "M8/free/m8-suite-absence", "M8/free/vacuous-assertion-committed-artifact", "M9/free/app-router-corpus", "M10/free/m10-column-classifier",
       "M11/free/workflow-permission-rows-committed-artifact",
     ].sort());
   });
@@ -334,6 +335,42 @@ describe("effectiveness result — the clean build (#1167)", () => {
   it("serializes deterministically for the same inputs", () => {
     const again = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW });
     expect(createHash("sha256").update(serializeEffectivenessResult(again)).digest("hex")).toBe(createHash("sha256").update(serializeEffectivenessResult(clean)).digest("hex"));
+  });
+});
+
+describe("the planted missing-suite rows say what their lookalikes do not cover", () => {
+  const flagged = (files: Record<string, string>): boolean => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-suite-single-"));
+    try {
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      }
+      return suiteAbsenceFindings(dir, dir).length > 0;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const project = (runner: string, files: Record<string, string>): Record<string, string> => ({
+    "package.json": JSON.stringify({ name: "p", scripts: { test: runner }, devDependencies: { [runner]: "1.0.0" } }),
+    "src/pay.js": "module.exports = 1;\n",
+    ...files,
+  });
+  const SPEC = "it('adds', () => { expect(add(1, 2)).toBe(3); });\n";
+  const limits = (tier: string): string => scored(clean, `M8/${tier}/m8-suite-absence`).plain!.limits.join("\n");
+
+  it("discloses the remaining false alarms for exactly as long as they happen, and claims no complete set of lookalikes", () => {
+    const happens = [flagged(project("ava", { "test.js": SPEC })), flagged(project("jasmine", { "spec/pay_spec.js": SPEC }))];
+    for (const tier of ["free", "connected"]) {
+      expect(limits(tier).includes("can still be reported as having no test suite"), tier).toBe(happens.every(Boolean));
+      expect(limits(tier), tier).not.toContain("each known false-alarm shape");
+    }
+  });
+
+  it("says an untested project with test settings is not assessed only while it is", () => {
+    expect(flagged(project("vitest", {}))).toBe(true);
+    const gap = !flagged(project("vitest", { "vitest.config.js": "export default {};\n" }));
+    for (const tier of ["free", "connected"]) expect(limits(tier).includes("is also what a project with no tests at all gets"), tier).toBe(gap);
   });
 });
 

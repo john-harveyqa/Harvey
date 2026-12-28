@@ -79,6 +79,17 @@ async function generateOwnership(): Promise<void> {
     repoRoot: process.cwd(),
     pinnedTargets,
   });
+  // GitLab #2078: every target's baselines are the rows of src/scan/corpus-baselines/<slug>.json, read by
+  // the loader when the corpus is imported, with no import edge to them. Registered here, from the
+  // loaded registry, so a change to any of them is an owned input change and never a declared no-op.
+  const baselineConsumer = "src/scan/corpus-baseline-schema.ts";
+  const baselineSelection = {
+    targets: discoveredInputs[0]?.targetSelection.targets ?? [...new Set(pinnedTargets)].sort(),
+    applicability: `${baselineConsumer} loads one baseline file per pinned target when src/scan/external-corpus.ts is imported, and corpus drift scores each target against the rows of its file`,
+    provenance: `one path per target of the loaded registry (${pinnedTargets.length} targets); importing the registry has already required each file to exist and to pass the schema`,
+    falsifier: "Remove the loadCorpusBaselines call from src/scan/external-corpus.ts and rerun unflagged corpus ownership discovery",
+  };
+  const baselineInputs: CorpusRegisteredInputOwnership[] = pinnedTargets.map((slug) => ({ consumer: baselineConsumer, path: `src/scan/corpus-baselines/${slug}.json`, targetSelection: baselineSelection }));
   const nonImportPath = value("--non-import-inputs");
   const nonImportBundle = nonImportPath
     ? readJson<{ schema: 1; inputs: readonly CorpusRegisteredInputOwnership[] }>(nonImportPath, "registered non-import ownership extension")
@@ -89,7 +100,7 @@ async function generateOwnership(): Promise<void> {
   const ownership = buildCorpusInputOwnership({
     pinnedTargets,
     mechanicalOwnership,
-    nonImportInputs: [...discoveredInputs, ...nonImportBundle.inputs],
+    nonImportInputs: [...discoveredInputs, ...baselineInputs, ...nonImportBundle.inputs],
   });
   emit(ownership, outputPath);
   console.error(`CORPUS OWNERSHIP: wrote schema 1 with ${ownership.consumers.length} runtime roots, ${ownership.producers.length} live mechanical producer row(s), ${ownership.nonImportInputs.length} registered non-import input(s), and ${ownership.consumers[0]?.targetSelection.targets.length ?? 0} pinned target(s)`);

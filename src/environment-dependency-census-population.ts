@@ -107,6 +107,10 @@ export function populationProblems(inventory: EnvironmentInventory): string[] {
   if (!same(members("#1853 external-corpus schema") ?? [], external)) problems.push("#1853 external-corpus schema members differ from EXTERNAL_CORPUS");
   if (!same(members("CORPUS imported/spread entries") ?? [], CORPUS.map((r) => r.id).sort())) problems.push("CORPUS imported/spread entries differ from CORPUS");
   if (!same(members("SEMANTIC_CORPUS") ?? [], SEMANTIC_CORPUS.map((r) => r.slug).sort())) problems.push("SEMANTIC_CORPUS members differ from SEMANTIC_CORPUS");
+  // The registry is read outside the registry grammar (GitLab #2078), so the rows of its import graph
+  // come from a separate walk. The loader's file read is an edge of that graph for as long as baselines are files.
+  const loaderRead = "src/scan/corpus-baseline-schema.ts#registry-import-boundary:runtime:node:fs";
+  if (!inventory.rows.find((r) => r.id === loaderRead)?.links.includes("src/scan/external-corpus.ts#EXTERNAL_CORPUS")) problems.push(`${loaderRead}: the corpus registry's import graph has no row for the loader's own file read`);
   for (const target of EXTERNAL_CORPUS) {
     for (const [module, baseline] of Object.entries(target.modules)) {
       const expected = "reason" in baseline ? "revalidateNotRunReasons" : "mutationScore" in baseline ? "scoreMutationBaseline" : "scoreExternalBaseline";

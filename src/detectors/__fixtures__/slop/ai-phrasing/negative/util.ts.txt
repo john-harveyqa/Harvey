@@ -1,3 +1,8 @@
+// Note that this function keeps the suffix: in this case the registry treats it as part of the name.
+export function formatSuffixedName(last: string, suffix: string): string {
+  return last + " " + suffix;
+}
+
 // Names are formatted last-first for the legal export only (spec 8.2); UI uses formatName.
 export function formatLegalName(first: string, last: string): string {
   return `${last}, ${first}`;

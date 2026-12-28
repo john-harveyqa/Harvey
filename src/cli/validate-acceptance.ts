@@ -94,7 +94,7 @@ import {
   type IssueRecord,
 } from "../acceptance-conservation.js";
 import { dispositionedIssues, gateRetryBudget, GitLabReadError, gitLabTracker, resolveProject, retryingGitLabRead, retryingGlabApi, UNMERGED_ORDER, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
-import { blockingSleep } from "../rate-limit-retry.js";
+import { blockingSleep, glabReader } from "../rate-limit-retry.js";
 import { asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, httpGet, testTitles, withGitHubVenues } from "../acceptance-github-pr.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -199,15 +199,18 @@ if (onGitLab && args.includes("--act")) die("--act (comment, label, re-open) is 
 if (onGitLab && args.includes("--pr")) die("on GitLab pass --mr <iid>; --pr is the GitHub flag");
 if (!onGitLab && args.includes("--mr")) die("--mr is the GitLab flag; on GitHub pass --pr <number>");
 
+const readGlab = glabReader({ cwd: REPO_ROOT });
 const glab = (path: string): GlabResult => {
-  const r = spawnSync("glab", ["api", path], { encoding: "utf8", cwd: REPO_ROOT, maxBuffer: 64 * 1024 * 1024 });
-  if (r.error) die(`\`glab api\` could not be run (${(r.error as NodeJS.ErrnoException).code ?? "spawn error"}). This gate needs an authenticated glab; reporting a pass here would be the silent omission it exists to prevent.`);
-  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  try {
+    return readGlab(path);
+  } catch (e) {
+    die(`\`glab api\` could not be run (${(e as NodeJS.ErrnoException).code ?? "spawn error"}). This gate needs an authenticated glab; reporting a pass here would be the silent omission it exists to prevent.`);
+  }
 };
 
 const rateLimit = {
   budget: gateRetryBudget(),
-  onRetry: (seconds: number) => console.error(`validate-acceptance: GitLab answered 429 (rate limit); retrying in ${seconds} s`),
+  onRetry: (seconds: number, answer: string) => console.error(`validate-acceptance: GitLab answered ${answer}; retrying in ${seconds} s`),
 };
 const retriedGlab = retryingGlabApi(glab, { ...rateLimit, sleep: blockingSleep });
 

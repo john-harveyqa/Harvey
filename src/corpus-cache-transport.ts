@@ -3,6 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmS
 import { isAbsolute, join, relative } from "node:path";
 import { buildQuickScanReport } from "./quick-scan.js";
 import { EXTERNAL_CORPUS, FREE_TIER_EXPECTATIONS, fpFloorViolations, isMutationBaseline, isNotRun, scoreFreeTierExpectation } from "./scan/external-corpus.js";
+import { SCHEDULED_ONLY_MODULES } from "./scan/corpus-module-classification.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import {
   assertPartitionCoversEveryTarget,
@@ -378,7 +379,7 @@ function scoringChecks(scorecard: unknown, scope: CorpusCacheOwnershipScope): nu
     const target = EXTERNAL_CORPUS.find((target) => target.slug === slug);
     if (!target) throw new Error(`completed-scoring owner ${slug} is not in the corpus`);
     for (const [module, baseline] of Object.entries(target.modules)) {
-      if (!isNotRun(baseline) && !isMutationBaseline(baseline)) expected.push(`${slug}\0${module} baseline`);
+      if (!isNotRun(baseline) && !isMutationBaseline(baseline) && !Object.hasOwn(SCHEDULED_ONLY_MODULES, module)) expected.push(`${slug}\0${module} baseline`);
     }
     if (isMutationBaseline(target.modules.M8)) expected.push(`${slug}\0M8 mutation baseline`);
     const expectation = FREE_TIER_EXPECTATIONS.find((row) => row.slug === slug);

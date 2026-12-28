@@ -27,7 +27,6 @@ const RELATIVE_TRANSFORMS: [string, (p: string) => string][] = [
   ["dot-segment", (p) => p.replace("/", "/./")],
   ["existing-parent-segment", (p) => p.replace("src/", "src/lib/../")],
   ["missing-parent-segment", (p) => p.replace("src/", "src/nope/../")],
-  ["windows-separator", (p) => p.replaceAll("/", "\\")],
   ["line-position", (p) => `${p}:12:3`],
   ["blob-anchor", (p) => `${p}#L4-L9`],
 ];
@@ -37,7 +36,7 @@ function repositoryPathCases(): { name: string; spelling: string }[] {
   for (const [a, fa] of RELATIVE_TRANSFORMS) {
     for (const [b, fb] of RELATIVE_TRANSFORMS) cases.push({ name: `${a}+${b}`, spelling: fb(fa(BASE)) });
     // An absolute spelling is only valid as the outermost path transform.
-    if (!["line-position", "blob-anchor"].includes(a)) cases.push({ name: `${a}+absolute`, spelling: join(root, fa(BASE).replaceAll("\\", "/")) });
+    if (!["line-position", "blob-anchor"].includes(a)) cases.push({ name: `${a}+absolute`, spelling: join(root, fa(BASE)) });
   }
   return cases;
 }
@@ -53,16 +52,34 @@ describe("metamorphic path normalization (#1155)", () => {
     const reference = findingIdentity(finding(BASE), options);
     expect(normalizeLocation(BASE, options)).toBe(BASE);
     const cases = repositoryPathCases();
-    expect(cases.length).toBe(RELATIVE_TRANSFORMS.length ** 2 + 6);
+    expect(cases.length).toBe(RELATIVE_TRANSFORMS.length ** 2 + 5);
     const moved = cases.filter(({ spelling }) => findingIdentity(finding(spelling), options) !== reference).map(({ name, spelling }) => `${name}: ${spelling}`);
     expect(moved).toEqual([]);
   });
 
   it.each([true, false])("a spelling that leaves the root stays external, never an in-root identity (caseSensitive=%s)", (caseSensitive) => {
     const options = { root, caseSensitive };
-    for (const escape of ["../x.ts", "src/../../x.ts", "src\\..\\..\\x.ts", "./src/lib/../../../x.ts"]) {
+    for (const escape of ["../x.ts", "src/../../x.ts", "./src/lib/../../../x.ts"]) {
       expect(normalizeLocation(escape, options), escape).toMatch(/^external:/);
     }
+  });
+
+  // GitLab #1471: under a POSIX root a backslash is a filename character (identity version 3), so the Windows-separator
+  // spelling of an in-root path is another name, composed with any other transform. Version 2 read it as the same file.
+  it.each([true, false])("a backslash spelling under a POSIX root is another name, composed with every transform (caseSensitive=%s)", (caseSensitive) => {
+    const options = { root, caseSensitive };
+    const reference = findingIdentity(finding(BASE), options);
+    const windows = (p: string): string => p.replaceAll("/", "\\");
+    const cases = RELATIVE_TRANSFORMS.flatMap(([name, transform]) => [
+      { name: `windows-separator+${name}`, spelling: transform(windows(BASE)) },
+      { name: `${name}+windows-separator`, spelling: windows(transform(BASE)) },
+    ]);
+    expect(cases.filter(({ spelling }) => findingIdentity(finding(spelling), options) === reference).map(({ name }) => name)).toEqual([]);
+    expect(cases.filter(({ spelling }) => findingIdentity(finding(spelling), { ...options, identityVersion: 2 }) !== reference).map(({ name }) => name)).toEqual([]);
+    expect(normalizeLocation(windows(BASE), options)).toBe(caseSensitive ? windows(BASE) : windows(BASE).toLowerCase());
+    // `..` between backslashes climbs nothing: the whole spelling is one name inside the root.
+    expect(normalizeLocation("src\\..\\..\\x.ts", options)).toBe("src\\..\\..\\x.ts");
+    expect(normalizeLocation("src\\..\\..\\x.ts", { ...options, identityVersion: 2 })).toMatch(/^external:/);
   });
 
   it("a case-sensitive policy keeps case-distinct files distinct; a case-insensitive one folds them", () => {

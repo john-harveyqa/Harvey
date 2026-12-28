@@ -1152,7 +1152,12 @@ export function buildSemgrepCommandSemanticReceipt(
   }
   const hasExaminedOutput = canonical.scanned.length > 0 || canonical.results.length > 0
     || canonical.errors.length > 0 || canonical.skipped.length > 0 || canonical.skippedRules.length > 0;
-  if (hasExaminedOutput && canonical.scanned.length === 0) {
+  // GitLab#3769: a command whose whole output is files Semgrep passed over for their size examined nothing. That is not a
+  // contradiction to refuse: with candidates the family reads not assessed below, and the rows still name the files.
+  const onlySizeSkips = canonical.skipped.length > 0 && canonical.scanned.length === 0 && canonical.results.length === 0
+    && canonical.errors.length === 0 && canonical.skippedRules.length === 0
+    && canonical.skipped.every((row) => (row as { reason?: unknown }).reason === "exceeded_size_limit");
+  if (hasExaminedOutput && canonical.scanned.length === 0 && !onlySizeSkips) {
     throw new Error("Semgrep reported examined output without scanned-path evidence");
   }
   const applicability: SemgrepApplicabilityReceipt = applicabilityPopulation.resolution === "unresolved"
@@ -1164,7 +1169,7 @@ export function buildSemgrepCommandSemanticReceipt(
         provenance: ["owned Semgrep config", "independent target candidate enumeration", "Semgrep JSON execution envelope"],
         falsifier: "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
       }
-    : hasExaminedOutput && resolvedLoadedRuleIds.length > 0
+    : hasExaminedOutput && !onlySizeSkips && resolvedLoadedRuleIds.length > 0
     ? { status: "examined", evidence: "loaded-rules-and-scanned-paths", population: applicabilityPopulation }
     : applicabilityPopulation.candidatePaths.length === 0
     ? { status: "proven-no-applicable-targets", evidence: "independent-target-population", population: applicabilityPopulation }

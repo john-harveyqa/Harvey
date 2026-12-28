@@ -39,8 +39,9 @@ import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepScopeFinding, semgrepSuppressionFinding } from "./scan/semgrep.js";
 import { checkColumnDrift } from "./scan/supabase-column-drift.js";
+import { detectPrismaTenantScopeFindings } from "./scan/prisma-tenant-scope.js";
 import { checkMigrationDrift } from "./scan/supabase-drift.js";
-import { egressFinding, egressSentences, egressSnapshot } from "./scan/egress.js";
+import { egressFinding, egressSentences, egressSnapshot, otherStepsFinding } from "./scan/egress.js";
 import { secretScanScopeFinding } from "./scan/secrets.js";
 import { licenseCoverageFinding } from "./scan/supply-chain.js";
 import { vitalsAvailabilityFinding } from "./vitals-history.js";
@@ -307,7 +308,7 @@ const drift = { migrations: [{ file: "supabase/migrations/001.sql", sql: "create
 const SITES: Record<string, Check> = {
   "src/ai-authorship-history.ts#aiAuthorshipFinding": { static: "needs a git history fixture; its literal text is read" },
   "src/audit-runners.ts#briefProvenanceFinding": { static: "not exported; reached only through the audit runner, so its literal text is read" },
-  "src/capacity-findings.ts#capacityEvidenceFindings": { factory: () => { const { document, evidenceSha256 } = readCapacityEvidenceDirectory(fileURLToPath(new URL("./__fixtures__/capacity-evidence/accepted-v1", import.meta.url))); return capacityEvidenceFindings(document, evidenceSha256).findings; } },
+  "src/capacity-findings.ts#convertEvidence": { factory: () => { const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(fileURLToPath(new URL("./__fixtures__/capacity-evidence/accepted-v1", import.meta.url))); return capacityEvidenceFindings(document, evidenceSha256, secrets).findings; } },
   "src/coverage-notices.ts#noticeFallbackDisclosure": { factory: () => [noticeFallbackDisclosure([{ id: "M10-X-00@a", module: "M10", instance: "a" }])] },
   "src/detectors/app-router.ts#waterfallScopeNote": { factory: () => detectAppRouterFindings([{ path: "app/dashboard/page.tsx", text: "export default async function Page() {\n  const { data: team } = await supabase.from(\"teams\").select(\"id\").single();\n  if (!team) return null;\n  const { data: settings } = await supabase.from(\"settings\").select(\"theme\").single();\n  return null;\n}\n" }]) },
   "src/detectors/app-router.ts#uncappedRetryScopeNote": { factory: () => detectAppRouterFindings([{ path: "app/api/a/route.ts", text: "export async function GET() { return new Response('ok'); }\n" }]) },
@@ -350,6 +351,10 @@ const SITES: Record<string, Check> = {
   "src/quality-scan.ts#knipReducedTierFinding": { factory: () => [knipReducedTierFinding("apps/web: dependencies not installed")] },
   "src/quality-scan.ts#knipNoJavaScriptSourceFinding": { factory: () => [knipNoJavaScriptSourceFinding({ python: 3, go: 1 }), knipNoJavaScriptSourceFinding({})] },
   "src/diverged-clones.ts#divergedLanguageScopeFinding": { factory: () => [divergedLanguageScopeFinding(0, { python: 3 })!, divergedLanguageScopeFinding(4, { go: 2, typescript: 4 })!] },
+  "src/scan/prisma-tenant-scope.ts#administratorFlagDisclosure": { factory: () => [1, 2].flatMap((count) => detectPrismaTenantScopeFindings(Array.from({ length: count }, (_, i) => [
+    { path: `src/${i}/trpc.ts`, text: "import { initTRPC } from \"@trpc/server\";\nconst t = initTRPC.create();\nconst mw = t.middleware(({ ctx, input, next }) => { if (!ctx.session.user.projectIds.includes(input.projectId) && !ctx.session.user.isAdmin) throw new TRPCError({ code: \"FORBIDDEN\" }); return next({ ctx }); });\nexport const protectedProjectProcedure = t.procedure.input(schema).use(mw);\n" },
+    { path: `src/${i}/router.ts`, text: "import { protectedProjectProcedure } from \"./trpc\";\nexport const r = protectedProjectProcedure.input(schema).mutation(({ ctx, input }) => ctx.prisma.project.delete({ where: { id: input.projectId } }));\n" },
+  ]).flat())) },
   "src/scan/cache-tenant-scope.ts#cacheScopeDisclosure": { dryRun: /^CACHE-SCOPE-00$/ },
   // Driven too, because the calibration Compose files resolve every include and extends and decide every value: the variable-written port is reached only here. The unresolved include and extends beside it are classed by cause in their own rows (GitLab#3175), so the method note must not speak of them.
   "src/scan/compose-config.ts#checkComposeFiles": {
@@ -372,9 +377,11 @@ const SITES: Record<string, Check> = {
   "src/scan/secrets.ts#secretScanScopeFinding": { dryRun: /^SEC-SCOPE-00$/ },
   "src/scan/secrets.ts#untestedScopeFinding": { factory: () => [secretScanScopeFinding("none")] },
   "src/scan/egress.ts#egressFinding": { factory: () => [egressFinding(egressSentences(egressSnapshot(), false))] },
+  "src/scan/egress.ts#otherStepsFinding": { factory: () => [otherStepsFinding({ commands: [["mutation-scan", "t", "--install"], ["perf-scan", "r"], ["pii-classify"]], connected: true, passes: [{ name: "semantic", accepted: true, kind: "semantic" }, { name: "verdict", accepted: false, kind: "verdict" }], unreadablePassFile: true, foreignPassRecord: true, unknownPassFile: true, scanUnaccounted: true })!] },
   "src/scan/semgrep.ts#semgrepSuppressionFinding": { factory: () => { const dir = scratch({ "a.ts": "export const a = 1;\n" }); return semgrepSuppressionFinding([{ check_id: "r", path: join(dir, "a.ts"), start: { line: 1 } }] as never, dir); } },
   "src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding": { factory: () => crossFilePathBuilderUncheckedFinding({ files: ["a.ts"], reasons: ["semgrep exited 2"], reported: 1 }) },
   "src/scan/semgrep.ts#semgrepScopeFinding": { factory: () => { const dir = scratch(forty()); return semgrepScopeFinding(dir, { paths: { scanned: Array.from({ length: 39 }, (_, i) => join(dir, `src/f${i + 1}.ts`)) } }); } },
+  "src/scan/semgrep.ts#semgrepUndecodableNameFinding": { static: "needs a file name that is not valid UTF-8, which macOS refuses to create; its literal text is read, and src/scan/semgrep.test.ts drives it where the name can exist" },
   "src/scan/semgrep.ts#semgrepErrorFinding": { factory: () => { const dir = scratch(forty()); const scanned = Array.from({ length: 40 }, (_, i) => join(dir, `src/f${i}.ts`)); return semgrepErrorFinding(dir, { paths: { scanned }, errors: [{ path: scanned[0], type: "Syntax error", message: "m" }] } as never); } },
   // A family owning no rule of its own (SEM-APPLICABILITY-NA-*) and an unresolved one that ran are method notes; a family that owns
   // rules and finds no candidate file is not-applicable (operator ruling 2026-12-19, corrected).

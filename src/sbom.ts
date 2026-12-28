@@ -37,8 +37,8 @@ import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
-import { redactSecrets } from "./secret-redact.js";
-import { collectWorkspaceManifests } from "./workspaces.js";
+import { hideDottedPasswdAfter, hideDottedPasswdUntilStable, redactSecrets } from "./secret-redact.js";
+import { collectWorkspaceManifests, type SearchGaps } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
 
@@ -113,8 +113,11 @@ export function isComparableVersion(version: string): boolean {
 
 const COMMIT_ISH = /^(?:commit=)?(?:[0-9a-f]{7,40}|[0-9a-f]{12}…)$/i;
 const SEMVER_RANGE = /^semver:[\w.^~<>=*| -]{1,64}$/;
-// GitLab#2773, #2789: a fragment prints through the one rule of maskFragment (a long commit as a short prefix, a token-shaped value hidden); the strip keeps only a commit or a `semver:` range.
-const safeFragment = (fragment: string): string => (COMMIT_ISH.test(fragment) || SEMVER_RANGE.test(fragment) ? maskFragment(`#${fragment}`) : "");
+// GitLab#2773, #2789: a fragment prints through the one rule of maskFragment (a long commit as a short prefix, a token-shaped value hidden); the strip keeps only a commit or a `semver:` range, and hides a range the shared redactor reads a credential in (GitLab#3606).
+const safeFragment = (fragment: string): string => {
+  if (SEMVER_RANGE.test(fragment) && redactSecrets(fragment) !== fragment) return `#semver:${TOKEN_MASK}`;
+  return COMMIT_ISH.test(fragment) || SEMVER_RANGE.test(fragment) ? maskFragment(`#${fragment}`) : "";
+};
 const MAX_SOURCE_CHARS = 160;
 const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
 
@@ -155,7 +158,7 @@ const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
  * characters as a last segment and as a host label, none printed whole or in part by any helper; 0 of 382 public sources and
  * of 1105 source URLs of this repository hidden.
  */
-const TOKEN_MASK = "redacted";
+export const TOKEN_MASK = "redacted";
 const ARCHIVE_EXTENSION = /(?:\.tar\.gz|\.tar\.bz2|\.tar\.xz|\.tgz|\.tar|\.zip|\.whl|\.jar|\.gem|\.nupkg|\.crate|\.git)$/i;
 const MAX_NAME_CHARS = 128;
 const HEX_PREFIX_CHARS = 12;
@@ -315,6 +318,37 @@ function credentialInSegment(segment: string): boolean {
   return !settled || forms.some(credentialStarts);
 }
 
+// A marker an earlier strip wrote (`?[redacted]`) is no credential, so it is read in the redactor's own spelling.
+function textHoldsCredential(text: string, holds: (form: string) => boolean = credentialStarts): boolean {
+  const { forms, settled } = decodedForms(text.replace(/\[redacted\]/gi, "[REDACTED]"));
+  return !settled || forms.some(holds);
+}
+
+// The redactor rewrites whatever follows the `?` or `#` of an http address, a branch or a commit too, so such an address is read under a scheme that rule skips.
+const credentialInAddress = (text: string): boolean => credentialStarts(text.replace(/https?:\/\//gi, "ssh://"));
+
+// User info after exactly two slashes, where every caller's URL parse drops it or refuses the source. After three it can be a `file:` path, which prints.
+const DROPPED_USER_INFO = /^((?:[a-z][a-z0-9+.\t\r\n-]*:[\t\r\n]*)?[/\\][\t\r\n]*[/\\])[^/?#\\]*@/i;
+
+/**
+ * GitLab#2971: whether a source written with a tab or line break inside it holds a credential. A URL parser deletes those characters, which glues a
+ * credential word to its value, so no check of the parsed text reads the two as an assignment. The source is judged as written, and with the
+ * characters taken out (one can also split the word itself), without the parts whose text is never printed: the user info, the query, a keyed
+ * fragment and the marker a print leaves for one. A keyed `semver:` fragment is judged, because the lockfile strip prints it (GitLab#3606). A plain
+ * fragment is judged together with the text before it, since the character can stand at the hash mark. A source without such a character loses nothing
+ * to the parser and is not judged here.
+ */
+export function brokenSourceHoldsCredential(source: string): boolean {
+  const written = source.trim();
+  if (!/[\t\r\n]/.test(written)) return false;
+  const body = written.replace(DROPPED_USER_INFO, "$1").replace(/\?[^#]*/g, "");
+  const hash = body.indexOf("#");
+  const fragment = hash === -1 ? "" : body.slice(hash + 1).replace(/[\t\r\n]/g, "");
+  const dropped = fragment === "[redacted]" || (/[=&]/.test(fragment) && !fragment.startsWith("semver:"));
+  const printable = dropped ? body.slice(0, hash) : body;
+  return textHoldsCredential(printable, credentialInAddress) || textHoldsCredential(printable.replace(/[\t\r\n]/g, ""), credentialInAddress);
+}
+
 // The redactor's shortest fixed-prefix match is 15 characters (a five-character prefix and ten more: the chat bot and app tokens), read from its patterns in src/secret-redact.ts, so a shorter part is no key.
 const MIN_KEY_CHARS = 15;
 
@@ -398,6 +432,9 @@ function maskLastSegment(path: string, local = false): string {
   return segments.join("/");
 }
 
+// The schemes whose address a URL parser reads the same with no slash, one, three or more, or backslashes (GitLab#3756).
+const SLASH_FREE_SCHEME = /^(?:git\+)*(?:https?|ftp|wss?):$/i;
+
 const FRAGMENT_LABEL = /^(?:semver|path|commit|branch|tag|head|workspace|cwd)[:=]/i;
 
 // One whitespace-free piece of a fragment: a hex value of 13 or more characters prints as its prefix; any other value of 20 or more characters that is not name-shaped (a range is judged piece by piece) is hidden whole.
@@ -429,26 +466,75 @@ function maskFragment(fragment: string, nested = false): string {
  * `always` is the lockfile strip's host, ellipsis and file name; `multi` prints the same for a path of two or more segments and
  * leaves a single segment where it is. Either way no middle segment is printed, so none is judged, and the file name is the
  * last segment, which is. A repository URL (`git+`, `.git`), a `file:` path and a shorthand judge only their last
- * segment. Text that holds a space is prose, not a source, and is returned as it is. Applying it to its own result changes
- * nothing.
+ * segment. Applying it to its own result changes nothing.
+ *
+ * GitLab#3756: every spelling a URL parser reads as the same address is judged as that address. An http(s), ftp or ws(s)
+ * source, with or without `git+`, written with no slash, one slash, three or more, or with backslashes, and a source with no
+ * scheme that starts with two or more slashes or backslashes, is read with two slashes and its backslashes as slashes, and
+ * prints that way (the one with no scheme only when a part of it is hidden; otherwise it prints as written). Text that holds whitespace may be prose around a source, so it keeps its spelling and its structure: each
+ * piece between slashes, backslashes and whitespace is judged as a last segment is, each label of a host too, and the
+ * fragment as any fragment is (before, such text was returned as written unless the shared redactor knew a credential in it).
  */
 export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "multi", nested = false): string {
+  return hideDottedPasswdAfter(() => maskTokensOf(text, ellipsis, nested));
+}
+
+function maskTokensOf(text: string, ellipsis: "always" | "multi", nested: boolean): string {
   const hash = text.indexOf("#");
-  const body = hash === -1 ? text : text.slice(0, hash);
-  // GitLab#2933: prose has no segments to judge, so the shared redactor reads the whole body, where a credential word and its value stand together.
+  let body = hash === -1 ? text : text.slice(0, hash);
+  // GitLab#2933: across whitespace a credential word and its value stand in different pieces, so the shared redactor reads the whole body.
   if (/\s/.test(body)) {
-    // A marker an earlier strip wrote (`?[redacted]`) is no credential, so it is read in the redactor's own spelling.
     // Every decoded form is judged by the rule a middle segment gets (a match at a word start, or inside a word whose span is no name): a body that fails it in any form prints as one fixed mask, never as the redactor's partial output (that is no source when printed again); a body whose match sits inside an ordinary name prints as written.
-    const { forms, settled } = decodedForms(body.replace(/\[redacted\]/gi, "[REDACTED]"));
-    return settled && !forms.some(credentialStarts) ? text : `${TOKEN_MASK}${text.slice(body.length)}`;
+    if (textHoldsCredential(body)) return `${TOKEN_MASK}${text.slice(body.length)}`;
+    const local = /^(?:git\+)*(?:file|link|portal|workspace):/i.test(body);
+    const scheme = /^(?:git\+)*[a-z][a-z0-9+.-]*:/i;
+    const parts = body.split(/([\s/\\]+)/);
+    const judged = parts.map((part, at) => {
+      if (at % 2 === 1 || part === "") return part;
+      // A scheme opens the text or follows whitespace; after a slash the same spelling is a host and its port.
+      const written = at === 0 || /^\s+$/.test(parts[at - 1]!) ? (scheme.exec(part)?.[0] ?? "") : "";
+      const rest = part.slice(written.length);
+      // A host is judged label by label. It is the piece after two or more slashes that open the text or follow a scheme, and
+      // the first piece after an http(s), ftp or ws(s) scheme however many slashes stand between them.
+      const separator = written !== "" ? "" : (parts[at - 1] ?? "");
+      // Slashes after whitespace open a new address with no scheme, as slashes that open the text do.
+      const opens = /\s/.test(separator) || (at === 2 && parts[0] === "");
+      const before = written !== "" ? written : opens ? "" : at >= 2 && scheme.exec(parts[at - 2]!)?.[0] === parts[at - 2] ? parts[at - 2]! : undefined;
+      const slashes = separator.replace(/^[\s\S]*\s/, "");
+      const host = before !== undefined && (SLASH_FREE_SCHEME.test(before) || /^[/\\]{2,}$/.test(slashes));
+      if (host) return `${written}${rest.split(".").map((label) => (hostLabelTokenLike(label) ? TOKEN_MASK : label)).join(".")}`;
+      // The piece one slash before it is its folder, so a commit after a commit route or a version folder prints as it does elsewhere.
+      const folder = written === "" && at >= 2 && /^[/\\]$/.test(separator) ? parts[at - 2]!.replace(scheme, "") : "";
+      const judgedPiece = folder === "" ? maskLastSegment(rest, local) : maskLastSegment(`${folder}/${rest}`, local).slice(maskLastSegment(`${folder}/${rest}`, local).lastIndexOf("/") + 1);
+      return `${written !== "" && written.slice(0, -1).split(".").some(hostLabelTokenLike) ? `${TOKEN_MASK}:` : written}${judgedPiece}`;
+    });
+    // Each piece of the fragment is judged as the fragment of a source without whitespace is: a long hexadecimal value prints as its prefix.
+    const proseFragment = hash === -1 ? "" : `#${text.slice(hash + 1).replace(/\S+/g, (piece) => maskFragment(`#${piece}`, nested).slice(1))}`;
+    return `${judged.join("")}${proseFragment}`;
   }
   const fragment = hash === -1 ? "" : maskFragment(text.slice(hash), nested);
+  const lead = /^((?:git\+)*(?:https?|ftp|wss?):)[/\\]*|^[/\\]{2,}/i.exec(body);
+  // An address already written with two forward slashes is left to the rule below, as it always was.
+  if (lead && lead[0].slice((lead[1] ?? "").length) !== "//") {
+    const rest = body.slice(lead[0].length);
+    const query = rest.indexOf("?");
+    const read = `${lead[1] ?? ""}//${(query === -1 ? rest : rest.slice(0, query)).replace(/\\/g, "/")}${query === -1 ? "" : rest.slice(query)}`;
+    if (lead[1] === undefined) {
+      // A source with no scheme (a share on a file server is written this way) keeps its spelling when nothing in it is hidden.
+      const asRead = `${read}${text.slice(body.length)}`;
+      const printed = maskSourceTokens(asRead, ellipsis, nested);
+      return printed === asRead ? text : printed;
+    }
+    body = read;
+  }
   const url = /^((?:git\+)*(?:[a-z][a-z0-9+.-]*:)?)\/\/([^/?]*)([^?]*)(\?[\s\S]*)?$/i.exec(body);
   if (url) {
     const [, prefix = "", authority = "", path = "", query = ""] = url;
     const at = authority.lastIndexOf("@");
     const hostPort = authority.slice(at + 1);
-    if (hostPort === "") return text;
+    // GitLab#3600: a `file:` URL with no host is a path on the client's disk, judged as a relative `file:` path is.
+    // GitLab#3756: any other source with no host has its last segment and its fragment judged too; before, it printed as written.
+    if (hostPort === "") return `${prefix}//${authority}${maskLastSegment(path, authority === "" && /^(?:git\+)*file:$/i.test(prefix))}${query}${fragment}`;
     const port = /:\d*$/.exec(hostPort)?.[0] ?? "";
     const host = hostPort.slice(0, hostPort.length - port.length);
     const masked = host.startsWith("[") ? host : host.split(".").map((label) => (hostLabelTokenLike(label) ? TOKEN_MASK : label)).join(".");
@@ -458,10 +544,11 @@ export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "m
     const printedPath = isTarball && segments.length >= (ellipsis === "always" ? 1 : 2) ? `/…/${maskedPath.split("/").filter((segment) => segment !== "").at(-1)!}` : maskedPath;
     return `${prefix}//${authority.slice(0, at + 1)}${masked}${port}${printedPath}${query}${fragment}`;
   }
-  const local = /^((?:file|link|portal|workspace|github|gitlab|bitbucket|gist):)([\s\S]*)$/i.exec(body);
+  // GitLab#3756: `git+` before a local scheme is the same path on the client's disk.
+  const local = /^((?:(?:git\+)*(?:file|link|portal|workspace)|github|gitlab|bitbucket|gist):)([\s\S]*)$/i.exec(body);
   if (local) {
     const [path = "", ...query] = local[2]!.split("?");
-    return `${local[1]}${maskLastSegment(path, /^(?:file|link|portal|workspace):$/i.test(local[1]!))}${query.length === 0 ? "" : `?${query.join("?")}`}${fragment}`;
+    return `${local[1]}${maskLastSegment(path, /^(?:git\+)*(?:file|link|portal|workspace):$/i.test(local[1]!))}${query.length === 0 ? "" : `?${query.join("?")}`}${fragment}`;
   }
   return /^[\w.-]+\/[\w.-]+$/.test(body) ? `${maskLastSegment(body)}${fragment}` : text;
 }
@@ -475,7 +562,8 @@ const STRIP_PHRASES: ReadonlySet<string> = new Set(["no source recorded", "an ab
 function localSource(scheme: string, rest: string): string {
   const path = rest.replace(/[?#][\s\S]*$/, "");
   // `file:///abs/path` and `file://host/share` name a place outside the project, as does any rooted or home path.
-  return path.startsWith("//") || ABSOLUTE_PATH.test(path) ? "an absolute path outside the project" : `${scheme}:${path}`;
+  // The printed text loses a tab or line break, so the place is read without one (GitLab#2971).
+  return ABSOLUTE_PATH.test(path.replace(/[\t\r\n]/g, "")) ? "an absolute path outside the project" : `${scheme}:${path}`;
 }
 
 function sourceKind(raw: string): string {
@@ -495,13 +583,45 @@ function sourceKind(raw: string): string {
  * helper fails closed. redactSecrets runs over the result as a second layer.
  */
 export function lockfileSourceForReport(source: string | undefined): string {
+  return hideDottedPasswdUntilStable(source, sourceForReport, "a source that is not a URL");
+}
+
+function sourceForReport(source: string | undefined): string {
   if (source === undefined || source.trim() === "") return "no source recorded";
   if (STRIP_PHRASES.has(source.trim())) return source.trim();
+  if (!ABSOLUTE_PATH.test(source.trim()) && brokenSourceHoldsCredential(source)) return sourceKind(source.trim());
   const stripped = structurallyStripped(source.trim());
   // The fragment is already known to be a commit hash or a semver range, which redactSecrets would read as a token.
   const hash = stripped.indexOf("#");
   const [head, fragment] = hash === -1 ? [stripped, ""] : [stripped.slice(0, hash), stripped.slice(hash)];
-  return `${redactSecrets(head)}${fragment}`.replace(/[^\x20-\x7e…]/g, "").slice(0, MAX_SOURCE_CHARS);
+  // The row is checked whole: once its other characters are dropped and it is cut, a part of a user name or value can stand in it unrecognised.
+  const whole = `${redactSecrets(head)}${fragment}`;
+  return showsNestedUserInfo(source.trim(), whole) ? sourceKind(source.trim()) : whole.replace(/[^\x20-\x7e…]/g, "").slice(0, MAX_SOURCE_CHARS);
+}
+
+const REDACTOR_MARK = "[REDACTED]";
+
+/**
+ * GitLab #3702: whether `printed` shows the user name and password of an address written inside the source's path. The token
+ * rule can write its mask over the scheme of such an address (the path segment that ends in `https:` also holds a credential
+ * word, or is a vendor key), and the shared redactor's pass over the masked text then no longer knows the address. So each
+ * `//user@host` of the stripped source is judged with no mask in it, as the https address it would be alone: the part the
+ * redactor hides there is hidden in the row too, which prints as its kind when that part still stands in it.
+ */
+function showsNestedUserInfo(raw: string, printed: string): boolean {
+  if (STRIP_PHRASES.has(printed)) return false;
+  const plain = structurallyStripped(raw, false).replace(/#[\s\S]*$/, "");
+  for (const [, authority = ""] of plain.matchAll(/\/\/([^/?#\s]*@[^/?#\s]*)/g)) {
+    const address = `https://${authority}`;
+    const pieces = redactSecrets(address).split(REDACTOR_MARK);
+    if (pieces.length < 2) continue;
+    const [first, last] = [pieces[0]!, pieces[pieces.length - 1]!];
+    const placed = address.startsWith(first) && address.endsWith(last) && first.length + last.length <= address.length;
+    const hidden = placed ? address.slice(Math.max(first.length, "https://".length), address.length - last.length) : authority;
+    // A mark the source already held (a row printed before) is no hidden part.
+    if (hidden.replaceAll(REDACTOR_MARK, "") !== "" && printed.includes(hidden)) return true;
+  }
+  return false;
 }
 
 // The host as the source wrote it (URL parsing lower-cases it), so that a mixed-case label can be told from a name; the port follows.
@@ -515,18 +635,21 @@ function maskStrippedSource(text: string): string {
   return maskSourceTokens(text, "always").replace(/^((?:git\+)*https?:\/\/)([^/?#]*)/i, (_all, prefix: string, host: string) => `${prefix}${host.toLowerCase()}`);
 }
 
-function structurallyStripped(raw: string): string {
+// `masked` false leaves the token rule out: the stripped source as showsNestedUserInfo reads it.
+function structurallyStripped(raw: string, masked = true): string {
+  const tokens: (text: string, ellipsis: "always") => string = masked ? maskSourceTokens : (text) => text;
+  const strip: (text: string) => string = masked ? maskStrippedSource : (text) => text;
   const local = /^(file|link|portal|workspace):([\s\S]*)$/i.exec(raw);
-  if (local) return maskSourceTokens(localSource(local[1]!.toLowerCase(), local[2]!), "always");
+  if (local) return tokens(localSource(local[1]!.toLowerCase(), local[2]!), "always");
   if (ABSOLUTE_PATH.test(raw)) return "an absolute path outside the project";
-  if (/^\.\.?\//.test(raw)) return maskSourceTokens(localSource("file", raw), "always");
+  if (/^\.\.?\//.test(raw)) return tokens(localSource("file", raw), "always");
   const shorthand = /^(github|gitlab|bitbucket|gist):([\w.-]+(?:\/[\w.-]+)?)(?:#([\s\S]*))?$/i.exec(raw);
-  if (shorthand) return maskSourceTokens(`${shorthand[1]!.toLowerCase()}:${shorthand[2]}${safeFragment(shorthand[3] ?? "")}`, "always");
+  if (shorthand) return tokens(`${shorthand[1]!.toLowerCase()}:${shorthand[2]}${safeFragment(shorthand[3] ?? "")}`, "always");
   const alias = /^npm:((?:@[\w.-]+\/)?[\w.-]+)(?:@([\w.^~<>=*| -]{0,64}))?$/.exec(raw);
   if (alias) return `npm:${alias[1]}${alias[2] === undefined ? "" : `@${registryRangeForReport(alias[2])}`}`;
   // A manifest's bare `owner/repo` is npm's GitHub shorthand (GitLab #2700); it keeps its fragment on the same terms.
   const bare = /^([\w.-]+\/[\w.-]+)(?:#([\s\S]*))?$/.exec(raw);
-  if (bare) return maskSourceTokens(`${bare[1]}${safeFragment(bare[2] ?? "")}`, "always");
+  if (bare) return tokens(`${bare[1]}${safeFragment(bare[2] ?? "")}`, "always");
   const gitPrefixed = /^git\+/i.test(raw);
   let url: URL;
   try {
@@ -543,11 +666,11 @@ function structurallyStripped(raw: string): string {
   if (gitPrefixed || scheme === "ssh:" || scheme === "git:" || /\.git$/i.test(url.pathname)) {
     // An http(s) path that does not end in `.git` reads as a tarball when printed again, so such a repository keeps its `git+`.
     const prefix = gitPrefixed && (scheme === "http:" || scheme === "https:") && !/\.git$/i.test(url.pathname) && url.pathname !== "/" ? "git+" : "";
-    return maskStrippedSource(`${prefix}${scheme}//${writtenHost(raw, url)}${pathname}${fragment}`);
+    return strip(`${prefix}${scheme}//${writtenHost(raw, url)}${pathname}${fragment}`);
   }
   // A URL with no path has no file name to keep; an ellipsis would be read as the file name when printed again.
   if (url.pathname.split("/").every((segment) => segment === "")) return `${scheme}//${url.host}/${fragment}`;
-  return maskStrippedSource(`${scheme}//${writtenHost(raw, url)}${pathname}${fragment}`);
+  return strip(`${scheme}//${writtenHost(raw, url)}${pathname}${fragment}`);
 }
 
 /**
@@ -1584,8 +1707,8 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
     const parsed: unknown = JSON.parse(text);
     if (!isRecord(parsed)) return { components: [], unreadable: "package.json is valid JSON but not an object" };
     pkg = parsed;
-  } catch (err) {
-    return { components: [], unreadable: `package.json is not valid JSON (${renderClientText([(err as Error).message], reportFrame(dir))})` };
+  } catch {
+    return { components: [], unreadable: "package.json is not valid JSON" };
   }
   // A section that is not an object of string ranges contributes nothing rather than a non-string "version".
   const declared = (section: unknown): [string, string][] =>
@@ -1793,7 +1916,8 @@ export function collectDependencies(dir: string, only?: string, judgeEmpty = onl
       try {
         ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges, sourceComponents } = parse(text));
       } catch (err) {
-        parseError = renderClientText([(err as Error).message], reportFrame(dir));
+        // Only Harvey's own refusals are plain Errors; a parser's quotes the lockfile (GitLab#3712).
+        if ((err as Error).constructor === Error) parseError = renderClientText([(err as Error).message], reportFrame(dir));
       }
     }
     const rangeScopes = [ranges, ...unselectedRangeSources(dir, file)];
@@ -1938,7 +2062,7 @@ export interface LicenseScope {
   /** Measured: the target holds no lockfile at all (GitLab#3216); absent when one is there, whether or not it was read. */
   lockfileAbsent?: true;
   /** #1232 — how the DECLARED half of the scope was resolved, so a monorepo can say so. */
-  declaredFrom: { manifests: number; source: string; unresolvedGlobs: string[]; unreadable: string[] };
+  declaredFrom: { manifests: number; source: string; unresolvedGlobs: string[]; unreadable: string[]; declarationUnread?: true; treeSearch?: true; searchGaps?: SearchGaps };
 }
 
 // #1213: the candidate set for checkLicenseCompliance, from the same parse the SBOM uses — so the
@@ -2152,6 +2276,9 @@ export function licenseScope(dir: string, judgeEmpty = true): LicenseScope {
       source: workspace.source,
       unresolvedGlobs: workspace.unresolvedGlobs,
       unreadable: workspace.unreadable,
+      declarationUnread: workspace.declarationUnread,
+      treeSearch: workspace.treeSearch,
+      searchGaps: workspace.searchGaps,
     },
   };
 }

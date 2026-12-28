@@ -7,7 +7,7 @@
 // not in the heavy:cli shard registry because that registry demands a hosted weight observation per
 // workload. A missing browser fails these cases loudly; it is never a skip, because a skipped
 // browser test would make the directions unobserved.
-import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -18,7 +18,7 @@ import { checkoutDrift, checkoutSnapshot } from "./cli/journey-run-checkout-test
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { executeJourneyRun } from "./journey-run.js";
 import { parseJourneyRunAuthorizationV1, sha256Text, validateJourneyRunArtifactV1 } from "./journey-run-schema.js";
-import { serializeJourneyInventoryV1 } from "./journey-schema.js";
+import { serializeJourneyInventoryV2 } from "./journey-schema.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURES = join(REPO_ROOT, "src", "__fixtures__", "journey-run");
@@ -42,14 +42,15 @@ function materialize(fixture: string): string {
   return dir;
 }
 
-interface BrowserRunOptions { shuffleSeed?: number; artifactBudgets?: { bytes?: number; files?: number }; env?: Record<string, string> }
+interface BrowserRunOptions { shuffleSeed?: number; artifactBudgets?: { bytes?: number; files?: number }; env?: Record<string, string>; prepare?: (target: string) => void }
 
 async function runFixture(fixture: string, options: BrowserRunOptions = {}) {
   const target = materialize(fixture);
+  options.prepare?.(target);
   const out = mkdtempSync(join(tmpdir(), "harvey-journey-browser-out-"));
   temporary.push(out);
   const inventory = discoverJourneyInventory(target);
-  const inventoryText = serializeJourneyInventoryV1(inventory);
+  const inventoryText = serializeJourneyInventoryV2(inventory);
   const authorization = parseJourneyRunAuthorizationV1({
     schemaVersion: 1, inventorySha256: sha256Text(inventoryText),
     taskAuthorizations: inventory.suites.map((suite) => ({ suiteId: suite.id, effect: "local-browser-run", source: "Harvey-owned fixture under src/__fixtures__/journey-run", reason: "loopback-only fixture; no network origin is contacted", falsifier: "the fixture declares a non-loopback origin" })),
@@ -107,6 +108,27 @@ describe("journey run — Vitest Browser against a real Chromium (#1434 5a, 5b)"
     const unshuffled = await runFixture("vitest-browser");
     expect(unshuffled.task.shuffle).toEqual({ requested: false, mechanism: "not-requested" });
     expect(unshuffled.task.execution!.order, "no shuffle was requested, so no order claim is made").toBeUndefined();
+  });
+
+  // GitLab #1918: the framework reports one result per generated title, and each belongs to the one
+  // inventory row of the call that generated it. The spec holds a loop, `it.each`, `test.each` with
+  // `$key` placeholders, a tagged table under `test.concurrent`, `it.skipIf` and `describe.each`.
+  it("binds every title a real run generates from a loop and from table calls to its source call, and leaves none report-only", async () => {
+    const spec = "e2e/parametrised.browser.test.ts";
+    const result = await runFixture("vitest-browser", { prepare: (target) => copyFileSync(join(REPO_ROOT, "src", "__fixtures__", "journey-parametrised", "vitest-browser.browser.test.ts.txt"), join(target, spec)) });
+    expect(result.task.execution).toMatchObject({ state: "exited", report: { status: "parsed" } });
+    const rows = result.inventory.tests.filter((test) => test.location.path === spec).map((test) => ({ test, row: result.artifact.tests.find((entry) => entry.id === test.id)! }));
+    expect(Object.fromEntries(rows.map(({ test, row }) => [test.titlePath.join(" > "), row.generatedCases?.map((entry) => entry.titlePath.join(" > ")) ?? "literal"]))).toEqual({
+      "checkout > literal title": "literal", "checkout > runs under a condition": "literal",
+      "checkout > adds ${n}": ["checkout > adds 1", "checkout > adds 2"],
+      "checkout > doubles %i": ["checkout > doubles 1", "checkout > doubles 2"],
+      "checkout > row $a sums to $sum": ["checkout > row 1 sums to 2", "checkout > row 2 sums to 4"],
+      "checkout > tagged $a then $b": ["checkout > tagged 1 then 2", "checkout > tagged 3 then 4"],
+      "as %s > opens the dashboard": ["as guest > opens the dashboard", "as owner > opens the dashboard"],
+    });
+    for (const { test, row } of rows) expect(row, test.titlePath.join(" > ")).toMatchObject({ health: "passing", reason: null, evidence: { denominator: test.parametrised ? 2 : 1 } });
+    expect(result.artifact.reportOnlyTests).toEqual([]);
+    expect(result.artifact.conservation).toMatchObject({ ok: true, tests: { inventory: 11, rows: 11, bound: 11, notObserved: 0, reportOnly: 0 } });
   });
 
   it("a missing browser is present-unrun missing-browser, never a pass: the report lists the file with zero assertions", async () => {

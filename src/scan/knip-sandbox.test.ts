@@ -36,7 +36,7 @@ describe("knipChildEnv (GitLab #2349)", () => {
     const env = knipChildEnv("/run/home", "/run/tmp", {
       HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-2349", AWS_SECRET_ACCESS_KEY: "fake", NODE_OPTIONS: "--require /x.js", PATH: ".:/opt/bin", HOME: "/Users/op", LANG: "en_US.UTF-8", NODE_PATH: "/x", OPENSSL_CONF: "/op/openssl.cnf",
     }, "/opt/node/bin/node");
-    expect(env).toEqual({ PATH: "/opt/node/bin:/usr/bin:/bin", HOME: "/run/home", TMPDIR: "/run/tmp", OPENSSL_CONF: "/dev/null", LANG: "en_US.UTF-8" });
+    expect(env).toEqual({ PATH: "/opt/node/bin:/usr/bin:/bin", HOME: "/run/home", TMPDIR: "/run/tmp", OPENSSL_CONF: "/dev/null", JITI_FS_CACHE: "false", LANG: "en_US.UTF-8" });
   });
 });
 

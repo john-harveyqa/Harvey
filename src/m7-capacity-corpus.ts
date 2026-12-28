@@ -105,7 +105,7 @@ const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON
 
 /** One capture, re-derived with this revision's verdict rule and converter. Throws when the directory is not readable evidence. */
 function replayCapture(dir: string, name: string): ReplayedCapture {
-  const { document, evidenceSha256 } = readCapacityEvidenceDirectory(dir);
+  const { document, evidenceSha256, secrets } = readCapacityEvidenceDirectory(dir);
   const json = (file: string): unknown => JSON.parse(readFileSync(join(dir, file), "utf8")) as unknown;
   const contract = parseCapacityContract(json("contract.json"));
   const { receipt } = json("samples.json") as { receipt: CapacityRawEvidence["receipt"] };
@@ -134,7 +134,7 @@ function replayCapture(dir: string, name: string): ReplayedCapture {
     problems.push(`capture ${name}: ${drifted.length + lost.length} verdict row(s) no longer come out as recorded (${[...drifted, ...lost].slice(0, 4).join("; ")}) — the verdict rule changed under the recording; confirm the change is intended, then record the captures again`);
   }
 
-  const { findings } = capacityEvidenceFindings({ ...document, verdicts: replayed.verdicts, counts: replayed.counts, notAssessed: replayed.notAssessed }, evidenceSha256);
+  const { findings } = capacityEvidenceFindings({ ...document, verdicts: replayed.verdicts, counts: replayed.counts, notAssessed: replayed.notAssessed }, evidenceSha256, secrets);
   return { origin: document.target.origin, verdicts: replayed.verdicts, findings, problems };
 }
 

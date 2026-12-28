@@ -36,7 +36,7 @@ import {
   type M2DynamicReplay,
 } from "./effectiveness-m2-dynamic.js";
 import { buildEffectivenessResult, validateEffectivenessResult, type EffectivenessObservation, type EffectivenessResult } from "./effectiveness-result.js";
-import { deriveUploadTargets } from "./pentest/app-behavior-seeds.js";
+import { deriveUploadTargets, routeNames } from "./pentest/app-behavior-seeds.js";
 import { discoverAppProfile } from "./pentest/app-profile.js";
 import { runVerify, type HarnessConfig } from "./pentest/engine.js";
 import { CaptureRefusedError, captureTokens, createHttpRecorder, createReplayClient, recordingProblems, writeCapturedPass, type CapturedPass, type CapturePass } from "./pentest/http-capture.js";
@@ -124,7 +124,7 @@ async function record(order: readonly CapturePass[]): Promise<string> {
     } else {
       const cfg = liveConfig(profile);
       const recorder = createHttpRecorder({ pass, cfg, privilegedRpcs: [] });
-      const targets = deriveUploadTargets(profile, LIVE.appUrl, LIVE.apiUrl, [], { apikey: LIVE.anonKey, Authorization: `Bearer ${LIVE.jwtA}` });
+      const targets = deriveUploadTargets(profile, LIVE.appUrl, LIVE.apiUrl, [], { apikey: LIVE.anonKey, Authorization: `Bearer ${LIVE.jwtA}` }, routeNames([], () => false));
       recorder.note({ uploadTargets: targets });
       await runUploadAttackSuite({ client: recorder.wrap(handlerClient(profile)), safeScope: cfg.safeScope, targets, token: captureTokens() });
       passes.push(recorder.read());

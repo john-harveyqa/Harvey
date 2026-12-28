@@ -24,6 +24,8 @@ import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import { SOURCE_FILE as ANALYSED_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { proportionateGap } from "./common.js";
+import type { AdmittedFiles, LeftOutEntries } from "./mechanical-context.js";
+import { countLeftOut, leftOutCountNote } from "./path-identity-coverage.js";
 
 // Extension → display name. Anything else (including the JS/TS-family extensions load-sources.ts
 // DOES load) is ignored here.
@@ -47,9 +49,34 @@ interface SfcHits {
   paths: string[];
 }
 
-function scan(dir: string): { sfc: Map<string, SfcHits>; analysedCount: number } {
+// What the count reads: a directory it lists itself (a direct caller with no scan context), or a
+// mechanical scan context's admitted files (GitLab #2117), which come in the order this walk lists them.
+function scan(target: string | AdmittedFiles): { sfc: Map<string, SfcHits>; analysedCount: number } {
   const sfc = new Map<string, SfcHits>();
   let analysedCount = 0;
+  const count = (entry: string, relPath: string): void => {
+    const language = SFC_LANGUAGES[extname(entry)];
+    if (language) {
+      const hit = sfc.get(language);
+      if (hit) {
+        hit.files += 1;
+        if (hit.paths.length < NAMED_PATH_LIMIT) hit.paths.push(relPath);
+      } else sfc.set(language, { files: 1, example: relPath, paths: [relPath] });
+    } else if (ANALYSED_FILE.test(entry)) {
+      analysedCount += 1;
+    }
+  };
+  if (typeof target !== "string") {
+    for (const path of target.paths) {
+      const segments = path.split("/");
+      const entry = segments.pop()!;
+      if (!SFC_LANGUAGES[extname(entry)] && !ANALYSED_FILE.test(entry)) continue;
+      if (segments.some((segment) => EXCLUDED_DIR.test(segment)) || target.admittedFileSize(path) === undefined) continue;
+      count(entry, path);
+    }
+    return { sfc, analysedCount };
+  }
+  const dir = target;
   const walked = new WalkedFolders(dir);
   const walk = (current: string): void => {
     for (const item of readEntriesSafe(current).entries) {
@@ -58,25 +85,15 @@ function scan(dir: string): { sfc: Map<string, SfcHits>; analysedCount: number }
         if (!EXCLUDED_DIR.test(entry) && walked.enter(item)) walk(full);
         continue;
       }
-      const language = SFC_LANGUAGES[extname(entry)];
-      if (language) {
-        const hit = sfc.get(language);
-        const relPath = relative(dir, full).split(sep).join("/");
-        if (hit) {
-          hit.files += 1;
-          if (hit.paths.length < NAMED_PATH_LIMIT) hit.paths.push(relPath);
-        } else sfc.set(language, { files: 1, example: relPath, paths: [relPath] });
-      } else if (ANALYSED_FILE.test(entry)) {
-        analysedCount += 1;
-      }
+      count(entry, relative(dir, full).split(sep).join("/"));
     }
   };
   walk(dir);
   return { sfc, analysedCount };
 }
 
-export function checkUnassessedSfcFiles(dir: string): Finding[] {
-  const { sfc, analysedCount } = scan(dir);
+export function checkUnassessedSfcFiles(target: string | (AdmittedFiles & LeftOutEntries)): Finding[] {
+  const { sfc, analysedCount } = scan(target);
   if (sfc.size === 0) return [];
 
   const ranked = [...sfc.entries()].sort((a, b) => b[1].files - a[1].files);
@@ -91,6 +108,7 @@ export function checkUnassessedSfcFiles(dir: string): Finding[] {
   // source files of the loader's own pattern plus the single-file components.
   const gap = proportionateGap(sfcTotal, totalSourceLike, "source files the loader reads or this row counts (JavaScript/TypeScript and single-file components)", (shown) => `${sfcTotal} of the ${totalSourceLike} source files the loader reads or this row counts (JavaScript/TypeScript and single-file components) are single-file components no pass reads (${shown}%)`);
   const method = gap.coverageClass === "method-limit";
+  const unread = typeof target === "string" ? 0 : countLeftOut(target, { selects: (name) => SFC_LANGUAGES[extname(name)] !== undefined || ANALYSED_FILE.test(name), skips: (segment) => EXCLUDED_DIR.test(segment) });
   const named = method ? ` The files: ${ranked.map(([lang, hit]) => `${lang} (${hit.paths.join(", ")})`).join("; ")}.` : "";
   return [
     {
@@ -106,9 +124,9 @@ export function checkUnassessedSfcFiles(dir: string): Finding[] {
       location: "(repo-wide)",
       status: "Open",
       coverageClass: gap.coverageClass,
-      evidence: `Source files in formats no Harvey static/AST pass reads were found in the target: ${summary}.${proportion}. ${gap.sentence}${named} The shared source loader (src/detectors/load-sources.ts) and every detector module's own file-extension filter recognise only JavaScript/TypeScript source — none parse Svelte/Vue/Astro single-file components.`,
+      evidence: `Source files in formats no Harvey static/AST pass reads were found in the target: ${summary}.${proportion}. ${gap.sentence}${leftOutCountNote(unread)}${named} The shared source loader (src/detectors/load-sources.ts) and every detector module's own file-extension filter recognise only JavaScript/TypeScript source — none parse Svelte/Vue/Astro single-file components.`,
       impact: method
-        ? "M5 (dead code), M6 (hand-rolled indicators), M7 (code-tier performance), M9 (App Router boundaries) and the TypeScript-side M1 tenant-scope/BOLA detectors ran over the JavaScript/TypeScript source; none of them parses these components, so they do not establish whether the components hold the defects those passes look for, and the absence of findings for these files is not a statement that they are clean. The share is within the bounds, so M1 stays assessed and this row names where to look."
+        ? `M5 (dead code), M6 (hand-rolled indicators), M7 (code-tier performance), M9 (App Router boundaries) and the TypeScript-side M1 tenant-scope/BOLA detectors ran over the JavaScript/TypeScript source; none of them parses these components, so they do not establish whether the components hold the defects those passes look for, and the absence of findings for these files is not a statement that they are clean. ${unread === 0 ? "The share is within the bounds, so M1 stays assessed" : "The share of what was read is within the bounds, so this row does not lower M1"} and this row names where to look.`
         : "On a SvelteKit/Nuxt/Astro app whose logic lives mostly in these files, M5 (dead code), M6 (hand-rolled indicators), M7 (code-tier performance), M9 (App Router boundaries), and the TypeScript-side M1 tenant-scope/BOLA detectors report status having read almost none of the actual codebase. Recorded here so that absence reads as 'not assessed', not 'assessed and clean' — the same failure Harvey's coverage disclosures exist to prevent for other gaps (GitLab #494). The share is above a bound, so M1 reads partial.",
       fix: "Review these files by hand for the same classes Harvey's static passes check in .ts/.tsx (dead code, duplication, perf anti-patterns, auth/tenant scoping) until SFC parsing support lands (tracked separately, GitLab #533).",
       value: 1,
