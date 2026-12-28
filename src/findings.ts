@@ -522,8 +522,8 @@ export interface Finding {
   // GitLab #3037: set by the producer of a coverage notice, from what it measured (see CoverageClass).
   coverageClass?: CoverageClass;
   precisionTier?: PrecisionTier;
-  // GitLab#3470: the id of the listed row that reports the same matched value on the same line. Carries no value.
-  repeatsFinding?: string;
+  // GitLab#3470: a found-not-tested row reports this row's matched value on the same line. Carries no value.
+  repeatsListedRow?: boolean;
   // M10 (#459): columns flagged by the OPAQUE_JSON_BLOB review class (#377) — a container column
   // whose name suggests nested PII, not asserted. reviewFlagOnly is true when a table has ONLY
   // review-flagged columns and no asserted classification, so the renderer never shows it as an
@@ -1573,6 +1573,7 @@ function findingFieldErrors(f: Record<string, unknown>, at: string, errors: stri
   for (const k of ["lowConfidenceMatch", "baselineReason", "dependency", "okWhen", "notOkWhen", "note"] as const) {
     if (f[k] !== undefined && typeof f[k] !== "string") errors.push(`${at}.${k}: expected string`);
   }
+  if (f.repeatsListedRow !== undefined && typeof f.repeatsListedRow !== "boolean") errors.push(`${at}.repeatsListedRow: expected boolean`);
   if (f.reachability !== undefined) {
     const r = f.reachability;
     if (!isRecord(r) || !REACHABILITY_STATUSES.includes(r.status as ReachabilityStatus) || typeof r.rank !== "number" || typeof r.justification !== "string"

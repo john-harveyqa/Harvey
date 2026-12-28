@@ -424,9 +424,8 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const indicators = selectIndicators(findings);
   const handrolled = rollupHandrolled(findings);
   // GitLab#3470 (operator decision 2026-12-28): a second tool's row for a credential the report already lists is shown
-  // elsewhere. The secret scan marks it where it holds both values (repeatsFinding); an unmarked row is counted.
-  const listedIds = new Set([...graded, ...nonGrading].map((f) => f.id));
-  const repeated = findings.filter((f) => f.repeatsFinding !== undefined && listedIds.has(f.repeatsFinding));
+  // elsewhere. The secret scan marks it where it holds both values (repeatsListedRow); an unmarked row is counted.
+  const repeated = findings.filter((f) => f.repeatsListedRow);
   const shownElsewhere = new Set([...indicators, ...selectHandrolledIndicators(findings), ...unconfirmed, ...selectScorecardM5Rows(findings), ...repeated]);
   const { grade, score } = computeGrade(graded);
   const m1AssessmentGap = opts.m1AssessmentGap || (opts.m1SourcePopulation?.productJsTs.files === 0

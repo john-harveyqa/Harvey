@@ -115,7 +115,7 @@ require("node:fs").writeFileSync(after("--report-path"), JSON.stringify([{ RuleI
     const report = JSON.parse(readFileSync(json, "utf8")) as { reviewTierExcluded: number; findings: { title: string }[] };
     expect(report.findings.map((f) => f.title)).toContain("Credential found, not tested: Stripe");
     const rows = JSON.parse(readFileSync(raw, "utf8")) as Finding[];
-    expect(rows.filter((f) => f.id.startsWith("SEC-GL-source-")).map((f) => [f.location, f.precisionTier, f.repeatsFinding])).toEqual([["[source] src/pay.js:1", "review", "SEC-TH-UNTESTED-source-1"]]);
+    expect(rows.filter((f) => f.id.startsWith("SEC-GL-source-")).map((f) => [f.location, f.precisionTier, f.repeatsListedRow])).toEqual([["[source] src/pay.js:1", "review", true]]);
     expect(readFileSync(raw, "utf8") + readFileSync(json, "utf8")).not.toContain("x".repeat(24));
     expect(report.reviewTierExcluded).toBe(0);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);

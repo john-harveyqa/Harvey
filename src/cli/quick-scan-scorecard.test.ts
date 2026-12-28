@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { CoverageClass, Finding } from "../findings.js";
 import { buildHealthScorecard, type HealthDimension } from "../health-scorecard.js";
 import { buildQuickScanReport, selectScorecardM5Rows } from "../quick-scan.js";
+import { contentIdentity } from "../../report-template/dispositions.mjs";
 import { egressSentences, egressSnapshot } from "../scan/egress.js";
 import { scanSecrets } from "../scan/secrets.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
@@ -407,8 +408,10 @@ describe("a gitleaks row for a credential the report already lists", () => {
 
   it.each([["a key-prefixed match", shared], ["an unconfirmed match, itself review tier", "plain-value"]])("is not counted as left out: %s", (_name, value) => {
     const rows = scan([["pay.ts", 1, value]], [["pay.ts", 1, value]]);
-    const listed = rows.find((f) => f.id.startsWith("SEC-TH-UNTESTED-"))!;
-    expect(gitleaksRows(rows).map((f) => [f.precisionTier, f.repeatsFinding])).toEqual([["review", listed.id]]);
+    const [row] = gitleaksRows(rows);
+    expect([row?.precisionTier, row?.repeatsListedRow]).toEqual(["review", true]);
+    // The mark is about this run's other scanner, so it must not rekey the row against an earlier audit.
+    expect(contentIdentity(row!)).toBe(contentIdentity({ ...row!, repeatsListedRow: undefined }));
     for (const order of [rows, [...rows].reverse()]) {
       const report = buildQuickScanReport(order);
       expect(report.reviewTierExcluded).toBe(0);
@@ -416,7 +419,7 @@ describe("a gitleaks row for a credential the report already lists", () => {
       expect(text).toContain("Credential found, not tested: Stripe");
       expect(text).not.toContain(sentence);
     }
-    expect(JSON.stringify(rows)).not.toContain(value); // the marker carries an id, never the value
+    expect(JSON.stringify(rows)).not.toContain(value); // the mark is a boolean, never the value
   });
 
   it("counts a different value on the same line", () => {
