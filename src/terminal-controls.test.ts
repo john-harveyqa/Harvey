@@ -516,7 +516,7 @@ describe("terminal controls are removed inside a call of src/terminal-controls.t
     "src/capacity-findings.ts": { count: 1, why: "what the conversion redactTerminalDocument reads does to each string" },
     "src/cli/quality-scan.ts": { count: 3, why: "the window rule, which redacts the output with its controls and without them" },
     "src/client-path-text.ts": { count: 1, why: "a folder name printed percent-encoded" },
-    "src/dynamic-validate.ts": { count: 1, why: "the file name heldNameMask compares with its redaction" },
+    "src/dynamic-validate.ts": { count: 2, why: "the file name heldNameMask compares with its redaction, and the spelling a withheld folder is looked up by in quoted output; neither is printed" },
     "src/fix/detector-rerun.ts": { count: 1, why: "inside the `cut` of the re-run's reason" },
     "src/guard-mutation-bundle.ts": { count: 1, why: "a bundle of Harvey's own guard-mutation run" },
     "src/journey-run-report.ts": { count: 2, why: "the colour a diagnostic's call removes, and the check that a quoted text holds no control" },

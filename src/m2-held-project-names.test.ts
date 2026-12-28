@@ -9,10 +9,11 @@ import { AUDIT_MODULES } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
-import { readRepoLayout, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
+import { readRepoLayout, redactChildOutput, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { installRoot } from "./client-install.js";
 import { toSarif } from "./sarif.js";
+import { relativizeChildOutput } from "./terminal-text.js";
 import { renderReport } from "../report-template/render.mjs";
 
 const NOW = Date.parse("2026-12-25T12:00:00.000Z");
@@ -234,6 +235,87 @@ describe("a project folder named after a value a stand-up holds is withheld (Git
     const delivered = await deliver(["zebraword", "web"], { web: ["zebraword"] }, { appSays: { zebraword: `build failed in ${copied}` } });
     expect(delivered.documents.findings).toContain("/(name-withheld)/app/page.tsx");
     expectAbsent(delivered, ["zebraword/"]);
+  });
+
+  // The real output of Next.js 16.1.0 for a missing import in one package of an npm workspace, the folder it ran in replaced
+  // by a scratch copy's. It is quoted the way the stand-up quotes a failed build.
+  const COPY = join(tmpdir(), "harvey-standup-app-abc123-Zz9yX1");
+  const nextFailure = (folder: string): string => [
+    "> Build error occurred", "Error: Turbopack build failed with 1 errors:", `./${folder}/app/page.jsx:1:1`, "Module not found: Can't resolve './missing-thing'", "",
+    "https://nextjs.org/docs/messages/module-not-found", "", "", `    at <unknown> (./${folder}/app/page.jsx:1:1)`, "    at <unknown> (https://nextjs.org/docs/messages/module-not-found)",
+    "npm error Lifecycle script `build` failed with error:", "npm error code 1", `npm error path ${COPY}/${folder}`, "npm error workspace z@1.0.0", `npm error location ${COPY}/${folder}`,
+    "npm error command failed", "npm error command sh -c next build", "",
+  ].join("\n");
+  const quoted = (output: string, tail = 400): string => `npm run build failed: ${redactChildOutput(output, [], (text) => relativizeChildOutput(text, "/nowhere/target")).slice(-tail)}`;
+  // The stand-in probe's own title says the word outside a path; only the other places are read.
+  const outsideTitle = (delivered: Delivered): Delivered => ({ ...delivered, documents: Object.fromEntries(Object.entries(delivered.documents).map(([where, text]) => [where, text.replaceAll("a probe of zebraword", "")])) });
+  const orders = [["forward", false], ["reversed", true]] as const;
+  const says = ["zebraword", "admin"].flatMap((speaker) => orders.map(([order, reversed]) => [speaker, order, reversed] as const));
+
+  it.each(says)("358-S6-1: a real Next.js build failure in %s's run, %s, prints no folder name", async (speaker, _order, reversed) => {
+    const said = quoted(nextFailure("zebraword"));
+    expect(said).toContain("at <unknown> (./zebraword/app/page.jsx:1:1)");
+    const delivered = await deliver(["zebraword", "web", "admin"], { web: ["zebraword"] }, { reversed, appSays: { [speaker]: said } });
+    expectAbsent(outsideTitle(delivered), ["zebraword"]);
+    for (const where of ["findings", "sarif", "html", "limitations"]) expect(delivered.documents[where], where).toContain("./(name-withheld)/app/page.jsx:1:1");
+  });
+
+  // The cut forms start where the tail's 400 characters can: inside the scratch copy's own folder.
+  const forms: readonly (readonly [string, string, string])[] = [
+    ["../", "at ../zebraword/app/page.jsx", "../(name-withheld)/app"],
+    ["../../", "at ../../zebraword/app/page.jsx", "../../(name-withheld)/app"],
+    ["[project]/", "at [project]/zebraword/app/page.jsx", "[project]/(name-withheld)/app"],
+    ["webpack:///./", "at webpack:///./zebraword/app/page.jsx", "webpack:///./(name-withheld)/app"],
+    ["a folder of the copy", `in ${COPY}/clients/acme/zebraword/app/page.jsx`, "-*/clients/acme/(name-withheld)/app"],
+    ["a folder of the copy, at a line's end", `npm error path ${COPY}/clients/zebraword`, "-*/clients/(name-withheld)"],
+    ...["5-*/", "-*/", "*/", "/"].map((left) => [`a cut that leaves ${left}`, `CUT${left}zebraword/app/page.jsx`, `failed: ${left}(name-withheld)/app`] as const),
+    ["a cut that leaves 5-*/ and a folder", "CUT5-*/clients/zebraword/app/page.jsx", "failed: 5-*/clients/(name-withheld)/app"],
+  ];
+  it.each(forms.flatMap(([form, output, shown]) => orders.map(([order, reversed]) => [form, order, output, shown, reversed] as const)))("358-S6-1: a build that writes the folder after %s, %s", async (_form, _order, output, shown, reversed) => {
+    const cut = output.startsWith("CUT") ? output.slice(3) : undefined;
+    // The whole path is there before the cut, and the tail's length decides what of it is left.
+    const said = cut === undefined ? quoted(output) : quoted(`${COPY}${cut.slice(cut.indexOf("/"))}`, cut.length);
+    if (cut !== undefined) expect(said.endsWith(`failed: ${cut.startsWith("5") ? `3${cut.slice(1)}` : cut}`)).toBe(true);
+    const delivered = await deliver(["zebraword", "web"], { web: ["zebraword"] }, { reversed, appSays: { zebraword: said } });
+    expectAbsent(outsideTitle(delivered), ["zebraword"]);
+    for (const where of ["findings", "sarif", "html", "limitations"]) expect(delivered.documents[where], where).toContain(shown.replace("5-", "3-"));
+  });
+
+  it.each(["npm install failed: ", "app-route probes FAILED to run: ", "NO probe in it reached a verdict: ", "server log tail:\n", "start [...] ", "[12 earlier characters elided] …"])("358-S6-1: a tail quoted after %j that starts inside the copy's folder prints no folder name", async (before) => {
+    const evidence = ["*/", "/"].map((left) => `${before}${left}zebraword/app/page.jsx`).join("; ");
+    const delivered = await deliver(["zebraword", "web"], { web: ["zebraword"] }, { says: { web: evidence } });
+    expect(delivered.findings.find((f) => f.id === "M2-STUB-web")!.evidence).toBe(evidence.replaceAll("zebraword", "(name-withheld)"));
+  });
+
+  it("358-R2-1: the word stays where it is a file, a package, a route or an unprefixed import", async () => {
+    const evidence = `Can't resolve './customers' in ${join(COPY, "web", "lib", "customers.ts")}; src/customers/a.ts; ${join(COPY, "node_modules", "customers", "index.js")}; GET failed: http://127.0.0.1:3000/customers/1, failed: /rest/v1/customers/1; foo./customers/x; ./web/customers/x`;
+    const said = quoted(evidence, 1000);
+    const delivered = await deliver(["customers", "web"], { web: ["customers"] }, { says: { web: said } });
+    expect(delivered.findings.find((f) => f.id === "M2-STUB-web")!.evidence).toBe(said);
+  });
+
+  // The cost of the rule above, stated in the pull request: an import of another project is written like a bundler's path.
+  it("rewrites another project's own relative import of a folder with the held name", async () => {
+    const delivered = await deliver(["customers", "web"], { web: ["customers"] }, { says: { web: "web/app/page.tsx imports ./customers/list" } });
+    expect(delivered.findings.find((f) => f.id === "M2-STUB-web")!.evidence).toBe("web/app/page.tsx imports ./(name-withheld)/list");
+  });
+
+  const controls = [["BEL", "Held-\u00073661x", SHORT], ["a colour", "Held-\u001b[31m3661x", SHORT], ["BEL in a word", "zebra\u0007word", "zebraword"]] as const;
+  const depths = [["nested", (name: string) => `apps/${name}`], ["top-level", (name: string) => name], ["parent", (name: string) => `${name}/web`]] as const;
+  it.each(controls.flatMap(([kind, folder, value]) => depths.flatMap(([depth, at]) => orders.map(([order, reversed]) => [kind, depth, order, at(folder), at(value), value, reversed] as const))))("432-S1-1: a folder name holding %s, %s, %s, is withheld in output quoted without its controls", async (_kind, _depth, _order, held, plain, value, reversed) => {
+    const said = quoted(`npm error path ${COPY}/${held}\nnpm error command failed`);
+    expect(said).toContain(`-*/${plain}`);
+    const delivered = await deliver([held, "other"], { other: [value] }, { reversed, appSays: { [held]: said } });
+    expectAbsent(delivered, [value]);
+    for (const where of ["findings", "sarif", "html", "limitations"]) expect(delivered.documents[where], where).toContain(`-*/${plain.replace(value, "(name-withheld)")}`);
+  });
+
+  // Two folders that read the same without their controls keep their own numbers where each is written in full.
+  it.each(orders)("a folder and its twin with a control in the name are told apart, %s", async (_order, reversed) => {
+    const [plain, twin] = [`apps/${SHORT}`, "apps/Held-\u00073661x"];
+    const delivered = await deliver([plain, twin, "other"], { other: [SHORT] }, { reversed, says: { other: `read ${plain}/a.ts` } });
+    expectAbsent(delivered, [SHORT]);
+    expect(delivered.findings.find((f) => f.id === "M2-STUB-other")!.evidence).toBe("read apps/(name-withheld-2)/a.ts");
   });
 
   it("a top-level folder's path is withheld from the not-assessed record", async () => {

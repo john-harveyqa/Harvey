@@ -1045,6 +1045,8 @@ function printedProjects(tree: string, targetDir: string, projects: readonly Pro
   // Withheld names that share a folder are numbered in name order, so two projects never share a label or an id.
   const siblings = (folder: string): string[] => [...new Set(inTree.flatMap((segments) => segments.flatMap((name, at) => (parent(segments, at) === folder && isHeld(name) ? [name] : []))))].sort();
   const paths = new Map<string, string>();
+  // A quoted output has lost its terminal controls before `hide` reads it, so a path is looked up in that spelling too.
+  const quotedPaths = new Map<string, string>();
   const printed = projects.map((project, i): PrintedProject => {
     const segments = inTree[i]!;
     const shown = segments.map((name, at) => {
@@ -1065,11 +1067,13 @@ function printedProjects(tree: string, targetDir: string, projects: readonly Pro
           const path = real.slice(0, end).join("/");
           const as = printed.slice(0, end).map((s) => s.name).join("/");
           paths.set(path, as).set(encodedTargetPath(path), encodedTargetPath(as));
+          quotedPaths.set(stripTerminalControls(path), as);
         }
       }
     }
     return { label, folder, slug };
   });
+  for (const [path, as] of quotedPaths) if (!paths.has(path)) paths.set(path, as);
   const tops = ["<target>", "<checkout>", ...pathSpellings(tree), ...pathSpellings(targetDir)];
   const rules = [...paths].sort(([a], [b]) => b.length - a.length).map(([path, shown]) => [pathRule(path, tops), shown] as const);
   return { printed, hide: (text) => paths.get(text) ?? rules.reduce((out, [rule, shown]) => out.replace(rule, () => shown), text) };
@@ -1079,19 +1083,35 @@ function printedProjects(tree: string, targetDir: string, projects: readonly Pro
 // and the install rule's folder names (src/client-install.ts).
 const HARVEY_NAMES_FOLDER = "(?<=^  target:     |the target's folder |the checkout's folder )";
 
+// What stands right before a quoted output's tail, whose cut can fall inside the scratch copy's own folder.
+const BEFORE_TAIL = "(?:failed|FAILED to run|a verdict): |log tail:\\s|\\[\\.\\.\\.\\] |elided\\] …";
+
 // Finds a withheld folder's path inside text. A folder directly under the tree is one segment, and one that is a word
 // (isOrdinaryHeld, `postgres`) also names tables, packages, files and routes. So it is rewritten only at the top of one
-// of `tops` (the tree, the target, as written or as relativizeChildOutput writes them), at the start of a relative path,
-// or where HARVEY_NAMES_FOLDER puts it (a whole field Harvey composed from it is matched by `hide` itself). Any other
-// name is rewritten wherever it stands.
+// of `tops` (the tree, the target, as written or as relativizeChildOutput writes them), in Harvey's scratch copy, at the
+// start of a relative path, or where HARVEY_NAMES_FOLDER puts it (a whole field Harvey composed from it is matched by
+// `hide` itself). Any other name is rewritten wherever it stands.
 function pathRule(path: string, tops: readonly string[]): RegExp {
   const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const name = literal(path);
   const [start, end] = ["(?<![A-Za-z0-9_-])", "(?![A-Za-z0-9_-])"];
-  const word = !path.includes("/") && isOrdinaryHeld(path);
-  // A sandboxed install or build runs in a copy of the tree, in a scratch folder of Harvey's own.
-  const anchored = `(?<=(?:${[...tops.map(literal), "<tmp>/harvey-[^/\\s]+"].join("|")})/)${name}${end}|(?<![A-Za-z0-9_./-])${name}(?=/)|${HARVEY_NAMES_FOLDER}${name}${end}`;
-  return new RegExp(word ? anchored : `${start}${name}${end}`, "gm");
+  if (path.includes("/") || !isOrdinaryHeld(path)) return new RegExp(`${start}${name}${end}`, "gm");
+  // A bundler writes a path relative to the folder it was started in: `./name/app/page.jsx`, `[project]/name/app`.
+  // Another project's own import of a folder with that name is written the same way, and is rewritten too.
+  const relative = "(?<![A-Za-z0-9_./-])|(?<![A-Za-z0-9_.-])(?:\\.{1,2}/)+|\\[project\\]/";
+  // A sandboxed install or build runs in a copy of the tree, in a scratch folder of Harvey's own whose name ends `-*` once
+  // relativizeChildOutput has written it. The copy can start above the target, so folders can stand before the name.
+  const above = "(?:(?!node_modules/)[^/\\s]+/){0,32}";
+  const scratch = `(?:<tmp>/harvey-[^/\\s]+|[A-Za-z0-9]-\\*|(?:${BEFORE_TAIL})-?\\*)/${above}`;
+  const places = [
+    `(?<=(?:${[...tops.map(literal), "<tmp>/harvey-[^/\\s]+"].join("|")})/)${name}${end}`,
+    // Below other folders the word can be a file's name too (`lib/customers.ts`), which stays.
+    `(?<=${scratch})${name}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`,
+    `(?<=${relative}|(?:${BEFORE_TAIL})/)${name}(?=/)`,
+    `${HARVEY_NAMES_FOLDER}${name}${end}`,
+  ];
+  // The name is looked for first: looking back from every character of a long path would read it over and over.
+  return new RegExp(`(?=${name})(?:${places.join("|")})`, "gm");
 }
 
 // A finding's own text with each path to a withheld folder rewritten; its id is Harvey's and stays.
