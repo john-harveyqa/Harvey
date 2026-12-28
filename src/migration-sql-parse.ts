@@ -46,6 +46,10 @@ interface ParsedDefinerFunction {
   schema: string;
   name: string;
   argNames: string[];
+  /** The parameters as declared, without their defaults: what tells two overloads apart. Never printed. */
+  declared: string;
+  /** 1-based line of the declaration. */
+  line: number;
   /** The body with `--` runs blanked, position for position: the text a check judges. */
   body: string;
   /** The same stretch of the file as written, for the step that redacts what is printed. */
@@ -594,85 +598,170 @@ export function parseClassifiableColumns(sql: string): ClassifiableColumns {
 const DEFINER_FUNCTION =
   /create\s+(?:or\s+replace\s+)?function\s+(?:(\w+)\.)?(\w+)\s*\(([^)]*)\)[\s\S]*?security\s+definer[\s\S]*?as\s+\$(\w*)\$([\s\S]*?)\$\4\$/gi;
 
-// GitLab #3854: a parameter's leading identifier (or, for an unnamed one, its type name). Only this is ever printed, so
-// no text of a default can reach a finding's id or location.
-const PARAMETER_PART = String.raw`(?:"(?:[^"]|"")*"|[\p{L}_][\p{L}\p{N}_$]*)`;
-const PARAMETER_NAME = new RegExp(`^${PARAMETER_PART}(?:\\.${PARAMETER_PART})*(?:\\[\\])*`, "u");
-const WORD_RUN = /[\p{L}\p{N}_$]+/uy;
-const DOLLAR_TAG = /\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/uy;
+// GitLab #3854: the parameter names go into a finding's id and location, so a default's text must never be read as one.
+// The list is read by PostgreSQL's own token rules. A list that is not read cleanly to its closing bracket names nothing.
+const UNREAD_PARAMETERS = "[…]";
+const SQL_BLANK = /(?:[ \t\n\r\f\v]+|--[^\n\r]*)+/y;
+const SQL_WORD = /[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*/y;
+const SQL_NUMBER = /\.?[0-9][\w.]*/y;
+const SQL_DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/y;
+// A string goes on, under the same escape rule, where only blanks holding a line break (and line comments) part it from
+// the next quote.
+const SQL_STRING_CONTINUES = /[ \t\f\v]*(?:--[^\n\r]*)?[\n\r](?:[ \t\n\r\f\v]|--[^\n\r]*[\n\r])*'/y;
+// The words that can stand right behind a string in an expression, and those that can follow a parameter list. Any other
+// word there means a quote was opened or closed in the wrong place.
+const AFTER_STRING = new Set("and as at between collate day desc else end escape for from hour ilike in is isnull like minute month not notnull operator or overlaps placing second similar then to uescape using when year".split(" "));
+const AFTER_LIST = new Set("as called cost external immutable language leakproof not parallel returns rows security set stable strict support transform volatile window".split(" "));
 
-// Where the quoted text or comment that starts at `i` ends (past its closer), or `i` when none starts there. One that is
-// not closed before `limit` ends at `limit`.
-function endOfQuotedOrComment(sql: string, i: number, limit: number): number {
-  const after = (closer: string, from: number): number => {
-    // Searched up to `limit` only, so many lists that never close do not each read the rest of the file.
-    const at = sql.slice(from, limit).indexOf(closer);
-    return at < 0 ? limit : from + at + closer.length;
-  };
-  const c = sql[i]!;
-  if (sql.startsWith("--", i)) return after("\n", i);
-  if (sql.startsWith("/*", i)) {
-    let depth = 1;
-    let j = i + 2;
-    for (; j < limit && depth > 0; j++) {
-      if (sql.startsWith("/*", j)) { depth++; j++; }
-      else if (sql.startsWith("*/", j)) { depth--; j++; }
-    }
-    return Math.min(j, limit);
-  }
-  if (c === "$") {
-    DOLLAR_TAG.lastIndex = i;
-    const tag = DOLLAR_TAG.exec(sql)?.[0];
-    return tag ? after(tag, i + tag.length) : i;
-  }
-  if (c !== "'" && c !== '"') return i;
-  // A statement written inside a string doubles its quotes: '' with text right behind it opens a value, it is not an empty one.
-  if (/^''[^\s',;:|)\]]/.test(sql.slice(i, i + 3))) return after("''", i + 2);
-  const escapes = c === "'" && /(?:^|[^\p{L}\p{N}_$])[eE]$/u.test(sql.slice(Math.max(0, i - 2), i));
-  for (let j = i + 1; j < limit; j++) {
-    if (escapes && sql[j] === "\\") j++;
-    else if (sql[j] === c && sql[j + 1] === c) j++;
-    else if (sql[j] === c) return j + 1;
-  }
-  return limit;
+type SqlToken = { kind: "word" | "name" | "string" | "number" | "sign"; text: string; end: number };
+
+function matchAt(pattern: RegExp, text: string, at: number): string | undefined {
+  pattern.lastIndex = at;
+  return pattern.exec(text)?.[0];
 }
 
-// The names in the parameter list whose "(" is at `open`, split on the commas that separate parameters: not one inside
-// quotes, dollar quotes, a comment, or nested brackets. Reads nothing past `limit`, where the function's body starts.
-function parseArgNames(sql: string, open: number, limit: number): string[] {
-  const parameters = [""];
-  let depth = 0;
-  for (let i = open + 1; i < limit;) {
-    const c = sql[i]!;
-    WORD_RUN.lastIndex = i;
-    const word = c === "$" ? undefined : WORD_RUN.exec(sql)?.[0];
-    const end = word ? i + word.length : endOfQuotedOrComment(sql, i, limit);
-    if (end > i) {
-      const comment = sql.startsWith("--", i) || sql.startsWith("/*", i);
-      parameters[parameters.length - 1] += comment ? " " : sql.slice(i, end);
-      i = end;
+// Where the string whose opening quote is just before `at` ends, or undefined when it does not.
+function stringEnd(text: string, at: number, escapes: boolean): number | undefined {
+  for (let i = at; i < text.length; i++) {
+    if (escapes && text[i] === "\\") i++;
+    else if (text[i] === "'") {
+      if (text[i + 1] === "'") { i++; continue; }
+      const gap = matchAt(SQL_STRING_CONTINUES, text, i + 1);
+      if (gap === undefined) return i + 1;
+      i += gap.length;
+    }
+  }
+  return undefined;
+}
+
+// Past the blanks and comments at `at`, or undefined when a block comment does not end.
+function skipBlanks(text: string, at: number): number | undefined {
+  for (;;) {
+    at += matchAt(SQL_BLANK, text, at)?.length ?? 0;
+    if (!text.startsWith("/*", at)) return at;
+    let depth = 0;
+    do {
+      if (at >= text.length) return undefined;
+      if (text.startsWith("/*", at)) { depth++; at += 2; }
+      else if (text.startsWith("*/", at)) { depth--; at += 2; }
+      else at++;
+    } while (depth > 0);
+  }
+}
+
+// The token at `at`, or undefined for a character no parameter list holds and for a quote that does not close.
+function sqlTokenAt(text: string, at: number): SqlToken | undefined {
+  const token = (kind: SqlToken["kind"], end: number | undefined): SqlToken | undefined => (end === undefined ? undefined : { kind, text: text.slice(at, end), end });
+  const quotedName = (from: number): number | undefined => {
+    for (let i = from; i < text.length; i++) {
+      if (text[i] !== '"') continue;
+      if (text[i + 1] !== '"') return i + 1;
+      i++;
+    }
+    return undefined;
+  };
+  const word = matchAt(SQL_WORD, text, at);
+  if (word !== undefined) {
+    // A dollar quote run into the word before it is part of that word, and its text is then not quoted.
+    if (/\$\w*\$/.test(word)) return undefined;
+    const end = at + word.length;
+    if (/^u$/i.test(word) && text[end] === "&" && text[end + 1] === '"') return token("name", quotedName(end + 2));
+    if (/^u$/i.test(word) && text[end] === "&" && text[end + 1] === "'") return token("string", stringEnd(text, end + 2, false));
+    if (/^[ebxn]$/i.test(word) && text[end] === "'") return token("string", stringEnd(text, end + 1, /^e$/i.test(word)));
+    return token("word", end);
+  }
+  const number = matchAt(SQL_NUMBER, text, at);
+  if (number !== undefined) return token("number", at + number.length);
+  if (text[at] === "'") return token("string", stringEnd(text, at + 1, false));
+  if (text[at] === '"') return token("name", quotedName(at + 1));
+  const tag = matchAt(SQL_DOLLAR_TAG, text, at);
+  if (tag !== undefined) {
+    const close = text.indexOf(tag, at + tag.length);
+    return token("string", close < 0 ? undefined : close + tag.length);
+  }
+  return /[-()[\],.:+*/<>=~!@#%^&|`?]/.test(text[at] ?? "") ? token("sign", at + 1) : undefined;
+}
+
+// A parameter's leading identifier (or, for an unnamed one, its type name) from the tokens before its default.
+function parameterName(head: readonly SqlToken[]): string | undefined {
+  const isName = (token: SqlToken | undefined): boolean => token?.kind === "word" || token?.kind === "name";
+  if (!isName(head[0])) return undefined;
+  let name = head[0]!.text;
+  let i = 1;
+  for (; head[i]?.text === "." && isName(head[i + 1]); i += 2) name += `.${head[i + 1]!.text}`;
+  while (head[i]?.text === "[") {
+    const bound = head[i + 1]?.kind === "number" ? head[i + 1]!.text : "";
+    name += `[${bound}]`;
+    i += bound ? 3 : 2;
+  }
+  return name;
+}
+
+interface ParameterList { names: string[]; declared: string }
+
+// The list `text` starts inside of, or undefined when any part of it is not read cleanly. Each character is read once.
+function readParameterList(text: string): ParameterList | undefined {
+  const heads: SqlToken[][] = [[]];
+  const open: string[] = [];
+  let inDefault = false;
+  let closed = false;
+  let last: SqlToken | undefined;
+  for (let at = skipBlanks(text, 0); at !== undefined; at = skipBlanks(text, last!.end)) {
+    const token = sqlTokenAt(text, at);
+    if (!token) return undefined;
+    const word = token.kind === "word" ? token.text.toLowerCase() : undefined;
+    if (closed) {
+      if (word === undefined || !AFTER_LIST.has(word)) return undefined;
+      const names = heads.map(parameterName);
+      const declared = heads.map((head) => head.map((t) => (t.kind === "word" ? t.text.toLowerCase() : t.text)).join(" ")).join(", ");
+      return names.every((name) => name !== undefined) ? { names, declared } : undefined;
+    }
+    if (last?.kind === "string" && token.kind !== "sign" && (word === undefined || !AFTER_STRING.has(word))) return undefined;
+    last = token;
+    const sign = token.kind === "sign" ? token.text : undefined;
+    if (sign === ")" && open.length === 0) {
+      closed = true;
+      if (heads.length === 1 && heads[0]!.length === 0 && !inDefault) heads.pop();
       continue;
     }
-    if (c === ")" && depth === 0) break;
-    if (c === "(" || c === "[") depth++;
-    else if (c === ")" || c === "]") depth--;
-    if (c === "," && depth === 0) parameters.push("");
-    else parameters[parameters.length - 1] += c;
-    i++;
+    if (sign === "(" || sign === "[") open.push(sign === "(" ? ")" : "]");
+    else if ((sign === ")" || sign === "]") && open.pop() !== sign) return undefined;
+    if (open.length === 0 && sign === ",") { heads.push([]); inDefault = false; }
+    else if (open.length === 0 && !inDefault && (word === "default" || sign === "=")) inDefault = true;
+    else if (!inDefault) {
+      if (token.kind === "string" || (sign !== undefined && !"()[],.%".includes(sign))) return undefined;
+      heads[heads.length - 1]!.push(token);
+    }
   }
-  return parameters.map((parameter) => PARAMETER_NAME.exec(parameter.trim())?.[0] ?? "").filter(Boolean);
+  return undefined;
+}
+
+// The parameter list `text` starts inside of. A declaration written inside a string has every quote doubled, so a list
+// that does not read as written, and whose quotes all come in pairs, is read once more with the pairs undone.
+function parseParameterList(text: string): ParameterList | undefined {
+  const asWritten = readParameterList(text);
+  if (asWritten || (text.match(/'+/g) ?? []).some((run) => run.length % 2 === 1)) return asWritten;
+  return readParameterList(text.replaceAll("''", "'"));
 }
 
 export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
+  let line = 1;
+  let counted = 0;
   // stripLineComments keeps every position, so a match in its output addresses the file's own text.
   return [...stripLineComments(sql).matchAll(DEFINER_FUNCTION)].map((m) => {
     const body = m[5]!;
     const bodyEnd = m.index + m[0].length - `$${m[4]!}$`.length;
     const bodyStart = bodyEnd - body.length;
+    const at = m.index + m[0].search(/function/i);
+    line += sql.slice(counted, at).split("\n").length - 1;
+    counted = at;
+    const list = parseParameterList(sql.slice(m.index + m[0].indexOf("(") + 1, bodyStart));
     return {
       schema: m[1] ?? "public",
       name: m[2]!,
-      argNames: parseArgNames(sql, m.index + m[0].indexOf("("), bodyStart),
+      argNames: list?.names ?? [UNREAD_PARAMETERS],
+      declared: list?.declared ?? `not read, at ${at}`,
+      line,
       body,
       source: sql.slice(bodyStart, bodyEnd),
     };

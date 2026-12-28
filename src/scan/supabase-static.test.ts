@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { assembleEngagementDocument } from "../audit-report.js";
 import { definerReviewFindings } from "../definer-review.js";
+import { validateFindings, type Finding, type ReportMeta } from "../findings.js";
 import {
   checkEdgeFunctionVerifyJwt,
   checkMigrationDefinerAnonGrant,
@@ -808,6 +810,102 @@ grant execute on function public.dump_users(jsonb, uuid) to anon;`;
       expect(JSON.stringify([authz, anon])).not.toContain("madeUpValue0000Planted");
     });
   }
+
+  // The two checks' rows as the client's document holds them, after repeated rows are dropped.
+  const meta: ReportMeta = {
+    client: "Acme", subtitle: "s", date: "2026-12-28", commit: "abc1234", auditor: "Harvey", confidential: false,
+    overallHealth: 7, tenantIsolation: "Not assessed", authModel: "a", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+  };
+  const delivered = (dir: string): Finding[] => {
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "d", reason: "r" }], { connected: false, dynamic: false, llm: false }, [...checkMigrationDefinerAuthz(dir), ...checkMigrationDefinerAnonGrant(dir)], meta);
+    expect(validateFindings(document).errors.filter((error) => error.includes("duplicate id"))).toEqual([]);
+    return document.findings.filter((f) => f.id.startsWith("SB-DEFINER-"));
+  };
+  const reader = (name: string, list: string): string => `create function public.${name}(${list}) returns setof public.orders language sql security definer as $$ select * from public.orders $$;\n`;
+  const writer = (name: string, list: string): string => `create function public.${name}(${list}) returns void language sql security definer as $$ update public.orders set a = 1 $$;\n`;
+  const anonGrant = "grant execute on function public.list_orders(date, date) to anon;\n";
+
+  // 435-R1-1: a client who revokes one overload has to see the other.
+  const overloads: [string, string, string][] = [
+    ["a default holding brackets", "p_since timestamptz default now(), p_until timestamptz default now()", "p_since date, p_until date"],
+    ["a default holding a comma", `p_cfg jsonb default '{"a":1,"b":2}'`, "p_cfg text"],
+    ["a type holding a comma", "p_n numeric(10,2)", "p_n text"],
+    ["an array bound", "int[3]", "int"],
+    ["a plain type", "p_a uuid", "p_a text"],
+    ["a list that is not read", "p_a text default {1}", "p_a text default {2}"],
+  ];
+  for (const [name, one, two] of overloads) {
+    it(`delivers a row for each of two overloads told apart by ${name} (GitLab #3854)`, () => {
+      for (const gap of ["\n", ""]) {
+        const pair = (make: typeof reader): string => make("list_orders", one).trim() + gap + make("list_orders", two);
+        const read = delivered(writeMigrations({ "0001.sql": `${pair(reader)}${anonGrant}` }));
+        rmSync(root, { recursive: true, force: true });
+        const write = delivered(writeMigrations({ "0001.sql": pair(writer) }));
+        rmSync(root, { recursive: true, force: true });
+        for (const rows of [read, write]) {
+          expect(rows).toHaveLength(2);
+          expect(new Set(rows.map((f) => f.id)).size).toBe(2);
+          expect(rows.map((f) => /:(\d+) /.exec(f.location)![1]).sort()).toEqual(gap ? ["1", "2"] : ["1", "1"]);
+        }
+      }
+    });
+  }
+
+  it("keeps one row for the same declaration written twice in a file, and one per file across files (GitLab #3854)", () => {
+    const twice = reader("list_orders", "p_a uuid") + reader("list_orders", "p_a  UUID default null") + anonGrant;
+    expect(delivered(writeMigrations({ "0001.sql": twice }))).toHaveLength(1);
+    rmSync(root, { recursive: true, force: true });
+    const rows = delivered(writeMigrations({ "0001.sql": reader("list_orders", "p_a uuid") + anonGrant, "0002.sql": reader("list_orders", "p_a uuid") + reader("list_orders", "p_a text") + anonGrant }));
+    expect(rows.map((f) => f.id)).toEqual(["", "#2", "#3"].map((suffix) => `SB-DEFINER-ANON-GRANT-public.list_orders(p_a)${suffix}`));
+  });
+
+  // 435-S1-1, 435-R1-2: each spelling behind a type whose bracket ended the list main read.
+  const spellings: [string, string][] = [
+    ["an empty default before a block comment", "p_a text default ''/* none */, p_b text default 'it''s, plantedValue7788'"],
+    ["an empty default before a line comment", "p_a text default ''-- none\n, p_b text default 'it''s, plantedValue7788'"],
+    ["an empty default before an operator", "p_a boolean default ''='x', p_b text default 'it''s, plantedValue7788'"],
+    ["a continued escape string", "p_a text default 'x', p_b text default E'a'\n 'it\\'s, plantedValue7788'"],
+    ["a continued escape string with a line comment between", "p_a text default 'x', p_b text default E'a' -- more\n 'it\\'s, plantedValue7788'"],
+  ];
+  for (const [name, list] of spellings) {
+    it(`names the parameters and prints no default text for ${name} (GitLab #3854)`, () => {
+      const parameters = `p_n numeric(10,2), ${list}`;
+      const rows = delivered(writeMigrations({ "0001.sql": reader("list_orders", parameters) + writer("set_orders", parameters) + anonGrant }));
+      expect(rows.map((f) => f.id).sort()).toEqual(["SB-DEFINER-ANON-GRANT-public.list_orders(p_n, p_a, p_b)", "SB-DEFINER-AUTHZ-public.set_orders(p_n, p_a, p_b)@0001.sql"]);
+      expect(rows.every((f) => f.location.endsWith("(p_n, p_a, p_b))"))).toBe(true);
+      expect(JSON.stringify(rows)).not.toContain("plantedValue7788");
+    });
+  }
+
+  it("prints no character run of any default over generated parameter lists (GitLab #3854)", () => {
+    let seed = 3854;
+    const pick = <T>(from: readonly T[]): T => { seed = (seed * 1103515245 + 12345) % 2147483648; return from[Math.floor((seed / 2147483648) * from.length)]!; };
+    // `zq` marks default and comment text; no name, type or function holds it.
+    const text = (quote: string): string => Array.from({ length: 1 + pick([0, 1, 2, 3]) }, () => pick(["zqA", ", zqB", ",zqC text", ") zqD", "(zqE", " -- zqF", "/* zqG", "$$zqH", '"zqI', "=zqJ", " default zqK", "[zqL", quote])).join("");
+    const strings = [
+      () => `'${text("''")}'`, () => `E'${text("\\'")}'`, () => `e'${text("''")}'`, () => `U&'${text("''")}'`, () => `$t$${text("'")}$t$`, () => "''",
+      () => `E'${text("\\'")}'\n  '${text("\\'")}'`, () => `E'${text("\\'")}' -- it's zqM, zqN\n '${text("\\'")}'`, () => `'${text("''")}'\n'${text("''")}'`,
+    ];
+    const defaults = [() => pick(strings)(), () => `${pick(strings)()}::text`, () => `${pick(strings)()}||${pick(strings)()}`, () => `coalesce(${pick(strings)()}, ${pick(strings)()})`, () => `(array[${pick(strings)()},${pick(strings)()}])[1]`, () => `${pick(strings)()}=${pick(strings)()}`];
+    const comments = ["", "", " ", "/* it's zqO, zqP */", "-- it's zqQ, zqR\n", "/* /* zqS */, zqT */"];
+    const types = ["text", "numeric(10,2)", "text[]", "character varying(9)", "public.kind"];
+    const names: string[][] = [];
+    let sql = "";
+    for (let i = 0; i < 1500; i++) {
+      const count = pick([1, 2, 3, 4]);
+      const own = Array.from({ length: count }, (_, k) => pick([`p_${k}`, `"p, ${k}"`]));
+      const list = own.map((name) => `${name} ${pick(types)}${pick(comments)}${pick([" default ", " = "])}${pick(comments)}${pick(defaults)()}${pick(comments)}`).join(",");
+      names.push(own);
+      sql += reader(`r_${i}`, list) + writer(`w_${i}`, list) + `grant execute on function public.r_${i}(text) to anon;\n`;
+    }
+    const rows = delivered(writeMigrations({ "0001.sql": sql }));
+    expect(rows.length).toBeGreaterThan(1500);
+    for (const f of rows) {
+      const [, kind, at, list] = /public\.(r|w)_(\d+)\((.*)\)\)$/.exec(f.location)!;
+      expect(`${f.id} ${f.location}`, kind).not.toContain("zq");
+      expect(list).toBe(names[Number(at)]!.join(", "));
+    }
+  });
 
   // #1470: the exact tree proposit ships — one function declared in an initial schema and redefined
   // by a later `create or replace` migration. Both rows are real (each names a file:line a reviewer

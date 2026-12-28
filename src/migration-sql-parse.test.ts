@@ -285,8 +285,29 @@ describe("parseDefinerFunctions", () => {
     // Inside a statement written as a string, the quotes are doubled.
     ["p_a text default ''x,y'', p_b uuid", ["p_a", "p_b"]],
     ["", []],
-    // A list that never closes names what came before the unread part and nothing of the rest.
-    ["p_a text, p_b text default 'x,y), p_c uuid", ["p_a", "p_b"]],
+    // An empty default with a comment or an operator directly behind it (435-R1-2, 435-S1-1).
+    ["p_note text default ''/* none */, p_owner uuid default null", ["p_note", "p_owner"]],
+    ["p_note text default ''-- none\n, p_owner uuid default null", ["p_note", "p_owner"]],
+    ["p_a boolean default ''='x', p_b text default 'it''s, y'", ["p_a", "p_b"]],
+    ["p_a text default ''||'x', p_b text default 'it''s, y'", ["p_a", "p_b"]],
+    ["p_a text default ''::text, p_b text default 'it''s, y'", ["p_a", "p_b"]],
+    // A string continued on the next line keeps its escape rule, a line comment between the parts or not.
+    ["p_a text default E'x'\n  'it\\'s, y', p_b uuid", ["p_a", "p_b"]],
+    ["p_a text default E'x' -- more\n  -- and more\n  'it\\'s, y', p_b uuid", ["p_a", "p_b"]],
+    ["p_a text default 'x'\n  'y\\', p_b uuid", ["p_a", "p_b"]],
+    ["p_a text default U&'\\0061, y' uescape '!', U&\"p, b\" uuid", ["p_a", 'U&"p, b"']],
+    ["p_a text default'x, y', p_b bytea default x'00'", ["p_a", "p_b"]],
+    ["p_a interval default interval '1, y' day, p_b uuid", ["p_a", "p_b"]],
+    ["int[3], int, numeric(10,2)", ["int[3]", "int", "numeric"]],
+    // A list that is not read cleanly to its closing bracket names nothing.
+    ["p_a text, p_b text default 'x,y), p_c uuid", ["[…]"]],
+    ["p_a text default 'x' y, z text", ["[…]"]],
+    ["p_a text default {x, y}, p_b uuid", ["[…]"]],
+    ["p_a text default (x, y], p_b uuid", ["[…]"]],
+    ["p_a 'x, y' text, p_b uuid", ["[…]"]],
+    ["p_a text, , p_b uuid", ["[…]"]],
+    ["p_a text default$q$x, y$q$", ["[…]"]],
+    ["p$a text, p_b uuid", ["p$a", "p_b"]],
   ];
   for (const [list, names] of lists) {
     it(`names the parameters of (${list.replace(/\s+/g, " ")})`, () => {
@@ -307,7 +328,7 @@ describe("parseDefinerFunctions", () => {
     let fns: ReturnType<typeof parseDefinerFunctions>;
     try { fns = parseDefinerFunctions(sql); } finally { String.prototype.indexOf = search; }
     expect(fns).toHaveLength(400);
-    expect(fns.every((fn) => fn.argNames.join() === "p")).toBe(true);
+    expect(fns.every((fn) => fn.argNames.join() === "[…]")).toBe(true);
     expect(searched).toBeLessThan(2 * sql.length);
   });
 
@@ -319,8 +340,9 @@ describe("parseDefinerFunctions", () => {
       const fns = parseDefinerFunctions(sql);
       expect(fns.map((fn) => fn.name)).toEqual(order);
       const byName = Object.fromEntries(fns.map((fn) => [fn.name, fn]));
-      expect(byName.a).toMatchObject({ argNames: ["p_a"], body: " select 1;       \n", source: " select 1; -- one\n" });
-      expect(byName.b).toMatchObject({ argNames: ["p_b", "p_c"], body: " select 2;       \n", source: " select 2; -- two\n" });
+      expect(fns.map((fn) => fn.line)).toEqual([1, 3]);
+      expect(byName.a).toMatchObject({ argNames: ["p_a"], declared: "p_a text", body: " select 1;       \n", source: " select 1; -- one\n" });
+      expect(byName.b).toMatchObject({ argNames: ["p_b", "p_c"], declared: "p_b text, p_c uuid", body: " select 2;       \n", source: " select 2; -- two\n" });
     }
   });
 });
