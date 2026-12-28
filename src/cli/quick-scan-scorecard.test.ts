@@ -6,6 +6,7 @@ import type { CoverageClass, Finding } from "../findings.js";
 import { buildHealthScorecard, type HealthDimension } from "../health-scorecard.js";
 import { buildQuickScanReport, selectScorecardM5Rows } from "../quick-scan.js";
 import { egressSentences, egressSnapshot } from "../scan/egress.js";
+import { parseGitleaksFindings, parseUntestedTruffleHogFindings } from "../scan/secrets.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
 import { render, renderScorecard } from "./quick-scan.js";
@@ -373,5 +374,42 @@ describe("quick-scan free report: what it counts and says it sent out", () => {
     expect(text).toContain("The scan ran on this machine and your source files were not uploaded. What this run sent out (requests that failed are counted too):");
     expect(dataSent).toHaveLength(3);
     for (const sentence of dataSent) expect(text).toContain(sentence);
+  });
+});
+
+// GitLab#3470: a second tool's row for a credential the report lists as found, not tested was not left out of it.
+describe("a gitleaks row on the line of a listed untested match", () => {
+  // Assembled from parts so no credential-shaped literal is committed.
+  const key = ["sk", "live", "x".repeat(24)].join("_");
+  const listed = (file: string, line: number, raw: string): Finding[] => parseUntestedTruffleHogFindings(
+    [{ DetectorName: "Stripe", Raw: raw, SourceMetadata: { Data: { Filesystem: { file, line } } } }], "source", undefined, undefined, undefined, "none");
+  const gitleaks = (...at: [file: string, line: number][]): Finding[] => parseGitleaksFindings(
+    at.map(([File, StartLine]) => ({ RuleID: "generic-api-key", File, StartLine, Match: "key = ...", Secret: "another-value" })), "source");
+  const sentence = "lower-confidence signal";
+
+  it.each([["a key-prefixed match", key], ["an unconfirmed match, itself review tier", "plain-value"]])("is not counted as left out: %s", (_name, raw) => {
+    const rows = [...listed("src/pay.ts", 1, raw), ...gitleaks(["src/pay.ts", 1])];
+    expect(rows.map((f) => [f.location, f.precisionTier])).toContainEqual(["[source] src/pay.ts:1", "review"]);
+    const before = structuredClone(rows);
+    for (const order of [rows, [...rows].reverse()]) {
+      const report = buildQuickScanReport(order);
+      expect(report.reviewTierExcluded).toBe(0);
+      const text = render(report);
+      expect(text).toContain("Credential found, not tested: Stripe");
+      expect(text).not.toContain(sentence);
+    }
+    expect(rows).toEqual(before); // the raw rows, which --findings-out writes, are untouched
+  });
+
+  it("still counts a row on another line or in another file, and a non-gitleaks row on that line", () => {
+    const other: Finding = { ...gitleaks(["src/pay.ts", 1])[0]!, id: "AUTH-1", category: "Leftover auth" };
+    const report = buildQuickScanReport([...listed("src/pay.ts", 1, key), ...gitleaks(["src/pay.ts", 1], ["src/pay.ts", 2], ["src/other.ts", 1]), other]);
+    expect(report.reviewTierExcluded).toBe(3);
+    expect(render(report)).toContain("(3 lower-confidence signals were found and deliberately left out of your grade");
+  });
+
+  // The limit of matching by file and line: neither row carries the value, so a second credential there cannot be told apart.
+  it("does not count a different value on the same line either", () => {
+    expect(buildQuickScanReport([...listed("src/pay.ts", 1, key), ...gitleaks(["src/pay.ts", 1], ["src/pay.ts", 1])]).reviewTierExcluded).toBe(0);
   });
 });
