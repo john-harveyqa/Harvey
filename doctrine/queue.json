@@ -6088,5 +6088,37 @@
     "approvedAt": "2026-12-28",
     "appliedAt": "2026-12-28",
     "appliedHash": "83745b0ede209008f8f086cc3ae4fbb47ac162e6be98150d64e897d8abaabe21"
+  },
+  {
+    "id": "DD-0384",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- **Reader report.** The supervisor's check is not run in a cloud session and is owed from the shared Mac. Its download of GitHub's copy of main's manifest is refused here (MEASURED 2026-12-28: the download host is not on the cloud environment's allowed list), and GitLab's copy has not been published since 2026-12-14 (GitLab #3877). Say in the handoff that it is owed.",
+    "recommended": "- **Reader report.** Run the check in the cloud session with `HARVEY_GITHUB_REPOSITORY=john-harveyqa/Harvey`, `GH_TOKEN=proxy-injected` and `NODE_USE_ENV_PROXY=1`. The artifact download is refused there, so the check reads the copy main's push run printed in its job log and accepts it only when its SHA-256 equals the digest GitHub records (MEASURED 2026-12-29, run 52425260181; GitLab #3877). Exit 0 counts as checked. Exit 2 means it was not run: wait for main's push run to finish and try again, and if it still refuses, say which message it printed and owe the check from the shared Mac. When it prints MAIN IS RED, name every UNTRACED test file in the report before merging.",
+    "claim": "A cloud session can run the reader-report check itself through the job-log copy of main's manifest",
+    "provenance": "MEASURED 2026-12-29 by the supervisor's cloud session (run 52425260181; again for GitHub PRs 442 and 478); GitLab #3877 step c",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-29",
+    "status": "applied",
+    "approvedWording": "- **Reader report.** Run the check in the cloud session with `HARVEY_GITHUB_REPOSITORY=john-harveyqa/Harvey`, `GH_TOKEN=proxy-injected` and `NODE_USE_ENV_PROXY=1`. The artifact download is refused there, so the check reads the copy main's push run printed in its job log and accepts it only when its SHA-256 equals the digest GitHub records (MEASURED 2026-12-29, run 52425260181; GitLab #3877). Exit 0 counts as checked. Exit 2 means it was not run: wait for main's push run to finish and try again, and if it still refuses, say which message it printed and owe the check from the shared Mac. When it prints MAIN IS RED, name every UNTRACED test file in the report before merging.",
+    "approvedBy": "Marcus",
+    "approvedAt": "2026-12-29",
+    "appliedAt": "2026-12-29",
+    "appliedHash": "fcfbadd266a14e077994da2c7178aa65fa1b97595ed3a574d93a6c190657671f"
+  },
+  {
+    "id": "DD-0385",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "- **Timing.** Keep any single blocking test window well under the 60 s process-ack timeout, and anchor timing tests to the child's first byte, not spawn.",
+    "recommended": "- **Timing.** Keep any single blocking test window well under the 60 s process-ack timeout, and anchor timing tests to the child's first byte, not spawn. A row that asserts something a child does before a deadline holds that timer with `holdDeadline` (`src/cli/held-deadline-test-support.ts`) until the child is ready, and starts the child late with `lateStart`.",
+    "claim": "Rows that time a child against a deadline use the holdDeadline helper",
+    "provenance": "GitHub PR 478 (GitLab #3930), merged 2026-12-29; helper re-verified by the acceptance verifier",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-29",
+    "status": "applied",
+    "approvedWording": "- **Timing.** Keep any single blocking test window well under the 60 s process-ack timeout, and anchor timing tests to the child's first byte, not spawn. A row that asserts something a child does before a deadline holds that timer with `holdDeadline` (`src/cli/held-deadline-test-support.ts`) until the child is ready, and starts the child late with `lateStart`.",
+    "approvedBy": "Marcus",
+    "approvedAt": "2026-12-29",
+    "appliedAt": "2026-12-29",
+    "appliedHash": "1998e1c66fa8f962f949e3441961c13bfd27a811e462497eaf6f12e0775c5ded"
   }
 ]
