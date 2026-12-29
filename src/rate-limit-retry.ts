@@ -248,10 +248,10 @@ export interface GlabResult {
 export const PACE_SECONDS = 1;
 
 /**
- * How long a `glab api` or `gh api` read is waited for before its child is killed with SIGKILL, which a child that
- * ignores SIGTERM cannot refuse (GitLab #3906). Long enough for a slow but live host: MEASURED 2026-12-29 a read took
- * 0.5 to 0.8 s and a page of 100 GitLab issues 1.6 s. MEASURED 2026-12-28: glab 1.122.0 waited 187 s on a server that
- * accepted and never answered, until it was killed.
+ * How long a `glab api` or `gh api` read is waited for before its child is killed with SIGKILL, since a stuck glab has
+ * outlived SIGTERM (GitLab #3906). Long enough for a slow but live host: MEASURED 2026-12-29 a read took 0.5 to 0.8 s
+ * and a page of 100 GitLab issues 1.6 s. MEASURED 2026-12-28: glab 1.122.0 waited 187 s on a server that accepted and
+ * never answered, until it was killed.
  */
 export const HOST_ANSWER_TIMEOUT_SECONDS = 120;
 

@@ -481,10 +481,10 @@ describe("a glab that never answers (GitLab #3906)", () => {
   it("ends the priority-census CLI, which exits 1 naming the path and the deadline", () => {
     const stub = deafStub("glab");
     const root = resolve(import.meta.dirname, "..");
-    const got = spawnSync(join(root, "tools", "harvey-tsx"), ["src/cli/priority-census.ts", "--glab-deadline", "2"], { cwd: root, encoding: "utf8", timeout: 45_000, killSignal: "SIGKILL", env: { ...process.env, PATH: `${stub.dir}${delimiter}${process.env.PATH}` } });
+    const got = spawnSync(join(root, "tools", "harvey-tsx"), ["src/cli/priority-census.ts", "--glab-deadline", "2"], { cwd: root, encoding: "utf8", timeout: 25_000, killSignal: "SIGKILL", env: { ...process.env, PATH: `${stub.dir}${delimiter}${process.env.PATH}` } });
     expect(got.stderr).toContain("priority-census: could not read GitLab or GitHub, so nothing is reported: GitLab could not be read: 2 times glab gave no answer within 2 s and was killed; projects/:id/issues?state=opened&per_page=100&page=1 and everything after it was not fetched");
     expect({ status: got.status, stdout: got.stdout, calls: stub.calls().length, survived: stub.survived() }).toEqual({ status: 1, stdout: "", calls: 2, survived: false });
-  }, 60_000);
+  });
 });
 
 describe("a gh read that never answers (GitLab #3906)", () => {
@@ -500,7 +500,7 @@ describe("a gh read that never answers (GitLab #3906)", () => {
     expect(() => createGhApi(stub.bin, 1).graphql("threads", {})).toThrow("no answer to gh api graphql (threads) within 1 s");
     expect(() => ghRest(stub.bin, 1)("GET", "repos/o/n/pulls/7")).toThrow("no answer to gh api repos/o/n/pulls/7 within 1 s");
     expect({ calls: stub.calls().length, survived: stub.survived() }).toEqual({ calls: 4, survived: false });
-  }, 30_000);
+  });
 
   it("leaves a write without a deadline", () => {
     const dir = mkdtempSync(join(scratch, "slow-"));
@@ -511,5 +511,5 @@ describe("a gh read that never answers (GitLab #3906)", () => {
     createGhApi(bin, 1).graphql("resolve", { thread: "T" });
     ghRest(bin, 1)("POST", "repos/o/n/pulls/7/comments", { body: "b" });
     expect(readFileSync(join(dir, "done"), "utf8")).toBe(".\n.\n.\n");
-  }, 30_000);
+  });
 });

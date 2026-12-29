@@ -519,7 +519,7 @@ describe("local-yield as launched (GitLab #2375)", () => {
       expect(await glabOnce("projects/1/jobs", true, 1000)).toEqual({ error: "glab api projects/1/jobs did not answer within 1s" });
     } finally { vi.unstubAllEnvs(); }
     expect(existsSync(join(bin, "survived"))).toBe(false);
-  }, 30_000);
+  });
 
   it("passes the command's exit status through", () => {
     const result = launch(["--", process.execPath, "-e", "process.exit(3)"], {});
