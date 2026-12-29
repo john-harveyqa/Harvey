@@ -691,6 +691,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
         ["CI_JOB_TOKEN", ["fetch"], { ...none, CI_JOB_TOKEN: value }],
         ["GITLAB_TOKEN", ["publish"], { ...none, GITLAB_TOKEN: value, CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main" }],
         ["GH_TOKEN", ["readers", "data.txt"], { GH_TOKEN: value }],
+        ["GH_TOKEN", ["fetch"], { GH_TOKEN: "made-up-\u00e9", HARVEY_GITLAB_PROJECT_ID: undefined }],
       ];
       for (const [name, args, env] of rows) {
         if (args[0] === "fetch") rmSync(d.manifest, { force: true });
@@ -698,7 +699,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
         const run = await outside(main, d.staged, args, env, d.root, d.manifest);
         const output = run.stdout + run.stderr;
         expect(output, `${args[0]} ${name}`).not.toMatch(/made-up/);
-        expect(output, `${args[0]} ${name}`).toContain(`${name} holds whitespace or a control character; set it to the token alone`);
+        expect(output, `${args[0]} ${name}`).toContain(`${name} holds whitespace or a control character, or another character outside printable ASCII; set it to the token alone`);
         expect(run.requests, `${args[0]} ${name}`).toEqual([]);
       }
     });

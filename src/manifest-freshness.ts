@@ -25,9 +25,10 @@ export type Freshness = { refusal: string; unjudged?: true } | { red: RedMain | 
 /**
  * GitLab#3881: fetch quotes a header value it rejects in its error, so a credential like this never reaches a
  * header. Every authorization header built from the environment for a manifest read goes through here first.
+ * Only printable ASCII passes (GitLab#2736).
  */
 export function credentialRefusal(name: string, value: string): string | null {
-  return /[\s\p{Cc}]/u.test(value) ? `${name} holds whitespace or a control character; set it to the token alone` : null;
+  return /[^\x21-\x7e]/.test(value) ? `${name} holds whitespace or a control character, or another character outside printable ASCII; set it to the token alone` : null;
 }
 
 /** What a red main means for a manifest answered from anyway (GitLab#3880). */

@@ -30,8 +30,8 @@ import "./sync-stdio.js";
 // or are FULL. A copy on disk whose age was not read (no GitHub credential) is used and said to be unjudged;
 // a fetched one in that state is refused. While main's newer runs failed without publishing, the last published
 // manifest is used and the output says main is red. Where the artifact download is refused, the copy the run
-// printed in its job log is read (src/manifest-log.ts). GitLab#3881: a credential holding whitespace or a
-// control character is refused by name before any header is built.
+// printed in its job log is read (src/manifest-log.ts). GitLab#3881: a credential holding anything but printable
+// ASCII is refused by name before any header is built.
 //
 // On GitHub (GitLab #2722) a push or manual run of the default branch stages the gzipped manifest and the
 // workflow uploads it as artifact test-deps-manifest.json.gz of that run (.github/workflows/ci.yml): the
