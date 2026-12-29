@@ -27,8 +27,10 @@ import { join } from "node:path";
 import { readNamesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
-import type { AdmittedFiles } from "./mechanical-context.js";
+import type { AdmittedFiles, MechanicalScanContext } from "./mechanical-context.js";
+import { redactedPath } from "./evidence-label.js";
 import { CI_PIPELINE_CATEGORY } from "./semgrep.js";
+import { encodedTargetPath } from "./target-path-identity.js";
 
 const WORKFLOW_FILE = /\.ya?ml$/i;
 // `permissions: write-all` at any indentation — top-level (whole workflow) or under a job.
@@ -40,18 +42,24 @@ const ANY_PERMISSIONS = /^\s*permissions:/;
 const JOBS_KEY = /^jobs:/m;
 
 const WORKFLOW_PATH = /^\.github\/workflows\/([^/]+)$/;
+const NESTED_WORKFLOW_PATH = /^\.github\/workflows\/.+\/[^/]+\.ya?ml$/i;
+const SHOWN = 10;
+
+const isWorkflowPath = (path: string): boolean => WORKFLOW_FILE.test(WORKFLOW_PATH.exec(path)?.[1] ?? "");
+
+/**
+ * The workflow files the check below opens. The producer's examined-unit receipt selects through this too, so the
+ * number a client reads is the number of files read (GitLab #3520).
+ */
+export function admittedWorkflowPaths(context: AdmittedFiles): string[] {
+  return context.paths.filter((path) => isWorkflowPath(path) && context.admittedFileSize(path) !== undefined).sort();
+}
 
 // GitLab #2116: in a mechanical scan the workflows come from the scan context's admitted files, so a
 // workflow whose name the target-path identity contract refuses (and M1-PATH-00 discloses as not
 // assessed) is never opened. A directory is listed only for a direct caller with no scan context.
 function workflowFiles(target: string | AdmittedFiles): string[] {
-  if (typeof target !== "string") {
-    return target.paths
-      .filter((path) => target.admittedFileSize(path) !== undefined)
-      .flatMap((path) => WORKFLOW_PATH.exec(path)?.[1] ?? [])
-      .filter((f) => WORKFLOW_FILE.test(f))
-      .sort();
-  }
+  if (typeof target !== "string") return admittedWorkflowPaths(target).map((path) => path.slice(".github/workflows/".length));
   const wf = join(target, ".github", "workflows");
   if (!existsSync(wf)) return [];
   return readNamesSafe(wf).filter((f) => WORKFLOW_FILE.test(f)).sort();
@@ -109,6 +117,67 @@ export function checkWorkflowPermissions(target: string | AdmittedFiles): Findin
         precisionTier: "review",
       }),
     );
+  }
+  return findings;
+}
+
+type WorkflowInventory = AdmittedFiles & Pick<MechanicalScanContext, "unadmittedPaths" | "unreadablePaths" | "unassessedAliases" | "wideDirectories">;
+
+const printed = (path: string): string => redactedPath(encodedTargetPath(path));
+const listed = (entries: readonly string[]): string =>
+  `${entries.slice(0, SHOWN).join("; ")}${entries.length > SHOWN ? `; and ${entries.length - SHOWN} more` : ""}`;
+
+/**
+ * GitLab #3520: the workflow files the scan found and checkWorkflowPermissions did not open, on M11's own rows. The
+ * M1 path, link, unreadable and wide-directory rows name them too, and none of those rows moves M11's status.
+ */
+export function checkUnreadWorkflows(context: WorkflowInventory): Finding[] {
+  // The entry itself, or the folder that holds the workflows: either way a workflow file may be there unread.
+  const concerns = (path: string): boolean => {
+    const entry = path.replace(/\/$/, "");
+    return entry === ".github" || entry === ".github/workflows" || isWorkflowPath(entry);
+  };
+  // Each line is printed as it is collected, and no raw path is kept: the source-text check (GitLab #1959) follows a
+  // collection's receiver through `.map`, so a path masked inside one would still read as quoted.
+  const unread: string[] = [];
+  const name = (paths: readonly string[], why: string): void => {
+    for (const path of paths) if (concerns(path)) unread.push(`${printed(path)} (${why})`);
+  };
+  name(context.unadmittedPaths, "its name is outside the path identity contract");
+  name(context.unreadablePaths, "the audit was not permitted to read it");
+  name(context.unassessedAliases.map((alias) => alias.path), "a link or special file the scan does not follow or open");
+  name(context.wideDirectories.map((directory) => directory.path), "a directory wider than the per-directory bound");
+  unread.sort();
+  const nested: string[] = [];
+  for (const path of context.paths) if (NESTED_WORKFLOW_PATH.test(path) && context.admittedFileSize(path) !== undefined) nested.push(printed(path));
+  nested.sort();
+  const row = { severity: "Info", category: CI_PIPELINE_CATEGORY, location: ".github/workflows", status: "Open", value: 1, ease: 4, safety: 5, mechanical: true } as const;
+  const findings: Finding[] = [];
+  if (unread.length > 0) {
+    findings.push({
+      ...row,
+      id: "M11-WORKFLOW-UNREAD-00",
+      confidence: "N/A",
+      title: `${unread.length} workflow ${unread.length === 1 ? "path" : "paths"} under .github/workflows found and NOT read`,
+      taxonomy: "Coverage — workflow file not read",
+      coverageClass: "core-not-run",
+      evidence: `The scan found these and did not read them: ${listed(unread)}. They are not in the count of workflow files read.`,
+      impact: "Any token permission these workflows grant or leave to the repository default was not checked, so an absence of findings for them is not assessed, not clean.",
+      fix: "Make each one a readable regular file with a printable name inside the repository, then rerun the audit; or review it by hand.",
+    });
+  }
+  if (nested.length > 0) {
+    findings.push({
+      ...row,
+      id: "M11-WORKFLOW-NESTED-00",
+      confidence: "N/A",
+      title: `${nested.length} YAML ${nested.length === 1 ? "file" : "files"} in a subfolder of .github/workflows left out of the workflow files read`,
+      taxonomy: "Coverage — YAML in a workflow subfolder not read as a workflow",
+      coverageClass: "method-limit",
+      evidence: `GitHub Actions runs workflows only from files directly inside .github/workflows, so the token-permission check does not read these and the count of workflow files read leaves them out: ${listed(nested)}.`,
+      impact: "GitHub starts no workflow from these files. One that was meant to run as a workflow does not; if it is moved up a level it starts to run with permissions this check has not looked at.",
+      fix: "Move a workflow that should run directly into .github/workflows, or move other YAML out of that folder, then rerun the audit.",
+    });
   }
   return findings;
 }
