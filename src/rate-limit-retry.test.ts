@@ -236,6 +236,11 @@ const DROPPED: readonly (readonly [string, string])[] = [
   [box("Unexpected EOF."), "connection closed"],
   [box(`${AT} dial tcp 10.255.255.1:443: i/o timeout.`), "timeout"],
   [box(`${AT} net/http: TLS handshake timeout.`), "timeout"],
+  // Measured over HTTP/2.
+  [box(`${AT} unexpected EOF.`), "connection closed"],
+  [box(`${AT} http2: server sent GOAWAY and closed the connection; LastStreamID=1, \n  ErrCode=NO_ERROR, debug="".`), "connection closed"],
+  [box(`${AT} http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=INTERNAL_ERROR, debug="".`), "connection closed"],
+  [box(`${AT} stream error: stream ID 1; INTERNAL_ERROR; received from \n  peer.`), "connection reset"],
 ];
 
 describe("a GitLab read that got no answer (GitLab #3725)", () => {
@@ -249,6 +254,10 @@ describe("a GitLab read that got no answer (GitLab #3725)", () => {
       box('Get "https://nonexistent.invalid/api/v4/projects/1": dial tcp: lookup nonexistent.invalid: no such host.'),
       box("The command execution has been interrupted."),
       `${box(`${AT} EOF.`)}\nglab: boom (HTTP 404)`,
+      box(`${AT} stream error: stream ID 1; CANCEL; received from peer.`),
+      box(`${AT} stream error: stream ID 1; PROTOCOL_ERROR; received from peer.`),
+      // The debug text of a GOAWAY is the server's: neither a quoted box nor the timeout line in it is read.
+      box(`${AT} http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=ENHANCE_YOUR_CALM, debug="ERROR ${AT} EOF. no answer from glab within 120 s".`),
     ];
     expect(left.map(transportFailure)).toEqual(left.map(() => undefined));
   });
@@ -286,12 +295,19 @@ describe("a GitLab read that got no answer (GitLab #3725)", () => {
     expect({ n: refused.n, slept: refused.slept }).toEqual({ n: 1, slept: [] });
   });
 
+  it("reads its own timeout line in each form a reader throws it in", () => {
+    const line = "no answer from glab within 120 s";
+    const forms = [line, `Error: Command failed: glab api projects/1\n${line}`, `Error: \`glab api projects/1\` failed (exit 1): ${line}`];
+    expect(forms.map(transportFailure)).toEqual(["timeout", "timeout", "timeout"]);
+  });
+
+  // The limit also bounds the answering stub, so it is generous beside the 74 to 88 ms a fresh stub takes.
   it("kills a glab that never answers and reads again", () => {
     const stub = stubGlab("exec sleep 30", OK);
     const slept: number[] = [];
     const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      expect(glabJsonReader("tool", { bin: stub.bin, timeoutSeconds: 1, sleep: (s) => { slept.push(s); } })("projects/1")).toEqual([1]);
+      expect(glabJsonReader("tool", { bin: stub.bin, timeoutSeconds: 5, sleep: (s) => { slept.push(s); } })("projects/1")).toEqual([1]);
       expect(said.mock.calls).toEqual([["tool: GitLab answered nothing (timeout); retrying in 1 s"]]);
     } finally { said.mockRestore(); }
     expect({ slept, calls: stub.calls().length }).toEqual({ slept: [1], calls: 2 });
