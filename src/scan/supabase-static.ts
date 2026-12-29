@@ -30,6 +30,7 @@ import { classifySqlPlacement } from "../residual-scope.js";
 import { isUsingTrueGated, policyReviewFindings, type LivePolicy, type TenancyModel } from "../rls-policy-review.js";
 import { reviewFinding } from "../review-tier.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSqlText } from "./evidence-label.js";
 import { gateOnAuthMethod, type AuthMethods } from "./supabase-config.js";
 import type { AdmittedFiles, LeftOutEntries } from "./mechanical-context.js";
 import { countLeftOut, LEFT_OUT_ROWS } from "./path-identity-coverage.js";
@@ -284,7 +285,7 @@ export function checkMigrationRlsBypass(target: SqlTarget): Finding[] {
           category: "Supabase config",
           taxonomy: "Role with BYPASSRLS defeats row-level security (static)",
           location: `${rel}:${line}`,
-          evidence: `${clipEvidence(m.text.trim().replace(/\s+/g, " "))} — in ${rel}.`,
+          evidence: `${clipEvidence(redactedSqlText(m.text.trim()).replace(/\s+/g, " "))} — in ${rel}.`,
           impact:
             "PostgreSQL documents that roles with BYPASSRLS always bypass row security; FORCE ROW LEVEL SECURITY does not constrain them, because FORCE governs the table owner. Any request served over a connection using this role reads and writes every tenant's rows regardless of the policies defined on the table.",
           fix: `Remove BYPASSRLS from ${role} (\`alter role ${role} nobypassrls;\`) and reserve privileged connections for migrations and administrative jobs. If a code path must use one to serve user requests, it has to re-implement tenant scoping itself, because the database will no longer do it.`,
@@ -537,7 +538,7 @@ export function checkMigrationStorageBuckets(target: SqlTarget): Finding[] {
         category: "Multi-tenant security",
         taxonomy: "storage.objects read policy open to anon (static)",
         location: `${p.file}:${p.line} (storage.objects.${p.name})`,
-        evidence: `Policy ${p.name} is FOR ${p.cmd} TO ${p.roles.join(", ")} with USING (${p.qual.trim()}) — the clause narrows the bucket but never references the caller (auth.uid()/auth.jwt()/owner), so every object it covers is readable by an unauthenticated holder of the anon key.`,
+        evidence: `Policy ${p.name} is FOR ${p.cmd} TO ${p.roles.join(", ")} with USING (${redactedSqlText(p.qual.trim())}) — the clause narrows the bucket but never references the caller (auth.uid()/auth.jwt()/owner), so every object it covers is readable by an unauthenticated holder of the anon key.`,
         impact: "Storage is a separate door onto tenant data. A private bucket whose SELECT policy is open to anon leaks every object in it — the PostgREST/RLS results say nothing about this surface.",
         fix: `Scope the policy to the object's owner or tenant (e.g. USING (bucket_id = '…' and (storage.foldername(name))[1] = auth.uid()::text)), or grant it TO authenticated only if every signed-in user is genuinely entitled to every object.`,
         precisionTier: "review",

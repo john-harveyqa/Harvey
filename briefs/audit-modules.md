@@ -5,7 +5,7 @@
 > what makes the engagement worth $X, sticky, and expands who'll buy). Do **not** market as "generic code
 > quality" — that's the commoditized lane (SonarQube/Code Climate). Security leads; the rest is the value.
 
-A full audit is ten modules (M1–M10). Each lists what it finds, the method, the tool/skill that powers it, whether it's
+A full audit is eleven modules (M1–M11). Each lists what it finds, the method, the tool/skill that powers it, whether it's
 **net-new build** or **existing tooling to wire in**, and what it contributes to the report.
 
 | # | Module | Powered by | Status |
@@ -20,6 +20,7 @@ A full audit is ten modules (M1–M10). Each lists what it finds, the method, th
 | M8 | Test quality & intent | StrykerJS mutation testing + tests-for-intent review | **net-new** |
 | M9 | Next.js App Router boundary & rendering | `scan-extras.txt` (M9 section) + static review | **net-new** |
 | M10 | Data classification (PII / PHI / PCI) | schema → PII dictionary (`tools/pii-classify.mjs`) | **prototype built** |
+| M11 | Delivery pipeline security | workflow token-permission pass (`src/scan/gha-permissions.ts`) + the Semgrep registry rules that match in workflow files | exists — moved out of M1 (GitLab #3499) |
 
 > **Stack coverage.** Every module above is written against the primary target shape (Supabase
 > Postgres + RLS). As of 2026-07-23 (epic #756), a Prisma/Postgres target — no Supabase, no
@@ -292,17 +293,47 @@ A full audit is ten modules (M1–M10). Each lists what it finds, the method, th
   `{table_name, column_name, data_type}` shape the SQL path produces, so the identical downstream
   classifier (`buildDataMap`) runs regardless of which path produced the columns.
 
+## M11 — Delivery pipeline security
+- **Question it answers:** can someone outside the team tamper with what is built and released?
+- **Finds:** in GitHub Actions workflow files directly inside `.github/workflows`: a workflow or job that grants its
+  token every permission (`permissions: write-all`), a workflow with no `permissions:` block at all (the token then
+  takes the repository default, a setting this module does not read), and the workflow classes the Semgrep registry rules
+  match (an action pinned to a mutable tag, a `pull_request_target` workflow that checks out the pull request's
+  code, a run step that interpolates untrusted input into a shell, a script piped from the network into a shell).
+- **Method:** static, from source. The rows are produced inside the mechanical scan (`pnpm quick-scan`): the
+  `workflow-permissions` producer of the configuration phase registry is registered to M11, and a Semgrep match
+  located in a workflow file is given the pipeline category by the Semgrep adapter. The M11 probe
+  (`src/audit-runners.ts`) reads that scan and delivers every row of that category; M1 no longer does. The Semgrep
+  pass itself is one engine run and stays registered to M1; only its workflow-file matches are M11's. The unit it reports is a workflow file read, taken from the
+  scan's own receipt. `src/pipeline-security.ts` holds the rule for which rows are M11's.
+- **Scope:** the pipeline only, and GitHub Actions only. Dependency checks (known vulnerabilities, licences,
+  packages installed from outside the registry) stay under M1. A repository with no workflow file is recorded as
+  not assessed with that reason, never as an examined module with zero units. Pipeline definitions of other systems
+  are not read.
+- **Tiers:** the source tier is the one that exists. The connected tier is a read-only check of the repository's
+  GitHub settings (default permissions of the workflow token, approval of workflow runs from outside contributors, branch
+  protection); it is not built, so a connected run records it as its own not-assessed row and a source-only run
+  states it beside the module's row.
+- **Grading:** M11 findings are reported in full and counted in no grade and no headline severity count. The
+  module's coverage row and its row under Confidence & limitations give the reason: whether a workflow can be
+  reached from outside depends on repository settings the audit did not read.
+- **Finding ids:** unchanged from when M1 delivered these rows (`CI-GHA-WRITE-ALL-<file>`,
+  `CI-GHA-NO-PERMISSIONS-<file>`, `SEM-<n>`), with the same category and taxonomy, so a re-audit diff against an
+  earlier `findings.json` pairs them.
+- **Report:** its own row in Module coverage and in Confidence & limitations; its findings listed with the rest by
+  severity, attributed to `M11`.
+
 ## How the modules compose into one engagement
 1. Threat-model (focus areas) → 2. M10 data classification (the data map — it weights every exposure finding's
 severity, so it runs before the security pass) + M1 static security scan → 3. M3 hotspots + M4 dup + M5 slop + M6 maintainability
-+ M7 performance + M8 test quality + M9 App Router (can run in parallel; full-repo Stryker, perTest + concurrency)
++ M7 performance + M8 test quality + M9 App Router + M11 delivery pipeline (can run in parallel; full-repo Stryker, perTest + concurrency)
 → 4. M2 local pen test to **prove** the high-severity M1/M9 findings → 5. assemble into the ranked report
 (`audit-report-skeleton.md`), cross-referencing hotspots and surviving mutants against findings → 6. remediation plan + retest offer.
 
-**Running it:** one orchestrator, `pnpm run-audit <target>` (#229/#310), drives all ten
+**Running it:** one orchestrator, `pnpm run-audit <target>` (#229/#310), drives all eleven
 modules per the run-mode/env-flag table in `CLAUDE.md` and derives the coverage ledger from what each probe
 actually reported, rather than trusting a caller-supplied record. `src/audit-coverage.ts` (`pnpm audit-coverage`)
 remains for engagements whose modules run outside the orchestrator.
 
-**Packaging:** offer a **Security audit** (M1+M2+the M9 security items, the wedge, lower price/faster) and a
-**Full codebase audit** (M1–M10, higher price, the upsell). Lead the pitch with the security depth; show the full report as the reason to buy the bigger package.
+**Packaging:** offer a **Security audit** (M1+M2+the M9 security items+M11, the wedge, lower price/faster) and a
+**Full codebase audit** (M1–M11, higher price, the upsell). Lead the pitch with the security depth; show the full report as the reason to buy the bigger package.

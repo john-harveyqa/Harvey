@@ -1,10 +1,10 @@
 {
   "src/client-git.ts": [
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"],
-    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- run: file.read: execFileSync(GIT, argv, { cwd: neutralCwd(), env, encoding: ", "unread"],
+    ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- run: file.read: execFileSync(GIT, argv, { cwd: options.cwd ?? neutralCwd(), ", "unread"],
     ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"],
-    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- run: file.read: execFileSync(GIT, argv, { cwd: neutralCwd(), env, encoding: ", "unread"],
-    ["src/scan/secrets.ts#gitHistorySecretsUnavailableFinding <- run: file.read: execFileSync(GIT, argv, { cwd: neutralCwd(), env, encoding: ", "unread"],
+    ["src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- run: file.read: execFileSync(GIT, argv, { cwd: options.cwd ?? neutralCwd(), ", "unread"],
+    ["src/scan/secrets.ts#gitHistorySecretsUnavailableFinding <- run: file.read: execFileSync(GIT, argv, { cwd: options.cwd ?? neutralCwd(), ", "unread"],
     ["src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"],
     ["src/scan/semgrep.ts#semgrepErrorFinding <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"],
     ["src/scan/semgrep.ts#semgrepUnavailableFinding <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"]

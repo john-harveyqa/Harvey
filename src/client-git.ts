@@ -29,14 +29,16 @@
 //      - runs only a reviewed subcommand, with the flags that keep a diff from an external diff or textconv and
 //        diff-index out of submodules;
 //      - gets an environment built here, never the parent's, so no HARVEY_* or engagement variable and no GIT_DIR,
-//        GIT_EXEC_PATH or GIT_CONFIG_PARAMETERS from the parent reaches it, and starts in the filesystem root.
+//        GIT_EXEC_PATH or GIT_CONFIG_PARAMETERS from the parent reaches it;
+//      - in the repository takes it as its working directory, so the folder's name is in no argv (GitLab #3660); a clone
+//        starts in the filesystem root, outside its source.
 // One child keeps the operator's configuration on purpose: the fix tier's live push (pushClientCommit), which needs the
 // operator's credentials. It runs in a clone Harvey makes, so the client's configuration is not in play (GitLab #2413).
 // The fix commit takes only the operator's name and email from it, read outside any repository (GitLab #2442).
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync, type Stats } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
@@ -243,7 +245,7 @@ function lazyFetchFixed(version: OperatorGit["version"]): boolean {
  */
 function namesPromisor(source: string, operator: OperatorGit): boolean {
   try {
-    return run(["-C", resolve(source), "config", "--null", "--name-only", "--get-regexp", "^(extensions\\.partialclone|remote\\..+\\.promisor)$"], gitEnv(operator, [], true)) !== "";
+    return run(["config", "--null", "--name-only", "--get-regexp", "^(extensions\\.partialclone|remote\\..+\\.promisor)$"], gitEnv(operator, [], true), { cwd: resolve(source) }) !== "";
   } catch (error) {
     if ((error as { status?: number }).status !== 1) throw error;
     return false;
@@ -390,7 +392,9 @@ export function overrideChannelRefusal(): string | undefined {
 
 function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes: boolean): Record<string, string> {
   const env: Record<string, string> = {
-    PATH: absolutePathEntries(process.env.PATH),
+    // An empty PATH is one empty entry, which names the working directory, and that is the client's folder (GitLab #3660);
+    // with no PATH the operator's own reads search these two.
+    PATH: absolutePathEntries(process.env.PATH) || "/usr/bin:/bin",
     HOME: operator.home,
     LC_ALL: "C",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -466,12 +470,34 @@ function pushExcerpt(summaries: string): string {
   return [...status, `${reasons.slice(0, room)}… [cut at ${PUSH_SUMMARY_LIMIT} characters]`].join(" | ");
 }
 
-const subcommandOf = (argv: readonly string[]): string => argv[argv.indexOf("-C") + 2] ?? "command";
+const subcommandOf = (argv: readonly string[]): string => (argv.includes("-C") ? argv[argv.indexOf("-C") + 2] : argv.find((arg) => arg !== "--no-pager")) ?? "command";
 
-const run = (argv: string[], env: Record<string, string>, options: ClientGitOptions = {}): string => {
+/**
+ * git's own refusal of a `-C` folder, made here for a repository passed as the working directory: Node reports a missing
+ * one as `spawn git ENOENT`, which callers read as no git installed (gitNotInstalled).
+ */
+function assertEnterable(root: string, label: string): void {
+  let why: string | undefined;
+  try {
+    // The trailing `/.` makes a file answer ENOTDIR.
+    accessSync(`${root}${sep}.`, constants.X_OK);
+  } catch (error) {
+    const { code } = error as { code?: unknown };
+    why = code === "ENOENT" ? "No such file or directory" : code === "ENOTDIR" ? "Not a directory" : String(code);
+  }
+  if (why !== undefined) throw refusal(root, label, { status: 128, stderr: `fatal: cannot change to '${root}': ${why}\n`, stdout: "" });
+}
+
+/**
+ * `cwd` is the client repository a command runs in. It is the child's working directory and never a `-C` argument: argv is
+ * readable by every local user, and a folder's name can be a value Harvey holds (GitLab #3660). git is still found on
+ * PATH's absolute entries alone.
+ */
+const run = (argv: string[], env: Record<string, string>, options: ClientGitOptions & { cwd?: string } = {}): string => {
+  if (options.cwd !== undefined) assertEnterable(options.cwd, subcommandOf(argv));
   try {
     return execFileSync(GIT, argv, {
-      cwd: neutralCwd(),
+      cwd: options.cwd ?? neutralCwd(),
       env,
       encoding: options.encoding ?? "utf8",
       stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", options.stderr ?? "pipe"],
@@ -480,7 +506,7 @@ const run = (argv: string[], env: Record<string, string>, options: ClientGitOpti
       ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
     }) ?? "";
   } catch (error) {
-    throw summarized(error, argv[argv.indexOf("-C") + 1] ?? "", subcommandOf(argv));
+    throw summarized(error, options.cwd ?? argv[argv.indexOf("-C") + 1] ?? "", subcommandOf(argv));
   }
 };
 
@@ -516,11 +542,11 @@ function reviewedArgv(root: string, args: readonly string[], reads: Readonly<Rec
   const write = subcommand === undefined || !Object.hasOwn(WRITES, subcommand) ? undefined : WRITES[subcommand];
   if (read === undefined && write === undefined) throw new Error(`client-git: \`${subcommand ?? "(none)"}\` is not a subcommand Harvey runs in a client checkout; add it to READS in src/client-git.ts (a command that only reads) with the flags that keep it from running client-named commands`);
   if (write !== undefined && !OWN_CLONES.some((clone) => within(real(root), clone))) throw new Error(`client-git: \`${subcommand}\` writes, and runs only in a repository Harvey cloned from the client (cloneClientRepository), never in the client's own`);
-  return ["--no-pager", "-C", root, subcommand!, ...(read ?? write)!, ...rest];
+  return ["--no-pager", subcommand!, ...(read ?? write)!, ...rest];
 }
 
-/** Everything a command needs before it starts: the refusals, then its argv and environment. Runs nothing it reads. */
-function prepare(repo: string, args: readonly string[], repository?: ClientGitOptions["repository"]): { argv: string[]; env: Record<string, string> } {
+/** Everything a command needs before it starts: the refusals, then its argv, environment and working directory. Runs nothing it reads. */
+function prepare(repo: string, args: readonly string[], repository?: ClientGitOptions["repository"]): { argv: string[]; env: Record<string, string>; root: string } {
   const root = resolve(repo);
   const argv = reviewedArgv(root, args);
   if (repository === "work-tree-inventory" && !INVENTORY_READS.includes(args.join(" ").replace(/^ls-files( .*)?$/, "ls-files"))) throw new Error(`client-git: \`${args.slice(0, 2).join(" ")}\` is not a work-tree inventory read (the \`repository\` option): only ${INVENTORY_READS.join(", ")} run in a repository that is not the audited folder's own, so that no commit of it is read`);
@@ -530,7 +556,7 @@ function prepare(repo: string, args: readonly string[], repository?: ClientGitOp
     const refused = repository === "work-tree-inventory" ? inventoryRefusal(root, env) : ownRepositoryRefusal(root, env);
     if (refused) throw Object.assign(new Error(refused.reason), { ownRepository: refused.kind });
   }
-  return { argv, env };
+  return { argv, env, root };
 }
 
 /**
@@ -758,7 +784,7 @@ function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind
   const folder = realBytes(bytePath(root));
   let resolved: string;
   try {
-    resolved = run(["--no-pager", "-C", root, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--is-bare-repository", "--is-inside-git-dir", "--git-path", "objects"], env, { encoding: "latin1" });
+    resolved = run(["--no-pager", "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--is-bare-repository", "--is-inside-git-dir", "--git-path", "objects"], env, { cwd: root, encoding: "latin1" });
   } catch (error) {
     // No repository: the caller's own command says so, under its own name. Any other failure is no answer, and nothing runs.
     const { status, stderr } = error as { status?: unknown; stderr?: unknown };
@@ -784,7 +810,7 @@ function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind
   // No path and no variable name in a reason: it reaches the client deliverable (398-S2-2).
   const enclosing = { kind: "enclosing", reason: "client-git: the audited folder is inside a git repository that starts above it; Harvey reads no repository above the folder it was given unless the run names that repository as a reviewed input" } as const;
   if (bare !== "true" && insideGitDir !== "true") {
-    const top = /^([^\n]+)\n$/.exec(run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env, { encoding: "latin1" }))?.[1];
+    const top = /^([^\n]+)\n$/.exec(run(["--no-pager", "rev-parse", "--show-toplevel"], env, { cwd: root, encoding: "latin1" }))?.[1];
     if (top === undefined || printedPath(top, budget) === undefined) return unplaced;
     if (!tops.some((allowed) => sameDirectory(top, allowed))) {
       const realTop = realBytes(top);
@@ -804,7 +830,7 @@ function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind
   const stores: string[] = [];
   let counted: string;
   try {
-    counted = run(["--no-pager", "-C", root, "count-objects", "-v"], env, { encoding: "latin1", stderr: "ignore" });
+    counted = run(["--no-pager", "count-objects", "-v"], env, { cwd: root, encoding: "latin1", stderr: "ignore" });
   } catch {
     return unplaced;
   }
@@ -835,8 +861,8 @@ function inventoryRefusal(root: string, env: Record<string, string>): ReturnType
   if (refused === undefined) return leadsToNestedRepository(root, env) && !isRegisteredWorktree(root, env) ? NESTED : undefined;
   if (refused.kind !== "enclosing") return refused;
   // Inside a git directory or a bare repository there is no work tree, and git's own answer says so.
-  if (run(["--no-pager", "-C", root, "rev-parse", "--is-inside-work-tree"], env).trim() !== "true") return undefined;
-  const topBytes = /^([^\n]+)\n$/.exec(run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env, { encoding: "latin1" }))?.[1] ?? "";
+  if (run(["--no-pager", "rev-parse", "--is-inside-work-tree"], env, { cwd: root }).trim() !== "true") return undefined;
+  const topBytes = /^([^\n]+)\n$/.exec(run(["--no-pager", "rev-parse", "--show-toplevel"], env, { cwd: root, encoding: "latin1" }))?.[1] ?? "";
   const top = toBuffer(topBytes).toString("utf8");
   if (!isAbsolute(top) || bytePath(top) !== topBytes) return refused;
   const above = ownRepositoryRefusal(top, env) ?? (leadsToNestedRepository(top, env) ? NESTED : undefined);
@@ -865,7 +891,7 @@ function leadsToNestedRepository(top: string, env: Record<string, string>): bool
 
 /** The git directory and the common directory git names for `top`, resolved; undefined when git's answer names none. */
 function gitDirectories(top: string, env: Record<string, string>): { gitDir?: string; commonDir?: string } {
-  const reply = /^([^\n]+)\n([^\n]+)\n$/.exec(run(["--no-pager", "-C", top, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"], env, { encoding: "latin1" }));
+  const reply = /^([^\n]+)\n([^\n]+)\n$/.exec(run(["--no-pager", "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"], env, { cwd: top, encoding: "latin1" }));
   return { gitDir: realBytes(reply?.[1] ?? ""), commonDir: realBytes(reply?.[2] ?? "") };
 }
 
@@ -896,13 +922,13 @@ function repositoryEnv(root: string, keys: string = NAMED_KEYS): Record<string, 
   let named: string[] = [];
   try {
     // Without the operator's excludes override, which this read would otherwise list as a key of the client's.
-    named = [...new Set(run(["-C", root, "config", "--null", "--name-only", "--get-regexp", keys], gitEnv(operator, [], true)).split("\0").filter(Boolean))];
+    named = [...new Set(run(["config", "--null", "--name-only", "--get-regexp", keys], gitEnv(operator, [], true), { cwd: root }).split("\0").filter(Boolean))];
   } catch (error) {
     if ((error as { status?: number }).status !== 1) throw error;
   }
   const env = gitEnv(operator, named, named.includes("core.excludesfile"));
   if (named.includes("core.worktree")) {
-    const top = real(run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env).trim());
+    const top = real(run(["--no-pager", "rev-parse", "--show-toplevel"], env, { cwd: root }).trim());
     const checkout = checkoutOf(real(root));
     // No path in the message: it reaches the client deliverable as a git refusal (398-S2-2).
     if (checkout === undefined || top !== real(checkout)) throw new Error("client-git: the checkout's core.worktree moves git's working tree outside the checkout; Harvey reads and writes no directory a client's configuration names");
@@ -931,8 +957,8 @@ interface ClientGitOptions {
  * with a plain Error naming the reason when it refuses. `args` starts with the subcommand.
  */
 export function runClientGit(repo: string, args: readonly string[], options: ClientGitOptions = {}): string {
-  const { argv, env } = prepare(repo, args, options.repository);
-  return run(argv, env, options);
+  const { argv, env, root } = prepare(repo, args, options.repository);
+  return run(argv, env, { ...options, cwd: root });
 }
 
 // GitLab #2639: a repository can change what git reads for an object without changing the object: a replace ref (under
@@ -1015,7 +1041,7 @@ export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "
     const argv = reviewedArgv(root, args, GATE_READS);
     env ??= storedObjectsEnv(repositoryEnv(root, GATE_NAMED_KEYS));
     try {
-      return run(argv, env, { ...options, ...read });
+      return run(argv, env, { ...options, ...read, cwd: root });
     } catch (error) {
       if (typeof (error as { status?: unknown }).status === "number") return undefined;
       throw error;
@@ -1061,7 +1087,7 @@ export function fetchOriginMain(repo: string): string {
   if (operator.refusal) throw new Error(operator.refusal);
   let urls: string[] = [];
   try {
-    urls = run(["-C", root, "config", "--null", "--get-all", "remote.origin.url"], gitEnv(operator, [], true)).split("\0").filter(Boolean);
+    urls = run(["config", "--null", "--get-all", "remote.origin.url"], gitEnv(operator, [], true), { cwd: root }).split("\0").filter(Boolean);
   } catch (error) {
     if ((error as { status?: number }).status !== 1) throw error;
   }
@@ -1147,12 +1173,12 @@ export function automaticMergeDifference(repo: string, ours: string, theirs: str
  */
 export function runClientGitAsync(repo: string, args: readonly string[], options: Pick<ClientGitOptions, "input" | "maxBuffer" | "timeout" | "repository"> = {}): Promise<string> {
   return new Promise((done, fail) => {
-    const { argv, env } = prepare(repo, args, options.repository);
+    const { argv, env, root } = prepare(repo, args, options.repository);
     // spawn, not execFile, which always opens a stdin pipe: with no input the child gets none (the hosted run of !398
     // crashed ending the stdin of a git that had already exited). With input, a child that exits before reading all of
     // it makes the write fail (EPIPE); that must not end this process, and the child's exit status decides the result.
     const child = spawn(GIT, argv, {
-      cwd: neutralCwd(),
+      cwd: root,
       env,
       stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
@@ -1255,8 +1281,8 @@ export function buildFixCommit(clone: string, recipe: FixCommitRecipe): string {
   const { author, committer } = operatorIdentity();
   const scratch = mkdtempSync(join(tmpdir(), "harvey-fix-index-"));
   const own = (args: readonly string[], extra: Record<string, string>, options: ClientGitOptions = {}): string => {
-    const { argv, env } = prepare(clone, args);
-    return run(argv, { ...env, GIT_INDEX_FILE: join(scratch, "index"), ...extra }, options).trim();
+    const { argv, env, root } = prepare(clone, args);
+    return run(argv, { ...env, GIT_INDEX_FILE: join(scratch, "index"), ...extra }, { ...options, cwd: root }).trim();
   };
   try {
     const baseline = own(["rev-parse", "--verify", "--quiet", `${recipe.baseline}^{commit}`], {});
@@ -1303,7 +1329,7 @@ const operatorEnv = (names: readonly string[], grants: Record<string, string | u
 function originPushTarget(repo: string, operator: OperatorGit): { url: string; host: string; path: string } {
   const values = (key: string): string[] => {
     try {
-      return run(["-C", resolve(repo), "config", "--null", "--get-all", key], gitEnv(operator, [], true)).split("\0").filter(Boolean);
+      return run(["config", "--null", "--get-all", key], gitEnv(operator, [], true), { cwd: resolve(repo) }).split("\0").filter(Boolean);
     } catch (error) {
       if ((error as { status?: number }).status !== 1) throw error;
       return [];

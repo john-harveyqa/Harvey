@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { readNamesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
-import { haltIfScannerDidNotRun, SCANNER_NOT_RUN_IDS, scannerNotRunRows } from "./scanner-not-run.js";
+import { haltIfScannerDidNotRun, SCANNER_NOT_RUN_IDS, scannerNotRunRows, untrustedCredentialTesting } from "./scanner-not-run.js";
+import { credentialTestingCheckFinding } from "./secrets.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -24,6 +25,15 @@ describe("scannerNotRunRows (GitLab #1655)", () => {
   it("does not flag scope or coverage disclosures that share the -00 suffix, nor real findings", () => {
     expect(scannerNotRunRows([row("SEM-ERR-00"), row("M1-LANG-00"), row("SUP-SCOPE-00"), row("M1-AUTH-1")])).toEqual([]);
     expect(scannerNotRunRows([])).toEqual([]);
+  });
+});
+
+describe("untrustedCredentialTesting (GitLab#3519)", () => {
+  it("names the machine, not a detector, for the row the scan emits, and nothing without it", () => {
+    const untrusted = credentialTestingCheckFinding({ accepted: ["Gitlab"], incomplete: [] }, [], ["Gitlab"])!;
+    expect(untrustedCredentialTesting([row("OTHER-1"), untrusted])).toMatch(/^ENVIRONMENTAL: this host's credential verification is untrustworthy.*made-up Gitlab credential/);
+    expect(untrustedCredentialTesting([row("SEC-TH-00"), row("SEC-TH-source-1")])).toBeUndefined();
+    expect(scannerNotRunRows([untrusted])).toEqual([]);
   });
 });
 

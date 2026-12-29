@@ -56,7 +56,7 @@ const NOT_TENANT_SCOPING_STEPS = {
     "structural-ast:express-powered-by", "structural-ast:express-security-headers", "structural-ast:raw-body-limit",
     "structural-ast:ssr-sanitizer", "structural-ast:prop-overshare", "structural-ast:env-schema", "structural-ast:m1-exception-flow",
     "configuration:migration-dynamic-sql", "configuration:web-extension-manifest", "configuration:infrastructure-scope",
-    "configuration:compose-misconfiguration", "configuration:workflow-permissions", "configuration:runtime-interpreter-version",
+    "configuration:compose-misconfiguration", "configuration:runtime-interpreter-version",
   ],
   "a data-consistency or performance check": [
     "structural-ast:counter-race", "structural-ast:migration-column-drift", "structural-ast:idempotency",
@@ -163,6 +163,7 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/secrets.ts | SEC-CI-CANDIDATE-00 | Corpus CI — deterministic secret-candidate provenance": { sample: "SEC-CI-CANDIDATE-00", not: SECRET },
   "src/scan/secrets.ts | SEC-GL-00 | Committed credential — coverage not assessed": { sample: "SEC-GL-00", not: SECRET },
   "src/scan/secrets.ts | SEC-TH-00 | Committed credential — coverage not assessed": { sample: "SEC-TH-00", not: SECRET },
+  "src/scan/secrets.ts | SEC-TH-CANARY-00 | Committed credential — coverage not assessed": { sample: "SEC-TH-CANARY-00", not: SECRET },
   "src/scan/secrets.ts | SEC-TH-GH-00 | Committed credential — coverage not assessed": { sample: "SEC-TH-GH-00", not: SECRET },
   "src/scan/semgrep.ts | SEM-00 | Next.js/web footgun — coverage not assessed": { listed: ["SEM-00"] },
   "src/scan/semgrep.ts | SEM-APPLICABILITY-UNRESOLVED-<*> | Next.js/web footgun — coverage not assessed": { listed: ["SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-0A1B2C3D", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-INJECTION-0A1B2C3D"] },

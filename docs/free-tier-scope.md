@@ -32,6 +32,7 @@ The free (mechanical) tier produces **indicators, not verdicts.** It reads sourc
 | **M8 Test quality** | Static test-intent detectors: assertion-free, tautological, mock-of-the-subject, snapshot-only, call-count-only, tenant-isolation tests that mock the DB client, happy-path-only coverage on security-critical code. No tests at all is itself a finding, never a skip. Running the suite (mutation testing) is paid. |
 | **M9 Server→client boundary / cache correctness** | Static — and no longer Next-only (#916–#918): a framework-agnostic boundary model routes **Remix**, **React Router 7** and **TanStack Start** to their own adapters alongside Next App Router. Astro/SvelteKit/Nuxt get a named not-assessed row rather than a silent Next-premise run. |
 | **M10 PII/PHI/PCI** | Detection: classify sensitive columns from the schema in migrations — "here's every sensitive column and where it lives." |
+| **M11 Delivery pipeline security** | GitHub Actions workflow files in the repository: a token granted every permission, a workflow that declares no token permissions, and the workflow weaknesses the rule packs find (movable action tags, privileged checkout of pull-request code, shell injection in run steps, scripts piped from the internet into a shell). Reported in full and not graded. Pipelines on other systems, and the repository's own settings, are not read. |
 
 **Which modules appear in this table is a one-field product lever (#1415, operator ruling
 2026-07-28).** `MODULES[<id>].freeTier` in `src/audit-coverage.ts` is the authoritative commercial

@@ -12,6 +12,8 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { type Finding, type ReportMeta, validateFindings } from "./findings.js";
+import { runStorageProbe } from "./pentest/storage-probe.js";
+import type { HttpClient } from "./pentest/types.js";
 import { toSarif } from "./sarif.js";
 import { renderReport } from "../report-template/render.mjs";
 
@@ -536,7 +538,7 @@ describe("a record holding what the report cannot carry is refused on its row (G
     ["receipts that are text", { producerExecutionReceipts: VALUE }, receipts],
   ])("%s, on every module that folds it in", async (_name, fields, said) => {
     const { target, artifacts } = folders();
-    const folded: AuditModule[] = ["M4", "M5", "M8", "M9", "M10"];
+    const folded: AuditModule[] = ["M4", "M5", "M8", "M9", "M10", "M11"];
     for (const module of folded) write(artifacts, module, target, fields);
     const row = await deliver(target, artifacts, folded);
     for (const module of folded) {
@@ -618,5 +620,75 @@ describe("the recorder writes nothing run-audit would refuse (GitLab#3562, GitLa
     symlinkSync(destination, join(artifacts, file));
     expect(() => write(artifacts, target)).toThrow("is a link that could not be followed to a file");
     expect(existsSync(destination)).toBe(false);
+  });
+});
+
+describe("a recorded finding whose id the report cannot use is refused (GitLab#3855)", () => {
+  const finding = (id: string): Finding => ({ id, title: "t", severity: "High", confidence: "Likely", category: "Auth", taxonomy: "M1 — Test", location: "app/page.tsx:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 });
+  const pass = (target: string, ids: string[]) => buildPassArtifact({ module: "M9", target, pass: "semantic", generatedAt: AT, findings: ids.map(finding) });
+  const refused: [string, string[]][] = [
+    ["empty", [""]],
+    ["a space", [" "]],
+    ["a line break", ["\n"]],
+    ["only whitespace and line breaks", [" \r\n\u2028\u2029\t"]],
+    ["an unpaired surrogate", ["\ud800"]],
+    ["two unpaired surrogates, which share a link target", ["\ud800", "\udc00"]],
+  ];
+
+  it.each(refused)("run-audit refuses an id that is %s on its row, and the report renders", async (_name, ids) => {
+    const { target, artifacts } = folders();
+    writeFileSync(join(artifacts, "M9.pass.json"), JSON.stringify(pass(target, ids)));
+    expect((await deliver(target, artifacts, ["M9"]))("M9")).toContain("pass artifact for M9 is malformed: one of its findings does not fit the report's finding format");
+    expect(console_.join("\n")).toContain("Fields that do not fit: id.");
+  });
+
+  it.each(refused)("the recorder refuses an id that is %s and writes nothing", (_name, ids) => {
+    const { target, artifacts } = folders();
+    expect(() => writePassArtifact(artifacts, pass(target, ids))).toThrow("Fields that do not fit: id. Nothing was written.");
+    expect(existsSync(join(artifacts, "M9.pass.json"))).toBe(false);
+  });
+
+  it("refuses unpaired surrogates that would share a link target from two modules' records", async () => {
+    const { target, artifacts } = folders();
+    for (const [module, id] of [["M5", "\ud800"], ["M9", "\udc00"]] as const) {
+      writeFileSync(join(artifacts, `${module}.pass.json`), JSON.stringify({ ...pass(target, [id]), module }));
+    }
+    const row = await deliver(target, artifacts, ["M5", "M9"]);
+    for (const module of ["M5", "M9"] as const) expect(row(module)).toContain(`pass artifact for ${module} is malformed: one of its findings does not fit`);
+  });
+
+  it.each([
+    ["spaces around text", [" SEM 1 "]],
+    ["quotes and angle brackets", ['SEM-"<2>']],
+    ["a paired surrogate", ["SEM-\ud83d\ude00"]],
+    ["a line feed inside text", ["SEM-1\nSEM-2"]],
+    ["a carriage return inside text", ["SEM-1\rSEM-2"]],
+    ["a line separator after text", ["SEM-1\u2028"]],
+  ])("records and renders an id with %s", async (_name, ids) => {
+    const { target, artifacts } = folders();
+    writePassArtifact(artifacts, pass(target, ids));
+    const row = (await deliver(target, artifacts, ["M9"], {}, false))("M9");
+    expect(row).not.toContain("found but rejected");
+  });
+
+  // Finding 433-R1-1: the producer copies the bucket's name into the id as the database holds it.
+  it("keeps an M2 pass whose storage bucket name holds a line feed, with its other findings", async () => {
+    const buckets = [{ name: "docs\narchive", public: true }, { name: "payroll", public: false }];
+    const client: HttpClient = {
+      send: async (request) => ({ status: 200, headers: {}, body: request.method === "GET" ? buckets : [{ name: "file.png", id: "obj-1" }] }),
+    };
+    const findings = await runStorageProbe(client, {
+      apiUrl: "http://127.0.0.1:54321",
+      oracleHeaders: { Authorization: "Bearer service" },
+      attackers: [{ label: "anon", headers: {} }],
+      safeScope: { allowDestructive: true },
+    });
+    const ids = ["M2-STORAGE-PUBLIC-docs\narchive", "M2-STORAGE-BOLA-payroll-anon"];
+    expect(findings.map((f) => f.id)).toEqual(expect.arrayContaining(ids));
+    const { target, artifacts } = folders();
+    writePassArtifact(artifacts, buildPassArtifact({ module: "M2", target, pass: "dynamic", generatedAt: AT, findings }));
+    // `says` holds the report itself to the pass's other finding.
+    const row = (await deliver(target, artifacts, ["M2"], {}, "M2-STORAGE-BOLA-payroll-anon"))("M2");
+    expect(row).not.toContain("found but rejected");
   });
 });

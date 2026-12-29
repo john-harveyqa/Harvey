@@ -1369,7 +1369,7 @@ describe("GitLab #2175 a not-assessed row's impact reaches the rendered document
 
   it("renders M1-UNREAD-00's limit sentence in that row of the not-assessed section", () => {
     expect(unread.map((f) => [f.id, f.confidence])).toEqual([["M1-UNREAD-00", "N/A"]]);
-    const limit = "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean.";
+    const limit = "No M1-M11 module read these paths, so an absence of findings in them is not assessed, not clean.";
     expect(unread[0]!.impact).toContain(limit);
     expect(html).toContain(limit);
     expect(ownRow("M1-UNREAD-00")).toContain(`<b>Impact</b> ${esc(unread[0]!.impact)}`);
