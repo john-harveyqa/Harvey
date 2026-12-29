@@ -7,9 +7,10 @@ const READY_BOUND_MS = 30_000;
 
 /** Call before the run under test: the first timer armed for `ms` (or for up to 50 ms less) is the one held. */
 export function holdDeadline(ms: number): { expire(ready: () => boolean): Promise<number>; restore(): void } {
-  const real = globalThis.setTimeout;
+  const real = setTimeout;
   let held: { run: () => void; due: number } | undefined;
-  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+  const restore = (): void => { vi.stubGlobal("setTimeout", real); };
+  vi.stubGlobal("setTimeout", ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
     if (held !== undefined || delay === undefined || delay > ms || delay <= ms - 50) return real(callback, delay, ...args);
     held = { run: () => callback(...args), due: performance.now() + delay };
     return real(() => {}, 2_147_483_647).unref(); // a handle the code under test can clear
@@ -27,13 +28,13 @@ export function holdDeadline(ms: number): { expire(ready: () => boolean): Promis
         held?.run(); // still stop the child
         throw error;
       } finally {
-        spy.mockRestore();
+        restore();
       }
       const expired = performance.now();
       held.run();
       return expired;
     },
-    restore: () => spy.mockRestore(),
+    restore,
   };
 }
 
