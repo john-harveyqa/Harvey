@@ -1217,9 +1217,11 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
   }
 
+  // A Stryker temporary folder has no kind, so it stays excluded even when it holds compiler inputs, as before kinds
+  // were recorded (GitLab #3926).
   const stryker = readJson(join(root, "stryker.config.json"), reads.text);
   if (stryker) {
-    addRelativeDirectory(exclusions, stryker.tempDirName, "Stryker temporary directory declared by stryker.config.json", "declared-output");
+    addRelativeDirectory(exclusions, stryker.tempDirName, "Stryker temporary directory declared by stryker.config.json");
     const reporter = stryker.jsonReporter;
     if (typeof reporter === "object" && reporter !== null) {
       const fileName = (reporter as Record<string, unknown>).fileName;
@@ -1235,7 +1237,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const base = relative(root, packageDir);
     const label = relative(root, configPath).split(sep).join("/");
     if (typeof config.tempDirName === "string") {
-      addRelativeDirectory(exclusions, join(base, config.tempDirName), `Stryker temporary directory declared by ${label}`, "declared-output");
+      addRelativeDirectory(exclusions, join(base, config.tempDirName), `Stryker temporary directory declared by ${label}`);
     }
     const reporter = config.jsonReporter;
     if (typeof reporter === "object" && reporter !== null && typeof (reporter as Record<string, unknown>).fileName === "string") {
@@ -1244,7 +1246,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   }
   // Prefer observed compiler inputs over a configured output directory's inferred role.
   // Retaining mixed directories keeps those source files available to the scanner population.
-  // A TypeScript output folder has no kind: the loop above already held it to the compiler inputs.
+  // A TypeScript output folder has no kind: the loop above already held it to the compiler inputs. Nor has a Stryker
+  // temporary folder (GitLab #3926).
   for (const [path, { kind }] of Object.entries(exclusions)) {
     if (kind !== "declared-output") continue;
     const absolute = resolve(root, ...path.split("/"));

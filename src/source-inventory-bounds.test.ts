@@ -123,8 +123,8 @@ describe("work on configured output folders against compiler inputs (GitLab #390
       },
       [["linked", "real"]],
     );
-    // The root declares `linked` and `out` a second time, through Stryker.
-    writeFileSync(join(root, "stryker.config.json"), JSON.stringify({ tempDirName: "linked", jsonReporter: { fileName: "out/report.json" } }));
+    // The root declares `linked` a second time, through Stryker's report folder.
+    writeFileSync(join(root, "stryker.config.json"), JSON.stringify({ jsonReporter: { fileName: "linked/report.json" } }));
 
     const overlaps = productSourceInventory(root).unresolvedConfigurations
       .filter((gap) => gap.reason.startsWith("Configured output"))
