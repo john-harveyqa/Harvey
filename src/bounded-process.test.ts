@@ -68,7 +68,7 @@ function assertNoProcess(pid: number): void {
 // its pid is written and the wrapper (argv[1]) has been reaped.
 const lateHolder = (delayMs: number, pidName: string, onTerm: string, ready: string): string => `${lateStart(delayMs)}
 require('node:fs').writeFileSync('${pidName}',String(process.pid)); ${onTerm}
-const wait=setInterval(()=>{try{process.kill(Number(process.argv[1]),0)}catch{clearInterval(wait);console.log('${ready}')}},10); setInterval(()=>{},1000);`;
+const wait=setInterval(()=>{try{process.kill(Number(process.argv[1]),0)}catch{clearInterval(wait);console.log('${ready}')}},10); setTimeout(()=>{},40000);`;
 
 describe.skipIf(process.platform === "win32")("bounded readiness child lifecycle", () => {
   it("runs the exact B1 admitted command in its disposable copy and preserves the source", async () => {
@@ -233,7 +233,7 @@ process.stdout.write(JSON.stringify(result));
   });
 
   it("retains graceful timeout-handler stderr and exit 0 as a timed-out failure", async () => {
-    const p = await fixture(`${lateStart(500)} process.on('SIGTERM',()=>{process.stderr.write('GRACEFUL-TAIL\\n',()=>process.exit(0));}); process.stdout.write('READY\\n'); setInterval(()=>{},1000);`);
+    const p = await fixture(`${lateStart(500)} process.on('SIGTERM',()=>{process.stderr.write('GRACEFUL-TAIL\\n',()=>process.exit(0));}); process.stdout.write('READY\\n'); setTimeout(()=>process.exit(99),20000);`);
     const result = await runToReady(p.request, 400, { killGraceMs: 500 });
     expect(result).toMatchObject({ state: "timed-out", succeeded: false, exit: { code: 0, signal: null }, close: { code: 0, signal: null }, stderr: { head: "GRACEFUL-TAIL\n", complete: true } });
     expect(result.firstByteAt).not.toBeNull();
@@ -242,7 +242,7 @@ process.stdout.write(JSON.stringify(result));
   });
 
   it("escalates a SIGTERM-resistant child to SIGKILL and retains both signal attempts", async () => {
-    const p = await fixture(`${lateStart(500)} process.on('SIGTERM',()=>process.stderr.write('IGNORED-TERM\\n')); process.stdout.write('READY\\n'); setInterval(()=>{},1000);`);
+    const p = await fixture(`${lateStart(500)} process.on('SIGTERM',()=>process.stderr.write('IGNORED-TERM\\n')); process.stdout.write('READY\\n'); setTimeout(()=>process.exit(99),20000);`);
     const result = await runToReady(p.request, 400, { killGraceMs: 500 });
     expect(result).toMatchObject({ state: "timed-out", succeeded: false, exit: { code: null, signal: "SIGKILL" }, close: { code: null, signal: "SIGKILL" }, stderr: { head: "IGNORED-TERM\n" }, termination: { reason: "timeout", tree: "absent" } });
     expect(result.termination.attempts.map((attempt) => [attempt.signal, attempt.status])).toEqual([["SIGTERM", "sent"], ["SIGKILL", "sent"]]);
@@ -290,7 +290,7 @@ const wait=setInterval(()=>{if(fs.existsSync('descendant.pid')){clearInterval(wa
 
   it("bounds an escaped fd holder without fabricating close or complete stream evidence", async () => {
     const p = await fixture(`const {spawn}=require('node:child_process');
-const child=spawn(process.execPath,['-e',${JSON.stringify(lateHolder(400, "escaped.pid", "", "ESCAPED-READY"))},String(process.pid)],{detached:true,stdio:['ignore','inherit','inherit']});
+const child=spawn(process.execPath,['-e',${JSON.stringify(lateHolder(900, "escaped.pid", "", "ESCAPED-READY"))},String(process.pid)],{detached:true,stdio:['ignore','inherit','inherit']});
 child.unref(); process.exit(0);`);
     let ready = false;
     const deadline = holdDeadline(300);

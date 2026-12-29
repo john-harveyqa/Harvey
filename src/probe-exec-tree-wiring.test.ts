@@ -132,7 +132,7 @@ describe("probeExec tells DescendantTree whether the child is unreaped", () => {
     // The child exits 100 ms after SIGTERM, well before the 500 ms escalation, while a holder keeps the pipes open.
     seen.table = (child) => [row(1, 0, "init"), row(child, process.pid, "the child"), row(FAKE_DESCENDANT, child, "d"), row(process.pid, 1, "self")];
     const pidFile = join(root, "pids", "leaves.json");
-    const result = await runToDeadline(childScript(pidFile, 'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100)); setInterval(() => {}, 1000);', ""), pidFile, () => existsSync(pidFile));
+    const result = await runToDeadline(childScript(pidFile, 'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100)); setTimeout(() => process.exit(99), 20000);', ""), pidFile, () => existsSync(pidFile));
     expect(result.receipt?.outcome.state).toBe("timed-out");
     expect(seen.constructed[0]!.rootAlive, "alive at the deadline").toBe(true);
     expect(seen.killRemainingArgs.length).toBeGreaterThan(0);

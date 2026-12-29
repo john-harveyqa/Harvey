@@ -51,12 +51,12 @@ const { renameSync, writeFileSync } = require("node:fs");
 const [pidFile, mode, lateMs] = process.argv.slice(2);
 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(lateMs ?? 0));
 if (mode === "hold") process.on("SIGTERM", () => {});
-const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: ["ignore", mode === "hold" ? "inherit" : "ignore", mode === "hold" ? "inherit" : "ignore"] });
+const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 40000)"], { stdio: ["ignore", mode === "hold" ? "inherit" : "ignore", mode === "hold" ? "inherit" : "ignore"] });
 grandchild.once("spawn", () => {
   writeFileSync(pidFile + ".tmp", JSON.stringify({ leader: process.pid, grandchild: grandchild.pid }));
   renameSync(pidFile + ".tmp", pidFile);
 });
-setInterval(() => {}, 1000);
+setTimeout(() => process.exit(99), 20000);
 `;
 
 // The parent: holds a deadline-bound probeExec child and prints "ready" once that child's pids are published.

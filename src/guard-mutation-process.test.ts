@@ -53,8 +53,8 @@ describe("isolated guard processes and first-byte responsiveness", () => {
   it("times out a silent process and kills its independently running descendant", async () => {
     // GitLab#3930: the descendant is started and its pid written after the 350 ms deadline would have passed.
     const p = fixture(`${lateStart(450)} const {spawn}=require('node:child_process'); const fs=require('node:fs');
-const child=spawn(process.execPath,['-e',"setInterval(()=>{},1000)"],{stdio:'ignore'});
-process.on('SIGTERM',()=>{}); fs.writeFileSync('pid.tmp',String(child.pid)); fs.renameSync('pid.tmp','descendant.pid'); setInterval(()=>{},1000);`);
+const child=spawn(process.execPath,['-e',"setTimeout(()=>{},40000)"],{stdio:'ignore'});
+process.on('SIGTERM',()=>{}); fs.writeFileSync('pid.tmp',String(child.pid)); fs.renameSync('pid.tmp','descendant.pid'); setTimeout(()=>process.exit(99),20000);`);
     const pidFile = join(p.dir, "descendant.pid");
     const deadline = holdDeadline(350);
     let descendant: OwnedPid | undefined;
