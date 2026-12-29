@@ -12,16 +12,25 @@ import "./sync-stdio.js";
 // #2724): the body is read from GitHub (GH_TOKEN or GITHUB_TOKEN when set), each follow-up is written
 // `follow-up: GitLab#N`, and a grammar line with a bare `#N` fails, since on GitHub it names GitHub's N.
 //
+// A GitLab read whose glab gives no answer is killed, read once more and then named. --glab-deadline <seconds> shortens
+// that wait from its default, HOST_ANSWER_TIMEOUT_SECONDS (GitLab #3906).
+//
 // Exit: 0 reported (census) or every follow-up rated (--mr, --github-pr); 1 a follow-up failed, or
 // GitLab or GitHub unreachable (never a pass); 2 bad flags.
 import { arg, assertKnownFlags } from "./args.js";
 import { checkFollowUps, checkMrFollowUps, collectPriorityCensus, formatPriorityCensus } from "../priority-census.js";
 import { gitHubPulls, gitLabReferencesOnGitHub, httpGet } from "../acceptance-github-pr.js";
-import { glabJsonReader } from "../rate-limit-retry.js";
+import { glabJsonReader, HOST_ANSWER_TIMEOUT_SECONDS } from "../rate-limit-retry.js";
 
-assertKnownFlags(["--json", "--mr", "--github-pr", "--github-repo"] as const);
+assertKnownFlags(["--json", "--mr", "--github-pr", "--github-repo", "--glab-deadline"] as const);
 
-const api = glabJsonReader("priority-census");
+const deadline = Number(arg("--glab-deadline") ?? HOST_ANSWER_TIMEOUT_SECONDS);
+if (!Number.isInteger(deadline) || deadline <= 0 || deadline > HOST_ANSWER_TIMEOUT_SECONDS) {
+  console.error(`--glab-deadline: whole seconds from 1 to ${HOST_ANSWER_TIMEOUT_SECONDS}, not ${arg("--glab-deadline")}`);
+  process.exit(2);
+}
+
+const api = glabJsonReader("priority-census", { timeoutSeconds: deadline });
 
 const mr = arg("--mr");
 const pr = arg("--github-pr");
