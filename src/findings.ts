@@ -522,7 +522,7 @@ export interface Finding {
   // GitLab #3037: set by the producer of a coverage notice, from what it measured (see CoverageClass).
   coverageClass?: CoverageClass;
   precisionTier?: PrecisionTier;
-  // GitLab#3470: a found-not-tested row reports this row's matched value on the same line. Carries no value.
+  // GitLab#3470: a listed TruffleHog row (found not tested, or verified) reports this row's matched value on the same line. Carries no value.
   repeatsListedRow?: boolean;
   // M10 (#459): columns flagged by the OPAQUE_JSON_BLOB review class (#377) — a container column
   // whose name suggests nested PII, not asserted. reviewFlagOnly is true when a table has ONLY

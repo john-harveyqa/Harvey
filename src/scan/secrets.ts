@@ -334,7 +334,7 @@ function truffleHogProvenance(r: TruffleHogResult): string {
 // scope labels the pass this batch of results came from (source / git-history / built bundle)
 // so the Finding location makes clear where the secret actually lives.
 // `routeTrees` is the scan's framework evidence (src/scan/route-tree-evidence.ts, GitLab #1993).
-export function parseTruffleHogFindings(results: TruffleHogResult[], scope: string, routeTrees?: RouteTreeFramework, place?: BundleFilePlace): Finding[] {
+export function parseTruffleHogFindings(results: TruffleHogResult[], scope: string, routeTrees?: RouteTreeFramework, place?: BundleFilePlace, listed?: Set<string>): Finding[] {
   return results
     .filter((r) => r.Verified)
     .map((r, i) => {
@@ -343,6 +343,9 @@ export function parseTruffleHogFindings(results: TruffleHogResult[], scope: stri
       // #1078: TruffleHog ships a per-provider rotation procedure with the result. Harvey's
       // generic "rotate the credential" sentence was replacing the exact instructions.
       const rotationGuide = r.ExtraData?.rotation_guide;
+      // GitLab#3875: a verified row is listed too, so a second tool's row for its value was not left out.
+      const at = r.SourceMetadata?.Data?.Filesystem;
+      if (at?.file && r.Raw) listed?.add(listedValueKey(at.file, at.line, r.Raw));
       return mechanicalFinding({
         id: `SEC-TH-${scope}-${i + 1}`,
         title: `Verified secret: ${r.DetectorName ?? "unknown detector"}`,
@@ -974,7 +977,7 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
       const contextual = nonShipping || marker !== undefined;
       const was = high ? "Critical" : "High";
       const evidence = `gitleaks rule "${r.RuleID}" matched: ${gitleaksEvidenceMatch(r)}.${untestedNote}`;
-      // GitLab#3470: the same value on the same line as a listed untested row. With no value to compare, the row stands alone.
+      // GitLab#3470: the same value on the same line as a listed TruffleHog row, verified or untested. With no value to compare, the row stands alone.
       const value = r.Secret || r.Match;
       // With nothing listed no key is built, so an ordinary scan does not respell every match.
       const repeats = !!value && !!listed?.size && listed.has(listedValueKey(r.File, r.StartLine, value));
@@ -1722,13 +1725,14 @@ export function scanSecrets(
     return run;
   };
 
+  const listedSource = new Set<string>();
   // Found-not-tested source hits wait for the source gitleaks pass, which reports a connection-URI line once.
   let untestedSource: TruffleHogResult[] = [];
   const sourcePlace = options.placeInAuditedFolder ? auditedFolderPlace(auditedFolderSpellings(historyDir, sourceDir)) : undefined;
   if (liveProviderVerification) {
     const fsScan = testAndTally(sourceDir, "filesystem");
     if (fsScan.failure) truffleHogFailure = fsScan.failure;
-    findings.push(...parseTruffleHogFindings(fsScan.verified, "source", options.routeTrees, sourcePlace));
+    findings.push(...parseTruffleHogFindings(fsScan.verified, "source", options.routeTrees, sourcePlace, listedSource));
     untestedSource = fsScan.untested;
   }
 
@@ -1753,7 +1757,6 @@ export function scanSecrets(
   }
 
   const glScan = runGitleaks(sourceDir);
-  const listedSource = new Set<string>();
   const untestedSourceRows = parseUntestedTruffleHogFindings(holdBackUntested(untestedSource, sourcePlace), "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees, sourcePlace, tier, listedSource);
   if (glScan.failure) gitleaksFailure = glScan.failure;
   else {
@@ -1767,10 +1770,11 @@ export function scanSecrets(
     // below carry exit facts only, never the folder (runGitleaks, classifyTruffleHogRun).
     const place = options.bundleLabel === undefined ? sourcePlace : suppliedBuildPlace(bundleDir);
     let untestedBundle: TruffleHogResult[] = [];
+    const listedBundle = new Set<string>();
     if (liveProviderVerification && !truffleHogFailure) {
       const bundleTh = testAndTally(bundleDir, "filesystem");
       if (bundleTh.failure) truffleHogFailure = bundleTh.failure;
-      findings.push(...parseTruffleHogFindings(bundleTh.verified, "bundle", undefined, place));
+      findings.push(...parseTruffleHogFindings(bundleTh.verified, "bundle", undefined, place, listedBundle));
       untestedBundle = bundleTh.untested;
     }
     let bundleGitleaks: GitleaksResult[] | undefined;
@@ -1779,7 +1783,6 @@ export function scanSecrets(
       if (bundleGl.failure) gitleaksFailure = bundleGl.failure;
       else bundleGitleaks = bundleGl.results;
     }
-    const listedBundle = new Set<string>();
     const untestedBundleRows = parseUntestedTruffleHogFindings(holdBackUntested(untestedBundle, place), "bundle", bundleGitleaks && reportedUriCredentialLines(bundleGitleaks), undefined, place, tier, listedBundle);
     if (bundleGitleaks) {
       collectSuppressions(bundleGitleaks, place);
