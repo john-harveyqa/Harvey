@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { probeExec } from "./probe-exec.js";
+import { holdDeadline, lateStart } from "./cli/held-deadline-test-support.js";
 import { installSignalGuard } from "./cli/signal-guard-test-support.js";
 import {
   assertCommandExecutionReceipt,
@@ -117,21 +118,29 @@ describe("probeExec command execution receipts", () => {
     const started = join(root, "pipe-holder-started");
     const released = join(root, "pipe-holder-release");
     const stopped = join(root, "pipe-holder-stopped");
+    // The holder starts after the 600 ms deadline would have passed, and publishes once the child (argv[1]) is reaped.
     const holder = `
+      ${lateStart(700)}
       const fs = require('node:fs');
-      fs.writeFileSync(${JSON.stringify(started)}, process.pid.toString());
-      process.stdout.write('holding-pipe');
+      const publish = setInterval(() => {
+        try { process.kill(Number(process.argv[1]), 0); return; } catch { clearInterval(publish); }
+        process.stdout.write('holding-pipe');
+        fs.writeFileSync(${JSON.stringify(started)}, process.pid.toString());
+      }, 10);
       const stop = () => { fs.writeFileSync(${JSON.stringify(stopped)}, 'stopped'); process.exit(0); };
       setInterval(() => { if (fs.existsSync(${JSON.stringify(released)})) stop(); }, 10);
       setTimeout(stop, 5000);
     `;
+    const held = holdDeadline(600);
     try {
-      const result = await probeExec(process.execPath, ["-e", `
+      const pending = probeExec(process.execPath, ["-e", `
         // detached, as an external process that keeps the descriptor would be. The child exits before the deadline, so
         // probeExec trusts nothing from its pid and signals nothing (GitLab#2604); the test ends the holder.
-        require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(holder)}], { stdio: ['ignore', 1, 2], detached: true }).unref();
+        require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(holder)}, String(process.pid)], { stdio: ['ignore', 1, 2], detached: true }).unref();
         process.exit(0);
       `], { timeoutMs: 600 });
+      await held.expire(() => existsSync(started) && readFileSync(started, "utf8") !== "");
+      const result = await pending;
       expect(existsSync(started)).toBe(true);
       expect(existsSync(stopped), "the owned pipe must close without waiting for the external holder").toBe(false);
       expect(result.ok).toBe(false);
@@ -139,6 +148,7 @@ describe("probeExec command execution receipts", () => {
       expect(result.receipt?.stdout.completeness).toBe("unknown");
       expect(result.receipt?.stderr.completeness).toBe("unknown");
     } finally {
+      held.restore();
       writeFileSync(released, "release");
       const deadline = performance.now() + 5000;
       while (!existsSync(stopped) && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
@@ -164,7 +174,11 @@ describe("probeExec command execution receipts", () => {
 
   it("keeps a deadline failure after a handler flushes output and exits zero", async () => {
     const report = join(root, "timeout-handler-report.json");
-    const result = await probeExec(process.execPath, ["-e", `
+    const ready = join(root, "timeout-handler.ready");
+    const deadline = holdDeadline(600);
+    // The child installs its handler only after the 600 ms deadline would have passed.
+    const pending = probeExec(process.execPath, ["-e", `
+      ${lateStart(700)}
       process.on('SIGTERM', () => {
         require('node:fs').writeFileSync(${JSON.stringify(report)}, '{}');
         process.stdout.write('handled');
@@ -174,7 +188,10 @@ describe("probeExec command execution receipts", () => {
       process.stdout.write('ready;');
       setInterval(() => {}, 1000);
       setTimeout(() => process.exit(99), 5000);
+      require('node:fs').writeFileSync(${JSON.stringify(ready)}, 'ready');
     `], { ...receiptOptions({ invocationId: "timeout-zero", artifacts: [{ role: "report", path: report }] }), timeoutMs: 600 });
+    await deadline.expire(() => existsSync(ready));
+    const result = await pending;
     expect(result.ok).toBe(false);
     expect(result.receipt?.outcome).toEqual({ state: "timed-out", exitCode: null, observedExitCode: 0, signal: null, errorCode: "ETIMEDOUT" });
     expect(result.receipt?.timeoutPolicy).toEqual({ timeoutMs: 600, killSignal: "SIGTERM" });
@@ -187,20 +204,29 @@ describe("probeExec command execution receipts", () => {
 
   it("settles the owned child after escalating an ignored termination signal", async () => {
     const pidPath = join(root, "ignored-term.pid");
-    const result = await probeExec(process.execPath, ["-e", `
-      require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, process.pid.toString());
-      process.on('SIGTERM', () => process.stderr.write('ignored SIGTERM'));
-      process.stdout.write(process.pid.toString());
-      setInterval(() => {}, 1000);
-      setTimeout(() => process.exit(99), 5000);
-    `], { timeoutMs: 600 });
-    expect(result.ok).toBe(false);
-    expect(result.receipt?.outcome).toEqual({ state: "timed-out", exitCode: null, signal: "SIGKILL", errorCode: "ETIMEDOUT" });
-    expect(result.stderr).toBe("ignored SIGTERM");
-    const pid = Number(readFileSync(pidPath, "utf8"));
-    expect(() => process.kill(pid, 0)).toThrow();
-    expect(result.receipt?.stdout.bytes).toBeGreaterThan(0);
-    expect(result.receipt?.stdout.completeness).toBe("complete");
+    const deadline = holdDeadline(600);
+    try {
+      // GitLab#3930: the child is ready only after the 600 ms deadline would have passed. It publishes its pid last.
+      const pending = probeExec(process.execPath, ["-e", `
+        ${lateStart(700)}
+        const fs = require('node:fs');
+        process.on('SIGTERM', () => process.stderr.write('ignored SIGTERM'));
+        process.stdout.write(process.pid.toString());
+        setInterval(() => {}, 1000);
+        setTimeout(() => process.exit(99), 5000);
+        fs.writeFileSync(${JSON.stringify(`${pidPath}.tmp`)}, process.pid.toString());
+        fs.renameSync(${JSON.stringify(`${pidPath}.tmp`)}, ${JSON.stringify(pidPath)});
+      `], { timeoutMs: 600 });
+      await deadline.expire(() => existsSync(pidPath));
+      const result = await pending;
+      expect(result.ok).toBe(false);
+      expect(result.receipt?.outcome).toEqual({ state: "timed-out", exitCode: null, signal: "SIGKILL", errorCode: "ETIMEDOUT" });
+      expect(result.stderr).toBe("ignored SIGTERM");
+      const pid = Number(readFileSync(pidPath, "utf8"));
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(result.receipt?.stdout.bytes).toBeGreaterThan(0);
+      expect(result.receipt?.stdout.completeness).toBe("complete");
+    } finally { deadline.restore(); }
   });
 
   it.each(["stdout", "stderr"] as const)("bounds %s bytes when an overflowing child ignores SIGTERM", async (stream) => {

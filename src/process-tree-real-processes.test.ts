@@ -13,8 +13,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { probeExec } from "./probe-exec.js";
+import { holdDeadline, lateStart } from "./cli/held-deadline-test-support.js";
 import { killIfStillOwned, ownedNow, type OwnedPid } from "./cli/process-start-test-support.js";
-import { installSignalGuard, registerWhenPublished } from "./cli/signal-guard-test-support.js";
+import { installSignalGuard } from "./cli/signal-guard-test-support.js";
 import { DescendantTree } from "./process-tree.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -47,7 +48,8 @@ const gone = async (pids: number[]): Promise<boolean> => {
 const STAND_IN = `
 const { spawn } = require("node:child_process");
 const { renameSync, writeFileSync } = require("node:fs");
-const [pidFile, mode] = process.argv.slice(2);
+const [pidFile, mode, lateMs] = process.argv.slice(2);
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(lateMs ?? 0));
 if (mode === "hold") process.on("SIGTERM", () => {});
 const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: ["ignore", mode === "hold" ? "inherit" : "ignore", mode === "hold" ? "inherit" : "ignore"] });
 grandchild.once("spawn", () => {
@@ -102,6 +104,21 @@ function startSentinel(): ChildProcess {
   return sentinel;
 }
 
+// Runs the stand-in to a 3000 ms deadline that is expired only once its pids are published. It starts later than that
+// deadline, as on a loaded runner (GitLab#3930). The pids are recorded before the deadline signals them.
+const runStandIn = async (pidFile: string, mode: "hold" | "reparent"): ReturnType<typeof probeExec> => {
+  const deadline = holdDeadline(3_000);
+  try {
+    const pending = probeExec(process.execPath, [standIn, pidFile, mode, "3100"], { timeoutMs: 3_000 });
+    await deadline.expire(() => {
+      if (!existsSync(pidFile)) return false;
+      readPids(pidFile);
+      return true;
+    });
+    return await pending;
+  } finally { deadline.restore(); }
+};
+
 const readPids = (file: string): { leader: number; grandchild: number } => {
   const pids = JSON.parse(readFileSync(file, "utf8")) as { leader: number; grandchild: number };
   record(pids.leader, pids.grandchild);
@@ -112,9 +129,7 @@ describe("the deadline ends the child's descendants by ancestry", () => {
   it("ends a leader and a SIGTERM-ignoring grandchild that holds the pipes, and leaves a same-group process that is no descendant", async () => {
     const sentinel = startSentinel();
     const pidFile = join(root, "pids", "hold.json");
-    const stop = registerWhenPublished(guard, pidFile);
-    const result = await probeExec(process.execPath, [standIn, pidFile, "hold"], { timeoutMs: 3_000 });
-    stop();
+    const result = await runStandIn(pidFile, "hold");
     expect(result.receipt?.outcome.state).toBe("timed-out");
     expect(result.descendantEnd, "a live child, its descendants found and none left at the last look").toBe("complete");
     const pids = readPids(pidFile);
@@ -124,9 +139,7 @@ describe("the deadline ends the child's descendants by ancestry", () => {
 
   it("ends a grandchild that is re-parented when its parent leaves on SIGTERM, after the child has closed", async () => {
     const pidFile = join(root, "pids", "reparent.json");
-    const stop = registerWhenPublished(guard, pidFile);
-    const result = await probeExec(process.execPath, [standIn, pidFile, "reparent"], { timeoutMs: 3_000 });
-    stop();
+    const result = await runStandIn(pidFile, "reparent");
     expect(result.receipt?.outcome.state).toBe("timed-out");
     const pids = readPids(pidFile);
     expect(await gone([pids.leader, pids.grandchild]), `still alive: ${[pids.leader, pids.grandchild].filter(alive).join(",")}`).toBe(true);
@@ -156,23 +169,38 @@ describe("a child that has already exited when the deadline fires", () => {
     // after the child has been reaped. The holder was re-parented before the first snapshot and is, by design, left
     // running (the header of src/process-tree.ts); the test ends it itself, by recorded pid and start time.
     const pidFile = join(root, "pids", "holder.json");
+    // GitLab#3930: the child starts after the 1500 ms deadline would have passed, and the holder writes the marker once
+    // the child has been reaped, which is when the deadline is expired.
+    const reaped = `${pidFile}.reaped`;
+    const holderScript = `
+      const [child, marker] = process.argv.slice(1);
+      const wait = setInterval(() => { try { process.kill(Number(child), 0); } catch { clearInterval(wait); require("node:fs").writeFileSync(marker, "1"); } }, 10);
+      setTimeout(() => process.exit(0), 40000);
+    `;
     const child = `
+      ${lateStart(1_600)}
       const { spawn } = require("node:child_process");
       const { writeFileSync } = require("node:fs");
-      const holder = spawn(process.execPath, ["-e", "setTimeout(() => process.exit(0), 40000); setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+      const holder = spawn(process.execPath, ["-e", ${JSON.stringify(holderScript)}, String(process.pid), ${JSON.stringify(reaped)}], { stdio: ["ignore", "inherit", "inherit"], detached: true });
       holder.unref();
       writeFileSync(${JSON.stringify(pidFile)}, String(holder.pid));
       process.exit(0);
     `;
+    const deadline = holdDeadline(1_500);
     let owned: OwnedPid | undefined;
     try {
-      const result = await probeExec(process.execPath, ["-e", child], { timeoutMs: 1_500 });
+      const pending = probeExec(process.execPath, ["-e", child], { timeoutMs: 1_500 });
+      await deadline.expire(() => existsSync(reaped));
+      const result = await pending;
       owned = ownedNow(Number(readFileSync(pidFile, "utf8")));
       expect(result.receipt?.outcome.state).toBe("timed-out");
       expect(result.receipt?.outcome.observedExitCode).toBe(0);
       expect(result.descendantEnd).toBe("partial");
       expect(owned, "the holder is still running: a reaped child's pid is not trusted as a root").toBeDefined();
     } finally {
+      deadline.restore();
+      // A run that failed before the line above still leaves a holder to end.
+      if (!owned && existsSync(pidFile)) owned = ownedNow(Number(readFileSync(pidFile, "utf8")));
       // Registered only now, after the run: the holder is re-parented, and the code under test must not reach it.
       if (owned) { guard.register(owned.pid); killIfStillOwned(owned); }
     }
