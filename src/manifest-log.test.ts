@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
+import { manifestFreshness } from "./manifest-freshness.js";
 import { manifestLogLines } from "./manifest-log.js";
 import { importClosure } from "./review-scope.js";
 
@@ -38,12 +39,13 @@ function cli(script: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ 
   });
 }
 
-const state = { zip: 403, log: "", latest: [] as Array<{ head_sha: string; conclusion: string }>, order: new Map<string, number>() };
+const state = { zip: 403, log: "", latest: [] as Array<{ head_sha: string; conclusion: string; published?: boolean }>, order: new Map<string, number>() };
 let api = "";
 let staged = Buffer.alloc(0);
 let traced = "";
 let head = "";
 let headWithMainsTest = "";
+let mainsTest = "";
 
 const server = createServer((request, response) => {
   const url = new URL(request.url!, "http://x");
@@ -61,6 +63,11 @@ const server = createServer((request, response) => {
   if (path === "/actions/runs/9/jobs") return json({ jobs: [{ id: 3, name: "policy" }, { id: 4, name: "verify" }] });
   if (path === "/actions/jobs/4/logs") return void response.end(state.log);
   if (path === "/actions/workflows/ci.yml/runs") return json({ workflow_runs: state.latest.map((run, i) => ({ id: 100 - i, ...run })) });
+  const uploads = /^\/actions\/runs\/(\d+)\/artifacts$/.exec(path);
+  if (uploads) {
+    const run = state.latest[100 - Number(uploads[1])]!;
+    return json({ artifacts: (run.published ?? run.conclusion === "success") ? [artifact] : [] });
+  }
   const compare = /^\/compare\/(\w+)\.\.\.(\w+)$/.exec(path);
   if (compare) {
     // main is at the newest run's commit, or at the traced one when no run is listed.
@@ -95,10 +102,11 @@ beforeAll(async () => {
   put("src/later.test.ts", "import \"./x.js\";\n");
   git("add", "-A");
   git("commit", "-q", "-m", "main adds a test");
+  mainsTest = git("rev-parse", "HEAD");
   put("src/x.ts", "export const x = 3;\n");
   git("commit", "-q", "-am", "change x again");
   headWithMainsTest = git("rev-parse", "HEAD");
-  state.order = new Map([[traced, 0], [head, 1], [headWithMainsTest, 3]]);
+  state.order = new Map([[traced, 0], [head, 1], [mainsTest, 2], [headWithMainsTest, 3]]);
   const row = { imports: ["src/x.ts"], reads: [], children: [], lists: [], content: [], repo: [], opaque: [], digest: "d" };
   // Padded so the publisher prints several lines, as main's 880 KB manifest does.
   const manifest = JSON.stringify({ version: 3, generator: Array.from({ length: 400 }, (_, i) => sha256(Buffer.from(String(i)))).join(""), commit: traced, paths: { "src/x.ts": "h" }, listings: {}, contents: {}, tests: { "src/x.test.ts": row } });
@@ -168,18 +176,78 @@ describe("main's manifest through the job log (GitLab #3877)", () => {
     }
   });
 
-  it("refuses a manifest older than main's latest completed push run, skipping superseded runs", async () => {
+  it("refuses a manifest older than one main has published since, skipping superseded runs", async () => {
     state.zip = 200;
     state.latest = [{ head_sha: head, conclusion: "success" }];
     const stale = await template();
     expect(stale.status).toBe(2);
     expect(stale.stdout).toBe("");
     expect(stale.stderr).toContain(`traced at ${traced}, committed 2026-12-14T01:19:00Z, 1 commit(s) behind main`);
-    state.latest = [{ head_sha: head, conclusion: "failure" }, { head_sha: traced, conclusion: "success" }];
-    expect((await template()).status).toBe(2);
+    // A newer publication refuses however the run concluded and whatever failed after it.
+    for (const latest of [
+      [{ head_sha: head, conclusion: "failure", published: true }, { head_sha: traced, conclusion: "success" }],
+      [{ head_sha: mainsTest, conclusion: "failure" }, { head_sha: head, conclusion: "success" }, { head_sha: traced, conclusion: "success" }],
+      [{ head_sha: head, conclusion: "success", published: false }, { head_sha: traced, conclusion: "success" }],
+    ]) {
+      state.latest = latest;
+      expect((await template()).status, JSON.stringify(latest)).toBe(2);
+    }
     state.latest = [{ head_sha: head, conclusion: "cancelled" }, { head_sha: traced, conclusion: "success" }];
     const superseded = await template();
     expect(superseded.status, superseded.stderr).toBe(0);
+    expect(superseded.stderr).not.toContain("MAIN IS RED");
+  });
+
+  // 441-R1-1, the shape of main run 49542000209: the failed merge published nothing and the repair branches from it.
+  it("answers while main is red, naming the failed run and the distance behind", async () => {
+    state.zip = 200;
+    state.latest = [{ head_sha: head, conclusion: "failure" }, { head_sha: traced, conclusion: "success" }];
+    const red = await template();
+    expect(red.status, red.stderr).toBe(0);
+    expect(red.stderr).toContain(`MAIN IS RED: push run(s) 100 (failure at ${head.slice(0, 12)}) of main failed without publishing; the manifest is 1 commit(s) behind main; 0 untraced`);
+    expect(red.stdout).toContain("src/x.test.ts");
+  });
+
+  it("lists the test file a failed merge added as UNTRACED and fails a report that does not name it", async () => {
+    state.zip = 200;
+    state.latest = [{ head_sha: mainsTest, conclusion: "failure" }, { head_sha: traced, conclusion: "success" }];
+    const env = { GITHUB_API_URL: api, HARVEY_GITHUB_REPOSITORY: "o/r", GH_TOKEN: "t" };
+    const refs = ["--base", mainsTest, "--head", headWithMainsTest, "--main", headWithMainsTest];
+    const printed = await cli("src/cli/reader-report.ts", ["template", ...refs], env);
+    expect(printed.status, printed.stderr).toBe(0);
+    expect(printed.stdout).toContain("src/later.test.ts");
+    const check = async (readers: unknown[]) => {
+      writeFileSync(join(scratch, "report.json"), JSON.stringify([{ file: "src/x.ts", readers }]));
+      return cli("src/cli/reader-report.ts", ["check", ...refs, "--report", join(scratch, "report.json")], env);
+    };
+    const traceable = { test: "src/x.test.ts", status: "run", count: 1 };
+    const silent = await check([traceable]);
+    expect(silent.status).toBe(1);
+    expect(silent.stderr).toContain("src/later.test.ts: untraced test file not in the report");
+    expect((await check([traceable, { test: "src/later.test.ts", status: "NOT RUN" }])).status).toBe(1);
+    const named = await check([traceable, { test: "src/later.test.ts", status: "NOT RUN", reason: "hosted" }]);
+    expect(named.status, named.stderr).toBe(0);
+    expect(named.stdout).toContain("UNTRACED src/later.test.ts: NOT RUN hosted");
+    const summary = named.stdout.trim().split("\n").at(-1);
+    expect(summary).toContain("1 reader(s) run, 0 NOT RUN");
+    expect(summary).toContain("MAIN IS RED: push run(s) 100");
+    expect(summary).toContain("1 untraced test file(s) to account for: src/later.test.ts");
+  });
+
+  it("still refuses an untraced test file that no failed run holds", async () => {
+    state.zip = 200;
+    state.latest = [{ head_sha: head, conclusion: "failure" }, { head_sha: traced, conclusion: "success" }];
+    const run = await cli("src/cli/reader-report.ts", ["template", "--base", mainsTest, "--head", headWithMainsTest, "--main", headWithMainsTest], { GITHUB_API_URL: api, HARVEY_GITHUB_REPOSITORY: "o/r", GH_TOKEN: "t" });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("never saw 1 test file(s)");
+  });
+
+  it("names the variable and never the value of a malformed credential", async () => {
+    for (const name of ["GH_TOKEN", "GITHUB_TOKEN"] as const) {
+      const result = await manifestFreshness({ HARVEY_GITHUB_REPOSITORY: "o/r", GITHUB_API_URL: api, [name]: "sec\nret-value" }, "a".repeat(40));
+      expect(JSON.stringify(result)).toContain(`${name} holds whitespace or a control character`);
+      expect(JSON.stringify(result)).not.toContain("ret-value");
+    }
   });
 
   it("refuses when GitHub cannot say how old the manifest is", async () => {

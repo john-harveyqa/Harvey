@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { storedObjectsGit } from "../client-git.js";
-import { manifestStaleness } from "../manifest-freshness.js";
+import { manifestFreshness } from "../manifest-freshness.js";
 import { withJobLogFallback } from "../manifest-log.js";
 import { runningCodeRefusal, runReaderReport } from "../reader-report.js";
 import { arg, assertKnownFlags } from "./args.js";
@@ -33,9 +33,10 @@ import { fetchManifest } from "./test-deps.js";
 // with `GITLAB_TOKEN` (glab's) reads GitLab's registry when GitHub has none. The refs are resolved to commits and the
 // two shas are diffed.
 //
-// GitLab #3877: whichever source the manifest came from, it is refused (exit 2) when it is older than main's latest
-// completed push run or has no row for a test file the head holds from outside the change, so the GitHub pair is
-// required. Where the artifact download is refused (a cloud session), the copy main's run printed in its job log is
+// GitLab #3877: whichever source the manifest came from, it is refused (exit 2) when main has published a newer one,
+// or when it has no row for a test file the head holds from outside the change, so the GitHub pair is required. While
+// main's newer push runs failed without publishing, it answers, says main is red, and requires the report to name
+// each test file those runs' commits added. Where the artifact download is refused (a cloud session), the copy main's run printed in its job log is
 // used, held to the artifact's recorded digest (src/manifest-log.ts).
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -99,7 +100,7 @@ async function main(argv: string[]): Promise<number> {
       {
         git,
         manifest: () => quietly(() => viaJobLog(() => fetchManifest(join(scratch, "test-deps-manifest.json")))),
-        staleness: (commit) => manifestStaleness(process.env, commit),
+        freshness: (commit) => manifestFreshness(process.env, commit),
         readReport: (path) => readFileSync(resolve(path), "utf8"),
       },
     );

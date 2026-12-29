@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
+import type { Freshness } from "./manifest-freshness.js";
 import { importClosure, launchConfigChain, type Git } from "./review-scope.js";
 import { testReaders, type Manifest, type TestRow } from "./test-deps.js";
 
@@ -151,8 +152,8 @@ export interface ReaderReportDeps {
   /** main's manifest, fetched and verified in this run. */
   manifest: () => Promise<{ manifest: Manifest } | { reason: string }>;
   readReport: (path: string) => string;
-  /** GitLab #3877: why a manifest traced at `commit` is too old to answer from, or undefined. */
-  staleness: (commit: string) => Promise<string | undefined>;
+  /** GitLab #3877: whether a manifest traced at `commit` is new enough to answer from, and whether main is red past it. */
+  freshness: (commit: string) => Promise<Freshness>;
 }
 
 interface ReaderReportOptions {
@@ -174,9 +175,10 @@ const SHA = /^[0-9a-f]{40}$/;
 /**
  * The comparison the CLI runs. Exit 2 means it could not answer: a ref that is not a commit, a base that is not an ancestor of the head or
  * not an ancestor of `main`, an empty change list (swapped refs, a head that is an ancestor of the base, a
- * check run before the commit), no verified manifest, a manifest older than main's latest completed push run
- * or one that never traced a test file the head holds (GitLab #3877), or an unreadable report. Exit 1 is an
- * unmet reader.
+ * check run before the commit), no verified manifest, a manifest older than one main has published since, or one
+ * that never traced a test file the head holds (GitLab #3877), or an unreadable report. Exit 1 is an unmet
+ * reader. While main's newer push runs failed without publishing, the test files they added are reported as
+ * UNTRACED instead, never as met, and the report must name each one.
  */
 export async function runReaderReport(options: ReaderReportOptions, deps: ReaderReportDeps): Promise<ReaderReportResult> {
   const out: ReaderReportResult = { code: 0, stdout: [], stderr: [] };
@@ -205,19 +207,34 @@ export async function runReaderReport(options: ReaderReportOptions, deps: Reader
   const fetched = await deps.manifest();
   if ("reason" in fetched) return refuse(`no manifest: ${fetched.reason}`);
   const { commit } = fetched.manifest;
-  const stale = await deps.staleness(commit);
-  if (stale !== undefined) return refuse(stale);
+  const freshness = await deps.freshness(commit);
+  if ("refusal" in freshness) return refuse(freshness.refusal);
+  const { red } = freshness;
   if (deps.git(["cat-file", "-e", `${commit}^{commit}`]) === undefined) return refuse(`the manifest's commit ${commit} is not in this checkout, so the test files added since it cannot be listed; run \`git fetch origin main\``);
   // Three dots: what the head adds since it last shared history with the manifest's commit, so a test main has deleted since is not one.
   const added = deps.git(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", `${commit}...${head}`]);
   if (added === undefined) return refuse(`git could not list the files added between the manifest's commit ${commit} and ${head}`);
   // A changed test file is already its own reader; targets/ holds fixtures the light suite never collects.
   const untraced = added.split("\0").filter((path) => TEST_FILE.test(path) && !path.startsWith("targets/") && !changed.includes(path) && !Object.hasOwn(fetched.manifest.tests, path));
-  if (untraced.length > 0) {
-    return refuse(`the manifest traced at ${commit} never saw ${untraced.length} test file(s) the head holds from outside this change, so what they read is unknown: ${untraced.slice(0, 5).join(", ")}${untraced.length > 5 ? `, +${untraced.length - 5} more` : ""}. Run again once a push run of main that holds them has published its manifest`);
+  // What main added up to its newest failed run could not have been published; any other untraced file still refuses.
+  let unpublished = new Set<string>();
+  if (red && untraced.length > 0) {
+    const failedAt = red.runs[0]!.commit;
+    const added = deps.git(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", `${commit}...${failedAt}`]);
+    if (added === undefined) return refuse(`git could not list the files added up to ${failedAt}, main's newest failed run; run \`git fetch origin main\``);
+    unpublished = new Set(added.split("\0"));
   }
+  const unexplained = untraced.filter((path) => !unpublished.has(path));
+  if (unexplained.length > 0) {
+    return refuse(`the manifest traced at ${commit} never saw ${unexplained.length} test file(s) the head holds from outside this change, so what they read is unknown: ${unexplained.slice(0, 5).join(", ")}${unexplained.length > 5 ? `, +${unexplained.length - 5} more` : ""}. Run again once a push run of main that holds them has published its manifest`);
+  }
+  const redNote = red
+    ? `MAIN IS RED: push run(s) ${red.runs.map((run) => `${run.id} (${run.conclusion} at ${run.commit.slice(0, 12)})`).join(", ")} of ${red.branch} failed without publishing; the manifest is ${red.behind} commit(s) behind ${red.branch}; ${untraced.length} untraced test file(s) to account for${untraced.length > 0 ? `: ${untraced.join(", ")}` : ""}`
+    : undefined;
+  if (redNote) out.stderr.push(`reader-report: ${redNote}`);
   if (options.mode === "template") {
     const template = reportTemplate(fetched.manifest, changed, deleted);
+    for (const test of untraced) if (!template[0]!.readers.some((entry) => entry.test === test)) template[0]!.readers.push({ test, status: "NOT RUN", reason: "" });
     out.stdout.push(JSON.stringify({ reader_report: template }, null, 2));
     const count = (pick: (row: FileReaders) => readonly unknown[]): number => template.reduce((sum, row) => sum + pick(row).length, 0);
     out.stderr.push(`reader-report: ${count((row) => row.readers)} reader(s) to fill in under \`readers\`; ${count((row) => row.broadReaders!)} broad reader(s) left under \`broadReaders\`, which check refuses while that file's \`broadReason\` is empty`);
@@ -230,10 +247,17 @@ export async function runReaderReport(options: ReaderReportOptions, deps: Reader
     return refuse(`${options.report} is unreadable: ${error instanceof Error ? error.message : String(error)}`);
   }
   const verdict = checkReaderReport(fetched.manifest, changed, parsed, deleted);
+  // An untraced test belongs to no changed file the manifest knows, so any row may name it.
+  for (const test of untraced) {
+    const entry = parsed.flatMap((row) => row.readers).find((e) => e.test === test);
+    if (!entry) verdict.failures.push(`${test}: untraced test file not in the report (main is red)`);
+    else if (entry.status === "run" ? !Number.isInteger(entry.count) || (entry.count as number) < 1 : !entry.reason?.trim()) verdict.failures.push(`${test}: untraced test file named without a positive \`count\` or a reason`);
+    else out.stdout.push(`UNTRACED ${test}: ${entry.status === "run" ? `run, ${entry.count} passed` : `NOT RUN ${entry.reason!.trim()}`}`);
+  }
   for (const line of verdict.run) out.stdout.push(`run      ${line}`);
   for (const line of verdict.notRun) out.stdout.push(`NOT RUN  ${line}`);
   for (const line of verdict.failures) out.stderr.push(`FAIL     ${line}`);
-  out.stdout.push(`reader-report: ${changed.length} changed file(s) ${base.slice(0, 12)}..${head.slice(0, 12)}, ${verdict.run.length} reader(s) run, ${verdict.notRun.length} NOT RUN with a reason, ${verdict.failures.length} unmet`);
+  out.stdout.push(`reader-report: ${changed.length} changed file(s) ${base.slice(0, 12)}..${head.slice(0, 12)}, ${verdict.run.length} reader(s) run, ${verdict.notRun.length} NOT RUN with a reason, ${verdict.failures.length} unmet${redNote ? `; ${redNote}` : ""}`);
   out.code = verdict.failures.length === 0 ? 0 : 1;
   return out;
 }

@@ -58,7 +58,7 @@ async function check(head: string, report: unknown, options: { base?: string; ma
     git: storedObjectsGit(repo),
     manifest: async () => (typeof supplied === "string" ? { reason: supplied } : { manifest: supplied }),
     readReport: () => JSON.stringify({ reader_report: report }),
-    staleness: async () => undefined,
+    freshness: async () => ({ red: null }),
   };
   return runReaderReport({ mode: "check", base: options.base ?? base, head, main: options.main ?? "main", report: "report.json" }, deps);
 }
@@ -98,7 +98,7 @@ describe("reader-report run (GitLab #2695)", () => {
     const same = await check(base, []);
     expect(same.code).toBe(2);
     expect(same.stderr.join("\n")).toContain(`no changed files between --base ${base} (${base}) and --head ${base}`);
-    const template = await runReaderReport({ mode: "template", base, head: base, main: "main" }, { git: storedObjectsGit(repo), manifest: async () => ({ manifest }), readReport: () => "", staleness: async () => undefined });
+    const template = await runReaderReport({ mode: "template", base, head: base, main: "main" }, { git: storedObjectsGit(repo), manifest: async () => ({ manifest }), readReport: () => "", freshness: async () => ({ red: null }) });
     expect(template.code).toBe(2);
     const swapped = await check(base, [], { base: registryHead });
     expect(swapped.code).toBe(2);
@@ -118,7 +118,7 @@ describe("reader-report run (GitLab #2695)", () => {
   it("diffs the two 40-hex shas the runner resolved, never the spelling it was given", async () => {
     const calls: string[][] = [];
     const real = storedObjectsGit(repo);
-    const deps: ReaderReportDeps = { git: (args) => { calls.push([...args]); return real(args); }, manifest: async () => ({ manifest }), readReport: () => JSON.stringify([{ file: REGISTRY, readers: [ok(MEMBRANE)] }]), staleness: async () => undefined };
+    const deps: ReaderReportDeps = { git: (args) => { calls.push([...args]); return real(args); }, manifest: async () => ({ manifest }), readReport: () => JSON.stringify([{ file: REGISTRY, readers: [ok(MEMBRANE)] }]), freshness: async () => ({ red: null }) };
     const result = await runReaderReport({ mode: "check", base: "main~1", head: "main", main: "main", report: "r.json" }, deps);
     expect(result.code).toBe(0);
     expect(calls.filter((c) => c[0] === "rev-parse")).toEqual([
@@ -144,7 +144,7 @@ describe("the template names every reader the check requires (GitLab #3330)", ()
   const wide: Manifest = parseManifest(JSON.stringify({ ...manifest, tests: { ...manifest.tests, [WHOLE]: row({ content: ["src"] }), [SPAWNER]: row({ opaque: ["python3"] }), [LISTER]: row({ lists: ["src/scan"] }) } }));
 
   async function run(mode: "check" | "template", head: string, report = "") {
-    return runReaderReport({ mode, base, head, main: "main", report: "report.json" }, { git: storedObjectsGit(repo), manifest: async () => ({ manifest: wide }), readReport: () => report, staleness: async () => undefined });
+    return runReaderReport({ mode, base, head, main: "main", report: "report.json" }, { git: storedObjectsGit(repo), manifest: async () => ({ manifest: wide }), readReport: () => report, freshness: async () => ({ red: null }) });
   }
 
   it("lists under readers or broadReaders exactly what an empty report is failed for, and the filled skeleton passes", async () => {
