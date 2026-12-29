@@ -10,7 +10,7 @@ import { buildHtml } from "../report-template/render.mjs";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
-import { distinctPrinted, printedPath, redactedPath } from "./scan/evidence-label.js";
+import { distinctPrinted, printedPath, redactedPath, redactedReason } from "./scan/evidence-label.js";
 import { supabaseSigns } from "./scan/framework-detect.js";
 import { checkUnreadWorkflows, checkWorkflowPermissions } from "./scan/gha-permissions.js";
 import { gitHistoryInput } from "./scan/git-probe.js";
@@ -235,5 +235,25 @@ describe("the scan commands mask a name of either shape in their disclosure line
     expect(quality).toContain("read no eligible JavaScript/TypeScript product sources");
     expectMasked(quick);
     expectMasked(quality);
+  });
+});
+
+// Review finding 481-R2-1: a name that ends in a credential word is an ordinary name, and the sentence after it is Harvey's own.
+describe("redactedReason masks a path and the words around it apart", () => {
+  it.each(["src/auth/password", "lib/token", "m/secret", "m/bearer", "secrets/api-key"])("leaves the sentence after %s whole", (path) => {
+    const reason = `${path} resolves outside the audited folder`;
+    expect(redactedReason(path, reason)).toBe(reason);
+  });
+  it("still masks a credential-shaped name wherever the reason repeats it", () => {
+    const value = "Zq9hunterTwo7xLm4";
+    const path = `src/password=${value}`;
+    const shown = redactedReason(path, `${path} resolves outside; ${path} was left out`);
+    expect(shown).not.toContain(value);
+    expect(shown).toContain("resolves outside");
+    expect(shown).toContain("was left out");
+  });
+  it("returns a reason with no path in it, or an empty path, unchanged", () => {
+    expect(redactedReason("", "no such file")).toBe("no such file");
+    expect(redactedReason("a/b", "no such file")).toBe("no such file");
   });
 });

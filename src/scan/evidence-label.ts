@@ -126,9 +126,11 @@ export function printedPath(path: string): string {
 }
 
 // The reason that goes beside a path in a disclosure line: it often repeats the path, which is masked first so both
-// places print the same name.
+// places print the same name. The words around the path are masked apart from it: joined, a name that ends in a
+// credential word (`auth/password`) made the masker take the next word of the sentence for its value.
 export function redactedReason(path: string, reason: string): string {
-  return redactedPath(reason.replaceAll(path, () => redactedPath(path)));
+  if (path === "") return redactedPath(reason);
+  return reason.split(path).map(redactedPath).join(redactedPath(path));
 }
 
 // Two files whose names differ only inside the masked part print the same text. Where a list or an id has to keep them
