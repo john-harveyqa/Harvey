@@ -990,6 +990,18 @@ function compilerInputCounter(inputs: ReadonlyArray<{ path: string; canonical: s
   };
 }
 
+// GitLab #3945: `runner[^\n]*\s--coverage` rescanned the rest of the line from every runner name, the square of the
+// script text. This reads it once: a runner name, then the flag before the next line break (the blank before the flag
+// may itself be that break).
+function declaresCoverage(scriptText: string): boolean {
+  let runner = false;
+  for (const [found] of scriptText.matchAll(/\b(?:vitest|jest|c8|nyc)\b|\s--coverage\b|\n/g)) {
+    if (!found.endsWith("--coverage")) runner = found !== "\n";
+    else if (runner) return true;
+  }
+  return false;
+}
+
 function configuredOutputDirectories(root: string, pkg: Record<string, unknown> | undefined, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, reads: TargetReads): ConfiguredSourceBoundaries {
   const exclusions = pathTable<Boundary>();
   const exactFiles = pathTable<string>();
@@ -1013,7 +1025,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
 
   const scripts = pkg?.scripts;
   const scriptText = typeof scripts === "object" && scripts !== null ? Object.values(scripts).filter((v): v is string => typeof v === "string").join("\n") : "";
-  if (/\b(?:vitest|jest|c8|nyc)\b[^\n]*\s--coverage\b/.test(scriptText)) {
+  if (declaresCoverage(scriptText)) {
     exclusions.coverage = { reason: "test coverage output declared by package scripts", kind: "declared-output" };
   }
 
@@ -1179,7 +1191,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const workspaceScriptText = typeof workspaceScripts === "object" && workspaceScripts !== null
       ? Object.values(workspaceScripts).filter((v): v is string => typeof v === "string").join("\n")
       : "";
-    if (/\b(?:vitest|jest|c8|nyc)\b[^\n]*\s--coverage\b/.test(workspaceScriptText)) {
+    if (declaresCoverage(workspaceScriptText)) {
       addRelativeDirectory(exclusions, `${prefix}coverage`, `test coverage output declared by ${base === "" ? "package.json" : `${base}/package.json`}`, "declared-output");
     }
     const workspaceViteConfig = VITE_CONFIG_NAMES
