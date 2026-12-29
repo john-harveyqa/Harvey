@@ -7,7 +7,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { resolveImport, resultIsConsumed, type PathAlias } from "../detectors/app-router.js";
 import { parse, parseFresh, type SourceInput } from "../detectors/common.js";
-import { sourceComments } from "../detectors/source-comments.js";
+import { hasCleanTree, sourceComments } from "../detectors/source-comments.js";
 import type { UnverifiedSessionReads } from "../detectors/unverified-session.js";
 import type { PathScopedClass } from "./path-scope.js";
 import { mechanicalFinding } from "./common.js";
@@ -2870,12 +2870,54 @@ const ADMISSION_GATE = /(\b429\b|too.?many.?requests|[<>]=?\s*\d+|\d+\s*[<>]=?)/
 const PROCESS_LOCAL_STORE = /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+|globalThis\.[\w$]+)\s*=\s*(?:new\s+(?:Map|Set|WeakMap)\s*(?:<[^>]*>)?\s*\(|\{\s*\}|\[\s*\])/m;
 const SHARED_STORE_HINT = /(redis|upstash|@vercel\/kv|\bkv\.|memcach|dynamo|durable ?object|cloudflare|\.rpc\(|supabase|prisma|\bsql`|\bpool\.query|\bdb\.query)/i;
 
-// Comments are prose, not behaviour. Their positions come from the parse tree (GitLab #3692): a `/*`
-// or `//` inside a string, template, regex or JSX text is code, and deleting from it hid what followed.
+// A file the parser reports an error in (mostly Flow) has no tree to trust, and the bare scanner reads
+// code after a template substitution, regex or JSX text as a comment (GitLab #3692). There, only a
+// closed block comment or a `//` not after `:` is removed, and neither when it opens inside a one-line
+// quoted string.
+const COMMENT_OR_QUOTE = /\/\*|(?<!:)\/\/|(?<![\w$])["']/g;
+const QUOTED_REST = { '"': /[^"\\\n]*(?:\\.[^"\\\n]*)*"/y, "'": /[^'\\\n]*(?:\\.[^'\\\n]*)*'/y };
+const LINE_BREAK = /[\n\r\u2028\u2029]/g;
+
+function commentsWithoutTree(content: string): { pos: number; end: number }[] {
+  const found: { pos: number; end: number }[] = [];
+  // Where a search for a closer has failed, so that no text is searched for one twice.
+  const unclosed = { '"': 0, "'": 0 };
+  let blocksCanClose = true;
+  COMMENT_OR_QUOTE.lastIndex = 0;
+  for (let open = COMMENT_OR_QUOTE.exec(content); open; open = COMMENT_OR_QUOTE.exec(content)) {
+    const pos = open.index;
+    const token = open[0] as "//" | "/*" | '"' | "'";
+    if (token === "//") {
+      LINE_BREAK.lastIndex = pos;
+      const end = LINE_BREAK.exec(content)?.index ?? content.length;
+      found.push({ pos, end });
+      COMMENT_OR_QUOTE.lastIndex = end;
+    } else if (token === "/*") {
+      const close: number = blocksCanClose ? content.indexOf("*/", pos + 2) : -1;
+      blocksCanClose = close >= 0;
+      if (close < 0) continue;
+      found.push({ pos, end: close + 2 });
+      COMMENT_OR_QUOTE.lastIndex = close + 2;
+    } else if (pos >= unclosed[token]) {
+      const rest = QUOTED_REST[token];
+      rest.lastIndex = pos + 1;
+      if (rest.test(content)) COMMENT_OR_QUOTE.lastIndex = rest.lastIndex;
+      else {
+        const lineEnd = content.indexOf("\n", pos);
+        unclosed[token] = lineEnd < 0 ? content.length : lineEnd;
+      }
+    }
+  }
+  return found;
+}
+
+// Comments are prose, not behaviour. In a file that parses cleanly their positions come from the tree
+// (GitLab #3692): a `/*` or `//` inside a literal is code, and deleting from it hid what followed.
 function stripComments({ path, content }: SourceFile): string {
+  const sf = parse(path, content);
   let code = "";
   let from = 0;
-  for (const comment of sourceComments(parse(path, content))) {
+  for (const comment of hasCleanTree(sf) ? sourceComments(sf) : commentsWithoutTree(content)) {
     code += content.slice(from, comment.pos);
     from = comment.end;
   }

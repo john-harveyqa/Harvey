@@ -2956,6 +2956,52 @@ describe("comment markers inside literals", () => {
     expect(reports("middleware.ts", `/* useState */\nexport const f = (user) => (user.role === "admin" ? 1 : () => { return null; });`, AUTHZ)).toBe(false);
   });
 
+  // Flow's exact object type is a syntax error to the parser, so there is no tree to read comments from.
+  const flow = "// @flow\ntype Opts = {| max: number |};\n";
+
+  it("reads a Host header built into a URL after a scheme substitution in a Flow file", () => {
+    const build = "export const link = (req, proto) => `${proto}://${req.headers.host}/reset`;";
+    expect(reports("pages/api/r.js", flow + build, HOST)).toBe(true);
+  });
+
+  it.each([
+    ["a regular expression", "const r = /[/*]/;"],
+    ["JSX text", "const a = <p>src/*</p>;"],
+    ["a template tail", "const a = `${1}/*`;"],
+  ])("keeps the code after an unclosed /* in %s of a Flow file", (_name, before) => {
+    expect(reports("lib/limit.js", `${flow}${before}\n${counter}\n`, LIMITER)).toBe(true);
+  });
+
+  it("keeps the code between comment markers in quoted strings of a Flow file", () => {
+    expect(reports("lib/limit.js", flow + between(counter), LIMITER)).toBe(true);
+    expect(reports("lib/limit.js", `${flow}const hits = new Map();\nexport const f = (k) => { log('\\' // x'); return hits.get(k) < 5; };`, LIMITER)).toBe(true);
+  });
+
+  it("removes real comments in a Flow file after a template substitution, a quote in a regex or an apostrophe", () => {
+    const memo = (note: string) => `${flow}const cache = new Map();\n${note}\nexport const get = (k) => cache.size < 500 && cache.get(k);`;
+    for (const note of ["const t = `${1}`; /* not a rate limiter */", "const t = `${1}`; // no throttle", `const r = /"/; // no quota`, "const p = <p>don't {/* limit */} won't</p>;"]) {
+      expect.soft(reports("lib/memo.js", memo(note), LIMITER), note).toBe(false);
+    }
+    const gate = `export const f = (user) => (user.role === "admin" ? 1 : () => { return null; });`;
+    expect(reports("middleware.js", `${flow}const t = \`\${1}\`; /* useState */\n${gate}`, AUTHZ)).toBe(false);
+  });
+
+  it("searches a Flow file for each comment or string closer once", () => {
+    const counted = (content: string) => {
+      const indexOf = vi.spyOn(String.prototype, "indexOf");
+      const test = vi.spyOn(RegExp.prototype, "test");
+      try {
+        classifyLeftoverAuth({ path: "lib/x.js", content });
+        return indexOf.mock.calls.filter(([needle]) => needle === "*/").length + test.mock.contexts.filter((r) => (r as RegExp).sticky).length;
+      } finally {
+        indexOf.mockRestore();
+        test.mockRestore();
+      }
+    };
+    expect(counted(`${flow}const m = new Map();\n${"x(/*".repeat(5000)}`)).toBeLessThan(5);
+    expect(counted(`${flow}const m = new Map();\n"${'\\"'.repeat(5000)}`)).toBeLessThan(5);
+  });
+
   it("parses a file only when a check that reads comment-free code could report on it", () => {
     const parses = (content: string) => {
       let count = 0;
