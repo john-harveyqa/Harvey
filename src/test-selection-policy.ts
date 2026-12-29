@@ -24,7 +24,7 @@ export interface PathPolicy {
 }
 
 export const ALWAYS_FULL: readonly PathPolicy[] = [
-  { pattern: /^package\.json$/, reason: "dependency manifest and scripts: the suite's toolchain" },
+  { pattern: /^package\.json$/, reason: "dependency manifest and scripts: the suite's toolchain" }, // not when packageJsonSuiteChange finds the edit changes nothing of it (GitLab #3824)
   { pattern: /^pnpm-lock\.yaml$/, reason: "lockfile: every dependency version" },
   { pattern: /^pnpm-workspace\.yaml$/, reason: "workspace membership and build allowlist" },
   { pattern: /^\.npmrc$/, reason: "pnpm configuration" },
@@ -46,8 +46,13 @@ export const ALWAYS_FULL: readonly PathPolicy[] = [
   { pattern: /^src\/cli\/test-deps\.ts$/, reason: "the selection CLI" },
   { pattern: /^src\/suite-scope\.ts$/, reason: "light-suite collection allowlist" },
   { pattern: /^src\/heavy-cli-tests\.ts$/, reason: "heavy/light split" },
-  { pattern: /^src\/heavy-test-workloads\.json$/, reason: "heavy/light split registry" },
 ];
+
+// Deliberately NOT listed (GitLab #3824): src/heavy-test-workloads.json. vitest.config.ts leaves its test files out of
+// the light suite, and that is all it does to a run. Which files the suite holds is not taken from the manifest: every
+// selecting run asks vitest on the tree under test (`lightSuite` in src/cli/test-deps.ts), and a file the registry moves
+// into or out of the suite then has no row, or a row and no test, which is FULL (`unexplainedStaleness`). The weights,
+// ids and paths reach a test only through a file read, and each of those is a recorded edge.
 
 // Deliberately NOT listed (GitLab #1730): `.gitlab/merge_request_templates/**`. It was uncovered, so
 // every template edit ran the full suite, but src/acceptance-grammar-drift.test.ts now reads the
@@ -124,6 +129,58 @@ const UNTRACED_NON_READERS: readonly PathPolicy[] = [
   { pattern: /^chrome-headless-shell$/, reason: "browser driven over a socket; no repo file input" },
   { pattern: /^gh$/, reason: "a stub written to a scratch directory by the tests that spawn it (src/cli/validate-acceptance.test.ts); the real GitHub CLI is network-only and dead since the GitLab migration" },
 ];
+
+/**
+ * GitLab #3824: package.json fields nothing between the hosted job's install and a test's result reads without a
+ * recorded edge. Node takes `type`, `exports`, `imports`, `main` and `name` from the file in native code the tracer does
+ * not see, and pnpm hands `name`, `version`, `config`, `engines` and `bin` to every script as npm_package_ variables
+ * (MEASURED 2026-12-28 in pnpm 11.1.3), so none of those is here. A field added here needs the same check.
+ */
+const PACKAGE_JSON_INERT_FIELDS: readonly string[] = ["description"];
+
+/** The script the hosted verify job runs (.github/workflows/ci.yml); src/test-deps.test.ts holds the two together. */
+const SUITE_ENTRY_SCRIPT = "verify";
+/** Scripts `pnpm install` or another pnpm command runs by itself, hooks included. */
+const LIFECYCLE_SCRIPT = /^(?:(?:pre|post)?(?:install|uninstall|prepare|pack|publish|version|rebuild)|prepublishOnly|dependencies|pnpm:.*)$/;
+
+type PackageJson = Record<string, unknown> & { scripts: Record<string, string> };
+
+/** The parsed manifest, or null unless it is written exactly as JSON.stringify writes it: a repeated key, which Node and pnpm may resolve differently, is then impossible. */
+function plainPackageJson(text: string): PackageJson | null {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { return null; }
+  if (value === null || typeof value !== "object" || Array.isArray(value) || `${JSON.stringify(value, null, 2)}\n` !== text) return null;
+  const scripts = (value as { scripts?: unknown }).scripts ?? {};
+  if (typeof scripts !== "object" || Array.isArray(scripts) || Object.values(scripts as object).some((script) => typeof script !== "string")) return null;
+  return { ...value, scripts: scripts as Record<string, string> };
+}
+
+/** The entry script, every script whose name stands anywhere in the text of one already found, and their hooks. More than what runs, never less. */
+function suiteLaunchScripts(scripts: Record<string, string>): Set<string> {
+  const found = new Set([SUITE_ENTRY_SCRIPT]);
+  for (const name of found) {
+    const text = scripts[name] ?? "";
+    for (const other of Object.keys(scripts)) if (text.includes(other) || other === `pre${name}` || other === `post${name}`) found.add(other);
+  }
+  return found;
+}
+
+/**
+ * GitLab #3824: what a package.json edit changes of the suite's toolchain, or null when it changes nothing of it. Null
+ * means only inert fields and scripts that neither an install nor the verify chain runs differ; a test that reads the
+ * file or runs one of its scripts through pnpm holds an edge to it and is selected as for any other path. Whatever is
+ * not recognised is a change.
+ */
+export function packageJsonSuiteChange(before: string, after: string): string | null {
+  const [old, now] = [plainPackageJson(before), plainPackageJson(after)];
+  if (!old || !now) return "it is not plain two-space JSON on both sides, so its fields are not compared";
+  const differ = (a: Record<string, unknown>, b: Record<string, unknown>): string[] => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((key) => JSON.stringify(a[key]) !== JSON.stringify(b[key])).sort();
+  const field = differ(old, now).find((key) => key !== "scripts" && !PACKAGE_JSON_INERT_FIELDS.includes(key));
+  if (field) return `its \`${field}\` differs`;
+  const launch = new Set([...suiteLaunchScripts(old.scripts), ...suiteLaunchScripts(now.scripts)]);
+  const script = differ(old.scripts, now.scripts).find((name) => launch.has(name) || LIFECYCLE_SCRIPT.test(name));
+  return script ? `its script \`${script}\` differs, which an install or the verify job runs` : null;
+}
 
 export function isUntracedNonReader(name: string, policy: readonly PathPolicy[] = UNTRACED_NON_READERS): boolean {
   return policy.some((rule) => rule.pattern.test(name));

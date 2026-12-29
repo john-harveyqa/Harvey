@@ -412,6 +412,109 @@ describe("test-deps CLI (GitLab #1603)", () => {
       }
     });
 
+    // GitLab #3824: main published a manifest for a commit the pull request's checkout does not hold.
+    describe("a manifest traced at a commit of main ahead of HEAD (GitLab #3824)", () => {
+      type Tree = Record<string, string | null>;
+      const TEST = 'import { it } from "vitest";\nit("passes", () => {});\n';
+      const pkg = (scripts: Record<string, string>, more: Record<string, unknown> = {}): string => `${JSON.stringify({ type: "module", scripts: { verify: "true", ...scripts }, ...more }, null, 2)}\n`;
+      const READS: Record<string, string[]> = { "a.test.ts": ["data.txt"], "b.test.ts": ["other.txt"], "c.test.ts": ["other.txt"], "d.test.ts": ["still.txt"], "p.test.ts": ["package.json"] };
+
+      /** main at `fork`, then at a traced commit with `main` applied; a base branch at `fork` with `base` applied; a pull request on it with `change`; HEAD is their merge. */
+      function ahead(parts: { main: Tree; base?: Tree; change: Tree }, mainRef: (at: { fork: string; traced: string; git: (...args: string[]) => string }) => string | null = (at) => at.traced) {
+        const root = mkdtempSync(join(tmpdir(), "harvey-test-deps-ahead-"));
+        created.push(root);
+        symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
+        const git = (...args: string[]): string => {
+          const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: root, encoding: "utf8" });
+          if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+          return result.stdout.trim();
+        };
+        const commit = (tree: Tree): string => {
+          for (const [path, body] of Object.entries(tree)) { if (body === null) rmSync(join(root, path)); else writeFileSync(join(root, path), body); }
+          git("add", "-A");
+          git("commit", "-q", "--allow-empty", "-m", "c");
+          return git("rev-parse", "HEAD");
+        };
+        git("init", "-q", "-b", "trunk");
+        const fork = commit({ ".gitignore": "node_modules\nmanifest.json\nmanifest.json.provenance.json\n", "package.json": pkg({}), "data.txt": "1\n", "other.txt": "1\n", "still.txt": "1\n", "unread.txt": "1\n", "a.test.ts": TEST, "b.test.ts": TEST, "d.test.ts": TEST, "p.test.ts": TEST });
+        const traced = commit(parts.main);
+        const universe = new Set(git("ls-files").split("\n"));
+        const rows = Object.fromEntries(Object.entries(READS).filter(([test]) => universe.has(test)).map(([test, reads]) => [test, { ...emptyEdges(), imports: [test], reads, digest: "" }]));
+        const bytes = gzipSync(manifestJson(buildManifest(rows, root, universe, "fixture", traced)));
+        const ref = mainRef({ fork, traced, git });
+        if (ref) git("update-ref", "refs/remotes/origin/main", ref);
+        git("checkout", "-qB", "base", fork);
+        const base = commit(parts.base ?? {});
+        git("checkout", "-qb", "change");
+        const head = commit(parts.change);
+        git("checkout", "-q", "--detach", base);
+        git("merge", "-q", "--no-ff", "-m", "merge", head);
+        const event = join(root, "..", `${root.split("/").pop()!}-event.json`);
+        writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" }, pull_request: { base: { sha: base }, head: { sha: head } } }));
+        created.push(event);
+        const fake: Fake = {
+          artifacts: [{ id: 2, head_branch: "main", digestOf: bytes, created: "2026-12-28T01:00:00Z" }],
+          bytes: { 2: bytes },
+          runs: { 20: { id: 20, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: traced, repository: { id: REPO_ID }, head_repository: { id: REPO_ID } } },
+          compare: { status: "ahead", behind_by: 0 },
+        };
+        return { root, traced, fork, select: () => githubThrough(fake, root, join(root, "manifest.json"), ["select"], { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/7/merge", GITHUB_EVENT_PATH: event }) };
+      }
+      const chosen = (stdout: string): string[] => [...stdout.matchAll(/^ {2}(\S+\.test\.ts) <- /gm)].map((m) => m[1]!);
+      const MOVED: Tree = { "other.txt": "2\n", "unread.txt": "2\n", "c.test.ts": TEST };
+
+      it("selects the readers of the change and of what main moved past HEAD, not a test main added there, and not FULL", async () => {
+        const r = ahead({ main: MOVED, change: { "data.txt": "2\n" } });
+        const run = await r.select();
+        expect(run.stdout, run.stderr).toContain(`manifest traced at ${r.traced}, a commit of main that HEAD does not hold (they share ${r.fork}); this tree differs from it in 4 path(s), 1 of them in this change`);
+        expect(run.stdout).not.toContain("FULL");
+        expect(chosen(run.stdout)).toEqual(["a.test.ts", "b.test.ts"]);
+        expect(run.stdout).toContain("test selection: 1 of these only through paths changed since the manifest's commit but not in this change");
+      });
+
+      it.each<[string, Parameters<typeof ahead>[0], RegExp]>([
+        ["main moved a toolchain path in between", { main: { ...MOVED, "vitest.config.ts": "export default {};\n" }, change: { "data.txt": "2\n" } }, /FULL: the manifest's commit [0-9a-f]{40} is ahead of HEAD, and main changed vitest\.config\.ts in between \(/],
+        ["main moved a dependency in between", { main: { ...MOVED, "package.json": pkg({}, { dependencies: { semver: "1.0.0" } }) }, change: { "data.txt": "2\n" } }, /its `dependencies` differs\n[^]*FULL: the manifest's commit [0-9a-f]{40} is ahead of HEAD, and main changed package\.json in between/],
+        ["the change edits a toolchain path", { main: MOVED, change: { "data.txt": "2\n", "vitest.config.ts": "export default {};\n" } }, /FULL: vitest\.config\.ts changed \(/],
+        ["the change edits a path no test reads", { main: { "other.txt": "2\n" }, change: { "unread.txt": "3\n" } }, /FULL: unread\.txt changed and no light-suite test depends on it/],
+        ["the pull request's base branch edits a toolchain path", { main: MOVED, base: { "vitest.config.ts": "export default {};\n" }, change: { "data.txt": "2\n" } }, /FULL: vitest\.config\.ts changed \(/],
+        ["main removed in between a file this tree still has", { main: { "unread.txt": null }, change: { "data.txt": "2\n" } }, /FULL: unread\.txt was added since the manifest's commit, though not in this change/],
+      ])("is FULL when %s", async (_what, parts, expected) => {
+        const run = await ahead(parts).select();
+        expect(run.stdout, run.stderr).toMatch(expected);
+        expect(chosen(run.stdout)).toEqual([]);
+      });
+
+      it("refuses one traced at a commit that is not on main's own line in the checkout: brought in by a merge, or not there at all", async () => {
+        const change: Tree = { "data.txt": "2\n" };
+        const throughMerge = ahead({ main: MOVED, change }, ({ fork, traced, git }) => {
+          git("checkout", "-q", "--detach", fork);
+          git("commit", "-q", "--allow-empty", "-m", "main's own");
+          git("merge", "-q", "--no-ff", "-m", "merge", traced);
+          return git("rev-parse", "HEAD");
+        });
+        const merged = await throughMerge.select();
+        expect(merged.stdout, merged.stderr).toContain(`FULL: manifest traced at ${throughMerge.traced}, which is not an ancestor of HEAD, and it is not on the first-parent history of origin/main in this checkout`);
+        const behind = await ahead({ main: MOVED, change }, ({ fork }) => fork).select();
+        expect(behind.stdout, behind.stderr).toContain("and it is not on the first-parent history of origin/main in this checkout");
+        const none = await ahead({ main: MOVED, change }, () => null).select();
+        expect(none.stdout, none.stderr).toContain("and this checkout has no readable origin/main");
+        for (const run of [merged, behind, none]) expect(chosen(run.stdout)).toEqual([]);
+      });
+
+      it("package.json: main's and the change's edits are each read, so scripts alone select its reader and a dependency on either side is FULL", async () => {
+        const scripts = await ahead({ main: { "other.txt": "2\n", "package.json": pkg({ tidy: "true" }) }, change: { "package.json": pkg({ report: "true" }) } }).select();
+        expect(scripts.stdout, scripts.stderr).toContain("test selection: package.json differs: only in its description or in scripts that neither an install nor the verify job runs");
+        expect(scripts.stdout).not.toContain("FULL");
+        expect(chosen(scripts.stdout)).toEqual(["b.test.ts", "p.test.ts"]);
+        const chain = await ahead({ main: MOVED, change: { "package.json": pkg({ verify: "false" }) } }).select();
+        expect(chain.stdout, chain.stderr).toMatch(/package\.json differs: its script `verify` differs[^\n]*\n[^]*FULL: package\.json changed \(/);
+        // The change alone is harmless; what main did to the file is not.
+        const both = await ahead({ main: { "package.json": pkg({}, { dependencies: { semver: "1.0.0" } }) }, change: { "package.json": pkg({ report: "true" }) } }).select();
+        expect(both.stdout, both.stderr).toMatch(/its `dependencies` differs\n[^]*FULL: package\.json changed \(/);
+      });
+    });
+
     it("refuses an artifact whose run GitHub records as a pull request's, though it claims main: FULL, loudly, nothing written", async () => {
       const u = uploaded();
       // The forgery is listed as main's (a fork's own main looks the same in the list) but its run is a pull request's.
@@ -740,6 +843,41 @@ describe("test-deps CLI (GitLab #1603)", () => {
     });
   });
 
+  // GitLab #3824: the registry decides what the suite collects, and that is read from vitest on the tree under test.
+  it("an edit to the heavy-test registry selects its readers, and is FULL when it moves a test into or out of the light suite", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-test-deps-registry-"));
+    created.push(root);
+    symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
+    mkdirSync(join(root, "src"));
+    const registry = join(root, "src", "heavy-test-workloads.json");
+    const heavy = (files: string[], weightSeconds = 1): void => writeFileSync(registry, JSON.stringify({ workloads: files.map((testFile) => ({ testFile, weightSeconds })) }));
+    const test = 'import { it } from "vitest";\nit("passes", () => {});\n';
+    writeFileSync(join(root, ".gitignore"), "node_modules\nmanifest.json\n");
+    writeFileSync(join(root, "vitest.config.mjs"), 'import { readFileSync } from "node:fs";\nconst { workloads } = JSON.parse(readFileSync(new URL("./src/heavy-test-workloads.json", import.meta.url), "utf8"));\nexport default { test: { include: ["src/**/*.test.ts"], exclude: workloads.map((w) => w.testFile) } };\n');
+    for (const name of ["heavy", "light", "reads"]) writeFileSync(join(root, "src", `${name}.test.ts`), test);
+    heavy(["src/heavy.test.ts"]);
+    const git = (...args: string[]): string => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: root, encoding: "utf8" }).stdout.trim();
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "traced");
+    const rows = { "src/light.test.ts": { ...emptyEdges(), imports: ["src/light.test.ts"], digest: "" }, "src/reads.test.ts": { ...emptyEdges(), imports: ["src/reads.test.ts"], reads: ["src/heavy-test-workloads.json"], lists: ["src"], digest: "" } };
+    const manifest = join(root, "manifest.json");
+    writeFileSync(manifest, manifestJson(buildManifest(rows, root, new Set(git("ls-files").split("\n")), "fixture", git("rev-parse", "HEAD"))));
+    const select = (): string => cli(["select", "--base", "HEAD", "--root", root, "--manifest", manifest]).stdout;
+    heavy(["src/heavy.test.ts"], 2);
+    expect(select()).toMatch(/test selection: 1 of 2 light-suite files .*\n {2}src\/reads\.test\.ts <- src\/heavy-test-workloads\.json \(read at runtime\)/);
+    writeFileSync(join(root, "src", "added.test.ts"), test);
+    heavy(["src/heavy.test.ts", "src/added.test.ts"]);
+    const added = select();
+    expect(added).toMatch(/test selection: 1 of 2 light-suite files/);
+    expect(added).not.toContain("  src/added.test.ts <- ");
+    rmSync(join(root, "src", "added.test.ts"));
+    heavy(["src/heavy.test.ts", "src/light.test.ts"]);
+    expect(select()).toContain("FULL: manifest is stale (manifest row for a test the suite does not collect: src/light.test.ts, which the diff does not remove");
+    heavy([]);
+    expect(select()).toContain("FULL: manifest is stale (test without a manifest row: src/heavy.test.ts, which the diff does not add");
+  });
+
   it("a manifest with an edge removed fails --check and makes the selection full", () => {
     const { root, path } = tamperedManifest();
     const check = cli(["--check", "--root", root, "--manifest", path]);
@@ -769,7 +907,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
 
   // GitLab #1688: the manifest names the commit it was traced at. When HEAD descends from it the
   // selection diffs against that commit, so everything that landed since the trace is selected too;
-  // when HEAD does not, the receipts describe a tree this one did not grow from, and the run is FULL.
+  // when HEAD does not, only a manifest this run fetched and verified may select (GitLab #3824), so the run is FULL.
   it("selects against the manifest's own commit when it is an ancestor of HEAD, and is FULL otherwise", () => {
     const { root, manifest, commit } = fixtureRepo();
     const git = (args: string[]) => spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: root, encoding: "utf8" });
@@ -783,7 +921,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
     git(["checkout", "-q", "--orphan", "rewritten"]);
     git(["commit", "-qam", "rewritten root"]);
     const unrelated = cli(["select", "--root", root, "--manifest", manifest], { HARVEY_TEST_SELECTION_BASE: "HEAD" });
-    expect(unrelated.stdout).toContain(`test selection: FULL: manifest traced at ${commit}, which is not an ancestor of HEAD, so its receipts describe a tree this one did not grow from`);
+    expect(unrelated.stdout).toContain(`test selection: FULL: manifest traced at ${commit}, which is not an ancestor of HEAD, and it was not fetched and verified in this run`);
     expect(unrelated.stdout).not.toContain("light-suite files");
   });
 

@@ -50,9 +50,11 @@ import "./sync-stdio.js";
 // generic package registry documents JOB-TOKEN for publish and download on Free. Whatever fails to
 // fetch, parse, or explain itself is FULL.
 //
-// Selection diffs against the manifest's own commit, which HEAD must descend from (else FULL): the
-// tree the receipts describe, so the diff is exactly what changed since the trace, main's later
-// merges included (GitLab #3224). The change's own paths are the diff against the base: `--base`,
+// Selection diffs against the manifest's own commit: the tree the receipts describe, so the diff is
+// exactly what this tree differs in from the trace, main's later merges included (GitLab #3224). HEAD
+// descends from that commit, or (GitLab #3824) the commit is on main's first-parent history ahead of what
+// HEAD holds of main, the manifest was fetched and verified in this run, and no toolchain or CI path differs
+// between the two; else FULL. The change's own paths are the diff against the base: `--base`,
 // else HARVEY_TEST_SELECTION_BASE, else the merge-request diff base on a merge-request pipeline, else
 // on GitHub the pull request's base from the event payload, or for a run of another branch its
 // merge base with the default branch.
@@ -73,7 +75,7 @@ import { ciDiffBase, githubRun, VERIFY_ARTIFACT_DIR } from "../verify-artifacts.
 import { isCliEntryPoint } from "../cli-entry-point.js";
 import { credentialRefusal, manifestFreshness, redMainNotice } from "../manifest-freshness.js";
 import { withJobLogFallback } from "../manifest-log.js";
-import { DECLARED_NON_INPUT_MARKERS, MAIN_ONLY_TESTS } from "../test-selection-policy.js";
+import { alwaysFullReason, DECLARED_NON_INPUT_MARKERS, MAIN_ONLY_TESTS, packageJsonSuiteChange } from "../test-selection-policy.js";
 
 const GENERATOR = "tools/harvey-tsx src/cli/test-deps.ts";
 const TRACE_CONFIG = "tools/test-deps.vitest.config.ts";
@@ -133,6 +135,38 @@ function isAncestor(root: string, commit: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * GitLab #3824: the newest commit HEAD shares with a manifest traced at a main commit HEAD does not hold, or why that
+ * manifest may not select. `mainRef` is the default branch as this checkout has it. Two trees that agree on a test's
+ * recorded inputs give it the same result whichever of them is older, so what is asked here is only that the trace was
+ * main's: a commit of `mainRef`'s own line, not one a merge brought in.
+ */
+function sharedWithMain(root: string, commit: string, mainRef: string): { shared: string } | { reason: string } {
+  try {
+    if (!git(root, ["rev-list", "--first-parent", "--end-of-options", mainRef, "^HEAD"]).split("\n").includes(commit)) return { reason: `it is not on the first-parent history of ${mainRef} in this checkout` };
+  } catch {
+    return { reason: `this checkout has no readable ${mainRef}` };
+  }
+  const shared = mergeBaseWith(root, commit);
+  return shared ? { shared } : { reason: "the two share no commit" };
+}
+
+const PACKAGE_JSON = "package.json";
+
+/** What the package.json edits between each of `commits` and the working tree change of the suite's toolchain, or null for nothing (GitLab #3824). */
+function packageJsonChange(root: string, commits: readonly string[]): string | null {
+  try {
+    const now = readFileSync(join(root, PACKAGE_JSON), "utf8");
+    for (const commit of commits) {
+      const change = packageJsonSuiteChange(git(root, ["show", "--end-of-options", `${commit}:${PACKAGE_JSON}`]), now);
+      if (change) return change;
+    }
+    return null;
+  } catch {
+    return "it was not read on both sides";
   }
 }
 
@@ -636,6 +670,7 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   const base = merged ?? where.base;
   const notes: string[] = [];
   let manifest!: Manifest;
+  let verifiedHere = true;
   if (process.env.CI) {
     // GitLab #2676: in CI only a manifest this run fetched and verified (GitLab #2647) selects tests. A copy already on
     // disk can only be one the merge request committed past .gitignore, and it would choose the MR's own tests.
@@ -661,6 +696,7 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
     }
     if (onDisk) {
       manifest = onDisk.manifest;
+      verifiedHere = false;
       notes.push(provenanceLine(manifestPath, onDisk.text));
       const age = await manifestFreshness(process.env, manifest.commit);
       if (!("refusal" in age)) {
@@ -671,19 +707,29 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   }
   const suite = lightSuite(root);
   const checked = checkManifest(manifest, root, gitUniverse(root), suite);
-  // The manifest's own commit is the tree its receipts describe, and only a manifest whose commit HEAD descends from
-  // was traced on a tree this one grew from: a published one was traced by a green push run of main (the trace writes
-  // nothing when a test fails, and ci.yml uploads only after `pnpm verify` passed).
+  // The manifest's own commit is the tree its receipts describe: a published one was traced by a green push run of main
+  // (the trace writes nothing when a test fails, and ci.yml uploads only after `pnpm verify` passed).
   const full = (reason: string): { files: null; text: string } => ({ files: null, text: [...notes, `test selection: FULL: ${reason}`].join("\n") });
-  if (!isAncestor(root, manifest.commit)) return full(`manifest traced at ${manifest.commit}, which is not an ancestor of HEAD, so its receipts describe a tree this one did not grow from (rebase onto main, or fetch a manifest HEAD descends from)`);
+  // GitLab #3824: main published a manifest for a commit HEAD does not hold (a branch behind main, or one on another branch).
+  let shared: string | null = null;
+  if (!isAncestor(root, manifest.commit)) {
+    const found = verifiedHere ? sharedWithMain(root, manifest.commit, `origin/${github?.defaultBranch ?? PUBLISHED_VERSION}`) : { reason: "it was not fetched and verified in this run" };
+    if ("reason" in found) return full(`manifest traced at ${manifest.commit}, which is not an ancestor of HEAD, and ${found.reason} (rebase onto main, or fetch a manifest HEAD descends from)`);
+    shared = found.shared;
+  }
   // GitLab #3224: everything the tree differs in from the manifest's commit is selected on, because a row whose inputs
   // moved has edges the manifest may no longer describe, whoever moved them. The change's own paths, against the base,
   // are the ones the uncovered-path rule holds; main's merges after the trace no longer make every pull request FULL.
   const changed = changedPaths(root, manifest.commit);
-  const own = changedPaths(root, base);
-  if (changed === null || own === null) return full(`could not diff against ${changed === null ? manifest.commit : base}`);
+  const againstBase = changedPaths(root, base);
+  if (changed === null || againstBase === null) return full(`could not diff against ${changed === null ? manifest.commit : base}`);
+  // Ahead of HEAD, a path is main's alone only when the tree holds it as the shared commit does: the base may be another
+  // pull request's branch, and what that one changed is not on main either.
+  const againstShared = shared === null ? [] : changedPaths(root, shared);
+  if (againstShared === null) return full(`could not diff against ${shared}`);
+  const own = [...againstBase, ...againstShared.filter((c) => !againstBase.some((b) => b.path === c.path))];
   const ownPaths = new Set(own.map((c) => c.path));
-  notes.push(`test selection: manifest traced at ${manifest.commit}, an ancestor of HEAD; this tree differs from it in ${changed.length} path(s), ${changed.filter((c) => ownPaths.has(c.path)).length} of them in this change against ${baseFlag ? `--base ${base}` : base}`);
+  notes.push(`test selection: manifest traced at ${manifest.commit}, ${shared === null ? "an ancestor of HEAD" : `a commit of main that HEAD does not hold (they share ${shared})`}; this tree differs from it in ${changed.length} path(s), ${changed.filter((c) => ownPaths.has(c.path)).length} of them in this change against ${baseFlag ? `--base ${base}` : base}`);
   if (!checked.ok) {
     const unexplained = unexplainedStaleness(checked, changed);
     if (unexplained) return full(`manifest is stale (${unexplained}${checked.problems.length > 1 ? `; ${checked.problems.length} problem(s) in all` : ""})`);
@@ -692,11 +738,20 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   // A path of this change that matches the manifest's commit (it undoes what main did after the trace) is still changed by it.
   const traced = new Set(changed.map((c) => c.path));
   const all = [...changed, ...own.filter((c) => !traced.has(c.path))];
+  const suiteUntouched = new Set<string>();
+  if (all.some((c) => c.path === PACKAGE_JSON)) {
+    const change = packageJsonChange(root, [manifest.commit, base, ...(shared === null ? [] : [shared])]);
+    if (change === null) suiteUntouched.add(PACKAGE_JSON);
+    notes.push(`test selection: ${PACKAGE_JSON} differs: ${change ?? "only in its description or in scripts that neither an install nor the verify job runs, so it selects the tests that read it (GitLab#3824)"}`);
+  }
+  // The other tree of a manifest ahead of HEAD ran under main's newer toolchain, so equal inputs no longer give an equal result.
+  const newer = shared === null ? undefined : all.find((c) => !ownPaths.has(c.path) && !suiteUntouched.has(c.path) && alwaysFullReason(c.path));
+  if (newer) return full(`the manifest's commit ${manifest.commit} is ahead of HEAD, and main changed ${newer.path} in between (${alwaysFullReason(newer.path)})`);
   // GitLab #3782: every FULL above this line runs the main-only files too, and so does a run that traces and publishes.
   const pullRequest = isPullRequestRun(process.env, github) && !publishReason(process.env, github);
   const mainOnly = pullRequest ? new Set(MAIN_ONLY_TESTS.map((t) => t.path)) : undefined;
   const declared = pullRequest ? new Map(DECLARED_NON_INPUT_MARKERS.map((entry) => [entry.path, new Set(entry.markers)])) : undefined;
-  const selection = selectTests(manifest, all, isSuiteTestIn(suite), undefined, ownPaths, mainOnly, declared);
+  const selection = selectTests(manifest, all, isSuiteTestIn(suite), undefined, ownPaths, mainOnly, declared, suiteUntouched);
   const lines = [...notes, formatSelection(selection, manifest.commit, changed.length)];
   if (selection.kind === "full" && mainOnly) {
     const split = mainOnlyLeftOut(manifest, all, isSuiteTestIn(suite), ownPaths, mainOnly);
