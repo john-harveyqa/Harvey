@@ -44,6 +44,21 @@ import { detectOrm } from "../scan/framework-detect.js";
 import { assessPrismaStandUp, readPrismaLayout, runPrismaDynamicValidation, selectPrismaMigrateCommand } from "../prisma-dynamic.js";
 import { assertKnownFlags, positionalArgs } from "./args.js";
 import { createPrismaLiveStandUp } from "../pentest/prisma-standup.js";
+import { heldCredentials, redactSecrets } from "../secret-redact.js";
+import { heldRedactor, redactTerminalLine, redactTerminalText } from "../terminal-controls.js";
+
+// GitLab #3943: what is printed below is built from names the client chose (folders, tables, constraints, files), so each line is
+// cleaned where it is printed and the parsed names stay exact for matching. Only a text holding a character that could break or
+// control a line is rewritten: the redaction reads some of Harvey's own sentences ("token tampering") as a credential.
+const UNSAFE = /(?!\t)[\p{C}\p{Zl}\p{Zp}]/u;
+const line = (raw: string): string => (UNSAFE.test(raw) ? redactTerminalLine(raw) : raw);
+// A reason can quote a log of several lines: it keeps them, each after the first indented further than any line this CLI starts.
+const block = (raw: string): string => {
+  if (!UNSAFE.test(raw)) return raw;
+  const held = heldCredentials();
+  const redacted = redactTerminalText(raw, heldRedactor(held, redactSecrets));
+  return redacted.split("\n").map((part) => redactTerminalLine(part, held)).join("\n    ");
+};
 
 const args = process.argv.slice(2);
 // Refuse a typo'd, `=`-joined or repeated flag before any clone or stand-up: this CLI used to ignore
@@ -180,8 +195,8 @@ if (detectOrm(targetDir) === "prisma") {
   const prismaVerdict = assessPrismaStandUp(prismaLayout);
   console.log(`Dynamic-validation assessment (Prisma path) — ${targetDir}`);
   console.log(`  verdict:  ${prismaVerdict.canStandUp ? "GO" : "NO-GO"} (${prismaVerdict.coverage})`);
-  console.log(`  reason:   ${prismaVerdict.reason}`);
-  for (const l of prismaVerdict.limitations) console.log(`  limitation: ${l}`);
+  console.log(`  reason:   ${line(prismaVerdict.reason)}`);
+  for (const l of prismaVerdict.limitations) console.log(`  limitation: ${line(l)}`);
   if (!prismaVerdict.canStandUp) process.exit(1);
 
   if (!args.includes("--execute")) {
@@ -205,7 +220,7 @@ if (detectOrm(targetDir) === "prisma") {
     requestTimeoutMs,
   });
   console.log(`  isolation: container ${container} on host port ${port} (teardown scoped to this container only)`);
-  console.log(`  app auth: ${customAuth.reason}`);
+  console.log(`  app auth: ${line(customAuth.reason)}`);
   let prismaResult;
   try {
     prismaResult = runPrismaDynamicValidation({ targetDir, layout: prismaLayout, artifactsDir: resolve(prismaOut), now: () => new Date().toISOString(), runner });
@@ -213,9 +228,9 @@ if (detectOrm(targetDir) === "prisma") {
     stop();
   }
   retainedNote();
-  console.log(`\n${prismaResult.reason}`);
-  for (const l of prismaResult.limitations) console.log(`  limitation: ${l}`);
-  for (const n of prismaResult.notes) console.log(`  note: ${n}`);
+  console.log(`\n${block(prismaResult.reason)}`);
+  for (const l of prismaResult.limitations) console.log(`  limitation: ${line(l)}`);
+  for (const n of prismaResult.notes) console.log(`  note: ${line(n)}`);
   console.log(`  findings: ${prismaResult.findings.length}`);
   if (prismaResult.artifactPath) {
     console.log(`M2 pass artifact → ${prismaResult.artifactPath} (run-audit --artifacts-dir ${resolve(prismaOut)} reads it as a partial M2: this path's pass carries no scope receipt, GitLab #3002)`);
@@ -238,9 +253,9 @@ if (serviceCredentialContractPath && splitLayoutByProject(targetDir, layout).len
 const verdict = assessStandUpAbility(layout, tree);
 console.log(`Dynamic-validation assessment — ${targetDir}`);
 console.log(`  verdict:  ${verdict.canStandUp ? "GO" : "NO-GO"} (${verdict.coverage})`);
-console.log(`  reason:   ${verdict.reason}`);
-for (const l of verdict.limitations) console.log(`  limitation: ${l}`);
-for (const r of layout.refusedSources ?? []) console.log(`  not read: ${r}`);
+console.log(`  reason:   ${line(verdict.reason)}`);
+for (const l of verdict.limitations) console.log(`  limitation: ${line(l)}`);
+for (const r of layout.refusedSources ?? []) console.log(`  not read: ${line(r)}`);
 
 if (!verdict.canStandUp) {
   // GitLab #2954: an --execute run that does not stand up says why in the record run-audit's M2 row reads (GitLab #1583),
@@ -273,7 +288,7 @@ if (serviceCredentialContract) console.log(`  service-credential contract suppli
 // deliverable. A single-project target is exactly one project here.
 const projects = splitLayoutByProject(targetDir, layout);
 if (projects.length > 1) {
-  console.log(`  monorepo: ${projects.length} Supabase project(s) — standing up + probing each in turn: ${projects.map((p) => p.label).join(", ")}`);
+  console.log(`  monorepo: ${projects.length} Supabase project(s) — standing up + probing each in turn: ${line(projects.map((p) => p.label).join(", "))}`);
 }
 
 // The real autonomous live runner: supabase start → apply client migrations → create two auth users
@@ -287,11 +302,11 @@ const result = runMultiProjectDynamicValidation({
   artifactsDir: resolve(out),
   now: () => new Date().toISOString(),
   makeProject: (project, plan) => {
-    const tag = projects.length > 1 ? `[${project.label}] ` : "";
-    console.log(`  ${tag}seed: two ${plan.seed.dataModel === "user" ? "users" : "tenants"} (${plan.seed.dataModel} model) across ${plan.seed.scopedTables.length} scoped table(s)${plan.tables ? ` (HARVEY_TABLES=${plan.tables})` : ""}`);
-    for (const w of plan.seed.warnings) console.log(`  ${tag}seed-warning: ${w}`);
+    const tag = projects.length > 1 ? `[${line(project.label)}] ` : "";
+    console.log(`  ${tag}seed: two ${plan.seed.dataModel === "user" ? "users" : "tenants"} (${plan.seed.dataModel} model) across ${plan.seed.scopedTables.length} scoped table(s)${plan.tables ? ` (HARVEY_TABLES=${line(plan.tables)})` : ""}`);
+    for (const w of plan.seed.warnings) console.log(`  ${tag}seed-warning: ${line(w)}`);
     const clientSuite = detectClientSecuritySuite(project.appDir);
-    if (clientSuite.present) console.log(`  ${tag}client suite (bonus): ${clientSuite.detail}`);
+    if (clientSuite.present) console.log(`  ${tag}client suite (bonus): ${line(clientSuite.detail)}`);
     const { runner, workdir, projectId, ports, customAuth, stop } = createLiveStandUp({
       plan,
       installBound: { target: targetDir, checkoutRoot },
@@ -304,15 +319,15 @@ const result = runMultiProjectDynamicValidation({
     });
     console.log(`  ${tag}live stand-up workdir: ${workdir}`);
     console.log(`  ${tag}isolation: project-id ${projectId} on ports api=${ports.api} db=${ports.db} (#604 — teardown scoped to this project only)`);
-    console.log(`  ${tag}app auth: ${customAuth.reason}`);
+    console.log(`  ${tag}app auth: ${line(customAuth.reason)}`);
     return { runner, clientSuite, stop };
   },
 });
 
 retainedNote();
-console.log(`\n${result.reason}`);
-for (const l of result.limitations) console.log(`  limitation: ${l}`);
-for (const n of result.notes) console.log(`  note: ${n}`);
+console.log(`\n${(projects.length > 1 ? line : block)(result.reason)}`);
+for (const l of result.limitations) console.log(`  limitation: ${line(l)}`);
+for (const n of result.notes) console.log(`  note: ${line(n)}`);
 console.log(`  findings: ${result.findings.length}`);
 if (result.artifactPath) {
   console.log(`M2 pass artifact → ${result.artifactPath} (run-audit --artifacts-dir ${resolve(out)} reads M2 as ran only when the pass's scope receipt shows every surface was exercised; otherwise partial, naming each one that was not)`);
