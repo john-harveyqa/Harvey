@@ -1,9 +1,9 @@
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
@@ -13,6 +13,7 @@ import { readPacketOmissions } from "./simplify-scan.js";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const roots: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 const temporary = (): string => {
@@ -125,45 +126,142 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     expect(packet.text).not.toContain("MARKER");
   });
 
-  // 472-S1-1: only git's "not a git repository" lets the whole tree be read.
+  const ignored = (path: string): void => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, source("MARKER"));
+  };
+  const committed = (repo: string): string => {
+    git(repo, ["init", "-q"], ["add", "."], ["commit", "-qm", "r"]);
+    return repo;
+  };
+  const repository = (): string => committed(tree({ "package.json": PACKAGE, ".gitignore": "dist/\n", "src/a.ts": source("a") }));
+
+  // The real M6 row for a packet run that stopped with `stderr`.
+  async function m6Row(target: string, stderr: string) {
+    const context: RunContext = {
+      targetDir: target, env: { connected: false, dynamic: false, llm: true }, captureDir: temporary(), artifactsDir: temporary(),
+      exists: existsSync, readFindings: () => [], readArtifact: () => undefined,
+      exec: async (_command, argv) => {
+        if (argv[0] === "detect-static") return { ok: true, output: "loaded 1 source files (1 product source, 0 config, 0 test/story)" };
+        return { ok: false, output: stderr };
+      },
+    };
+    const only = AUDIT_RUNNERS.map((runner) => runner.module === "M6" ? runner : { module: runner.module, producers: [], run: () => ({ status: "ran" as const, detail: "stand-in" }) });
+    return (await runAudit(only, context)).recorded.find((entry) => entry.module === "M6");
+  }
+  async function refuses(target: string, cause: string): Promise<string> {
+    const out = join(temporary(), "packet.md");
+    const run = await tsx(["src/cli/simplify-scan.ts", target, "--out", out]);
+    expect(run.status, run.stderr).toBe(1);
+    expect(existsSync(out)).toBe(false);
+    expect(run.stderr).toContain(`NOT ASSESSED: ${cause}, so no review packet was built`);
+    expect(run.stdout + run.stderr).not.toContain("MARKER");
+    const row = await m6Row(target, run.stderr);
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toContain(`${cause}, so no review packet was built`);
+    return run.stderr;
+  }
+  const NOT_LISTED = "git would not list the tracked files under the target";
+  const UNTRACKED_BELOW = "the indicator layer reads untracked build-folder source that is not handed to reviewers";
+
+  // 472-S1-1, 472-S2-2: the whole tree is read only where nothing says a repository is there. git answers "not a git
+  // repository" for each damaged or orphaned one below.
   const refusingTargets: Record<string, (repo: string) => string> = {
     "a linked worktree the run does not name": (repo) => {
       const worktree = join(temporary(), "wt");
       git(repo, ["worktree", "add", "-q", worktree]);
-      mkdirSync(join(worktree, "dist"));
-      writeFileSync(join(worktree, "dist/server.js"), source("MARKER"));
+      ignored(join(worktree, "dist/server.js"));
       return worktree;
     },
     "a damaged index": (repo) => {
       writeFileSync(join(repo, ".git/index"), "junk");
       return repo;
     },
+    "a worktree whose main repository is gone": (repo) => {
+      const worktree = join(temporary(), "wt");
+      git(repo, ["worktree", "add", "-q", worktree]);
+      renameSync(join(repo, ".git"), join(temporary(), "gone"));
+      ignored(join(worktree, "dist/server.js"));
+      return worktree;
+    },
+    "a damaged HEAD": (repo) => {
+      writeFileSync(join(repo, ".git/HEAD"), "junk\n");
+      return repo;
+    },
+    "a dangling .git link": (repo) => {
+      rmSync(join(repo, ".git"), { recursive: true });
+      symlinkSync(join(repo, "nowhere"), join(repo, ".git"));
+      return repo;
+    },
+    "an empty .git folder above the target": (repo) => {
+      rmSync(join(repo, ".git"), { recursive: true });
+      mkdirSync(join(repo, ".git"));
+      ignored(join(repo, "pkg/dist/server.js"));
+      writeFileSync(join(repo, "pkg/a.ts"), source("a"));
+      return join(repo, "pkg");
+    },
   };
   it.each(Object.keys(refusingTargets))("builds no packet, and M6 says why, when git will not list a build folder's files: %s", async (name) => {
-    const repo = tree({ "package.json": PACKAGE, ".gitignore": "dist/\n", "src/a.ts": source("a") });
-    git(repo, ["init", "-q"], ["add", "."], ["commit", "-qm", "r"]);
-    mkdirSync(join(repo, "dist"));
-    writeFileSync(join(repo, "dist/server.js"), source("MARKER"));
-    const target = refusingTargets[name]!(repo);
+    const repo = repository();
+    ignored(join(repo, "dist/server.js"));
+    await refuses(refusingTargets[name]!(repo), NOT_LISTED);
+  });
 
-    const out = join(temporary(), "packet.md");
-    const run = await tsx(["src/cli/simplify-scan.ts", target, "--out", out]);
-    expect(run.status, run.stderr).toBe(1);
-    expect(existsSync(out)).toBe(false);
-    expect(run.stderr).toContain("NOT ASSESSED: git would not list the tracked files under the target, so no review packet was built");
-    expect(run.stdout + run.stderr).not.toContain("MARKER");
+  // 472-S2-1: a submodule is one entry of git's list, which says nothing of which files beneath it are tracked.
+  const belowTargets: Record<string, () => string> = {
+    "a submodule's ignored output": () => {
+      const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "build/z/z.ts": source("z"), "packages/lib/src/l.ts": source("l"), "packages/lib/.gitignore": "dist/\n" });
+      committed(join(repo, "build/z"));
+      committed(join(repo, "packages/lib"));
+      committed(repo);
+      ignored(join(repo, "packages/lib/dist/server.js"));
+      return repo;
+    },
+    "a submodule's submodule": () => {
+      const repo = tree({ "package.json": PACKAGE, "lib/inner/.gitignore": "dist/\n", "lib/inner/i.ts": source("i"), "lib/l.ts": source("l") });
+      for (const dir of ["lib/inner", "lib", "."]) committed(join(repo, dir));
+      ignored(join(repo, "lib/inner/dist/server.js"));
+      return repo;
+    },
+    "a link into a submodule's ignored file": () => {
+      const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "packages/lib/.gitignore": ".env.local\n" });
+      committed(join(repo, "packages/lib"));
+      ignored(join(repo, "packages/lib/.env.local"));
+      mkdirSync(join(repo, "dist"));
+      symlinkSync("../packages/lib/.env.local", join(repo, "dist/e.js"));
+      return committed(repo);
+    },
+    "a repository below a target that is none": () => {
+      const repo = tree({ "package.json": PACKAGE, "app/.gitignore": "dist/\n", "app/a.ts": source("a") });
+      committed(join(repo, "app"));
+      ignored(join(repo, "app/dist/server.js"));
+      return repo;
+    },
+  };
+  it.each(Object.keys(belowTargets))("builds no packet, rather than hand over or drop what only the indicator copy reads: %s", async (name) => {
+    const stderr = await refuses(belowTargets[name]!(), UNTRACKED_BELOW);
+    expect(stderr).toContain("holds 1 build-folder source file(s) git does not list");
+  });
 
-    const context: RunContext = {
-      targetDir: target, env: { connected: false, dynamic: false, llm: true }, captureDir: temporary(), artifactsDir: temporary(),
-      exists: existsSync, readFindings: () => [], readArtifact: () => undefined,
-      exec: async (_command, argv) => {
-        if (argv[0] === "detect-static") return { ok: true, output: "loaded 1 source files (1 product source, 0 config, 0 test/story)" };
-        return { ok: false, output: run.stderr };
-      },
-    };
-    const only = AUDIT_RUNNERS.map((runner) => runner.module === "M6" ? runner : { module: runner.module, producers: [], run: () => ({ status: "ran" as const, detail: "stand-in" }) });
-    const row = (await runAudit(only, context)).recorded.find((entry) => entry.module === "M6");
-    expect(row?.status).toBe("partial");
-    expect(row?.reason).toContain("git would not list the tracked files under the target, so no review packet was built");
+  // A submodule added by git keeps its repository in the target's own, which the run names to have its files listed.
+  it("takes only the tracked build files of a submodule whose repository the run names, and builds nothing unnamed", async () => {
+    const lib = committed(tree({ ".gitignore": "dist/\n", "src/l.ts": source("l"), "build/t.ts": source("t") }));
+    const repo = repository();
+    git(repo, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "packages/lib"], ["commit", "-qm", "s"]);
+    await refuses(repo, NOT_LISTED);
+
+    vi.stubEnv("HARVEY_REVIEWED_REPOSITORY", repo);
+    expect((await packetOf(repo)).files).toEqual(["packages/lib/build/t.ts", "packages/lib/src/l.ts", "src/a.ts"]);
+    ignored(join(repo, "packages/lib/dist/server.js"));
+    await refuses(repo, UNTRACKED_BELOW);
+  });
+
+  // A folder that only looks like a submodule: git would answer for the repository above it.
+  it("builds no packet when a listed submodule folder holds files and no repository", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "build/z.ts": source("z") });
+    committed(join(repo, "build"));
+    git(repo, ["init", "-q"], ["add", "package.json", "src/a.ts", "build"]);
+    rmSync(join(repo, "build/.git"), { recursive: true });
+    await refuses(repo, NOT_LISTED);
   });
 });

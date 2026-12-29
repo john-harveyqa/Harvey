@@ -11,14 +11,14 @@
 // deterministic and offline. Feed the packet to a reviewer, then triage the writeup by hand.
 
 import "./sync-stdio.js";
-import { closeSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isUnreadablePathError, readEntriesSafe, readFileInside, realPathUnanswered, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { realFolder } from "../audit-pass-artifact.js";
 import { runClientGit } from "../client-git.js";
 import { isGeneratedSource, SOURCE_FILE } from "../detectors/load-sources.js";
-import { gitProbeRefusal } from "../scan/git-probe.js";
+import { gitProbeRefusal, gitRepoRootStatus } from "../scan/git-probe.js";
 import { gitRefusalSummary } from "../scan/git-refusal.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { type ProductSourceInventory, productSourceInventoryForTarget } from "../source-inventory.js";
@@ -85,28 +85,70 @@ const inBuildFolder = (rel: string): boolean => rel.split("/").some((segment) =>
 
 // What the indicator layer's copy of the target leaves out (src/scan/scan-scope.ts): configured build output, and in a
 // git work tree whatever git does not list. Asked only once a build-named folder is met.
-let indicatorScope: { inventory: ProductSourceInventory; tracked?: Set<string>; trackedFolders: Set<string> } | undefined;
-// git's list, or undefined when the target is not a git repository. Any other failure ends the run, so that untracked
-// build output is kept from the reviewers.
-function trackedEntries(): Set<string> | undefined {
+let inventory: ProductSourceInventory | undefined;
+// Any `.git` entry, a damaged file or a dangling link included.
+const holdsGit = (folder: string): boolean => lstatSync(join(folder, ".git"), { throwIfNoEntry: false }) !== undefined;
+function noPacket(detail: string, cause: string): never {
+  // The sentence that matters is last: the client's M6 row keeps the end of a long child output.
+  console.error(`M6: ${detail}. NOT ASSESSED: ${cause}, so no review packet was built.`);
+  process.exit(1);
+}
+const unlisted = (detail: string): never => noPacket(`${detail}. Make git able to list the files (a linked worktree's repository, or the target itself for its submodules, is named in HARVEY_REVIEWED_REPOSITORY), or audit a clean clone, and rerun`, "git would not list the tracked files under the target");
+
+// git's list for the repository at `folder`, or undefined when the target is not a git repository. Any other failure ends
+// the run, so that untracked build output is kept from the reviewers. git also answers "not a git repository" for a
+// damaged or orphaned one, so that answer is taken only where no `.git` entry stands at or above the target.
+function trackedEntries(folder: string): Set<string> | undefined {
   try {
-    return new Set(runClientGit(targetRoot, ["ls-files", "-z"], { maxBuffer: 1024 * 1024 * 64, repository: "work-tree-inventory" }).split("\0").filter(Boolean));
+    return new Set(runClientGit(folder, ["ls-files", "-z"], { maxBuffer: 1024 * 1024 * 64, repository: "work-tree-inventory" }).split("\0").filter(Boolean));
   } catch (error) {
     const refusal = (error as NodeJS.ErrnoException).code === "ENOENT" ? "git could not be started" : gitProbeRefusal(error);
-    if (refusal === undefined) return undefined;
-    // The sentence that matters is last: the client's M6 row keeps the end of a long child output.
-    console.error(`M6: ${gitRefusalSummary(refusal, targetRoot)}. Make git able to list the files (a linked worktree's repository is named in HARVEY_REVIEWED_REPOSITORY), or audit a clean clone, and rerun. NOT ASSESSED: git would not list the tracked files under the target, so no review packet was built.`);
-    process.exit(1);
+    if (refusal !== undefined) return unlisted(gitRefusalSummary(refusal, folder));
+    for (let at = folder; ; at = dirname(at)) {
+      if (holdsGit(at)) return unlisted("a `.git` entry stands at or above the target, and git does not accept it as a repository");
+      if (at === dirname(at)) return undefined;
+    }
   }
 }
-function buildScope(): NonNullable<typeof indicatorScope> {
-  if (indicatorScope) return indicatorScope;
-  const tracked = trackedEntries();
-  const trackedFolders = new Set<string>();
+
+// One listing for the target ("") and one for each submodule or nested repository that holds a build-named path.
+type Listing = { tracked?: Set<string>; folders: Set<string> };
+const listings = new Map<string, Listing>();
+function listing(folder: string): Listing {
+  const known = listings.get(folder);
+  if (known) return known;
+  const dir = join(targetRoot, folder);
+  // Without a repository of its own, git would answer for the one above.
+  if (folder !== "" && !(holdsGit(dir) && gitRepoRootStatus(dir).state === "root")) unlisted(`git lists no files of its own for ${encodedTargetPath(folder)}/, a submodule or nested repository`);
+  const tracked = trackedEntries(dir);
+  const folders = new Set<string>();
   for (const path of tracked ?? []) {
-    for (let end = path.lastIndexOf("/"); end > 0 && !trackedFolders.has(path.slice(0, end)); end = path.lastIndexOf("/", end - 1)) trackedFolders.add(path.slice(0, end));
+    for (let end = path.lastIndexOf("/"); end > 0 && !folders.has(path.slice(0, end)); end = path.lastIndexOf("/", end - 1)) folders.add(path.slice(0, end));
   }
-  return (indicatorScope = { inventory: productSourceInventoryForTarget(targetRoot), tracked, trackedFolders });
+  listings.set(folder, { tracked, folders });
+  return { tracked, folders };
+}
+
+// Whether git lists `path` in the repository that holds it, and whether that is one below the target. A submodule is one
+// entry of the list above it, so what lies beneath is asked of its own list.
+function gitLists(path: string, isDirectory: boolean): { listed: boolean; nested: boolean } {
+  const parts = path.split("/");
+  let from = 0;
+  let repository = listing("");
+  for (let end = 1; end < parts.length + (isDirectory ? 1 : 0); end++) {
+    const folder = parts.slice(0, end).join("/");
+    const entry = repository.tracked?.has(parts.slice(from, end).join("/")) === true;
+    // A listed link: what it leads to is judged under its own path.
+    if (entry && lstatSync(join(targetRoot, folder)).isSymbolicLink()) return { listed: true, nested: from > 0 };
+    if (!entry && !(repository.tracked === undefined && holdsGit(join(targetRoot, folder)))) continue;
+    // The repository's own folder is walked, and each file in it is judged.
+    if (end === parts.length) return { listed: true, nested: true };
+    repository = listing(folder);
+    from = end;
+  }
+  const rest = parts.slice(from).join("/");
+  const { tracked, folders } = repository;
+  return { listed: tracked === undefined || tracked.has(rest) || (isDirectory && (from > 0 || folders.has(rest))), nested: from > 0 };
 }
 
 // Where a link in `rel` leads, target-relative. A path that does not resolve, or resolves out of the target, is returned
@@ -121,15 +163,19 @@ function resolvedWithin(rel: string): string {
   }
 }
 
+// Build-folder files the indicator layer's copy takes, inside a submodule or nested repository that does not list them.
+const untrackedBelow = new Set<string>();
 function indicatorReads(rel: string, isDirectory: boolean): boolean {
   if (!inBuildFolder(rel)) return true;
-  const { inventory, tracked, trackedFolders } = buildScope();
-  // An entry of git's list covers what lies beneath it: a submodule is one entry, and the copy takes its whole folder.
-  const listed = (path: string): boolean => tracked === undefined || (isDirectory && trackedFolders.has(path))
-    || path.split("/").some((_, index, parts) => tracked.has(parts.slice(0, index + 1).join("/")));
+  inventory ??= productSourceInventoryForTarget(targetRoot);
   // The copy takes a link only with what it leads to, so a link to an untracked file (a local environment file) stays out.
   const to = resolvedWithin(rel);
-  return [rel, ...(to === rel || to === "" ? [] : [to])].every((path) => !inventory.excludedDirectoryFor(path) && listed(path));
+  const paths = [rel, ...(to === rel || to === "" ? [] : [to])];
+  if (paths.some((path) => inventory!.excludedDirectoryFor(path))) return false;
+  const missing = paths.map((path) => gitLists(path, isDirectory)).filter((answer) => !answer.listed);
+  // The copy takes a submodule or nested repository whole, so what only its own list leaves out is in the copy.
+  if (missing.length && missing.every((answer) => answer.nested)) untrackedBelow.add(rel);
+  return missing.length === 0;
 }
 function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
@@ -221,6 +267,12 @@ targetRoot = targetDir;
 // count, so it leaves this population before scoping. readable() names a file the process may not open.
 const allFiles = sourceFiles(targetDir).filter((file) => !inBuildFolder(targetRelative(file)) || (readable(file) && !isGeneratedSource(file, readFileInside(targetDir, file))));
 const manifestPaths = manifestFiles(targetDir);
+// Untracked output goes to no reviewer, and a packet silently short of what the indicator layer counted would read as whole.
+const held = [...untrackedBelow].filter((rel) => {
+  const file = join(targetDir, rel);
+  return statSafe(file)?.isFile() === true && readable(file) && !isGeneratedSource(file, readFileInside(targetDir, file));
+}).sort();
+if (held.length) noPacket(`a submodule or nested repository holds ${held.length} build-folder source file(s) git does not list (${held.slice(0, 5).map(encodedTargetPath).join(", ")}${held.length > 5 ? ", ..." : ""}). Audit a clean clone and rerun`, "the indicator layer reads untracked build-folder source that is not handed to reviewers");
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
 // GitLab #2942: the digest ties the list to the packet it was built with. A run that writes no packet writes only an
 // explicit --unreadable-out, leaving the list beside an earlier packet as it was.
