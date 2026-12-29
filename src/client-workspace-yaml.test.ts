@@ -1,6 +1,6 @@
 // GitLab#3801: a client's pnpm-workspace.yaml is read by one parser whose cost is the file's length. The rows count the
 // YAML library's costly steps or assert the refusal, never elapsed time (docs/runbooks/flaky-test-policy.md).
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Alias, Composer, Document, parse, YAMLMap } from "yaml";
@@ -11,6 +11,7 @@ import { prepareCorpusDependencies } from "./corpus-dependency-preparation.js";
 import { loadSources } from "./detectors/load-sources.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
 import { knipToFindings } from "./quality-scan.js";
+import { resolveScanScope } from "./scan/scan-scope.js";
 import { parseGitleaksFindings } from "./scan/secrets.js";
 import { collectWorkspaceManifests, discoverWorkspaceInventory } from "./workspaces.js";
 
@@ -229,6 +230,20 @@ describe("every reader of a client's pnpm-workspace.yaml", () => {
         return (error as Error).message;
       }
     },
+    // GitLab#3669: a nested root's member that is a link into node_modules is read, or its link is named.
+    "the linked-member search in a nested root": (_root, yaml) => {
+      const outer = realpathSync(mkdtempSync(join(tmpdir(), "harvey-workspace-yaml-nested-")));
+      dirs.push(outer);
+      mkdirSync(join(outer, "nested/apps"), { recursive: true });
+      mkdirSync(join(outer, "nested/node_modules/linked"), { recursive: true });
+      for (const folder of ["", "nested", "nested/node_modules/linked"]) writeFileSync(join(outer, folder, "package.json"), "{}");
+      writeFileSync(join(outer, "nested/pnpm-workspace.yaml"), yaml);
+      symlinkSync("../node_modules/linked", join(outer, "nested/apps/linked"), "dir");
+      const { scanDir, cleanup, unassessedAliases } = resolveScanScope(outer);
+      const read = existsSync(join(scanDir, "nested/apps/linked/package.json"));
+      cleanup();
+      return { read, named: unassessedAliases.map((alias) => alias.path) };
+    },
   };
   const NOT_READ = "is in a form Harvey does not read, so whether it";
   const REFUSED: Record<string, unknown> = {
@@ -238,6 +253,7 @@ describe("every reader of a client's pnpm-workspace.yaml", () => {
     "the M1 install-time patches": ["High"],
     "the M8 workspace check": `one of its workspace patterns ${NOT_READ} lists the target is unknown`,
     "the client install root": `a workspace pattern in the target folder ${NOT_READ} includes the target is unknown and the install was not run`,
+    "the linked-member search in a nested root": { read: false, named: ["nested/apps/linked"] },
   };
   const READ: Record<string, unknown> = {
     "the root workspace inventory": { apps: ["workspace:apps/web"], declarationUnread: undefined, treeSearch: undefined },
@@ -246,6 +262,7 @@ describe("every reader of a client's pnpm-workspace.yaml", () => {
     "the M1 install-time patches": ["Low"],
     "the M8 workspace check": true,
     "the client install root": true,
+    "the linked-member search in a nested root": { read: true, named: [] },
   };
   let costly: () => Record<string, number>;
   beforeEach(() => { costly = costlySteps(); });

@@ -4,6 +4,11 @@
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [
     {
+      "issue": 3896,
+      "reason": "MEASURED 2026-12-28 by a macOS run of src/client-git.test.ts at main's d0811489a458: GitLab #3896 (Introduced-by: PR #390, Should-have-caught: none) is two test rows whose fixture the macOS file system refuses to build (EILSEQ, ENAMETOOLONG). The hosted checks run on Linux, where both rows pass, and the defect is the platform's answer and not a wrong line a reviewer reads. A replay case, if one is wanted, belongs to the change that fixes #3896.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 3896 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
       "issue": 3724,
       "reason": "MEASURED 2026-12-25 by a probe of the two path rules on made-up spellings: GitLab #3724 (Introduced-by: PR #280, Should-have-caught: defect-review) is a list of spellings of a user directory that the replay-case privacy rule has not counted since it was added. No case or output was shown to hold one. A replay case with its intent and anchor belongs to the change that fixes #3724.",
       "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 3724 && c.kind === \"positive\") ? 0 : 1)'"
