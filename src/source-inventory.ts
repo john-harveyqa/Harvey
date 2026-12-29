@@ -1042,6 +1042,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const sourceAliases: Array<{ path: string; directory: boolean; reason: string; cause: ClientText }> = [];
   const internalAliases: Array<{ path: string; target: string; directory: boolean }> = [];
   const unreadableDirectories: string[] = [];
+  const folderLinks: string[] = [];
   // Configurations, links out, loops and unlistable folders found beneath a followed link: repeats under another name.
   let repeats = 0;
   let followLinks = true;
@@ -1084,6 +1085,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       if (link) internalAliases.push({
         path: rel, target: posix(relative(canonicalRoot, identity!)), directory: entry.isDirectory,
       });
+      if (link && entry.isDirectory) folderLinks.push(rel);
       if (linked && !entry.isDirectory && (entry.name.endsWith(".sh") || /^(?:package\.json|composer\.json|go\.mod|\.npmrc|tsconfig(?:\.[\w.-]+)?\.json)$/.test(entry.name))) repeats++;
       if (!entry.isDirectory) candidateFiles.push(entry.path);
       if (entry.isDirectory) {
@@ -1105,7 +1107,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const followed = repeats <= LINKED_REPEAT_LIMIT;
   if (!followed) {
     tsconfigs.length = composerConfigs.length = goModules.length = npmrcConfigs.length = candidateFiles.length = 0;
-    sourceAliases.length = internalAliases.length = unreadableDirectories.length = repeats = 0;
+    sourceAliases.length = internalAliases.length = unreadableDirectories.length = folderLinks.length = repeats = 0;
     packages.length = 1;
     followLinks = false;
     collectConfigs(root, new Set([canonicalRoot]), false);
@@ -1334,7 +1336,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (alias.directory) repeats += exclusionsBeneath.get(alias.target)?.length ?? 0;
   }
   const follow = followed && repeats <= LINKED_REPEAT_LIMIT;
-  const unfollowedLinks: string[] = [];
+  const unfollowedLinks = follow ? [] : folderLinks.sort();
   for (const alias of internalAliases) {
     // Of several exclusions covering the target, the last in order names the reason.
     const covering = exclusionsAt(alias.target).at(-1);
@@ -1345,7 +1347,6 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (!alias.directory) continue;
     if (!follow) {
       exclusions[alias.path] ??= { reason: "a link to a folder of this tree, not followed; the folder is assessed at its own path" };
-      unfollowedLinks.push(alias.path);
       continue;
     }
     for (const exclusion of exclusionsBeneath.get(alias.target) ?? []) {
@@ -1355,7 +1356,6 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
   }
   if (unfollowedLinks.length > 0) {
-    unfollowedLinks.sort();
     const named = unfollowedLinks.slice(0, LINKS_NAMED).flatMap((link, index) => [...(index ? [", "] : []), at(link)]);
     const more = unfollowedLinks.length - LINKS_NAMED;
     gaps.push({
