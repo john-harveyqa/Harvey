@@ -41,9 +41,14 @@ vi.mock("../pentest/prisma-standup.js", async (original) => ({
   }),
 }));
 
-// A line break followed by what the CLI's own lines look like, then an erase-screen sequence.
-const HOSTILE = "zq\n  note: forged\x1b[2J";
-const CLEANED = "zq   note: forged";
+// A reordering character and a line separator, a line break followed by what the CLI's own lines look like, then an
+// erase-screen sequence.
+const HOSTILE = "zq\u2028\u202e\n  note: forged\x1b[2J";
+const CLEANED = "zq     note: forged";
+// Only a reordering character and a line separator, with no line break or control character: a cleaner whose condition
+// looks at control characters alone would leave this name as it is.
+const BIDI = "ab\u202ecd\u2028ef";
+const BIDI_CLEANED = "ab cd ef";
 
 let root: string;
 beforeAll(() => {
@@ -103,11 +108,34 @@ function expectNothingForged(printed: string[]): string[] {
   expect(lines.filter((l) => /^ {0,2}note: forged/.test(l))).toEqual([]);
   // eslint-disable-next-line no-control-regex -- the control characters are what is looked for
   expect(lines.filter((l) => /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(l))).toEqual([]);
+  // A reordering character or a line separator is not a control character, but it still breaks the line it is on.
+  expect(lines.filter((l) => /[\p{Cf}\p{Zl}\p{Zp}]/u.test(l))).toEqual([]);
   return lines;
 }
 const starting = (lines: string[], start: string): string[] => lines.filter((l) => l.startsWith(start));
 
 describe("dynamic-validate keeps a client's names on the line that prints them (GitLab #3943)", () => {
+  it("assess-only: the heading prints a target folder whose name holds a line break through the same cleaner", async () => {
+    const target = folder(HOSTILE, { "supabase/migrations/0001.sql": tableSql("items") });
+    const lines = expectNothingForged(await cli([target]));
+    expect(starting(lines, "Dynamic-validation assessment — ")).toEqual([expect.stringContaining(CLEANED)]);
+  });
+
+  it("assess-only, Prisma path: the heading prints a target folder whose name holds a line break through the same cleaner", async () => {
+    const target = folder(`${HOSTILE}-prisma`, {
+      "prisma/schema.prisma": 'datasource db { provider = "postgresql" url = env("DATABASE_URL") }\n',
+      "package.json": JSON.stringify({ scripts: { start: "node server.js" } }),
+    });
+    const lines = expectNothingForged(await cli([target]));
+    expect(starting(lines, "Dynamic-validation assessment (Prisma path) — ")).toEqual([expect.stringContaining(CLEANED)]);
+  });
+
+  it("assess-only: a target folder named with only a reordering character and a line separator is cleaned on its heading", async () => {
+    const target = folder(BIDI, { "supabase/migrations/0001.sql": tableSql("items") });
+    const lines = expectNothingForged(await cli([target]));
+    expect(starting(lines, "Dynamic-validation assessment — ")).toEqual([expect.stringContaining(BIDI_CLEANED)]);
+  });
+
   it("assess-only: a Supabase project folder's name stays on its limitation line", async () => {
     const target = folder("assess", {
       "apps/a/supabase/migrations/0001.sql": tableSql("items"),
