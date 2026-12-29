@@ -239,7 +239,7 @@ describe("a configuration a limit keeps from being read in full (GitLab #3941)",
     // Nothing in the tree is left out, so what the scanners are pointed at holds everything an earlier reading kept.
     expect([...Object.keys(files), ...authored].filter((path) => inventory.excludedDirectoryFor(path) !== undefined)).toEqual([]);
     const said = inventory.unresolvedConfigurations.map((gap) => `${gap.path}: ${gap.reason}`);
-    expect(said).toContainEqual(expect.stringMatching(new RegExp(`^${unread}: .*retained as candidate source`)));
+    expect(said).toContainEqual(expect.stringMatching(new RegExp(`^${unread}: TypeScript effective configuration is incomplete: `)));
     expect(said).toContainEqual(expect.stringContaining(`retained as candidate source: ${unread} was not read in full`));
   });
 

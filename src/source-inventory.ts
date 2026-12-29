@@ -291,7 +291,7 @@ class RefusedConfigurationError extends Error {}
  * What was kept from TypeScript: the file whose over-long setting was taken out, every pattern at once, or a
  * configuration file that is there and was not read as written.
  */
-type Unapplied = { holder: string | undefined } | { unread: string } | "too-large";
+type Unapplied = { holder: string | undefined } | { unread: string } | { unexamined: string } | "too-large";
 
 // Anything but "there is no such file" counts as there: a path the system refuses to answer about may well exist.
 function onDisk(path: string): boolean {
@@ -389,7 +389,8 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
         }
       } catch {
         // The text as it is may hold what ends the process, so it is not handed on.
-        return undelivered(path);
+        unapplied?.({ unexamined: path });
+        return undefined;
       }
       // The compiler reads past a syntax error and keeps what it can, so what it compiles is not what was written.
       try {
@@ -701,12 +702,11 @@ function unresolvedPlan(configPath: string, cause: ClientText): TypeScriptOutput
   return { configPath, outputDirectories: [], inputFiles: [], emittedFiles: [], referencedConfigs: [], cause };
 }
 
-const UNREAD_BY_SOME_CHECKS = "Checks that leave out folders by name or by ignore rules may still not read it";
-
-// Compiler inputs are what keep authored source in the scan when a configuration calls its folder build output, so a
-// limit that hides inputs must not let any such folder be left out (configuredOutputDirectories reads the mark).
-function withUnknownInputs(plan: TypeScriptOutputPlan, cause: ClientText): TypeScriptOutputPlan {
-  return { ...plan, inputsUnknown: true, cause: [...cause, `; so that no source is left out on a partial list of compiled files, declared build output and staged overlays anywhere in this tree are not left out on that ground, and what nothing else leaves out is retained as candidate source. ${UNREAD_BY_SOME_CHECKS}`] };
+// Compiler inputs are what keep authored source in the scan when a configuration calls its folder build output, so
+// whatever hides inputs must not let any such folder be left out (configuredOutputDirectories reads the mark, and says
+// what it retained).
+function withUnknownInputs(plan: TypeScriptOutputPlan): TypeScriptOutputPlan {
+  return { ...plan, inputsUnknown: true };
 }
 
 // GitLab #2205: a tsconfig nested past what TypeScript's recursive configuration parser survives ended the whole
@@ -722,18 +722,18 @@ function typescriptOutputPlan(configPath: string, reads: TargetReads): TypeScrip
     // #2219). Unreadable or absent: that read reports it below.
     if (error instanceof RefusedTargetFileError) {
       const refused = unresolvedPlan(configPath, [error.message]);
-      return onDisk(configPath) ? withUnknownInputs(refused, [error.message]) : refused;
+      return onDisk(configPath) ? withUnknownInputs(refused) : refused;
     }
   }
   const deep = text === undefined ? undefined : jsonNestingReason(text);
-  if (deep) return withUnknownInputs(unresolvedPlan(configPath, []), [`not read, because ${deep}`]);
+  if (deep) return withUnknownInputs(unresolvedPlan(configPath, [`not read, because ${deep}`]));
   try {
     return typescriptOutputPlanUnscreened(configPath, reads);
   } catch (error) {
-    if (isStackOverflow(error)) return withUnknownInputs(unresolvedPlan(configPath, []), ["not read, because TypeScript overflowed the call stack on the nesting of this configuration or one it extends or references"]);
-    if (error instanceof RefusedConfigurationError) return withUnknownInputs(unresolvedPlan(configPath, []), [`not read, because ${error.message}`]);
+    if (isStackOverflow(error)) return withUnknownInputs(unresolvedPlan(configPath, ["not read, because TypeScript overflowed the call stack on the nesting of this configuration or one it extends or references"]));
+    if (error instanceof RefusedConfigurationError) return withUnknownInputs(unresolvedPlan(configPath, [`not read, because ${error.message}`]));
     if (error instanceof SyntaxError && error.message.startsWith("Invalid regular expression")) {
-      return withUnknownInputs(unresolvedPlan(configPath, []), ["not read, because the file patterns of this configuration, or one it extends or references, are together too large for TypeScript's file matching"]);
+      return withUnknownInputs(unresolvedPlan(configPath, ["not read, because the file patterns of this configuration, or one it extends or references, are together too large for TypeScript's file matching"]));
     }
     throw error;
   }
@@ -810,9 +810,10 @@ function withUnapplied(plan: TypeScriptOutputPlan, unapplied: ReadonlySet<Unappl
     [...new Set([...unapplied].flatMap((what) => what === "too-large" ? [] : pick(what) ?? []))].sort();
   const holders = named((what) => "holder" in what ? what.holder : undefined);
   const unread = named((what) => "unread" in what ? what.unread : undefined);
+  const unexamined = named((what) => "unexamined" in what ? what.unexamined : undefined);
   const unnamed = [...unapplied].some((what) => what !== "too-large" && "holder" in what && what.holder === undefined);
   const left: ClientText[] = [
-    ...unread.map((path): ClientText => ["a configuration file is there and was not read as written: ", { absolutePath: path }]),
+    ...unexamined.map((path): ClientText => ["a configuration file could not be examined for over-long values, so TypeScript was not given it: ", { absolutePath: path }]),
     ...holders.map((holder): ClientText => [
       `a file pattern or output folder longer than ${PATTERN_MAX_CHARS} characters or ${PATTERN_MAX_FOLDERS} folders was not applied, the limit set because TypeScript's file matching ends the process on a much longer one; it is set in `,
       { absolutePath: holder },
@@ -820,7 +821,11 @@ function withUnapplied(plan: TypeScriptOutputPlan, unapplied: ReadonlySet<Unappl
     ...(holders.length === 0 && unnamed ? [[`a file pattern or excluded folder of this configuration, or one it extends, is longer than ${PATTERN_MAX_CHARS} characters or ${PATTERN_MAX_FOLDERS} folders once resolved, and was not applied`]] : []),
     ...(unapplied.has("too-large") ? [["the file patterns of this configuration, or one it extends, are together too large for TypeScript's file matching, so none was applied"]] : []),
   ];
-  return withUnknownInputs(plan, [...(plan.cause ? [...plan.cause, "; "] : []), ...left.flatMap((part, index) => [...(index ? ["; "] : []), ...part])]);
+  // A configuration that was not read already has TypeScript's own sentence or the link's; it is named here only when
+  // nothing else says the plan is incomplete.
+  if (left.length === 0 && !plan.cause) left.push(...unread.map((path): ClientText => ["a configuration file is there and was not read as written: ", { absolutePath: path }]));
+  const cause = [...(plan.cause ? [plan.cause] : []), ...left].flatMap((part, index) => [...(index ? ["; "] : []), ...part]);
+  return withUnknownInputs({ ...plan, ...(cause.length > 0 ? { cause } : {}) });
 }
 
 function npmrcStoreDir(path: string, read: (path: string) => string): string | undefined {
@@ -1546,7 +1551,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (leftOut(folder).length > 0) continue;
     gaps.push({
       path,
-      cause: [`${what} `, at(folder), " is retained as candidate source: ", at(posix(relative(root, unread[0]!))), ` was not read in full, so which files are compiled is not known. ${UNREAD_BY_SOME_CHECKS}`],
+      cause: [`${what} `, at(folder), " is retained as candidate source: ", at(posix(relative(root, unread[0]!))), ` was not read in full, so which files are compiled is not known. Checks that leave out folders by name or by ignore rules may still not read it`],
     });
   }
   return { directories: exclusions, files: exactFiles, gaps, compilerInputs, sourceFiles, unread };
