@@ -119,7 +119,7 @@ describe.each(SHAPES)("a name holding %s is masked in", (_label, name, secret) =
   });
 
   it("the deep-nesting and browser-sanitizer rows", () => {
-    clean(detectUnwalkableSourceFindings([{ path: file, reason: "too deep" }]));
+    clean(detectUnwalkableSourceFindings([{ path: file, reason: "too deep", text: "" }]));
     const deep = `import DOMPurify from "dompurify";\nexport async function f(h) {\n${"{".repeat(20000)}\nreturn <div>{DOMPurify.sanitize(h)}</div>;\n${"}".repeat(20000)}\n}\n`;
     clean(detectSsrSanitizerFindings([{ path: `src/${name}.tsx`, text: deep }]));
   });
