@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,13 +32,33 @@ function tree(files: Record<string, string>): string {
 const source = (name: string): string => `export const ${name} = 1;\n`;
 const headings = (packet: string): string[] => [...packet.matchAll(/^### (?:\[hotspot #\d+\] )?(.+\.(?:[cm]?[jt]s|[jt]sx))$/gm)].map((match) => match[1]!).sort();
 // Asynchronous, so the worker's event loop is not held while a CLI runs.
-const tsx = (argv: string[]) => new Promise<{ status: number; stdout: string; stderr: string }>((done) => {
-  execFile("node_modules/.bin/tsx", argv, { cwd: REPO_ROOT, maxBuffer: 1 << 26 }, (error, stdout, stderr) => done({ status: error ? 1 : 0, stdout, stderr }));
+const tsx = (argv: string[], launcher: string[] = []) => new Promise<{ status: number; stdout: string; stderr: string }>((done) => {
+  const [command, ...args] = [...launcher, "node_modules/.bin/tsx", ...argv];
+  execFile(command!, args, { cwd: REPO_ROOT, maxBuffer: 1 << 26 }, (error, stdout, stderr) => done({ status: error ? 1 : 0, stdout, stderr }));
 });
 
-async function packetOf(repo: string, ...flags: string[]): Promise<{ files: string[]; sidecar: string; text: string }> {
+// How to start a CLI that a closed folder really stops: as it is, or, for a process that may open everything (root),
+// through setpriv with the override capabilities dropped. undefined where neither is refused.
+function refusedLauncher(): string[] | undefined {
+  const closed = mkdtempSync(join(tmpdir(), "harvey-m6-closed-"));
+  chmodSync(closed, 0o000);
+  const drop = ["setpriv", "--bounding-set=-dac_override,-dac_read_search", "--inh-caps=-dac_override,-dac_read_search"];
+  const lists = "require('node:fs').readdirSync(process.argv[1])";
+  try {
+    return [[], drop].find((launcher) => {
+      const [command, ...args] = [...launcher, process.execPath, "-e", lists, closed];
+      return /EACCES/.test(spawnSync(command!, args, { encoding: "utf8" }).stderr ?? "");
+    });
+  } finally {
+    chmodSync(closed, 0o700);
+    rmSync(closed, { recursive: true });
+  }
+}
+const REFUSED = refusedLauncher();
+
+async function packetOf(repo: string, flags: string[] = [], launcher: string[] = []): Promise<{ files: string[]; sidecar: string; text: string }> {
   const out = join(temporary(), "packet.md");
-  const run = await tsx(["src/cli/simplify-scan.ts", repo, "--out", out, ...flags]);
+  const run = await tsx(["src/cli/simplify-scan.ts", repo, "--out", out, ...flags], launcher);
   expect(run.status, run.stderr).toBe(0);
   const text = readFileSync(out, "utf8");
   return { files: headings(text), sidecar: `${out}.omissions.json`, text };
@@ -110,7 +130,7 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "build/v.min.js": source("min"), "dist/chunk.js": `export const m="${"x".repeat(5000)}";\n` });
     const hotspots = join(temporary(), "hotspots.txt");
     writeFileSync(hotspots, "src/a.ts\n");
-    const packet = await packetOf(repo, "--hotspots", hotspots);
+    const packet = await packetOf(repo, ["--hotspots", hotspots]);
     expect(readPacketOmissions(packet.sidecar, repo).scope).toEqual({ packaged: 1, total: 1 });
     expect(packet.text).not.toContain("SCOPED REVIEW");
   });
@@ -149,9 +169,9 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     const only = AUDIT_RUNNERS.map((runner) => runner.module === "M6" ? runner : { module: runner.module, producers: [], run: () => ({ status: "ran" as const, detail: "stand-in" }) });
     return (await runAudit(only, context)).recorded.find((entry) => entry.module === "M6");
   }
-  async function refuses(target: string, cause: string): Promise<string> {
+  async function refuses(target: string, cause: string, launcher: string[] = []): Promise<string> {
     const out = join(temporary(), "packet.md");
-    const run = await tsx(["src/cli/simplify-scan.ts", target, "--out", out]);
+    const run = await tsx(["src/cli/simplify-scan.ts", target, "--out", out], launcher);
     expect(run.status, run.stderr).toBe(1);
     expect(existsSync(out)).toBe(false);
     expect(run.stderr).toContain(`NOT ASSESSED: ${cause}, so no review packet was built`);
@@ -254,6 +274,62 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     expect((await packetOf(repo)).files).toEqual(["packages/lib/build/t.ts", "packages/lib/src/l.ts", "src/a.ts"]);
     ignored(join(repo, "packages/lib/dist/server.js"));
     await refuses(repo, UNTRACKED_BELOW);
+  });
+
+  // 472-R3-2: for a target that is no repository the copy leaves worktree folders out, so their files stop nothing.
+  it("does not stop for a build file in a linked worktree, which the indicator copy leaves out", async () => {
+    const repo = tree({ "r1/package.json": PACKAGE, "r1/build/z.ts": source("z"), "r1/src/l.ts": source("l") });
+    committed(join(repo, "r1"));
+    git(join(repo, "r1"), ["worktree", "add", "-q", join(repo, "r1/.claude/worktrees/w")]);
+    const indicator = await tsx(["src/cli/static-detect.ts", repo]);
+    expect(indicator.stdout).toContain("(2 product source,");
+    expect((await packetOf(repo)).files).toEqual(["r1/.claude/worktrees/w/src/l.ts", "r1/build/z.ts", "r1/src/l.ts"]);
+  });
+
+  // 472-R3-1: asking a closed folder whether it holds a `.git` entry is refused (GitLab #2571).
+  const skipUnrefused = REFUSED === undefined;
+  const closedFolders: [string, string, number, string][] = [
+    ["a closed build folder", "build/z.ts", 0o000, "build/"],
+    ["a closed folder inside build", "build/locked/q.ts", 0o000, "build/locked/"],
+    ["a list-only folder inside dist", "dist/listonly/q.ts", 0o444, "dist/listonly/q.ts"],
+  ];
+  it.skipIf(skipUnrefused).each(closedFolders)("names what it may not open in a target that is no repository: %s (skipped where the process may open everything and setpriv cannot stop it)", async (_name, file, mode, named) => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), [file]: source("closed") });
+    const closed = join(repo, dirname(file));
+    chmodSync(closed, mode);
+    try {
+      const packet = await packetOf(repo, [], REFUSED);
+      expect(packet.files).toEqual(["src/a.ts"]);
+      expect(readPacketOmissions(packet.sidecar, repo).unreadable).toEqual([named]);
+    } finally {
+      chmodSync(closed, 0o700);
+    }
+  });
+
+  it.skipIf(skipUnrefused)("stops with the reason, not a stack trace, when a listed submodule folder may not be searched (skipped where the process may open everything and setpriv cannot stop it)", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "build/s.ts": source("s") });
+    committed(join(repo, "build"));
+    git(repo, ["init", "-q"], ["add", "package.json", "src/a.ts", "build"]);
+    chmodSync(join(repo, "build"), 0o444);
+    try {
+      expect(await refuses(repo, NOT_LISTED, REFUSED)).not.toContain("EACCES");
+    } finally {
+      chmodSync(join(repo, "build"), 0o700);
+    }
+  });
+
+  it.skipIf(skipUnrefused)("names a listed submodule that stands in a folder it may not search (skipped where the process may open everything and setpriv cannot stop it)", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "build/p/lib/s.ts": source("s") });
+    committed(join(repo, "build/p/lib"));
+    git(repo, ["init", "-q"], ["add", "package.json", "src/a.ts", "build/p/lib"]);
+    chmodSync(join(repo, "build/p"), 0o444);
+    try {
+      const packet = await packetOf(repo, [], REFUSED);
+      expect(packet.files).toEqual(["src/a.ts"]);
+      expect(readPacketOmissions(packet.sidecar, repo).unreadable).toEqual(["build/p/lib/"]);
+    } finally {
+      chmodSync(join(repo, "build/p"), 0o700);
+    }
   });
 
   // A folder that only looks like a submodule: git would answer for the repository above it.

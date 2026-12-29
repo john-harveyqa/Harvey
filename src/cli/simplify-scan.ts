@@ -20,6 +20,7 @@ import { runClientGit } from "../client-git.js";
 import { isGeneratedSource, SOURCE_FILE } from "../detectors/load-sources.js";
 import { gitProbeRefusal, gitRepoRootStatus } from "../scan/git-probe.js";
 import { gitRefusalSummary } from "../scan/git-refusal.js";
+import { WORKTREE_DIR } from "../scan/scan-scope.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { type ProductSourceInventory, productSourceInventoryForTarget } from "../source-inventory.js";
 import { buildPacket, packetDigest, type PacketScope, renderPacket, scopePacketFiles } from "../simplify-scan.js";
@@ -86,8 +87,8 @@ const inBuildFolder = (rel: string): boolean => rel.split("/").some((segment) =>
 // What the indicator layer's copy of the target leaves out (src/scan/scan-scope.ts): configured build output, and in a
 // git work tree whatever git does not list. Asked only once a build-named folder is met.
 let inventory: ProductSourceInventory | undefined;
-// Any `.git` entry, a damaged file or a dangling link included.
-const holdsGit = (folder: string): boolean => lstatSync(join(folder, ".git"), { throwIfNoEntry: false }) !== undefined;
+// Any `.git` entry, a damaged file or a dangling link included; undefined where the system refuses the question.
+const holdsGit = (folder: string): boolean | undefined => readUnlessUnreadable(() => lstatSync(join(folder, ".git"), { throwIfNoEntry: false }) !== undefined);
 function noPacket(detail: string, cause: string): never {
   // The sentence that matters is last: the client's M6 row keeps the end of a long child output.
   console.error(`M6: ${detail}. NOT ASSESSED: ${cause}, so no review packet was built.`);
@@ -105,7 +106,8 @@ function trackedEntries(folder: string): Set<string> | undefined {
     const refusal = (error as NodeJS.ErrnoException).code === "ENOENT" ? "git could not be started" : gitProbeRefusal(error);
     if (refusal !== undefined) return unlisted(gitRefusalSummary(refusal, folder));
     for (let at = folder; ; at = dirname(at)) {
-      if (holdsGit(at)) return unlisted("a `.git` entry stands at or above the target, and git does not accept it as a repository");
+      const held = holdsGit(at);
+      if (held !== false) return unlisted(held ? "a `.git` entry stands at or above the target, and git does not accept it as a repository" : "a folder at or above the target cannot be searched for a `.git` entry");
       if (at === dirname(at)) return undefined;
     }
   }
@@ -138,8 +140,9 @@ function gitLists(path: string, isDirectory: boolean): { listed: boolean; nested
   for (let end = 1; end < parts.length + (isDirectory ? 1 : 0); end++) {
     const folder = parts.slice(0, end).join("/");
     const entry = repository.tracked?.has(parts.slice(from, end).join("/")) === true;
-    // A listed link: what it leads to is judged under its own path.
-    if (entry && lstatSync(join(targetRoot, folder)).isSymbolicLink()) return { listed: true, nested: from > 0 };
+    // A listed link: what it leads to is judged under its own path. Behind a closed folder the question is refused, and
+    // the walk names that folder (GitLab #2571).
+    if (entry && readUnlessUnreadable(() => lstatSync(join(targetRoot, folder)).isSymbolicLink()) !== false) return { listed: true, nested: from > 0 };
     if (!entry && !(repository.tracked === undefined && holdsGit(join(targetRoot, folder)))) continue;
     // The repository's own folder is walked, and each file in it is judged.
     if (end === parts.length) return { listed: true, nested: true };
@@ -173,8 +176,9 @@ function indicatorReads(rel: string, isDirectory: boolean): boolean {
   const paths = [rel, ...(to === rel || to === "" ? [] : [to])];
   if (paths.some((path) => inventory!.excludedDirectoryFor(path))) return false;
   const missing = paths.map((path) => gitLists(path, isDirectory)).filter((answer) => !answer.listed);
-  // The copy takes a submodule or nested repository whole, so what only its own list leaves out is in the copy.
-  if (missing.length && missing.every((answer) => answer.nested)) untrackedBelow.add(rel);
+  // The copy takes a submodule or nested repository whole, so what only its own list leaves out is in the copy. Where
+  // the target itself has no git list, the copy leaves out worktree folders.
+  if (missing.length && missing.every((answer) => answer.nested) && !(listing("").tracked === undefined && paths.some((path) => path.split("/").some((segment) => WORKTREE_DIR.test(segment))))) untrackedBelow.add(rel);
   return missing.length === 0;
 }
 function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
