@@ -15,6 +15,7 @@
 import type { Finding, Severity } from "./findings.js";
 import { redactUrlsInText } from "./lighthouse-provenance.js";
 import type { TargetFramework } from "./scan/framework-detect.js";
+import { redactSecrets } from "./secret-redact.js";
 
 // An opportunity audit's named offending resource (details.items — #1074). Lighthouse's own shape
 // carries many more fields per audit (headings, sortedBy, debugData); only the ones the M7L
@@ -154,8 +155,28 @@ const PERF_SCORE_GOOD = 0.9;
 const PERF_SCORE_POOR = 0.5;
 const MAX_LISTED_PAGES = 8;
 
+// GitLab #3844: resource addresses, final URLs and Lighthouse's messages are written by the audited app (or quote
+// it), and lighthouse-scan's value scrub knows only the operator's own credentials, so each passes these before it
+// enters a finding. A text past the bound is withheld whole and named: a cut could split a credential the rules read.
+export const LIGHTHOUSE_TEXT_MAX = 8_192;
+
+function addressText(url: string): string {
+  if (url.length > LIGHTHOUSE_TEXT_MAX) return `[address not shown: longer than ${LIGHTHOUSE_TEXT_MAX} characters]`;
+  const hidden = redactSecrets(url);
+  // A signed link carries its token in the query or fragment under any parameter name, on any scheme.
+  const cut = hidden.search(/[?#]/);
+  return cut < 0 ? hidden : `${hidden.slice(0, cut)}?[REDACTED]`;
+}
+
+function messageText(text: string): string {
+  if (text.length > LIGHTHOUSE_TEXT_MAX) return `[message not shown: longer than ${LIGHTHOUSE_TEXT_MAX} characters]`;
+  // redactUrlsInText ends a URL at ")", which Chrome leaves unencoded in a query: what follows it would stay behind.
+  const whole = text.replace(/[?#][^\s'"<>]*[^\s'"<>).,:;]/g, (query) => query.replaceAll(")", "%29"));
+  return redactSecrets(redactUrlsInText(whole));
+}
+
 function pageLabel(page: LighthousePageResult): string {
-  return page.route || page.result.finalDisplayedUrl || page.result.finalUrl || page.result.requestedUrl || "/";
+  return page.route || addressText(page.result.finalDisplayedUrl || page.result.finalUrl || page.result.requestedUrl || "/");
 }
 
 function pageList(pages: { label: string; text: string }[]): string {
@@ -171,7 +192,7 @@ function pageList(pages: { label: string; text: string }[]): string {
 function runWarningsNote(pages: LighthousePageResult[], labels: string[]): string {
   const warned = pages.filter((p) => labels.includes(pageLabel(p)) && (p.result.runWarnings?.length ?? 0) > 0);
   if (warned.length === 0) return "";
-  const notes = warned.map((p) => `${pageLabel(p)}: ${p.result.runWarnings!.join("; ")}`).join(" | ");
+  const notes = warned.map((p) => `${pageLabel(p)}: ${p.result.runWarnings!.map(messageText).join("; ")}`).join(" | ");
   return ` Lighthouse's own run warnings for this page — ${notes}.`;
 }
 
@@ -274,7 +295,7 @@ function metricNotMeasuredFinding(profile: MetricProfile, pages: LighthousePageR
   if (errored.length === 0) return undefined;
 
   const n = errored.length;
-  const detail = errored.map((e) => `${e.label}${e.audit.errorMessage ? ` (${e.audit.errorMessage})` : ""}`).join(", ");
+  const detail = errored.map((e) => `${e.label}${e.audit.errorMessage ? ` (${messageText(e.audit.errorMessage)})` : ""}`).join(", ");
 
   return {
     id: "M7L-00",
@@ -346,7 +367,7 @@ function opportunityFinding(profile: OpportunityProfile, pages: LighthousePageRe
     .items!.slice(0, 5)
     .map((item) => {
       const size = item.wastedBytes ? `${Math.round(item.wastedBytes / 1024)} KiB` : item.wastedMs ? `${Math.round(item.wastedMs)} ms` : undefined;
-      return `${item.url ?? "(unnamed resource)"}${size ? ` (${size})` : ""}`;
+      return `${item.url === undefined ? "(unnamed resource)" : addressText(item.url)}${size ? ` (${size})` : ""}`;
     })
     .join(", ");
   const savings = worst.details.overallSavingsBytes
@@ -481,7 +502,7 @@ export function lighthouseScopeDisclosureFinding(note?: string): Finding {
 export function lighthouseRunErrorReason(result: LighthouseResult): string | undefined {
   if (result.runtimeError?.code) {
     return result.runtimeError.message
-      ? `${result.runtimeError.code} — ${result.runtimeError.message}`
+      ? `${result.runtimeError.code} — ${messageText(result.runtimeError.message)}`
       : result.runtimeError.code;
   }
   if (result.categories?.performance?.score == null) return "the run produced no performance score";
@@ -520,7 +541,7 @@ export function lighthouseUnavailableFinding(reason: string, note?: string): Fin
     confidence: "N/A",
     taxonomy: "M7 — Core Web Vitals not measured",
     location: "target app",
-    evidence: withNote(`The Lighthouse (Core Web Vitals) tier could not run: ${redactUrlsInText(reason)}`, note),
+    evidence: withNote(`The Lighthouse (Core Web Vitals) tier could not run: ${messageText(reason)}`, note),
     impact: "LCP/CLS/TBT were not measured for this engagement — a coverage disclosure, not a clean result. The other M7 tiers (code, bundle, DB advisors) still ran.",
     fix: "Supply a buildable/servable target (or a running URL via --url) and a Chrome/Chromium binary, then re-run `pnpm lighthouse-scan`.",
     value: 1,
