@@ -1033,82 +1033,83 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const canonicalRoot = canonicalExistingPath(root) ?? resolve(root);
   // The walk follows links to folders inside the tree. If that repeats more than the limit, it is run again without
   // following any, so which links are followed never depends on the order the disk lists them in.
-  const walkTree = (followLinks: boolean) => {
-    const tsconfigs: string[] = [];
-    const packages: string[] = [join(root, "package.json")];
-    const composerConfigs: string[] = [];
-    const goModules: string[] = [];
-    const npmrcConfigs: string[] = [];
-    const candidateFiles: string[] = [];
-    const sourceAliases: Array<{ path: string; directory: boolean; reason: string; cause: ClientText }> = [];
-    const internalAliases: Array<{ path: string; target: string; directory: boolean }> = [];
-    const unreadableDirectories: string[] = [];
-    // Configurations, links out, loops and unlistable folders found beneath a followed link: repeats under another name.
-    let repeats = 0;
-    const collectConfigs = (dir: string, ancestors: ReadonlySet<string>, linked: boolean): void => {
-      if (repeats > LINKED_REPEAT_LIMIT) return;
-      // GitLab #2152: one directory the audit may not list (mode 000) ended the inventory, and every scan built on
-      // it, with EACCES. It is recorded as unreadable and the walk goes on; scan-scope names it in M1-UNREAD-00.
-      let listing: ReturnType<typeof readEntriesSafe>;
+  const tsconfigs: string[] = [];
+  const packages: string[] = [join(root, "package.json")];
+  const composerConfigs: string[] = [];
+  const goModules: string[] = [];
+  const npmrcConfigs: string[] = [];
+  const candidateFiles: string[] = [];
+  const sourceAliases: Array<{ path: string; directory: boolean; reason: string; cause: ClientText }> = [];
+  const internalAliases: Array<{ path: string; target: string; directory: boolean }> = [];
+  const unreadableDirectories: string[] = [];
+  // Configurations, links out, loops and unlistable folders found beneath a followed link: repeats under another name.
+  let repeats = 0;
+  let followLinks = true;
+  const collectConfigs = (dir: string, ancestors: ReadonlySet<string>, linked: boolean): void => {
+    if (repeats > LINKED_REPEAT_LIMIT) return;
+    // GitLab #2152: one directory the audit may not list (mode 000) ended the inventory, and every scan built on
+    // it, with EACCES. It is recorded as unreadable and the walk goes on; scan-scope names it in M1-UNREAD-00.
+    let listing: ReturnType<typeof readEntriesSafe>;
+    try {
+      listing = readEntriesSafe(dir);
+    } catch (error) {
+      if (!isUnreadablePathError(error)) throw error;
+      unreadableDirectories.push(`${posix(relative(root, dir))}/`);
+      if (linked) repeats++;
+      return;
+    }
+    for (const entry of listing.entries) {
+      const rel = posix(relative(root, entry.path));
+      if (Object.hasOwn(alwaysExcluded, entry.name)
+        || exclusions[rel]?.kind === "dependency"
+        || (pnpm && [".pnpm-store", ".pnpm"].includes(entry.name))) continue;
+      let identity: string | undefined;
+      let unanswered = false;
       try {
-        listing = readEntriesSafe(dir);
+        identity = realpathSync.native(entry.path);
       } catch (error) {
-        if (!isUnreadablePathError(error)) throw error;
-        unreadableDirectories.push(`${posix(relative(root, dir))}/`);
+        unanswered = realPathUnanswered(error, entry.path);
+      }
+      const outside = identity === undefined ? unanswered : !canonicalPathIsInside(canonicalRoot, identity);
+      const cycle = entry.isDirectory && identity !== undefined && ancestors.has(identity);
+      if (outside || cycle) {
+        const [lead, rest] = outside
+          ? ["Source alias ", " resolves outside the selected source tree; its external population is not assessed"]
+          : ["Source directory alias ", " forms a cycle; its recursive population is not assessed"];
+        sourceAliases.push({ path: rel, directory: entry.isDirectory, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
         if (linked) repeats++;
-        return;
+        continue;
       }
-      for (const entry of listing.entries) {
-        const rel = posix(relative(root, entry.path));
-        if (Object.hasOwn(alwaysExcluded, entry.name)
-          || exclusions[rel]?.kind === "dependency"
-          || (pnpm && [".pnpm-store", ".pnpm"].includes(entry.name))) continue;
-        let identity: string | undefined;
-        let unanswered = false;
-        try {
-          identity = realpathSync.native(entry.path);
-        } catch (error) {
-          unanswered = realPathUnanswered(error, entry.path);
-        }
-        const outside = identity === undefined ? unanswered : !canonicalPathIsInside(canonicalRoot, identity);
-        const cycle = entry.isDirectory && identity !== undefined && ancestors.has(identity);
-        if (outside || cycle) {
-          const [lead, rest] = outside
-            ? ["Source alias ", " resolves outside the selected source tree; its external population is not assessed"]
-            : ["Source directory alias ", " forms a cycle; its recursive population is not assessed"];
-          sourceAliases.push({ path: rel, directory: entry.isDirectory, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
-          if (linked) repeats++;
-          continue;
-        }
-        const link = identity !== undefined && lstatSync(entry.path).isSymbolicLink();
-        if (link) internalAliases.push({
-          path: rel, target: posix(relative(canonicalRoot, identity!)), directory: entry.isDirectory,
-        });
-        if (linked && !entry.isDirectory && (entry.name.endsWith(".sh") || /^(?:package\.json|composer\.json|go\.mod|\.npmrc|tsconfig(?:\.[\w.-]+)?\.json)$/.test(entry.name))) repeats++;
-        if (!entry.isDirectory) candidateFiles.push(entry.path);
-        if (entry.isDirectory) {
-          if (followLinks || !link) collectConfigs(entry.path, new Set([...ancestors, identity ?? entry.path]), linked || link);
-        } else if (/^tsconfig(?:\.[\w.-]+)?\.json$/.test(entry.name)) {
-          tsconfigs.push(entry.path);
-        } else if (entry.name === "package.json" && entry.path !== join(root, "package.json")) {
-          packages.push(entry.path);
-        } else if (entry.name === "composer.json") {
-          composerConfigs.push(entry.path);
-        } else if (entry.name === "go.mod") {
-          goModules.push(entry.path);
-        } else if (entry.name === ".npmrc") {
-          npmrcConfigs.push(entry.path);
-        }
+      const link = identity !== undefined && lstatSync(entry.path).isSymbolicLink();
+      if (link) internalAliases.push({
+        path: rel, target: posix(relative(canonicalRoot, identity!)), directory: entry.isDirectory,
+      });
+      if (linked && !entry.isDirectory && (entry.name.endsWith(".sh") || /^(?:package\.json|composer\.json|go\.mod|\.npmrc|tsconfig(?:\.[\w.-]+)?\.json)$/.test(entry.name))) repeats++;
+      if (!entry.isDirectory) candidateFiles.push(entry.path);
+      if (entry.isDirectory) {
+        if (followLinks || !link) collectConfigs(entry.path, new Set([...ancestors, identity ?? entry.path]), linked || link);
+      } else if (/^tsconfig(?:\.[\w.-]+)?\.json$/.test(entry.name)) {
+        tsconfigs.push(entry.path);
+      } else if (entry.name === "package.json" && entry.path !== join(root, "package.json")) {
+        packages.push(entry.path);
+      } else if (entry.name === "composer.json") {
+        composerConfigs.push(entry.path);
+      } else if (entry.name === "go.mod") {
+        goModules.push(entry.path);
+      } else if (entry.name === ".npmrc") {
+        npmrcConfigs.push(entry.path);
       }
-    };
-    collectConfigs(root, new Set([canonicalRoot]), false);
-    return { tsconfigs, packages, composerConfigs, goModules, npmrcConfigs, candidateFiles, sourceAliases, internalAliases, unreadableDirectories, repeats };
+    }
   };
-  let tree = walkTree(true);
-  const followed = tree.repeats <= LINKED_REPEAT_LIMIT;
-  if (!followed) tree = walkTree(false);
-  const { tsconfigs, packages, composerConfigs, goModules, npmrcConfigs, candidateFiles, sourceAliases, internalAliases, unreadableDirectories } = tree;
-  let repeats = tree.repeats;
+  collectConfigs(root, new Set([canonicalRoot]), false);
+  const followed = repeats <= LINKED_REPEAT_LIMIT;
+  if (!followed) {
+    tsconfigs.length = composerConfigs.length = goModules.length = npmrcConfigs.length = candidateFiles.length = 0;
+    sourceAliases.length = internalAliases.length = unreadableDirectories.length = repeats = 0;
+    packages.length = 1;
+    followLinks = false;
+    collectConfigs(root, new Set([canonicalRoot]), false);
+  }
   const tsPlans: TypeScriptOutputPlan[] = [];
   const seenConfigs = new Set<string>();
   for (let index = 0; index < tsconfigs.length; index++) {
