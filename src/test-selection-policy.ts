@@ -145,7 +145,7 @@ const LIFECYCLE_SCRIPT = /^(?:(?:pre|post)?(?:install|uninstall|prepare|pack|pub
 
 type PackageJson = Record<string, unknown> & { scripts: Record<string, string> };
 
-/** The parsed manifest, or null unless it is written exactly as JSON.stringify writes it: a repeated key, which Node and pnpm may resolve differently, is then impossible. */
+/** The parsed manifest, or null unless it is written exactly as JSON.stringify writes it, which a file with a repeated key (Node and pnpm may resolve one differently) never is. */
 function plainPackageJson(text: string): PackageJson | null {
   let value: unknown;
   try { value = JSON.parse(text); } catch { return null; }
