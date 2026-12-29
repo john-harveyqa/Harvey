@@ -1,5 +1,4 @@
 import { credentialSecretsFromHeaders, redactConfiguredSecrets, redactJsonStrings } from "../secret-redact.js";
-import { headerRefusal } from "./header-refusal.js";
 
 // Shared HTTP helper for the tracker adapters. Upstreams and proxies sometimes echo request
 // credentials, so omitting request headers from our own error shape is insufficient. Derive the
@@ -69,7 +68,10 @@ function urlCredentialSecrets(url: string): string[] {
 }
 
 function requestSecrets(url: string, headers: Readonly<Record<string, string>>): string[] {
-  return [...credentialSecretsFromHeaders(headers), ...urlCredentialSecrets(url)];
+  // GitLab #3890: fetch quotes a header it rejects with its ends stripped, so a token holding two lines and a
+  // trailing line break is matched only by the stripped value.
+  const sent = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, value.trim()]));
+  return [...credentialSecretsFromHeaders(headers), ...credentialSecretsFromHeaders(sent), ...urlCredentialSecrets(url)];
 }
 
 // The URL an error names, with any user name and password removed before redaction runs.
@@ -89,9 +91,6 @@ function displayUrl(url: string, secrets: readonly string[]): string {
 export async function trackerFetch(fetchImpl: typeof fetch, url: string, req: TrackerRequest): Promise<Response> {
   const secrets = requestSecrets(url, req.headers);
   const safeUrl = displayUrl(url, secrets);
-  // GitLab #3890: redaction by value misses a header fetch quotes after stripping its trailing line break.
-  const refused = headerRefusal(req.headers);
-  if (refused) throw new TrackerTransportError(req.method, safeUrl, refused);
   let res: Response;
   try {
     res = await fetchImpl(url, req);

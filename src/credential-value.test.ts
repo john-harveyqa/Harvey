@@ -5,10 +5,10 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { headerRefusal } from "./credential-value.js";
 import { createLiveClient } from "./pentest/client.js";
 import { githubRequestInit, GITHUB_API_ORIGIN } from "./scan/advisory-freshness.js";
 import { runSupabaseScan } from "./scan/supabase.js";
-import { headerRefusal } from "./trackers/header-refusal.js";
 import { trackerFetch } from "./trackers/http.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -78,9 +78,9 @@ describe("the other sends that carry a credential (GitLab #3890)", () => {
     expect(client.dispatched?.()).toBe(0);
   });
 
-  it.each(TWO_LINES)("a tracker request is not sent %#", async (token) => {
+  it.each(TWO_LINES)("a tracker's transport error hides the header fetch quotes %#", async (token) => {
     const error = await trackerFetch(fetch, "http://127.0.0.1:9/", { method: "GET", headers: { Authorization: `Bearer ${token}` } }).then(() => undefined, (e: Error) => e);
-    expect(error?.message).toContain("its Authorization header holds a line break");
+    expect(error?.message).toContain("is an invalid header value");
     holdsNone(String(error?.message));
   });
 
