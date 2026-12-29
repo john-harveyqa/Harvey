@@ -4,6 +4,11 @@
 // A run that failed without publishing does not count against it (441-R1-1: the change that repairs main
 // has to pass this check while main is red), and is reported so its untraced test files are accounted for.
 
+import { credentialRefusal } from "./credential-value.js";
+
+// GitLab#3881: every authorization header built from the environment for a manifest read is checked by this first.
+export { credentialRefusal };
+
 /** Runs one page of the run list looks back over. */
 const RUNS = 100;
 const ARTIFACT = "test-deps-manifest.json.gz";
@@ -27,15 +32,6 @@ interface NewerPublication {
   run: number;
   commit: string;
   behind: unknown;
-}
-
-/**
- * GitLab#3881: fetch quotes a header value it rejects in its error, so a credential like this never reaches a
- * header. Every authorization header built from the environment for a manifest read goes through here first.
- * Only printable ASCII passes (GitLab#2736).
- */
-export function credentialRefusal(name: string, value: string): string | null {
-  return /[^\x21-\x7e]/.test(value) ? `${name} holds whitespace or a control character, or another character outside printable ASCII; set it to the token alone` : null;
 }
 
 /** What a red main means for a manifest answered from anyway (GitLab#3880). */

@@ -1,3 +1,4 @@
+import { headerRefusal } from "../credential-value.js";
 import { credentialSecretsFromHeaders, redactConfiguredSecrets, redactJsonStrings } from "../secret-redact.js";
 
 // Shared HTTP helper for the tracker adapters. Upstreams and proxies sometimes echo request
@@ -88,6 +89,9 @@ function displayUrl(url: string, secrets: readonly string[]): string {
 export async function trackerFetch(fetchImpl: typeof fetch, url: string, req: TrackerRequest): Promise<Response> {
   const secrets = requestSecrets(url, req.headers);
   const safeUrl = displayUrl(url, secrets);
+  // GitLab #3890: redaction by value misses a header fetch quotes after stripping its trailing line break.
+  const refused = headerRefusal(req.headers);
+  if (refused) throw new TrackerTransportError(req.method, safeUrl, refused);
   let res: Response;
   try {
     res = await fetchImpl(url, req);

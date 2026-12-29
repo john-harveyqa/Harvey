@@ -18,6 +18,7 @@
 //      or pinned match high (osvMatchTier). OSV re-expressing it as an ECOSYSTEM or limit-bearing
 //      range would silently drop it to review, the free-report loss the curated entries guarded.
 
+import { assertCredential } from "../credential-value.js";
 import type { Severity } from "../findings.js";
 import type { CuratedClaim } from "./dependencies.js";
 import type { AdvisoryWaiver, FreeTierPromise } from "./advisory-waivers.js";
@@ -474,6 +475,7 @@ export const GITHUB_API_ORIGIN = "https://api.github.com";
  *  it must never carry the token to another host. */
 export function githubRequestInit(token: string | undefined, url: string): { headers: Record<string, string> } {
   const bearer = token?.trim();
+  if (bearer) assertCredential("HARVEY_GITHUB_ADVISORY_TOKEN", bearer);
   const sameOrigin = (() => { try { return new URL(url).origin === GITHUB_API_ORIGIN; } catch { return false; } })();
   return { headers: { accept: "application/vnd.github+json", ...(bearer && sameOrigin ? { authorization: `Bearer ${bearer}` } : {}) } };
 }
