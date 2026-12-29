@@ -71,7 +71,7 @@ const GLAB_TRANSPORT: readonly (readonly [RegExp, TransportFailure])[] = [
 ];
 /** What glabReader writes, as its whole stderr, when it ends a glab that gave no answer. */
 const GLAB_NO_ANSWER = "no answer from glab within";
-const GLAB_NO_ANSWER_STDERR = new RegExp(`^${GLAB_NO_ANSWER} \\d+ s$`);
+const GLAB_NO_ANSWER_STDERR = new RegExp(`^${GLAB_NO_ANSWER} (\\d+) s$`);
 /** What this module and src/acceptance-gitlab.ts put before glab's stderr in the errors they throw. */
 const THROWN_BEFORE_STDERR = /^(?:Error: )?(?:Command failed: glab api [^\n]*\n|.glab api [^`]*. failed \(exit \d+\): )?/;
 
@@ -90,6 +90,18 @@ export function fetchTransportFailure(error: unknown): TransportFailure | undefi
   return FETCH_TRANSPORT[String(e?.cause?.code)] ?? FETCH_TRANSPORT[String(e?.name)];
 }
 
+/** glab's stderr inside a failure's text, or undefined when GitLab answered. */
+function unansweredStderr(failure: unknown): string | undefined {
+  const text = String(failure);
+  return /(?:^|\): )glab: /m.test(text) ? undefined : text.replace(THROWN_BEFORE_STDERR, "").trim();
+}
+
+/** The deadline glabReader killed a silent glab at, when that is what the failure is. */
+function killedAfterSeconds(failure: unknown): number | undefined {
+  const seconds = GLAB_NO_ANSWER_STDERR.exec(unansweredStderr(failure) ?? "")?.[1];
+  return seconds === undefined ? undefined : Number(seconds);
+}
+
 /**
  * The transport failure of a read (GitLab #3725): the `transport` the HTTP reader set on its error, else what glab's
  * stderr reports. A text with a line that starts `glab: ` is an answer from GitLab, whose message may hold any text,
@@ -98,9 +110,8 @@ export function fetchTransportFailure(error: unknown): TransportFailure | undefi
 export function transportFailure(failure: unknown): TransportFailure | undefined {
   const set = (failure as { transport?: TransportFailure } | null | undefined)?.transport;
   if (set !== undefined) return set;
-  const text = String(failure);
-  if (/(?:^|\): )glab: /m.test(text)) return undefined;
-  const stderr = text.replace(THROWN_BEFORE_STDERR, "").trim();
+  const stderr = unansweredStderr(failure);
+  if (stderr === undefined) return undefined;
   if (GLAB_NO_ANSWER_STDERR.test(stderr)) return "timeout";
   const box = stderr.replace(/\s+/g, " ");
   return GLAB_TRANSPORT.find(([shape]) => shape.test(box))?.[1];
@@ -148,15 +159,28 @@ const GITLAB: RetrySource = {
 };
 
 /**
+ * A read whose glab was killed at its deadline is made once more, not once per wait: each such attempt costs the whole
+ * deadline, so the eight of a full back-off are 18 minutes on one path (GitLab #3906). The deadline is charged to the
+ * run's budget with the waits.
+ */
+const KILLED_GLAB_RETRIES = 1;
+
+/**
  * The seconds to wait before retry number `attempt` of one read, counted against the run's budget, and the answer it
  * retries. Rethrows a failure its source does not retry, and throws an error naming `what` when the run will not wait
  * any longer.
  */
-function waitBeforeRetry(failure: unknown, attempt: number, waited: number, what: string, { budget, source = GITLAB }: Pick<RateLimitHooks, "budget" | "source">): { seconds: number; answer: string } {
+function waitBeforeRetry(failure: unknown, attempt: number, waited: number, what: string, read: { killed: number }, { budget, source = GITLAB }: Pick<RateLimitHooks, "budget" | "source">): { seconds: number; answer: string } {
   const answer = source.retried(failure);
   if (answer === undefined) throw failure;
   const limited = answer === RATE_LIMITED;
-  const label = limited ? "GitLab rate limit: answered HTTP 429" : `${source.host} answered ${answer}`;
+  const deadline = killedAfterSeconds(failure);
+  if (deadline !== undefined) {
+    if (budget !== undefined) budget.spentSeconds += deadline;
+    if (++read.killed > KILLED_GLAB_RETRIES) throw new Error(`GitLab could not be read: ${read.killed} times glab gave no answer within ${deadline} s and was killed; ${what} and everything after it was not fetched`);
+  }
+  const silent = deadline === undefined ? "" : ` (glab was killed after ${deadline} s without one)`;
+  const label = limited ? "GitLab rate limit: answered HTTP 429" : `${source.host} answered ${answer}${silent}`;
   const backoff = RATE_LIMIT_WAITS_SECONDS[attempt];
   const asked = retryAfterSeconds(failure);
   if (backoff === undefined) {
@@ -181,11 +205,12 @@ function waitBeforeRetry(failure: unknown, attempt: number, waited: number, what
  */
 export function retryOnRateLimit<T>(read: () => T, what: string, hooks: RateLimitHooks): T {
   let waited = 0;
+  const made = { killed: 0 };
   for (let attempt = 0; ; attempt++) {
     try {
       return read();
     } catch (e) {
-      const { seconds, answer } = waitBeforeRetry(e, attempt, waited, what, hooks);
+      const { seconds, answer } = waitBeforeRetry(e, attempt, waited, what, made, hooks);
       hooks.onRetry(seconds, answer);
       hooks.sleep(seconds);
       waited += seconds;
@@ -196,11 +221,12 @@ export function retryOnRateLimit<T>(read: () => T, what: string, hooks: RateLimi
 /** retryOnRateLimit for a reader that answers asynchronously: the same waits, limits and errors. */
 export async function retryOnRateLimitAsync<T>(read: () => Promise<T>, what: string, hooks: Omit<RateLimitHooks, "sleep"> & { sleep(seconds: number): Promise<void> }): Promise<T> {
   let waited = 0;
+  const made = { killed: 0 };
   for (let attempt = 0; ; attempt++) {
     try {
       return await read();
     } catch (e) {
-      const { seconds, answer } = waitBeforeRetry(e, attempt, waited, what, hooks);
+      const { seconds, answer } = waitBeforeRetry(e, attempt, waited, what, made, hooks);
       hooks.onRetry(seconds, answer);
       await hooks.sleep(seconds);
       waited += seconds;
@@ -221,8 +247,19 @@ export interface GlabResult {
 /** The spacing of a paced reader: at most 60 requests a minute, which leaves 40 of the account's 100 to others. */
 export const PACE_SECONDS = 1;
 
-/** MEASURED 2026-12-28: glab 1.122.0 waited 187 s on a server that accepted and never answered, until it was killed. */
-const ANSWER_TIMEOUT_SECONDS = 120;
+/**
+ * How long a `glab api` or `gh api` read is waited for before its child is killed with SIGKILL, which a child that
+ * ignores SIGTERM cannot refuse (GitLab #3906). Long enough for a slow but live host: MEASURED 2026-12-29 a read took
+ * 0.5 to 0.8 s and a page of 100 GitLab issues 1.6 s. MEASURED 2026-12-28: glab 1.122.0 waited 187 s on a server that
+ * accepted and never answered, until it was killed.
+ */
+export const HOST_ANSWER_TIMEOUT_SECONDS = 120;
+
+/** What a `gh api` read throws: one killed at its deadline names the request and the deadline, any other is unchanged. */
+export function killedRead(error: unknown, request: string, seconds: number): unknown {
+  if ((error as { code?: unknown } | null)?.code !== "ETIMEDOUT") return error;
+  return new Error(`could not read: no answer to ${request} within ${seconds} s, so the child was killed`);
+}
 
 interface GlabReaderOptions {
   /** The least time between the starts of two requests. Zero, the default, does not pace. */
@@ -247,7 +284,7 @@ export function splitResponse(out: string): { retryAfter?: string; body: string 
  * stderr when GitLab sent that header, which is what retryAfterSeconds reads. A glab that could not be started throws.
  */
 export function glabReader(options: GlabReaderOptions = {}): (path: string) => GlabResult {
-  const { paceSeconds = 0, cwd, bin = "glab", sleep = blockingSleep, now = () => Date.now() / 1000, timeoutSeconds = ANSWER_TIMEOUT_SECONDS } = options;
+  const { paceSeconds = 0, cwd, bin = "glab", sleep = blockingSleep, now = () => Date.now() / 1000, timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS } = options;
   let lastStart = Number.NEGATIVE_INFINITY;
   return (path) => {
     const early = lastStart + paceSeconds - now();

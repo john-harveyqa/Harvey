@@ -21,6 +21,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentCredentialValues } from "./secret-redact.js";
+import { HOST_ANSWER_TIMEOUT_SECONDS, killedRead } from "./rate-limit-retry.js";
 import { overrideRecord, type EgressOverride } from "./review-egress-prose.js";
 import { publishable, type GhRepo } from "./review-threads-github.js";
 
@@ -40,14 +41,22 @@ function endpoint(repo: GhRepo, pr: number, query = ""): string {
 
 // `--hostname github.com` is fixed so a GH_HOST in the environment does not send the call elsewhere.
 // The endpoint is built from a validated owner/name and an integer; a comment body travels only in a
-// JSON `--input` file, never in argv.
-export function createCommentsApi(bin = "gh"): CommentsApi {
-  const run = (args: string[]): string => execFileSync(bin, ["api", "--hostname", "github.com", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+// JSON `--input` file, never in argv. Only the read has a deadline: a write killed there may have landed.
+export function createCommentsApi(bin = "gh", timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS): CommentsApi {
+  const run = (args: string[], read?: string): string => {
+    const deadline = read === undefined ? {} : { timeout: timeoutSeconds * 1000, killSignal: "SIGKILL" as const };
+    try {
+      return execFileSync(bin, ["api", "--hostname", "github.com", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadline });
+    } catch (e) {
+      throw killedRead(e, `gh api ${read}`, timeoutSeconds);
+    }
+  };
   return {
     list(repo, pr) {
       const out: PrComment[] = [];
       for (let page = 1; ; page++) {
-        const rows = JSON.parse(run(["--method", "GET", endpoint(repo, pr, `?per_page=${PAGE}&page=${page}`)])) as { body?: string | null; author_association?: string; user?: { login?: string } | null; created_at?: string; updated_at?: string }[];
+        const path = endpoint(repo, pr, `?per_page=${PAGE}&page=${page}`);
+        const rows = JSON.parse(run(["--method", "GET", path], path)) as { body?: string | null; author_association?: string; user?: { login?: string } | null; created_at?: string; updated_at?: string }[];
         for (const r of rows) out.push({ body: r.body ?? "", authorAssociation: r.author_association ?? "NONE", login: r.user?.login ?? "", edited: r.created_at === undefined || r.created_at !== r.updated_at });
         if (rows.length < PAGE) return out;
       }

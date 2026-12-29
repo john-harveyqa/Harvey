@@ -1,9 +1,14 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { isGitLabNotFound } from "./acceptance-gitlab.js";
+import { gateRetryBudget, isGitLabNotFound, retryingGlabApi } from "./acceptance-gitlab.js";
+import { githubApi } from "./github-read.js";
+import { ghRest } from "./review-threads-cloud.js";
+import { createGhApi } from "./review-threads-github.js";
 import { createGlabApi } from "./review-threads.js";
+import { createCommentsApi } from "./review-verdicts.js";
 import { glabJsonReader, glabReader, MAX_RETRY_AFTER_SECONDS, PACE_SECONDS, RATE_LIMIT_WAITS_SECONDS, retryAfterSeconds, retryOnRateLimit, retryOnRateLimitAsync, splitResponse, fetchTransportFailure, transientStatus, transportFailure } from "./rate-limit-retry.js";
 
 const limited = (extra = ""): Error => new Error(`Command failed: glab api projects/:id/issues/2169/notes\nglab: HTTP 429${extra}`);
@@ -424,4 +429,87 @@ describe("a quoted URL that fills glab's error box", () => {
   it.each(['malformed HTTP status code "2".', 'malformed MIME header: missing colon: "Content-Ty".', "unexpected EOF."])("leaves a broken HTTP/1.x connection alone: %s", (fault) => {
     expect(transportFailure(box(`${AT} net/http: HTTP/1.x transport connection broken: ${fault}`))).toBeUndefined();
   });
+});
+
+// GitLab #3906: a child that ignores SIGTERM and never answers. `survived` appears only when the child outlived its
+// deadline, so no row reads a clock.
+function deafStub(program: string): { dir: string; bin: string; calls: () => string[]; survived: () => boolean } {
+  const dir = mkdtempSync(join(scratch, "deaf-"));
+  const bin = join(dir, program);
+  writeFileSync(bin, `#!/bin/sh\ntrap '' TERM\necho "$*" >> "${dir}/calls"\nsleep 6\necho . >> "${dir}/survived"\n`);
+  chmodSync(bin, 0o755);
+  return { dir, bin, calls: () => readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean), survived: () => existsSync(join(dir, "survived")) };
+}
+
+describe("a glab that never answers (GitLab #3906)", () => {
+  const line = "no answer from glab within 120 s";
+  const run = (failures: readonly string[], budget?: ReturnType<typeof gateRetryBudget>) => {
+    let n = 0;
+    const slept: number[] = [];
+    let thrown = "";
+    try {
+      retryOnRateLimit(() => { throw new Error(failures[Math.min(n++, failures.length - 1)]); }, "projects/:id/issues/9", { sleep: (s) => { slept.push(s); }, onRetry: () => undefined, budget });
+    } catch (e) { thrown = String(e); }
+    return { n, slept, thrown };
+  };
+
+  it("is read once more and then fails, naming the request and the deadline", () => {
+    expect(run([line])).toEqual({ n: 2, slept: [1], thrown: "Error: GitLab could not be read: 2 times glab gave no answer within 120 s and was killed; projects/:id/issues/9 and everything after it was not fetched" });
+  });
+
+  it("counts its own unanswered attempts apart from the other failures of one read", () => {
+    const got = run(["glab: HTTP 429", line, "glab: HTTP 429", line]);
+    expect({ n: got.n, slept: got.slept }).toEqual({ n: 4, slept: [1, 2, 4] });
+    expect(got.thrown).toContain("2 times glab gave no answer within 120 s");
+  });
+
+  it("charges each deadline to the run's budget, and stops at it", () => {
+    const budget = gateRetryBudget();
+    run([line], budget);
+    expect(budget.spentSeconds).toBe(241);
+    // A second read of the same run has 59 s left, less than one deadline.
+    const next = run([line], budget);
+    expect({ n: next.n, slept: next.slept }).toEqual({ n: 1, slept: [] });
+    expect(next.thrown).toContain("GitLab answered nothing (timeout) (glab was killed after 120 s without one) and waiting 1 s more would pass this run's 300 s retry budget");
+  });
+
+  it("stops the acceptance gate's reader with a failed read that names the path and the deadline", () => {
+    const api = retryingGlabApi(() => ({ status: 1, stdout: "", stderr: line }), { sleep: () => undefined, onRetry: () => undefined });
+    expect(() => api("projects/1/issues/9")).toThrow("there is no acceptance verdict (this is not an acceptance failure): GitLab could not be read: 2 times glab gave no answer within 120 s and was killed; `glab api projects/1/issues/9`");
+  });
+
+  it("ends the priority-census CLI, which exits 1 naming the path and the deadline", () => {
+    const stub = deafStub("glab");
+    const root = resolve(import.meta.dirname, "..");
+    const got = spawnSync(join(root, "tools", "harvey-tsx"), ["src/cli/priority-census.ts", "--glab-deadline", "2"], { cwd: root, encoding: "utf8", timeout: 45_000, killSignal: "SIGKILL", env: { ...process.env, PATH: `${stub.dir}${delimiter}${process.env.PATH}` } });
+    expect(got.stderr).toContain("priority-census: could not read GitLab or GitHub, so nothing is reported: GitLab could not be read: 2 times glab gave no answer within 2 s and was killed; projects/:id/issues?state=opened&per_page=100&page=1 and everything after it was not fetched");
+    expect({ status: got.status, stdout: got.stdout, calls: stub.calls().length, survived: stub.survived() }).toEqual({ status: 1, stdout: "", calls: 2, survived: false });
+  }, 60_000);
+});
+
+describe("a gh read that never answers (GitLab #3906)", () => {
+  const repo = { owner: "o", name: "n" };
+
+  it("is killed and names the request and the deadline, through each reader", () => {
+    const stub = deafStub("gh");
+    vi.stubEnv("PATH", `${stub.dir}${delimiter}${process.env.PATH}`);
+    try {
+      expect(() => githubApi("repos/o/n", 1)).toThrow("no answer to gh api repos/o/n within 1 s");
+    } finally { vi.unstubAllEnvs(); }
+    expect(() => createCommentsApi(stub.bin, 1).list(repo, 7)).toThrow("no answer to gh api repos/o/n/issues/7/comments?per_page=100&page=1 within 1 s");
+    expect(() => createGhApi(stub.bin, 1).graphql("threads", {})).toThrow("no answer to gh api graphql (threads) within 1 s");
+    expect(() => ghRest(stub.bin, 1)("GET", "repos/o/n/pulls/7")).toThrow("no answer to gh api repos/o/n/pulls/7 within 1 s");
+    expect({ calls: stub.calls().length, survived: stub.survived() }).toEqual({ calls: 4, survived: false });
+  }, 30_000);
+
+  it("leaves a write without a deadline", () => {
+    const dir = mkdtempSync(join(scratch, "slow-"));
+    const bin = join(dir, "gh");
+    writeFileSync(bin, `#!/bin/sh\nsleep 2\necho . >> "${dir}/done"\necho '{"data":{}}'\n`);
+    chmodSync(bin, 0o755);
+    createCommentsApi(bin, 1).post(repo, 7, "body");
+    createGhApi(bin, 1).graphql("resolve", { thread: "T" });
+    ghRest(bin, 1)("POST", "repos/o/n/pulls/7/comments", { body: "b" });
+    expect(readFileSync(join(dir, "done"), "utf8")).toBe(".\n.\n.\n");
+  }, 30_000);
 });
