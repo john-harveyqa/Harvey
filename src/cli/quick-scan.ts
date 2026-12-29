@@ -402,18 +402,30 @@ const m1CoverageRows = (rawFindings: readonly Finding[]): Finding[] =>
 
 const SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", "Perf", "Info", "Watch"] as const;
 
+// GitLab #3887: a continuation line at column 0 reads as a new row, so each line of a field takes its row's indentation.
 function wrap(text: string, indent: string): string[] {
-  const words = text.split(" ");
+  const paragraphs = text.split("\n");
   const lines: string[] = [];
-  let line = "";
-  for (const w of words) {
-    if (line && `${line} ${w}`.length > 78) {
-      lines.push(indent + line);
-      line = w;
-    } else line = line ? `${line} ${w}` : w;
+  for (const paragraph of paragraphs) {
+    const body = paragraph.trimStart();
+    const margin = indent + paragraph.slice(0, paragraph.length - body.length);
+    let line = "";
+    for (const w of body.split(" ")) {
+      if (line && `${line} ${w}`.length > 78) {
+        lines.push(margin + line);
+        line = w;
+      } else line = line ? `${line} ${w}` : w;
+    }
+    if (line) lines.push(margin + line);
+    else if (paragraphs.length > 1) lines.push("");
   }
-  if (line) lines.push(indent + line);
   return lines;
+}
+
+// The same for a field printed unwrapped after its label: `prefix` starts with the row's indentation.
+function hang(prefix: string, text: string): string {
+  const margin = prefix.slice(0, prefix.length - prefix.trimStart().length);
+  return prefix + text.replace(/\n(?=.)/g, `\n${margin}`);
 }
 
 // #1305: the per-dimension scorecard, rendered as the headline. This section is the operator's
@@ -531,7 +543,7 @@ export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] 
     if (d.measure) lines.push(`         ${d.measure}`);
     if (d.bandDerivation) lines.push(...wrap(`How this band was set: ${d.bandDerivation}`, "         "));
     if (d.reason) lines.push(...wrap(`Why: ${d.reason}`, "         "));
-    if (d.needs) lines.push(`         Answered by: ${d.needs}`);
+    if (d.needs) lines.push(hang("         Answered by: ", d.needs));
     if (d.notAssessedRows) lines.push(`         (${d.notAssessedRows} coverage row(s) inside this dimension state what it could not read — see --json)`);
     for (const note of d.coverageNotes ?? []) lines.push(...wrap(note, "         "));
     lines.push(...wrap(d.scope, "         "));
@@ -555,7 +567,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
   lines.push(m1AssessmentGap
     ? "  ── M1 security & multi-tenant isolation — NOT ASSESSED ─────────────"
     : `  ── M1 security & multi-tenant isolation — Hygiene Grade ${r.grade}  (${r.score}/100) ─────────────`);
-  lines.push(`  Scope: ${m1AssessmentGap ?? r.gradeScope}`);
+  lines.push(hang("  Scope: ", m1AssessmentGap ?? r.gradeScope));
   if (r.m1SourcePopulation && !m1AssessmentGap) lines.push(...wrap(mechanicalInputAvailability(r.m1SourcePopulation), "  "));
   lines.push("");
   lines.push(...wrap(r.riskDisclosure, "  "));
@@ -573,7 +585,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
   }
 
   if (m1AssessmentGap) {
-    lines.push(`  M1 hygiene was not assessed: ${m1AssessmentGap}`);
+    lines.push(hang("  M1 hygiene was not assessed: ", m1AssessmentGap));
   }
   if (loopRow) {
     lines.push("");
@@ -598,7 +610,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
     for (const f of r.findings) {
       lines.push(`    [${f.severity}] ${f.title}`);
       lines.push(`      ${f.location}`);
-      lines.push(`      Why it matters: ${f.risk}`);
+      lines.push(hang("      Why it matters: ", f.risk));
       lines.push("");
     }
   }
@@ -611,7 +623,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
     for (const f of r.indicators) {
       lines.push(`    [${f.severity}?] ${f.title}`);
       lines.push(`      ${f.location}`);
-      lines.push(`      Why it matters if real: ${f.risk}`);
+      lines.push(hang("      Why it matters if real: ", f.risk));
       lines.push("");
     }
   }
@@ -711,7 +723,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
     lines.push("  ── Sample fix (one finding, fully revealed) ─────────────");
     lines.push(`  [${r.sample.severity}] ${r.sample.title}`);
     lines.push(`    ${r.sample.location}`);
-    lines.push(`    Fix: ${r.sample.fix}`);
+    lines.push(hang("    Fix: ", r.sample.fix!));
     lines.push("  This is what the unlock delivers — for every finding above.");
     lines.push("");
   }
