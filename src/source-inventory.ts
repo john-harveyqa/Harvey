@@ -1192,7 +1192,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   }
   // GitLab #3902: built once. Reading every exclusion for each link made the cost the square of the number of links
   // leaving the root. An entry the loop adds is a link's own path, and the walk recorded nothing beneath a link.
-  const dependencyFoldersAt = exclusionLookup(Object.entries(exclusions)
+  const dependencyFoldersAt = exclusionLookup(sourceAliases.length === 0 ? [] : Object.entries(exclusions)
     .filter(([, reason]) => DEPENDENCY_BOUNDARY.test(reason))
     .map(([path, reason]): SourceExclusion => ({ path, reason, match: "anchored" })));
   for (const alias of sourceAliases) {
@@ -1210,12 +1210,19 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     ...Object.entries(exactFiles).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
   ];
   // Indexed for the same reason: each link to a folder or file inside the root would otherwise read every exclusion,
-  // those for the links leaving it included.
-  const exclusionsAt = exclusionLookup(canonicalExclusions);
+  // those for the links leaving it included. A lookup walks the folders above what it is asked for, so only real
+  // paths are asked: a link's own and its target.
+  const exclusionsAt = exclusionLookup(internalAliases.length === 0 ? [] : canonicalExclusions);
+  // An exclusion's own path can be text from the client's settings, millions of folders deep. It is tested only at
+  // the lengths link targets have, never indexed by each folder above it.
+  const folderTargets = new Set(internalAliases.filter((alias) => alias.directory).map((alias) => alias.target));
+  const targetLengths = [...new Set([...folderTargets].map((target) => target.length))];
   const exclusionsBeneath = new Map<string, SourceExclusion[]>();
   for (const exclusion of canonicalExclusions) {
-    for (let slash = exclusion.path.indexOf("/"); slash !== -1; slash = exclusion.path.indexOf("/", slash + 1)) {
-      appendTo(exclusionsBeneath, exclusion.path.slice(0, slash), exclusion);
+    for (const length of targetLengths) {
+      if (exclusion.path[length] !== "/") continue;
+      const folder = exclusion.path.slice(0, length);
+      if (folderTargets.has(folder)) appendTo(exclusionsBeneath, folder, exclusion);
     }
   }
   for (const alias of internalAliases) {
@@ -1307,7 +1314,7 @@ function appendTo<T>(index: Map<string, T[]>, path: string, value: T): void {
   else index.set(path, [value]);
 }
 
-// Every entry that covers a path, in the order given. Indexed, so a lookup costs the path's depth.
+// Every entry that covers a path, in the order given. A lookup slices every folder above the path, so ask only real ones.
 function exclusionLookup(entries: readonly SourceExclusion[]): (path: string) => readonly SourceExclusion[] {
   type IndexedExclusion = { entry: SourceExclusion; order: number };
   const exact = new Map<string, IndexedExclusion[]>();

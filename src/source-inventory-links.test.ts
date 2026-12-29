@@ -74,6 +74,50 @@ describe("work on links as their number grows (GitLab #3902)", () => {
   });
 });
 
+// The entries written into a Map and the strings sliced while the inventory is built: what indexing an exclusion by
+// every folder above it costs, which the counts above do not see.
+function indexingWorkOf(root: string): { writes: number; slices: number; exclusions: number } {
+  const { set } = Map.prototype;
+  const { slice } = String.prototype;
+  let writes = 0;
+  let slices = 0;
+  Map.prototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+    writes++;
+    return set.call(this, key, value);
+  };
+  String.prototype.slice = function (this: string, start?: number, end?: number) {
+    slices++;
+    return slice.call(this, start, end);
+  };
+  try {
+    const exclusions = productSourceInventory(root).excludedDirectories.length;
+    return { writes, slices, exclusions };
+  } finally {
+    Map.prototype.set = set;
+    String.prototype.slice = slice;
+  }
+}
+
+describe("work on a folder path written in the client's settings (GitLab #3902)", () => {
+  // The store folder need not exist, so nothing bounds how deep the settings say it is.
+  const declared = (levels: number, links: ReadonlyArray<readonly [string, string]>) =>
+    tree({ "package.json": "{}", "pkg/.npmrc": `store-dir=${"a/".repeat(levels)}store\n` }, links);
+
+  it.each([
+    ["no link at all", []],
+    ["one link to the folder that declares it", [["inside", "pkg"]]],
+  ] as const)("does not grow with its depth, with %s", (_name, links) => {
+    // The first inventory a process builds fills tables the later ones read.
+    productSourceInventory(declared(1, links));
+    const small = indexingWorkOf(declared(50, links));
+    const large = indexingWorkOf(declared(2000, links));
+
+    expect(large).toEqual(small);
+    // The link repeats the declared folder under its own name.
+    expect(small.exclusions).toBe(3 + links.length);
+  });
+});
+
 describe("what is excluded and named with links leaving the root, links inside it and excluded folders", () => {
   it("is this, for all of them in one inventory", () => {
     const root = tree(
