@@ -307,7 +307,11 @@ function staticValue(
       if (!initializer) { dynamic = true; continue; }
       const parsed = staticValue(initializer, declarations, seen);
       dynamic ||= parsed.dynamic;
-      if (parsed.value !== undefined) value[key] = parsed.value;
+      if (parsed.value === undefined) continue;
+      // `__proto__: x` sets the prototype in the config's own runtime too, so it defines no key there either. Only the
+      // shorthand `{ __proto__ }` does, and plain assignment would not store it (GitLab#3927).
+      if (key === "__proto__" && ts.isShorthandPropertyAssignment(member)) Object.defineProperty(value, key, { value: parsed.value, enumerable: true, writable: true, configurable: true });
+      else value[key] = parsed.value;
     }
     return { value, dynamic };
   }
