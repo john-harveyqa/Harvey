@@ -67,8 +67,12 @@ export interface WideDirectory {
 export interface UnassessedAlias {
   path: string;
   reason: string;
-  /** A FIFO, socket or device (or a link to one), which M1-ALIAS-00 must not call a link (GitLab #2129, #2180). */
-  readonly kind?: "special-file";
+  /**
+   * `special-file`: a FIFO, socket or device (or a link to one), which M1-ALIAS-00 must not call a link (GitLab #2129,
+   * #2180). `left-out`: a link the copy leaves out for what it names (GitLab #3892), which a reader must not report as
+   * leading out of the target. Absent: a link the source inventory refused.
+   */
+  readonly kind?: "special-file" | "left-out";
 }
 
 // GitLab #3114: which files git tracks under the folder is asked of whatever repository holds it (a target is often a
@@ -134,7 +138,7 @@ export function resolveScanScope(
       && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, options.skipUnreadable ? (path) => unreadablePaths.push(path) : undefined,
       (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),
       options.leaveOutWideDirectories ? (path, reason) => wideDirectories.push({ path, reason }) : undefined,
-      undefined, (path, reason) => { if (!excludedByName(path)) leftOutLinks.push({ path, reason }); });
+      undefined, (path, reason) => { if (!excludedByName(path)) leftOutLinks.push({ path, reason, kind: "left-out" }); });
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;

@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHealthScorecard } from "../health-scorecard.js";
 import { copyFilteredSourceTree } from "../source-copy.js";
+import { checkComposeFiles } from "./compose-config.js";
 import { admittedWorkflowPaths } from "./gha-permissions.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
@@ -184,5 +185,22 @@ describe("an excluded link that does not resolve leaves the scan running", () =>
     const result = scan(git, { links: { [link]: long } });
     expect(existsSync(join(result.scanDir, "src/a.ts"))).toBe(true);
     expect(result.named).toEqual([]);
+  });
+});
+
+describe("a Compose include through a link the copy leaves out (GitLab #3892)", () => {
+  const compose = { "docker-compose.yml": "include:\n  - linked.yml\nservices:\n  a:\n    image: postgres:16.4\n" };
+  const rows = (git: boolean, shape: Shape) => {
+    const findings = checkComposeFiles(scan(git, shape).context);
+    return { unread: findings.find((f) => f.id === "COMPOSE-UNREAD-00"), outside: findings.find((f) => f.id === "COMPOSE-OUTSIDE-00") };
+  };
+  it.each([
+    ["to a file git ignores", true, { files: { ...compose, ".gitignore": "real.yml\n" }, links: { "linked.yml": "real.yml" }, untracked: { "real.yml": "services: {}\n" } }],
+    ["to a file that is not there", false, { files: compose, links: { "linked.yml": "gone.yml" } }],
+  ])("%s is inside the project and counts as not run", (_label, git, shape) => {
+    const { unread, outside } = rows(git, shape);
+    expect(outside).toBeUndefined();
+    expect(unread).toMatchObject({ coverageClass: "core-not-run" });
+    expect(unread?.evidence).toContain("the scan left out the link on that path for what it names");
   });
 });
