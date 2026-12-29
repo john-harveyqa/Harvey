@@ -269,6 +269,13 @@
   },
   {
    "match": [
+    "M1|tax:GitHub Actions job gives an outside pull request write access",
+    "M1|tax:GitHub Actions job runs an outside pull request with secrets in reach"
+   ],
+   "reason": "The app's preview workflow fetches the pull request's head with actions/checkout@v4 and does not set allow-unsafe-pr-checkout, and current releases of that action refuse a fork's code on pull_request_target without it, so the joined finding does not form there. Planting one means editing a workflow file under a .github folder, a path the sample app's builders may not edit in this repository without the operator's say; open question for the operator. [MEASURED 2026-12-29: checkOutsiderChain (src/scan/gha-outsider-chain.ts) over targets/sample-app read 1 workflow file and 1 job and wrote no row]"
+  },
+  {
+   "match": [
     "M1|tax:Lockfile out of sync with manifest",
     "M1|tax:Missing lockfile",
     "M1|tax:Non-registry dependency source"
