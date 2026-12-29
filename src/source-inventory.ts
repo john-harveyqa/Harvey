@@ -52,8 +52,6 @@ export interface ProductSourceInventory {
   exclusionsFor(path: string): readonly SourceExclusion[];
   excludedDirectoryFor(path: string): SourceExclusion | undefined;
   jscpdIgnoreGlobs: readonly string[];
-  /** Links to folders inside the tree that were not followed (GitLab #3908); absent when every link was. */
-  unfollowedLinks?: readonly string[];
 }
 
 const FIXED_BOUNDARIES: readonly SourceExclusion[] = [
@@ -73,11 +71,6 @@ const alwaysExcluded = Object.fromEntries(FIXED_BOUNDARIES.map((entry) => [entry
 // chose, so no decision reads it.
 type BoundaryKind = "dependency" | "declared-output";
 interface Boundary { reason: string; kind?: BoundaryKind }
-
-// GitLab #3908: a link to a folder inside the tree repeats, under its own name, every exclusion and configuration
-// beneath the folder, so their number is the product of the two. Past this many repeats no such link is followed.
-const LINKED_REPEAT_LIMIT = 10_000;
-const LINKS_NAMED = 5;
 
 // Client-chosen paths key these: in an ordinary object a key named __proto__ is silently not stored (GitLab #3910).
 // No prototype, rather than a Map, keeps the key order that decides which of two covering exclusions names the reason.
@@ -681,7 +674,6 @@ interface ConfiguredSourceBoundaries {
   files: Record<string, string>;
   gaps: RawGap[];
   compilerInputs: readonly string[];
-  unfollowedLinks: readonly string[];
 }
 
 interface StaticCopyStep {
@@ -1030,9 +1022,6 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     addRelativeDirectory(exclusions, output, "Vite build output declared by Vite configuration", "declared-output");
   }
 
-  const canonicalRoot = canonicalExistingPath(root) ?? resolve(root);
-  // The walk follows links to folders inside the tree. If that repeats more than the limit, it is run again without
-  // following any, so which links are followed never depends on the order the disk lists them in.
   const tsconfigs: string[] = [];
   const packages: string[] = [join(root, "package.json")];
   const composerConfigs: string[] = [];
@@ -1042,12 +1031,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const sourceAliases: Array<{ path: string; directory: boolean; reason: string; cause: ClientText }> = [];
   const internalAliases: Array<{ path: string; target: string; directory: boolean }> = [];
   const unreadableDirectories: string[] = [];
-  const folderLinks: string[] = [];
-  // Configurations, links out, loops and unlistable folders found beneath a followed link: repeats under another name.
-  let repeats = 0;
-  let followLinks = true;
-  const collectConfigs = (dir: string, ancestors: ReadonlySet<string>, linked: boolean): void => {
-    if (repeats > LINKED_REPEAT_LIMIT) return;
+  const canonicalRoot = canonicalExistingPath(root) ?? resolve(root);
+  const collectConfigs = (dir: string, ancestors: ReadonlySet<string>): void => {
     // GitLab #2152: one directory the audit may not list (mode 000) ended the inventory, and every scan built on
     // it, with EACCES. It is recorded as unreadable and the walk goes on; scan-scope names it in M1-UNREAD-00.
     let listing: ReturnType<typeof readEntriesSafe>;
@@ -1056,7 +1041,6 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     } catch (error) {
       if (!isUnreadablePathError(error)) throw error;
       unreadableDirectories.push(`${posix(relative(root, dir))}/`);
-      if (linked) repeats++;
       return;
     }
     for (const entry of listing.entries) {
@@ -1078,18 +1062,14 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
           ? ["Source alias ", " resolves outside the selected source tree; its external population is not assessed"]
           : ["Source directory alias ", " forms a cycle; its recursive population is not assessed"];
         sourceAliases.push({ path: rel, directory: entry.isDirectory, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
-        if (linked) repeats++;
         continue;
       }
-      const link = identity !== undefined && lstatSync(entry.path).isSymbolicLink();
-      if (link) internalAliases.push({
-        path: rel, target: posix(relative(canonicalRoot, identity!)), directory: entry.isDirectory,
+      if (identity && lstatSync(entry.path).isSymbolicLink()) internalAliases.push({
+        path: rel, target: posix(relative(canonicalRoot, identity)), directory: entry.isDirectory,
       });
-      if (link && entry.isDirectory) folderLinks.push(rel);
-      if (linked && !entry.isDirectory && (entry.name.endsWith(".sh") || /^(?:package\.json|composer\.json|go\.mod|\.npmrc|tsconfig(?:\.[\w.-]+)?\.json)$/.test(entry.name))) repeats++;
       if (!entry.isDirectory) candidateFiles.push(entry.path);
       if (entry.isDirectory) {
-        if (followLinks || !link) collectConfigs(entry.path, new Set([...ancestors, identity ?? entry.path]), linked || link);
+        collectConfigs(entry.path, new Set([...ancestors, identity ?? entry.path]));
       } else if (/^tsconfig(?:\.[\w.-]+)?\.json$/.test(entry.name)) {
         tsconfigs.push(entry.path);
       } else if (entry.name === "package.json" && entry.path !== join(root, "package.json")) {
@@ -1103,15 +1083,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       }
     }
   };
-  collectConfigs(root, new Set([canonicalRoot]), false);
-  const followed = repeats <= LINKED_REPEAT_LIMIT;
-  if (!followed) {
-    tsconfigs.length = composerConfigs.length = goModules.length = npmrcConfigs.length = candidateFiles.length = 0;
-    sourceAliases.length = internalAliases.length = unreadableDirectories.length = folderLinks.length = repeats = 0;
-    packages.length = 1;
-    followLinks = false;
-    collectConfigs(root, new Set([canonicalRoot]), false);
-  }
+  collectConfigs(root, new Set([canonicalRoot]));
   const tsPlans: TypeScriptOutputPlan[] = [];
   const seenConfigs = new Set<string>();
   for (let index = 0; index < tsconfigs.length; index++) {
@@ -1287,10 +1259,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
     for (const file of inactiveFiles) {
       const identity = canonicalExistingPath(resolve(root, file)) ?? resolve(root, file);
-      // The same file under the names links give it: each name past the first counts toward the limit.
-      const aliases = aliasesByIdentity?.get(identity) ?? [file];
-      repeats += aliases.length - 1;
-      for (const alias of repeats > LINKED_REPEAT_LIMIT ? [file] : aliases) exactFiles[alias] = reason;
+      for (const alias of aliasesByIdentity?.get(identity) ?? [file]) exactFiles[alias] = reason;
     }
     gaps.push({
       path,
@@ -1325,25 +1294,13 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const folderTargets = new Set(internalAliases.filter((alias) => alias.directory).map((alias) => alias.target));
   const targetLengths = [...new Set([...folderTargets].map((target) => target.length))];
   const exclusionsBeneath = new Map<string, SourceExclusion[]>();
-  // Of those, the configured ones: what repeating them under a link adds. A link out or a loop beneath a folder was
-  // already met, and counted, by the walk under each name that reaches it, so counting it again would stop the links of
-  // a small tree of loops being followed.
-  const linksOutOrLooping = new Set(sourceAliases.map((alias) => alias.path));
-  const configuredBeneath = new Map<string, number>();
   for (const exclusion of canonicalExclusions) {
     for (const length of targetLengths) {
       if (exclusion.path[length] !== "/") continue;
       const folder = exclusion.path.slice(0, length);
-      if (!folderTargets.has(folder)) continue;
-      appendTo(exclusionsBeneath, folder, exclusion);
-      if (!linksOutOrLooping.has(exclusion.path)) configuredBeneath.set(folder, (configuredBeneath.get(folder) ?? 0) + 1);
+      if (folderTargets.has(folder)) appendTo(exclusionsBeneath, folder, exclusion);
     }
   }
-  for (const alias of internalAliases) {
-    if (alias.directory) repeats += configuredBeneath.get(alias.target) ?? 0;
-  }
-  const follow = followed && repeats <= LINKED_REPEAT_LIMIT;
-  const unfollowedLinks = follow ? [] : folderLinks.sort();
   for (const alias of internalAliases) {
     // Of several exclusions covering the target, the last in order names the reason.
     const covering = exclusionsAt(alias.target).at(-1);
@@ -1352,25 +1309,13 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       else exactFiles[alias.path] = covering.reason;
     }
     if (!alias.directory) continue;
-    if (!follow) {
-      exclusions[alias.path] ??= { reason: "a link to a folder of this tree, not followed; the folder is assessed at its own path" };
-      continue;
-    }
     for (const exclusion of exclusionsBeneath.get(alias.target) ?? []) {
       const path = `${alias.path}/${exclusion.path.slice(alias.target.length + 1)}`;
       if (exclusion.match === "exact") exactFiles[path] = exclusion.reason;
       else exclusions[path] = { reason: exclusion.reason };
     }
   }
-  if (unfollowedLinks.length > 0) {
-    const named = unfollowedLinks.slice(0, LINKS_NAMED).flatMap((link, index) => [...(index ? [", "] : []), at(link)]);
-    const more = unfollowedLinks.length - LINKS_NAMED;
-    gaps.push({
-      path: ".",
-      cause: [`${unfollowedLinks.length} symbolic link(s) to folders inside the tree were not followed, because following them would repeat more than ${LINKED_REPEAT_LIMIT} exclusions and configuration findings under linked names. Nothing is assessed under those names; a folder that is also reached without a link is assessed there, and a dependency folder reached only by a link is not assessed. Not followed: `, ...named, ...(more > 0 ? [`, and ${more} more`] : [])],
-    });
-  }
-  return { directories: exclusions, files: exactFiles, gaps, compilerInputs, sourceFiles, unfollowedLinks };
+  return { directories: exclusions, files: exactFiles, gaps, compilerInputs, sourceFiles };
 }
 
 // One gap per configuration and cause. The key is the cause with its paths as values, the same text for the
@@ -1445,11 +1390,7 @@ export function productInventoryKnipIgnore(inventory: ProductSourceInventory): s
 // directory is also an anchored exclusion at the same path (a link to a file is an exact one). The `/**` is not
 // decoration: knip drops an ignoreWorkspaces value ending in `!`, and a link's name is the client's to choose.
 export function linkedDirectoryGlobs(inventory: ProductSourceInventory): string[] {
-  const linked = new Set([
-    ...inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias").map((gap) => gap.path),
-    // GitLab #3908: links the inventory stopped following, which knip must not walk either.
-    ...(inventory.unfollowedLinks ?? []),
-  ]);
+  const linked = new Set(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias").map((gap) => gap.path));
   return inventory.excludedDirectories.filter((entry) => entry.match === "anchored" && linked.has(entry.path)).map((entry) => `${literalGlob(entry.path)}/**`);
 }
 
@@ -1509,7 +1450,6 @@ function inventoryFrom(
   compilerInputs: readonly string[],
   frame: ReportFrame,
   boundary: string,
-  unfollowedLinks: readonly string[],
 ): ProductSourceInventory {
   // Each reason is written here, once, for the directory this inventory is about: the directory its gap paths are
   // relative to (GitLab !335 335-R3-1). Two causes that read the same to a client are one line.
@@ -1524,7 +1464,6 @@ function inventoryFrom(
     exclusionsFor,
     excludedDirectoryFor: (path: string) => exclusionsFor(path)[0],
     jscpdIgnoreGlobs: entries.map(sourceExclusionGlob),
-    ...(unfollowedLinks.length > 0 ? { unfollowedLinks } : {}),
   };
   inventoryOrigins().set(inventory, { gaps, boundary });
   return inventory;
@@ -1551,7 +1490,7 @@ function buildProductSourceInventory(root: string, inheritedInputs: readonly str
     })),
     ...Object.entries(configured.files).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
   ].sort((a, b) => a.path.localeCompare(b.path) || a.match.localeCompare(b.match));
-  return inventoryFrom(entries, configurationGaps(root, configured.sourceFiles, configured.gaps, reads), configured.compilerInputs, reportFrame(root, boundary), boundary, configured.unfollowedLinks);
+  return inventoryFrom(entries, configurationGaps(root, configured.sourceFiles, configured.gaps, reads), configured.compilerInputs, reportFrame(root, boundary), boundary);
 }
 
 /** Rebase the authoritative root inventory for a workspace-scoped scanner invocation. */
@@ -1609,8 +1548,7 @@ function inventoryForScope(
   });
   // The member's own gaps and the root's are merged as causes, then written for the member (GitLab !335 335-R2-1, 335-R3-1).
   return inventoryFrom(entries, uniqueGaps([...inventoryOrigins().get(local)!.gaps, ...rootGaps]), [...new Set([...rootInventory.compilerInputs, ...local.compilerInputs])],
-    reportFrame(absoluteScope, origin.boundary), origin.boundary,
-    [...new Set([...(local.unfollowedLinks ?? []), ...(rootInventory.unfollowedLinks ?? []).flatMap((link) => link.startsWith(`${scopePath}/`) ? [link.slice(scopePath.length + 1)] : [])])]);
+    reportFrame(absoluteScope, origin.boundary), origin.boundary);
 }
 
 /**
