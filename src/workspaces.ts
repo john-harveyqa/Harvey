@@ -951,8 +951,9 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?
     }
   }
   // GitLab#3428: what the unread file names is not known, so the root and every folder with a package.json are targets.
+  // A nested declaration that was not read marks the search incomplete below instead, at no walk for each such file.
   let searchGaps: SearchGaps | undefined;
-  if (treeSearch && !spent()) {
+  if (treeSearch && !nested && !spent()) {
     charge(TREE_SEARCH_WORK);
     const searched = searchPackageTree(logicalRoot);
     searchGaps = searched.gaps;

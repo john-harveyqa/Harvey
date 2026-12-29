@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import { resolveScanScope } from "./scan-scope.js";
 
 // GitLab #3669: folders under node_modules that link to each other have paths without a practical end. The search is
@@ -21,14 +22,14 @@ vi.mock("node:fs", async (importOriginal) => {
 const names = vi.hoisted(() => ({ reads: 0 }));
 // Declarations parsed, and what a parse does to an injected clock.
 const yaml = vi.hoisted(() => ({ parses: 0, onParse: (): void => {} }));
-vi.mock("yaml", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("yaml")>();
-  const parse = (text: string, options?: object): unknown => {
+vi.mock("../client-workspace-yaml.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../client-workspace-yaml.js")>();
+  const readWorkspaceYaml: typeof actual.readWorkspaceYaml = (...args) => {
     yaml.parses += 1;
     yaml.onParse();
-    return actual.parse(text, options) as unknown;
+    return actual.readWorkspaceYaml(...args);
   };
-  return { ...actual, parse };
+  return { ...actual, readWorkspaceYaml };
 });
 vi.mock("../fs-walk.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../fs-walk.js")>();
@@ -218,49 +219,39 @@ describe("what a declaration costs the search is bounded (GitLab #3669)", () => 
     expect(rows).toContainEqual(aliasRow);
   });
 
-  // A nested root that would declare the member, were its declaration one the search reads.
-  const nestedRoot = (file: string, text: string): void => {
+  // A nested root whose apps/linked is a member under `declaration`.
+  const nestedRun = (file: string, text: string) => {
     put("package.json", { name: "root", private: true, workspaces: ["nested"] });
     put("nested/package.json", { name: "nested" });
     writeFileSync(join(dir, "nested", file), text);
     put("nested/node_modules/linked/package.json", { name: "linked" });
     link("nested/apps/linked", "nested/node_modules/linked");
+    const { scanDir, cleanup, unassessedAliases } = resolveScanScope(dir, { skipUnreadable: true });
+    const staged = existsSync(join(scanDir, "nested/apps/linked/package.json"));
+    cleanup();
+    return { staged, named: unassessedAliases.map((alias) => alias.path) };
   };
   const declaration = "packages:\n- apps/*\n";
-  for (const [label, file, text] of [
-    ["longer than the bound", "pnpm-workspace.yaml", `${declaration}#${"x".repeat(64 * 1024)}\n`],
-    ["with an alias", "pnpm-workspace.yaml", `${declaration}a: &a 1\nb: *a\n`],
-    ["with a syntax error", "pnpm-workspace.yaml", `${declaration}a: [\n`],
-    ["of two documents", "pnpm-workspace.yaml", `${declaration}---\n${declaration}`],
-    ["whose packages are not a list of strings", "pnpm-workspace.yaml", "packages: 1\n"],
-    ["in a package.json that does not parse", "package.json", "{ \"workspaces\": [\"apps/*\"],"],
-  ] as const) {
-    it(`names the link under a nested declaration ${label}`, () => {
-      nestedRoot(file, text);
-      const { rows } = run();
-      expect(rows.map((row) => row.path)).toContain("nested/apps/linked");
-    });
-  }
-
-  it("reads the root declaration whatever its length and aliases", () => {
-    put("package.json", { name: "root", private: true });
-    writeFileSync(join(dir, "pnpm-workspace.yaml"), `${declaration}a: &a 1\nb: *a\n#${"x".repeat(64 * 1024)}\n`);
-    put("node_modules/linked/package.json", { name: "linked" });
-    link("apps/linked", "node_modules/linked");
-    expect(run()).toEqual({ staged: true, rows: [] });
+  const PNPM = "pnpm-workspace.yaml";
+  it.each([
+    ["longer than the reader's limit", PNPM, `${declaration}#${"x".repeat(SETTINGS_FILE_BYTE_LIMIT)}\n`],
+    ["with keys nested too deep", PNPM, `${declaration}x: {${"{".repeat(100)}a${": 1}".repeat(100)}: 1}\n`],
+    ["whose packages hold a mapping as a key", PNPM, "packages:\n- {{a: 1}: 1}\n"],
+    ["whose packages hold themselves through an alias", PNPM, "packages: &p [apps/*, *p ]\n"],
+    ["that repeats a key", PNPM, `${declaration}x: 1\nx: 2\n`],
+    ["with a syntax error", PNPM, `${declaration}a: [\n`],
+    ["of two documents", PNPM, `${declaration}---\n${declaration}`],
+    ["whose packages are not a list of strings", PNPM, "packages: 1\n"],
+    ["in a package.json that does not parse", "package.json", '{ "workspaces": ["apps/*"],'],
+  ])("names the link under a nested declaration %s", (_label, file, text) => {
+    expect(nestedRun(file, text)).toEqual({ staged: false, named: ["nested/apps/linked"] });
   });
 
-  it("reads a nested declaration that repeats a key", () => {
-    put("package.json", { name: "root", private: true, workspaces: ["nested"] });
-    put("nested/package.json", { name: "nested" });
-    writeFileSync(join(dir, "nested/pnpm-workspace.yaml"), "packages:\n- apps/*\nx: 1\nx: 2\n");
-    put("nested/node_modules/linked/package.json", { name: "linked" });
-    link("nested/apps/linked", "nested/node_modules/linked");
-    const { scanDir, cleanup } = resolveScanScope(dir, { skipUnreadable: true });
-    try {
-      expect(existsSync(join(scanDir, "nested/apps/linked/package.json"))).toBe(true);
-    } finally {
-      cleanup();
-    }
+  it.each([
+    ["with aliases", `apps: &apps apps/*\npackages:\n- *apps\n`],
+    ["with keys that are mappings, outside its packages", `${declaration}x: {{a: 1}: 1}\n`],
+    ["of 100 KB", `${declaration}#${"x".repeat(100_000)}\n`],
+  ])("reads a nested declaration %s", (_label, text) => {
+    expect(nestedRun(PNPM, text)).toEqual({ staged: true, named: [] });
   });
 });
