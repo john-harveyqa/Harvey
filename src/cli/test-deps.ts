@@ -397,7 +397,7 @@ async function githubJson(url: string, headers: Record<string, string>): Promise
 }
 
 /**
- * GitLab #2722: the newest artifact a run of the default branch uploaded, downloaded, and trusted only on
+ * GitLab #2722: the artifact of the newest run of the default branch that uploaded one, downloaded, and trusted only on
  * GitHub's own records (trustedGithubPublication) and GitHub placing the manifest's commit on the default
  * branch. Every failure is a reason, and the run is FULL.
  */

@@ -126,6 +126,19 @@ function firstAtOrAfter(spans: readonly [number, number][], pos: number): number
   return first;
 }
 
+function cleanSpans(sf: ts.SourceFile): [number, number][] | null {
+  let parsed = cache.get(sf);
+  if (parsed === undefined) {
+    const tree = cleanTree(sf);
+    parsed = tree ? parsedSpans(tree) : null;
+    cache.set(sf, parsed);
+  }
+  return parsed;
+}
+
+/** Whether `sourceComments` reads `sf` from its parse tree, rather than with the bare scanner. */
+export const hasCleanTree = (sf: ts.SourceFile): boolean => cleanSpans(sf) !== null;
+
 /**
  * The comments of `sf` that start in [from, to), in source order. A shebang line is not a comment.
  *
@@ -134,12 +147,7 @@ function firstAtOrAfter(spans: readonly [number, number][], pos: number): number
  */
 export function sourceComments(sf: ts.SourceFile, from = 0, to: number = sf.text.length, variant: ts.LanguageVariant = ts.LanguageVariant.Standard): readonly SourceComment[] {
   const { text } = sf;
-  let parsed = cache.get(sf);
-  if (parsed === undefined) {
-    const tree = cleanTree(sf);
-    parsed = tree ? parsedSpans(tree) : null;
-    cache.set(sf, parsed);
-  }
+  const parsed = cleanSpans(sf);
   const spans = parsed ? parsed.slice(firstAtOrAfter(parsed, from), firstAtOrAfter(parsed, to)) : scannerSpans(text, variant, from, to);
   const out: SourceComment[] = [];
   for (const [pos, end] of spans) out.push({ pos, end, text: text.slice(pos, end), single: text[pos + 1] === "/" });
