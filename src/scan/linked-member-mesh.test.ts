@@ -180,7 +180,7 @@ describe("what a declaration costs the search is bounded (GitLab #3669)", () => 
     workspace();
     const shared = join(dir, levels.at(-1)!, "shared.yaml");
     for (const level of levels) put(`${level}/package.json`, { name: level });
-    writeFileSync(shared, `settings: 1\n${"# padding\n".repeat(20_000)}`);
+    writeFileSync(shared, `settings: 1\n${"# padding\n".repeat(5_000)}`);
     for (const level of levels) symlinkSync(relative(join(dir, level), shared), join(dir, level, "pnpm-workspace.yaml"));
   };
   afterEach(() => {
@@ -189,7 +189,7 @@ describe("what a declaration costs the search is bounded (GitLab #3669)", () => 
 
   it("charges a declaration by its length before parsing it, and parses nothing more once the work is spent", () => {
     chain();
-    const { staged, rows } = run({ linkedMemberWork: 500_000 });
+    const { staged, rows } = run({ linkedMemberWork: 120_000 });
     expect(yaml.parses).toBeLessThan(4);
     expect(staged).toBe(false);
     expect(rows).toContainEqual(aliasRow);
@@ -216,6 +216,38 @@ describe("what a declaration costs the search is bounded (GitLab #3669)", () => 
     expect(yaml.parses).toBe(1);
     expect(staged).toBe(false);
     expect(rows).toContainEqual(aliasRow);
+  });
+
+  // A nested root that would declare the member, were its declaration one the search reads.
+  const nestedRoot = (file: string, text: string): void => {
+    put("package.json", { name: "root", private: true, workspaces: ["nested"] });
+    put("nested/package.json", { name: "nested" });
+    writeFileSync(join(dir, "nested", file), text);
+    put("nested/node_modules/linked/package.json", { name: "linked" });
+    link("nested/apps/linked", "nested/node_modules/linked");
+  };
+  const declaration = "packages:\n- apps/*\n";
+  for (const [label, file, text] of [
+    ["longer than the bound", "pnpm-workspace.yaml", `${declaration}#${"x".repeat(64 * 1024)}\n`],
+    ["with an alias", "pnpm-workspace.yaml", `${declaration}a: &a 1\nb: *a\n`],
+    ["with a syntax error", "pnpm-workspace.yaml", `${declaration}a: [\n`],
+    ["of two documents", "pnpm-workspace.yaml", `${declaration}---\n${declaration}`],
+    ["whose packages are not a list of strings", "pnpm-workspace.yaml", "packages: 1\n"],
+    ["in a package.json that does not parse", "package.json", "{ \"workspaces\": [\"apps/*\"],"],
+  ] as const) {
+    it(`names the link under a nested declaration ${label}`, () => {
+      nestedRoot(file, text);
+      const { rows } = run();
+      expect(rows.map((row) => row.path)).toContain("nested/apps/linked");
+    });
+  }
+
+  it("reads the root declaration whatever its length and aliases", () => {
+    put("package.json", { name: "root", private: true });
+    writeFileSync(join(dir, "pnpm-workspace.yaml"), `${declaration}a: &a 1\nb: *a\n#${"x".repeat(64 * 1024)}\n`);
+    put("node_modules/linked/package.json", { name: "linked" });
+    link("apps/linked", "node_modules/linked");
+    expect(run()).toEqual({ staged: true, rows: [] });
   });
 
   it("reads a nested declaration that repeats a key", () => {

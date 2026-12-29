@@ -181,7 +181,7 @@ function stageLinkedMemberManifests(
   const unstaged = new Set<string>();
   for (const declarer of declarers) {
     if (outOfWork(budget)) break;
-    for (const member of linkedWorkspaceMembers(join(root, declarer), budget)) {
+    for (const member of linkedWorkspaceMembers(join(root, declarer), budget, declarer !== ".")) {
       const path = posix.join(declarer, member.path);
       declared.add(path);
       let above = "";

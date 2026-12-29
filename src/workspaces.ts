@@ -285,6 +285,7 @@ function parseWorkspaceGlobs(repoRoot: string, admit?: (units: number) => boolea
   declarationError?: string;
   declarationGlob?: string;
   treeSearch?: true;
+  unread?: true;
 } {
   const pnpm = join(repoRoot, "pnpm-workspace.yaml");
   if (existsSync(pnpm)) {
@@ -348,7 +349,9 @@ function parseWorkspaceGlobs(repoRoot: string, admit?: (units: number) => boolea
           sourceField: Array.isArray(pkg.workspaces) ? "workspaces" : "workspaces.packages",
         };
       }
-    } catch { /* not a workspace root */ }
+    } catch {
+      return { globs: ["."], source: "no workspace globs declared", sourceField: "root", unread: true };
+    }
   }
   return { globs: ["."], source: "no workspace globs declared", sourceField: "root" }; // single-package repo
 }
@@ -764,7 +767,7 @@ function scriptEvidence(manifestPath: string, scripts: WorkspaceManifest["script
     }));
 }
 
-function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
+function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?: boolean): {
   inventory: WorkspaceInventoryV1;
   records: WorkspaceRecord[];
   unresolvedGlobs: string[];
@@ -785,7 +788,7 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
     charge(units);
     return !spent();
   };
-  const { globs, source, sourceField, declarationError, declarationGlob = PNPM_DECLARATION, treeSearch } = parseWorkspaceGlobs(logicalRoot, budget && admit);
+  const { globs, source, sourceField, declarationError, declarationGlob = PNPM_DECLARATION, treeSearch, unread } = parseWorkspaceGlobs(logicalRoot, budget && admit);
   const sourceDetails = workspaceSourceDetails(source, sourceField);
   const observations: WorkspaceInventoryObservation[] = [];
   if (declarationError) {
@@ -965,7 +968,8 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
     spent();
     budget.work = expansion.work;
     const unexpanded = observations.some((row) => row.kind === "invalid-glob" && UNEXPANDED_REASONS.has(row.reason));
-    if (expansion.work <= 0 || unexpanded || searchGaps?.stopped !== undefined) budget.incomplete = true;
+    const unreadNested = nested && (unread || declarationError !== undefined);
+    if (expansion.work <= 0 || unexpanded || unreadNested || searchGaps?.stopped !== undefined) budget.incomplete = true;
   }
   const packages = inventoryPackages.map((entry) => ({
     id: entry.id,
@@ -997,8 +1001,8 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget): {
  * GitLab #3669: the members whose folder is under `node_modules`, with every path the declaration reaches each one by. A
  * scan's copy holds nothing under `node_modules`, so it asks the target which manifests it has to carry across.
  */
-export function linkedWorkspaceMembers(repoRoot: string, budget: WorkBudget): { path: string; dir: string }[] {
-  return discoverWorkspaceRecords(repoRoot, budget).linked;
+export function linkedWorkspaceMembers(repoRoot: string, budget: WorkBudget, nested: boolean): { path: string; dir: string }[] {
+  return discoverWorkspaceRecords(repoRoot, budget, nested).linked;
 }
 
 export function discoverWorkspaceInventory(repoRoot: string): WorkspaceInventoryV1 {
