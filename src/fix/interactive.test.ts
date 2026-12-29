@@ -121,7 +121,7 @@ describe("interactive fix — a finding id holding what a terminal or a shell re
     expect(prompt).not.toMatch(/[\x1b\x9b]/);
   });
 
-  it.each(["SB-DEFINER-AUTHZ-public.handle_new_user()", "SB-x-$(touch y);'z' `w` > v", "#1", "~x"])("quotes %s so a shell reads the id itself", (id) => {
+  it.each(["SB-DEFINER-AUTHZ-public.handle_new_user()", "SB-x-$(echo y);'z' `w` | v", "#1", "~root"])("quotes %s so a shell reads the id itself", (id) => {
     const prompt = emit(id);
     expect(shellReads(argumentOf(prompt))).toBe(id);
     expect(prompt).not.toContain("is not shown exactly");
