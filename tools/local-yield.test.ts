@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error: a plain ESM tool with no type declarations, imported for its one export.
-import { dueHeavySchedules, pagedActiveJobs, run } from "./local-yield.mjs";
+import { dueHeavySchedules, glabOnce, pagedActiveJobs, run } from "./local-yield.mjs";
 
 // GitLab #2375: local test runs yield to the hosted CI that shares this machine.
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -510,6 +510,16 @@ describe("local-yield as launched (GitLab #2375)", () => {
   }
   const launch = (args: string[], env: Record<string, string>) =>
     spawnSync(process.execPath, [TOOL, ...args], { cwd: REPO_ROOT, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env } });
+
+  // GitLab #3906: `survived` appears only when the stub outlived its deadline, so no clock is read.
+  it("kills a glab that ignores SIGTERM and never answers, and says which read", async () => {
+    const bin = fakeGlab(`trap '' TERM\nsleep 6\n: > "$(dirname "$0")/survived"`);
+    vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
+    try {
+      expect(await glabOnce("projects/1/jobs", true, 1000)).toEqual({ error: "glab api projects/1/jobs did not answer within 1s" });
+    } finally { vi.unstubAllEnvs(); }
+    expect(existsSync(join(bin, "survived"))).toBe(false);
+  });
 
   it("passes the command's exit status through", () => {
     const result = launch(["--", process.execPath, "-e", "process.exit(3)"], {});

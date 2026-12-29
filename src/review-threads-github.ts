@@ -28,6 +28,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { HOST_ANSWER_TIMEOUT_SECONDS, killedRead } from "./rate-limit-retry.js";
 import { blankProse, dotenvValues, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord } from "./review-egress-prose.js";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
 import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
@@ -62,7 +63,7 @@ export function parseRepo(text: string): GhRepo {
 // `--hostname github.com` is fixed so a GH_HOST in the environment does not send the call elsewhere. The
 // body is a JSON file given to `--input`, so no finding text reaches argv and gh's `{owner}` style
 // field placeholders never apply to it.
-export function createGhApi(bin = "gh"): GhApi {
+export function createGhApi(bin = "gh", timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS): GhApi {
   return {
     graphql(document, variables) {
       if (!Object.hasOwn(DOCUMENTS, document)) throw new Error(`refusing unexpected GraphQL document ${String(document)}`);
@@ -70,7 +71,14 @@ export function createGhApi(bin = "gh"): GhApi {
       try {
         const file = join(dir, "body.json");
         writeFileSync(file, JSON.stringify({ query: DOCUMENTS[document], variables }));
-        const out = execFileSync(bin, ["api", "--hostname", "github.com", "--method", "POST", "graphql", "--input", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+        // Only a query has a deadline: a mutation killed there may have landed.
+        const deadline = DOCUMENTS[document].startsWith("query") ? { timeout: timeoutSeconds * 1000, killSignal: "SIGKILL" as const } : {};
+        let out: string;
+        try {
+          out = execFileSync(bin, ["api", "--hostname", "github.com", "--method", "POST", "graphql", "--input", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadline });
+        } catch (e) {
+          throw killedRead(e, `gh api graphql (${document})`, timeoutSeconds);
+        }
         const parsed = JSON.parse(out) as { data?: unknown; errors?: { message?: string }[] };
         if (parsed.errors?.length) throw new Error(`GitHub GraphQL ${document}: ${parsed.errors.map((e) => e.message).join("; ")}`);
         return parsed.data;
