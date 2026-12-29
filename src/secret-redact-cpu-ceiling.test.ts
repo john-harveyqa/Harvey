@@ -19,13 +19,15 @@ import { GROWTH_SHAPES } from "./cli/secret-redact-growth-shapes-test-support.js
 // one), 73 / 52 (long flags); on a developer machine at default priority, with and without a one-core busy loop (the ranges
 // agree), a quarter of that. The ceilings are 1,000 ms for the backslash shapes (77 times the hosted reading), 3,000 for -p
 // (60), 8,000 for the credential heredoc (53), 4,000 for the unterminated heredoc (65) and for long flags (55).
+// GitLab #3849's blank runs after a quoted value read 9 to 20 ms on a loaded cloud machine (MEASURED 2026-12-29), so theirs is
+// 1,000 too: with two adjacent blank runs in SQL_REVERSED they read several seconds.
 //
 // What it does not guard, said plainly: a regression that adds under about a ceiling of CPU to a 100 kB text. A loop that
 // copies and upper-cases the rest of the text every 8 characters adds about 55 ms at 100 kB (0.9 s at 400 kB, where the shapes
 // read 30 to 900 ms), which no ceiling 50 times above the readings can separate, so that class is charged in the counted rows
 // instead (string copies by length, src/secret-redact-work-growth.test.ts).
 const SIZE = 100_000;
-const CEILINGS_MS = [1_000, 1_000, 3_000, 8_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000];
+const CEILINGS_MS = [1_000, 1_000, 3_000, 8_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 1_000, 1_000, 1_000, 1_000, 1_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000];
 
 describe("a 100 kB text of each growth shape is read within a coarse CPU-time ceiling (GitLab #2394)", () => {
   it("has a ceiling for each shape", () => {
