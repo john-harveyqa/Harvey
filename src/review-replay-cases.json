@@ -257,6 +257,11 @@
       "issue": 3695,
       "reason": "MEASURED 2026-12-26: GitHub PR #331 states this effect in its own description (every line of a credential-class match is withheld, and the two further lines of SEM-173 are named), and its second defect review recorded it as a disclosed trade. A case would score a reviewer on a point the change already tells it.",
       "falsifier": "command -v gh >/dev/null || exit 127; out=$(gh api repos/john-harveyqa/Harvey/pulls/331 --jq .body 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q 'SEM-173, two more lines of its excerpt' && exit 1; exit 0"
+    },
+    {
+      "issue": 3883,
+      "reason": "MEASURED 2026-12-28: the defect is that the pull_request.base.sha a GitHub event carries can be older than main's tip (acceptance run 51900394712 checked out the older commit). The introducing diff shows the checkout of that value and nothing about how GitHub fills it, so a reviewer given the diff and its tree has nothing to measure the finding against.",
+      "falsifier": "f=.github/workflows/acceptance.yml; [ -f $f ] || exit 127; grep -q 'ref: ${{ github.event.pull_request.base.sha }}' $f && exit 1; exit 0"
     }
   ],
   "notReplayable": [
