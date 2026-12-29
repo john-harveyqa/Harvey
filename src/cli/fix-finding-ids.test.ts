@@ -207,6 +207,7 @@ describe("fix tier and validation CLIs print a finding id on one line without co
         ["src/cli/corpus-aggregate.ts", [e.doc]],
         ["src/cli/residual-scope.ts", ["--target", c.dir, "--revision", c.commit, "--out", join(e.dir, "scope.json"), "--findings", e.doc]],
         ["report-template/render.mjs", [e.doc, join(e.dir, "render"), "--html-only"]],
+        ["src/cli/investor-summary.ts", [e.doc, join(e.dir, "summary"), "--connected", "--dynamic", "--html-only"]],
       ];
       const results = await Promise.all(runs.map(async ([script, args]) => ({ script, ...(await cli(script, args)) })));
       for (const r of results) {

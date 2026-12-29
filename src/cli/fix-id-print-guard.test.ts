@@ -16,8 +16,12 @@ const FILES = readEntriesLstatSafe(CLI_DIR)
   .filter((name) => /^(fix-[a-z-]+|validate-findings)\.ts$/.test(name) && !name.endsWith(".test.ts"))
   .sort();
 
-const SAFE = new Set(["redactTerminalLine", "shownFindingId", "fixArtifactStem"]);
+// `quoted` joins a validator's lines, each through redactTerminalLine (audit-replay-delivery.ts, render.mjs).
+const SAFE = new Set(["redactTerminalLine", "shownFindingId", "fixArtifactStem", "quoted"]);
 const HOLDS_ID = /^(id|findingId|findingIds|awaitingImplementer|notApproved|unknownApprovedIds|order)$/;
+
+// The calls that put a line on the terminal: the console, and the callbacks a command module is handed.
+const PRINTS = /^(console|io)\.\w+$/;
 
 function unsafeIds(source: string, names: RegExp = HOLDS_ID): string[] {
   const file = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true);
@@ -40,7 +44,7 @@ function unsafeIds(source: string, names: RegExp = HOLDS_ID): string[] {
     ts.forEachChild(node, read);
   };
   const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && /^console\.\w+$/.test(node.expression.getText())) return node.arguments.forEach(read);
+    if (ts.isCallExpression(node) && PRINTS.test(node.expression.getText())) return node.arguments.forEach(read);
     // A string built outside a console call is printed by one later.
     if (ts.isTemplateExpression(node)) return node.templateSpans.forEach((span) => read(span.expression));
     ts.forEachChild(node, visit);
@@ -64,20 +68,29 @@ describe("finding ids printed by the fix tier's commands (GitLab #3916)", () => 
   });
 });
 
+// Every first-party module that validates a findings document and prints to the terminal, in a folder of src or the
+// report renderer, not only the commands of src/cli.
+const REPO_ROOT = join(CLI_DIR, "..", "..");
+function sourcesUnder(dir: string): { name: string; source: string }[] {
+  return readEntriesLstatSafe(join(REPO_ROOT, dir)).flatMap((entry) => {
+    const name = `${dir}/${entry.name}`;
+    if (entry.isDirectory) return sourcesUnder(name);
+    return /\.(ts|mjs)$/.test(entry.name) && !entry.name.endsWith(".test.ts") ? [{ name, source: readFileSync(join(REPO_ROOT, name), "utf8") }] : [];
+  });
+}
+
 // The duplicate-id error of src/findings.ts quotes the id as written, so each command makes it safe where it prints it.
 describe("validation errors printed by the commands that read a findings document (GitLab #3916)", () => {
-  const readers = readEntriesLstatSafe(CLI_DIR)
-    .map((entry) => entry.name)
-    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
-    .map((name) => ({ name, source: readFileSync(join(CLI_DIR, name), "utf8") }))
-    .filter(({ source }) => /\b(admitStoredFindings|validateFindings)\(/.test(source));
+  const readers = [...sourcesUnder("src"), ...sourcesUnder("report-template")].filter(
+    ({ source }) => /\b(admitStoredFindings|admitStoredReport|validateFindings)\(/.test(source) && /\b(console|io)\.\w+\(/.test(source),
+  );
 
   it("prints none as written", () => {
-    expect(readers.map((r) => r.name)).toEqual(expect.arrayContaining(["corpus-aggregate.ts", "residual-scope.ts", "validate-conservation.ts", "validate-findings.ts"]));
+    expect(readers.map((r) => r.name)).toEqual(expect.arrayContaining(["report-template/render.mjs", "src/investor-summary-command.ts", "src/cli/validate-conservation.ts", "src/cli/validate-findings.ts"]));
     for (const { name, source } of readers) {
       expect(unsafeIds(source, /^errors$/), name).toEqual([]);
       // Each loop over a list of errors names its variable, which means something only inside that loop.
-      for (const [loop, variable] of source.matchAll(/for \(const (\w+) of [\w.]*errors\b.*/g)) {
+      for (const [loop, variable] of source.matchAll(/for \(const (\w+) of [\w.]*(?:errors|lines)\b.*/g)) {
         expect(unsafeIds(loop, new RegExp(`^${variable}$`)), name).toEqual([]);
       }
     }

@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import type { BlastRadius } from "./plan.js";
 import {
@@ -10,6 +12,7 @@ import {
   isProtectedBranch,
   parseDiffFacts,
 } from "./rails.js";
+import { isGitBranchName } from "../client-git.js";
 
 function blast(overrides: Partial<BlastRadius> = {}): BlastRadius {
   return {
@@ -77,6 +80,36 @@ describe("branch rails", () => {
     expect(checkPushRef("harvey/fix/F-1").ok).toBe(true);
     expect(checkPushRef("main").ok).toBe(false);
     expect(checkPushRef("feature/x").ok).toBe(false);
+  });
+
+  it("refuses a branch name git would not accept or that names a second ref, and keeps an ordinary one", () => {
+    const refused = ["F-1:other-branch", "F-1..2", "F 1", "F~1", "F^1", "F?1", "F*1", "F[1", "F\\1", "F-1.lock", "F-1.", "F-1/", "F//1", ".F-1", "F@{1}", "F\x7f1"];
+    for (const id of refused) {
+      const check = checkPushRef(`harvey/fix/${id}`);
+      expect(check.ok, id).toBe(false);
+      expect(check.violation, id).toContain("names a second ref");
+    }
+    expect(checkPushRef("-harvey/fix/F-1").ok).toBe(false);
+    for (const id of ["F-1", "-F", "M1-SEM-01", "SEC-GL-source-1", "a/b", "F@1"]) expect(checkPushRef(`harvey/fix/${id}`), id).toEqual({ ok: true });
+    expect(checkPushRef("harvey/fix/F\x1b[2K:x").violation).not.toContain("\x1b");
+  });
+
+  // The rule is written in code, so git is asked the same question for every ASCII character and the shapes around them.
+  it("agrees with `git check-ref-format --branch`", () => {
+    const names = [
+      ...Array.from({ length: 127 }, (_, i) => `harvey/fix/a${String.fromCharCode(i + 1)}b`),
+      ...["a..b", "a.lock", "a.lock/b", "a.locked", "a.", "a/", "a//b", ".a", "a/.b", "a@{b", "@", "a.b", "é", "a\x9bb"].map((tail) => `harvey/fix/${tail}`),
+      "-a", "@",
+    ];
+    for (const name of names) {
+      let accepted = true;
+      try {
+        execFileSync("git", ["check-ref-format", "--branch", name], { cwd: tmpdir(), stdio: "ignore" });
+      } catch {
+        accepted = false;
+      }
+      expect(isGitBranchName(name), JSON.stringify(name)).toBe(accepted);
+    }
   });
 
   it("treats main/master (plus extras) as protected", () => {
