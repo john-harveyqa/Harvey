@@ -38,7 +38,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { renderClientText, reportFrame } from "../client-path-text.js";
-import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
+import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
@@ -788,24 +788,6 @@ function execKnip(
   } finally {
     for (const cleanup of cleanups) cleanup();
   }
-}
-
-function productInventoryKnipIgnore(inventory: ProductSourceInventory): string[] {
-  return inventory.excludedDirectories
-    .filter((entry) => entry.path !== "node_modules" && entry.path !== ".git")
-    .map(sourceExclusionGlob);
-}
-
-// GitLab #2470: knip's `ignore` only filters the files it has listed; its listing follows directory links, so a link the
-// inventory excluded as a cycle (or as leaving the target) is still walked, through every nested copy of the tree, past
-// the 120 s limit with two such links. MEASURED 2026-12-06 on knip 5.88.1: `ignoreWorkspaces` is the setting knip hands
-// to its glob as a negated pattern for every walk (project, entry and plugin entries), and `ignore`, `ignoreFiles` and
-// negated `project` patterns each left a plugin's entry walk running. A link is a gap of kind `source-alias`; a link to a
-// directory is also an anchored exclusion at the same path (a link to a file is an exact one). The `/**` is not
-// decoration: knip drops an ignoreWorkspaces value ending in `!`, and a link's name is the client's to choose.
-function linkedDirectoryGlobs(inventory: ProductSourceInventory): string[] {
-  const linked = new Set(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias").map((gap) => gap.path));
-  return inventory.excludedDirectories.filter((entry) => entry.match === "anchored" && linked.has(entry.path)).map((entry) => `${literalGlob(entry.path)}/**`);
 }
 
 function stringList(value: unknown): string[] {
