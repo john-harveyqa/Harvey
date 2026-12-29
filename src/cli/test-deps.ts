@@ -740,7 +740,7 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   const all = [...changed, ...own.filter((c) => !traced.has(c.path))];
   const suiteUntouched = new Set<string>();
   if (all.some((c) => c.path === PACKAGE_JSON)) {
-    const change = packageJsonChange(root, [manifest.commit, base, ...(shared === null ? [] : [shared])]);
+    const change = packageJsonChange(root, [manifest.commit, base]);
     if (change === null) suiteUntouched.add(PACKAGE_JSON);
     notes.push(`test selection: ${PACKAGE_JSON} differs: ${change ?? "only in its description or in scripts that neither an install nor the verify job runs, so it selects the tests that read it (GitLab#3824)"}`);
   }

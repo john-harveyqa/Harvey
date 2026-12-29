@@ -843,7 +843,7 @@ describe("packageJsonSuiteChange", () => {
     ["pnpm's own install hook", (p) => { p.scripts["pnpm:devPreinstall"] = "node x.mjs"; }, "script `pnpm:devPreinstall`"],
   ])("%s is a change of the toolchain, in either direction and beside a harmless edit", (_what, edit, names) => {
     const beside: Edit = (p) => { p.description = "other"; p.scripts["zz-report"] = "true"; edit(p); };
-    for (const [before, after] of [[REAL, edited(edit)], [edited(edit), REAL], [REAL, edited(beside)]] as const) expect(packageJsonSuiteChange(before, after)).toContain(names);
+    for (const [before, after] of [[REAL, edited(edit)], [edited(edit), REAL], [REAL, edited(beside)]] as const) expect(packageJsonSuiteChange(before, after) ?? "no change").toContain(names);
   });
 
   it("is a change when either side is not plain JSON, so a repeated key or a script that is no string is never compared", () => {
