@@ -703,7 +703,8 @@ export function summarizeLineCoverage(coverage: IstanbulCoverageSummary, targetD
     bucket.total += data.lines.total;
     byModule.set(moduleOf(rel), bucket);
   }
-  const result: Record<string, number> = {};
+  // Client folder names key this: in an ordinary object a key named __proto__ is silently not stored (GitLab#3927).
+  const result = Object.create(null) as Record<string, number>;
   for (const [mod, { covered, total }] of byModule) {
     result[mod] = total === 0 ? 0 : Math.round((covered / total) * 1000) / 10;
   }
