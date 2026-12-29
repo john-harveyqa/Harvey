@@ -5,6 +5,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNamesBounded } from "./fs-walk.js";
+import { printedPath } from "./scan/evidence-label.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 export class SourceCopyError extends Error {
@@ -20,7 +21,7 @@ export class SourceCopyError extends Error {
 /** The loop refusal: main's message, plus the encoded links on the loop in a property no default print shows. */
 const loopRefusal = (path: string, loopLinks: readonly string[]): SourceCopyError =>
   Object.defineProperty(new SourceCopyError(`Cannot stage cyclic source directory alias ${path}`), "loopLinks", {
-    value: Object.freeze(loopLinks.map(encodedTargetPath)), enumerable: false,
+    value: Object.freeze(loopLinks.map(printedPath)), enumerable: false,
   });
 
 const inside = (root: string, path: string): boolean => {
