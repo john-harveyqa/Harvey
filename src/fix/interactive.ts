@@ -17,6 +17,7 @@
 //
 // Nothing here calls a model or reimplements a rail; it composes the pieces #885/#922/#923/#930 built.
 
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Finding } from "../findings.js";
@@ -70,6 +71,19 @@ export function shownFindingId(id: string): { shown: string; argument: string; n
   };
 }
 
+// The name, without its extension, of a file the fix tier writes for a finding (GitLab #3915). An id in Harvey's plain
+// upper-case shape names its file as before. Any other id can hold a path separator, `..`, a control or a second spelling
+// that differs only by case (one file on macOS), so it keeps a readable part and takes a hash of the id as written.
+const PLAIN_ARTIFACT_ID = /^[A-Z0-9]+(?:[._-][A-Z0-9]+)*$/;
+const MAX_ID_IN_FILE_NAME = 80;
+export function fixArtifactStem(id: string): string {
+  const shown = redactTerminalLine(id);
+  if (shown === id && id.length <= MAX_ID_IN_FILE_NAME && PLAIN_ARTIFACT_ID.test(id)) return id;
+  const readable = shown.slice(0, MAX_ID_IN_FILE_NAME).replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "_");
+  // `~` is in no plain id, so the two forms never meet. UTF-16 keeps apart ids UTF-8 would not (a lone surrogate).
+  return `${readable}~${createHash("sha256").update(Buffer.from(id, "utf16le")).digest("hex").slice(0, 32)}`;
+}
+
 // A self-contained prompt/spec the operator pastes into an interactive Claude session. Everything the
 // session needs to author a correct diff — and nothing that assumes access to this repo — lives inline.
 export function emitFixPrompt(input: FixPromptInput): string {
@@ -86,7 +100,7 @@ You are implementing a single, surgical, behavior-preserving code fix. Return ON
 
 ## The finding
 - **id**: ${id.shown}
-- **title**: ${finding.title}
+- **title**: ${redactTerminalLine(finding.title)}
 - **severity / category / confidence**: ${finding.severity} / ${finding.category} / ${finding.confidence}
 - **detector (taxonomy)**: ${finding.taxonomy}
 - **location**: ${finding.location}

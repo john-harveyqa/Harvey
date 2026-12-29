@@ -1010,7 +1010,9 @@ if (isMain) {
   const admission = await admitStoredReport(raw);
   if (admission.notice) console.error(admission.notice);
   if (!admission.ok) {
-    for (const error of admission.errors) console.error(`✗ ${error}`);
+    // An error can quote a finding's id, which can hold a client's object name (GitLab #3916).
+    const { redactTerminalLine } = await loadTs("../src/terminal-controls.ts", import.meta.url);
+    for (const error of admission.errors) console.error(`✗ ${redactTerminalLine(error)}`);
     console.error(`REFUSED: ${findingsPath} is not an admissible findings document; nothing was rendered to ${outDir}.`);
     process.exit(1);
   }

@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { admitStoredFindings, type ValidationResult } from "../findings.js";
 import { validateDryRunFamily } from "../dry-run-artifacts.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 
 const path = process.argv[2];
 if (!path) {
@@ -34,7 +35,7 @@ function validateFile(file: string): ValidationResult & { notice?: string } {
 const { ok, errors, notice } = validateFile(path);
 if (notice) console.error(notice);
 if (!ok) {
-  for (const e of errors) console.error(`✗ ${e}`);
+  for (const e of errors) console.error(`✗ ${redactTerminalLine(e)}`);
   process.exit(1);
 }
 console.log(`✓ ${path} is a valid findings document`);

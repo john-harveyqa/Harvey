@@ -38,6 +38,7 @@ import { registryReplayFromFlags } from "../fix/detector-rerun.js";
 import { resolveTrackerFromEnv } from "../trackers/from-env.js";
 import { planWriteback, writeBackVerification } from "../trackers/verify-writeback.js";
 import { isCliEntryPoint } from "../cli-entry-point.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 
 function requireEnv(name: string): string {
   const v = process.env[name];
@@ -87,7 +88,7 @@ async function main(): Promise<void> {
   const { ok, errors } = admission;
   if (!ok) {
     console.error(`✗ ${findingsPath} is not a valid findings document:`);
-    for (const e of errors) console.error(`  ${e}`);
+    for (const e of errors) console.error(`  ${redactTerminalLine(e)}`);
     process.exit(1);
   }
 
@@ -111,7 +112,7 @@ async function main(): Promise<void> {
   console.log(`  resolved ${c.resolved} · persistent ${c.persistent} · regressed ${c.regressed} · unverifiable ${c.unverifiable}   →  ${outPath}\n`);
   for (const r of report.results) {
     const delta = r.previousStatus && r.previousStatus !== r.status ? `  (was ${r.previousStatus})` : "";
-    console.log(`  ${STATUS_MARK[r.status]} ${r.findingId}  [${r.status}]${delta}  ${r.taxonomy} @ ${r.location} — ${r.detail}`);
+    console.log(`  ${STATUS_MARK[r.status]} ${redactTerminalLine(r.findingId)}  [${r.status}]${delta}  ${redactTerminalLine(`${r.taxonomy} @ ${r.location} — ${r.detail}`)}`);
   }
   if (c.unverifiable > 0) {
     console.log(`\n${c.unverifiable} finding(s) UNVERIFIABLE — fix-verify could not decide here whether they are fixed (each row above states why), so their tickets stay open; verify them via a re-audit of that tier.`);
@@ -130,7 +131,7 @@ async function main(): Promise<void> {
     console.log("\nNo ticket write-back needed: nothing newly resolved or regressed.");
   } else if (!args.includes("--confirm")) {
     console.log(`\n[dry-run] ticket write-back plan (${actionable.length} action(s)) — re-run with --tracker <kind> --confirm and the tracker's token in the environment to apply:`);
-    for (const p of actionable) console.log(`  ${p.intent === "closed" ? "close " : "reopen"} ticket of ${p.findingId} — ${p.reason}`);
+    for (const p of actionable) console.log(`  ${p.intent === "closed" ? "close " : "reopen"} ticket of ${redactTerminalLine(p.findingId)} — ${redactTerminalLine(p.reason)}`);
   } else {
     if (!trackerKind) throw new Error("--tracker is required with --confirm (github|gitlab|jira|linear|azure)");
     // Same env contract as file-findings (GitLab #1826): tokens only from env, never a flag.
@@ -141,9 +142,9 @@ async function main(): Promise<void> {
     writeFileSync(`${outPath}.writeback.json`, `${JSON.stringify(res, null, 2)}\n`);
     console.log(`\nWrite-back: closed ${res.closed}, reopened ${res.reopened}, failed ${res.failed}.`);
     for (const rec of res.records) {
-      if (rec.error) console.error(`  ✗ ${rec.findingId}: ${rec.reason} — write-back FAILED: ${rec.error}`);
-      else if (rec.action !== "none") console.log(`  ✓ ${rec.findingId}: ${rec.action} ${rec.ticket?.url ?? ""}`);
-      else if (rec.reason.includes("no ticket found")) console.log(`  · ${rec.findingId}: ${rec.reason}`);
+      if (rec.error) console.error(`  ✗ ${redactTerminalLine(rec.findingId)}: ${redactTerminalLine(rec.reason)} — write-back FAILED: ${redactTerminalLine(rec.error)}`);
+      else if (rec.action !== "none") console.log(`  ✓ ${redactTerminalLine(rec.findingId)}: ${rec.action} ${redactTerminalLine(rec.ticket?.url ?? "")}`);
+      else if (rec.reason.includes("no ticket found")) console.log(`  · ${redactTerminalLine(rec.findingId)}: ${redactTerminalLine(rec.reason)}`);
     }
     if (res.failed > 0) process.exitCode = 1;
   }
@@ -159,7 +160,7 @@ async function main(): Promise<void> {
 // run the CLI (main() would otherwise fire on import with no argv, throwing the usage error).
 if (isCliEntryPoint(import.meta.url)) {
   main().catch((err: unknown) => {
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(redactTerminalLine(err instanceof Error ? err.message : String(err)));
     process.exit(1);
   });
 }
