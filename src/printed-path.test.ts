@@ -1,6 +1,6 @@
 // GitLab #2800: a credential in a client file or folder name must not reach a row that names the path. Each value is built
 // at run time, so this file holds no token shape of its own.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -15,6 +15,7 @@ import { supabaseSigns } from "./scan/framework-detect.js";
 import { checkUnreadWorkflows, checkWorkflowPermissions } from "./scan/gha-permissions.js";
 import { gitHistoryInput } from "./scan/git-probe.js";
 import { checkInfrastructureScope } from "./scan/infra-scope.js";
+import { outwardLinkRefusal, outwardReferenceSentence } from "./scan/knip-sandbox.js";
 import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
 import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { withLeftOutDirectories } from "./scan/polyglot-quality.js";
@@ -137,6 +138,11 @@ describe.each(SHAPES)("a name holding %s is masked in", (_label, name, secret) =
     clean(supabaseSigns(tree({ [`${name}/supabase/config.toml`]: "" })).map((sign) => sign.signPhrase));
   });
 
+  it("the dead-code engine's sentences about a link or setting that leads outside", () => {
+    clean(outwardLinkRefusal([`${name}/tsconfig.json`]));
+    clean(outwardReferenceSentence({ references: [{ kind: "import", place: file }], unread: 0, unchecked: 0 }));
+  });
+
   it("the Git history reason", () => {
     clean(gitHistoryInput(tree({ [`${name}/.git/HEAD`]: "damaged\n" })));
   });
@@ -177,4 +183,57 @@ describe("the rendered report", () => {
     expect(html).toContain("password=[REDACTED]~2");
     expect(html).toContain("linked/%5BREDACTED%5D");
   });
+});
+
+// The disclosure lines the two scan commands write themselves, through the real commands.
+describe("the scan commands mask a name of either shape in their disclosure lines", () => {
+  const repo = fileURLToPath(new URL("..", import.meta.url));
+  const [first, second] = SHAPES.map(([, name]) => name) as [string, string];
+  function run(cli: string, args: readonly string[]): void {
+    execFileSync(join(repo, "tools", "harvey-tsx"), [join(repo, "src", "cli", cli), ...args], { cwd: repo, stdio: "pipe" });
+  }
+  function scans(root: string): { quick: string; quality: string } {
+    const out = tree({});
+    run("quick-scan.ts", ["--dir", root, "--json", "--out", join(out, "diagnosis.json"), "--findings-out", join(out, "findings.json"), "--sarif-out", join(out, "sarif.json")]);
+    run("quality-scan.ts", [root, "--out", join(out, "quality.json"), "--scope-out", join(out, "scope.json")]);
+    const read = (names: readonly string[]) => names.map((file) => readFileSync(join(out, file), "utf8")).join("\n");
+    return { quick: read(["diagnosis.json", "findings.json", "sarif.json"]), quality: read(["quality.json", "scope.json"]) };
+  }
+  const expectMasked = (text: string): void => {
+    for (const [, , secret] of SHAPES) expect(text).not.toContain(secret);
+    expect(text).toContain("REDACTED");
+  };
+
+  it("for a migration link and a linked tsconfig.json", () => {
+    const outside = tree({ "tsconfig.json": "{}", "m.sql": "select 1;\n" });
+    const root = tree({ "src/a.ts": "export const a = 1;\n", "package.json": `{"name":"x"}` });
+    mkdirSync(join(root, "supabase", "migrations"), { recursive: true });
+    for (const name of [first, second]) {
+      symlinkSync(join(outside, "m.sql"), join(root, "supabase", "migrations", `${name}.sql`));
+      mkdirSync(join(root, name));
+      symlinkSync(join(outside, "tsconfig.json"), join(root, name, "tsconfig.json"));
+    }
+    const { quick, quality } = scans(root);
+    expect(quick).toContain("links that leave the scanned tree");
+    expect(quick).toContain("Product-source configuration is unresolved");
+    expect(quality).toContain("knip did not complete");
+    expectMasked(quick);
+    expectMasked(quality);
+  }, 120_000);
+
+  it("for compiler output folders that hold all the source", () => {
+    const root = tree({
+      "package.json": `{"name":"x"}`,
+      "tsconfig.json": JSON.stringify({ compilerOptions: { outDir: first } }),
+      "tsconfig.build.json": JSON.stringify({ compilerOptions: { outDir: second } }),
+      [`${first}/a.js`]: "var a = 1;\n",
+      [`${second}/b.js`]: "var b = 1;\n",
+    });
+    const { quick, quality } = scans(root);
+    expect(quick).toContain("configuration-derived boundaries");
+    expect(quality).toContain("M4-SCOPE-00");
+    expect(quality).toContain("read no eligible JavaScript/TypeScript product sources");
+    expectMasked(quick);
+    expectMasked(quality);
+  }, 120_000);
 });

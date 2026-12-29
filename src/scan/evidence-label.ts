@@ -125,6 +125,12 @@ export function printedPath(path: string): string {
   return redactedPath(encodedTargetPath(redactedPath(path)));
 }
 
+// The reason that goes beside a path in a disclosure line: it often repeats the path, which is masked first so both
+// places print the same name.
+export function redactedReason(path: string, reason: string): string {
+  return redactedPath(reason.replaceAll(path, () => redactedPath(path)));
+}
+
 // Two files whose names differ only inside the masked part print the same text. Where a list or an id has to keep them
 // apart, the later ones (in the order given) carry a number.
 export function distinctPrinted(names: readonly string[], print: (name: string) => string): string[] {
