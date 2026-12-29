@@ -976,10 +976,11 @@ function compilerInputCounter(inputs: ReadonlyArray<{ path: string; canonical: s
     levels.push(level);
   }
   return (directory, canonical) => {
-    let [from, to] = run(paths, directory);
-    if (canonical === undefined) return to - from;
+    const [start, to] = run(paths, directory);
+    if (canonical === undefined) return to - start;
     const [low, high] = run(realPaths, canonical);
-    let count = to - from + high - low;
+    let count = to - start + high - low;
+    let from = start;
     while (from < to) {
       let k = 0;
       while (k + 1 < levels.length && from % (2 << k) === 0 && from + (2 << k) <= to) k++;
