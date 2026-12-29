@@ -25,6 +25,14 @@ import "./sync-stdio.js";
 // is used only when GitLab records its exact bytes as published by a pipeline on the default branch
 // at the commit the manifest names, and lists that commit on the default branch (GitLab #2647).
 //
+// GitLab#3880: outside GitHub Actions a manifest is also judged against main's newest published one
+// (src/manifest-freshness.ts). `fetch` and `readers` refuse an older one, and `select` and `run` replace it
+// or are FULL. A copy on disk whose age cannot be read (no GitHub credential) is used and said to be unjudged;
+// a fetched one in that state is refused. While main's newer runs failed without publishing, the last published
+// manifest is used and the output says main is red. Where the artifact download is refused, the copy the run
+// printed in its job log is read (src/manifest-log.ts). GitLab#3881: a credential holding whitespace or a
+// control character is refused by name before any header is built.
+//
 // On GitHub (GitLab #2722) a push or manual run of the default branch stages the gzipped manifest and the
 // workflow uploads it as artifact test-deps-manifest.json.gz of that run (.github/workflows/ci.yml): the
 // job's commands run as an unprivileged user with the runner's command files cleared, so the upload is the
@@ -62,6 +70,8 @@ import {
 import { runInOwnGroup } from "../grouped-spawn.js";
 import { ciDiffBase, githubRun, VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
 import { isCliEntryPoint } from "../cli-entry-point.js";
+import { credentialRefusal, manifestFreshness, redMainNotice } from "../manifest-freshness.js";
+import { withJobLogFallback } from "../manifest-log.js";
 import { DECLARED_NON_INPUT_MARKERS, MAIN_ONLY_TESTS } from "../test-selection-policy.js";
 
 const GENERATOR = "tools/harvey-tsx src/cli/test-deps.ts";
@@ -196,6 +206,9 @@ function registrySource(env: NodeJS.ProcessEnv): RegistrySource | { reason: stri
   const project = `${api}/projects/${encodeURIComponent(projectId)}`;
   const version = env.HARVEY_TEST_DEPS_PACKAGE_VERSION ?? PUBLISHED_VERSION;
   const url = `${project}/packages/generic/${PACKAGE_NAME}/${encodeURIComponent(version)}/${PACKAGE_FILE}`;
+  const name = env.CI_JOB_TOKEN ? "CI_JOB_TOKEN" : "GITLAB_TOKEN";
+  const malformed = credentialRefusal(name, env[name] ?? "");
+  if (malformed) return { reason: malformed };
   if (env.CI_JOB_TOKEN) return { kind: "gitlab", url, project, version, headers: { "JOB-TOKEN": env.CI_JOB_TOKEN } };
   // Bearer, not PRIVATE-TOKEN: glab's login stores an OAuth token, which GitLab accepts only as Bearer (`pnpm test-deps:fetch`).
   if (env.GITLAB_TOKEN) return { kind: "gitlab", url, project, version, headers: { Authorization: `Bearer ${env.GITLAB_TOKEN}` } };
@@ -220,6 +233,8 @@ function githubSource(env: NodeJS.ProcessEnv): GithubSource | { reason: string }
   if (!repository || !/^[\w.-]+\/[\w.-]+$/.test(repository)) return { reason: `no GitHub repository (${actions ? "GITHUB_REPOSITORY" : "HARVEY_GITHUB_REPOSITORY"} names none of the form owner/name)` };
   const token = actions ? env.GITHUB_TOKEN : env.GH_TOKEN || env.GITHUB_TOKEN;
   if (!token) return { reason: actions ? "no GITHUB_TOKEN: ci.yml passes the run's read-only token (actions: read) to the verify step, and GitHub serves no artifact download without one" : "no GitHub credential (GH_TOKEN or GITHUB_TOKEN); locally run `pnpm test-deps:fetch`" };
+  const malformed = credentialRefusal(actions || !env.GH_TOKEN ? "GITHUB_TOKEN" : "GH_TOKEN", token);
+  if (malformed) return { reason: malformed };
   const api = (env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
   return { kind: "github", api, repository, headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "harvey-test-deps" } };
 }
@@ -306,10 +321,10 @@ async function publicationProvenance(source: RegistrySource, body: Buffer, commi
 type Fetched = { manifest: Manifest; text: string; gzipped: number; origin: string };
 
 /** GET `url` and the gunzipped, parsed manifest in its body, or the reason there is none. */
-async function download(url: string, headers: Record<string, string>): Promise<{ body: Buffer; text: string; manifest: Manifest } | { reason: string }> {
+async function download(url: string, headers: Record<string, string>, get: typeof fetch = fetch): Promise<{ body: Buffer; text: string; manifest: Manifest } | { reason: string }> {
   let body: Buffer;
   try {
-    const response = await fetch(url, { headers });
+    const response = await get(url, { headers });
     if (!response.ok) return { reason: `GET ${url} returned HTTP ${response.status}` };
     // GitLab #2722 (521-R1-2): the body is read inside the try, so a connection that drops after a 2xx is a reason too.
     body = Buffer.from(await response.arrayBuffer());
@@ -369,7 +384,8 @@ async function fetchFromGithub(source: GithubSource): Promise<Fetched | { reason
   const url = artifact.archive_download_url as string;
   // The token goes only to this repository's artifact endpoint; GitHub redirects the download to storage that needs none.
   if (!url.startsWith(`${repo}/actions/artifacts/`)) return { reason: `artifact ${String(artifact.id)} names download URL ${url}, outside ${repo}/actions/artifacts/` };
-  const got = await download(url, source.headers);
+  // GitLab#3880: a cloud session is refused the storage a download redirects to, so the run's job log is read instead.
+  const got = await download(url, source.headers, withJobLogFallback(fetch, console.error));
   if ("reason" in got) return got;
   const runId = artifact.workflow_run!.id as number;
   const run = await githubJson(`${repo}/actions/runs/${runId}`, source.headers);
@@ -384,8 +400,13 @@ async function fetchFromGithub(source: GithubSource): Promise<Fetched | { reason
   return { ...got, gzipped: got.body.length, origin: `fetched from GET ${url}, uploaded by run ${trusted.run} of .github/workflows/ci.yml on ${defaultBranch} at ${got.manifest.commit}` };
 }
 
-/** Download the published manifest to `manifestPath` and return the verified manifest. Returns the reason when nothing was written. */
-export async function fetchManifest(manifestPath: string): Promise<{ manifest: Manifest } | { reason: string }> {
+/**
+ * Download the published manifest to `manifestPath` and return the verified manifest. Returns the reason when nothing was
+ * written. GitLab#3880: one older than main's newest published manifest, or whose age GitHub cannot give, is not used.
+ * GitHub Actions takes the newest artifact of main's runs, so it is not asked again there. `judgeAge: false` is for a
+ * caller that judges the age itself.
+ */
+export async function fetchManifest(manifestPath: string, { judgeAge = true }: { judgeAge?: boolean } = {}): Promise<{ manifest: Manifest } | { reason: string }> {
   const plan = manifestSources(process.env);
   if ("reason" in plan) return plan;
   const reasons = [...plan.unusable];
@@ -399,6 +420,12 @@ export async function fetchManifest(manifestPath: string): Promise<{ manifest: M
     } catch (error) {
       fetched = { reason: `the ${host} fetch failed: ${error instanceof Error ? error.message : String(error)}` };
     }
+    let red: string | null = null;
+    if (!("reason" in fetched) && judgeAge && process.env.GITHUB_ACTIONS !== "true") {
+      const age = await manifestFreshness(process.env, fetched.manifest.commit);
+      if ("refusal" in age) fetched = { reason: `the manifest ${fetched.origin} is not used: ${age.refusal}` };
+      else if (age.red) red = redMainNotice(fetched.manifest.commit, age.red);
+    }
     if ("reason" in fetched) {
       reasons.push(labelled ? `${host}: ${fetched.reason}` : fetched.reason);
       continue;
@@ -408,6 +435,7 @@ export async function fetchManifest(manifestPath: string): Promise<{ manifest: M
     recordProvenance(manifestPath, fetched.text, fetched.origin);
     for (const reason of reasons) console.log(`test-deps: not used: ${reason}`);
     console.log(`test-deps: ${manifestPath} (${fetched.text.length} bytes, ${fetched.gzipped} gzipped) ${fetched.origin}`);
+    if (red) console.log(`test-deps: ${red}`);
     return { manifest: fetched.manifest };
   }
   return { reason: reasons.join("; ") };
@@ -616,13 +644,21 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
     manifest = fetched.manifest;
   } else {
     const read = readManifestOrReason(manifestPath);
-    if ("reason" in read) {
+    // GitLab#3880: a copy GitHub shows to be older than main's newest published one selects nothing; one whose age
+    // cannot be read (no GitHub credential in this run) does, and the output says it was not judged.
+    const age = "reason" in read ? null : await manifestFreshness(process.env, read.manifest.commit);
+    const outdated = age && "refusal" in age && !age.unjudged ? age.refusal : null;
+    if ("reason" in read || outdated !== null) {
+      const unused = "reason" in read ? read.reason : `the copy at ${manifestPath} is not used: ${outdated}`;
       const fetched = await fetchManifest(manifestPath);
-      if ("reason" in fetched) return { files: null, text: `test selection: FULL: ${read.reason}; ${fetched.reason}` };
+      if ("reason" in fetched) return { files: null, text: `test selection: FULL: ${unused}; ${fetched.reason}` };
       manifest = fetched.manifest;
+      if (outdated !== null) notes.push(`test selection: ${unused}; main's published one was fetched in its place`);
     } else {
       manifest = read.manifest;
       notes.push(provenanceLine(manifestPath, read.text));
+      if (age && "refusal" in age) notes.push(`test selection: age NOT judged: ${age.refusal}`);
+      else if (age?.red) notes.push(`test selection: ${redMainNotice(manifest.commit, age.red)}`);
     }
   }
   const suite = lightSuite(root);
@@ -699,9 +735,11 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
  * The path is read against the working directory, so an absolute path and a relative one name the
  * same file. A path that leaves the repository, or that neither the manifest nor git knows (tracked
  * or untracked-and-unignored, file or directory), is exit 1: a misspelling must not read as a new
- * file with a short list. A genuinely new file is asked about once it exists in the tree.
+ * file with a short list. A genuinely new file is asked about once it exists in the tree. A manifest older than main's
+ * newest published one is exit 1 (GitLab#3880: its list omits newer tests); one whose age cannot be read is answered
+ * from, and stderr says so.
  */
-function readers(root: string, manifestPath: string, arg: string): number {
+async function readers(root: string, manifestPath: string, arg: string): Promise<number> {
   const read = readManifestOrReason(manifestPath);
   if ("reason" in read) {
     console.error(`test-deps readers: ${read.reason}. Fetch main's with \`pnpm test-deps:fetch\`, or fall back to \`git grep -l\` for the file's name.`);
@@ -719,6 +757,13 @@ function readers(root: string, manifestPath: string, arg: string): number {
     console.error(`test-deps readers: ${path} is in neither the manifest nor git's tracked and unignored files; check the spelling, or create a new file first and ask again`);
     return 1;
   }
+  const age = await manifestFreshness(process.env, read.manifest.commit);
+  if ("refusal" in age && !age.unjudged) {
+    console.error(`test-deps readers: ${age.refusal}. Fetch it with \`pnpm test-deps:fetch\`.`);
+    return 1;
+  }
+  if ("refusal" in age) console.error(`test-deps readers: WARNING: AGE NOT JUDGED: ${age.refusal}. The list below can omit tests main has added since.`);
+  else if (age.red) console.error(`test-deps readers: ${redMainNotice(read.manifest.commit, age.red)}`);
   const found = testReaders(read.manifest, path, true, !existsSync(target));
   console.error(`test-deps readers: ${found.size} light-suite file(s) read ${path} (manifest traced at ${read.manifest.commit})`);
   for (const [test, why] of [...found].sort(([a], [b]) => a.localeCompare(b))) {

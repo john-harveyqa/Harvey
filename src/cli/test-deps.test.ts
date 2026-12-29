@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanCiEnv, isCiContextVariable } from "./ci-context-test-support.js";
 import { fetchManifest } from "./test-deps.js";
+import { manifestLogLines } from "../manifest-log.js";
 import { buildManifest, emptyEdges, manifestJson, parseManifest } from "../test-deps.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -32,6 +33,14 @@ function cli(args: string[], env: Record<string, string> = {}, cwd = ROOT): { co
 function sendTruncated(res: ServerResponse, body: Buffer): void {
   res.writeHead(200, { "content-length": String(body.length + 1000) });
   res.write(body.subarray(0, 10), () => res.socket?.destroy());
+}
+
+/** The reads that judge a fetched manifest's age (GitLab#3880), answered as GitHub does when main's newest push run is at `commit`. */
+function currentMain(path: string, commit: string): unknown {
+  if (path === "/repos/o/r") return { id: 100, default_branch: "main" };
+  if (path === "/repos/o/r/actions/workflows/ci.yml/runs") return { workflow_runs: [{ id: 20, head_sha: commit, conclusion: "success" }] };
+  if (path === `/repos/o/r/compare/${commit}...${commit}`) return { status: "identical", ahead_by: 0, behind_by: 0 };
+  return undefined;
 }
 
 /**
@@ -134,8 +143,11 @@ describe("test-deps CLI (GitLab #1603)", () => {
     type Fake = { served: Buffer; files: unknown[]; refs: unknown[]; filesStatus?: number; truncated?: boolean };
     async function fetchThrough(fake: Fake, root: string, manifest: string, args: string[], extraEnv: Record<string, string> = {}): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
       const requests: string[] = [];
+      const commit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
       const server = createServer((req, res) => {
         const url = new URL(req.url ?? "/", "http://fake");
+        const age = currentMain(url.pathname, commit);
+        if (age !== undefined) { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(age)); return; }
         requests.push(url.pathname);
         if (req.headers["job-token"] !== "job") { res.writeHead(401).end(); return; }
         const json = (body: unknown, status = 200): void => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); };
@@ -151,7 +163,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
       await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
       try {
         const { port } = server.address() as AddressInfo;
-        const env = cleanCiEnv({ CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main", ...extraEnv });
+        const env = cleanCiEnv({ CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main", GITHUB_API_URL: `http://127.0.0.1:${port}`, HARVEY_GITHUB_REPOSITORY: "o/r", GH_TOKEN: "run-token", ...extraEnv });
         const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env });
         let stdout = "";
         let stderr = "";
@@ -308,7 +320,9 @@ describe("test-deps CLI (GitLab #1603)", () => {
         const json = (body: unknown, status = 200): void => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); };
         const download = /^\/repos\/o\/r\/actions\/artifacts\/(\d+)\/zip$/.exec(url.pathname);
         const run = /^\/repos\/o\/r\/actions\/runs\/(\d+)$/.exec(url.pathname);
-        if (url.pathname === "/repos/o/r") json({ id: REPO_ID, default_branch: "main" });
+        const age = url.pathname === "/repos/o/r" ? undefined : currentMain(url.pathname, String(fake.runs[20]!.head_sha));
+        if (age !== undefined) json(age);
+        else if (url.pathname === "/repos/o/r") json({ id: REPO_ID, default_branch: "main" });
         else if (url.pathname === "/repos/o/r/actions/artifacts" && url.searchParams.get("name") === "test-deps-manifest.json.gz") {
           json({ artifacts: fake.artifacts.map((a) => ({ id: a.id, name: "test-deps-manifest.json.gz", expired: false, digest: `sha256:${sha(a.digestOf)}`, created_at: a.created, archive_download_url: `${api}/repos/o/r/actions/artifacts/${a.id}/zip`, workflow_run: { id: a.id * 10, repository_id: REPO_ID, head_repository_id: a.head_repository_id ?? REPO_ID, head_branch: a.head_branch, head_sha: "x" } })) }, fake.artifactsStatus);
         } else if (download && fake.bytes[Number(download[1])]) {
@@ -546,6 +560,150 @@ describe("test-deps CLI (GitLab #1603)", () => {
     });
   });
 
+  // GitLab#3880 and GitLab#3881, on a developer machine or cloud session: one stand-in serves GitHub and GitLab, and
+  // main's newest push run, which published a manifest, is at whatever commit `main` names.
+  describe("outside GitHub Actions a manifest is judged against main's newest published one", () => {
+    const OLD = "c".repeat(40);
+    const NEWER = "b".repeat(40);
+    type Main = { commit: string; traced: string; conclusion?: string; published?: boolean; zip?: number; log?: string; gitlab?: boolean };
+
+    function disk() {
+      const { root, manifest, commit } = fixtureRepo();
+      const current = readFileSync(manifest, "utf8");
+      return { root, manifest, commit, current, staged: gzipSync(current) };
+    }
+
+    async function outside(main: Main, staged: Buffer, args: string[], env: Record<string, string | undefined>, root: string, manifest: string): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
+      const requests: string[] = [];
+      const order = [OLD, main.traced, NEWER];
+      let api = "";
+      const sha = (body: Buffer): string => createHash("sha256").update(body).digest("hex");
+      const server = createServer((req, res) => {
+        const url = new URL(req.url ?? "/", "http://fake");
+        const path = url.pathname;
+        requests.push(path);
+        const json = (body: unknown): void => { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body)); };
+        const artifact = { id: 2, name: "test-deps-manifest.json.gz", expired: false, digest: `sha256:${sha(staged)}`, archive_download_url: `${api}/repos/o/r/actions/artifacts/2/zip`, workflow_run: { id: 20, repository_id: 100, head_repository_id: 100, head_branch: "main", head_sha: main.traced } };
+        const compare = /^\/repos\/o\/r\/compare\/(\w+)\.\.\.(\w+)$/.exec(path);
+        if (path === "/repos/o/r") json({ id: 100, default_branch: "main" });
+        else if (path === "/repos/o/r/actions/artifacts") json({ artifacts: [artifact] });
+        else if (path === "/repos/o/r/actions/artifacts/2") json(artifact);
+        else if (path === "/repos/o/r/actions/artifacts/2/zip") res.writeHead(main.zip ?? 200).end((main.zip ?? 200) === 200 ? staged : "blocked");
+        else if (path === "/repos/o/r/actions/runs/20") json({ id: 20, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: main.traced, repository: { id: 100 }, head_repository: { id: 100 } });
+        else if (path === "/repos/o/r/actions/runs/20/jobs") json({ jobs: [{ id: 4, name: "verify" }] });
+        else if (path === "/repos/o/r/actions/jobs/4/logs") res.writeHead(200).end(main.log ?? "no copy here");
+        else if (path === "/repos/o/r/actions/workflows/ci.yml/runs") json({ workflow_runs: [...(main.commit === main.traced ? [] : [{ id: 21, head_sha: main.commit, conclusion: main.conclusion ?? "success" }]), { id: 20, head_sha: main.traced, conclusion: "success" }] });
+        else if (/^\/repos\/o\/r\/actions\/runs\/2[01]\/artifacts$/.test(path)) json({ artifacts: main.published === false ? [] : [artifact] });
+        else if (compare) {
+          const at = (ref: string): number => order.indexOf(ref === "main" ? main.commit : ref);
+          const distance = at(compare[2]!) - at(compare[1]!);
+          json({ status: distance === 0 ? "identical" : distance > 0 ? "ahead" : "behind", ahead_by: Math.max(distance, 0), behind_by: Math.max(-distance, 0) });
+        }
+        else if (main.gitlab && path === "/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz") res.writeHead(200).end(staged);
+        else if (main.gitlab && path === "/api/v4/projects/1/packages") json([{ id: 7, name: "test-deps-manifest", version: "main" }]);
+        else if (main.gitlab && path === "/api/v4/projects/1/packages/7/package_files") json([{ file_name: "test-deps-manifest.json.gz", file_sha256: sha(staged), pipelines: [{ id: 11, ref: "main", sha: main.traced }] }]);
+        else if (main.gitlab && path.endsWith("/refs")) json([{ type: "branch", name: "main" }]);
+        else res.writeHead(404).end();
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      try {
+        api = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        const full = cleanCiEnv({ GITHUB_API_URL: api, HARVEY_GITHUB_REPOSITORY: "o/r", GH_TOKEN: "run-token", CI_API_V4_URL: `${api}/api/v4`, ...(main.gitlab ? { HARVEY_GITLAB_PROJECT_ID: "1", GITLAB_TOKEN: "glab-token" } : {}), ...env });
+        const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env: full });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
+        child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+        const code = await new Promise<number | null>((done) => child.on("close", done));
+        return { code, stdout, stderr, requests };
+      } finally {
+        await new Promise((done) => server.close(done));
+      }
+    }
+
+    it("`fetch` reads the run's job log where the artifact download is refused, not GitLab's copy", async () => {
+      const d = disk();
+      rmSync(d.manifest);
+      const log = manifestLogLines(d.staged).map((line) => `2026-12-29T00:00:00Z ${line}`).join("\n");
+      const run = await outside({ commit: d.commit, traced: d.commit, zip: 403, log, gitlab: true }, d.staged, ["fetch"], {}, d.root, d.manifest);
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stderr).toContain("using the copy its run printed in the job log");
+      expect(run.stdout).toContain("uploaded by run 20 of .github/workflows/ci.yml");
+      expect(run.requests.filter((path) => path.startsWith("/api/v4/"))).toEqual([]);
+      expect(readFileSync(d.manifest, "utf8")).toBe(d.current);
+    });
+
+    it("`fetch` writes nothing from GitLab's copy once main has published a newer manifest, and names both commits' distance", async () => {
+      const d = disk();
+      rmSync(d.manifest);
+      const run = await outside({ commit: NEWER, traced: d.commit, zip: 403, gitlab: true }, d.staged, ["fetch"], {}, d.root, d.manifest);
+      expect(run.code, run.stdout).toBe(1);
+      expect(run.stderr).toMatch(new RegExp(`GitLab: the manifest fetched from GET [^ ]+, published by pipeline 11 on main at ${d.commit} is not used: the manifest was traced at ${d.commit}, committed undefined, 1 commit\\(s\\) behind main`));
+      expect(existsSync(d.manifest)).toBe(false);
+    });
+
+    it("`readers` refuses a manifest on disk that main has published past, answers under a red main saying so, and says when the age is not judged", async () => {
+      const d = disk();
+      const ask = (main: Partial<Main>, env: Record<string, string | undefined> = {}) => outside({ commit: d.commit, traced: d.commit, ...main }, d.staged, ["readers", "data.txt"], env, d.root, d.manifest);
+      const fresh = await ask({});
+      expect([fresh.code, fresh.stdout], fresh.stderr).toEqual([0, "a.test.ts\n"]);
+      expect(fresh.stderr).not.toMatch(/MAIN IS RED|AGE NOT JUDGED/);
+      const stale = await ask({ commit: NEWER });
+      expect([stale.code, stale.stdout]).toEqual([1, ""]);
+      expect(stale.stderr).toContain(`the manifest was traced at ${d.commit}`);
+      expect(stale.stderr).toContain("pnpm test-deps:fetch");
+      const red = await ask({ commit: NEWER, conclusion: "failure", published: false });
+      expect([red.code, red.stdout], red.stderr).toEqual([0, "a.test.ts\n"]);
+      expect(red.stderr).toContain(`MAIN IS RED: push run(s) 21 (failure at ${NEWER.slice(0, 12)}) of main failed without publishing; the manifest at ${d.commit} is 1 commit(s) behind main`);
+      const unjudged = await ask({ commit: NEWER }, { GH_TOKEN: undefined, HARVEY_GITHUB_REPOSITORY: undefined });
+      expect([unjudged.code, unjudged.stdout]).toEqual([0, "a.test.ts\n"]);
+      expect(unjudged.stderr).toContain(`WARNING: AGE NOT JUDGED: the age of the manifest at ${d.commit} cannot be judged`);
+      expect(unjudged.requests).toEqual([]);
+    });
+
+    it("`select` replaces an outdated copy on disk with main's, and is FULL when it cannot", async () => {
+      const d = disk();
+      appendFileSync(join(d.root, "data.txt"), "two\n");
+      const outdated = d.current.replace(d.commit, OLD);
+      writeFileSync(d.manifest, outdated);
+      const replaced = await outside({ commit: d.commit, traced: d.commit }, d.staged, ["select", "--base", "HEAD"], {}, d.root, d.manifest);
+      expect(replaced.stdout, replaced.stderr).toContain(`is not used: the manifest was traced at ${OLD}`);
+      expect(replaced.stdout).toContain("main's published one was fetched in its place");
+      expect(replaced.stdout).toContain("a.test.ts <- data.txt (read at runtime)");
+      expect(readFileSync(d.manifest, "utf8")).toBe(d.current);
+      writeFileSync(d.manifest, outdated);
+      const full = await outside({ commit: d.commit, traced: d.commit, zip: 403 }, d.staged, ["select", "--base", "HEAD"], {}, d.root, d.manifest);
+      expect(full.code, full.stderr).toBe(0);
+      expect(full.stdout).toMatch(new RegExp(`^test selection: FULL: the copy at [^ ]+ is not used: the manifest was traced at ${OLD}[^]*returned HTTP 403\n$`));
+    });
+
+    // GitLab#3881: fetch quotes a header value it rejects, so a two-line credential is refused by name before any header.
+    it("names the variable of a malformed credential and prints its value nowhere", async () => {
+      const value = "made-up-first\nmade-up-second";
+      const d = disk();
+      const main = { commit: d.commit, traced: d.commit, gitlab: true };
+      const none = { HARVEY_GITHUB_REPOSITORY: undefined, GH_TOKEN: undefined };
+      const rows: Array<[string, string[], Record<string, string | undefined>]> = [
+        ["GH_TOKEN", ["fetch"], { GH_TOKEN: value, HARVEY_GITLAB_PROJECT_ID: undefined }],
+        ["GITHUB_TOKEN", ["fetch"], { GH_TOKEN: undefined, GITHUB_TOKEN: value, HARVEY_GITLAB_PROJECT_ID: undefined }],
+        ["GITHUB_TOKEN", ["fetch"], { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: value }],
+        ["GITLAB_TOKEN", ["fetch"], { ...none, GITLAB_TOKEN: value }],
+        ["CI_JOB_TOKEN", ["fetch"], { ...none, CI_JOB_TOKEN: value }],
+        ["GITLAB_TOKEN", ["publish"], { ...none, GITLAB_TOKEN: value, CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main" }],
+        ["GH_TOKEN", ["readers", "data.txt"], { GH_TOKEN: value }],
+      ];
+      for (const [name, args, env] of rows) {
+        if (args[0] === "fetch") rmSync(d.manifest, { force: true });
+        else writeFileSync(d.manifest, d.current);
+        const run = await outside(main, d.staged, args, env, d.root, d.manifest);
+        const output = run.stdout + run.stderr;
+        expect(output, `${args[0]} ${name}`).not.toMatch(/made-up/);
+        expect(output, `${args[0]} ${name}`).toContain(`${name} holds whitespace or a control character; set it to the token alone`);
+        expect(run.requests, `${args[0]} ${name}`).toEqual([]);
+      }
+    });
+  });
+
   it("a manifest with an edge removed fails --check and makes the selection full", () => {
     const { root, path } = tamperedManifest();
     const check = cli(["--check", "--root", root, "--manifest", path]);
@@ -564,7 +722,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
     const args = ["select", "--base", "HEAD", "--root", root, "--manifest", manifest];
     const unchanged = cli(args);
     expect(unchanged.code).toBe(0);
-    expect(unchanged.stdout).toMatch(new RegExp(`^test selection: .*manifest\\.json was already on disk and is not re-verified in this run: no fetch or trace record matches its bytes .*\\ntest selection: manifest traced at ${commit}, an ancestor of HEAD; this tree differs from it in 0 path\\(s\\), 0 of them in this change against --base HEAD\\ntest selection: FULL: no changed paths against the base\\n$`));
+    expect(unchanged.stdout).toMatch(new RegExp(`^test selection: .*manifest\\.json was already on disk and is not re-verified in this run: no fetch or trace record matches its bytes .*\\ntest selection: age NOT judged: .*set HARVEY_GITHUB_REPOSITORY=owner/name and GH_TOKEN.*\\ntest selection: manifest traced at ${commit}, an ancestor of HEAD; this tree differs from it in 0 path\\(s\\), 0 of them in this change against --base HEAD\\ntest selection: FULL: no changed paths against the base\\n$`));
     appendFileSync(join(root, "data.txt"), "two\n");
     const edited = cli(args).stdout;
     expect(edited).toContain(`test selection: 1 of 1 light-suite files (base ${commit}, 1 changed paths)`);
