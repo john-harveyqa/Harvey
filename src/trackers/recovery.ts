@@ -1,5 +1,5 @@
 import type { AttachedRef, CreatedRef } from "./types.js";
-import { trackerFetch } from "./http.js";
+import { trackerBody, trackerFetch } from "./http.js";
 
 // Preserve a successful remote creation even when a later operation fails.
 export class PartialTrackerWriteError extends Error {
@@ -49,7 +49,7 @@ export async function* trackerRecoveryPages<T>(fetchImpl: typeof fetch, initialU
     if (seen.has(url)) throw new Error("Tracker recovery pagination repeats a page");
     seen.add(url);
     const response = await trackerFetch(fetchImpl, url, { method: "GET", headers });
-    const rows: unknown = await response.json();
+    const rows: unknown = await trackerBody(response);
     if (!Array.isArray(rows)) throw new Error("Tracker recovery returned a malformed page");
     const next = trackerNextLink(response, url);
     const nextPage = response.headers.get("x-next-page");

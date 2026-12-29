@@ -9,7 +9,8 @@ import { headerRefusal } from "./credential-value.js";
 import { createLiveClient } from "./pentest/client.js";
 import { githubRequestInit, GITHUB_API_ORIGIN } from "./scan/advisory-freshness.js";
 import { runSupabaseScan } from "./scan/supabase.js";
-import { trackerFetch } from "./trackers/http.js";
+import { trackerFetch, trackerFetchJson } from "./trackers/http.js";
+import { trackerRecoveryPages } from "./trackers/recovery.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const parts = [randomUUID(), randomUUID()] as const;
@@ -42,6 +43,55 @@ describe("a two-line credential reaches no output of either Supabase CLI (GitLab
     holdsNone(run.stdout + run.stderr);
     expect(run.stderr).toContain("--gotrue-anon-key holds whitespace or a control character");
     expect(run.status).toBe(1);
+  });
+});
+
+describe("a response body or a transport fault reaches perf-scan's and the trackers' errors safely (GitLab #3890)", () => {
+  const token = `made-up-${parts[0]}`;
+
+  // The shim replaces fetch inside the CLI's own process, so nothing is sent anywhere.
+  function perfScanWith(fetchBody: string) {
+    const shim = `data:text/javascript,${encodeURIComponent(`globalThis.fetch = async () => { ${fetchBody} };`)}`;
+    return spawnSync(process.execPath, ["--import", `${ROOT}node_modules/tsx/dist/loader.mjs`, "--import", shim, `${ROOT}src/cli/perf-scan.ts`, "abcdefghijklmnopqrst"], { cwd: ROOT, env: { ...process.env, SUPABASE_ACCESS_TOKEN: token }, encoding: "utf8", timeout: 25_000 });
+  }
+  const fails = (cause: string) => `throw new TypeError("fetch failed", { cause: ${cause} });`;
+
+  it.each([
+    ["the errors of an AggregateError", `Object.assign(new AggregateError([new Error("connect ECONNREFUSED 127.0.0.1:443"), new Error("connect ECONNREFUSED ::1:443")], ""), { code: "ECONNREFUSED" })`, "fetch failed (connect ECONNREFUSED 127.0.0.1:443; connect ECONNREFUSED ::1:443)"],
+    ["the code when no error has a message", `Object.assign(new AggregateError([], ""), { code: "ECONNREFUSED" })`, "fetch failed (ECONNREFUSED)"],
+    ["no parentheses when there is nothing to say", `new Error("")`, "fetch failed\n"],
+  ])("perf-scan prints %s", (_label, cause, printed) => {
+    const run = perfScanWith(fails(cause));
+    expect(run.stderr).toContain(printed);
+    expect(run.status).toBe(1);
+  });
+
+  it("perf-scan hides a token a refused response echoes across its excerpt cut", () => {
+    const run = perfScanWith(`return new Response("x".repeat(488) + ${JSON.stringify(token)}, { status: 401 });`);
+    expect(run.stderr).toContain("returned 401: xxx");
+    expect(run.stdout + run.stderr).not.toContain("made-up-");
+    expect(run.status).toBe(1);
+  });
+
+  it("perf-scan quotes none of a 200 body that is not JSON", () => {
+    const run = perfScanWith(`return new Response(${JSON.stringify(`${token} is not JSON`)});`);
+    expect(run.stderr).toContain("returned a body that is not valid JSON");
+    expect(run.stdout + run.stderr).not.toContain("made-up");
+    expect(run.status).toBe(1);
+  });
+
+  it("neither tracker read quotes a 200 body that is not JSON", async () => {
+    const fetchImpl: typeof fetch = async () => new Response(`${token} is not JSON`);
+    const headers = { Authorization: `Bearer ${token}` };
+    const reads = [
+      () => trackerFetchJson(fetchImpl, "http://127.0.0.1:9/", { method: "GET", headers }),
+      () => trackerRecoveryPages(fetchImpl, "http://127.0.0.1:9/", headers).next(),
+    ];
+    for (const read of reads) {
+      const error = await read().then(() => undefined, (e: Error) => e);
+      expect(error?.message).toContain("body that is not valid JSON");
+      expect(error?.message).not.toContain("made-up");
+    }
   });
 });
 

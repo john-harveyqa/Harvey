@@ -105,11 +105,21 @@ export async function trackerFetch(fetchImpl: typeof fetch, url: string, req: Tr
   return res;
 }
 
+/** `response.json()`, except that a parser's own message quotes the body, which can echo a credential (GitLab #3890). */
+export async function trackerBody(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new SyntaxError("body that is not valid JSON");
+    throw error;
+  }
+}
+
 export async function trackerFetchJson<T>(fetchImpl: typeof fetch, url: string, req: TrackerRequest): Promise<T> {
   const res = await trackerFetch(fetchImpl, url, req);
   const secrets = requestSecrets(url, req.headers);
   try {
-    return redactJsonStrings(await res.json(), secrets) as T;
+    return redactJsonStrings(await trackerBody(res), secrets) as T;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new TrackerTransportError(req.method, displayUrl(url, secrets), redactConfiguredSecrets(`invalid JSON response: ${detail}`, secrets));

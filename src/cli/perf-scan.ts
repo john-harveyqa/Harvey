@@ -50,16 +50,30 @@ async function fetchPerformanceAdvisors(ref: string, accessToken: string): Promi
     headers: { Authorization: `Bearer ${accessToken}` },
   }, MANAGEMENT_API_LIMITS);
   if (!res.ok) {
-    throw new Error(`Supabase advisors API returned ${res.status}: ${res.text.slice(0, 500)}`);
+    // Hidden before the cut: a token the cut splits no longer matches by value (GitLab #3890).
+    throw new Error(`Supabase advisors API returned ${res.status}: ${redactConfiguredSecrets(res.text, [accessToken]).slice(0, 500)}`);
   }
-  return JSON.parse(res.text) as AdvisorReport;
+  try {
+    return JSON.parse(res.text) as AdvisorReport;
+  } catch {
+    // The parser's own message quotes the body.
+    throw new Error("Supabase advisors API returned a body that is not valid JSON");
+  }
 }
 
-// GitLab #3890: the audit runner quotes this output in a coverage row, and neither a transport error nor a
-// refused response's body is printed with the token in it.
+// Node leaves an AggregateError's message empty when every address of a host refuses, so the text falls through to
+// its errors (one per resolved address; the first 8 are printed) and then to the code.
+function causeText(cause: unknown): string {
+  if (!(cause instanceof Error)) return "";
+  const each = cause instanceof AggregateError ? (cause.errors as Error[]).slice(0, 8).map((e) => e.message).filter(Boolean).join("; ") : "";
+  return cause.message || each || (cause as NodeJS.ErrnoException).code || "";
+}
+
+// GitLab #3890: the audit runner quotes this output in a coverage row, so a failure is printed as a message with
+// the token hidden by value, never as a stack trace or an error object.
 const report = await fetchPerformanceAdvisors(projectRef, token).catch((e: unknown) => {
-  const cause = e instanceof Error && e.cause instanceof Error ? ` (${e.cause.message})` : "";
-  console.error(redactConfiguredSecrets(`${e instanceof Error ? e.message : String(e)}${cause}`, [token]));
+  const cause = causeText(e instanceof Error ? e.cause : undefined);
+  console.error(redactConfiguredSecrets(`${e instanceof Error ? e.message : String(e)}${cause && ` (${cause})`}`, [token]));
   process.exit(1);
 });
 const findings: Finding[] = parseAdvisorFindings(report);
