@@ -13,17 +13,24 @@
 import "./sync-stdio.js";
 import { closeSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isUnreadablePathError, readEntriesSafe, realPathUnanswered, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
+import { isUnreadablePathError, readEntriesSafe, readFileInside, realPathUnanswered, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { realFolder } from "../audit-pass-artifact.js";
+import { runClientGit } from "../client-git.js";
+import { isGeneratedSource, SOURCE_FILE } from "../detectors/load-sources.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
+import { type ProductSourceInventory, productSourceInventoryForTarget } from "../source-inventory.js";
 import { buildPacket, packetDigest, type PacketScope, renderPacket, scopePacketFiles } from "../simplify-scan.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const briefPath = join(repoRoot, "briefs", "quality-extras.txt");
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage"]);
+const DEPENDENCY_DIRS = new Set(["node_modules", ".git"]);
+// Build-output names. The manifest walk skips them; the source walk takes from them what the indicator layer reads
+// (GitLab #3876): a folder's name alone does not make authored code build output.
+const BUILD_DIRS = new Set(["dist", "build", ".next", "coverage"]);
+const SKIP_DIRS = new Set([...DEPENDENCY_DIRS, ...BUILD_DIRS]);
 
 // GitLab #2571: a folder the process may not list is recorded (relative to the target, trailing `/`) and read as empty,
 // so one of them does not end the run with an uncaught EACCES; the packet names each as not reviewed. The target itself
@@ -68,11 +75,40 @@ function descends(entry: SafeDirEntry, walked: WalkedFolders): boolean {
   loops.add(`${targetRelative(entry.path)}/`);
   return false;
 }
-const isSourceName = (name: string): boolean => name === "package.json" || (/\.(ts|tsx|js|jsx|mjs)$/.test(name) && !/\.(test|spec)\./.test(name));
+// The extensions are the indicator layer's own (GitLab #3876).
+const isPacketSource = (name: string): boolean => SOURCE_FILE.test(name) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(name);
+const isSourceName = (name: string): boolean => name === "package.json" || isPacketSource(name);
+
+const inBuildFolder = (rel: string): boolean => rel.split("/").some((segment) => BUILD_DIRS.has(segment));
+
+// What the indicator layer's copy of the target leaves out (src/scan/scan-scope.ts): configured build output, and in a
+// git work tree whatever is not tracked. Asked only once a build-named folder is met.
+let indicatorScope: { inventory: ProductSourceInventory; tracked?: Set<string>; trackedFolders: Set<string> } | undefined;
+function buildScope(): NonNullable<typeof indicatorScope> {
+  if (indicatorScope) return indicatorScope;
+  let tracked: Set<string> | undefined;
+  try {
+    tracked = new Set(runClientGit(targetRoot, ["ls-files", "-z"], { maxBuffer: 1024 * 1024 * 64, repository: "work-tree-inventory" }).split("\0").filter(Boolean));
+  } catch {
+    tracked = undefined; // not a repository, or git refused it: the whole tree, as the indicator layer reads it
+  }
+  const trackedFolders = new Set<string>();
+  for (const path of tracked ?? []) {
+    for (let end = path.lastIndexOf("/"); end > 0 && !trackedFolders.has(path.slice(0, end)); end = path.lastIndexOf("/", end - 1)) trackedFolders.add(path.slice(0, end));
+  }
+  return (indicatorScope = { inventory: productSourceInventoryForTarget(targetRoot), tracked, trackedFolders });
+}
+
+function indicatorReads(rel: string, isDirectory: boolean): boolean {
+  if (!inBuildFolder(rel)) return true;
+  const { inventory, tracked, trackedFolders } = buildScope();
+  if (inventory.excludedDirectoryFor(rel)) return false;
+  return tracked === undefined || (isDirectory ? trackedFolders : tracked).has(rel);
+}
 function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
     const { entries, dangling } = readEntriesSafe(dir);
-    for (const name of dangling) if (!SKIP_DIRS.has(name) && isSourceName(name)) unresolved.add(targetRelative(join(dir, name)));
+    for (const name of dangling) if (!DEPENDENCY_DIRS.has(name) && isSourceName(name) && indicatorReads(targetRelative(join(dir, name)), false)) unresolved.add(targetRelative(join(dir, name)));
     return entries;
   } catch (error) {
     const named = targetRelative(dir);
@@ -113,10 +149,10 @@ function sourceFiles(dir: string, walked = new WalkedFolders(dir)): string[] {
   const out: string[] = [];
   for (const item of listFolder(dir)) {
     const { name: entry, path: full, isDirectory } = item;
-    if (SKIP_DIRS.has(entry)) continue;
+    if (DEPENDENCY_DIRS.has(entry)) continue;
     if (isDirectory) {
-      if (descends(item, walked)) out.push(...sourceFiles(full, walked));
-    } else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry) && !/\.(test|spec)\./.test(entry)) out.push(full);
+      if (indicatorReads(targetRelative(full), true) && descends(item, walked)) out.push(...sourceFiles(full, walked));
+    } else if (isPacketSource(entry) && indicatorReads(targetRelative(full), false)) out.push(full);
   }
   return out;
 }
@@ -187,7 +223,8 @@ if (hotspotsPath && !scoped.length) {
 
 // Only what the packet reads is probed. A file left out here is named, not counted among the source files, so the
 // SCOPED REVIEW note does not report it as left out by scoping as well.
-const files = scoped.filter(readable);
+// A minified or generated file in a build-named folder is output, which the indicator layer does not examine either.
+const files = scoped.filter(readable).filter((file) => !inBuildFolder(targetRelative(file)) || !isGeneratedSource(file, readFileInside(targetDir, file)));
 const manifests = manifestPaths.filter(readable);
 const totalSourceFiles = allFiles.length - (scoped.length - files.length);
 if (!files.length) {
