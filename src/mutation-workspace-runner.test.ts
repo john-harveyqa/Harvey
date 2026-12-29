@@ -188,7 +188,7 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     expect([result.row(name).state, result.noSuite(name)]).toEqual(["complete", false]);
     expect(result.score!.valid).toBeGreaterThan(0);
     expect(result.score!.mutationScore).toBeGreaterThan(0);
-  }, 120_000);
+  });
 
   it("asks native discovery first, then reads not assessed for a member with a gap and no suite for a plain one", () => {
     const plain = module_("{ environment: 'node' }");
@@ -199,7 +199,7 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     expect([result.row("nothing-found").state, result.noSuite("nothing-found"), result.row("nothing-found").receipts.length]).toEqual(["tests-not-assessed", false, 1]);
     expect(result.row("nothing-found").reason).toMatch(/^Not assessed, not absent: vitest\.config\.mjs .*falsifier/);
     expect([result.row("plain").state, result.noSuite("plain")]).toEqual(["no-tests", true]);
-  }, 60_000);
+  });
 
   it("runs a jest member that has a Stryker configuration over its counted placeholder, and stops one with nothing to run", () => {
     const stryker = { "stryker.config.json": '{ "testRunner": "jest", "mutate": ["src/pay.js"] }\n' };
