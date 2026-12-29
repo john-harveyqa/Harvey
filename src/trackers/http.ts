@@ -1,5 +1,5 @@
-import { headerRefusal } from "../credential-value.js";
 import { credentialSecretsFromHeaders, redactConfiguredSecrets, redactJsonStrings } from "../secret-redact.js";
+import { headerRefusal } from "./header-refusal.js";
 
 // Shared HTTP helper for the tracker adapters. Upstreams and proxies sometimes echo request
 // credentials, so omitting request headers from our own error shape is insufficient. Derive the

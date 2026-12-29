@@ -5,10 +5,10 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { headerRefusal } from "./credential-value.js";
 import { createLiveClient } from "./pentest/client.js";
 import { githubRequestInit, GITHUB_API_ORIGIN } from "./scan/advisory-freshness.js";
 import { runSupabaseScan } from "./scan/supabase.js";
+import { headerRefusal } from "./trackers/header-refusal.js";
 import { trackerFetch } from "./trackers/http.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
