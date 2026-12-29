@@ -522,10 +522,13 @@ describe("each caller of the shared reader reports a glab that never answered (G
   const dir = mkdtempSync(join(scratch, "callers-"));
   writeFileSync(join(dir, "glab"), "#!/bin/sh\necho 'no answer from glab within 120 s' >&2\nexit 1\n");
   chmodSync(join(dir, "glab"), 0o755);
+  // No row may reach GitHub: the hosted image has no `gh`, and the shared Mac's is logged in.
+  writeFileSync(join(dir, "gh"), "#!/bin/sh\nexit 1\n");
+  chmodSync(join(dir, "gh"), 0o755);
   writeFileSync(join(dir, "body.md"), "refs GitLab#3906\n");
 
   it.each([
-    [1, "escape-rate: could not read GitLab, GitHub or git, so nothing is reported", "projects/:id/", ["src/cli/escape-rate.ts"]],
+    [1, "escape-rate: could not read GitLab, GitHub or git, so nothing is reported", "projects/:id/", ["src/cli/escape-rate.ts", "--ci", "gitlab"]],
     [1, "withheld check: could not read GitLab, so author no case", "projects/:id/issues?", ["src/cli/review-replay.ts", "--withheld", "3906"]],
     [1, "review-replay --escapes: could not read GitLab or GitHub, so nothing is reported", "projects/:id/issues?", ["src/cli/review-replay.ts", "--escapes"]],
     [1, "review-threads: ", "projects/:id/merge_requests?", ["src/cli/review-threads.ts", "count", "--forge", "gitlab"]],
