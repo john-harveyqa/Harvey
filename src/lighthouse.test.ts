@@ -494,6 +494,57 @@ describe("signed links and error messages of the audited app (GitLab #3844)", ()
     expect(lighthouseUnavailableFinding(`Lighthouse could not measure /: ${message}`).evidence).not.toContain(TOKEN);
   });
 
+  // Review 469-R1-1: Lighthouse fills `url` with a code preview for an inline style or script.
+  it("keeps an inline style or script preview readable and hides a credential inside one", () => {
+    const previews = [
+      "#__next{min-height:100vh;display:flex} …",
+      "body{margin:0;color:#111;background:#fff} …",
+      "a:hover{color:#fff} …",
+      "inline: const a = b ? c : d; f(…",
+    ];
+    const [finding] = parseLighthouseFindings([{ route: "/", result: opportunity(...previews) }]);
+    for (const preview of previews) expect(finding!.evidence).toContain(`${preview} (2 KiB)`);
+    const [leaky] = parseLighthouseFindings([{ route: "/", result: opportunity(
+      `inline: const password = "${TOKEN}";`,
+      `body{background:url(/a.png?k=${TOKEN})} …`,
+    ) }]);
+    expect(leaky!.evidence).not.toContain(TOKEN);
+    expect(leaky!.evidence).toContain("inline: const password");
+    expect(leaky!.evidence).toContain("url(/a.png?[REDACTED] …");
+  });
+
+  it("an item whose url is null is named as unnamed", () => {
+    const [finding] = parseLighthouseFindings([{ route: "/", result: opportunity(null as unknown as string) }]);
+    expect(finding!.evidence).toContain("(unnamed resource) (2 KiB)");
+  });
+
+  // Review 469-S1-1: the value scrub that runs later matches exactly, so text outside an address is left as written.
+  it("leaves a message's text outside an address byte for byte", () => {
+    const message = "Rejected MadeUp?Value)Tail and MadeUp#Other)Tail for the request";
+    expect(lighthouseRunErrorReason({ runtimeError: { code: "NO_FCP", message } })).toBe(`NO_FCP — ${message}`);
+  });
+
+  // Review 469-S1-2: shapes redactUrlsInText alone stops short on.
+  it("cuts the whole query or fragment of a relative, non-http or quoted address in a message", () => {
+    for (const address of [
+      `/reset?zz=${TOKEN}`,
+      `../reset?zz=ab(cd)${TOKEN}`,
+      `wss://live.example.test/(a)/s?zz=${TOKEN}`,
+      `https://id.example.test/cb#zz=ab'${TOKEN}`,
+      `https://id.example.test:8443?zz=ab)${TOKEN}`,
+      `https://u:${TOKEN}@id.example.test/cb?zz=1`,
+      `https://u:${TOKEN}#tail@id.example.test/cb`,
+      `https://u:p@ss@id.example.test/cb?zz=ab)${TOKEN}`,
+      `https://u:pa/${TOKEN}?x@id.example.test/cb`,
+      `https://${TOKEN}#tail@id.example.test/cb`,
+    ]) {
+      const reason = lighthouseRunErrorReason({ runtimeError: { code: "NO_FCP", message: `Could not load '${address}'.` } })!;
+      expect(reason, address).not.toContain(TOKEN);
+      expect(reason, address).toContain("Could not load");
+    }
+    expect(lighthouseRunErrorReason({ runtimeError: { code: "NO_FCP", message: "Failed (see /a/b?x=1)." } })).toBe("NO_FCP — Failed (see /a/b?[REDACTED]).");
+  });
+
   it("a page with no route is labelled by its final address without the query", () => {
     const [finding] = parseLighthouseFindings([{ route: "", result: { finalDisplayedUrl: `https://app.example.test/reset?t=${TOKEN}`, categories: { performance: { score: 0.4 } } } }]);
     expect(finding!.location).toBe("https://app.example.test/reset?[REDACTED]");

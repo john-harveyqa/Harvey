@@ -160,19 +160,41 @@ const MAX_LISTED_PAGES = 8;
 // enters a finding. A text past the bound is withheld whole and named: a cut could split a credential the rules read.
 export const LIGHTHOUSE_TEXT_MAX = 8_192;
 
+// Lighthouse's `url` field also holds a preview of an inline style or script (`body{color:#111}`, `inline: a ? b : c`),
+// where ? and # are code. Only an address has its tail cut whole.
+const ADDRESS = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:data|blob):|\/(?![\s*])\S*$)/i;
+
 function addressText(url: string): string {
   if (url.length > LIGHTHOUSE_TEXT_MAX) return `[address not shown: longer than ${LIGHTHOUSE_TEXT_MAX} characters]`;
+  if (!ADDRESS.test(url)) return messageText(url);
   const hidden = redactSecrets(url);
   // A signed link carries its token in the query or fragment under any parameter name, on any scheme.
   const cut = hidden.search(/[?#]/);
   return cut < 0 ? hidden : `${hidden.slice(0, cut)}?[REDACTED]`;
 }
 
+// An address quoted in prose or code: any scheme, or a path from / ./ ../ . Each runs to whitespace, a quote " or < >.
+const QUOTED_ADDRESS = /(?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/|(?<![^\s'"([<=,:])\.{0,2}\/(?![\s*]))[^\s"<>]*/gi;
+const SENTENCE_END = ").,:;'!";
+
+function withoutQuery(address: string): string {
+  const at = address.search(/[?#]/);
+  if (at < 0) return address;
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(address)?.[1];
+  // A password holding / ? or # reads as a host with a bad port, or as a host followed by ? with an @ further on. Cutting
+  // there would keep the password's start, so redactUrlsInText, which reads through the @, takes the whole address.
+  if (authority !== undefined && !/^(?:.*@)?(?:\[[^\]]*\]|[^:@[]*)(?::\d*)?$/.test(authority)) return address;
+  if (authority !== undefined && address.indexOf(authority) + authority.length === at && address.includes("@", at)) return address;
+  let end = address.length;
+  while (end > at + 1 && SENTENCE_END.includes(address[end - 1]!)) end--;
+  return `${address.slice(0, at)}?[REDACTED]${address.slice(end)}`;
+}
+
+// The tail is cut here, to the end of the run, because redactUrlsInText ends a URL at ")" or an apostrophe and reads no
+// relative address. Nothing kept is rewritten: lighthouse-scan's value scrub matches the operator's credentials exactly.
 function messageText(text: string): string {
   if (text.length > LIGHTHOUSE_TEXT_MAX) return `[message not shown: longer than ${LIGHTHOUSE_TEXT_MAX} characters]`;
-  // redactUrlsInText ends a URL at ")", which Chrome leaves unencoded in a query: what follows it would stay behind.
-  const whole = text.replace(/[?#][^\s'"<>]*[^\s'"<>).,:;]/g, (query) => query.replaceAll(")", "%29"));
-  return redactSecrets(redactUrlsInText(whole));
+  return redactSecrets(redactUrlsInText(text.replace(QUOTED_ADDRESS, withoutQuery)));
 }
 
 function pageLabel(page: LighthousePageResult): string {
@@ -367,7 +389,7 @@ function opportunityFinding(profile: OpportunityProfile, pages: LighthousePageRe
     .items!.slice(0, 5)
     .map((item) => {
       const size = item.wastedBytes ? `${Math.round(item.wastedBytes / 1024)} KiB` : item.wastedMs ? `${Math.round(item.wastedMs)} ms` : undefined;
-      return `${item.url === undefined ? "(unnamed resource)" : addressText(item.url)}${size ? ` (${size})` : ""}`;
+      return `${item.url == null ? "(unnamed resource)" : addressText(item.url)}${size ? ` (${size})` : ""}`;
     })
     .join(", ");
   const savings = worst.details.overallSavingsBytes
