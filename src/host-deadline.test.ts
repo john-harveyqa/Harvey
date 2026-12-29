@@ -87,15 +87,23 @@ describe("a CLI read that is never answered (GitLab #3912)", () => {
     expect({ status: got.status, calls: stub.calls().length, survived: stub.survived() }).toEqual({ status: 127, calls: 1, survived: false });
   });
 
-  // The `--act` writes of the GitHub close gate, over an issue that fails it.
-  const issue = (...comments: string[]): string => JSON.stringify({ number: 1, state: "CLOSED", body: "## Acceptance\n\n- a criterion\n", comments: comments.map((body) => ({ body })), author: { login: "a", is_bot: false }, closedByPullRequestsReferences: [] });
-  const closeGate = (...comments: string[]) => {
-    const file = join(mkdtempSync(join(scratch, "issue-")), "issue.json");
-    writeFileSync(file, issue(...comments));
-    const stub = deafStub("gh", `case "$1 $2" in\n"issue view") case "$*" in *--jq*) echo "";; *) cat "${file}";; esac; exit 0;;\n"label create"|"issue edit"|"issue reopen") exit 0;;\nesac`);
+  // The `--act` writes of the GitHub close gate, over an issue that fails it. `onComment` answers the notice; without it
+  // the comment is never answered. `posted` holds what the gate sent.
+  const issue = (body: string, comments: object[]): string => JSON.stringify({ number: 1, state: "CLOSED", body, comments, author: { login: "a", is_bot: false }, closedByPullRequestsReferences: [] });
+  const ONE = "## Acceptance\n\n- a criterion\n";
+  const closeGate = (comments: object[] = [], onComment = "", body = ONE) => {
+    const dir = mkdtempSync(join(scratch, "issue-"));
+    const file = join(dir, "issue.json");
+    const posted = join(dir, "posted");
+    writeFileSync(file, issue(body, comments));
+    const answer = onComment && `"issue comment") cat > "${posted}"; ${onComment};;\n`;
+    const stub = deafStub("gh", `case "$1 $2" in\n"issue view") case "$*" in *--jq*) echo "";; *) cat "${file}";; esac; exit 0;;\n"label create"|"issue edit"|"issue reopen") exit 0;;\n${answer}esac`);
     const got = run(stub, ["src/cli/validate-acceptance.ts", "--forge", "github", "--repo", "o/n", "--closed-issue", "1", "--act"]);
-    return { got, stub, asked: stub.calls().map((line) => line.split(" ").slice(0, 2).join(" ")) };
+    return { got, stub, asked: stub.calls().map((line) => line.split(" ").slice(0, 2).join(" ")), posted: () => (existsSync(posted) ? readFileSync(posted, "utf8") : undefined) };
   };
+  // The notice the gate itself sends for an issue with these criteria and these earlier comments.
+  const noticeFor = (body = ONE, earlier: object[] = []): string => closeGate(earlier, "exit 0", body).posted() as string;
+  const ours = (body: string, over: object = {}) => ({ body, viewerDidAuthor: true, includesCreatedEdit: false, ...over });
 
   it("reports a killed comment as unknown and stops before the next write", () => {
     const { got, stub, asked } = closeGate();
@@ -103,10 +111,32 @@ describe("a CLI read that is never answered (GitLab #3912)", () => {
     expect({ status: got.status, last: asked.at(-1), survived: stub.survived() }).toEqual({ status: 2, last: "issue comment", survived: false });
   });
 
-  it("does not repeat a notice that is already the newest comment, and still re-opens", () => {
-    const { got, asked } = closeGate("**Acceptance conservation (#1341): this issue closed with criteria nothing accounted for.**\n\nbody");
+  it("does not repeat its own unedited notice that is still the newest comment, says so, and still re-opens", () => {
+    const earlier = [{ body: "closing" }];
+    const { got, asked } = closeGate([...earlier, ours(noticeFor(ONE, earlier).replaceAll("\n", "\r\n"))], "exit 0");
     expect(asked).not.toContain("issue comment");
+    expect(got.stdout).toContain("ACTED: notice already present, not repeated; labelled and RE-OPENED");
     expect({ status: got.status, last: asked.at(-1) }).toEqual({ status: 1, last: "issue reopen" });
+  });
+
+  it.each([
+    ["another account's copy of it", (notice: string) => [ours(notice, { viewerDidAuthor: false })], ONE],
+    ["an edited copy of its own", (notice: string) => [ours(notice, { includesCreatedEdit: true })], ONE],
+    ["a comment that says neither who wrote it nor whether it was edited", (notice: string) => [{ body: notice }], ONE],
+    ["its own notice with something else under the same heading", (notice: string) => [ours(`${notice.split("\n", 1)[0]}\n\nbody`)], ONE],
+    ["its own older notice, followed by another comment", (notice: string) => [ours(notice), ours("closing again")], ONE],
+    ["its own older notice for fewer criteria", (notice: string) => [ours(notice)], `${ONE}- another criterion\n`],
+  ] as const)("sends the notice when the newest comment is %s", (_name, comments, body) => {
+    const { got, asked, posted } = closeGate([...comments(noticeFor())], "exit 0", body);
+    expect(asked).toContain("issue comment");
+    expect(posted()).toContain("1.1 [—] a criterion");
+    expect(got.stdout).toContain("ACTED: commented, labelled and RE-OPENED");
+  });
+
+  it("does not say it commented when gh refuses the notice", () => {
+    const { got } = closeGate([], "echo refused >&2; exit 1");
+    expect(got.stdout).toContain("ACTED: comment NOT posted (refused); labelled and RE-OPENED");
+    expect(got.stdout).not.toContain("commented");
   });
 });
 

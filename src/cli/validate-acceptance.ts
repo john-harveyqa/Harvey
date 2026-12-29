@@ -354,6 +354,7 @@ if (closedIssueFlag) {
   if (!/^\d+$/.test(closedIssueFlag)) die("--closed-issue needs an issue number");
   const issue = Number(closedIssueFlag);
   let authorIsBot = false;
+  let newest: { body?: unknown; viewerDidAuthor?: unknown; includesCreatedEdit?: unknown } | undefined;
   if (tracker) {
     // GitLab: the lookup reads the issue's venues (its non-system notes and the merged MRs that
     // disposition it). Its author is not read, so a bot-opened issue is assessed like any other, the
@@ -378,6 +379,7 @@ if (closedIssueFlag) {
       linkedPrs: linkedPrBodies(raw.closedByPullRequestsReferences ?? []),
     });
     authorIsBot = raw.author?.is_bot === true;
+    newest = raw.comments?.at(-1);
   }
 
   const closeReport = checkClosedIssue({ issue, authorIsBot }, readIssue, self, evidenceWorld());
@@ -397,13 +399,26 @@ if (closedIssueFlag) {
       gh(["label", "create", CLOSE_LABEL, ...repoArgs, "--color", "B60205", "--description", "Closed with an acceptance criterion nothing accounted for (#1341)", "--force"]);
       gh(["issue", "edit", String(issue), ...repoArgs, "--add-label", CLOSE_LABEL]);
     }
-    // A comment killed at its deadline may have landed (GitLab #3912): a notice still newest on the issue is not repeated.
-    const notice = act.comment ? closeFailureComment(closeReport) : "";
-    const standing = cache.get(`#${issue}`)?.comments.at(-1)?.body.split("\n", 1)[0]?.trim() === notice.split("\n", 1)[0];
-    if (act.comment && !standing) gh(["issue", "comment", String(issue), ...repoArgs, "--body-file", "-"], notice);
+    // GitLab #3912: a comment killed at its deadline may have landed. It is not repeated only when the newest
+    // comment is provably that notice: ours, never edited, and word for word what this run would send with that
+    // comment not yet there (the notice counts the surfaces read, so this run's own report differs from it).
+    const standing = (): boolean => {
+      if (newest?.viewerDidAuthor !== true || newest.includesCreatedEdit !== false || typeof newest.body !== "string") return false;
+      const without: IssueLookup = (n, repo) => {
+        const record = readIssue(n, repo);
+        return record && record === readIssue(issue) ? { ...record, comments: record.comments.slice(0, -1) } : record;
+      };
+      return newest.body.replaceAll("\r\n", "\n").trimEnd() === closeFailureComment(checkClosedIssue({ issue, authorIsBot }, without, self, evidenceWorld()));
+    };
+    let noticed = "commented,";
+    if (act.comment && standing()) noticed = "notice already present, not repeated;";
+    else if (act.comment) {
+      const sent = gh(["issue", "comment", String(issue), ...repoArgs, "--body-file", "-"], closeFailureComment(closeReport));
+      if (sent.status !== 0) noticed = `comment NOT posted (${sent.stderr.trim()});`;
+    }
     if (act.reopen) {
       const reopen = gh(["issue", "reopen", String(issue), ...repoArgs]);
-      console.log(reopen.status === 0 ? "\nℹ ACTED: commented, labelled and RE-OPENED — the one terminal state of a failed close (#1696). The gate holds the issue open until a disposition exists." : `\n✗ could not re-open #${issue}: ${reopen.stderr.trim()}`);
+      console.log(reopen.status === 0 ? `\nℹ ACTED: ${noticed} labelled and RE-OPENED — the one terminal state of a failed close (#1696). The gate holds the issue open until a disposition exists.` : `\n✗ could not re-open #${issue}: ${reopen.stderr.trim()}`);
     }
     if (act.removeLabel) {
       gh(["issue", "edit", String(issue), ...repoArgs, "--remove-label", CLOSE_LABEL]);
