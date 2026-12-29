@@ -42,6 +42,7 @@ import {
   noTestSuiteFinding,
   noTestSuiteModuleRecord,
   noTestRunnerReason,
+  packageTestGapReason,
   perTestCoverageGap,
   planTsconfigRewrites,
   reRootReportToApp,
@@ -78,6 +79,7 @@ import {
   type StrykerReport,
   projectPath,
 } from "./mutation-scan.js";
+import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 
 // GitLab #2522, #2525: the record says whether the client's tests ran sandboxed and where --install put their runner, and
 // the report's scope statement says both.
@@ -2121,6 +2123,22 @@ describe("the one definition of a test file (#3612)", () => {
     expect(verdict("assert(add(1, 2) === 3);\n")).toBe(false);
     expect(verdict("assert(true);\n")).toBe(true);
     expect(verdict("module.exports = {};\n")).toBe(true);
+  });
+});
+
+describe("settings taken from another local file (#3642)", () => {
+  const manifest = { scripts: { test: "jest" }, devDependencies: { jest: "^30.0.0" } };
+  const reason = (text: string) => packageTestGapReason(manifest, [{ path: "jest.config.js", text }], [], []);
+
+  it.each(["import './base';", "const base = await import(\n  './base'\n);", "module.exports = require ( '../base' );"])("leaves the suite unassessed for %j", (text) => {
+    expect(reason(text)).toContain("not assessed, not absent");
+  });
+
+  // One coarse CPU ceiling: a regular expression's backtracking cannot be counted. The quadratic pattern took
+  // seconds on this text, and one that reads each blank once takes about a millisecond.
+  it("reads a long run of blanks after `import` once", () => {
+    const text = `import${" ".repeat(100_000)}`;
+    expect(cpuMsPerPass(() => reason(text))).toBeLessThan(1_000);
   });
 });
 

@@ -273,18 +273,26 @@ function workspacePlanStop(workspace: MutationWorkspace): { state: State; reason
   if (workspace.selectedSources.length === 0) return { state: "not-selected", reason: "The bounded production selection omits this workspace; its complete population remains unassessed" };
   if (workspace.runner === "node:test") return { state: "unsupported-runner", reason: `A run over several workspaces does not drive a node:test suite${workspace.directory === "." ? ", so the workspace root's own suite was not run against its sources" : `. M8 can score this package when the scan target is ${ownFolderScan(workspace.directory)}, through Stryker's command test runner`}; ${workspace.candidateTests.length} candidate test files remain unassessed` };
   if (!["vitest", "jest", "mocha"].includes(workspace.runner)) return { state: "unsupported-runner", reason: `Runner ${projectText(workspace.runner, 64)} has no supported Stryker adapter${workspace.noRunnerReason ? `: ${workspace.noRunnerReason}` : ""}. Fallback: source test-intent review or an explicitly configured supported runner; ${workspace.candidateTests.length} candidate test files remain unassessed` };
-  if (workspace.testGap) return { state: "tests-not-assessed", reason: testGapNote(workspace.directory, workspace.testGap) };
+  if (workspace.testGap && !runnerAnswersTestGap(workspace)) return { state: "tests-not-assessed", reason: testGapNote(workspace.directory, workspace.testGap) };
   if (workspace.candidateTests.length === 0 && !workspace.runnerConfig) return { state: "no-tests", reason: "No candidate tests were discovered for the production population" };
   return undefined;
 }
 
-// GitLab #3642: the reason, its tag and a falsifier that reads the plan's own count of the package's test files.
+// GitLab #3642: whether running the workspace can settle what the plan could not. Native Vitest discovery reads the
+// package's own settings file; a jest or mocha Stryker configuration over counted tests or a settings file also runs.
+// Stopping those would drop a mutation score the run can produce.
+function runnerAnswersTestGap(workspace: MutationWorkspace): boolean {
+  if (workspace.runner === "vitest") return workspace.runnerConfig !== undefined;
+  return workspace.selectedConfiguration !== undefined && (workspace.candidateTests.length > 0 || workspace.runnerConfig !== undefined);
+}
+
+// GitLab #3642: the reason, its tag and a falsifier that reads the plan's own test gap for the package.
 function testGapNote(directory: string, reason: string): string {
   const folder = commandFolder(directory);
-  const count = `const w=JSON.parse(require("fs").readFileSync(0,"utf8")).mutationWorkspacePlan.workspaces.filter((x)=>x.directory===process.env.PACKAGE);process.exit(w.length?(w.some((x)=>x.candidateTests.length)?0:1):127)`;
+  const count = `const w=JSON.parse(require("fs").readFileSync(0,"utf8")).mutationWorkspacePlan.workspaces.filter((x)=>x.directory===process.env.PACKAGE);process.exit(w.length?(w.some((x)=>x.testGap)?1:0):127)`;
   const falsifier = `out=$(pnpm --silent mutation-scan "$TARGET" --plan) || exit 127; printf %s "$out" | PACKAGE=${folder === undefined ? '"$PACKAGE"' : `'${folder}'`} node -e '${count}'`;
   const settings = folder === undefined ? ", PACKAGE set to the folder this row's location is in" : "";
-  return `Not assessed, not absent: ${reason}. No "no automated test suite" finding is raised and none of its tests were run. [MEASURED by the workspace plan's count of test files; falsifier, run in Harvey's folder with TARGET set to the scanned folder${settings}: ${falsifier}]`;
+  return `Not assessed, not absent: ${reason}. No "no automated test suite" finding is raised and none of its tests were run. [MEASURED by the workspace plan's read of the package's test files and settings; falsifier, run in Harvey's folder with TARGET set to the scanned folder${settings}: ${falsifier}]`;
 }
 
 function workspaceNoSuiteFinding(workspace: MutationWorkspace, reason: string): Finding {
@@ -384,6 +392,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
       writeFileSync(join(storage, "native-vitest-directories.json"), JSON.stringify(observedConfig, null, 2) + "\n");
       result.relatedTests = [...new Set(rows.flatMap(row => typeof row.file === "string" ? [posix(relative(copy, row.file))] : []))].sort();
       result.projects = [...new Set(rows.flatMap(row => typeof row.projectName === "string" ? [row.projectName] : []))].sort();
+      if ((rows.length === 0 || result.relatedTests.length === 0) && workspace.testGap) return stop("tests-not-assessed", testGapNote(workspace.directory, workspace.testGap));
       if (rows.length === 0 || result.relatedTests.length === 0) return stop(workspace.candidateTests.length === 0 ? "no-tests" : "discovery-failed", `Native runner found zero related tests for ${workspace.selectedSources.length} selected production files; ${workspace.candidateTests.length === 0 ? "no candidate test files exist for this configuration" : "this is incomplete discovery, not proof of a missing suite"}`);
       if (result.relatedTests.some(path => !inside(copy, resolve(copy, path)))) return stop("discovery-failed", "Related tests resolved outside the isolated repository");
       const baselineFile = join(reports, "baseline.json");

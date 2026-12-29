@@ -1001,8 +1001,9 @@ interface TestSelection {
 /** The names of files that can hold a runner's settings, for a caller that reads only those. */
 export const mayHoldTestSettings = (path: string): boolean => (!path.includes("/") && /(?:config|conf|rc|workspace|jasmine)[.\w-]*$/.test(path)) || path === "spec/support/jasmine.json";
 
-// Settings that take theirs from another local file, where Harvey does not follow them.
-const SETTINGS_ELSEWHERE = /(?:\brequire\s*\(|\bfrom|\bimport\s*\(?|\b(?:extends|preset)["']?\s*:)\s*["'](?:\.{1,2}\/|<rootDir>)/;
+// Settings that take theirs from another local file, where Harvey does not follow them. One whitespace run at a time:
+// two around an optional parenthesis took quadratic time on a long blank line in a scanned file.
+const SETTINGS_ELSEWHERE = /(?:\brequire\s*\(|\bfrom|\bimport(?:\s*\()?|\b(?:extends|preset)["']?\s*:)\s*["'](?:\.{1,2}\/|<rootDir>)/;
 
 /**
  * GitLab #3642: the same question for one package of a larger repository. Only settings that choose files, or take
@@ -1011,8 +1012,16 @@ const SETTINGS_ELSEWHERE = /(?:\brequire\s*\(|\bfrom|\bimport\s*\(?|\b(?:extends
 export function packageTestGapReason(pkg: PackageJsonForTestDetection | undefined, files: readonly { path: string; text?: string }[], testFiles: readonly { path: string; text: string }[], candidates: readonly { path: string; text: string }[]): string | undefined {
   const selection = testSelection(pkg, files);
   const manifestSettings = MANIFEST_RUNNER_KEYS.map((key) => JSON.stringify((pkg as Record<string, unknown> | undefined)?.[key]) ?? "");
-  const open = selection.choosesFiles || [...manifestSettings, ...files.map((file) => file.text ?? "")].some((text) => SETTINGS_ELSEWHERE.test(text));
+  // Only what a runner reads as its settings: an ordinary tsconfig or lint file extending a local one chooses no test.
+  const settingsTexts = files.filter((file) => isRunnerSettings(file.path, file.text)).map((file) => file.text ?? "");
+  const open = selection.choosesFiles || [...manifestSettings, ...settingsTexts].some((text) => SETTINGS_ELSEWHERE.test(text));
   return testSelectionGapReason(open ? selection : { namedBy: [], choosesFiles: false }, testFiles, candidates, "package");
+}
+
+// A file a test runner reads as its own settings; `path` is relative to the folder the runner is started in.
+function isRunnerSettings(path: string, text: string | undefined): boolean {
+  if (path === "spec/support/jasmine.json") return true;
+  return !path.includes("/") && (RUNNER_CONFIG_NAME.test(path) || (VITE_CONFIG_NAME.test(path) && (text === undefined || VITE_TEST_BLOCK.test(text))));
 }
 
 // `rootFiles` are the files of the scanned folder; `text` is undefined for one that could not be read.
@@ -1020,8 +1029,7 @@ export function testSelection(pkg: PackageJsonForTestDetection | undefined, root
   const namedBy: string[] = [];
   let choosesFiles = false;
   for (const { path, text } of rootFiles) {
-    const jasmine = path === "spec/support/jasmine.json";
-    if (!jasmine && (path.includes("/") || !(RUNNER_CONFIG_NAME.test(path) || (VITE_CONFIG_NAME.test(path) && (text === undefined || VITE_TEST_BLOCK.test(text)))))) continue;
+    if (!isRunnerSettings(path, text)) continue;
     namedBy.push(projectPath(path));
     choosesFiles ||= text === undefined || FILE_SELECTION_KEY.test(text);
   }
