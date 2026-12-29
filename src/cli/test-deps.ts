@@ -27,7 +27,7 @@ import "./sync-stdio.js";
 //
 // GitLab#3880: outside GitHub Actions a manifest is also judged against main's newest published one
 // (src/manifest-freshness.ts). `fetch` and `readers` refuse an older one, and `select` and `run` replace it
-// or are FULL. A copy on disk whose age cannot be read (no GitHub credential) is used and said to be unjudged;
+// or are FULL. A copy on disk whose age was not read (no GitHub credential) is used and said to be unjudged;
 // a fetched one in that state is refused. While main's newer runs failed without publishing, the last published
 // manifest is used and the output says main is red. Where the artifact download is refused, the copy the run
 // printed in its job log is read (src/manifest-log.ts). GitLab#3881: a credential holding whitespace or a
@@ -402,7 +402,7 @@ async function fetchFromGithub(source: GithubSource): Promise<Fetched | { reason
 
 /**
  * Download the published manifest to `manifestPath` and return the verified manifest. Returns the reason when nothing was
- * written. GitLab#3880: one older than main's newest published manifest, or whose age GitHub cannot give, is not used.
+ * written. GitLab#3880: one older than main's newest published manifest, or whose age GitHub did not give, is not used.
  * GitHub Actions takes the newest artifact of main's runs, so it is not asked again there. `judgeAge: false` is for a
  * caller that judges the age itself.
  */
@@ -645,7 +645,7 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   } else {
     const read = readManifestOrReason(manifestPath);
     // GitLab#3880: a copy GitHub shows to be older than main's newest published one selects nothing; one whose age
-    // cannot be read (no GitHub credential in this run) does, and the output says it was not judged.
+    // was not read (no GitHub credential in this run) does, and the output says it was not judged.
     const age = "reason" in read ? null : await manifestFreshness(process.env, read.manifest.commit);
     const outdated = age && "refusal" in age && !age.unjudged ? age.refusal : null;
     if ("reason" in read || outdated !== null) {
@@ -736,7 +736,7 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
  * same file. A path that leaves the repository, or that neither the manifest nor git knows (tracked
  * or untracked-and-unignored, file or directory), is exit 1: a misspelling must not read as a new
  * file with a short list. A genuinely new file is asked about once it exists in the tree. A manifest older than main's
- * newest published one is exit 1 (GitLab#3880: its list omits newer tests); one whose age cannot be read is answered
+ * newest published one is exit 1 (GitLab#3880: its list omits newer tests); one whose age was not read is answered
  * from, and stderr says so.
  */
 async function readers(root: string, manifestPath: string, arg: string): Promise<number> {
