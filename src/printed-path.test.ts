@@ -219,7 +219,7 @@ describe("the scan commands mask a name of either shape in their disclosure line
     expect(quality).toContain("knip did not complete");
     expectMasked(quick);
     expectMasked(quality);
-  }, 120_000);
+  });
 
   it("for compiler output folders that hold all the source", () => {
     const root = tree({
@@ -235,5 +235,5 @@ describe("the scan commands mask a name of either shape in their disclosure line
     expect(quality).toContain("read no eligible JavaScript/TypeScript product sources");
     expectMasked(quick);
     expectMasked(quality);
-  }, 120_000);
+  });
 });
