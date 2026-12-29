@@ -229,7 +229,7 @@ describe("fix-interactive CLI — a finding id holding line breaks and terminal 
       expect(emitted.out).toContain(`${SHOWN}.fix-prompt.md\n`);
       expect(emitted.out).toContain(`  --finding '${SHOWN}' --apply-diff <your-diff-file>`);
       expect(emitted.out).toContain("is not shown exactly as the findings file writes it");
-      expect(emitted.out).not.toMatch(/[\x1b\x9b]/);
+      for (const control of ["\x1b", "\x9b"]) expect(emitted.out).not.toContain(control);
 
       const absent = await emit(c, cfg, "NONE\nGREEN\x1b[2K");
       expect(absent.code).toBe(1);
@@ -238,7 +238,7 @@ describe("fix-interactive CLI — a finding id holding line breaks and terminal 
       const twice = await emit(c, hostile(c, 2), ID);
       expect(twice.code).toBe(1);
       expect(twice.out).toContain(`duplicate id "${SHOWN}"`);
-      expect(twice.out).not.toMatch(/[\x1b\x9b]/);
+      for (const control of ["\x1b", "\x9b"]) expect(twice.out).not.toContain(control);
     } finally {
       disposeCorpus(c);
     }

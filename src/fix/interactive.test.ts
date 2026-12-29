@@ -118,7 +118,7 @@ describe("interactive fix — a finding id holding what a terminal or a shell re
     expect(prompt).toContain("- **id**: SB-a rm -rf x \n");
     expect(argumentOf(prompt)).toBe("'SB-a rm -rf x '");
     expect(prompt).toContain("is not shown exactly as the findings file writes it");
-    expect(prompt).not.toMatch(/[\x1b\x9b]/);
+    for (const control of ["\x1b", "\x9b"]) expect(prompt).not.toContain(control);
   });
 
   it.each(["SB-DEFINER-AUTHZ-public.handle_new_user()", "SB-x-$(echo y);'z' `w` | v", "#1", "~root"])("quotes %s so a shell reads the id itself", (id) => {
