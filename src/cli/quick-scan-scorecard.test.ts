@@ -1,11 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { CoverageClass, Finding } from "../findings.js";
 import { buildHealthScorecard, type HealthDimension } from "../health-scorecard.js";
 import { buildQuickScanReport, selectScorecardM5Rows } from "../quick-scan.js";
+import { contentIdentity } from "../../report-template/dispositions.mjs";
 import { egressSentences, egressSnapshot } from "../scan/egress.js";
+import { scanSecrets } from "../scan/secrets.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
 import { render, renderScorecard } from "./quick-scan.js";
@@ -373,5 +375,70 @@ describe("quick-scan free report: what it counts and says it sent out", () => {
     expect(text).toContain("The scan ran on this machine and your source files were not uploaded. What this run sent out (requests that failed are counted too):");
     expect(dataSent).toHaveLength(3);
     for (const sentence of dataSent) expect(text).toContain(sentence);
+  });
+});
+
+// GitLab#3470: a second tool's row for a credential the report lists as found, not tested was not left out of it.
+describe("a gitleaks row for a credential the report already lists", () => {
+  // Built at run time so no credential-shaped literal is committed.
+  const shared = ["sk", "live", "x".repeat(24)].join("_");
+  const sentence = "lower-confidence signal";
+  type At = [file: string, line: number, value?: string];
+
+  // The two scanners are stand-ins on PATH, so the rows are matched and marked by the real secret scan.
+  const scan = (trufflehog: At[], gitleaks: At[], bundle = false): Finding[] => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-repeat-"));
+    const path = process.env.PATH;
+    try {
+      const bin = join(root, "bin");
+      const target = join(root, "target");
+      const built = join(root, "built");
+      for (const dir of [bin, target, built]) mkdirSync(dir);
+      const stub = (name: string, body: string): void => writeFileSync(join(bin, name), `#!${process.execPath}\nconst argv = process.argv.slice(2);\nconst wanted = ${JSON.stringify(bundle ? built : target)};\n${body}`, { mode: 0o755 });
+      stub("trufflehog", `if (argv.includes("filesystem") && argv.at(-1) === wanted) for (const [file, line, value] of ${JSON.stringify(trufflehog)}) console.log(JSON.stringify({ DetectorName: "Stripe", Raw: value ?? undefined, SourceMetadata: { Data: { Filesystem: { file: wanted + "/" + file, line } } } }));`);
+      stub("gitleaks", `const after = (flag) => argv[argv.indexOf(flag) + 1];\nconst hits = after("-s") === wanted ? ${JSON.stringify(gitleaks)} : [];\nrequire("node:fs").writeFileSync(after("--report-path"), JSON.stringify(hits.map(([file, line, value], n) => ({ RuleID: "generic-api-key-" + n, File: wanted + "/" + file, StartLine: line, Secret: value ?? undefined }))));`);
+      process.env.PATH = `${bin}${delimiter}${path}`;
+      return scanSecrets(target, target, bundle ? built : undefined);
+    } finally {
+      process.env.PATH = path;
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const gitleaksRows = (rows: Finding[]): Finding[] => rows.filter((f) => /^SEC-GL-(source|bundle)-/.test(f.id));
+
+  it.each([["a key-prefixed match", shared], ["an unconfirmed match, itself review tier", "plain-value"]])("is not counted as left out: %s", (_name, value) => {
+    const rows = scan([["pay.ts", 1, value]], [["pay.ts", 1, value]]);
+    const [row] = gitleaksRows(rows);
+    expect([row?.precisionTier, row?.repeatsListedRow]).toEqual(["review", true]);
+    // The mark is about this run's other scanner, so it must not rekey the row against an earlier audit.
+    expect(contentIdentity(row!)).toBe(contentIdentity({ ...row!, repeatsListedRow: undefined }));
+    for (const order of [rows, [...rows].reverse()]) {
+      const report = buildQuickScanReport(order);
+      expect(report.reviewTierExcluded).toBe(0);
+      const text = render(report);
+      expect(text).toContain("Credential found, not tested: Stripe");
+      expect(text).not.toContain(sentence);
+    }
+    expect(JSON.stringify(rows)).not.toContain(value); // the mark is a boolean, never the value
+  });
+
+  it("counts a different value on the same line", () => {
+    const report = buildQuickScanReport(scan([["pay.ts", 1, shared]], [["pay.ts", 1, "another-value"]]));
+    expect(report.reviewTierExcluded).toBe(1);
+    expect(render(report)).toContain("(1 lower-confidence signal was found");
+  });
+
+  it("counts the same value on another line or in another file", () => {
+    expect(buildQuickScanReport(scan([["pay.ts", 1, shared]], [["pay.ts", 2, shared], ["other.ts", 1, shared]])).reviewTierExcluded).toBe(2);
+  });
+
+  it("on a one-line built file, leaves out only the gitleaks match of the listed value", () => {
+    const rows = scan([["app.js", 1, shared]], [["app.js", 1, shared], ["app.js", 1, "value-a"], ["app.js", 1, "value-b"], ["app.js", 1, "value-c"]], true);
+    expect(gitleaksRows(rows)).toHaveLength(4);
+    expect(buildQuickScanReport(rows).reviewTierExcluded).toBe(3);
+  });
+
+  it.each([["TruffleHog", undefined, shared], ["gitleaks", shared, undefined], ["either tool", undefined, undefined]])("counts the row when %s gave no value to compare", (_tool, left, right) => {
+    expect(buildQuickScanReport(scan([["pay.ts", 1, left]], [["pay.ts", 1, right]])).reviewTierExcluded).toBe(1);
   });
 });
