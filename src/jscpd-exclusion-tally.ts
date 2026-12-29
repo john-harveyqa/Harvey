@@ -3,12 +3,16 @@
 import { matchesGlob, type JscpdGlobMatch } from "./quality-scan.js";
 import type { SourceExclusion } from "./source-inventory.js";
 
-/** `path` and `match` are the exclusion `glob` was written from; a glob without them is tested against every file. */
+/**
+ * `path` and `match` are the exclusion `glob` was written from, both undefined for a glob written from none, which is then
+ * tested against every file. The keys are required so that a caller that leaves them out fails the typecheck: without
+ * them the rows stay right and every file is tested against every glob (GitLab#3935).
+ */
 export interface TallyGlob {
   glob: string;
   reason?: string;
-  path?: string;
-  match?: SourceExclusion["match"];
+  path: string | undefined;
+  match: SourceExclusion["match"] | undefined;
 }
 
 /** A file counts under the first glob, in the order given, that matches it; a repeated glob keeps its first reason. */

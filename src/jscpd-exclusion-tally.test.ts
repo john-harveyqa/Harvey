@@ -4,7 +4,7 @@ import { jscpdExclusionTally, type TallyGlob } from "./jscpd-exclusion-tally.js"
 import { JSCPD_DISCLOSED_GLOBS, JSCPD_GENERATED_GLOB_REASONS, jscpdIgnoreScopeFinding, matchesGlob, type JscpdGlobMatch } from "./quality-scan.js";
 import { sourceExclusionGlob, type SourceExclusion } from "./source-inventory.js";
 
-const generated: TallyGlob[] = JSCPD_DISCLOSED_GLOBS.map((glob) => ({ glob, reason: JSCPD_GENERATED_GLOB_REASONS[glob] }));
+const generated: TallyGlob[] = JSCPD_DISCLOSED_GLOBS.map((glob) => ({ glob, reason: JSCPD_GENERATED_GLOB_REASONS[glob], path: undefined, match: undefined }));
 const configured = (entries: readonly SourceExclusion[]): TallyGlob[] => entries.map((entry) => ({ glob: sourceExclusionGlob(entry), ...entry }));
 const exclusion = (path: string, match: SourceExclusion["match"], reason = `${match} ${path}`): SourceExclusion => ({ path, match, reason });
 
@@ -63,6 +63,15 @@ describe("jscpdExclusionTally (GitLab#3905)", () => {
       for (const [index, row] of rows.entries()) if (row.count > 0) matched.add(globs[index]?.match ?? "no path");
     }
     expect([...matched].sort()).toEqual(["anchored", "any-depth", "exact", "no path"]);
+  });
+
+  it("takes no row that leaves out path or match, so a caller cannot lose the keyed lookup unseen (GitLab#3935)", () => {
+    // @ts-expect-error -- `path` is required: the typecheck fails on this line if it becomes optional.
+    const noPath: TallyGlob = { glob: "a/**", match: "anchored" };
+    // @ts-expect-error -- `match` is required: the typecheck fails on this line if it becomes optional.
+    const noMatch: TallyGlob = { glob: "b/**", path: "b" };
+    // A row missing one anyway is still counted, by testing every file against it.
+    expect(tally([noPath, noMatch], ["a/x.ts", "b/y.ts"]).map(({ count }) => count)).toEqual([1, 1]);
   });
 
   it("tests a file under a very deep configured path without indexing the folders above it", () => {
