@@ -808,9 +808,23 @@ function extendsRuleMatch(raw: string, g: { rule: string; match: string }): bool
 const JDBC_PREFIX_RE = /\bjdbc:(?=[a-z0-9+]+:\/\/)/gi;
 const URL_USERINFO_RE = /:\/\/([^\s/?#"'`:]*):([^\s/?#"'`]*)@/g;
 
-function sameSpelling(text: string): string {
+// The blanks next to a line break, each looked at once: a `[ \t]*\n` pattern reads the rest of a run of blanks again from
+// every blank in it, and a match is as long as the scanned file makes it (security review 439-S1-1).
+function trimLineBreakBlanks(text: string): string {
+  const lines = text.split("\n");
+  const blank = (line: string, at: number): boolean => line[at] === " " || line[at] === "\t";
+  return lines.map((line, i) => {
+    let start = 0;
+    let end = line.length;
+    if (i > 0) while (start < end && blank(line, start)) start++;
+    if (i < lines.length - 1) while (end > start && blank(line, end - 1)) end--;
+    return line.slice(start, end);
+  }).join("\n");
+}
+
+export function sameSpelling(text: string): string {
   let spelled = text.replace(JDBC_PREFIX_RE, "");
-  if (spelled.includes("PRIVATE KEY")) spelled = spelled.replace(/\\r|\r/g, "").replace(/\\n/g, "\n").replace(/[ \t]*\n[ \t]*/g, "\n");
+  if (spelled.includes("PRIVATE KEY")) spelled = trimLineBreakBlanks(spelled.replace(/\\r|\r/g, "").replace(/\\n/g, "\n"));
   return spelled.replace(URL_USERINFO_RE, (written, user: string, password: string) => {
     try {
       return `://${encodeURIComponent(decodeURIComponent(user))}:${encodeURIComponent(decodeURIComponent(password))}@`;
@@ -962,7 +976,8 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
       const evidence = `gitleaks rule "${r.RuleID}" matched: ${gitleaksEvidenceMatch(r)}.${untestedNote}`;
       // GitLab#3470: the same value on the same line as a listed untested row. With no value to compare, the row stands alone.
       const value = r.Secret || r.Match;
-      const repeats = !!value && listed?.has(listedValueKey(r.File, r.StartLine, value)) === true;
+      // With nothing listed no key is built, so an ordinary scan does not respell every match.
+      const repeats = !!value && !!listed?.size && listed.has(listedValueKey(r.File, r.StartLine, value));
       const finding = mechanicalFinding({
         id: `SEC-GL-${scope}-${i + 1}`,
         title: `${r.Description ?? r.RuleID} (${r.RuleID})`,
