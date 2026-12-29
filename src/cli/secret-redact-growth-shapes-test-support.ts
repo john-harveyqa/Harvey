@@ -21,5 +21,13 @@ export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   // GitLab #2100: dotted keys that are each other's values: one the rule declines (a path after `pwd`), one it hides.
   ["dotted pwd keys that are each other's paths", (n) => fillTo("a.pwd=/", n)],
   ["dotted passwd keys before quotes of every depth, each followed by a comma", (n) => fillTo("a.passwd=\", a.passwd=\\\", a.passwd=\\\\\", a.passwd=', ", n)],
+  // GitLab #3849: SQL comparisons with their lists and casts, values written on the left, nested keyed calls, rows of a keys
+  // table, dollar quotes that never close, and references with the look-back that judges them.
+  ["credential comparisons with casts and open lists", (n) => fillTo("token::text in ('a', ", n)],
+  ["values compared with a credential on their right", (n) => fillTo("'x'=token::text", n)],
+  ["nested keyed calls that never close", (n) => fillTo("hmac(crypt('a',", n)],
+  ["rows of a keys table", (n) => "insert into keys values " + fillTo("('a', b(c)), ", n)],
+  ["declarations with a dollar quote that never closes", (n) => fillTo("v_token text := $a$\n", n)],
+  ["comparisons with a column, bracket after bracket", (n) => fillTo("(from t where token = t.x) (token = ab123456))) token = ab123456) ", n)],
   ["dotted passwd keys and open quotes", (n) => fillTo("a.passwd: \"b.passwd=${ c\\\n", n)],
 ];
