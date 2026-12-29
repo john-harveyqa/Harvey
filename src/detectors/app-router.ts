@@ -1206,8 +1206,6 @@ interface CheckSite {
   verifiers?: readonly ts.CallExpression[];
   // GitLab #2355: for a session read chained through `.then(…)`, the read itself. `call` is the `then` call.
   chainOf?: CheckSite;
-  // GitLab #3833: for a check handed by name to a promise step (`load().then(requireUser)`), that name. `call` is the step.
-  ref?: ts.Expression;
 }
 
 // GitLab #2355: the site at its verifier, when every call that verifies its token comes after `e`; the site
@@ -1750,7 +1748,8 @@ function alwaysStops(s: ts.Statement, dc: DeniesCall): boolean {
   if (ts.isBlock(s)) return s.statements.some((st) => alwaysStops(st, dc));
   if (ts.isThrowStatement(s)) return true;
   if (ts.isReturnStatement(s)) return dc.throwsOnly !== true || (s.expression !== undefined && stopsExpr(s.expression, dc));
-  if (ts.isExpressionStatement(s)) return stopsExpr(s.expression, dc);
+  // What a `void` drops rejects nothing.
+  if (ts.isExpressionStatement(s)) return !(dc.throwsOnly === true && ts.isVoidExpression(s.expression)) && stopsExpr(s.expression, dc);
   if (ts.isIfStatement(s)) return s.elseStatement !== undefined && alwaysStops(s.thenStatement, dc) && alwaysStops(s.elseStatement, dc);
   if (ts.isTryStatement(s)) return (s.finallyBlock !== undefined && alwaysStops(s.finallyBlock, dc)) || (alwaysStops(s.tryBlock, dc) && (s.catchClause === undefined || alwaysStops(s.catchClause.block, dc)));
   return false;
@@ -1996,7 +1995,9 @@ function writeSites(fn: ts.Node, everywhere = false): ts.CallExpression[] {
 // function first (`const f = save`), a name the action declares itself, a function handed to a call whose own
 // name holds a word of AUTH_PATTERN (`requireUser(save)`), all GitLab #3825; and a write behind a direct call
 // (`await save(x)`), GitLab #2288.
-interface PassedWrite { fn: ts.Node; name: string; inner: ts.CallExpression; arg: ts.Expression }
+// `rejected` (GitLab #3833): of the functions handed to the call, one that runs when the promise rejects.
+interface PassedHanded { fn: ts.Node; name: string; inner: ts.CallExpression; arg: ts.Expression }
+interface PassedWrite extends PassedHanded { rejected?: PassedHanded }
 // The receiving calls that are a write their action reaches, set by passedOpenWrites before they are judged.
 const PASSED_OPEN = new WeakMap<ts.CallExpression, PassedWrite>();
 // Which writes writeSites gives: an action's own, or (while judgeWrites judges the passed calls) only the marked calls.
@@ -2111,12 +2112,12 @@ function passedOpenWrites(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile
   for (const { call } of candidates) {
     if (decided.has(call)) continue;
     decided.add(call);
-    // GitLab #3833: of several, one that runs when the promise rejects comes first, since a check before it proves nothing.
     const open = candidates.filter((c) => c.call === call && innerOf(verdicts.get(c.fn)) !== undefined);
-    const first = open.find((c) => rejectionStep(c.arg) !== undefined) ?? open[0];
-    if (first === undefined) PASSED_OPEN.delete(call);
+    const handed = (c: PassedCandidate): PassedHanded => ({ fn: c.fn, name: c.name, inner: innerOf(verdicts.get(c.fn))!, arg: c.arg });
+    const rejected = open.find((c) => rejectionStep(c.arg) !== undefined);
+    if (open[0] === undefined) PASSED_OPEN.delete(call);
     else {
-      PASSED_OPEN.set(call, { fn: first.fn, name: first.name, inner: innerOf(verdicts.get(first.fn))!, arg: first.arg });
+      PASSED_OPEN.set(call, { ...handed(open[0]), rejected: rejected && handed(rejected) });
       out.push(call);
     }
   }
@@ -2138,8 +2139,9 @@ function firstWrite(sf: ts.SourceFile, fn: ts.Node, judged: WriteJudgement): ts.
 // The sentence that names a write the action reaches through a function it passes by name. 419-R1-4: it says what
 // was found, that no caller check in the function runs before the write on every path, not that there is none.
 function passedWriteClause(sf: ts.SourceFile, action: string, call: ts.CallExpression | undefined, refused: boolean): string {
-  const passed = call && PASSED_OPEN.get(call);
-  if (!call || !passed) return "";
+  const open = call && PASSED_OPEN.get(call);
+  if (!call || !open) return "";
+  const passed = (refused ? open.rejected : undefined) ?? open;
   const line = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
   const verb = ts.isPropertyAccessExpression(passed.inner.expression) ? passed.inner.expression.name.text : calleeName(passed.inner);
   return ` The write (\`${verb}\`, line ${line(passed.inner)}) is reached through \`${passed.name}\`, which \`${action}\` hands by name to the call at line ${line(call)}. No caller check was found to run before that write on every path, in \`${passed.name}\`${refused ? "" : " or before that call"}. (GitLab #3685.)`;
@@ -2186,9 +2188,9 @@ function writeSiteOf(w: ts.CallExpression, fn: ts.Node): WriteSite | undefined {
   const p = u.parent;
   if (!runsNow && ts.isVariableDeclaration(p) && p.initializer === u && ts.isIdentifier(p.name)) {
     const first = bindingReads(p, fn).filter((r) => r.pos > p.end)[0];
-    return first ? { call: w, verb, top, at: first, via: passed?.arg } : undefined;
+    return first ? { call: w, verb, top, at: first, via: (passed?.rejected ?? passed)?.arg } : undefined;
   }
-  return { call: w, verb, top, at: top, via: passed?.arg };
+  return { call: w, verb, top, at: top, via: (passed?.rejected ?? passed)?.arg };
 }
 
 // `call` is the callee of `g`, or the receiver its callee is read from (`requireUser().then(cb)`).
@@ -2220,8 +2222,8 @@ function rejectionStepsOf(ws: WriteSite, fn: ts.Node): PromiseStep[] {
 
 // Whether the promise `x` settles by the check `call`: `x` is that call, a promise step on such a promise or with the
 // check in a function it is handed, a function called at once that makes the check, or a `Promise.all`/`Promise.race`
-// over one. A check awaited on the way (`load(await requireUser())`) is none of these: it throws before there is a
-// promise to handle.
+// over one. A `Promise.allSettled` over one settles by it too, though only a `finally` then runs (rejects). A check
+// awaited on the way (`load(await requireUser())`) is none of these: it throws before there is a promise to handle.
 function settlesBy(x: ts.Node, call: ts.Node): boolean {
   for (let e = x; encloses(e, call); ) {
     if (e === call) return true;
@@ -2232,7 +2234,7 @@ function settlesBy(x: ts.Node, call: ts.Node): boolean {
       if (e.arguments.some((a) => encloses(a, call))) return true;
       e = e.expression.expression;
     } else {
-      const list = /^Promise\.(all|race)$/.test(e.expression.getText()) ? e.arguments[0] : undefined;
+      const list = /^Promise\.(all|race|allSettled)$/.test(e.expression.getText()) ? e.arguments[0] : undefined;
       const held = list && ts.isArrayLiteralExpression(list) ? list.elements.find((el) => encloses(el, call)) : undefined;
       if (held === undefined) return false;
       e = held;
@@ -2253,13 +2255,15 @@ function rejects(n: ts.Node, x: ts.Node, fn: ts.Node, dc: DeniesCall, promise: b
       promise ||= isAsync(p) || use.parent.expression !== use;
       p = use.parent;
     } else if (ts.isAwaitExpression(p)) promise = false;
-    else if (!promise) {
-      if (ts.isTryStatement(p) && c === p.tryBlock && p.catchClause && !alwaysStops(p.catchClause.block, throwingOnly(dc))) return false;
-    } else if (ts.isExpressionStatement(p) || ts.isVoidExpression(p)) return false;
+    // A promise step, `allSettled` or `void` says this is a promise, whatever the check is taken to return.
+    else if (ts.isVoidExpression(p) || (ts.isCallExpression(p) && p.expression.getText() === "Promise.allSettled")) return false;
     else if (ts.isPropertyAccessExpression(p) && isPromiseStep(p.parent)) {
       const step = p.name.text;
       if (step !== "finally" && caughtBy(p.parent.arguments[step === "catch" ? 0 : 1])) return false;
-    } else if (ts.isCallExpression(p) && p.expression.getText() === "Promise.allSettled") return false;
+      promise = true;
+    } else if (!promise) {
+      if (ts.isTryStatement(p) && c === p.tryBlock && p.catchClause && !alwaysStops(p.catchClause.block, throwingOnly(dc))) return false;
+    } else if (ts.isExpressionStatement(p)) return false;
     else if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) {
       if (seen.has(p)) return false;
       seen.add(p);
@@ -2330,32 +2334,44 @@ function throwsIn(f: ts.Node, dc: DeniesCall): ts.Node[] {
 const runsOnRefusal = (ws: WriteSite, c: CheckSite, fn: ts.Node, dc: DeniesCall): boolean =>
   rejectionStepsOf(ws, fn).some((step) => step === c.call || (settlesBy(step.expression.expression, c.call) && (step.expression.name.text === "finally" || refusalRejects(c, step.expression.expression, fn, dc))));
 
+// Whether an `await` before `at` rejects when the check `c` refuses: a sync check stops where it stands.
+const awaitedBefore = (c: CheckSite, at: ts.Node, fn: ts.Node, dc: DeniesCall): boolean => {
+  if (!c.async) return runsBefore(c.call, at, fn);
+  for (let n: ts.Node = c.call; n !== fn; n = n.parent) {
+    if (ts.isAwaitExpression(n) && settlesBy(n.expression, c.call) && rejects(c.call, n.expression, fn, dc, true) && runsBefore(n, at, fn)) return true;
+  }
+  return false;
+};
+
 // Whether the check `c` has already stopped every caller the check `r` refuses: `r` asks only whether the caller is
 // signed in (`requireUser()`, a session read; not `assertPermission(…)`), and a denial on the value of `c` runs before
-// it, or `c` itself does, not caught by a `catch` chained on it.
+// it, or `c` itself is awaited before it.
 const SIGNED_IN_CHECK = /^(require(Auth|User|Session)|checkAuth|verifySession)$/i;
 const stopsBefore = (c: CheckSite, r: CheckSite, fn: ts.Node, dc: DeniesCall): boolean =>
   (r.reads || SIGNED_IN_CHECK.test(r.name)) &&
-  ((!c.reads && settledExpr(c.call) === skipParensUp(c.call) && runsBefore(c.call, r.call, fn)) || decisionPoints(c.reads ? c : valueLeft(c), fn, dc, false).some((d) => runsBefore(d, r.call, fn)));
+  ((!c.reads && awaitedBefore(c, r.call, fn, dc)) || decisionPoints(c.reads ? c : valueLeft(c), fn, dc, false).some((d) => runsBefore(d, r.call, fn)));
 
 // Whether the check `c` proves nothing for `ws` beside the checks `refusing`: one of them rejects the same promise a
 // handler around `ws` is chained on, and `c` does not stop the caller before it (its own refusal is caught, or is a
-// `return` in one step of the chain).
-const outranked = (c: CheckSite, refusing: readonly CheckSite[], ws: WriteSite, fn: ts.Node, dc: DeniesCall): boolean =>
-  refusing.some((r) => r.call !== c.call && rejectionStepsOf(ws, fn).some((step) => [r, c].every((x) => settlesBy(step.expression.expression, x.call))) && !stopsBefore(c, r, fn, dc));
+// `return` in one step of the chain). A read chained through `then` is placed at the read itself, so a check handed by
+// name to a step on it (`auth().then(requireUser)`) is another site.
+const outranked = (c: CheckSite, refusing: readonly CheckSite[], ws: WriteSite, fn: ts.Node, dc: DeniesCall): boolean => {
+  const made = c.chainOf?.call ?? c.call;
+  return refusing.some((r) => r.call !== made && rejectionStepsOf(ws, fn).some((step) => [r.call, made].every((x) => settlesBy(step.expression.expression, x))) && !stopsBefore(c, r, fn, dc));
+};
 
-// The checks handed by name to a promise step (`load().then(requireUser)`) that run the write `ws` by refusing.
-function refusingByName(ws: WriteSite, fn: ts.Node, dc: DeniesCall): CheckSite[] {
+// The checks handed by name to a promise step (`load().then(requireUser)`) under `roots`. `call` is the step.
+function checksByName(roots: readonly ts.Node[], dc: DeniesCall): CheckSite[] {
   const out: CheckSite[] = [];
   const visit = (n: ts.Node) => {
     const arg = isPromiseStep(n) && n.expression.name.text !== "catch" && n.arguments[0] ? stripParens(n.arguments[0]) : undefined;
     if (arg && (ts.isIdentifier(arg) || ts.isPropertyAccessExpression(arg)) && DENYING_AUTH_CALL.test(arg.getText()) && (dc.pattern ?? AUTH_PATTERN).test(`${arg.getText()}()`)) {
-      out.push({ call: n as ts.CallExpression, name: ts.isIdentifier(arg) ? arg.text : arg.name.text, reads: false, async: true, envelope: [], session: false, ref: arg });
+      out.push({ call: n as ts.CallExpression, name: ts.isIdentifier(arg) ? arg.text : arg.name.text, reads: false, async: true, envelope: [], session: false });
     }
     ts.forEachChild(n, visit);
   };
-  for (const step of rejectionStepsOf(ws, fn)) visit(step.expression.expression);
-  return out.filter((c) => runsOnRefusal(ws, c, fn, dc));
+  roots.forEach(visit);
+  return out;
 }
 
 // Whether the check `c` decides while the promise a rejection handler around `ws` is chained on is being made
@@ -2365,7 +2381,7 @@ const decidesBeforePromise = (ws: WriteSite, c: CheckSite, fn: ts.Node): boolean
 
 // Whether something chained on the read `c` can stop the caller, the function that holds the write aside.
 const chainMayDeny = (c: CheckSite, ws: WriteSite, dc: DeniesCall): boolean =>
-  chainSteps(c).some(({ fn }) => isFunctionValue(fn) && !encloses(fn, ws.at) && (dc.bareStops === false ? canThrow(fn) : canDeny(fn)));
+  chainSteps(c).some(({ fn }) => isFunctionValue(fn) && !encloses(fn, ws.at) && rejectionStep(fn) === undefined && (dc.bareStops === false ? canThrow(fn) : canDeny(fn)));
 
 // Whether `a`, inside `arm`, runs whenever `arm` runs: nothing between them is conditional.
 function unconditionalIn(a: ts.Node, arm: ts.Node): boolean {
@@ -2395,8 +2411,6 @@ const writeInside = (ws: WriteSite) => (d: ts.Node) => encloses(ws.top, d) && un
 // => write)`); handed to a read, the callback's parameter is the read's value and a denial on it counts
 // as on any other (`auth().then((s) => { if (!s) throw …; write })`).
 function guardsWrite(c: CheckSite, ws: WriteSite, fn: ts.Node, dc: DeniesCall): boolean {
-  if (runsOnRefusal(ws, c, fn, dc)) return false;
-  if (!c.reads && !isPromiseStep(c.call) && decidesBeforePromise(ws, c, fn)) return true;
   const inside = writeInside(ws);
   if (checkGuards(c, ws.at, fn, dc, inside)) return true;
   // 369-R2-1: a read used in a way this pass does not classify keeps main's answer: placed at its call.
@@ -2917,12 +2931,10 @@ function commonFunction(a: ts.Node, b: ts.Node, fn: ts.Node): ts.Node {
   return f;
 }
 
-// Whether `n` may run before the write acts. A callback chained on the write runs after it, and so does one handed to
-// a promise step further along the chain the write's own callback stands in. The other argument of the `then` that
-// holds the write runs instead of it.
+// Whether `n` may run before the write acts. A callback chained on the write runs after it.
 const mayPrecede = (n: ts.Node, ws: WriteSite, fn: ts.Node): boolean =>
   runsAt(n, commonFunction(n, ws.at, fn)).some(({ at, deferred }) => {
-    if (deferred || (at !== n && ts.isCallExpression(at) && (calleeReaches(at, ws.call) || calleeReaches(at, ws.at) || (isPromiseStep(at) && encloses(at, ws.at))))) return false;
+    if (deferred || (at !== n && ts.isCallExpression(at) && (calleeReaches(at, ws.call) || calleeReaches(at, ws.at)))) return false;
     return at.getStart() < ws.at.getStart() || encloses(ws.top, at);
   });
 
@@ -3037,7 +3049,7 @@ function judgeWrite(w: ts.CallExpression, fn: ts.Node, found: CheckSite[], dc: D
       local = enclosingFunction(local, fn);
     }
     // A function handed by name to a call that is itself a check that can deny runs only after it (`guard(save)`).
-    if (passedOnly && found.some((c) => c.call === ws.call && !c.reads && !runsOnRefusal(ws, c, fn, dc))) return "guarded";
+    if (passedOnly && found.some((c) => c.call === ws.call && !c.reads) && !refusingCheck(ws, fn, found.filter((c) => c.call !== ws.at), dc)) return "guarded";
     const usable = found.filter((c) => c.call !== ws.at && !seenIn(c, seen));
     if (local === undefined) return judgeWriteIn(ws, fn, usable, dc, fn, found);
     if (seen.has(local)) return undefined;
@@ -3058,28 +3070,51 @@ function judgeWrite(w: ts.CallExpression, fn: ts.Node, found: CheckSite[], dc: D
   return ws && judge(ws, new Set());
 }
 
-function judgeWriteIn(ws: WriteSite, fn: ts.Node, found: CheckSite[], dc: DeniesCall, action: ts.Node, all: CheckSite[]): WriteOutcome {
-  // A check inside a function the action only defines runs where that function is called; gateSites
-  // places it there (`await ensure()`), so its body's own call has no position of its own.
-  const defined = (c: CheckSite) => {
-    for (let f = enclosingFunction(c.call, fn); f; f = enclosingFunction(f, fn)) if (localName(f) !== undefined && !encloses(f, ws.at)) return true;
-    return false;
-  };
-  const placedChecks = found.filter((c) => !defined(c)).map((c) => decidedAt(c, ws.at, fn));
-  // A check that runs this write by refusing is out of the question of order: it is named only when no other may guard.
-  const refusing = placedChecks.filter((c) => runsOnRefusal(ws, c, fn, dc) && (actsAsCheck(c, fn, dc) || chainMayDeny(c, ws, dc)));
-  const byName = refusingByName(ws, fn, dc);
+// A check inside a function the action only defines runs where that function is called; gateSites places it
+// there (`await ensure()`), so its body's own call has no position of its own.
+const definedApart = (c: CheckSite, ws: WriteSite, fn: ts.Node): boolean => {
+  for (let f = enclosingFunction(c.call, fn); f; f = enclosingFunction(f, fn)) if (localName(f) !== undefined && !encloses(f, ws.at)) return true;
+  return false;
+};
+
+// GitLab #3833: the check whose refusal runs the write `ws`, when no check stops that caller first. Only this gives
+// the "refused" verdict; with none, the write is judged by judgeWriteIn's other questions alone, which know nothing
+// of rejection handlers, so this can add a row or rename one and never takes one away.
+function refusingCheck(ws: WriteSite, fn: ts.Node, found: readonly CheckSite[], dc: DeniesCall): CheckSite | undefined {
+  if (rejectionStepsOf(ws, fn).length === 0) return undefined;
+  const placed = found.filter((c) => !definedApart(c, ws, fn)).map((c) => decidedAt(c, ws.at, fn));
   // A step or a function called at once is taken for a check by the names inside it, where the check itself is another site.
   const own = (c: CheckSite) => (isPromiseStep(c.call) ? c.chainOf !== undefined && !encloses(c.call, ws.at) : !isFunctionValue(stripParens(c.call.expression)));
-  const named = [...refusing.filter(own), ...byName];
-  // A `finally` still runs for the caller the earlier check stopped.
-  const redundant = (r: CheckSite) => !rejectionStepsOf(ws, fn).some((step) => step.expression.name.text === "finally") && placedChecks.some((c) => c.call !== r.call && !runsOnRefusal(ws, c, fn, dc) && stopsBefore(c, r, fn, dc));
+  const byName = checksByName(rejectionStepsOf(ws, fn).map((step) => step.expression.expression), dc).filter((c) => runsOnRefusal(ws, c, fn, dc));
+  const named = [...placed.filter((c) => own(c) && runsOnRefusal(ws, c, fn, dc) && (actsAsCheck(c, fn, dc) || chainMayDeny(c, ws, dc))), ...byName];
+  // A `finally` still runs for a caller that a check in its own chain stopped. A check handed by name to a step runs
+  // only once what the step is chained on has passed, so a refusal that reaches the step as a rejection stops first.
+  const passedFirst = (c: CheckSite, r: CheckSite) => {
+    if (c.reads || isPromiseStep(c.call) || !byName.includes(r) || !SIGNED_IN_CHECK.test(r.name) || !isPromiseStep(r.call)) return false;
+    const before = r.call.expression.expression;
+    return settlesBy(before, c.call) && rejects(c.call, before, fn, dc, true);
+  };
+  const earlier = [...placed, ...checksByName([fn], dc)];
+  const inFinallyChain = (c: CheckSite) => rejectionStepsOf(ws, fn).some((step) => step.expression.name.text === "finally" && encloses(step.expression, c.call));
+  const redundant = (r: CheckSite) => earlier.some((c) => c.call !== r.call && !inFinallyChain(c) && (passedFirst(c, r) || (!runsOnRefusal(ws, c, fn, dc) && stopsBefore(c, r, fn, dc))));
   const refused = named.find((c) => !redundant(c));
-  if (named.length > 0 && !refused) return "guarded";
+  if (refused === undefined) return undefined;
+  const others = [...placed, ...checkShapedCalls(fn, dc).filter((c) => c.call !== ws.at)].filter((c) => !runsOnRefusal(ws, c, fn, dc) && !outranked(c, named, ws, fn, dc));
+  const guards = (c: CheckSite) => (!c.reads && !isPromiseStep(c.call) && decidesBeforePromise(ws, c, fn)) || guardsWrite(c, ws, fn, dc);
+  return others.some(guards) || armsGuard(others, ws.at, fn, dc) ? undefined : refused;
+}
+
+function judgeWriteIn(ws: WriteSite, fn: ts.Node, found: CheckSite[], dc: DeniesCall, action: ts.Node, all: CheckSite[]): WriteOutcome {
+  const refused = refusingCheck(ws, fn, found, dc);
+  if (refused) {
+    const inner = passedOnly ? PASSED_OPEN.get(ws.call)?.rejected?.inner : undefined;
+    const verb = inner === undefined ? ws.verb : ts.isPropertyAccessExpression(inner.expression) ? inner.expression.name.text : calleeName(inner);
+    return { write: { ...ws, verb }, reason: "refused", check: refused };
+  }
+  const checks = found.filter((c) => !definedApart(c, ws, fn)).map((c) => decidedAt(c, ws.at, fn));
   const shaped = checkShapedCalls(fn, dc).filter((c) => c.call !== ws.at);
-  const guards = [...placedChecks, ...shaped].filter((c) => !outranked(c, named, ws, fn, dc));
+  const guards = [...checks, ...shaped];
   if (guards.some((c) => guardsWrite(c, ws, fn, dc)) || armsGuard(guards, ws.at, fn, dc)) return "guarded";
-  const checks = placedChecks.filter((c) => !refusing.includes(c) && guards.includes(c));
   const nested = (c: CheckSite) => ((f) => f !== undefined && !encloses(f, ws.at))(enclosingFunction(c.call, fn));
   const after = (c: CheckSite) => !mayPrecede(c.call, ws, fn) || (encloses(c.call, ws.call) && !functionBetween(ws.call, c.call));
   const late = () => checks.find((c) => ((c.call.getStart() >= ws.at.getEnd() && !nested(c)) || after(c)) && actsAsCheck(c, fn, dc));
@@ -3095,20 +3130,17 @@ function judgeWriteIn(ws: WriteSite, fn: ts.Node, found: CheckSite[], dc: Denies
   // function called where it is written is judged as the same write in the enclosing body is.
   const placed = !writeSites(action).includes(ws.call);
   const followed = placed || direct.some((c) => c.chainOf !== undefined || settledExpr(c.call) !== skipParensUp(c.call));
-  if (followed && direct.length > 0 && (namesOtherCheck(action, [...all, ...byName], dc.pattern ?? AUTH_PATTERN, ws) || direct.some((c) => c.session && resultMayStop(c, fn, dc, ws)))) return "guarded";
-  if (!refused && direct.length > 0 && quiet.length === 0) return { write: ws, ...whyUnguarded(direct, ws, fn, dc, late) };
+  if (followed && direct.length > 0 && (namesOtherCheck(action, all, dc.pattern ?? AUTH_PATTERN, ws) || direct.some((c) => c.session && resultMayStop(c, fn, dc, ws)))) return "guarded";
+  if (direct.length > 0 && quiet.length === 0) return { write: ws, ...whyUnguarded(direct, ws, fn, dc, late) };
   const denied = late();
-  if (!refused && denied && before.length === 0) return { write: ws, reason: "late", check: denied };
+  if (denied && before.length === 0) return { write: ws, reason: "late", check: denied };
   // GitLab #2355: a write no denial was found for is unchecked, unless something else that may run before it
   // may be the check: a read in a function the action declares, a call shaped like a guard, or a guard
   // passed along.
-  const held = found.filter((c) => defined(c) && !readStopsNobody(c, fn, dc) && !found.some((g) => runsAt(c.call, fn).some((r) => r.at === g.call)));
-  if ([...held, ...checkShapedCalls(fn, dc, true)].some((c) => c.call !== ws.at && !outranked(c, named, ws, fn, dc) && mayPrecede(c.call, ws, fn) && !runsOnRefusal(ws, c, fn, dc)) || namesOtherCheck(action, [...all, ...byName], dc.pattern ?? AUTH_PATTERN, ws)) return "guarded";
-  if (refused) return { write: ws, reason: "refused", check: refused };
-  // One found by the names in a call alone is no name to report, and no proof that there is no check.
-  if (refusing.length > 0) return "guarded";
+  const held = found.filter((c) => definedApart(c, ws, fn) && !readStopsNobody(c, fn, dc) && !found.some((g) => runsAt(c.call, fn).some((r) => r.at === g.call)));
+  if ([...held, ...checkShapedCalls(fn, dc, true)].some((c) => c.call !== ws.at && mayPrecede(c.call, ws, fn)) || namesOtherCheck(action, all, dc.pattern ?? AUTH_PATTERN, ws)) return "guarded";
   if (dropped) return { write: ws, reason: "unsettled", check: dropped };
-  const early = before[0] ?? found.find((c) => defined(c) && c.session && mayPrecede(c.call, ws, fn));
+  const early = before[0] ?? found.find((c) => definedApart(c, ws, fn) && c.session && mayPrecede(c.call, ws, fn));
   if (early) return { write: ws, ...(direct.length > 0 ? whyUnguarded(direct, ws, fn, dc, late) : { reason: "unchecked" as const, check: early, tested: decidesOn(early, fn) }) };
   const read = found.find((c) => runsAt(c.call, fn).length > 0);
   if (!found.every((c) => c.session)) return undefined;
@@ -3120,12 +3152,11 @@ function judgeWriteIn(ws: WriteSite, fn: ts.Node, found: CheckSite[], dc: Denies
 // run before it counts.
 function namesOtherCheck(fn: ts.Node, found: readonly CheckSite[], pattern: RegExp, ws?: WriteSite): boolean {
   const sf = fn.getSourceFile();
-  const nameOf = (c: CheckSite) => c.ref ?? c.call.expression;
-  if (!pattern.test(textWithout(sf, fn, found.map(nameOf)))) return false;
+  if (!pattern.test(textWithout(sf, fn, found.map((c) => c.call.expression)))) return false;
   if (ws === undefined) return true;
   const names: ts.Node[] = [];
   const visit = (n: ts.Node) => {
-    if (found.some((c) => nameOf(c) === n)) return;
+    if (found.some((c) => c.call.expression === n)) return;
     if (ts.isIdentifier(n) && pattern.test(n.text)) names.push(n);
     ts.forEachChild(n, visit);
   };
@@ -3137,13 +3168,13 @@ function whyUnguarded(before: CheckSite[], ws: WriteSite, fn: ts.Node, dc: Denie
   const settlesFirst = (c: CheckSite) => settledAt(c, fn).some((n) => n.getEnd() <= ws.at.getStart() || writeInside(ws)(n));
   // 369-R3-2: a read that never settles, made in the write's own statement, runs alongside the write
   // (`Promise.allSettled([getCurrentUser(), db.post.delete(…)])`): not awaited before it, as a check.
-  const unsettled = before.find((c) => !runsOnRefusal(ws, c, fn, dc) && (!c.reads || (settledAt(c, fn).length === 0 && (encloses(statementOf(ws.call), c.call) || (c.chainOf && isDropped(settledExpr(c.call)) && unknownUse(c, fn, dc))))) && !settlesFirst(c));
+  const unsettled = before.find((c) => (!c.reads || (settledAt(c, fn).length === 0 && (encloses(statementOf(ws.call), c.call) || (c.chainOf && isDropped(settledExpr(c.call)) && unknownUse(c, fn, dc))))) && !settlesFirst(c));
   if (unsettled) return { reason: "unsettled", check: unsettled };
   const deny = before.find((c) => !c.reads);
   if (deny) return { reason: "branch", check: deny };
   // 369-R2-1, 369-R2-2: a read this pass does not classify was placed at its call, as on main, and that
   // call does not run before the write on every path: main's reason.
-  const unclassified = before.find((c) => unknownUse(c, fn, dc) && !runsOnRefusal(ws, c, fn, dc));
+  const unclassified = before.find((c) => unknownUse(c, fn, dc));
   if (unclassified) return { reason: "branch", check: unclassified };
   // GitLab #2281 (369-S1-3): "read" only where a denial on the session exists, late or on some path.
   const acted = before.find((c) => actsAsCheck(c, fn, dc));

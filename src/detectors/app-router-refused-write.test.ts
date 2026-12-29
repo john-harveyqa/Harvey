@@ -69,8 +69,9 @@ describe.each(HANDLERS)("a write in the rejection handler of a caller check, %s 
     expect(titles(body)).toEqual([]);
   });
 
-  it("is reported for a session read as one nothing denies on", () => {
-    expect(titles(`await auth().catch(${f});`)).toEqual(["Server Action `run` writes data without denying a caller who has no session"]);
+  // A session read refuses nobody by rejecting, so it gets no refused verdict and keeps main's answer.
+  it("keeps main's answer for a session read nothing denies on", () => {
+    expect(titles(`await auth().catch(${f});`)).toEqual(form === "inline" ? ["Server Action `run` writes data without denying a caller who has no session"] : []);
   });
 });
 
@@ -162,7 +163,8 @@ describe.each(HANDLERS)("a check passed by name to a promise step, %s (470-R1-2)
 describe("a check in the other argument of the then (GitLab #3833)", () => {
   it.each(HANDLERS)("does not guard the write, %s", (_form, f) => {
     expect(titles(`await requireUser().then(async () => { await requireUser(); }, ${f});`)).toEqual(REFUSED);
-    expect(titles(`await fetch("/x").then(async () => { await requireUser(); }, ${f});`)).toEqual(["Server Action `run` writes data before its caller check runs"]);
+    // No check rejects the promise here, so main's answer stands.
+    expect(titles(`await fetch("/x").then(async () => { await requireUser(); }, ${f});`)).toEqual(_form === "inline" ? [] : ["Server Action `run` writes data before its caller check runs"]);
   });
 });
 
@@ -191,6 +193,59 @@ describe("the function that runs on the rejection (GitLab #3833)", () => {
       const found = detectAppRouterFindings([{ path: "app/a.ts", text: HEADER + order.join("") }, NEXTAUTH], "next").filter((f) => AUTH.test(f.taxonomy));
       expect(found.map((f) => f.title)).toEqual(["Server Action `refused` writes data for a caller its check rejects"]);
     }
+  });
+});
+
+
+describe.each(HANDLERS)("where no refusal reaches the handler, the answer is main's, %s (470-R2-1)", (_form, f) => {
+  it.each([
+    ["Promise.all, caught on the chain", "Promise.all([requireUser(), fetch(id)]).catch(() => null).then((r) => { if (!r) return; return fetch(id); })"],
+    ["Promise.race, caught on the chain", "Promise.race([requireUser(), fetch(id)]).catch(() => null).then((r) => { if (!r) return; return fetch(id); })"],
+    ["a check caught inside Promise.all", "Promise.all([requireUser().catch(() => null), fetch(id)])"],
+    ["Promise.all, caught by the second argument of a then", "Promise.all([requireUser(), fetch(id)]).then((u) => u, logErr)"],
+    ["a session read that returns, before a step named like a check", "(async () => { const s = await auth(); if (!s) return; await ensureCustomer(id); })()"],
+    ["a session read that returns, before an unresolved permission check", "(async () => { const s = await auth(); if (!s) return; await requireAdmin(); })()"],
+  ])("stays silent: %s", (_name, promise) => {
+    expect(titles(`await ${promise}.catch(${f});`)).toEqual([]);
+    expect(titles(`await ${promise}.then(logErr, ${f});`)).toEqual([]);
+  });
+
+  it.each([
+    ["allSettled never rejects", 'await Promise.allSettled([assertPermission("w")]).catch(@);'],
+    ["a session read no rejection handler denies on", "await auth().then(logErr).catch((e) => { throw e; }).catch(@);"],
+    ["a sign-in check awaited by name before", "await fetch(id).then(requireUser);\n  await requireUser().catch(@);"],
+    ["a sign-in check awaited in Promise.race before", "await Promise.race([requireUser()]);\n  await fetch(id).then(requireUser).catch(@);"],
+    ["a check by name after one whose refusal skips it", "await requireUser().then(requireUser, () => null).catch(@);"],
+    ["a check awaited by name before a finally", "await fetch(id).then(requireUser);\n  await requireUser().finally(@);"],
+  ])("gives no refused row where %s", (_name, body) => {
+    expect(titles(body.replace("@", f))).not.toContain(REFUSED[0]);
+  });
+});
+
+describe.each(HANDLERS)("a rejection handler behind a check that does not guard it, %s (470-S2-1)", (_form, f) => {
+  it.each([
+    ["a conditional check before Promise.all", "if (id) { await requireUser(); }\n  await Promise.all([guardLocal()]).catch(@);"],
+    ["a swallowed check before a function called at once", "try { await requireUser(); } catch (e) { logErr(e); }\n  await (async () => { await guardLocal(); })().catch(@);"],
+    ["a check named in the other argument of the then, after Promise.race", "await Promise.race([guardLocal()]).then(requireUser, @);"],
+    ["a check named in the other argument of the then, after Promise.all", "await Promise.all([guardLocal(), fetch(id)]).then(requireUser, @);"],
+    ["a conditional check before the same check", "if (id) { await requireUser(); }\n  await requireUser().catch(@);"],
+  ])("is reported: %s", (_name, body) => {
+    expect(titles(body.replace("@", f))).toEqual(REFUSED);
+  });
+});
+
+describe.each(HANDLERS)("a check that stops nobody first, %s (470-S2-2)", (_form, f) => {
+  it.each([
+    ["an unawaited check before", "void requireUser();\n  await requireUser().catch(@);"],
+    ["an unawaited check in the same function", "await (async () => { void requireUser(); await requireUser(); })().catch(@);"],
+    ["a check by name on a session read", "await auth().then(requireUser).catch(@);"],
+    ["that check before another step", "await auth().then(requireUser).then(logErr).catch(@);"],
+    ["that check with the handler as the second argument of then", "await auth().then(requireUser).then(logErr, @);"],
+    ["the same check by name in the first argument of then", "await requireUser().then(requireUser, @);"],
+    ["a check by name after a caught one", "await requireUser().catch(() => null).then(requireUser).catch(@);"],
+    ["a finally on allSettled", "await Promise.allSettled([requireUser()]).finally(@);"],
+  ])("is reported: %s", (_name, body) => {
+    expect(titles(body.replace("@", f))).toEqual(REFUSED);
   });
 });
 
