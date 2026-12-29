@@ -188,6 +188,18 @@ describe("links to folders inside the root repeating what is beneath them (GitLa
     expect(linkedDirectoryGlobs(inventory)).toHaveLength(150);
   });
 
+  // The loops of a mesh are met under every name, and repeating them again is not more of them (GitLab #2617).
+  it("keeps following the links of a small mesh of loops, so every loop is still named", () => {
+    const folders = count(5);
+    const inventory = productSourceInventory(tree(
+      { "package.json": "{}", ...Object.fromEntries(folders.map((index) => [`f${index}/a.ts`, "export {};\n"])) },
+      folders.flatMap((index) => folders.filter((other) => other !== index).map((other) => [`f${index}/to${other}`, `../f${other}`] as const)),
+    ));
+
+    expect(inventory.unfollowedLinks).toBeUndefined();
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.reason.includes("forms a cycle")).length).toBeGreaterThan(500);
+  });
+
   it("also holds links out of the root met through links, each still named where it is", () => {
     const inventory = productSourceInventory(tree(
       { "package.json": "{}", "real/a.ts": "export {};\n" },

@@ -1325,15 +1325,22 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const folderTargets = new Set(internalAliases.filter((alias) => alias.directory).map((alias) => alias.target));
   const targetLengths = [...new Set([...folderTargets].map((target) => target.length))];
   const exclusionsBeneath = new Map<string, SourceExclusion[]>();
+  // Of those, the configured ones: what repeating them under a link adds. A link out or a loop beneath a folder was
+  // already met, and counted, by the walk under each name that reaches it, so counting it again would stop the links of
+  // a small tree of loops being followed.
+  const linksOutOrLooping = new Set(sourceAliases.map((alias) => alias.path));
+  const configuredBeneath = new Map<string, number>();
   for (const exclusion of canonicalExclusions) {
     for (const length of targetLengths) {
       if (exclusion.path[length] !== "/") continue;
       const folder = exclusion.path.slice(0, length);
-      if (folderTargets.has(folder)) appendTo(exclusionsBeneath, folder, exclusion);
+      if (!folderTargets.has(folder)) continue;
+      appendTo(exclusionsBeneath, folder, exclusion);
+      if (!linksOutOrLooping.has(exclusion.path)) configuredBeneath.set(folder, (configuredBeneath.get(folder) ?? 0) + 1);
     }
   }
   for (const alias of internalAliases) {
-    if (alias.directory) repeats += exclusionsBeneath.get(alias.target)?.length ?? 0;
+    if (alias.directory) repeats += configuredBeneath.get(alias.target) ?? 0;
   }
   const follow = followed && repeats <= LINKED_REPEAT_LIMIT;
   const unfollowedLinks = follow ? [] : folderLinks.sort();
