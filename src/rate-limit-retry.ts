@@ -34,30 +34,39 @@ export const transientStatus = (failure: unknown): string | undefined => {
 type TransportFailure = "connection reset" | "connection closed" | "timeout";
 
 /**
- * glab's error box for a request that got no answer, read from its `ERROR ` header with every run of white space as one
- * space (glab wraps the box to a width). Each pattern starts at that header, so words a server sends further along are
- * not read. MEASURED with glab 1.122.0 against local stand-ins, by the protocol the stand-in spoke:
- * - HTTP/1.1 (2026-12-28): `Get "<url>": EOF.`, `Get "<url>": read tcp <a>-><b>: read: connection reset by peer.`,
- *   `Read tcp <a>-><b>: read: connection reset by peer.` and `Unexpected EOF.` (dropped mid-body).
- * - HTTP/2, which gitlab.com negotiates (2026-12-28): `Get "<url>": unexpected EOF.` (closed before the answer), the
- *   same `read tcp ... reset by peer`, `Unexpected EOF.` mid-body, `Get "<url>": http2: server sent GOAWAY and closed
- *   the connection; LastStreamID=1, ErrCode=<code>, debug="<text>".` and `Get "<url>": stream error: stream ID 1;
- *   <code>; received from peer.`
- * - Before a protocol is agreed (2026-12-28): `dial tcp <a>: i/o timeout.` and `net/http: TLS handshake timeout.`
- * Left out on purpose, so they fail at once: a GOAWAY or stream reset with any code but NO_ERROR (GOAWAY only) and
- * INTERNAL_ERROR, since ENHANCE_YOUR_CALM asks us not to come back and CANCEL or PROTOCOL_ERROR is not a passing
- * fault. glab retries REFUSED_STREAM itself and never prints it; the answer timeout below ends that.
+ * glab's error box for a request that got no answer, decided by the fault in either of the two wordings glab has for it:
+ * `Get "<url>": <fault>` while there are no response headers, and the fault alone with a capital once there are. Each
+ * pattern starts at the box's `ERROR ` header and is applied only where that header opens the stderr (white space
+ * collapsed: glab wraps the box). A text that was not measured is not retried.
+ *
+ * MEASURED 2026-12-28 with glab 1.122.0 on macOS only (no Linux glab was run), against local stand-ins:
+ * - TCP reset, HTTP/1.1 and HTTP/2: `Get "<url>": read tcp <a>-><b>: read: connection reset by peer.` before the
+ *   headers; `Read tcp <a>-><b>: read: connection reset by peer.` after them, with or without part of the body.
+ * - Close (TLS or FIN): `Get "<url>": EOF.` (HTTP/1.1) or `Get "<url>": unexpected EOF.` (HTTP/2) before the headers;
+ *   `Unexpected EOF.` after them, on both.
+ * - HTTP/2 stream reset: `Get "<url>": stream error: stream ID 1; <code>; received from peer.` before the headers,
+ *   `Stream error: ...` after them. One that follows the end of a short body reads `Unexpected EOF.`, whatever its code.
+ * - HTTP/2 GOAWAY and close: `Get "<url>": http2: server sent GOAWAY and closed the connection; LastStreamID=1,
+ *   ErrCode=<code>, debug="<text>".` before the headers, `Http2: server sent ...` after them.
+ * - Before the headers only: `dial tcp <a>: i/o timeout.`, `net/http: TLS handshake timeout.` (both retried),
+ *   `dial tcp <a>: connect: connection refused.` and `dial tcp: lookup <host>: no such host.` (both not).
+ * - A server that accepts and then says nothing, in any of the three phases: glab does not end; see GLAB_NO_ANSWER.
+ * Retried stream and GOAWAY codes, in every phase: INTERNAL_ERROR, and for GOAWAY NO_ERROR. Every other code fails at
+ * once: ENHANCE_YOUR_CALM asks us not to come back, CANCEL and PROTOCOL_ERROR are not a passing fault. glab retries
+ * REFUSED_STREAM itself and never prints it; the answer timeout below ends that.
  */
 const GLAB_TRANSPORT: readonly (readonly [RegExp, TransportFailure])[] = [
-  [/^ERROR (?:Get "[^"]*": (?:read tcp .*?: read: )?|Read tcp .*?: read: )connection reset by peer\./, "connection reset"],
-  [/^ERROR Get "[^"]*": stream error: stream ID \d+; INTERNAL_ERROR; received from peer\./, "connection reset"],
+  [/^ERROR (?:Get "[^"]*": r|R)ead tcp .*?: read: connection reset by peer\./, "connection reset"],
+  [/^ERROR (?:Get "[^"]*": s|S)tream error: stream ID \d+; INTERNAL_ERROR; received from peer\./, "connection reset"],
   [/^ERROR (?:Get "[^"]*": (?:unexpected )?EOF|Unexpected EOF)\./, "connection closed"],
-  [/^ERROR Get "[^"]*": http2: server sent GOAWAY and closed the connection; LastStreamID=\d+, ErrCode=(?:NO_ERROR|INTERNAL_ERROR),/, "connection closed"],
+  [/^ERROR (?:Get "[^"]*": h|H)ttp2: server sent GOAWAY and closed the connection; LastStreamID=\d+, ErrCode=(?:NO_ERROR|INTERNAL_ERROR),/, "connection closed"],
   [/^ERROR Get "[^"]*": (?:dial tcp .*?: i\/o timeout|net\/http: TLS handshake timeout)\./, "timeout"],
 ];
-/** The line glabReader writes when it ends a glab that gave no answer. It is matched only as a whole last line. */
+/** What glabReader writes, as its whole stderr, when it ends a glab that gave no answer. */
 const GLAB_NO_ANSWER = "no answer from glab within";
-const GLAB_NO_ANSWER_LINE = new RegExp(`(?:^|\\n|\\): )${GLAB_NO_ANSWER} \\d+ s$`);
+const GLAB_NO_ANSWER_STDERR = new RegExp(`^${GLAB_NO_ANSWER} \\d+ s$`);
+/** What this module and src/acceptance-gitlab.ts put before glab's stderr in the errors they throw. */
+const THROWN_BEFORE_STDERR = /^(?:Error: )?(?:Command failed: glab api [^\n]*\n|.glab api [^`]*. failed \(exit \d+\): )?/;
 
 /** The fetch error names and cause codes of the HTTP reader, MEASURED 2026-12-28 on Node 24.19.0. */
 const FETCH_TRANSPORT: Readonly<Record<string, TransportFailure>> = {
@@ -76,18 +85,17 @@ export function fetchTransportFailure(error: unknown): TransportFailure | undefi
 
 /**
  * The transport failure of a read (GitLab #3725): the `transport` the HTTP reader set on its error, else what glab's
- * error text reports. A text with a `glab: ... HTTP <status>` line is an answer from GitLab, never a transport failure.
+ * stderr reports. A text with a line that starts `glab: ` is an answer from GitLab, whose message may hold any text,
+ * line breaks and a copy of the error box included, so it is never a transport failure.
  */
 export function transportFailure(failure: unknown): TransportFailure | undefined {
   const set = (failure as { transport?: TransportFailure } | null | undefined)?.transport;
   if (set !== undefined) return set;
   const text = String(failure);
-  if (/glab: [^\n]*HTTP \d{3}/.test(text)) return undefined;
-  if (GLAB_NO_ANSWER_LINE.test(text.trimEnd())) return "timeout";
-  const line = text.replace(/\s+/g, " ");
-  const header = line.indexOf("ERROR ");
-  if (header === -1) return undefined;
-  const box = line.slice(header);
+  if (/(?:^|\): )glab: /m.test(text)) return undefined;
+  const stderr = text.replace(THROWN_BEFORE_STDERR, "").trim();
+  if (GLAB_NO_ANSWER_STDERR.test(stderr)) return "timeout";
+  const box = stderr.replace(/\s+/g, " ");
   return GLAB_TRANSPORT.find(([shape]) => shape.test(box))?.[1];
 }
 

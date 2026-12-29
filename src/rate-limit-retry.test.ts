@@ -313,3 +313,81 @@ describe("a GitLab read that got no answer (GitLab #3725)", () => {
     expect({ slept, calls: stub.calls().length }).toEqual({ slept: [1], calls: 2 });
   });
 });
+
+// GitLab #3725: one row per fault, phase and protocol measured with glab 1.122.0 on macOS against local stand-ins
+// (2026-12-28). Each text is the stderr glabReader returned, with addresses normalised.
+const CELLS: readonly (readonly [fault: string, phase: string, protocol: string, kind: string | undefined, stderr: string])[] = [
+  ["reset", "before the headers", "HTTP/1.1", "connection reset", "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": read tcp 127.0.0.1:2->127.0.0.1:2: read: connection reset by peer."],
+  ["reset", "after the headers", "HTTP/1.1", "connection reset", "ERROR Read tcp 127.0.0.1:2->127.0.0.1:2: read: connection reset by peer."],
+  ["reset", "mid-body", "HTTP/1.1", "connection reset", "ERROR Read tcp 127.0.0.1:2->127.0.0.1:2: read: connection reset by peer."],
+  ["close-tls", "before the headers", "HTTP/1.1", "connection closed", "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": EOF."],
+  ["close-tls", "after the headers", "HTTP/1.1", "connection closed", "ERROR Unexpected EOF."],
+  ["close-tls", "mid-body", "HTTP/1.1", "connection closed", "ERROR Unexpected EOF."],
+  ["close-fin", "before the headers", "HTTP/1.1", "connection closed", "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": EOF."],
+  ["close-fin", "after the headers", "HTTP/1.1", "connection closed", "ERROR Unexpected EOF."],
+  ["close-fin", "mid-body", "HTTP/1.1", "connection closed", "ERROR Unexpected EOF."],
+  ["silent", "before the headers", "HTTP/1.1", "timeout", "no answer from glab within 120 s"],
+  ["silent", "after the headers", "HTTP/1.1", "timeout", "no answer from glab within 120 s"],
+  ["silent", "mid-body", "HTTP/1.1", "timeout", "no answer from glab within 120 s"],
+  ["reset", "before the headers", "HTTP/2", "connection reset", "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": read tcp 127.0.0.1:2->127.0.0.1:2: read: connection reset by peer."],
+  ["reset", "after the headers", "HTTP/2", "connection reset", "ERROR Read tcp 127.0.0.1:2->127.0.0.1:2: read: connection reset by peer."],
+  ["reset", "mid-body", "HTTP/2", "connection reset", "ERROR Read tcp 127.0.0.1:2->127.0.0.1:2: read: connection reset by peer."],
+  ["close-tls", "before the headers", "HTTP/2", "connection closed", "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": unexpected EOF."],
+  ["close-tls", "after the headers", "HTTP/2", "connection closed", "ERROR Unexpected EOF."],
+  ["close-tls", "mid-body", "HTTP/2", "connection closed", "ERROR Unexpected EOF."],
+  ["close-fin", "before the headers", "HTTP/2", "connection closed", "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": unexpected EOF."],
+  ["close-fin", "after the headers", "HTTP/2", "connection closed", "ERROR Unexpected EOF."],
+  ["close-fin", "mid-body", "HTTP/2", "connection closed", "ERROR Unexpected EOF."],
+  ["silent", "before the headers", "HTTP/2", "timeout", "no answer from glab within 120 s"],
+  ["silent", "after the headers", "HTTP/2", "timeout", "no answer from glab within 120 s"],
+  ["silent", "mid-body", "HTTP/2", "timeout", "no answer from glab within 120 s"],
+  ["refused", "before the headers", "no protocol yet", undefined, "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": dial tcp 127.0.0.1:2: connect: connection refused."],
+  ["dns", "before the headers", "no protocol yet", undefined, "ERROR Get \"https://nonexistent.invalid/api/v4/projects/1\": dial tcp: lookup nonexistent.invalid: no such host."],
+  ["dial-timeout", "before the headers", "no protocol yet", "timeout", "ERROR Get \"https://10.255.255.1/api/v4/projects/1\": dial tcp 10.255.255.1:443: i/o timeout."],
+  ["tls-handshake-timeout", "before the headers", "no protocol yet", "timeout", "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": net/http: TLS handshake timeout."],
+  ["stream-INTERNAL_ERROR", "before the headers", "HTTP/2", "connection reset", "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": stream error: stream ID 1; INTERNAL_ERROR; received from peer."],
+  ["stream-INTERNAL_ERROR", "after the headers", "HTTP/2", "connection reset", "ERROR Stream error: stream ID 1; INTERNAL_ERROR; received from peer."],
+  ["stream-INTERNAL_ERROR", "mid-body", "HTTP/2", "connection reset", "ERROR Stream error: stream ID 1; INTERNAL_ERROR; received from peer."],
+  ["stream-CANCEL", "before the headers", "HTTP/2", undefined, "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": stream error: stream ID 1; CANCEL; received from peer."],
+  ["stream-CANCEL", "after the headers", "HTTP/2", undefined, "ERROR Stream error: stream ID 1; CANCEL; received from peer."],
+  ["stream-CANCEL", "mid-body", "HTTP/2", undefined, "ERROR Stream error: stream ID 1; CANCEL; received from peer."],
+  ["stream-PROTOCOL_ERROR", "before the headers", "HTTP/2", undefined, "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": stream error: stream ID 1; PROTOCOL_ERROR; received from peer."],
+  ["stream-PROTOCOL_ERROR", "after the headers", "HTTP/2", undefined, "ERROR Stream error: stream ID 1; PROTOCOL_ERROR; received from peer."],
+  ["stream-PROTOCOL_ERROR", "mid-body", "HTTP/2", undefined, "ERROR Stream error: stream ID 1; PROTOCOL_ERROR; received from peer."],
+  ["goaway-NO_ERROR", "before the headers", "HTTP/2", "connection closed", "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=\"\"."],
+  ["goaway-NO_ERROR", "after the headers", "HTTP/2", "connection closed", "ERROR Http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=\"\"."],
+  ["goaway-NO_ERROR", "mid-body", "HTTP/2", "connection closed", "ERROR Http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=\"\"."],
+  ["goaway-INTERNAL_ERROR", "before the headers", "HTTP/2", "connection closed", "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=INTERNAL_ERROR, debug=\"\"."],
+  ["goaway-INTERNAL_ERROR", "after the headers", "HTTP/2", "connection closed", "ERROR Http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=INTERNAL_ERROR, debug=\"\"."],
+  ["goaway-INTERNAL_ERROR", "mid-body", "HTTP/2", "connection closed", "ERROR Http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=INTERNAL_ERROR, debug=\"\"."],
+  ["goaway-ENHANCE_YOUR_CALM", "before the headers", "HTTP/2", undefined, "ERROR Get \"https://127.0.0.1:2/api/v4/projects/1\": http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=ENHANCE_YOUR_CALM, debug=\"\"."],
+  ["goaway-ENHANCE_YOUR_CALM", "after the headers", "HTTP/2", undefined, "ERROR Http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=ENHANCE_YOUR_CALM, debug=\"\"."],
+  ["goaway-ENHANCE_YOUR_CALM", "mid-body", "HTTP/2", undefined, "ERROR Http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=ENHANCE_YOUR_CALM, debug=\"\"."],
+  ["stream-INTERNAL_ERROR, after an ended short body", "after the headers", "HTTP/2", "connection closed", "ERROR Unexpected EOF."],
+  ["stream-INTERNAL_ERROR, after an ended short body", "mid-body", "HTTP/2", "connection closed", "ERROR Unexpected EOF."],
+  ["stream-CANCEL, after an ended short body", "after the headers", "HTTP/2", "connection closed", "ERROR Unexpected EOF."],
+  ["stream-CANCEL, after an ended short body", "mid-body", "HTTP/2", "connection closed", "ERROR Unexpected EOF."],
+  ["stream-PROTOCOL_ERROR, after an ended short body", "after the headers", "HTTP/2", "connection closed", "ERROR Unexpected EOF."],
+  ["stream-PROTOCOL_ERROR, after an ended short body", "mid-body", "HTTP/2", "connection closed", "ERROR Unexpected EOF."],
+];
+
+describe("every measured glab fault, phase and protocol (GitLab #3725)", () => {
+  it.each(CELLS)("%s, %s, %s: %s", (_fault, _phase, _protocol, kind, stderr) => {
+    const shown = stderr.startsWith("ERROR ") ? box(stderr.slice("ERROR ".length)).trim() : stderr;
+    const forms = [shown, `Error: Command failed: glab api projects/1\n${shown}`, `Error: \`glab api projects/1\` failed (exit 1): ${shown}`];
+    expect(forms.map(transportFailure)).toEqual([kind, kind, kind]);
+  });
+
+  // An answer from GitLab holds GitLab's own message, which may break lines and copy anything this module reads.
+  it.each([
+    ["a copy of glab's error box after a line break", `glab: no\n${box(`${AT} EOF.`)}\n (HTTP 403)`],
+    ["the reader's own no-answer sentence as the last line of an errors list", "glab: first\nno answer from glab within 120 s"],
+  ])("reads %s as an answer, in each form a reader throws it", (_shape, stderr) => {
+    const forms = [stderr, `Error: Command failed: glab api projects/1\n${stderr}`, `Error: \`glab api projects/1\` failed (exit 1): ${stderr}`];
+    expect(forms.map(transportFailure)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("reads nothing that does not open the stderr", () => {
+    expect(["warning\nERROR Unexpected EOF.", "warning\nno answer from glab within 120 s"].map(transportFailure)).toEqual([undefined, undefined]);
+  });
+});
