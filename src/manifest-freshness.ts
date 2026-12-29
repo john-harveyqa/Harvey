@@ -20,7 +20,14 @@ export interface RedMain {
 }
 
 /** `unjudged`: the refusal says the age could not be read, not that a newer manifest exists. */
-export type Freshness = { refusal: string; unjudged?: true } | { red: RedMain | null };
+export type Freshness = { refusal: string; unjudged?: true; newer?: NewerPublication } | { red: RedMain | null };
+
+/** The push run that makes a manifest old: its commit, and how many commits the manifest's is behind it. */
+interface NewerPublication {
+  run: number;
+  commit: string;
+  behind: unknown;
+}
 
 /**
  * GitLab#3881: fetch quotes a header value it rejects in its error, so a credential like this never reaches a
@@ -76,7 +83,7 @@ export async function manifestFreshness(env: NodeJS.ProcessEnv, commit: string):
       if (!Array.isArray(uploaded)) throw new Error(`GitHub lists no artifacts for run ${run.id}`);
       if (uploaded.length > 0 || !FAILED.has(String(run.conclusion))) {
         const behind = await behindTip();
-        return { refusal: `the manifest was traced at ${commit}, committed ${String(behind.base_commit?.commit?.committer?.date)}, ${String(behind.ahead_by)} commit(s) behind ${branch}; push run ${run.id} (${String(run.conclusion)}) at ${run.head_sha} is newer and ${uploaded.length > 0 ? "published a manifest" : "did not fail, so it should have published one"}, so this one can miss test files and imports added since. Run again with main's published manifest` };
+        return { newer: { run: run.id, commit: run.head_sha, behind: since.behind_by }, refusal: `the manifest was traced at ${commit}, committed ${String(behind.base_commit?.commit?.committer?.date)}, ${String(behind.ahead_by)} commit(s) behind ${branch}; push run ${run.id} (${String(run.conclusion)}) at ${run.head_sha} is newer and ${uploaded.length > 0 ? "published a manifest" : "did not fail, so it should have published one"}, so this one can miss test files and imports added since. Run again with main's published manifest` };
       }
       failed.push({ id: run.id, commit: run.head_sha, conclusion: String(run.conclusion) });
     }

@@ -661,20 +661,55 @@ describe("test-deps CLI (GitLab #1603)", () => {
       expect(unjudged.requests).toEqual([]);
     });
 
-    it("`select` replaces an outdated copy on disk with main's, and is FULL when it cannot", async () => {
+    it("`select` keeps an older copy HEAD descends from, saying how far behind it is, and does not overwrite it", async () => {
       const d = disk();
       appendFileSync(join(d.root, "data.txt"), "two\n");
-      const outdated = d.current.replace(d.commit, OLD);
-      writeFileSync(d.manifest, outdated);
+      const run = await outside({ commit: NEWER, traced: d.commit }, d.staged, ["select", "--base", "HEAD"], {}, d.root, d.manifest);
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stdout).toContain(`this copy is 1 commit(s) behind the manifest main's push run 21 published at ${NEWER}`);
+      expect(run.stdout).toContain("a.test.ts <- data.txt (read at runtime)");
+      expect(run.stdout).not.toContain("FULL");
+      expect(run.requests.filter((path) => path.includes("/actions/artifacts/2"))).toEqual([]);
+      expect(readFileSync(d.manifest, "utf8")).toBe(d.current);
+    });
+
+    it("`select` fetches over a copy HEAD does not descend from, and is FULL when none can be fetched", async () => {
+      const d = disk();
+      appendFileSync(join(d.root, "data.txt"), "two\n");
+      const unusable = d.current.replace(d.commit, OLD);
+      writeFileSync(d.manifest, unusable);
       const replaced = await outside({ commit: d.commit, traced: d.commit }, d.staged, ["select", "--base", "HEAD"], {}, d.root, d.manifest);
-      expect(replaced.stdout, replaced.stderr).toContain(`is not used: the manifest was traced at ${OLD}`);
-      expect(replaced.stdout).toContain("main's published one was fetched in its place");
+      expect(replaced.stdout, replaced.stderr).toContain(`was traced at ${OLD}, which is not an ancestor of HEAD; main's published one was fetched in its place`);
       expect(replaced.stdout).toContain("a.test.ts <- data.txt (read at runtime)");
       expect(readFileSync(d.manifest, "utf8")).toBe(d.current);
-      writeFileSync(d.manifest, outdated);
+      writeFileSync(d.manifest, unusable);
       const full = await outside({ commit: d.commit, traced: d.commit, zip: 403 }, d.staged, ["select", "--base", "HEAD"], {}, d.root, d.manifest);
       expect(full.code, full.stderr).toBe(0);
-      expect(full.stdout).toMatch(new RegExp(`^test selection: FULL: the copy at [^ ]+ is not used: the manifest was traced at ${OLD}[^]*returned HTTP 403\n$`));
+      expect(full.stdout).toMatch(/and none was fetched in its place: [^\n]*returned HTTP 403/);
+      expect(full.stdout).toContain(`test selection: FULL: manifest traced at ${OLD}, which is not an ancestor of HEAD`);
+      expect(readFileSync(d.manifest, "utf8")).toBe(unusable);
+    });
+
+    it("`fetch` refuses a manifest it has just fetched whose age GitHub does not give, and writes nothing", async () => {
+      const d = disk();
+      rmSync(d.manifest);
+      const run = await outside({ commit: d.commit, traced: d.commit, gitlab: true }, d.staged, ["fetch"], { HARVEY_GITHUB_REPOSITORY: undefined, GH_TOKEN: undefined }, d.root, d.manifest);
+      expect(run.code, run.stdout).toBe(1);
+      expect(run.stderr).toContain(`is not used: the age of the manifest at ${d.commit} cannot be judged`);
+      expect(existsSync(d.manifest)).toBe(false);
+    });
+
+    it("`fetch` and `select` say main is red when they answer from the last published manifest", async () => {
+      const d = disk();
+      appendFileSync(join(d.root, "data.txt"), "two\n");
+      const red = { commit: NEWER, traced: d.commit, conclusion: "failure", published: false };
+      const notice = `MAIN IS RED: push run(s) 21 (failure at ${NEWER.slice(0, 12)}) of main failed without publishing; the manifest at ${d.commit} is 1 commit(s) behind main`;
+      const selected = await outside(red, d.staged, ["select", "--base", "HEAD"], {}, d.root, d.manifest);
+      expect(selected.stdout, selected.stderr).toContain(`test selection: ${notice}`);
+      rmSync(d.manifest);
+      const fetched = await outside(red, d.staged, ["fetch"], {}, d.root, d.manifest);
+      expect(fetched.code, fetched.stderr).toBe(0);
+      expect(fetched.stdout).toContain(`test-deps: ${notice}`);
     });
 
     // GitLab#3881: fetch quotes a header value it rejects, so a two-line credential is refused by name before any header.

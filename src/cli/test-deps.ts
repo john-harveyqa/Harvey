@@ -26,9 +26,10 @@ import "./sync-stdio.js";
 // at the commit the manifest names, and lists that commit on the default branch (GitLab #2647).
 //
 // GitLab#3880: outside GitHub Actions a manifest is also judged against main's newest published one
-// (src/manifest-freshness.ts). `fetch` and `readers` refuse an older one, and `select` and `run` replace it
-// or are FULL. A copy on disk whose age was not read (no GitHub credential) is used and said to be unjudged;
-// a fetched one in that state is refused. While main's newer runs failed without publishing, the last published
+// (src/manifest-freshness.ts). `fetch` and `readers` refuse an older one. `select` and `run` keep a copy on
+// disk that HEAD descends from and say how far behind it is; one HEAD does not descend from is fetched over.
+// A copy on disk whose age was not read (no GitHub credential) is used and said to be unjudged; a fetched
+// one in that state is refused. While main's newer runs failed without publishing, the last published
 // manifest is used and the output says main is red. Where the artifact download is refused, the copy the run
 // printed in its job log is read (src/manifest-log.ts). GitLab#3881: a credential holding anything but printable
 // ASCII is refused by name before any header is built.
@@ -634,7 +635,7 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   const merged = !baseFlag && github?.pullRequestHead && where.base === github.pullRequestBase ? mergedBase(root, github.pullRequestHead) : null;
   const base = merged ?? where.base;
   const notes: string[] = [];
-  let manifest: Manifest;
+  let manifest!: Manifest;
   if (process.env.CI) {
     // GitLab #2676: in CI only a manifest this run fetched and verified (GitLab #2647) selects tests. A copy already on
     // disk can only be one the merge request committed past .gitignore, and it would choose the MR's own tests.
@@ -644,21 +645,28 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
     manifest = fetched.manifest;
   } else {
     const read = readManifestOrReason(manifestPath);
-    // GitLab#3880: a copy GitHub shows to be older than main's newest published one selects nothing; one whose age
-    // was not read (no GitHub credential in this run) does, and the output says it was not judged.
-    const age = "reason" in read ? null : await manifestFreshness(process.env, read.manifest.commit);
-    const outdated = age && "refusal" in age && !age.unjudged ? age.refusal : null;
-    if ("reason" in read || outdated !== null) {
-      const unused = "reason" in read ? read.reason : `the copy at ${manifestPath} is not used: ${outdated}`;
+    let onDisk = "reason" in read ? null : read;
+    let unused = "reason" in read ? read.reason : null;
+    // GitLab#3880: a copy HEAD descends from stays, however old, because everything changed since its commit is selected
+    // on (GitLab #3224). Only one HEAD does not descend from, or an unreadable or missing one, is fetched over.
+    if (onDisk && !isAncestor(root, onDisk.manifest.commit)) unused = `the copy at ${manifestPath} was traced at ${onDisk.manifest.commit}, which is not an ancestor of HEAD`;
+    if (unused !== null) {
       const fetched = await fetchManifest(manifestPath);
-      if ("reason" in fetched) return { files: null, text: `test selection: FULL: ${unused}; ${fetched.reason}` };
-      manifest = fetched.manifest;
-      if (outdated !== null) notes.push(`test selection: ${unused}; main's published one was fetched in its place`);
-    } else {
-      manifest = read.manifest;
-      notes.push(provenanceLine(manifestPath, read.text));
-      if (age && "refusal" in age) notes.push(`test selection: age NOT judged: ${age.refusal}`);
-      else if (age?.red) notes.push(`test selection: ${redMainNotice(manifest.commit, age.red)}`);
+      if (!("reason" in fetched)) {
+        if (onDisk) notes.push(`test selection: ${unused}; main's published one was fetched in its place`);
+        onDisk = null;
+        manifest = fetched.manifest;
+      } else if (onDisk) notes.push(`test selection: ${unused}, and none was fetched in its place: ${fetched.reason}`);
+      else return { files: null, text: `test selection: FULL: ${unused}; ${fetched.reason}` };
+    }
+    if (onDisk) {
+      manifest = onDisk.manifest;
+      notes.push(provenanceLine(manifestPath, onDisk.text));
+      const age = await manifestFreshness(process.env, manifest.commit);
+      if (!("refusal" in age)) {
+        if (age.red) notes.push(`test selection: ${redMainNotice(manifest.commit, age.red)}`);
+      } else if (age.newer) notes.push(`test selection: this copy is ${String(age.newer.behind)} commit(s) behind the manifest main's push run ${age.newer.run} published at ${age.newer.commit}; \`pnpm test-deps:fetch\` gets that one, which selects for a HEAD that holds its commit`);
+      else notes.push(`test selection: age NOT judged: ${age.refusal}`);
     }
   }
   const suite = lightSuite(root);
