@@ -9,7 +9,7 @@ const AUTH = /missing authorization check/;
 const WRITE = "await db.post.update({ where: { id }, data: { done: true } });";
 const HEADER = `"use server";
 import { db } from "@/lib/db";
-import { requireUser } from "@/lib/auth";
+import { assertPermission, requireUser } from "@/lib/auth";
 import { auth } from "@/auth";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase";
@@ -103,6 +103,8 @@ const REJECT = [
   ["a member read that throws for no session", "(async () => { const s = await auth(); await fetch(s.user.id); })()"],
   ["awaited through a name", "(async () => { const p = requireUser(); await p; })()"],
   ["a check in the step after one that returned", "auth().then((s) => { if (!s) return; }).then(async () => { await requireUser(); })"],
+  ["a permission check after a return for no session", '(async () => { const s = await auth(); if (!s) return; await assertPermission("write"); })()'],
+  ["a permission check after that return, in a then", 'auth().then(async (s) => { if (!s) return; await assertPermission("write"); })'],
   ["a second check that is caught", "requireUser().then(async () => { await requireUser().catch(logErr); })"],
 ] as const;
 

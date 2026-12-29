@@ -2330,20 +2330,19 @@ function throwsIn(f: ts.Node, dc: DeniesCall): ts.Node[] {
 const runsOnRefusal = (ws: WriteSite, c: CheckSite, fn: ts.Node, dc: DeniesCall): boolean =>
   rejectionStepsOf(ws, fn).some((step) => step === c.call || (settlesBy(step.expression.expression, c.call) && (step.expression.name.text === "finally" || refusalRejects(c, step.expression.expression, fn, dc))));
 
-// Whether the check `c` stops a caller it refuses before the check `r` is made: a denial on its value runs first, or
-// the check does, not caught by a `catch` chained on it.
+// Whether the check `c` has already stopped every caller the check `r` refuses: `r` asks only whether the caller is
+// signed in (`requireUser()`, a session read; not `assertPermission(…)`), and a denial on the value of `c` runs before
+// it, or `c` itself does, not caught by a `catch` chained on it.
+const SIGNED_IN_CHECK = /^(require(Auth|User|Session)|checkAuth|verifySession)$/i;
 const stopsBefore = (c: CheckSite, r: CheckSite, fn: ts.Node, dc: DeniesCall): boolean =>
-  (!c.reads && settledExpr(c.call) === skipParensUp(c.call) && runsBefore(c.call, r.call, fn)) || decisionPoints(c.reads ? c : valueLeft(c), fn, dc, false).some((d) => runsBefore(d, r.call, fn));
+  (r.reads || SIGNED_IN_CHECK.test(r.name)) &&
+  ((!c.reads && settledExpr(c.call) === skipParensUp(c.call) && runsBefore(c.call, r.call, fn)) || decisionPoints(c.reads ? c : valueLeft(c), fn, dc, false).some((d) => runsBefore(d, r.call, fn)));
 
 // Whether the check `c` proves nothing for `ws` beside the checks `refusing`: one of them rejects the same promise a
 // handler around `ws` is chained on, and `c` does not stop the caller before it (its own refusal is caught, or is a
 // `return` in one step of the chain).
 const outranked = (c: CheckSite, refusing: readonly CheckSite[], ws: WriteSite, fn: ts.Node, dc: DeniesCall): boolean =>
   refusing.some((r) => r.call !== c.call && rejectionStepsOf(ws, fn).some((step) => [r, c].every((x) => settlesBy(step.expression.expression, x.call))) && !stopsBefore(c, r, fn, dc));
-
-// The checks that ask only whether the caller is signed in: after a session read that already returned for a caller who
-// is not, one of them refuses nobody.
-const SIGNED_IN_CHECK = /^(require(Auth|User|Session)|checkAuth|verifySession)$/i;
 
 // The checks handed by name to a promise step (`load().then(requireUser)`) that run the write `ws` by refusing.
 function refusingByName(ws: WriteSite, fn: ts.Node, dc: DeniesCall): CheckSite[] {
@@ -3074,7 +3073,7 @@ function judgeWriteIn(ws: WriteSite, fn: ts.Node, found: CheckSite[], dc: Denies
   const own = (c: CheckSite) => (isPromiseStep(c.call) ? c.chainOf !== undefined && !encloses(c.call, ws.at) : !isFunctionValue(stripParens(c.call.expression)));
   const named = [...refusing.filter(own), ...byName];
   // A `finally` still runs for the caller the earlier check stopped.
-  const redundant = (r: CheckSite) => SIGNED_IN_CHECK.test(r.name) && !rejectionStepsOf(ws, fn).some((step) => step.expression.name.text === "finally") && placedChecks.some((c) => c.call !== r.call && !runsOnRefusal(ws, c, fn, dc) && stopsBefore(c, r, fn, dc));
+  const redundant = (r: CheckSite) => !rejectionStepsOf(ws, fn).some((step) => step.expression.name.text === "finally") && placedChecks.some((c) => c.call !== r.call && !runsOnRefusal(ws, c, fn, dc) && stopsBefore(c, r, fn, dc));
   const refused = named.find((c) => !redundant(c));
   if (named.length > 0 && !refused) return "guarded";
   const shaped = checkShapedCalls(fn, dc).filter((c) => c.call !== ws.at);
