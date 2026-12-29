@@ -1025,6 +1025,16 @@ describe("selectTests: fail-safe triggers", () => {
       expect(githubManifestCandidate([mainNew], NAME, REPO, "trunk")).toBeNull();
     });
 
+    it("takes the newer run's artifact when an older run of main uploaded after it (GitLab #3888)", () => {
+      const newerRun = artifact(11, "2026-12-08T00:00:00Z", { id: 200 });
+      const olderRunUploadedLater = artifact(12, "2026-12-08T00:10:00Z", { id: 100 });
+      for (const list of [[newerRun, olderRunUploadedLater], [olderRunUploadedLater, newerRun]]) {
+        expect(githubManifestCandidate(list, NAME, REPO, "main")?.id).toBe(11);
+      }
+      const rerunUpload = artifact(13, "2026-12-08T00:20:00Z", { id: 200 });
+      expect(githubManifestCandidate([newerRun, rerunUpload, olderRunUploadedLater], NAME, REPO, "main")?.id).toBe(13);
+    });
+
     it("trusts the bytes of a push or manual run of ci.yml in this repository on main at the manifest's commit", () => {
       expect(trustedGithubPublication(mainNew, run(mainNew), "good", COMMIT, REPO, "main")).toEqual({ run: 20 });
       expect(trustedGithubPublication(mainNew, run(mainNew, { event: "workflow_dispatch" }), "good", COMMIT, REPO, "main")).toEqual({ run: 20 });
