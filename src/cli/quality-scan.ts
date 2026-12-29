@@ -44,6 +44,7 @@ import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageSco
 import type { Finding } from "../findings.js";
 import { prismaTenantKeys } from "../prisma-schema-parse.js";
 import { sourceLanguage } from "../detectors/load-sources.js";
+import { jscpdExclusionTally } from "../jscpd-exclusion-tally.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
@@ -78,7 +79,6 @@ import {
   knipNoJavaScriptSourceFinding,
   knipToFindings,
   knipUnavailableFinding,
-  matchesGlob,
   mergeJscpdReports,
   withUnlistableFolders,
   mergeKnipReports,
@@ -1121,12 +1121,10 @@ let javaScriptFilesInTree = 0;
 function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
   const configured = sourceInventory.excludedDirectories
     .filter((entry) => entry.path !== "node_modules" && entry.path !== ".git")
-    .map((entry) => ({ glob: sourceExclusionGlob(entry), reason: entry.reason }));
+    .map((entry) => ({ glob: sourceExclusionGlob(entry), reason: entry.reason, path: entry.path, match: entry.match }));
   // Configured directories are the primary allocation. A generated filename inside a package store
   // is one physical exclusion, so it contributes once here while the configured reason remains visible.
-  const entries: Array<{ glob: string; reason?: string }> = [...configured, ...JSCPD_DISCLOSED_GLOBS.map((glob) => ({ glob, reason: JSCPD_GENERATED_GLOB_REASONS[glob] }))]
-    .filter((entry, index, all) => all.findIndex((candidate) => candidate.glob === entry.glob) === index);
-  const counts = new Map<string, { count: number; example?: string; reason?: string }>(entries.map((entry) => [entry.glob, { count: 0, reason: entry.reason }]));
+  const tally = jscpdExclusionTally([...configured, ...JSCPD_DISCLOSED_GLOBS.map((glob) => ({ glob, reason: JSCPD_GENERATED_GLOB_REASONS[glob] }))]);
   const walked = new WalkedFolders(join(dir, rel));
   const walk = (curRel: string): void => {
     for (const entry of listFolder(dir, curRel)) {
@@ -1139,15 +1137,11 @@ function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
         continue;
       }
       if (sourceLanguage(entry.name) === "javascript/typescript") javaScriptFilesInTree += 1;
-      const primary = entries.find(({ glob }) => matchesGlob(glob, relPath));
-      if (!primary) continue;
-      const hit = counts.get(primary.glob)!;
-      hit.count += 1;
-      if (!hit.example) hit.example = relPath;
+      tally.count(relPath);
     }
   };
   walk(rel);
-  return [...counts.entries()].map(([glob, { count, example, reason }]) => ({ glob, count, example, reason }));
+  return tally.rows();
 }
 
 const VITE_CONFIG_NAMES = ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.cjs", "vite.config.mts", "vite.config.cts"];
