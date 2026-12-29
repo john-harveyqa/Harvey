@@ -13,8 +13,8 @@
 // acts on `Closes #N` against its own N. The gate rewrites `GitLab#N` to the `#N` the shared parser reads and
 // fails every grammar line that still carries another `#N`.
 import { checkAcceptance, pageNotes, parseBody, type EvidenceWorld, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
-import { dispositionedIssues, GitLabReadError, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
-import { fetchTransportFailure } from "./rate-limit-retry.js";
+import { dispositionedIssues, gateRetryBudget, GitLabReadError, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
+import { fetchTransportFailure, retryOnRateLimitAsync, type RateLimitHooks, type RetrySource } from "./rate-limit-retry.js";
 
 /** The venue label checkAcceptance gives the body under test; a parse error from any other venue quotes GitLab text. */
 const BODY_VENUE = "the PR body";
@@ -75,10 +75,13 @@ export const httpGet: HttpGet = async (url, headers) => {
   return { status: response.status, text: await response.text(), ...(retryAfter === null ? {} : { retryAfter }) };
 };
 
+const retryAfterLine = (value: string | undefined): string => (value !== undefined && /^\d+$/.test(value) ? `\nretry-after: ${value}` : "");
+
 /**
  * `glab api <path>` over HTTP, answering as glab does: exit 0 with the body, or exit 1 with the body and the stderr
  * line `glab: HTTP <status>`, followed by a `retry-after:` line when GitLab sent that header. GitLab's own `message`
- * is never copied there (GitLab #3733): the hosted gate prints stderr into a public log. The one exception is the
+ * is never copied there (GitLab #3733): the hosted gate prints stderr into a public log, so a `retry-after` value is
+ * copied only when it is all digits (GitLab #3899). The one exception to the message rule is the
  * fixed not-found line isGitLabNotFound reads (MEASURED 2026-12-06 in src/acceptance-gitlab.ts). A transport failure
  * throws GitLabReadError, carrying `transport` when retryingGitLabRead may read again (GitLab #3725).
  */
@@ -99,8 +102,7 @@ export function gitLabHttp(get: HttpGet, base: string, token: string | undefined
       notFound = r.status === 404 && (JSON.parse(r.text) as { message?: unknown }).message === "404 Not found";
     } catch { /* a body that is not JSON keeps the status line */ }
     const line = notFound ? "404 Not found (HTTP 404)" : `HTTP ${r.status}`;
-    const retryAfter = r.retryAfter === undefined ? "" : `\nretry-after: ${r.retryAfter}`;
-    return { status: 1, stdout: r.text, stderr: `glab: ${line}${retryAfter}` };
+    return { status: 1, stdout: r.text, stderr: `glab: ${line}${retryAfterLine(r.retryAfter)}` };
   };
 }
 
@@ -148,24 +150,50 @@ interface PullRequestSnapshot {
   mergedAt?: number;
 }
 
+/**
+ * The GitHub answers read again (GitLab #3884): 502, 503, 504 and the transport failures fetchTransportFailure names.
+ * A 500, a 4xx, GitHub's rate limits (403 or 429, which were not measured), a refused connection and a DNS failure
+ * end the run at once.
+ */
+const GITHUB: RetrySource = {
+  host: "GitHub",
+  retried: (failure) => {
+    const { status, transport } = failure as { status?: number; transport?: string };
+    if (status === 502 || status === 503 || status === 504) return `HTTP ${status}`;
+    return transport === undefined ? undefined : `nothing (${transport})`;
+  },
+};
+
+type GitHubRetry = Omit<RateLimitHooks, "sleep" | "source"> & { sleep?: (seconds: number) => Promise<void> };
+
+const wait = (seconds: number): Promise<void> => new Promise((done) => setTimeout(done, seconds * 1000));
+
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
-/** Reads one repository's pull requests through the REST API. */
-export function gitHubPulls(get: HttpGet, api: string, repo: string, token: string | undefined) {
+/** Reads one repository's pull requests through the REST API. Every read is a GET, retried as GITHUB says. */
+export function gitHubPulls(get: HttpGet, api: string, repo: string, token: string | undefined, retry: GitHubRetry = { budget: gateRetryBudget(), onRetry: (s, answer) => console.error(`GitHub answered ${answer}; retrying in ${s} s`) }) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new GitHubReadError(`--github-repo must be owner/name, got ${JSON.stringify(repo)}`);
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "harvey-acceptance",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
   const base = `${api.replace(/\/+$/, "")}/repos/${repo}`;
-  const json = async (path: string): Promise<unknown> => {
-    let r: { status: number; text: string };
+  const hooks = { ...retry, sleep: retry.sleep ?? wait, source: GITHUB };
+  const read = async (path: string) => {
+    let r: Awaited<ReturnType<HttpGet>>;
     try {
       r = await get(`${base}${path}`, headers);
     } catch (e) {
-      throw new GitHubReadError(`GET ${path} on GitHub failed: ${e instanceof Error ? e.name : "error"}`);
+      const transport = fetchTransportFailure(e);
+      throw Object.assign(new GitHubReadError(`GET ${path} on GitHub failed: ${transport ?? (e instanceof Error ? e.name : "error")}`), { transport });
     }
-    if (r.status !== 200) throw new GitHubReadError(`GET ${path} on GitHub answered HTTP ${r.status}`);
+    if (r.status !== 200) throw Object.assign(new GitHubReadError(`GET ${path} on GitHub answered HTTP ${r.status}${retryAfterLine(r.retryAfter)}`), { status: r.status });
+    return r;
+  };
+  const json = async (path: string): Promise<unknown> => {
+    const r = await retryOnRateLimitAsync(() => read(path), `GET ${path} on GitHub`, hooks).catch((e: unknown) => {
+      throw e instanceof GitHubReadError || !(e instanceof Error) ? e : new GitHubReadError(e.message);
+    });
     try {
       return JSON.parse(r.text);
     } catch {

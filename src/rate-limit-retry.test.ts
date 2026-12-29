@@ -391,3 +391,37 @@ describe("every measured glab fault, phase and protocol (GitLab #3725)", () => {
     expect(["warning\nERROR Unexpected EOF.", "warning\nno answer from glab within 120 s"].map(transportFailure)).toEqual([undefined, undefined]);
   });
 });
+
+// GitLab #3904: glab 1.122.0 wraps its box at 116 characters, so a quoted URL of a whole number of lines sends the
+// colon after it to the next line (measured 2026-12-29 at 116, 232, 348 and 464).
+describe("a quoted URL that fills glab's error box", () => {
+  const wrapped = (quoted: number, fault: string): string => {
+    const prefix = "https://127.0.0.1:2/api/v4/projects/1?x=";
+    const url = `"${prefix}${"a".repeat(quoted - prefix.length - 2)}"`;
+    return box(`Get\n  ${url.match(/.{1,116}/g)!.join("\n  ")}\n  : ${fault}`);
+  };
+  const FAULTS: readonly (readonly [string, string])[] = [
+    ["read tcp 127.0.0.1:2->127.0.0.1:2: read: connection reset by peer.", "connection reset"],
+    ["stream error: stream ID 1; INTERNAL_ERROR; received from peer.", "connection reset"],
+    ["EOF.", "connection closed"],
+    ["unexpected EOF.", "connection closed"],
+    ['http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug="".', "connection closed"],
+    ["dial tcp 10.255.255.1:443: i/o timeout.", "timeout"],
+    ["net/http: TLS handshake timeout.", "timeout"],
+  ];
+
+  it.each([116, 232, 348, 464])("is still read at a quoted length of %s", (quoted) => {
+    expect(FAULTS.map(([fault]) => transportFailure(wrapped(quoted, fault)))).toEqual(FAULTS.map(([, kind]) => kind));
+  });
+
+  it("does not make a fault of what was not one before", () => {
+    const left = ["connect: connection refused.", 'http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=ENHANCE_YOUR_CALM, debug="\": EOF.".'];
+    expect(left.map((fault) => transportFailure(wrapped(116, fault)))).toEqual([undefined, undefined]);
+    expect(transportFailure(`glab: no (HTTP 403)\n${wrapped(116, "EOF.")}`)).toBeUndefined();
+  });
+
+  // Left out by decision, so they fail at once: HTTP/1.1, which gitlab.com does not negotiate with glab.
+  it.each(['malformed HTTP status code "2".', 'malformed MIME header: missing colon: "Content-Ty".', "unexpected EOF."])("leaves a broken HTTP/1.x connection alone: %s", (fault) => {
+    expect(transportFailure(box(`${AT} net/http: HTTP/1.x transport connection broken: ${fault}`))).toBeUndefined();
+  });
+});

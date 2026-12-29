@@ -382,3 +382,53 @@ describe("the public log carries no GitLab issue text (GitLab #2724)", () => {
     expect(formatPublicAcceptance(passing.report, "rerun")).toContain("✓ every acceptance criterion");
   });
 });
+
+// GitLab #3884: which GitHub answers are read again, and where the reading stops.
+describe("a GitHub read that fails in passing", () => {
+  const PULL = JSON.stringify({ number: 3, body: "", head: { sha: HEAD }, merged_at: null });
+  /** Reads pull request 3 through `get`, counting the requests and the waits. */
+  async function read(get: () => Promise<{ status: number; text: string; retryAfter?: string }>, totalSeconds = 300) {
+    let requests = 0;
+    const slept: number[] = [];
+    const github = gitHubPulls(async () => { requests++; return get(); }, GH, REPO, undefined, { budget: { totalSeconds, spentSeconds: 0 }, sleep: async (s) => { slept.push(s); }, onRetry: () => undefined });
+    const thrown = await github.pullRequest(3).then(() => undefined, (e: unknown) => e);
+    return { requests, slept, thrown };
+  }
+  const answers = (status: number, extra = {}) => async () => ({ status, text: "CANARY-body", ...extra });
+  const throws = (error: Error) => async () => { throw error; };
+
+  it("ends after eight requests with a GitHubReadError naming the path, when every answer is a 502", async () => {
+    const r = await read(answers(502));
+    expect({ requests: r.requests, slept: r.slept }).toEqual({ requests: 8, slept: [1, 2, 4, 8, 16, 32, 64] });
+    expect(r.thrown).toBeInstanceOf(GitHubReadError);
+    expect(String(r.thrown)).toContain("GitHub stayed unavailable: 8 attempts (7 retries, 127 s of waiting), the last answer HTTP 502; GET /pulls/3 on GitHub and everything after it was not fetched");
+    expect(String(r.thrown)).not.toContain("CANARY");
+  });
+
+  it("waits as long as an all-digit Retry-After asks, and stops at the run's budget", async () => {
+    const r = await read(answers(503, { retryAfter: "20" }), 30);
+    expect({ requests: r.requests, slept: r.slept }).toEqual({ requests: 2, slept: [20] });
+    expect(String(r.thrown)).toContain("would pass this run's 30 s retry budget");
+    expect((await read(answers(503, { retryAfter: "20 CANARY" }), 3)).slept).toEqual([1, 2]);
+  });
+
+  it("retries a request that timed out", async () => {
+    const r = await read(throws(new DOMException("The operation was aborted due to timeout", "TimeoutError")), 3);
+    expect(r.slept).toEqual([1, 2]);
+    expect(String(r.thrown)).toContain("GitHub answered nothing (timeout)");
+  });
+
+  it.each([
+    ["HTTP 500", answers(500)],
+    ["HTTP 403", answers(403, { retryAfter: "1" })],
+    ["HTTP 404", answers(404)],
+    ["HTTP 429", answers(429, { retryAfter: "1" })],
+    ["a refused connection", throws(Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } }))],
+    ["a DNS failure", throws(Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } }))],
+    ["a 200 that is not JSON", answers(200)],
+    ["a pull request", async () => ({ status: 200, text: PULL })],
+  ])("asks once for %s", async (_name, get) => {
+    const r = await read(get);
+    expect({ requests: r.requests, slept: r.slept }).toEqual({ requests: 1, slept: [] });
+  });
+});

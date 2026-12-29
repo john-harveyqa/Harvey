@@ -212,6 +212,10 @@ const rateLimit = {
   budget: gateRetryBudget(),
   onRetry: (seconds: number, answer: string) => console.error(`validate-acceptance: GitLab answered ${answer}; retrying in ${seconds} s`),
 };
+const githubRetry = {
+  budget: rateLimit.budget,
+  onRetry: (seconds: number, answer: string) => console.error(`validate-acceptance: GitHub answered ${answer}; retrying in ${seconds} s`),
+};
 const retriedGlab = retryingGlabApi(glab, { ...rateLimit, sleep: blockingSleep });
 
 /** A GitLab read that failed for any reason but a confirmed missing issue stops the run: exit 2, never a pass or a zero. */
@@ -244,7 +248,7 @@ if (args.includes("--github-pr")) {
 /** The merged pull requests of the GitHub repository, every page; a read that fails stops the run (exit 2). */
 async function mergedOnGitHub(repo: string) {
   try {
-    return await gitHubPulls(httpGet, process.env.GITHUB_API_URL || "https://api.github.com", repo, process.env.GH_TOKEN || process.env.GITHUB_TOKEN || undefined).mergedPullRequests();
+    return await gitHubPulls(httpGet, process.env.GITHUB_API_URL || "https://api.github.com", repo, process.env.GH_TOKEN || process.env.GITHUB_TOKEN || undefined, githubRetry).mergedPullRequests();
   } catch (e) {
     if (e instanceof GitHubReadError) die(e.message);
     throw e;
@@ -259,7 +263,7 @@ async function openGitHubPullRequest(pr: number, repo: string, project: string) 
   try {
     // First, before any read: a pull request from another repository is refused here, not after a GitLab read.
     const event = eventHead(env, (p) => readFileSync(p, "utf8"), repo, pr);
-    const pulls = gitHubPulls(httpGet, env.GITHUB_API_URL || "https://api.github.com", repo, env.GH_TOKEN || env.GITHUB_TOKEN || undefined);
+    const pulls = gitHubPulls(httpGet, env.GITHUB_API_URL || "https://api.github.com", repo, env.GH_TOKEN || env.GITHUB_TOKEN || undefined, githubRetry);
     const base = gitLabTracker(gitlab.api, await gitlab.settle(() => resolveProject(gitlab.api, project)));
     const merged = await pulls.mergedPullRequests();
     return { repo, pr, pulls, settle: gitlab.settle, merged: merged.length, event, tracker: { ...base, lookup: withGitHubVenues(base.lookup, merged, repo, pr) } };
