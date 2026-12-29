@@ -1,0 +1,180 @@
+// GitLab#3801: the one parser for a client's pnpm-workspace.yaml. The file is the client's to write, and the YAML
+// library's own `parse` spends the square of its length on aliases, repeated keys and error text, and about the fourth
+// power of the depth on a mapping key that is itself a mapping (1.5 KB held it for 0.8 s, 55 KB of anchors for 2.8 s).
+// Here the library only builds the node tree, with every one of those steps off; the repeated-key check, the aliases and
+// the conversion to values are done below, each in one pass. Nothing is written to stderr.
+import { Composer, isAlias, isMap, isScalar, isSeq, LineCounter, Parser, type Alias, type CST, type Node, type ParsedNode, type Scalar, type YAMLMap } from "yaml";
+
+/** A caller that reads the file with a tighter bound keeps it; this one holds for a caller that has none. */
+export const WORKSPACE_YAML_MAX_CHARS = 2 * 1024 * 1024;
+/** Collections inside one another. A real declaration has four or five. */
+export const WORKSPACE_YAML_MAX_DEPTH = 64;
+/** Values read through aliases, all wanted entries together. */
+export const WORKSPACE_YAML_MAX_ALIASED = 10_000;
+/**
+ * Characters of the scalars and key names read through aliases, all wanted entries together: 26 for each of the values
+ * above, and a quarter of what a root declaration may hold itself (1 MiB). What a caller walks is never more than the
+ * file's own values and characters and these two bounds (412-S1-1).
+ */
+export const WORKSPACE_YAML_MAX_ALIASED_CHARS = 256 * 1024;
+
+export type WorkspaceYaml =
+  | {
+      refused?: undefined;
+      /** The wanted top-level entries the file holds, `{}` for an empty file, undefined where it is not a mapping. */
+      entries: Record<string, unknown> | undefined;
+      /** Whether an alias stands anywhere in the file. */
+      aliased: boolean;
+    }
+  | {
+      /** `key`: a mapping key inside a wanted entry is itself a list or a mapping. */
+      refused: "size" | "syntax" | "depth" | "aliases" | "key";
+      /** The YAML library's own words, where it has any for this. */
+      cause?: string;
+    };
+
+class Refusal extends Error {
+  constructor(readonly refused: NonNullable<WorkspaceYaml["refused"]>, cause?: string) {
+    super(cause);
+  }
+}
+
+type Member = { value: Node | null; aliased: boolean };
+
+const MERGE_KEY = "<<";
+const tooManyAliased = () => new Refusal("aliases", "Excessive alias count indicates a resource exhaustion attack");
+
+function tooDeep(document: CST.Document): boolean {
+  let level: CST.Token[] = document.value ? [document.value] : [];
+  for (let depth = 0; level.length > 0; depth += 1) {
+    if (depth > WORKSPACE_YAML_MAX_DEPTH) return true;
+    level = level.flatMap((token) => ("items" in token ? token.items.flatMap((item) => [item.key, item.value]) : []))
+      .filter((token): token is CST.Token => !!token && "items" in token);
+  }
+  return false;
+}
+
+// Composing recurses, and rescans a key once per level it is nested, so the depth is settled on the tokens first.
+function* shallowTokens(tokens: Iterable<CST.Token>): Generator<CST.Token> {
+  for (const token of tokens) {
+    if (token.type === "document" && tooDeep(token)) throw new Refusal("depth");
+    yield token;
+  }
+}
+
+function compose(text: string): { contents: Node | null; syntax: (message: string, offset: number) => Refusal } {
+  const lines = new LineCounter();
+  const syntax = (message: string, offset: number): Refusal => {
+    const { line, col } = lines.linePos(offset);
+    return new Refusal("syntax", `${message} at line ${line}, column ${col}`);
+  };
+  // `schema` holds a `%YAML 1.1` file to the same rules, and an unknown tag is read as the plain value it stands before.
+  const composer = new Composer<ParsedNode>({ schema: "core", resolveKnownTags: false, uniqueKeys: false });
+  const [document, second] = composer.compose(shallowTokens(new Parser(lines.addNewLine).parse(text)), true, text.length);
+  const [error] = document!.errors;
+  if (error) throw syntax(error.message, error.pos[0]);
+  if (second) throw syntax("Source contains multiple documents; please use YAML.parseAllDocuments()", second.range[0]);
+  return { contents: document!.contents, syntax };
+}
+
+function readEntries(text: string, wanted: readonly string[], merge: boolean): WorkspaceYaml {
+  const { contents, syntax } = compose(text);
+  const anchors = new Map<string, Node>();
+  const targets = new Map<Alias, Node>();
+  const isMergeKey = (key: unknown): boolean => merge && isScalar(key) && key.type === "PLAIN" && key.value === MERGE_KEY;
+
+  // In document order, so an alias takes the last anchor of its name before it.
+  const survey = (node: unknown): void => {
+    if (isAlias(node)) {
+      const target = anchors.get(node.source);
+      if (!target) throw new Refusal("syntax", `Unresolved alias (the anchor must be set before the alias): ${node.source}`);
+      targets.set(node, target);
+      return;
+    }
+    if ((isScalar(node) || isMap(node) || isSeq(node)) && node.anchor) anchors.set(node.anchor, node);
+    if (isSeq(node)) for (const item of node.items) survey(item);
+    if (!isMap(node)) return;
+    const keys = new Set<unknown>();
+    for (const { key, value } of node.items) {
+      if (isScalar(key) && !isMergeKey(key)) {
+        if (keys.has(key.value)) throw syntax("Map keys must be unique", key.range![0]);
+        keys.add(key.value);
+      }
+      survey(key);
+      survey(value);
+    }
+  };
+  survey(contents);
+
+  let spent = 0;
+  let spentChars = 0;
+  const spend = (aliased: boolean, text = ""): void => {
+    if (!aliased) return;
+    spent += 1;
+    spentChars += text.length;
+    if (spent > WORKSPACE_YAML_MAX_ALIASED || spentChars > WORKSPACE_YAML_MAX_ALIASED_CHARS) throw tooManyAliased();
+  };
+  const textOf = (scalar: Scalar): string => String(scalar.value ?? "");
+  const follow = ({ value, aliased }: Member): Member => (isAlias(value) ? { value: targets.get(value)!, aliased: true } : { value, aliased });
+  // A mapping's entries by name; every key that is a list or a mapping is under `undefined`.
+  const members = (map: YAMLMap, aliased: boolean, depth: number): Map<string | undefined, Member> => {
+    if (depth > WORKSPACE_YAML_MAX_DEPTH) throw tooManyAliased();
+    const found = new Map<string | undefined, Member>();
+    for (const pair of map.items) {
+      const { value: key, aliased: named } = follow({ value: pair.key as Node | null, aliased });
+      const name = key === null ? "" : isScalar(key) ? textOf(key) : undefined;
+      spend(named, name);
+      const own: Member = { value: pair.value as Node | null, aliased };
+      if (isMergeKey(pair.key)) {
+        const from = follow(own);
+        for (const item of isSeq(from.value) ? from.value.items : [from.value]) {
+          const source = follow({ value: item as Node, aliased: from.aliased });
+          spend(source.aliased);
+          if (!isMap(source.value)) throw new Refusal("syntax", "Merge sources must be maps or map aliases");
+          for (const [taken, member] of members(source.value, source.aliased, depth + 1)) if (!found.has(taken)) found.set(taken, member);
+        }
+        continue;
+      }
+      found.set(name, own);
+    }
+    return found;
+  };
+  const read = (member: Member, depth: number): unknown => {
+    const { value, aliased } = follow(member);
+    spend(aliased, isScalar(value) ? textOf(value) : "");
+    // The file itself is no deeper than this, so only aliases within aliases get here.
+    if (depth > WORKSPACE_YAML_MAX_DEPTH) throw tooManyAliased();
+    if (isScalar(value)) return value.value;
+    if (isSeq(value)) return value.items.map((item) => read({ value: item as Node, aliased }, depth + 1));
+    if (!isMap(value)) return null;
+    const entries = members(value, aliased, depth);
+    if (entries.has(undefined)) throw new Refusal("key");
+    return Object.fromEntries([...entries].map(([name, entry]) => [name, read(entry, depth + 1)]));
+  };
+
+  const aliased = targets.size > 0;
+  if (contents === null || (isScalar(contents) && contents.value === null)) return { entries: {}, aliased };
+  if (!isMap(contents)) return { entries: undefined, aliased };
+  const top = members(contents, false, 0);
+  return { entries: Object.fromEntries(wanted.filter((name) => top.has(name)).map((name) => [name, read(top.get(name)!, 0)])), aliased };
+}
+
+/**
+ * The `wanted` top-level entries of a client's pnpm-workspace.yaml as plain values, or why the file was refused. The time
+ * grows with the length of `text` and with nothing else in it, and it never throws. What stands outside the wanted
+ * entries is checked as YAML and otherwise ignored. `merge` also takes entries a `<<` key brings in, as pnpm does.
+ */
+export function readWorkspaceYaml(text: string, wanted: readonly string[], { merge = false }: { merge?: boolean } = {}): WorkspaceYaml {
+  if (text.length > WORKSPACE_YAML_MAX_CHARS) return { refused: "size" };
+  // The library makes one Error per mistake or odd tag, up to one per character, and most of that time is stack traces.
+  const { stackTraceLimit } = Error;
+  Error.stackTraceLimit = 0;
+  try {
+    return readEntries(text, wanted, merge);
+  } catch (error) {
+    if (!(error instanceof Refusal)) return { refused: "syntax", cause: error instanceof Error ? error.message : String(error) };
+    return { refused: error.refused, ...(error.message ? { cause: error.message } : {}) };
+  } finally {
+    Error.stackTraceLimit = stackTraceLimit;
+  }
+}

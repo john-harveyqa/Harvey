@@ -27,7 +27,7 @@ import { heldCredentials, redactConfiguredSecrets, redactSecretsThen } from "./s
 import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
 import { homeAsTilde, relativizeRunPaths } from "./terminal-text.js";
 import ts from "typescript";
-import { parse as parseYaml } from "yaml";
+import { readWorkspaceYaml } from "./client-workspace-yaml.js";
 
 /**
  * Said beside every result a sandboxed install's failure produced, client-facing. The security review of !438 measured
@@ -42,8 +42,14 @@ export class InstallCopyError extends Error {}
 const NOT_COPIED = new Set(["node_modules", ".git"]);
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"];
 
-/** The workspace patterns `dir` declares: its package.json `workspaces` (a list, or `{ packages }`) and pnpm-workspace.yaml `packages`. */
-function workspacePatterns(dir: string): string[] {
+const unreadPattern = (pattern: string, where: string): InstallCopyError => new InstallCopyError(`${pattern} in ${where} is in a form Harvey does not read, so whether it includes the target is unknown and the install was not run`);
+
+/**
+ * The workspace patterns `dir` declares: its package.json `workspaces` (a list, or `{ packages }`) and pnpm-workspace.yaml
+ * `packages`. A pnpm-workspace.yaml that is YAML and was refused all the same (GitLab#3801) throws InstallCopyError naming
+ * `where`, as a pattern in a form Harvey does not read does: what it lists is unknown.
+ */
+function workspacePatterns(dir: string, where: string): string[] {
   const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
   const patterns: string[] = [];
   try {
@@ -52,12 +58,17 @@ function workspacePatterns(dir: string): string[] {
   } catch {
     // No manifest, or not JSON: it declares nothing.
   }
+  let declaration: string;
   try {
-    patterns.push(...strings((parseYaml(readFileSync(join(dir, "pnpm-workspace.yaml"), "utf8")) as { packages?: unknown } | null)?.packages));
+    declaration = readFileSync(join(dir, "pnpm-workspace.yaml"), "utf8");
   } catch {
-    // No pnpm-workspace.yaml, or not YAML: it declares nothing.
+    return patterns;
   }
-  return patterns;
+  const declared = readWorkspaceYaml(declaration, ["packages"]);
+  // One that is not YAML declares nothing.
+  if (declared.refused === "syntax") return patterns;
+  if (declared.refused) throw unreadPattern("a workspace pattern", where);
+  return patterns.concat(strings(declared.entries?.packages));
 }
 
 /**
@@ -71,7 +82,7 @@ function workspaceIncludes(patterns: readonly string[], path: string, where: str
   const matches = (pattern: string): boolean => {
     const clean = pattern.replace(/^\.\//, "").replace(/\/+$/, "");
     if (/[[\]]|\{[^}]*\{/.test(clean) || (clean.match(/[{}]/g) ?? []).length % 2 !== 0) {
-      throw new InstallCopyError(`${quote ? `the workspace pattern "${pattern}"` : "a workspace pattern"} in ${where} is in a form Harvey does not read, so whether it includes the target is unknown and the install was not run`);
+      throw unreadPattern(quote ? `the workspace pattern "${pattern}"` : "a workspace pattern", where);
     }
     const part = (text: string): string => text.replace(/[.+^$()|\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\{([^}]*)\}/g, (_all, list: string) => `(?:${list.split(",").join("|")})`);
     const source = clean.split("/").map((segment) => (segment === "**" ? ".*" : part(segment))).join("/");
@@ -167,7 +178,7 @@ function vitestWorkspacePatterns(dir: string): { patterns: string[]; unknown: bo
 export function workspaceListsFolder(root: string, dir: string): boolean | string {
   const path = posix(relative(realOrSelf(root), realOrSelf(dir)));
   try {
-    if (workspaceIncludes(workspacePatterns(root), path, "the workspace root", false)) return true;
+    if (workspaceIncludes(workspacePatterns(root, "the workspace root"), path, "the workspace root", false)) return true;
     const vitest = vitestWorkspacePatterns(root);
     if (workspaceIncludes(vitest.patterns, path, "the workspace root", false)) return true;
     return vitest.unknown ? "one of its vitest workspace or projects entries is not a plain path Harvey reads without running the config, so whether it lists the target is unknown" : false;
@@ -248,7 +259,7 @@ export function installRoot(dir: string, bound: InstallBound): string {
   const above: string[] = [];
   for (let at = dirname(start); at === top || at.startsWith(`${top}${sep}`); at = dirname(at)) {
     above.push(at);
-    if (workspaceIncludes(workspacePatterns(at), posix(relative(at, start)), place(at), named(at))) {
+    if (workspaceIncludes(workspacePatterns(at, place(at)), posix(relative(at, start)), place(at), named(at))) {
       if (limit === undefined || holds(limit, at)) return at;
       // `at` lies above the limit, which holds the target, so place(at) is its `..` segments from the target.
       const fromTarget = place(at).replace(/^the folder (.*) from the target$/, "$1");
@@ -332,7 +343,7 @@ function buildRoot(dir: string, bound: InstallBound, step: string): string {
     throw new InstallCopyError(`the ${step} resolves its packages from ${fromTarget} from the folder named as the audit target, above ${byCheckoutRoot ? "the folder named with --checkout-root" : "that folder"}, and Harvey copies nothing above it for a sandboxed ${step}, so the ${step} was not run; rerun with --checkout-root naming that folder (${fromTarget} from the target) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable to run the ${step} with no sandbox, in the checkout itself`);
   };
   for (const at of walk.slice(1)) {
-    if (workspaceIncludes(workspacePatterns(at), posix(relative(at, start)), place(at), named(at))) return allowed(at);
+    if (workspaceIncludes(workspacePatterns(at, place(at)), posix(relative(at, start)), place(at), named(at))) return allowed(at);
   }
   const declared = declaredPackages(start);
   const installedHere = (at: string): boolean => {
@@ -376,7 +387,7 @@ export function isWorkspacePackage(root: string, dir: string): boolean {
   if (rel === "" || rel.startsWith("..") || rel.split(sep).some((part) => part.startsWith("."))) return false;
   if (!existsSync(join(dir, "package.json"))) return false;
   try {
-    return workspaceIncludes(workspacePatterns(root), posix(rel), "the workspace root", false);
+    return workspaceIncludes(workspacePatterns(root, "the workspace root"), posix(rel), "the workspace root", false);
   } catch (error) {
     if (error instanceof InstallCopyError) return false;
     throw error;
