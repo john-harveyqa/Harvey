@@ -254,7 +254,7 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     // The project, the issue, its notes, its rendered page and its merge requests.
     expect([...reads.values()]).toEqual([2, 2, 2, 2, 2]);
     expect(r.out.match(/retrying in 1 s/g)).toHaveLength(5);
-  }, 30_000);
+  });
 
   // GitLab #3733: the log of the hosted job is public.
   it.each([401, 403, 404, 500])("prints the status and path of a failed GitLab read (HTTP %s) and none of GitLab's message", async (status) => {

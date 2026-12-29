@@ -295,5 +295,5 @@ describe("a GitLab read that got no answer (GitLab #3725)", () => {
       expect(said.mock.calls).toEqual([["tool: GitLab answered nothing (timeout); retrying in 1 s"]]);
     } finally { said.mockRestore(); }
     expect({ slept, calls: stub.calls().length }).toEqual({ slept: [1], calls: 2 });
-  }, 15_000);
+  });
 });
