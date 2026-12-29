@@ -21,9 +21,12 @@ const M5_FILE = "app/api/ar-cors-reflected-safe/route.ts";
 const ID = "BAD\nGREEN\x1b[2K\x9b";
 const SHOWN = "BAD GREEN ";
 
+// A green ingest makes the fix commit, which needs an operator's git identity; a CI runner has none configured.
+const IDENTITY = { GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" };
+
 async function cli(script: string, args: string[]): Promise<{ code: number; out: string }> {
   try {
-    const { stdout, stderr } = await execFileAsync("node_modules/.bin/tsx", [script, ...args], { cwd: REPO_ROOT, encoding: "utf8" });
+    const { stdout, stderr } = await execFileAsync("node_modules/.bin/tsx", [script, ...args], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, ...IDENTITY } });
     return { code: 0, out: `${stdout}${stderr}` };
   } catch (e) {
     const err = e as { code: number; stdout: string; stderr: string };
