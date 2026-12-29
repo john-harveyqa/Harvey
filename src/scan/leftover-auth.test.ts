@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { collectPathAliases } from "../detectors/app-router.js";
+import { parseFresh, withSourceParseCache } from "../detectors/common.js";
 import { authModuleCheck, classifyLeftoverAuth } from "./leftover-auth.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
@@ -2897,5 +2898,72 @@ describe("a sensitive route whose only session read is Supabase auth.getSession(
   it("names the guard it could not read on a route that builds a Supabase client", () => {
     const [f] = scan({ "app/api/admin/route.ts": route(`${INLINE}\nimport { Staff } from "@acme/staff";`, `const supabase = createServerClient("u", "k", { cookies: {} });\n  await Staff.check(supabase);`) });
     expect(f?.evidence).toContain("could not read what these calls do, so a check made in one of them is not counted: `Staff.check()` at app/api/admin/route.ts:5.");
+  });
+});
+
+// GitLab #3692: comments were removed by regular expression, so a `/*` or `//` inside a literal
+// deleted the code after it and the three checks that read comment-free code saw nothing.
+describe("comment markers inside literals", () => {
+  const reports = (path: string, content: string, taxonomy: string) => classifyLeftoverAuth({ path, content }).some((f) => f.taxonomy === taxonomy);
+  const LIMITER = "In-memory rate limiter (per-instance, resets on cold start)";
+  const HOST = "Host header trusted in URL construction";
+  const AUTHZ = "Client-side authorization decision";
+
+  const counter = "const attempts = new Map();\nexport function allow(ip) { const n = (attempts.get(ip) ?? 0) + 1; attempts.set(ip, n); return n < 5; }";
+  const between = (code: string) => `const a = "src/*";\n${code}\nconst b = "*/x";\n`;
+
+  it("reads a process-local rate limiter that sits between /* and */ in two strings", () => {
+    expect(reports("lib/limit.ts", counter, LIMITER)).toBe(true);
+    expect(reports("lib/limit.ts", between(counter), LIMITER)).toBe(true);
+  });
+
+  it.each([
+    ["a template", "lib/limit.ts", "const a = `src/*`;", "const b = `*/x`;"],
+    ["a template after a substitution", "lib/limit.ts", "const a = `${1}/*`;", "const b = `${1}*/`;"],
+    ["a regular expression", "lib/limit.ts", "const a = /[/*]/;", "const b = /[*/]/;"],
+    ["JSX text in .tsx", "lib/limit.tsx", "const a = <p>src/*</p>;", "const b = <p>*/x</p>;"],
+    ["JSX text in .js", "lib/limit.js", "const a = <p>src/*</p>;", "const b = <p>*/x</p>;"],
+    ["a file with a syntax error", "lib/limit.ts", `const a = "src/*";\nconst = ;`, `const b = "*/x";`],
+  ])("keeps the code between comment markers in %s", (_name, path, before, after) => {
+    expect(reports(path, `${before}\n${counter}\n${after}\n`, LIMITER)).toBe(true);
+  });
+
+  it("keeps the rest of a line after // in a string", () => {
+    expect(reports("lib/limit.ts", `const hits = new Map();\nexport const f = (k) => { log("// x"); return hits.get(k) < 5; };`, LIMITER)).toBe(true);
+  });
+
+  it("still removes real comments, so their words are not limiter intent", () => {
+    const memo = (note: string) => `const cache = new Map();\n${note}\nexport const get = (k) => cache.size < 500 && cache.get(k);`;
+    for (const note of ["// not a rate limiter", "/* no throttle here */", `const r = /"/; // no quota`, "const t = `${1}`; /* attempts */"]) {
+      expect.soft(reports("lib/memo.ts", memo(note), LIMITER), note).toBe(false);
+    }
+    expect(reports("app/memo.tsx", memo("export const P = () => <p>{/* rate limit */}</p>;"), LIMITER)).toBe(false);
+  });
+
+  it("reads a Host header built into a URL between /* and */ in two strings", () => {
+    const build = "export const link = (req) => `https://${req.headers.host}/reset`;";
+    expect(reports("pages/api/r.ts", between(build), HOST)).toBe(true);
+  });
+
+  it("reads a protocol-relative URL, whose // is inside a template", () => {
+    expect(reports("pages/api/r.ts", "export const link = (req) => `//${req.headers.host}/reset`;", HOST)).toBe(true);
+    expect(reports("pages/api/r.ts", "// `//${req.headers.host}/reset`\nexport const link = 1;", HOST)).toBe(false);
+  });
+
+  it("sees the browser signal between /* and */ in two strings, so a route-shaped client file is judged", () => {
+    const gate = `export function useGate(user) { const [ok] = useState(user.role === "admin"); return ok; }`;
+    expect(reports("middleware.ts", between(gate), AUTHZ)).toBe(true);
+    expect(reports("middleware.ts", `/* useState */\nexport const f = (user) => (user.role === "admin" ? 1 : () => { return null; });`, AUTHZ)).toBe(false);
+  });
+
+  it("parses a file only when a check that reads comment-free code could report on it", () => {
+    const parses = (content: string) => {
+      let count = 0;
+      withSourceParseCache({ parse: (path, text) => (count++, parseFresh(path, text)) }, () => classifyLeftoverAuth({ path: "lib/x.ts", content }));
+      return count;
+    };
+    expect(parses("export const add = (a, b) => a + b; // sum")).toBe(0);
+    expect(parses(between(counter))).toBe(1);
+    expect(parses(`const a = "/*".repeat(2);\n`.repeat(2000))).toBe(0);
   });
 });
