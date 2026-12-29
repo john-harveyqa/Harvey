@@ -113,7 +113,7 @@ describe("a credential in the spellings SQL gives it is hidden (GitLab #3849)", 
     expect(quoted).not.toContain(W);
   });
 
-  // Where the place of an argument or a value cannot be told, it is hidden (review 471-R1-2).
+  // An argument or a value whose place is in doubt is hidden (review 471-R1-2).
   it.each([
     ["a row shorter than its columns", "insert into api_keys (id, name, key) values (1, '<V>')"],
     ["a row longer than its columns", "insert into api_keys (id, key, name) values (1, 2, '<V>', 'n')"],

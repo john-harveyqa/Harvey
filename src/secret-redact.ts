@@ -2221,7 +2221,7 @@ function wideValueRanges(text: string): [number, number][] {
 // searches for either are shared (forwardSearch), so the pass is linear in the text. A dollar-quoted value whose tag does
 // not close within SQL_TAG_WINDOW characters is hidden to its line's end. The two walks that count places (the arguments of
 // a keyed call, the values of a row) read comments, arrays, quoted names and literals over line breaks through one step
-// (tokenAt); where they cannot tell the place, they hide.
+// (tokenAt); a literal whose place is in doubt is hidden.
 const SQL_HINT = /'|\$|hooks\.slack\.com|--|\/\*/;
 const SQL_TAG_WINDOW = 4_096;
 const SQL_LITERAL_OPEN = /(?:([eE])|[uU]&|[nN])?'|\$(?:[A-Za-z_]\w{0,62})?\$/y;
@@ -2343,7 +2343,7 @@ function sqlValueRanges(text: string): [number, number][] {
     return end;
   };
   // One token of a walk that counts places (a row, a call's arguments): a comment, a literal, a quoted name, a word with its
-  // blanks, or one character. `lost`, from where the count can no longer be trusted: a literal or a comment had no end. Which
+  // blanks, or one character. `lost`, from where the count is in doubt: a literal or a comment had no end. Which
   // quote opens and which closes is not known there either, so a literal then reads from the first quote to its line's end.
   const tokenAt = (at: number, lost: boolean): { end: number; lost: boolean; literal?: { start: number; end: number }; word?: string } => {
     const c = text[at]!;
@@ -2469,7 +2469,7 @@ function sqlValueRanges(text: string): [number, number][] {
   }
 
   // The key argument of a call, read through nested calls in one walk to the call's closing bracket or a `;`. Where the
-  // place of an argument cannot be told (tokenAt's `lost`, or arguments given by name), every literal from there on is hidden.
+  // place of an argument is in doubt (tokenAt's `lost`, or arguments given by name), every literal from there on is hidden.
   next = forwardSearch(text);
   run = { from: -1, to: -1 };
   SQL_KEYED_CALL.lastIndex = 0;
