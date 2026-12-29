@@ -1,4 +1,5 @@
-// Shared back-off for the tools that read GitLab (GitLab #2004, #2249, and the acceptance gate, #3441).
+// Shared back-off for the tools that read GitLab (GitLab #2004, #2249, and the acceptance gate, #3441), and for the
+// gate's GitHub reads (GitLab #3884, src/acceptance-github-pr.ts).
 // GitLab's free plan allows 100 requests per minute per user (MEASURED 2026-11-20: `Ratelimit-Name:
 // burst_traffic_per_user_free_plan`, `Ratelimit-Limit: 100`), so a long read meets HTTP 429 unless it
 // waits. Four attempts in a row ended at issue 1830, 1856, 1706 and 1814 on 2026-11-20. The waits (1, 2, 4 ... 64 s) add up to more than one window. When the limit does not clear,
@@ -51,16 +52,22 @@ type TransportFailure = "connection reset" | "connection closed" | "timeout";
  * - Before the headers only: `dial tcp <a>: i/o timeout.`, `net/http: TLS handshake timeout.` (both retried),
  *   `dial tcp <a>: connect: connection refused.` and `dial tcp: lookup <host>: no such host.` (both not).
  * - A server that accepts and then says nothing, in any of the three phases: glab does not end; see GLAB_NO_ANSWER.
+ * MEASURED 2026-12-29, same glab and host: when the quoted URL is exactly 116, 232, 348 or 464 characters the colon
+ * after it wraps to the next line (every length from 70 to 480 was tried over HTTP/1.1, with a close and a reset).
+ * Deliberately left out (GitLab #3904), so they fail at once: a close inside the status line or a header line over
+ * HTTP/1.1, `Get "<url>": net/http: HTTP/1.x transport connection broken: ` then `malformed HTTP status code "2".`,
+ * `malformed MIME header: missing colon: "Content-Ty".` or `unexpected EOF.` (after a whole status line without its
+ * line end). The first two quote the server's bytes.
  * Retried stream and GOAWAY codes, in every phase: INTERNAL_ERROR, and for GOAWAY NO_ERROR. Every other code fails at
  * once: ENHANCE_YOUR_CALM asks us not to come back, CANCEL and PROTOCOL_ERROR are not a passing fault. glab retries
  * REFUSED_STREAM itself and never prints it; the answer timeout below ends that.
  */
 const GLAB_TRANSPORT: readonly (readonly [RegExp, TransportFailure])[] = [
-  [/^ERROR (?:Get "[^"]*": r|R)ead tcp .*?: read: connection reset by peer\./, "connection reset"],
-  [/^ERROR (?:Get "[^"]*": s|S)tream error: stream ID \d+; INTERNAL_ERROR; received from peer\./, "connection reset"],
-  [/^ERROR (?:Get "[^"]*": (?:unexpected )?EOF|Unexpected EOF)\./, "connection closed"],
-  [/^ERROR (?:Get "[^"]*": h|H)ttp2: server sent GOAWAY and closed the connection; LastStreamID=\d+, ErrCode=(?:NO_ERROR|INTERNAL_ERROR),/, "connection closed"],
-  [/^ERROR Get "[^"]*": (?:dial tcp .*?: i\/o timeout|net\/http: TLS handshake timeout)\./, "timeout"],
+  [/^ERROR (?:Get "[^"]*" ?: r|R)ead tcp .*?: read: connection reset by peer\./, "connection reset"],
+  [/^ERROR (?:Get "[^"]*" ?: s|S)tream error: stream ID \d+; INTERNAL_ERROR; received from peer\./, "connection reset"],
+  [/^ERROR (?:Get "[^"]*" ?: (?:unexpected )?EOF|Unexpected EOF)\./, "connection closed"],
+  [/^ERROR (?:Get "[^"]*" ?: h|H)ttp2: server sent GOAWAY and closed the connection; LastStreamID=\d+, ErrCode=(?:NO_ERROR|INTERNAL_ERROR),/, "connection closed"],
+  [/^ERROR Get "[^"]*" ?: (?:dial tcp .*?: i\/o timeout|net\/http: TLS handshake timeout)\./, "timeout"],
 ];
 /** What glabReader writes, as its whole stderr, when it ends a glab that gave no answer. */
 const GLAB_NO_ANSWER = "no answer from glab within";
@@ -117,25 +124,44 @@ export interface RateLimitHooks {
   /** Called before each wait, with the answer retried: `429 (rate limit)`, `HTTP 502` or `nothing (connection reset)`. */
   onRetry(seconds: number, answer: string): void;
   budget?: RateLimitBudget;
+  /** Whose reads these are. GitLab's when absent. */
+  source?: RetrySource;
 }
+
+export interface RetrySource {
+  host: string;
+  /** The answer a retry may pass, as the log and the errors name it, or undefined for one it would not. */
+  retried(failure: unknown): string | undefined;
+}
+
+const RATE_LIMITED = "429 (rate limit)";
+
+const GITLAB: RetrySource = {
+  host: "GitLab",
+  retried: (failure) => {
+    if (isRateLimited(failure)) return RATE_LIMITED;
+    const status = transientStatus(failure);
+    if (status !== undefined) return `HTTP ${status}`;
+    const transport = transportFailure(failure);
+    return transport === undefined ? undefined : `nothing (${transport})`;
+  },
+};
 
 /**
  * The seconds to wait before retry number `attempt` of one read, counted against the run's budget, and the answer it
- * retries. Rethrows a failure that is not an HTTP 429, a transient 5xx or a transport failure, and throws an error
- * naming `what` when the run will not wait any longer.
+ * retries. Rethrows a failure its source does not retry, and throws an error naming `what` when the run will not wait
+ * any longer.
  */
-function waitBeforeRetry(failure: unknown, attempt: number, waited: number, what: string, budget?: RateLimitBudget): { seconds: number; answer: string } {
-  const limited = isRateLimited(failure);
-  const status = limited ? "429" : transientStatus(failure);
-  const transport = status === undefined ? transportFailure(failure) : undefined;
-  if (status === undefined && transport === undefined) throw failure;
-  const answer = limited ? "429 (rate limit)" : transport === undefined ? `HTTP ${status}` : `nothing (${transport})`;
-  const label = limited ? "GitLab rate limit: answered HTTP 429" : `GitLab answered ${answer}`;
+function waitBeforeRetry(failure: unknown, attempt: number, waited: number, what: string, { budget, source = GITLAB }: Pick<RateLimitHooks, "budget" | "source">): { seconds: number; answer: string } {
+  const answer = source.retried(failure);
+  if (answer === undefined) throw failure;
+  const limited = answer === RATE_LIMITED;
+  const label = limited ? "GitLab rate limit: answered HTTP 429" : `${source.host} answered ${answer}`;
   const backoff = RATE_LIMIT_WAITS_SECONDS[attempt];
   const asked = retryAfterSeconds(failure);
   if (backoff === undefined) {
     if (limited) throw new Error(`GitLab rate limit: still answered HTTP 429 after ${attempt} retries (${waited} s of waiting); ${what} and everything after it was not fetched`);
-    throw new Error(`GitLab stayed unavailable: ${attempt + 1} attempts (${attempt} retries, ${waited} s of waiting), the last answer ${answer}; ${what} and everything after it was not fetched`);
+    throw new Error(`${source.host} stayed unavailable: ${attempt + 1} attempts (${attempt} retries, ${waited} s of waiting), the last answer ${answer}; ${what} and everything after it was not fetched`);
   }
   if (asked !== undefined && asked > MAX_RETRY_AFTER_SECONDS) throw new Error(`${label} with Retry-After ${asked} s, more than the ${MAX_RETRY_AFTER_SECONDS} s this run waits; ${what} and everything after it was not fetched`);
   const seconds = Math.max(backoff, asked ?? 0);
@@ -159,7 +185,7 @@ export function retryOnRateLimit<T>(read: () => T, what: string, hooks: RateLimi
     try {
       return read();
     } catch (e) {
-      const { seconds, answer } = waitBeforeRetry(e, attempt, waited, what, hooks.budget);
+      const { seconds, answer } = waitBeforeRetry(e, attempt, waited, what, hooks);
       hooks.onRetry(seconds, answer);
       hooks.sleep(seconds);
       waited += seconds;
@@ -174,7 +200,7 @@ export async function retryOnRateLimitAsync<T>(read: () => Promise<T>, what: str
     try {
       return await read();
     } catch (e) {
-      const { seconds, answer } = waitBeforeRetry(e, attempt, waited, what, hooks.budget);
+      const { seconds, answer } = waitBeforeRetry(e, attempt, waited, what, hooks);
       hooks.onRetry(seconds, answer);
       await hooks.sleep(seconds);
       waited += seconds;

@@ -22,8 +22,12 @@ interface World {
   merged?: boolean;
   /** GitLab fails the first request of every distinct URL, by this status or by dropping the connection. */
   once?: 502 | 503 | 504 | "drop";
-  /** GitLab answers this status, with this message, to every read of issue 5. */
-  refuse?: { status: number; message: string };
+  /** GitLab answers this status, with this message and Retry-After, to every read of issue 5. */
+  refuse?: { status: number; message: string; retryAfter?: string };
+  /** GitHub fails the first request of every distinct URL, by this status, by closing the connection or by resetting it. */
+  githubOnce?: 502 | 503 | 504 | "drop" | "reset";
+  /** GitHub answers this to every read of pull request 3, with a canary body. */
+  githubRefuse?: { status: number; retryAfter: string };
   /** GitLab answers 429 to this path `times` times, with this Retry-After, before it answers. */
   limit?: { path: string; times: number; retryAfter: string };
 }
@@ -52,6 +56,17 @@ beforeAll(async () => {
       return;
     }
     const three = { number: 3, body: world.body, head: { sha: world.head ?? HEAD }, merged_at: world.merged ? "2026-12-09T00:00:00Z" : null };
+    if (world.githubOnce !== undefined && url.pathname.startsWith("/gh/") && !failed.has(req.url!)) {
+      failed.add(req.url!);
+      if (world.githubOnce === "drop") { req.socket.destroy(); return; }
+      if (world.githubOnce === "reset") { req.socket.resetAndDestroy(); return; }
+      return send(world.githubOnce, "<html>bad gateway</html>");
+    }
+    if (world.githubRefuse && url.pathname === "/gh/repos/acme/widgets/pulls/3") {
+      res.writeHead(world.githubRefuse.status, { "retry-after": world.githubRefuse.retryAfter });
+      res.end(JSON.stringify({ message: CANARY }));
+      return;
+    }
     if (url.pathname === "/gh/repos/acme/widgets/pulls/3") {
       if (world.githubStatus) return send(world.githubStatus, "{}");
       return send(200, three);
@@ -62,7 +77,10 @@ beforeAll(async () => {
       if (world.once === "drop") { req.socket.destroy(); return; }
       return send(world.once, "<html>bad gateway</html>");
     }
-    if (world.refuse && url.pathname === "/gl/projects/42/issues/5") return send(world.refuse.status, { message: world.refuse.message });
+    if (world.refuse && url.pathname === "/gl/projects/42/issues/5") {
+      if (world.refuse.retryAfter !== undefined) res.setHeader("retry-after", world.refuse.retryAfter);
+      return send(world.refuse.status, { message: world.refuse.message });
+    }
     if (url.pathname === `/gh/repos/acme/widgets/git/trees/${world.head ?? HEAD}`) return send(200, { truncated: world.truncated ?? false, tree: (world.tree ?? HEAD_TREE).map((path) => ({ path })) });
     if (url.pathname === "/gh/repos/acme/widgets/pulls/3/files") return send(200, url.searchParams.get("page") === "1" ? [{ filename: "src/head.test.ts", status: "added" }] : []);
     const file = /^\/gh\/repos\/acme\/widgets\/contents\/(.+)$/.exec(url.pathname);
@@ -204,10 +222,34 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
   });
 
   it("exits 2, could not run, when GitHub does not answer the pull request", async () => {
-    world = { body: "", issues: { 5: { description: CRITERIA } }, githubStatus: 502 };
+    world = { body: "", issues: { 5: { description: CRITERIA } }, githubStatus: 500 };
     const r = await run(ARGS);
     expect(r.code, r.out).toBe(2);
-    expect(r.out).toContain("answered HTTP 502");
+    expect(r.out).toContain("answered HTTP 500");
+    expect(calls.filter((c) => c.startsWith("/gh/repos/acme/widgets/pulls/3 "))).toHaveLength(1);
+  });
+
+  // GitLab #3884: every GitHub read of this command retries, so each one fails once here and the verdict still comes.
+  it.each([502, 503, 504, "drop", "reset"] as const)("passes when the first request of every GitHub read fails once (%s)", async (githubOnce) => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, githubOnce };
+    const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
+    expect(r.code, r.out).toBe(0);
+    // The merged list, the pull request (read before and after scoring), its tree, its files, one test file and package.json.
+    expect(failed.size).toBe(6);
+    expect(r.out.match(/GitHub answered .*; retrying in 1 s/g)).toHaveLength(6);
+  });
+
+  it.each([
+    ["an unretried status", { status: 403, retryAfter: `${CANARY}-header` }, "answered HTTP 403"],
+    ["a 502 asking for a longer wait than the gate gives", { status: 502, retryAfter: "121" }, "GitHub answered HTTP 502 with Retry-After 121 s"],
+  ])("exits 2 on %s from GitHub and prints neither its body nor its header text", async (_name, githubRefuse, message) => {
+    world = { body: "", issues: { 5: { description: CRITERIA } }, githubRefuse };
+    const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain(message);
+    expect(r.out).toContain("/pulls/3 on GitHub");
+    expect(r.out).not.toContain(CANARY);
+    expect(r.out).not.toMatch(/\n\s+at /);
   });
 
   it.each([
@@ -263,6 +305,22 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     expect(r.code, r.out).toBe(2);
     expect(r.out).toContain(`\`glab api projects/42/issues/5\` failed (exit 1): glab: HTTP ${status}`);
     expect(r.out).not.toContain(CANARY);
+  });
+
+  // GitLab #3899: the header is GitLab's text too.
+  it.each([401, 403, 404, 500])("prints a failed read's retry-after only when it is all digits (HTTP %s)", async (status) => {
+    const read = async (retryAfter: string) => {
+      world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, refuse: { status, message: "no", retryAfter } };
+      const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
+      expect(r.code, r.out).toBe(2);
+      return r.out;
+    };
+    for (const value of [`${CANARY}-header`, `7 ${CANARY}-header`]) {
+      const out = await read(value);
+      expect(out).not.toContain(CANARY);
+      expect(out).not.toContain("retry-after");
+    }
+    expect(await read("7")).toContain(`glab: HTTP ${status}\nretry-after: 7`);
   });
 
   it("exits 2 as unread, not as an acceptance failure or a pass, when GitLab asks for a longer wait than the gate gives (GitLab #3441)", async () => {
