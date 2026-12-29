@@ -18,6 +18,8 @@ import { fileURLToPath } from "node:url";
 import { realFolder } from "../audit-pass-artifact.js";
 import { runClientGit } from "../client-git.js";
 import { isGeneratedSource, SOURCE_FILE } from "../detectors/load-sources.js";
+import { gitProbeRefusal } from "../scan/git-probe.js";
+import { gitRefusalSummary } from "../scan/git-refusal.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { type ProductSourceInventory, productSourceInventoryForTarget } from "../source-inventory.js";
 import { buildPacket, packetDigest, type PacketScope, renderPacket, scopePacketFiles } from "../simplify-scan.js";
@@ -82,16 +84,24 @@ const isSourceName = (name: string): boolean => name === "package.json" || isPac
 const inBuildFolder = (rel: string): boolean => rel.split("/").some((segment) => BUILD_DIRS.has(segment));
 
 // What the indicator layer's copy of the target leaves out (src/scan/scan-scope.ts): configured build output, and in a
-// git work tree whatever is not tracked. Asked only once a build-named folder is met.
+// git work tree whatever git does not list. Asked only once a build-named folder is met.
 let indicatorScope: { inventory: ProductSourceInventory; tracked?: Set<string>; trackedFolders: Set<string> } | undefined;
+// git's list, or undefined when the target is not a git repository. Any other failure ends the run: without the list the
+// untracked build output of a build-named folder cannot be told from source, and none of it may reach the reviewers.
+function trackedEntries(): Set<string> | undefined {
+  try {
+    return new Set(runClientGit(targetRoot, ["ls-files", "-z"], { maxBuffer: 1024 * 1024 * 64, repository: "work-tree-inventory" }).split("\0").filter(Boolean));
+  } catch (error) {
+    const refusal = (error as NodeJS.ErrnoException).code === "ENOENT" ? "git could not be started" : gitProbeRefusal(error);
+    if (refusal === undefined) return undefined;
+    // The sentence that matters is last: the client's M6 row keeps the end of a long child output.
+    console.error(`M6: ${gitRefusalSummary(refusal, targetRoot)}. Make git able to list the files (a linked worktree's repository is named in HARVEY_REVIEWED_REPOSITORY), or audit a clean clone, and rerun. NOT ASSESSED: git would not list the tracked files under the target, so no review packet was built.`);
+    process.exit(1);
+  }
+}
 function buildScope(): NonNullable<typeof indicatorScope> {
   if (indicatorScope) return indicatorScope;
-  let tracked: Set<string> | undefined;
-  try {
-    tracked = new Set(runClientGit(targetRoot, ["ls-files", "-z"], { maxBuffer: 1024 * 1024 * 64, repository: "work-tree-inventory" }).split("\0").filter(Boolean));
-  } catch {
-    tracked = undefined; // not a repository, or git refused it: the whole tree, as the indicator layer reads it
-  }
+  const tracked = trackedEntries();
   const trackedFolders = new Set<string>();
   for (const path of tracked ?? []) {
     for (let end = path.lastIndexOf("/"); end > 0 && !trackedFolders.has(path.slice(0, end)); end = path.lastIndexOf("/", end - 1)) trackedFolders.add(path.slice(0, end));
@@ -99,11 +109,27 @@ function buildScope(): NonNullable<typeof indicatorScope> {
   return (indicatorScope = { inventory: productSourceInventoryForTarget(targetRoot), tracked, trackedFolders });
 }
 
+// Where a link in `rel` leads, target-relative. A path that does not resolve, or resolves out of the target, is returned
+// as it came: listFolder and inside() name those.
+function resolvedWithin(rel: string): string {
+  try {
+    const to = relative(realpathSync.native(targetRoot), realpathSync.native(join(targetRoot, rel)));
+    return to === ".." || to.startsWith(`..${sep}`) || isAbsolute(to) ? rel : to.split(sep).join("/");
+  } catch (error) {
+    if (!isUnreadablePathError(error) && !["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    return rel;
+  }
+}
+
 function indicatorReads(rel: string, isDirectory: boolean): boolean {
   if (!inBuildFolder(rel)) return true;
   const { inventory, tracked, trackedFolders } = buildScope();
-  if (inventory.excludedDirectoryFor(rel)) return false;
-  return tracked === undefined || (isDirectory ? trackedFolders : tracked).has(rel);
+  // An entry of git's list covers what lies beneath it: a submodule is one entry, and the copy takes its whole folder.
+  const listed = (path: string): boolean => tracked === undefined || (isDirectory && trackedFolders.has(path))
+    || path.split("/").some((_, index, parts) => tracked.has(parts.slice(0, index + 1).join("/")));
+  // The copy takes a link only with what it leads to, so a link to an untracked file (a local environment file) stays out.
+  const to = resolvedWithin(rel);
+  return [rel, ...(to === rel || to === "" ? [] : [to])].every((path) => !inventory.excludedDirectoryFor(path) && listed(path));
 }
 function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
@@ -119,7 +145,8 @@ function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] 
 }
 
 // GitLab #2597: the same for a file the process may not read. Only a file the packet will read is probed (after
-// --hotspots scoping, so a file outside the scope is never opened, as before). A file that is not a regular file (a named
+// --hotspots scoping, so a file outside the scope is never opened), apart from a source file in a build-named folder,
+// which is opened to tell authored code from generated output. A file that is not a regular file (a named
 // pipe, a device, or a link to one) is never opened, because opening one fails or blocks; it is named apart from a
 // permission refusal, since none was refused. A file that vanished between the listing and this probe is not a refusal
 // either: it ends the run, as a read of it does on main. Any other read error also ends the run. A regular file whose real
@@ -190,7 +217,9 @@ if (!targetArg) {
 // GitLab #3423: resolved once, so the files read and the folder the omissions file names are one folder.
 const targetDir = realFolder(resolve(targetArg));
 targetRoot = targetDir;
-const allFiles = sourceFiles(targetDir);
+// A minified or generated file in a build-named folder is output, which the indicator layer does not count as source:
+// it leaves the population before scoping, so it is not reported as left unreviewed. One that cannot be read is named.
+const allFiles = sourceFiles(targetDir).filter((file) => !inBuildFolder(targetRelative(file)) || (readable(file) && !isGeneratedSource(file, readFileInside(targetDir, file))));
 const manifestPaths = manifestFiles(targetDir);
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
 // GitLab #2942: the digest ties the list to the packet it was built with. A run that writes no packet writes only an
@@ -223,8 +252,7 @@ if (hotspotsPath && !scoped.length) {
 
 // Only what the packet reads is probed. A file left out here is named, not counted among the source files, so the
 // SCOPED REVIEW note does not report it as left out by scoping as well.
-// A minified or generated file in a build-named folder is output, which the indicator layer does not examine either.
-const files = scoped.filter(readable).filter((file) => !inBuildFolder(targetRelative(file)) || !isGeneratedSource(file, readFileInside(targetDir, file)));
+const files = scoped.filter(readable);
 const manifests = manifestPaths.filter(readable);
 const totalSourceFiles = allFiles.length - (scoped.length - files.length);
 if (!files.length) {
