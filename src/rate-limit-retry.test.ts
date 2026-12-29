@@ -513,3 +513,28 @@ describe("a gh read that never answers (GitLab #3906)", () => {
     expect(readFileSync(join(dir, "done"), "utf8")).toBe(".\n.\n.\n");
   });
 });
+
+// GitLab #3906, criterion 3: every other caller of the shared reader reports a glab that gave no answer. The stand-in
+// writes the line glabReader returns for the child it killed, so no row waits out a deadline.
+describe("each caller of the shared reader reports a glab that never answered (GitLab #3906)", () => {
+  const root = resolve(import.meta.dirname, "..");
+  const read = "GitLab could not be read: 2 times glab gave no answer within 120 s and was killed; ";
+  const dir = mkdtempSync(join(scratch, "callers-"));
+  writeFileSync(join(dir, "glab"), "#!/bin/sh\necho 'no answer from glab within 120 s' >&2\nexit 1\n");
+  chmodSync(join(dir, "glab"), 0o755);
+  writeFileSync(join(dir, "body.md"), "refs GitLab#3906\n");
+
+  it.each([
+    [1, "escape-rate: could not read GitLab, GitHub or git, so nothing is reported", "projects/:id/", ["src/cli/escape-rate.ts"]],
+    [1, "withheld check: could not read GitLab, so author no case", "projects/:id/issues?", ["src/cli/review-replay.ts", "--withheld", "3906"]],
+    [1, "review-replay --escapes: could not read GitLab or GitHub, so nothing is reported", "projects/:id/issues?", ["src/cli/review-replay.ts", "--escapes"]],
+    [1, "review-threads: ", "projects/:id/merge_requests?", ["src/cli/review-threads.ts", "count", "--forge", "gitlab"]],
+    [2, "there is no acceptance verdict (this is not an acceptance failure)", "`glab api projects/", ["src/cli/validate-acceptance.ts", "--forge", "gitlab", "--repo", "harvieux-enterprises-group/Harvey", "--body-file", join(dir, "body.md")]],
+    [1, "Error: ", "projects/:id/issues?state=all", ["tools/issue-reference-census.mjs", "--write-index", join(dir, "index.json")]],
+  ] as const)("exits %i with %s", (status, said, path, argv) => {
+    const got = spawnSync(join(root, "tools", "harvey-tsx"), [...argv], { cwd: root, encoding: "utf8", timeout: 25_000, killSignal: "SIGKILL", env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}` } });
+    expect(got.stderr).toContain(said);
+    expect(got.stderr).toContain(`${read}${path}`);
+    expect({ status: got.status, stdout: got.stdout, wrote: existsSync(join(dir, "index.json")) }).toEqual({ status, stdout: "", wrote: false });
+  });
+});
