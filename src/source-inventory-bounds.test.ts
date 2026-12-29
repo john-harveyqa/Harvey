@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventory } from "./source-inventory.js";
+import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventory, productSourceInventoryForScope } from "./source-inventory.js";
 
 // Work is counted at the module boundary, not timed: the real-path calls and the relative-path computations.
 const calls = vi.hoisted(() => ({ realpath: 0, relative: 0 }));
@@ -180,5 +180,38 @@ describe("a folder name that reads like a dependency folder's reason (GitLab #39
     }));
 
     expect(inventory.excludedDirectories.map((entry) => entry.path)).toContain(`${name}/vendor`);
+  });
+});
+
+describe("a configured path of 300,000 folders (GitLab #3932)", () => {
+  // Past the number of arguments a call takes: MEASURED on Node 24.19.0, 50,000 spread segments passed and 300,000 threw.
+  const deep = `${"a/".repeat(300_000)}out`;
+  const vite = `export default { build: { outDir: "${deep}" } };\n`;
+  const report = JSON.stringify({ jsonReporter: { fileName: `${deep}/report.json` } });
+
+  it.each<[string, Record<string, string>, string | undefined]>([
+    ["Stryker's report file", { "stryker.config.json": report }, deep],
+    ["a member's Stryker report file", { "m/package.json": "{}", "m/stryker.config.mjs": `export default ${report};\n` }, `m/${deep}`],
+    ["Stryker's temporary folder", { "stryker.config.json": JSON.stringify({ tempDirName: deep }) }, deep],
+    ["Vite's output folder", { "vite.config.ts": vite }, deep],
+    ["a member's Vite output folder", { "m/package.json": "{}", "m/vite.config.ts": vite }, `m/${deep}`],
+    // The store folder is read but never resolved, so this row passed before the fix too.
+    ["the pnpm store", { ".npmrc": `store-dir=${deep}\n` }, deep],
+  ])("set as %s is returned as an exclusion", (_setting, files, excluded) => {
+    const inventory = productSourceInventory(tree({ "package.json": "{}", ...files }));
+
+    expect(inventory.excludedDirectories.some((entry) => entry.path === excluded)).toBe(true);
+  });
+
+  // No file system holds a folder this deep, so the input inside it is handed over, as a workspace's root hands its
+  // inputs to a member. That is what makes the inventory write the path into a gap and rebase it.
+  it("is named in a gap when a compiler input lies inside it, and rebased onto a folder inside the root", () => {
+    const root = tree({ "package.json": "{}", "vite.config.ts": vite, "a/index.ts": "export {};\n" });
+
+    const inventory = productSourceInventory(root, [`${root}/${deep}/x.ts`]);
+    const scoped = productSourceInventoryForScope(root, join(root, "a"), inventory);
+
+    expect(inventory.unresolvedConfigurations.map((gap) => gap.path === deep && gap.reason.startsWith("Configured output"))).toEqual([true]);
+    expect(scoped.unresolvedConfigurations.map((gap) => gap.path === deep.slice("a/".length))).toEqual([true]);
   });
 });

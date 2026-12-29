@@ -79,7 +79,13 @@ function pathTable<T>(): Record<string, T> {
 }
 
 function posix(path: string): string {
-  return normalize(path).split(sep).join("/").replace(/^\.\//, "").replace(/\/$/, "");
+  return normalize(path).replaceAll(sep, "/").replace(/^\.\//, "").replace(/\/$/, "");
+}
+
+// A repo-relative path, joined to its root as one argument: spread as one argument per folder, a path from a client's
+// settings overflowed the call stack (GitLab #3932). The "./" keeps a leading slash under the root.
+function under(root: string, path: string): string {
+  return resolve(root, `./${path}`);
 }
 
 // TypeScript keeps no arguments on a diagnostic, only the finished message, and a message names absolute paths
@@ -489,7 +495,7 @@ function hasDependency(pkg: Record<string, unknown> | undefined, name: string): 
 
 function addRelativeDirectory(exclusions: Record<string, Boundary>, value: unknown, reason: string, kind?: BoundaryKind): void {
   if (typeof value !== "string" || value.length === 0) return;
-  const normalized = normalize(value).split(sep).join("/").replace(/^\.\//, "").replace(/\/$/, "");
+  const normalized = normalize(value).replaceAll(sep, "/").replace(/^\.\//, "").replace(/\/$/, "");
   if (!normalized || normalized === "." || normalized.startsWith("../") || normalized.startsWith("/")) return;
   exclusions[normalized] = { reason, kind };
 }
@@ -840,7 +846,7 @@ function staticCopySteps(scriptPath: string, read: (path: string) => string): St
 
 function relativeInside(root: string, path: string): string | undefined {
   const rel = posix(relative(root, path));
-  return rel === ".." || rel.startsWith("../") || resolve(root, ...rel.split("/")) !== resolve(path) ? undefined : rel;
+  return rel === ".." || rel.startsWith("../") || under(root, rel) !== resolve(path) ? undefined : rel;
 }
 
 function filesBelow(sourceFiles: readonly string[], relativeDirectory: string): string[] {
@@ -991,7 +997,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   // A path this function computed goes into a gap's cause as a path value, not as words: client text is searched for
   // the operator's folders and a path value is not, so a client folder that repeats those names still prints (GitLab
   // !359 359-R1-1).
-  const at = (rel: string): { absolutePath: string } => ({ absolutePath: resolve(root, ...rel.split("/")) });
+  const at = (rel: string): { absolutePath: string } => ({ absolutePath: under(root, rel) });
   // TypeScript output directories already disclosed as overlapping compiler inputs, so a configured output at the same
   // path is not disclosed twice.
   const disclosedOutputs = new Set<string>();
@@ -1226,7 +1232,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   // temporary folder (GitLab #3926).
   for (const [path, { kind }] of Object.entries(exclusions)) {
     if (kind !== "declared-output") continue;
-    const absolute = resolve(root, ...path.split("/"));
+    const absolute = under(root, path);
     const overlappingInputs = inputsWithin(absolute);
     if (overlappingInputs === 0) continue;
     delete exclusions[path];
@@ -1538,7 +1544,7 @@ function inventoryForScope(
   const entries = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path) || a.match.localeCompare(b.match));
 
   const rootGaps = origin.gaps.flatMap((gap): RawGap[] => {
-    const absoluteGap = resolve(absoluteRoot, ...gap.path.split("/"));
+    const absoluteGap = under(absoluteRoot, gap.path);
     const gapRelativeToScope = relative(absoluteScope, absoluteGap);
     const scopeRelativeToConfigDir = relative(dirname(absoluteGap), absoluteScope);
     const gapIsInsideScope = gapRelativeToScope === "" || (!gapRelativeToScope.startsWith(`..${sep}`) && gapRelativeToScope !== ".." && !gapRelativeToScope.startsWith("/"));
@@ -1577,7 +1583,7 @@ function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans): Produc
     if (hasWorkspaceDeclaration) {
       const inventory = discoverWorkspaceInventory(candidate);
       const ownsScope = inventory.packages.some((workspace) => workspace.dir !== "."
-        && resolve(candidate, ...workspace.dir.split("/")) === absoluteScope);
+        && under(candidate, workspace.dir) === absoluteScope);
       if (ownsScope) {
         const rootInventory = inventoryForTarget(candidate, plans);
         return inventoryForScope(candidate, absoluteScope, rootInventory, plans);
