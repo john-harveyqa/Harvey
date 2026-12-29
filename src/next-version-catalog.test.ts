@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { parse as parseYaml } from "yaml";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readWorkspaceYaml } from "./client-workspace-yaml.js";
 import { loadSources, loadSourcesScreened, NPMRC_PNPMFILE, PNPM_ROOT_MANIFEST_MAX_BYTES, PNPM_WORKSPACE_MAX_BYTES, PNPM_WORKSPACES_MAX_TOTAL_BYTES } from "./detectors/load-sources.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
 import type { Finding } from "./findings.js";
@@ -13,9 +13,9 @@ import { productSourceInventoryForTarget } from "./source-inventory.js";
 // GitLab#3305: a `next` or `react` version stated as a pnpm catalog reference, a bare major or a range is read, and
 // wherever the files do not settle it the barrel-import check stays withheld and disclosed.
 
-vi.mock("yaml", async (importOriginal) => {
-  const real = await importOriginal<typeof import("yaml")>();
-  return { ...real, parse: vi.fn(real.parse) };
+vi.mock("./client-workspace-yaml.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./client-workspace-yaml.js")>();
+  return { ...real, readWorkspaceYaml: vi.fn(real.readWorkspaceYaml) };
 });
 
 const made: string[] = [];
@@ -229,9 +229,9 @@ describe("the cost of workspace files is bounded per load", () => {
     const attached = sources.flatMap((f) => (f.pnpmWorkspace ? [f.pnpmWorkspace] : []));
     expect(attached).toHaveLength(9);
     expect(new Set(attached).size).toBe(3);
-    vi.mocked(parseYaml).mockClear();
+    vi.mocked(readWorkspaceYaml).mockClear();
     for (const order of [sources, [...sources].reverse()]) expect(summary(detectPerfCodeFindings(order, "next"))).toEqual(["finding 12.3"]);
-    expect(parseYaml).toHaveBeenCalledTimes(3);
+    expect(readWorkspaceYaml).toHaveBeenCalledTimes(3);
   });
 
   it("leaves references past the total unresolved and disclosed", () => {

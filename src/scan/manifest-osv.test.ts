@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
-import { checkKnownDependencyCVEs, runOsvScanner, type OsvVulnerability } from "./dependencies.js";
-import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, checkManifestOsvAdvisories, committedManifestAdvisorySource, liveManifestAdvisorySource, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
+import { checkKnownDependencyCVEs, runOsvScanner, type OsvInputInventory, type OsvVulnerability } from "./dependencies.js";
+import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, checkManifestOsvAdvisories, committedManifestAdvisorySource, liveManifestAdvisorySource, lockfileLessManifests, recordingManifestAdvisorySource, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
@@ -405,5 +406,28 @@ describe("manifest-osv-advisories through the production registry and renderer",
         ]);
       } finally { context.dispose(); }
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("a dependency named __proto__ (GitLab#3927)", () => {
+  it("is declared, queried, delivered and kept in a captured snapshot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-osvq-proto-"));
+    try {
+      const text = '{"dependencies":{"__proto__":"1.0.0","axios":"^1.7.2"}}';
+      writeFileSync(join(dir, "package.json"), text);
+      const inventory = { inputs: [{ path: "package.json", disposition: "missing-input", sha256: createHash("sha256").update(text).digest("hex") }] } as unknown as OsvInputInventory;
+      const { manifests, units } = lockfileLessManifests(dir, inventory);
+      expect(Object.entries(manifests[0]!.dependencies)).toEqual([["__proto__", "1.0.0"], ["axios", "^1.7.2"]]);
+      expect(units.map((unit) => unit.name)).toEqual(["__proto__", "axios"]);
+
+      const hit = advisory("GHSA-test-prot-0000", "__proto__", [{ introduced: "0" }, { fixed: "2.0.0" }]);
+      const inner = source(Object.fromEntries([["__proto__", [hit]], ["axios", [AXIOS]]]));
+      const recorder = recordingManifestAdvisorySource(inner, "2026-01-01T00:00:00.000Z");
+      const found = rows(await checkManifestOsvAdvisories({ manifests, source: recorder.source, curatedFindings: [] }));
+      expect(found.map((f) => f.location)).toEqual(["package.json (__proto__)", "package.json (axios)"]);
+      expect(Object.keys(recorder.snapshot().osv)).toEqual(["__proto__", "axios"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

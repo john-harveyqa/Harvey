@@ -35,6 +35,7 @@ import { jscpdIgnoreScopeFinding, jscpdSettingsFinding, jscpdToFindings, knipEnt
 import { divergedLanguageScopeFinding } from "./diverged-clones.js";
 import { unrankedCveDisclosure } from "./scan/dep-reachability.js";
 import { checkComposeFiles } from "./scan/compose-config.js";
+import { checkUnreadWorkflows } from "./scan/gha-permissions.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepScopeFinding, semgrepSuppressionFinding } from "./scan/semgrep.js";
@@ -367,6 +368,9 @@ const SITES: Record<string, Check> = {
   },
   "src/scan/dep-reachability.ts#unrankedCveDisclosure": { factory: () => [unrankedCveDisclosure(2)] },
   "src/scan/dep-review-queue.ts#dependencyReviewQueueFinding": { dryRun: /^DEP-REVIEW-00$/ },
+  "src/scan/gha-permissions.ts#checkUnreadWorkflows": {
+    factory: () => checkUnreadWorkflows({ paths: [".github/workflows/sub/a.yml"], readAdmittedText: () => "", admittedFileSize: () => 1, unadmittedPaths: [], unreadablePaths: [], unassessedAliases: [], wideDirectories: [] }),
+  },
   "src/scan/import-graph-scope.ts#importGraphNotAssessedRows": { factory: () => importGraphNotAssessedRows([{ path: "package.json", text: JSON.stringify({ name: "root", workspaces: ["packages/*"] }) }, { path: "packages/lib/package.json", text: JSON.stringify({ name: "@w/lib" }) }, { path: "src/a.ts", text: "export const a = 1;\n" }]) },
   "src/scan/infra-scope.ts#checkInfrastructureScope": { dryRun: /^INFRA-SCOPE-00$/ },
   "src/scan/language-coverage.ts#checkUnanalysedLanguages": { dryRun: /^M1-LANG-00$/ },

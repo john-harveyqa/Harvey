@@ -6,10 +6,10 @@
 # (src/acceptance-github-pr.ts). In the body a GitLab issue is written GitLab#N: a bare #N links GitHub's own N.
 #
 # THIS JOB HOLDS A SECRET, SO IT RUNS ONLY CODE FROM MAIN, THE DEFAULT BRANCH (522-S1-1, 522-S2-1). The trigger is
-# pull_request_target, and the checkout is the pull request's base commit, never its head or merge ref. That base
-# commit is reviewed code only when the base branch is main: a pull request stacked on another branch would run
-# that branch's unreviewed prepare action, lockfile install, tsx and gate. Three layers keep it to main, each
-# enough on its own for a pull request into another branch:
+# pull_request_target, and the checkout is github.sha, main's tip when the event was raised (GitLab#3883; a re-run
+# keeps it), never the pull request's head or merge ref. Not the event's base.sha: that can be older than main, and
+# for a pull request stacked on another branch it is that branch's unreviewed code. Three layers keep the job to pull
+# requests into main, each enough on its own for a pull request into another branch:
 # - the trigger runs only for a pull request into main (`branches: [main]`);
 # - the first step fails, not skips, a pull request whose base branch is not the repository's default branch, or
 #   whose head branch lives in another repository, before any read; a skipped job satisfies a required check. The
@@ -90,7 +90,7 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - name: Acceptance conservation

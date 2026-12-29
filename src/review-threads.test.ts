@@ -122,6 +122,25 @@ describe("resolveFinding", () => {
   });
 });
 
+// GitLab #3912: a run killed at the write deadline may have landed, and the way out is to run it again.
+describe("resolveFinding run again", () => {
+  const f = parseVerdict(securityVerdict)[0]!;
+  const sentBy = (...replies: Discussion["notes"]): string[] => {
+    const { api, sent } = fakeApi([{ id: "abc123", notes: [{ body: threadBody(f) }, ...replies] }]);
+    resolveFinding(api, 1920, f.id, "wrong", "argv holds a path only");
+    return sent.map((s) => s.method);
+  };
+
+  it("does not repeat a reply that is already the newest answer, and still resolves", () => {
+    expect(sentBy({ body: "Resolution: wrong argv holds a path only" }, { body: "thanks" })).toEqual(["PUT"]);
+  });
+
+  it("replies when the newest answer says something else, or only a system note says it", () => {
+    expect(sentBy({ body: "Resolution: wrong argv holds a path only" }, { body: "Resolution: fixed in abc" })).toEqual(["POST", "PUT"]);
+    expect(sentBy({ body: "Resolution: wrong argv holds a path only", system: true })).toEqual(["POST", "PUT"]);
+  });
+});
+
 describe("answers", () => {
   const head = (id: string): Discussion["notes"][number] => ({ body: `<!-- harvey-review-finding: ${id} -->`, created_at: "2026-11-10T00:00:00Z" });
   it("classifies by the last human Resolution reply, and separates resolved-without-reason from open", () => {

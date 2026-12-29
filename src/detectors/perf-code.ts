@@ -14,7 +14,7 @@
 // findings are downgraded to Info instead of dropped — visible but not counted as work.
 
 import ts from "typescript";
-import { parse as parseYaml } from "yaml";
+import { readWorkspaceYaml } from "../client-workspace-yaml.js";
 import type { Finding } from "../findings.js";
 import { isViteTooling, type TargetFramework } from "../scan/framework-detect.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
@@ -416,21 +416,17 @@ function overrides(section: unknown, name: CatalogPackage): boolean {
 }
 
 // Each workspace file is parsed once: the loader hands every reader the same object. `doc` is undefined where the file
-// was not read or does not parse to a mapping. No aliases: neither catalogs nor overrides need one, and they are how a small YAML file
-// expands without limit.
+// was not read or does not parse to a mapping. A file with an alias in it is left unread too, as it always was here: the
+// version is then withheld and disclosed.
+const PNPMFILE_ENTRIES = ["pnpmfile", "globalPnpmfile", "configDependencies"];
+const WORKSPACE_ENTRIES = ["catalog", "catalogs", "overrides", ...PNPMFILE_ENTRIES];
 const workspaceDocs = new WeakMap<object, { doc: Record<string, unknown> | undefined }>();
 
 function workspaceDoc(holder: { text?: string }): Record<string, unknown> | undefined {
   let read = workspaceDocs.get(holder);
   if (!read) {
-    let doc: Record<string, unknown> | undefined;
-    try {
-      // An empty or comment-only file parses to null: a mapping that states nothing.
-      doc = holder.text === undefined ? undefined : asRecord(parseYaml(holder.text, { maxAliasCount: 0, logLevel: "error" }) ?? {});
-    } catch {
-      doc = undefined;
-    }
-    workspaceDocs.set(holder, (read = { doc }));
+    const parsed = holder.text === undefined ? undefined : readWorkspaceYaml(holder.text, WORKSPACE_ENTRIES);
+    workspaceDocs.set(holder, (read = { doc: !parsed || parsed.refused || parsed.aliased ? undefined : parsed.entries }));
   }
   return read.doc;
 }
@@ -470,7 +466,7 @@ function readWorkspaceSettings({ rootManifest }: NonNullable<SourceInput["pnpmWo
   const manager = own(root, "packageManager");
   if (typeof manager === "string" && !manager.startsWith("pnpm")) return undefined;
   if ([root, asRecord(own(root, "workspaces"))].some((at) => own(at, "catalog") !== undefined || own(at, "catalogs") !== undefined)) return undefined;
-  if (!doc || ["pnpmfile", "globalPnpmfile", "configDependencies"].some((key) => own(doc, key) !== undefined)) return undefined;
+  if (!doc || PNPMFILE_ENTRIES.some((key) => own(doc, key) !== undefined)) return undefined;
   // pnpm also takes config dependencies, which can carry a pnpmfile, from the root manifest.
   if (own(asRecord(own(root, "pnpm")), "configDependencies") !== undefined) return undefined;
   // pnpm installs an override over the catalog's version, from the workspace file or from the root manifest.

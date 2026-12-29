@@ -38,12 +38,13 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { renderClientText, reportFrame } from "../client-path-text.js";
-import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
+import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
 import { prismaTenantKeys } from "../prisma-schema-parse.js";
 import { sourceLanguage } from "../detectors/load-sources.js";
+import { jscpdExclusionTally } from "../jscpd-exclusion-tally.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
@@ -78,7 +79,6 @@ import {
   knipNoJavaScriptSourceFinding,
   knipToFindings,
   knipUnavailableFinding,
-  matchesGlob,
   mergeJscpdReports,
   withUnlistableFolders,
   mergeKnipReports,
@@ -790,24 +790,6 @@ function execKnip(
   }
 }
 
-function productInventoryKnipIgnore(inventory: ProductSourceInventory): string[] {
-  return inventory.excludedDirectories
-    .filter((entry) => entry.path !== "node_modules" && entry.path !== ".git")
-    .map(sourceExclusionGlob);
-}
-
-// GitLab #2470: knip's `ignore` only filters the files it has listed; its listing follows directory links, so a link the
-// inventory excluded as a cycle (or as leaving the target) is still walked, through every nested copy of the tree, past
-// the 120 s limit with two such links. MEASURED 2026-12-06 on knip 5.88.1: `ignoreWorkspaces` is the setting knip hands
-// to its glob as a negated pattern for every walk (project, entry and plugin entries), and `ignore`, `ignoreFiles` and
-// negated `project` patterns each left a plugin's entry walk running. A link is a gap of kind `source-alias`; a link to a
-// directory is also an anchored exclusion at the same path (a link to a file is an exact one). The `/**` is not
-// decoration: knip drops an ignoreWorkspaces value ending in `!`, and a link's name is the client's to choose.
-function linkedDirectoryGlobs(inventory: ProductSourceInventory): string[] {
-  const linked = new Set(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias").map((gap) => gap.path));
-  return inventory.excludedDirectories.filter((entry) => entry.match === "anchored" && linked.has(entry.path)).map((entry) => `${literalGlob(entry.path)}/**`);
-}
-
 function stringList(value: unknown): string[] {
   return typeof value === "string" ? [value] : Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
@@ -1121,12 +1103,10 @@ let javaScriptFilesInTree = 0;
 function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
   const configured = sourceInventory.excludedDirectories
     .filter((entry) => entry.path !== "node_modules" && entry.path !== ".git")
-    .map((entry) => ({ glob: sourceExclusionGlob(entry), reason: entry.reason }));
+    .map((entry) => ({ glob: sourceExclusionGlob(entry), reason: entry.reason, path: entry.path, match: entry.match }));
   // Configured directories are the primary allocation. A generated filename inside a package store
   // is one physical exclusion, so it contributes once here while the configured reason remains visible.
-  const entries: Array<{ glob: string; reason?: string }> = [...configured, ...JSCPD_DISCLOSED_GLOBS.map((glob) => ({ glob, reason: JSCPD_GENERATED_GLOB_REASONS[glob] }))]
-    .filter((entry, index, all) => all.findIndex((candidate) => candidate.glob === entry.glob) === index);
-  const counts = new Map<string, { count: number; example?: string; reason?: string }>(entries.map((entry) => [entry.glob, { count: 0, reason: entry.reason }]));
+  const tally = jscpdExclusionTally([...configured, ...JSCPD_DISCLOSED_GLOBS.map((glob) => ({ glob, reason: JSCPD_GENERATED_GLOB_REASONS[glob], path: undefined, match: undefined }))]);
   const walked = new WalkedFolders(join(dir, rel));
   const walk = (curRel: string): void => {
     for (const entry of listFolder(dir, curRel)) {
@@ -1139,15 +1119,11 @@ function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
         continue;
       }
       if (sourceLanguage(entry.name) === "javascript/typescript") javaScriptFilesInTree += 1;
-      const primary = entries.find(({ glob }) => matchesGlob(glob, relPath));
-      if (!primary) continue;
-      const hit = counts.get(primary.glob)!;
-      hit.count += 1;
-      if (!hit.example) hit.example = relPath;
+      tally.count(relPath);
     }
   };
   walk(rel);
-  return [...counts.entries()].map(([glob, { count, example, reason }]) => ({ glob, count, example, reason }));
+  return tally.rows();
 }
 
 const VITE_CONFIG_NAMES = ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.cjs", "vite.config.mts", "vite.config.cts"];

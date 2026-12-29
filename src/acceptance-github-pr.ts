@@ -13,7 +13,8 @@
 // acts on `Closes #N` against its own N. The gate rewrites `GitLab#N` to the `#N` the shared parser reads and
 // fails every grammar line that still carries another `#N`.
 import { checkAcceptance, pageNotes, parseBody, type EvidenceWorld, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
-import { dispositionedIssues, GitLabReadError, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
+import { dispositionedIssues, gateRetryBudget, GitLabReadError, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
+import { fetchTransportFailure, retryOnRateLimitAsync, type RateLimitHooks, type RetrySource } from "./rate-limit-retry.js";
 
 /** The venue label checkAcceptance gives the body under test; a parse error from any other venue quotes GitLab text. */
 const BODY_VENUE = "the PR body";
@@ -74,10 +75,15 @@ export const httpGet: HttpGet = async (url, headers) => {
   return { status: response.status, text: await response.text(), ...(retryAfter === null ? {} : { retryAfter }) };
 };
 
+const retryAfterLine = (value: string | undefined): string => (value !== undefined && /^\d+$/.test(value) ? `\nretry-after: ${value}` : "");
+
 /**
- * `glab api <path>` over HTTP, answering as glab does: exit 0 with the body, or exit 1 with the body and the
- * stderr line `glab: <message> (HTTP <status>)`, which is what isGitLabNotFound reads (glab 1.122.0, MEASURED
- * 2026-12-06 in src/acceptance-gitlab.ts), followed by a `retry-after:` line when GitLab sent that header. A transport failure throws GitLabReadError: the run stops.
+ * `glab api <path>` over HTTP, answering as glab does: exit 0 with the body, or exit 1 with the body and the stderr
+ * line `glab: HTTP <status>`, followed by a `retry-after:` line when GitLab sent that header. GitLab's own `message`
+ * is never copied there (GitLab #3733): the hosted gate prints stderr into a public log, so a `retry-after` value is
+ * copied only when it is all digits (GitLab #3899). The one exception to the message rule is the
+ * fixed not-found line isGitLabNotFound reads (MEASURED 2026-12-06 in src/acceptance-gitlab.ts). A transport failure
+ * throws GitLabReadError, carrying `transport` when retryingGitLabRead may read again (GitLab #3725).
  */
 export function gitLabHttp(get: HttpGet, base: string, token: string | undefined): (path: string) => Promise<GlabResult> {
   // Bearer, which GitLab accepts for a personal or project token and for the OAuth token glab's login stores (src/cli/test-deps.ts).
@@ -87,16 +93,16 @@ export function gitLabHttp(get: HttpGet, base: string, token: string | undefined
     try {
       r = await get(`${base.replace(/\/+$/, "")}/${path}`, headers);
     } catch (e) {
-      throw new GitLabReadError(`GET ${path} on GitLab failed: ${e instanceof Error ? e.name : "error"}`);
+      const transport = fetchTransportFailure(e);
+      throw Object.assign(new GitLabReadError(`GET ${path} on GitLab failed: ${transport ?? (e instanceof Error ? e.name : "error")}`), { transport });
     }
     if (r.status >= 200 && r.status < 300) return { status: 0, stdout: r.text, stderr: "" };
-    let message = `HTTP ${r.status}`;
+    let notFound = false;
     try {
-      const m = (JSON.parse(r.text) as { message?: unknown }).message;
-      if (typeof m === "string") message = m;
+      notFound = r.status === 404 && (JSON.parse(r.text) as { message?: unknown }).message === "404 Not found";
     } catch { /* a body that is not JSON keeps the status line */ }
-    const retryAfter = r.retryAfter === undefined ? "" : `\nretry-after: ${r.retryAfter}`;
-    return { status: 1, stdout: r.text, stderr: `glab: ${message} (HTTP ${r.status})${retryAfter}` };
+    const line = notFound ? "404 Not found (HTTP 404)" : `HTTP ${r.status}`;
+    return { status: 1, stdout: r.text, stderr: `glab: ${line}${retryAfterLine(r.retryAfter)}` };
   };
 }
 
@@ -144,24 +150,54 @@ interface PullRequestSnapshot {
   mergedAt?: number;
 }
 
+/**
+ * The GitHub answers read again (GitLab #3884): 502, 503, 504 and the transport failures fetchTransportFailure names.
+ * A 500, a 4xx, GitHub's rate limits (403 or 429, which were not measured), a refused connection and a DNS failure
+ * end the run at once.
+ */
+const RETRIED_GITHUB_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+const GITHUB: RetrySource = {
+  host: "GitHub",
+  retried: (failure) => {
+    const { status, transport } = failure as { status?: number; transport?: string };
+    if (status !== undefined && RETRIED_GITHUB_STATUSES.has(status)) return `HTTP ${status}`;
+    return transport === undefined ? undefined : `nothing (${transport})`;
+  },
+};
+
+type GitHubRetry = Omit<RateLimitHooks, "sleep" | "source"> & { sleep?: (seconds: number) => Promise<void> };
+
+const wait = (seconds: number): Promise<void> => new Promise((done) => setTimeout(done, seconds * 1000));
+
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
-/** Reads one repository's pull requests through the REST API. */
-export function gitHubPulls(get: HttpGet, api: string, repo: string, token: string | undefined) {
+/** Reads one repository's pull requests through the REST API. Every read is a GET, retried as GITHUB says. */
+export function gitHubPulls(get: HttpGet, api: string, repo: string, token: string | undefined, retry: GitHubRetry = { budget: gateRetryBudget(), onRetry: (s, answer) => console.error(`GitHub answered ${answer}; retrying in ${s} s`) }) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new GitHubReadError(`--github-repo must be owner/name, got ${JSON.stringify(repo)}`);
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "harvey-acceptance",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
   const base = `${api.replace(/\/+$/, "")}/repos/${repo}`;
-  const json = async (path: string): Promise<unknown> => {
-    let r: { status: number; text: string };
+  const hooks = { ...retry, sleep: retry.sleep ?? wait, source: GITHUB };
+  const read = async (path: string) => {
+    let r: Awaited<ReturnType<HttpGet>>;
     try {
       r = await get(`${base}${path}`, headers);
     } catch (e) {
-      throw new GitHubReadError(`GET ${path} on GitHub failed: ${e instanceof Error ? e.name : "error"}`);
+      const transport = fetchTransportFailure(e);
+      throw Object.assign(new GitHubReadError(`GET ${path} on GitHub failed: ${transport ?? (e instanceof Error ? e.name : "error")}`), { transport });
     }
-    if (r.status !== 200) throw new GitHubReadError(`GET ${path} on GitHub answered HTTP ${r.status}`);
+    if (r.status === 200) return r;
+    // The header is carried only where the back-off reads it, so a failure that ends the run at once names status and path.
+    const after = RETRIED_GITHUB_STATUSES.has(r.status) ? retryAfterLine(r.retryAfter) : "";
+    throw Object.assign(new GitHubReadError(`GET ${path} on GitHub answered HTTP ${r.status}${after}`), { status: r.status });
+  };
+  const json = async (path: string): Promise<unknown> => {
+    const r = await retryOnRateLimitAsync(() => read(path), `GET ${path} on GitHub`, hooks).catch((e: unknown) => {
+      throw e instanceof GitHubReadError || !(e instanceof Error) ? e : new GitHubReadError(e.message);
+    });
     try {
       return JSON.parse(r.text);
     } catch {
@@ -200,10 +236,10 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
     },
     /**
      * What `met` evidence is checked against: the pull request's head, read as data. In GitHub Actions the gate
-     * runs the base branch's code (.github/workflows/acceptance.yml), so the checkout holds the base tree and not
+     * runs the default branch's code (.github/workflows/acceptance.yml), so the checkout holds main's tree and not
      * the files the pull request adds. Paths and top-level entries come from the head's git tree, scripts from its
      * package.json, and test names from the head's copy of each test file the pull request changes and the
-     * base's copy (`baseTitles`, keyed by repo-relative path) of every other test file the head tree holds.
+     * checkout's copy (`baseTitles`, keyed by repo-relative path) of every other test file the head tree holds.
      */
     evidenceAt: async (pr: number, head: string, baseTitles: ReadonlyMap<string, readonly string[]>): Promise<EvidenceWorld> => {
       if (!/^[a-f0-9]{40}$/.test(head)) throw new GitHubReadError(`evidence needs a 40-character head sha, got ${JSON.stringify(head)}`);
@@ -285,8 +321,8 @@ export function withGitHubVenues(
  * The head and action a pull_request or pull_request_target event names, bound to this repository and number, or
  * undefined off such an event. A pull request whose head branch lives in another repository (a fork) is refused:
  * the workflow hands this run a GitLab credential, and it serves branches of this repository only. So is one into a
- * branch other than the repository's default branch (522-S2-1): the token job checks out the base commit, and only
- * the default branch's code is reviewed code.
+ * branch other than the repository's default branch (522-S2-1): the token job runs only the default branch's code, and
+ * the gate holds that line itself.
  */
 export function eventHead(env: NodeJS.ProcessEnv, readFile: (path: string) => string, repo: string, pr: number): { head: string; action: string } | undefined {
   if (env.GITHUB_EVENT_NAME !== "pull_request" && env.GITHUB_EVENT_NAME !== "pull_request_target") return undefined;

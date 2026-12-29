@@ -7,7 +7,7 @@ import { cloneEvidence, IGNORED_VALUE_LENGTH, quoteClones, type CloneComparison,
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { posix } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { readWorkspaceYaml } from "./client-workspace-yaml.js";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
 // src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
@@ -171,13 +171,9 @@ type CatalogHome = "pnpm" | "yarn" | "bun" | "unknown";
 // a text longer than that is treated as absent here too, which keeps the parse bounded for any caller.
 const CATALOG_TEXT_LIMIT = 2 * 1024 * 1024;
 
-// The YAML of one report is parsed within this many characters in all, and a text with more anchor or alias marks than
-// CATALOG_YAML_MARK_LIMIT is not parsed. MEASURED on this host (Apple silicon, load average 6-8, yaml 2.9.1, a 2 MiB
-// text, uniqueKeys false): block, flow or short keys 1.7 s, 4-space sequences 2.5 s, nested flow 3.2 s, quoted keys 1.1 s,
-// a text of parse errors 5.1 s, and a text of 107,000 anchor and alias marks 90 s (so those marks are bounded, not timed).
-// Two 2 MiB texts are the budget; two of the error text above took 10.1 s through knipToFindings, and 40 of them 11.5 s.
+// The YAML of one report is parsed within this many characters in all: two texts of the largest size. One parse grows
+// with the length of the text alone (src/client-workspace-yaml.ts).
 const CATALOG_PARSE_BUDGET = 4 * 1024 * 1024;
-const CATALOG_YAML_MARK_LIMIT = 1000;
 
 // The only two files knip reads a catalog from besides package.json (util/catalog.js; `.yarnrc.yaml`
 // is not one). Any other cited file is neither read nor parsed.
@@ -192,30 +188,13 @@ export function catalogFileKey(file: string): string {
   return posix.normalize(file);
 }
 
-// Whether the YAML holds a `catalog` or a `catalogs` section, or undefined when its text is absent,
-// over the cap or not YAML.
+// Whether the YAML holds a `catalog` or a `catalogs` section, or undefined when its text is absent, over the cap or
+// refused by the parser (not YAML, or a key written twice, which knip's own parse of the file throws on too).
 function yamlHoldsCatalog(text: string | undefined): boolean | undefined {
   if (text === undefined || text.length > CATALOG_TEXT_LIMIT) return undefined;
-  let marks = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if ((code === 38 || code === 42) && (marks += 1) > CATALOG_YAML_MARK_LIMIT) return undefined;
-  }
-  let doc: unknown;
-  try {
-    // uniqueKeys: false drops the check that compares each key with every earlier one, which is quadratic
-    // in the number of keys (MEASURED, yaml 2.9.1: 20,000 keys took 9.3 s with it and 0.23 s without); a
-    // repeated key does not change whether a section is present. prettyErrors: false skips the
-    // line-position work on a failure. logLevel "error" keeps the library from writing a warning to stderr for each
-    // unknown tag in the client's file (MEASURED: one 2 MiB file wrote 169,864 lines, 11.8 MB, which overran the
-    // process runner's 1 MiB output limit); an error still throws. The default alias limit stays.
-    doc = parseYaml(text, { uniqueKeys: false, prettyErrors: false, logLevel: "error" });
-  } catch {
-    return undefined;
-  }
-  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return false;
-  const { catalog, catalogs } = doc as { catalog?: unknown; catalogs?: unknown };
-  return (catalog !== undefined && catalog !== null) || (catalogs !== undefined && catalogs !== null);
+  const parsed = readWorkspaceYaml(text, ["catalog", "catalogs"]);
+  if (parsed.refused) return undefined;
+  return Object.values(parsed.entries ?? {}).some((section) => section !== null);
 }
 
 interface ManifestFacts {

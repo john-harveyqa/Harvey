@@ -17,13 +17,15 @@ import type { Finding } from "../findings.js";
 import type { FixPlan } from "./plan.js";
 import { fixBranch, fixCommitMessage, prTitle, renderPrBody, type FixResult } from "./result.js";
 import { checkPushRef, isDenied, isProtectedBranch } from "./rails.js";
+import { deadlineOptions, killedByDeadline, killedWrite } from "../host-deadline.js";
+import { HOST_ANSWER_TIMEOUT_SECONDS } from "../rate-limit-retry.js";
 import type { VerificationEvidence } from "./verify.js";
 
 // Injectable so tests never shell out to real git/gh, and so a refusal can be proven to happen BEFORE
 // any command is issued (the fake records calls; the refusal tests assert it was never called).
 export type CommandRunner = (file: "git" | "gh", args: string[], cwd: string, input?: string) => string;
 
-const defaultRunner: CommandRunner = (file, args, cwd, input) => {
+const defaultRunner = (file: Parameters<CommandRunner>[0], args: string[], cwd: string, input?: string, timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS): string => {
   if (file === "git") {
     // GitLab #2348: a git read in the client checkout runs none of the commands its configuration names. GitLab #2413:
     // the live push runs from a clone Harvey makes, with the operator's credentials and none of the client's configuration.
@@ -40,8 +42,10 @@ const defaultRunner: CommandRunner = (file, args, cwd, input) => {
   // and runs nothing the client's checkout names; its environment carries no HARVEY_* or engagement variable.
   const env = operatorGhEnv(cwd);
   try {
-    return execFileSync("gh", args, { cwd: parse(process.execPath).root, env, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();
+    return execFileSync("gh", args, { cwd: parse(process.execPath).root, env, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"], ...deadlineOptions(timeoutSeconds) }).trim();
   } catch (error) {
+    // GitLab #3912: the draft may have been created before the kill. The arguments named hold no body; nothing retries.
+    if (killedByDeadline(error)) throw killedWrite(error, `gh ${args.slice(0, 4).join(" ")}`, timeoutSeconds, "A draft pull request may exist for the pushed branch: verify the remote before retrying. Output withheld.");
     // The remote may echo the submitted body. Do not retain the original error or its streams.
     const status = error !== null && typeof error === "object" && "status" in error && typeof error.status === "number" ? `exit ${error.status}` : "spawn failure";
     throw new Error(`gh transport failed (${status}); output withheld (verify the remote before retrying)`);
@@ -60,12 +64,13 @@ export function createClient(opts: {
   dryRun?: boolean;
   protectedBranches?: string[];
   run?: CommandRunner;
+  ghTimeoutSeconds?: number;
 }): GitGhClient {
   return {
     targetDir: opts.targetDir,
     dryRun: opts.dryRun ?? true, // default DRY-RUN — a live push is an explicit opt-in
     protectedBranches: opts.protectedBranches ?? [],
-    run: opts.run ?? defaultRunner,
+    run: opts.run ?? ((file, args, cwd, input) => defaultRunner(file, args, cwd, input, opts.ghTimeoutSeconds)),
   };
 }
 

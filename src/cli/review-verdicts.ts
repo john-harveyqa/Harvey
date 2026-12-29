@@ -47,7 +47,7 @@ try {
     report(r.rewritten);
   } else if (cmd === "post-gate") {
     const r = postGate(api, repo, pr, json(need("--gate")));
-    console.log(`posted: ${r.header}`);
+    console.log(r.alreadyPosted ? `already posted, nothing sent: ${r.header}` : `posted: ${r.header}`);
     report(r.rewritten);
   } else if (cmd === "fetch") {
     const out = need("--out");
@@ -56,8 +56,9 @@ try {
     writeFileSync(out, r.json);
     console.log(`wrote ${out}`);
   } else if (cmd === "handoff") {
-    report(postHandoff(api, repo, pr, read(need("--file")), undefined, override).rewritten);
-    console.log("posted the handoff");
+    const r = postHandoff(api, repo, pr, read(need("--file")), undefined, override);
+    report(r.rewritten);
+    console.log(r.alreadyPosted ? "the newest handoff already says this; nothing sent" : "posted the handoff");
   } else if (cmd === "read-handoff") {
     const text = readHandoff(api, repo, pr);
     if (text === undefined) { console.error(`review-verdicts: no handoff from a trusted author on pull request #${pr}`); process.exit(1); }

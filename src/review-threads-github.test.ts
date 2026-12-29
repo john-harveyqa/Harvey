@@ -629,6 +629,21 @@ describe("resolveFindingGithub", () => {
     expect(() => resolveFindingGithub(g.api, REPO, 9, "9-R9-9", "fixed", "", NO_SECRETS)).toThrow(/no thread of yours for finding 9-R9-9/);
   });
 
+  // GitLab #3912: a run killed at the write deadline may have landed, and the way out is to run it again.
+  it("sends neither a reply that is already the caller's newest answer nor a resolve of a resolved thread", () => {
+    const [f] = parseVerdict(verdict);
+    const answer = "Resolution: wrong argv holds a path only";
+    const again = (spec: Omit<ThreadSpec, "id">): string[] => {
+      const g = fakeGh({ threads: { 9: threadsPage([{ id: "T_hit", ...spec }]) } });
+      resolveFindingGithub(g.api, REPO, 9, "9-R1-1", "wrong", "argv holds a path only", NO_SECRETS);
+      return writes(g.calls);
+    };
+    expect(again({ bodies: [threadBody(f!), `${answer}\r\n`] })).toEqual(["resolve"]);
+    expect(again({ bodies: [threadBody(f!), answer], resolved: true })).toEqual([]);
+    expect(again({ bodies: [threadBody(f!), answer, "Resolution: fixed abc"] })).toEqual(["reply", "resolve"]);
+    expect(again({ bodies: [threadBody(f!), { body: answer, viewer: false, assoc: "COLLABORATOR" }] })).toEqual(["reply", "resolve"]);
+  });
+
   it("does not answer a thread still sitting in an unsubmitted review", () => {
     const [f] = parseVerdict(verdict);
     const g = fakeGh({ threads: { 9: threadsPage([{ id: "T_draft", bodies: [threadBody(f!)], pending: true }]) } });
@@ -1198,5 +1213,92 @@ describe("the remaining quoted path forms (GitLab #3314)", () => {
       if (home === undefined) delete process.env.HOME;
       else process.env.HOME = home;
     }
+  });
+});
+
+describe("this machine's own roots that hold a stop character, whatever follows them (GitLab #3319)", () => {
+  const HOME = "/Users/" + "Some One";
+  const withRoots = <T>(home: string, temp: string, run: () => T): T => {
+    const was = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+    Object.assign(process.env, { HOME: home, TMPDIR: temp });
+    try { return run(); } finally {
+      for (const [name, value] of Object.entries(was)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  };
+  const sentOf = (body: string): string => publishable([{ id: "a", body }], NO_SECRETS).sent[0]!;
+
+  it.each([
+    ["a colon and a path list", `${HOME}:/usr/bin`, "[local path]"],
+    ["a colon and a message", `${HOME}: No such file`, "[local path]: No such file"],
+    ["a full stop", `look in ${HOME}.`, "look in [local path]."],
+    ["a second entry of the list", `PATH=${HOME}:${HOME}`, "PATH=[local path]"],
+    ["an exclamation mark", `gone, ${HOME}!`, "gone, [local path]!"],
+  ])("replaces the home directory whole when its name holds a space and %s follows it", (_name, body, sent) => {
+    expect(withRoots(HOME, "/var/folders/zz/T", () => sentOf(body))).toBe(sent);
+  });
+
+  it.each([
+    ["alone", "", "[local path]"],
+    ["before a file", "/f.txt", "[local path]"],
+    ["before a colon", ": x", "[local path]: x"],
+    ["before a full stop", ".", "[local path]."],
+  ])("replaces a temp root inside the home directory, with its own space, whole: %s", (_name, tail, sent) => {
+    expect(withRoots(HOME, `${HOME}/My Temp`, () => sentOf(`${HOME}/My Temp${tail}`))).toBe(sent);
+  });
+
+  it.each([
+    ["plain slashes", "/private/var/folders/zz/My Temp/T/x"],
+    ["escaped slashes", "/private\\/var\\/folders\\/zz\\/My Temp\\/T/x"],
+    ["mixed slashes", "/private/var\\/folders/zz\\/My Temp/T/x"],
+  ])("replaces a temp root with a space reached through the private prefix after a control sequence: %s", (_name, path) => {
+    expect(withRoots(HOME, "/var/folders/zz/My Temp/T", () => sentOf(`\u001b[31m${path}`))).toBe("\u001b[31m[local path]");
+  });
+
+  it("counts one replacement where the two expressions meet, and sends the bodies of one run alike in either order", () => {
+    const bodies = [{ id: "a", body: `PATH=${HOME}:/usr/bin` }, { id: "b", body: `${HOME}. and /tmp/x` }];
+    for (const run of [bodies, [...bodies].reverse()]) {
+      const { sent, rewritten } = withRoots(HOME, "/var/folders/zz/T", () => publishable(run, NO_SECRETS));
+      expect(Object.fromEntries(run.map((b, i) => [b.id, sent[i]]))).toEqual({ a: "PATH=[local path]", b: "[local path]. and [local path]" });
+      expect([...rewritten].sort()).toEqual(["a: 1 local path replaced with [local path]", "b: 2 local paths replaced with [local path]"]);
+    }
+  });
+
+  // What is now replaced after the root can hold a credential name; the refusal does not move (criterion 3).
+  it.each([
+    ["a name in the run after a colon", `${HOME}:API_` + `KEY "kq7Lm2Zx9TfR4bVn"`],
+    ["a value after the colon", `${HOME}: DB_AUTH=hunter2` + "xyz"],
+    ["a dotenv file name", `${HOME}:x/.env: kq7Lm2Zx` + "9TfR4bVn"],
+  ])("still refuses %s", (_name, body) => {
+    expect(() => withRoots(HOME, "/var/folders/zz/T", () => sentOf(body))).toThrow(/nothing was sent/);
+  });
+});
+
+describe("the assignment search on an unbroken chain of name-and-colon pairs (GitLab #3306)", () => {
+  // Characters every expression match held, a count that wall time does not move. Reading each value whole made this
+  // grow with the square of the chain: every search restarts inside the value before it.
+  const matched = (body: string): number => {
+    const original = RegExp.prototype.exec;
+    let total = 0;
+    RegExp.prototype.exec = function (this: RegExp, text: string) {
+      const found = original.call(this, text);
+      if (found) total += found[0].length;
+      return found;
+    };
+    try { publishable([{ id: "a", body }], NO_SECRETS); } finally { RegExp.prototype.exec = original; }
+    return total;
+  };
+
+  it.each(["a:", "line=", "a.b:", "a-b=c:"])("matches a number of characters linear in the length of a chain of %s", (unit) => {
+    const chain = (n: number): string => unit.repeat(n / unit.length);
+    const [short, long] = [matched(chain(3600)), matched(chain(7200))];
+    expect(long).toBeLessThan(2.5 * short);
+    expect(long).toBeLessThan(40 * 7200);
+  });
+
+  it.each([
+    ["a credential name far down the chain", `${"a:".repeat(200)}DB_AUTH=hunter2` + "xyz"],
+    ["a value that itself holds further pairs", "DB_AUTH=a:b:c=hunter2" + "xyz"],
+  ])("still refuses %s", (_name, body) => {
+    expect(() => publishable([{ id: "a", body }], NO_SECRETS)).toThrow(/credential-named value/);
   });
 });

@@ -528,6 +528,21 @@ describe("summarizeLineCoverage (#819)", () => {
     };
     expect(summarizeLineCoverage(coverage, "/repo")).toEqual({ src: 50 });
   });
+
+  it("keeps the row of a folder named __proto__, beside the other modules (GitLab#3927)", () => {
+    const coverage: IstanbulCoverageSummary = {
+      "/repo/__proto__/a.ts": { lines: { total: 8, covered: 2, skipped: 0, pct: 25 } },
+      "/repo/src/b.ts": { lines: { total: 4, covered: 4, skipped: 0, pct: 100 } },
+    };
+    const byModule = summarizeLineCoverage(coverage, "/repo");
+    expect(Object.entries(byModule)).toEqual([["__proto__", 25], ["src", 100]]);
+    expect(JSON.stringify(byModule)).toBe('{"__proto__":25,"src":100}');
+    const summary = summarizeMutationReport({ files: { "__proto__/a.ts": { mutants: [mutant({ status: "Killed" })] }, "constructor/c.ts": { mutants: [mutant({ status: "Killed" })] } } });
+    const rows = toReportRows(summary, byModule);
+    expect(rows.find((r) => r.module === "__proto__")?.lineCoverage).toBe(25);
+    // No coverage was measured for this folder, so its row carries none (an ordinary object answers with a function here).
+    expect("lineCoverage" in rows.find((r) => r.module === "constructor")!).toBe(false);
+  });
 });
 
 describe("resolveJsonReporterPath (#820)", () => {

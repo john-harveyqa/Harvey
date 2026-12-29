@@ -153,7 +153,7 @@ const WORKFLOW_SHAPE: Readonly<Record<string, unknown>> = {
   name: "ci",
   on: { push: { branches: ["main", "gh-ci/**"] }, pull_request: null, workflow_dispatch: null },
   permissions: { contents: "read" },
-  concurrency: { group: "ci-${{ github.ref }}", "cancel-in-progress": "${{ github.event_name == 'pull_request' }}" },
+  concurrency: { group: "ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}", "cancel-in-progress": "${{ github.event_name == 'pull_request' }}" },
   defaults: { run: { shell: "bash" } },
   env: { AS_NODE: AS_NODE_PREFIX },
 };
@@ -457,6 +457,25 @@ function mutate(text: string, from: string, to: string): string {
   return text.replace(from, to);
 }
 
+/**
+ * The part of GitHub's expression language a concurrency group here may use: `||`, `&&`, `==`, `github.<name>` and
+ * quoted strings, where `&&` and `||` yield an operand, not a boolean. Anything else throws.
+ */
+function evaluate(expression: string, github: Readonly<Record<string, string>>): string | boolean {
+  const atom = (text: string): string => {
+    const value = /^'([^']*)'$/.exec(text.trim())?.[1] ?? github[/^github\.(\w+)$/.exec(text.trim())?.[1] ?? ""];
+    if (value === undefined) throw new Error(`unreviewed operand in a concurrency group: ${text.trim()}`);
+    return value;
+  };
+  const equality = (text: string): string | boolean => {
+    const [left = "", right, ...rest] = text.split("==");
+    if (rest.length > 0) throw new Error(`unreviewed comparison in a concurrency group: ${text.trim()}`);
+    return right === undefined ? atom(left) : atom(left).toLowerCase() === atom(right).toLowerCase();
+  };
+  const and = (text: string): string | boolean => text.split("&&").reduce<string | boolean>((held, part) => held && equality(part), true);
+  return expression.split("||").reduce<string | boolean>((held, part) => held || and(part), false);
+}
+
 describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", () => {
   it("the real files agree", () => {
     expect(contractProblems(GITLAB, HOSTED, ACTION)).toEqual([]);
@@ -466,6 +485,20 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
     const jobs = Object.keys((parse(HOSTED) as Mapping).jobs as Mapping).sort();
     expect(jobs).toEqual(MIRRORS.map((m) => m.hosted).sort());
     expect(jobs.length).toBeGreaterThanOrEqual(8);
+  });
+
+  // GitLab #3831: a queued run is replaced by a newer one of the same group, so a shared group for main left merges with no run of their own.
+  it("groups runs of main per commit and runs of any other ref per ref", () => {
+    const { group } = (parse(HOSTED) as { concurrency: { group: string } }).concurrency;
+    const of = (ref: string, sha: string): string => group.replace(/\$\{\{(.*?)\}\}/g, (_, expression: string) => String(evaluate(expression, { ref, sha })));
+    const [first, second] = ["a".repeat(40), "b".repeat(40)];
+
+    expect(of("refs/heads/main", first)).not.toBe(of("refs/heads/main", second));
+    expect(of("refs/heads/main", first)).toBe(of("refs/heads/main", first));
+    for (const ref of ["refs/pull/7/merge", "refs/heads/gh-ci/probe", "refs/heads/main-next"]) {
+      expect(of(ref, first), ref).toBe(of(ref, second));
+    }
+    expect(of("refs/pull/7/merge", first)).not.toBe(of("refs/pull/8/merge", first));
   });
 
   describe("a planted drift is reported, and only for the job it touches", () => {

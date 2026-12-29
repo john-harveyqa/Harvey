@@ -20,11 +20,12 @@ import {
   isPipelineFinding, PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_ASSESSED, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON,
   pipelineSemgrepGap, pipelineWorkflowPopulation, readPipelineWorkflowPopulation, SEMGREP_NOT_RUN_ID, WORKFLOW_PRODUCER,
 } from "./pipeline-security.js";
-import { checkWorkflowPermissions } from "./scan/gha-permissions.js";
+import { checkUnreadWorkflows, checkWorkflowPermissions } from "./scan/gha-permissions.js";
 import { redactSecrets } from "./secret-redact.js";
 import { CI_PIPELINE_CATEGORY, parseSemgrepFindings, semgrepApplicabilityFindings, semgrepErrorFinding, type SemgrepOutput, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { mergeSemgrepFamilyOutputs, semgrepDiagnosticEvidence } from "./scan/semgrep-family-cache.js";
 import { renderScorecard } from "./cli/quick-scan.js";
+import { buildQuickScanReport } from "./quick-scan.js";
 
 const meta: ReportMeta = {
   client: "Example Co", subtitle: "Codebase audit", date: "2026-12-24", commit: "0".repeat(40), auditor: "Harvey", confidential: true,
@@ -433,6 +434,42 @@ describe("a pipeline finding in the rendered client report (GitLab #3499)", () =
     expect(limitationsSection([{ module: "M1", name: "Multi-tenant security", status: "ran" }])).not.toContain("M11");
     expect(limitations).toContain("M11");
     expect(limitations).toContain(PIPELINE_UNGRADED_REASON);
+  });
+
+  // GitLab #3520: the rows the pass writes for workflow files it did not read, through the same delivery path.
+  it("names a workflow file it did not read, and shows M11 as partial", async () => {
+    const unread = checkUnreadWorkflows({ paths: [], readAdmittedText: () => undefined, admittedFileSize: () => undefined, unadmittedPaths: [".github/workflows/a\nb.yml"], unreadablePaths: [], unassessedAliases: [], wideDirectories: [] });
+    const { document, html } = await rendered({ rows: [tenantRow, ...pipelineRows(), ...unread] });
+    const row = document.coverage!.find((entry) => entry.module === "M11")!;
+    expect(row.status).toBe("partial");
+    expect(row.notices?.map((notice) => notice.id)).toEqual(["M11-WORKFLOW-UNREAD-00"]);
+    expect(document.coverage!.find((entry) => entry.module === "M1")!.notices?.map((notice) => notice.id)).not.toContain("M11-WORKFLOW-UNREAD-00");
+    expect(html).toContain(".github/workflows/a%0Ab.yml");
+    // With no workflow file read at all, the row still reaches the report beside the not-assessed reason.
+    const none = await rendered({ workflowFiles: 0, rows: [tenantRow, ...unread] });
+    expect(none.html).toContain(".github/workflows/a%0Ab.yml");
+  });
+
+  // Both unread shapes and a Semgrep gap in one scan, in both orders, at the two outputs a client reads.
+  it.each([false, true])("states both workflow-file rows beside a Semgrep gap, and counts neither (reversed: %s)", async (reversed) => {
+    const unread = checkUnreadWorkflows({ paths: [".github/workflows/sub/deep.yml"], readAdmittedText: () => "", admittedFileSize: () => 1, unadmittedPaths: [".github/workflows/a\nb.yml"], unreadablePaths: [], unassessedAliases: [], wideDirectories: [] });
+    const gap = "Semgrep did not read one workflow file.";
+    const all = [...pipelineRows(), ...unread];
+    const rows = reversed ? [...all].reverse() : all;
+    const { document, html } = await rendered({ rows: [tenantRow, ...rows], semgrepGap: gap });
+    expect(document.coverage!.find((entry) => entry.module === "M11")!.status).toBe("partial");
+    for (const row of unread) expect(html).toContain(row.title);
+    const scorecard = buildHealthScorecard({
+      m1: { grade: "B", score: 80, gradedCount: 0, indicatorCount: 0 }, sources: [{ path: "src/a.ts", text: "export const a = 1;\n" }], kloc: 1, handrolledClasses: 0, handrolledTotal: 0,
+      pipeline: { workflowFiles: WORKFLOWS.length, semgrepGap: gap, findings: rows },
+    });
+    const card = scorecard.dimensions.find((row) => row.module === "M11")!;
+    expect(card).toMatchObject({ count: PIPELINE_IDS.length, notAssessedRows: 1, partial: true });
+    expect(card.partialReasons).toEqual([gap, expect.stringContaining("found and NOT read")]);
+    const text = renderScorecard({ ...scorecard, dimensions: [card] }).join("\n").replace(/\s+/g, " ");
+    expect(text).toContain("1 coverage row(s) inside this dimension state what it could not read");
+    expect(text).toContain("M11-WORKFLOW-NESTED-00");
+    expect(buildQuickScanReport(rows).findings).toEqual([]);
   });
 
   it("shows a repository with no workflow file as not assessed, with the reason, and no M11 finding", async () => {

@@ -21,6 +21,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { fixArtifactStem } from "../fix/interactive.js";
 import { capturePatch, disposeCorpus, materialize, readCalibration, type MaterializedCorpus } from "../fix/materialize-calibration.js";
 import { findingToTicket } from "../trackers/findings-to-tickets.js";
 import type { FindingsDocument } from "../findings.js";
@@ -196,6 +197,49 @@ describe("fix-interactive CLI — the §5 escalation ladder actually walks (#922
       expect(r.out).toContain("no further attempt was supplied");
       expect(r.out).toContain("Tiers actually attempted: cheap.");
       expect(r.out).not.toContain("standard");
+    } finally {
+      disposeCorpus(c);
+    }
+  }, TIMEOUT_MS);
+});
+
+// GitLab #3869: the console lines this CLI prints an id on, over an id built from a client's object name.
+describe("fix-interactive CLI — a finding id holding line breaks and terminal controls (GitLab #3869)", () => {
+  const ID = "CAL\nGREEN\x1b[2K\x9b";
+  const SHOWN = "CAL GREEN ";
+
+  function hostile(corpus: MaterializedCorpus, repeat = 1): string {
+    const cfg = engagement(corpus);
+    const doc = JSON.parse(readFileSync(join(cfg, "findings.json"), "utf8")) as { findings: { id: string; title: string }[] };
+    const finding = { ...doc.findings[0]!, id: ID, title: "Unused\nparameter\x1b[2K" };
+    writeFileSync(join(cfg, "findings.json"), JSON.stringify({ ...doc, findings: Array.from({ length: repeat }, () => finding) }));
+    const manifest = JSON.parse(readFileSync(join(cfg, "manifest.json"), "utf8")) as object;
+    writeFileSync(join(cfg, "manifest.json"), JSON.stringify({ ...manifest, approvedFindingIds: [ID] }));
+    return cfg;
+  }
+  const emit = (c: MaterializedCorpus, cfg: string, id: string) =>
+    cli([join(cfg, "findings.json"), join(cfg, "manifest.json"), "--target", c.dir, "--finding", id, "--interactive", "--out", join(cfg, "out")]);
+
+  it("emit, and the two refusals, print it on one line without its controls", async () => {
+    const c = clientCorpus("ok");
+    try {
+      const cfg = hostile(c);
+      const emitted = await emit(c, cfg, ID);
+      expect(emitted.code).toBe(0);
+      expect(emitted.out).toContain(`Fix prompt for ${SHOWN} — Unused parameter\n`);
+      expect(emitted.out).toContain(`${fixArtifactStem(ID)}.fix-prompt.md\n`);
+      expect(emitted.out).toContain(`  --finding '${SHOWN}' --apply-diff <your-diff-file>`);
+      expect(emitted.out).toContain("is not shown exactly as the findings file writes it");
+      for (const control of ["\x1b", "\x9b"]) expect(emitted.out).not.toContain(control);
+
+      const absent = await emit(c, cfg, "NONE\nGREEN\x1b[2K");
+      expect(absent.code).toBe(1);
+      expect(absent.out).toContain("✗ finding NONE GREEN is not in");
+
+      const twice = await emit(c, hostile(c, 2), ID);
+      expect(twice.code).toBe(1);
+      expect(twice.out).toContain(`duplicate id "${SHOWN}"`);
+      for (const control of ["\x1b", "\x9b"]) expect(twice.out).not.toContain(control);
     } finally {
       disposeCorpus(c);
     }

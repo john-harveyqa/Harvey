@@ -838,6 +838,9 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
 
   // M11 — indicator-only in this version: its rows are reported in full and stay outside the grade, with the reason on
   // the row (GitLab #3499; the grading rule is separate work). No workflow file, or no receipt, is a stated row.
+  // The pass's coverage rows (a workflow found and not read) are not findings: counted out, and stated on the row.
+  const pipelineDefects = input.pipeline?.findings.filter((f) => !isDisclosureRow(f)) ?? [];
+  const pipelineCoverage = coverageParts(input.pipeline?.findings.filter(isDisclosureRow) ?? [], locationTitleImpact);
   if (!input.pipeline) {
     dimensions.push(notAssessedRow(
       spec("M11"),
@@ -850,19 +853,22 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     dimensions.push({
       ...notAssessedRow(spec("M11"), PIPELINE_NO_WORKFLOWS, "a GitHub Actions workflow file under .github/workflows; pipeline definitions of other systems are not read"),
       scope: "No workflow file was found to read. Absence of a result here is not evidence that the delivery pipeline is safe.",
+      ...coverageFields(pipelineCoverage),
+      ...(pipelineCoverage.count ? { reason: [PIPELINE_NO_WORKFLOWS, ...pipelineCoverage.reasons].join("\n") } : {}),
     });
   } else {
     const { semgrepGap } = input.pipeline;
     dimensions.push({
       ...spec("M11"),
       status: "indicator-only",
-      count: input.pipeline.findings.length,
-      measure: `${input.pipeline.findings.length} finding(s) across ${input.pipeline.workflowFiles} GitHub Actions workflow file(s) read${semgrepGap ? ", not every one by every check" : ""}`,
+      count: pipelineDefects.length,
+      measure: `${pipelineDefects.length} finding(s) across ${input.pipeline.workflowFiles} GitHub Actions workflow file(s) read${semgrepGap ? ", not every one by every check" : ""}`,
       scope: `${PIPELINE_SCOPE} ${PIPELINE_UNGRADED_REASON}`,
-      reason: [semgrepGap, PIPELINE_SETTINGS_NOT_READ].filter(Boolean).join(" "),
-      needs: `${semgrepGap ? "a rerun in which Semgrep's workflow rules complete on every workflow file, and " : ""}a read-only check of the repository's GitHub settings`,
-      ...partialFields(semgrepGap ? [semgrepGap] : []),
-      evidence: rollupExamples([...input.pipeline.findings]),
+      ...coverageFields(pipelineCoverage),
+      reason: [[semgrepGap, PIPELINE_SETTINGS_NOT_READ].filter(Boolean).join(" "), ...pipelineCoverage.reasons].join("\n"),
+      needs: [`${semgrepGap ? "a rerun in which Semgrep's workflow rules complete on every workflow file, and " : ""}a read-only check of the repository's GitHub settings`, ...pipelineCoverage.needs].join("\n"),
+      ...partialFields([...(semgrepGap ? [semgrepGap] : []), ...pipelineCoverage.core]),
+      evidence: rollupExamples(pipelineDefects),
     });
   }
 
