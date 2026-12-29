@@ -74,11 +74,12 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — what the free 
     const json = join(target, "report.json");
     const raw = join(target, "raw.json");
     await run([CLI, "--dir", target, "--json", "--out", json, "--findings-out", raw]);
-    const report = JSON.parse(readFileSync(json, "utf8")) as { reviewTierExcluded: number; dataSent: string[]; indicators: unknown[] };
+    const report = JSON.parse(readFileSync(json, "utf8")) as { reviewTierExcluded: number; reviewTierRepeats: number; dataSent: string[]; indicators: unknown[] };
     const rows = JSON.parse(readFileSync(raw, "utf8")) as Finding[];
     expect(rows.filter((row) => row.precisionTier === undefined).length).toBeGreaterThan(2);
-    // GitLab#3470: gitleaks reports the listed key too, and that row is the marked one.
-    expect(rows.filter((row) => row.repeatsListedRow).map((row) => row.location)).toEqual(["[source] src/pay.js:1"]);
+    // GitLab#3470 and GitLab#3921: gitleaks and Semgrep report the listed key too, and those two rows are the marked ones.
+    expect(rows.filter((row) => row.repeatsListedRow).map((row) => row.location).sort()).toEqual(["[source] src/pay.js:1", "src/pay.js:1"]);
+    expect(report.reviewTierRepeats).toBe(2);
     expect(report.reviewTierExcluded).toBe(rows.filter((row) => row.precisionTier === "review" && !row.repeatsListedRow).length - report.indicators.length);
     expect(report.dataSent[0]).toBe("Credential testing was off: no password, API key or token found in your code was sent anywhere to be tested.");
     expect(rows.find((row) => row.id === "SEC-EGRESS-00")?.evidence).toBe(report.dataSent.join(" "));

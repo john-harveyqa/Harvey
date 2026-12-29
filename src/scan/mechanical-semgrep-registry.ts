@@ -7,7 +7,7 @@ import { NON_PRODUCT } from "../detectors/load-sources.js";
 import { supabaseSessionReads } from "../detectors/unverified-session.js";
 import { discoverAuthGuards } from "./auth-guard-discovery.js";
 import { checkHostingConfigHeaders } from "./hosting-headers.js";
-import { annotateSemgrepResults } from "./semgrep-evidence.js";
+import { annotateSemgrepResults, listedCredentialResult } from "./semgrep-evidence.js";
 import { canonicalizeSemgrepOutput, semgrepDiagnosticEvidence, type SemgrepDiagnosticEvidence } from "./semgrep-family-cache.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
 import type { MechanicalPhaseCacheOptions } from "./mechanical-phase-cache.js";
@@ -53,6 +53,8 @@ interface SemgrepInput {
   phaseCache?: MechanicalPhaseCacheOptions;
   semgrepRegistry?: ValidatedSemgrepRegistryInput;
   authGuards?: string[];
+  /** GitLab#3921: the values the secrets phase listed; a credential match on one is marked as a repeat. */
+  listedCredentials?: ReadonlyMap<string, string>;
   unitsExamined: number;
 }
 
@@ -163,7 +165,7 @@ export function assertSemgrepMonolithicParity(
   throw new Error(`partitioned Semgrep result differs from the monolithic cold control: partitioned=${partitionedFindings.length}, monolithic=${monolithicFindings.length}; partition-only [${added.join(", ")}]; monolithic-only [${missing.join(", ")}]${diagnosticMismatch}`);
 }
 
-async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegistry }: SemgrepInput): Promise<{ findings: Finding[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionOutcomeReceipt }> {
+async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegistry, listedCredentials }: SemgrepInput): Promise<{ findings: Finding[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionOutcomeReceipt }> {
   const scanDir = context.legacyAdapterRoot();
   const findings: Finding[] = [];
   if (semgrepRegistry) phaseCache = bindSemgrepRegistryInput(semgrepRegistry, phaseCache);
@@ -212,6 +214,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       // GitLab #1844: a path-traversal row in a test- or tooling-named file keeps its severity when a shipping
       // module imports the file; the shared import graph decides, built only when such a row asks.
       const shippingGraph = { scanDir, sources: context.envSourceFiles, importGraph: () => context.importGraph };
+      const repeatsListed = listedCredentials && listedCredentialResult(listedCredentials, scanDir);
       const findingsFor = (rawDirectoryScan: typeof semgrep.result): Finding[] => {
         const merged = withExplicitPassResults(withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists), nextDevDockerfiles);
         const pathBuilders = pathBuilderPass(merged);
@@ -227,7 +230,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
         const { reported: guardCleared } = partitionGuardTokenSuppressed(output, projectGuards);
         const { reported, suppressed } = partitionMarkerSuppressed({ results: guardCleared });
         return [
-          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }, shippingGraph), semgrepSuppressionFinding(suppressed, scanDir)),
+          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }, shippingGraph, repeatsListed), semgrepSuppressionFinding(suppressed, scanDir)),
           ...semgrepScopeFinding(scanDir, output, viteExplicit.scanned),
           ...crossFileGuardListUnreadFinding(crossFileGuardLists.unread ?? []),
           ...crossFilePathBuilderUncheckedFinding(pathBuilders.unchecked),
