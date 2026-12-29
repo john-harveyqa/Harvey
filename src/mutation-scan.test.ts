@@ -2134,8 +2134,8 @@ describe("settings taken from another local file (#3642)", () => {
     expect(reason(text)).toContain("not assessed, not absent");
   });
 
-  // One coarse CPU ceiling: a regular expression's backtracking cannot be counted. The quadratic pattern took
-  // seconds on this text, and one that reads each blank once takes about a millisecond.
+  // One coarse CPU ceiling, since backtracking happens inside one call. The quadratic pattern took seconds on this
+  // text, and one that reads each blank once takes about a millisecond.
   it("reads a long run of blanks after `import` once", () => {
     const text = `import${" ".repeat(100_000)}`;
     expect(cpuMsPerPass(() => reason(text))).toBeLessThan(1_000);
