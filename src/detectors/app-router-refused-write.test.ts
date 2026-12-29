@@ -16,6 +16,7 @@ import { createClient } from "@/lib/supabase";
 async function save() { const id = "a"; ${WRITE} }
 async function other() { const id = "b"; ${WRITE} }
 function logErr(e: unknown) { console.error(e); }
+function rethrow(e: unknown) { throw e; }
 async function guardLocal() { const s = await auth(); if (!s) throw new Error("no"); }
 `;
 const NEXTAUTH = { path: "auth.ts", text: 'import NextAuth from "next-auth";\nexport const { auth } = NextAuth({});\n' };
@@ -70,6 +71,96 @@ describe.each(HANDLERS)("a write in the rejection handler of a caller check, %s 
 
   it("is reported for a session read as one nothing denies on", () => {
     expect(titles(`await auth().catch(${f});`)).toEqual(["Server Action `run` writes data without denying a caller who has no session"]);
+  });
+});
+
+// 470-R1-1: a refusal that is caught, or is a plain `return`, does not reject the promise. The handler of a rejection
+// then does not run for the refused caller; a `finally` still does.
+const STAY = [
+  ["caught by a try inside the function", "(async () => { try { await requireUser(); } catch { return; } await fetch(id); })()"],
+  ["caught on the check inside the function", "(async () => { const u = await requireUser().catch(() => null); if (!u) return; await fetch(id); })()"],
+  ["caught where the promise is awaited", "(async () => { const p = requireUser(); try { await p; } catch { return; } await fetch(id); })()"],
+  ["caught earlier on the chain", "requireUser().catch(() => null).then((u) => { if (!u) return; return fetch(id); })"],
+  ["caught by a function passed by name", "requireUser().catch(logErr)"],
+  ["caught by the second argument of a then", "requireUser().then(() => fetch(id), logErr)"],
+  ["dropped with its promise", "(async () => { void requireUser(); await fetch(id); })()"],
+  ["settled by Promise.allSettled", "(async () => { await Promise.allSettled([requireUser()]); })()"],
+  ["a return in a then on a session read", "auth().then(async (s) => { if (!s) return; await fetch(id); })"],
+  ["a return in a then inside Promise.all", "Promise.all([auth().then(async (s) => { if (!s) return; await fetch(id); })])"],
+  ["a return before a throw for another reason", 'auth().then(async (s) => { if (!s) return; if (!(await fetch(id))) throw new Error("x"); })'],
+  ["a return before a check of the same session", "(async () => { const s = await auth(); if (!s) return; await requireUser(); })()"],
+  ["a check passed by name and caught", 'fetch("/x").then(requireUser).catch(logErr)'],
+] as const;
+const REJECT = [
+  ["thrown again by the catch", "(async () => { try { await requireUser(); } catch (e) { console.error(e); throw e; } })()"],
+  ["thrown again earlier on the chain", "requireUser().catch((e) => { throw e; })"],
+  ["thrown again by a function passed by name", "requireUser().catch(rethrow)"],
+  ["turned into a redirect", 'requireUser().catch(() => redirect("/login")).then(() => fetch(id))'],
+  ["caught, then thrown on the empty value", '(async () => { const u = await requireUser().catch(() => null); if (!u) throw new Error("no"); })()'],
+  ["caught, then thrown by the next step", 'requireUser().catch(() => null).then((u) => { if (!u) throw new Error("no"); })'],
+  ["a returned redirect on a session read", '(async () => { const s = await auth(); if (!s) return redirect("/x"); })()'],
+  ["a returned rejection on a session read", 'auth().then((s) => { if (!s) return Promise.reject(new Error("no")); })'],
+  ["a member read that throws for no session", "(async () => { const s = await auth(); await fetch(s.user.id); })()"],
+  ["awaited through a name", "(async () => { const p = requireUser(); await p; })()"],
+  ["a check in the step after one that returned", "auth().then((s) => { if (!s) return; }).then(async () => { await requireUser(); })"],
+  ["a second check that is caught", "requireUser().then(async () => { await requireUser().catch(logErr); })"],
+] as const;
+
+describe.each(HANDLERS)("whether a refusal reaches the handler as a rejection, %s (470-R1-1)", (form, f) => {
+  it.each(STAY)("does not say the write runs for a refused caller: %s", (name, promise) => {
+    // The one row main gives for these forms, on the order of the read and the write, is kept as it was.
+    const kept = form === "inline" && name === "a return in a then on a session read" ? ["Server Action `run` writes data before its caller check runs"] : [];
+    expect(titles(`await ${promise}.catch(${f});`)).toEqual(kept);
+    expect(titles(`await ${promise}.then(logErr, ${f});`)).toEqual([]);
+    expect(titles(`await ${promise}.finally(${f});`)).toEqual(REFUSED);
+  });
+
+  // Each name is followed once, so names whose promises await each other end the search.
+  it("ends on promises that await each other", () => {
+    const loop = "const p = (async () => { await q; })();\n  const q = (async () => { await p; await requireUser().catch(() => null); })();\n  await p; await q;";
+    expect(titles(`await (async () => { ${loop} })().catch(${f});`)).toEqual([]);
+    expect(titles(`await (async () => { ${loop.replace(".catch(() => null)", "")} })().catch(${f});`)).toEqual(REFUSED);
+  });
+
+  it.each(REJECT)("is reported: %s", (_name, promise) => {
+    for (const step of [`catch(${f})`, `then(logErr, ${f})`, `finally(${f})`]) expect(titles(`await ${promise}.${step};`)).toEqual(REFUSED);
+  });
+
+  // The forms main gave no row for stay without one, in one file and in either order.
+  it("stays silent on correct code beside an action that is reported", () => {
+    const quiet = [STAY[0], STAY[1], STAY[3], STAY[9]].map(([, p], i) => `export async function quiet${i}(id: string) { await ${p}.catch(${f}); }\n`);
+    const all = [...quiet, `export async function run(id: string) { await requireUser().catch(${f}); }\n`];
+    for (const order of [all, [...all].reverse()]) {
+      const found = detectAppRouterFindings([{ path: "app/a.ts", text: HEADER + order.join("") }, NEXTAUTH], "next").filter((x) => AUTH.test(x.taxonomy));
+      expect(found.map((x) => x.title)).toEqual(REFUSED);
+    }
+  });
+});
+
+describe.each(HANDLERS)("a check passed by name to a promise step, %s (470-R1-2)", (_form, f) => {
+  it.each([
+    ["on a call", 'fetch("/x").then(requireUser)'],
+    ["before another step", 'fetch("/x").then(requireUser).then(() => fetch(id))'],
+    ["inside Promise.all", 'Promise.all([fetch("/x").then(requireUser)])'],
+    ["inside a function called at once", '(async () => { await fetch("/x").then(requireUser); })()'],
+  ])("is named as the check that rejects: %s", (_name, promise) => {
+    for (const step of [`catch(${f})`, `then(logErr, ${f})`, `finally(${f})`]) {
+      const found = rows(`await ${promise}.${step};`);
+      expect(found.map((x) => x.title)).toEqual(REFUSED);
+      expect(found[0]!.evidence).toContain("runs when the caller check `requireUser` rejects");
+    }
+  });
+
+  it("still guards the write that follows it, and does not undo a check made before", () => {
+    expect(titles(`await fetch("/x").then(requireUser).then(${f});`)).toEqual([]);
+    expect(titles(`await requireUser();\n  await fetch("/x").then(requireUser).catch(${f});`)).toEqual([]);
+  });
+});
+
+describe("a check in the other argument of the then (GitLab #3833)", () => {
+  it.each(HANDLERS)("does not guard the write, %s", (_form, f) => {
+    expect(titles(`await requireUser().then(async () => { await requireUser(); }, ${f});`)).toEqual(REFUSED);
+    expect(titles(`await fetch("/x").then(async () => { await requireUser(); }, ${f});`)).toEqual(["Server Action `run` writes data before its caller check runs"]);
   });
 });
 
