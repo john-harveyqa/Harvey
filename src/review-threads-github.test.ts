@@ -629,6 +629,21 @@ describe("resolveFindingGithub", () => {
     expect(() => resolveFindingGithub(g.api, REPO, 9, "9-R9-9", "fixed", "", NO_SECRETS)).toThrow(/no thread of yours for finding 9-R9-9/);
   });
 
+  // GitLab #3912: a run killed at the write deadline may have landed, and the way out is to run it again.
+  it("sends neither a reply that is already the caller's newest answer nor a resolve of a resolved thread", () => {
+    const [f] = parseVerdict(verdict);
+    const answer = "Resolution: wrong argv holds a path only";
+    const again = (spec: Omit<ThreadSpec, "id">): string[] => {
+      const g = fakeGh({ threads: { 9: threadsPage([{ id: "T_hit", ...spec }]) } });
+      resolveFindingGithub(g.api, REPO, 9, "9-R1-1", "wrong", "argv holds a path only", NO_SECRETS);
+      return writes(g.calls);
+    };
+    expect(again({ bodies: [threadBody(f!), `${answer}\r\n`] })).toEqual(["resolve"]);
+    expect(again({ bodies: [threadBody(f!), answer], resolved: true })).toEqual([]);
+    expect(again({ bodies: [threadBody(f!), answer, "Resolution: fixed abc"] })).toEqual(["reply", "resolve"]);
+    expect(again({ bodies: [threadBody(f!), { body: answer, viewer: false, assoc: "COLLABORATOR" }] })).toEqual(["reply", "resolve"]);
+  });
+
   it("does not answer a thread still sitting in an unsubmitted review", () => {
     const [f] = parseVerdict(verdict);
     const g = fakeGh({ threads: { 9: threadsPage([{ id: "T_draft", bodies: [threadBody(f!)], pending: true }]) } });
