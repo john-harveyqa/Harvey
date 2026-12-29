@@ -21,6 +21,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { fixArtifactStem } from "../fix/interactive.js";
 import { capturePatch, disposeCorpus, materialize, readCalibration, type MaterializedCorpus } from "../fix/materialize-calibration.js";
 import { findingToTicket } from "../trackers/findings-to-tickets.js";
 import type { FindingsDocument } from "../findings.js";
@@ -226,7 +227,7 @@ describe("fix-interactive CLI — a finding id holding line breaks and terminal 
       const emitted = await emit(c, cfg, ID);
       expect(emitted.code).toBe(0);
       expect(emitted.out).toContain(`Fix prompt for ${SHOWN} — Unused parameter\n`);
-      expect(emitted.out).toContain(`${SHOWN}.fix-prompt.md\n`);
+      expect(emitted.out).toContain(`${fixArtifactStem(ID)}.fix-prompt.md\n`);
       expect(emitted.out).toContain(`  --finding '${SHOWN}' --apply-diff <your-diff-file>`);
       expect(emitted.out).toContain("is not shown exactly as the findings file writes it");
       for (const control of ["\x1b", "\x9b"]) expect(emitted.out).not.toContain(control);

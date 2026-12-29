@@ -66,6 +66,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { isGitRepoRoot } from "../scan/secrets.js";
 import { type Finding, type ReportMeta, validateFindings } from "../findings.js";
 import { buildEffectivenessInventory, validateEffectivenessDelivery, validateEffectivenessInventory } from "../effectiveness-registry.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const args = process.argv.slice(2);
@@ -184,7 +185,7 @@ console.log(`${formatBaselineLedger(bLedger)}\n`);
 const { ok: schemaOk, errors } = validateFindings(doc);
 if (!schemaOk) {
   console.error("Assembled findings document is invalid — the deliverable this gate asserts against does not exist:");
-  for (const e of errors) console.error(`  ✗ ${e}`);
+  for (const e of errors) console.error(`  ✗ ${redactTerminalLine(e)}`);
   process.exit(1);
 }
 
