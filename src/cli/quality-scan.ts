@@ -1124,7 +1124,7 @@ function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
     .map((entry) => ({ glob: sourceExclusionGlob(entry), reason: entry.reason, path: entry.path, match: entry.match }));
   // Configured directories are the primary allocation. A generated filename inside a package store
   // is one physical exclusion, so it contributes once here while the configured reason remains visible.
-  const tally = jscpdExclusionTally([...configured, ...JSCPD_DISCLOSED_GLOBS.map((glob) => ({ glob, reason: JSCPD_GENERATED_GLOB_REASONS[glob] }))]);
+  const tally = jscpdExclusionTally([...configured, ...JSCPD_DISCLOSED_GLOBS.map((glob) => ({ glob, reason: JSCPD_GENERATED_GLOB_REASONS[glob], path: undefined, match: undefined }))]);
   const walked = new WalkedFolders(join(dir, rel));
   const walk = (curRel: string): void => {
     for (const entry of listFolder(dir, curRel)) {
