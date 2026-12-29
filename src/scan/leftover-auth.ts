@@ -7,6 +7,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { resolveImport, resultIsConsumed, type PathAlias } from "../detectors/app-router.js";
 import { parse, parseFresh, type SourceInput } from "../detectors/common.js";
+import { hasCleanTree, sourceComments } from "../detectors/source-comments.js";
 import type { UnverifiedSessionReads } from "../detectors/unverified-session.js";
 import type { PathScopedClass } from "./path-scope.js";
 import { mechanicalFinding } from "./common.js";
@@ -2869,15 +2870,63 @@ const ADMISSION_GATE = /(\b429\b|too.?many.?requests|[<>]=?\s*\d+|\d+\s*[<>]=?)/
 const PROCESS_LOCAL_STORE = /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+|globalThis\.[\w$]+)\s*=\s*(?:new\s+(?:Map|Set|WeakMap)\s*(?:<[^>]*>)?\s*\(|\{\s*\}|\[\s*\])/m;
 const SHARED_STORE_HINT = /(redis|upstash|@vercel\/kv|\bkv\.|memcach|dynamo|durable ?object|cloudflare|\.rpc\(|supabase|prisma|\bsql`|\bpool\.query|\bdb\.query)/i;
 
-// Comments and the inside of `//`-style URLs are prose, not behaviour. Line comments are stripped
-// only when not preceded by `:` so a "https://…" literal survives.
-function stripComments(content: string): string {
-  return content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+// A file the parser reports an error in (mostly Flow) has no tree to trust, and the bare scanner reads
+// code after a template substitution, regex or JSX text as a comment (GitLab #3692). There, only a
+// closed block comment or a `//` not after `:` is removed, and neither when it opens inside a one-line
+// quoted string.
+const COMMENT_OR_QUOTE = /\/\*|(?<!:)\/\/|(?<![\w$])["']/g;
+const QUOTED_REST = { '"': /[^"\\\n]*(?:\\.[^"\\\n]*)*"/y, "'": /[^'\\\n]*(?:\\.[^'\\\n]*)*'/y };
+const LINE_BREAK = /[\n\r\u2028\u2029]/g;
+
+function commentsWithoutTree(content: string): { pos: number; end: number }[] {
+  const found: { pos: number; end: number }[] = [];
+  // Where a search for a closer has failed, so that no text is searched for one twice.
+  const unclosed = { '"': 0, "'": 0 };
+  let blocksCanClose = true;
+  COMMENT_OR_QUOTE.lastIndex = 0;
+  for (let open = COMMENT_OR_QUOTE.exec(content); open; open = COMMENT_OR_QUOTE.exec(content)) {
+    const pos = open.index;
+    const token = open[0] as "//" | "/*" | '"' | "'";
+    if (token === "//") {
+      LINE_BREAK.lastIndex = pos;
+      const end = LINE_BREAK.exec(content)?.index ?? content.length;
+      found.push({ pos, end });
+      COMMENT_OR_QUOTE.lastIndex = end;
+    } else if (token === "/*") {
+      const close: number = blocksCanClose ? content.indexOf("*/", pos + 2) : -1;
+      blocksCanClose = close >= 0;
+      if (close < 0) continue;
+      found.push({ pos, end: close + 2 });
+      COMMENT_OR_QUOTE.lastIndex = close + 2;
+    } else if (pos >= unclosed[token]) {
+      const rest = QUOTED_REST[token];
+      rest.lastIndex = pos + 1;
+      if (rest.test(content)) COMMENT_OR_QUOTE.lastIndex = rest.lastIndex;
+      else {
+        const lineEnd = content.indexOf("\n", pos);
+        unclosed[token] = lineEnd < 0 ? content.length : lineEnd;
+      }
+    }
+  }
+  return found;
 }
 
-function usesProcessLocalRateLimiter(content: string): boolean {
-  if (!PROCESS_LOCAL_STORE.test(content) || SHARED_STORE_HINT.test(content)) return false;
-  const code = stripComments(content);
+// Comments are prose, not behaviour. In a file that parses cleanly their positions come from the tree
+// (GitLab #3692): a `/*` or `//` inside a literal is code, and deleting from it hid what followed.
+function stripComments({ path, content }: SourceFile): string {
+  const sf = parse(path, content);
+  let code = "";
+  let from = 0;
+  for (const comment of hasCleanTree(sf) ? sourceComments(sf) : commentsWithoutTree(content)) {
+    code += content.slice(from, comment.pos);
+    from = comment.end;
+  }
+  return code + content.slice(from);
+}
+
+function usesProcessLocalRateLimiter(file: SourceFile): boolean {
+  if (!PROCESS_LOCAL_STORE.test(file.content) || SHARED_STORE_HINT.test(file.content)) return false;
+  const code = stripComments(file);
   return RATE_LIMIT_IDENTIFIER.test(code) && ADMISSION_GATE.test(code);
 }
 
@@ -2914,15 +2963,18 @@ const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use client['
 const USE_SERVER = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use server['"]/;
 const SERVER_ONLY_IMPORT = /^\s*import\s+['"]server-only['"]/m;
 
-function runsOnlyOnServer(path: string, content: string): boolean {
-  if (USE_CLIENT.test(content) || BROWSER_ONLY_SIGNAL.test(stripComments(content))) return false;
+function runsOnlyOnServer(file: SourceFile): boolean {
+  const { path, content } = file;
+  if (USE_CLIENT.test(content) || BROWSER_ONLY_SIGNAL.test(stripComments(file))) return false;
   return SERVER_ONLY_PATH.test(path) || USE_SERVER.test(content) || SERVER_ONLY_IMPORT.test(content);
 }
 
-function isClientSideAuthz(content: string, path: string): boolean {
-  if (runsOnlyOnServer(path, content)) return false;
-  if (STORAGE_ROLE_READ.test(content) && new RegExp(PRIV_LITERAL, "i").test(content)) return true;
-  return USER_ROLE_COMPARE.test(content) && CLIENT_GATE.test(content);
+// The server-only question parses the file, so it is asked only of a file that would otherwise report.
+function isClientSideAuthz(file: SourceFile): boolean {
+  const { content } = file;
+  const gated =
+    (STORAGE_ROLE_READ.test(content) && new RegExp(PRIV_LITERAL, "i").test(content)) || (USER_ROLE_COMPARE.test(content) && CLIENT_GATE.test(content));
+  return gated && !runsOnlyOnServer(file);
 }
 
 // #135/#1366 — the Host header read, in the three forms the App Router and Express shapes use:
@@ -2939,8 +2991,10 @@ const HOST_HEADER_BIND = new RegExp(String.raw`\b(?:const|let|var)\s+([\w$]+)\s*
 const urlAuthority = (expr: string): RegExp =>
   new RegExp(String.raw`(?:https?:)?//\$\{\s*` + expr + String.raw`\s*\}|['"](?:https?:)?//['"]\s*\+\s*` + expr, "i");
 
-function buildsUrlFromHostHeader(content: string): boolean {
-  const code = stripComments(content);
+function buildsUrlFromHostHeader(file: SourceFile): boolean {
+  // Every HOST_HEADER_READ names "host"; a file without it is not parsed.
+  if (!/host/i.test(file.content)) return false;
+  const code = stripComments(file);
   if (!HOST_HEADER_READ.test(code)) return false;
   if (urlAuthority(HOST_HEADER_READ_SRC).test(code)) return true;
   const bound = HOST_HEADER_BIND.exec(code);
@@ -3023,7 +3077,7 @@ const B14_CHECKS: { id: string; title: string; taxonomy: string; category: strin
     category: "Broken access control",
     impact: "The role/privilege check runs in the browser, where the user controls Web Storage and the JS bundle — they can flip the gate open (edit storage, patch the bundle) and reach the privileged view/action. Any data the gate is supposed to protect is already in the client.",
     fix: "Enforce the privileged read/action server-side: an RLS policy, or a server route that re-derives the role from the verified session. Treat any client-side role as display-only, never as the gate.",
-    test: (f) => isClientSideAuthz(f.content, f.path),
+    test: isClientSideAuthz,
   },
   {
     // #135/#1366 — Host-header-trusted-in-URL-construction. Was recorded as "no mechanical rule …
@@ -3036,7 +3090,7 @@ const B14_CHECKS: { id: string; title: string; taxonomy: string; category: strin
     impact:
       "Both Host and X-Forwarded-Host are set by the caller, and most proxies forward them untouched, so an attacker who triggers a password-reset/verification mail gets the victim's real token delivered inside a link pointing at a domain they control.",
     fix: "Build absolute links from a fixed deploy-time origin (an env var), or validate the incoming host against an allowlist before it reaches the URL.",
-    test: (f) => buildsUrlFromHostHeader(f.content),
+    test: buildsUrlFromHostHeader,
   },
 ];
 
@@ -3201,7 +3255,7 @@ export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleChe
       }),
     );
   }
-  if (usesProcessLocalRateLimiter(file.content)) {
+  if (usesProcessLocalRateLimiter(file)) {
     findings.push(
       mechanicalFinding({
         id: `AUTH-inmemory-rate-limit-${slug(file.path)}`,
