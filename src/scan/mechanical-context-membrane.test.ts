@@ -601,8 +601,11 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
       expect(context.unadmittedPaths).toContain(path);
       expect(pathRow?.evidence).toContain(encodedTargetPath(path));
     }
+    // M11 names the declined workflow too, on its own not-read row (GitLab #3520).
+    const unreadRow = configurationFindings.find((finding) => finding.id === "M11-WORKFLOW-UNREAD-00");
+    expect(unreadRow?.evidence).toContain(encodedTargetPath(`.github/workflows/declined${DECLINED}.yml`));
     // Every declined file, not only those two: the infrastructure disclosure names an example path.
-    const citing = configurationFindings.filter((finding) => finding.id !== "M1-PATH-00"
+    const citing = configurationFindings.filter((finding) => finding.id !== "M1-PATH-00" && finding !== unreadRow
       && context.unadmittedPaths.some((path) => [path, encodedTargetPath(path), "declined_notes"].some((spelling) => `${finding.id} ${finding.location} ${finding.evidence}`.includes(spelling))));
     // GitLab #3578: the extension check is the one producer left that lists the tree itself, so it still locates a
     // finding in the declined manifest.
