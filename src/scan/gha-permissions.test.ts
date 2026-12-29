@@ -192,6 +192,16 @@ describe("the workflow-permissions receipt counts the files the check opens (Git
     expect(result.rows[0]!.evidence).toContain(".github/workflows/sub/");
   });
 
+  it.each(["password=", "token: ", "api_key="])("masks a value a file name assigns with %j, in each row", (assign) => {
+    const value = "hunter2Zq9Xw7Lm4Tr6";
+    const nested = scan({ [`${DIR}sub/${assign}${value}.yml`]: WORKFLOW });
+    expect(nested.rows[0]!.id).toBe("M11-WORKFLOW-NESTED-00");
+    expect(nested.rows[0]!.evidence).not.toContain(value);
+    const unread = scan({ "package.json": "{}\n" }, { unreadablePaths: [`${DIR}${assign}${value}.yml`] });
+    expect(unread.rows[0]!.id).toBe("M11-WORKFLOW-UNREAD-00");
+    expect(unread.rows[0]!.evidence).not.toContain(value);
+  });
+
   it("adds no row when every workflow file was read", () => {
     expect(scan({ [`${DIR}a.yml`]: WORKFLOW }).rows).toEqual([]);
   });

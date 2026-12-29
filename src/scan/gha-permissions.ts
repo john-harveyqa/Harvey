@@ -123,7 +123,9 @@ export function checkWorkflowPermissions(target: string | AdmittedFiles): Findin
 
 type WorkflowInventory = AdmittedFiles & Pick<MechanicalScanContext, "unadmittedPaths" | "unreadablePaths" | "unassessedAliases" | "wideDirectories">;
 
-const printed = (path: string): string => redactedPath(encodedTargetPath(path));
+// Masked before and after encoding: the encoder turns the separator of `word=value` into an escape the assignment rules
+// do not read, and only the encoded form shows a key that sat next to a character the encoder changed.
+const printed = (path: string): string => redactedPath(encodedTargetPath(redactedPath(path)));
 const listed = (entries: readonly string[]): string =>
   `${entries.slice(0, SHOWN).join("; ")}${entries.length > SHOWN ? `; and ${entries.length - SHOWN} more` : ""}`;
 
