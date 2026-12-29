@@ -112,6 +112,7 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     "jest-file": { manifest: jest(), files: { "jest.config.js": "module.exports = { testMatch: ['<rootDir>/checks/*.js'] };\n", "checks/pay.js": TEST } },
     "jest-elsewhere": { manifest: jest(), files: { "jest.config.js": "module.exports = require('./config/unit');\n", "checks/pay.js": TEST } },
     "mocha-file": { manifest: { scripts: { test: "mocha" }, devDependencies: { mocha: "^11.0.0" } }, files: { ".mocharc.json": '{ "spec": "checks/*.js" }\n', "checks/pay.js": TEST } },
+    "placeholder-beside-settings": { manifest: jest(), files: { "jest.config.js": "module.exports = { testMatch: ['<rootDir>/checks/*.js'] };\n", "src/smoke.test.js": "it('x', () => { expect(true).toBe(true); });\n", "checks/pay.js": TEST } },
     "helper-runner": { manifest: vitest("vitest run"), files: { "test/setup.js": "import { vi } from 'vitest';\nvi.mock('./db', () => ({}));\n" } },
   };
 

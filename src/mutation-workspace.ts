@@ -59,7 +59,7 @@ export interface MutationWorkspace {
   selectedSources: string[];
   unselectedSources: string[];
   candidateTests: string[];
-  /** Why a package with no candidate test is not called untested: its own settings may name tests Harvey does not count. */
+  /** Why a package with no candidate test, or only a placeholder, is not called untested: its own settings may name tests Harvey does not count. */
   testGap?: string;
   relatedTests: { status: "pending" | "not-applicable"; paths: string[]; reason: string };
   gaps: string[];
@@ -160,10 +160,10 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       if (selectedSources.some(path => /\.(?:vue|svelte)$/.test(path))) workspaceGaps.push("Stryker source instrumentation for Vue/Svelte requires target-specific support; these sources remain unassessed");
       const candidateTests = allTests.filter(path => owner(path) === pkg.id || (runner !== "unknown" && within(join(root, runnerConfig ? dirname(runnerConfig) : invocationDirectory), join(root, path))));
       let testGap: string | undefined;
-      if (candidateTests.length === 0) {
+      if (candidateTests.length <= 1) {
         const inPackage = (path: string): string => (pkg.dir === "." ? path : path.slice(pkg.dir.length + 1));
         const settings = files.filter(file => (pkg.dir === "." || file.path.startsWith(`${pkg.dir}/`)) && mayHoldTestSettings(inPackage(file.path))).map(file => ({ path: inPackage(file.path), text: readText(file.path) }));
-        testGap = packageTestGapReason(manifest, settings, testLocated.filter(file => owner(file.path) === pkg.id));
+        testGap = packageTestGapReason(manifest, settings, testLocated.filter(file => candidateTests.includes(file.path)), testLocated.filter(file => owner(file.path) === pkg.id));
       }
       return {
         id: groupIndex === 0 ? pkg.id : `${pkg.id}:configuration-${createHash("sha256").update(ordered[0]!.file.path).digest("hex").slice(0, 12)}`, directory: pkg.dir, manifest: pkg.manifestPath, runner, configurationDirectory: invocationDirectory, invocationDirectory: runner === "vitest" ? "." : invocationDirectory, runnerConfigurations,

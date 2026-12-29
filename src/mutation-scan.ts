@@ -1008,11 +1008,11 @@ const SETTINGS_ELSEWHERE = /(?:\brequire\s*\(|\bfrom|\bimport\s*\(?|\b(?:extends
  * GitLab #3642: the same question for one package of a larger repository. Only settings that choose files, or take
  * them from another local file, leave it open: a preset from an installed package keeps the absent verdict.
  */
-export function packageTestGapReason(pkg: PackageJsonForTestDetection | undefined, files: readonly { path: string; text?: string }[], candidates: readonly { path: string; text: string }[]): string | undefined {
+export function packageTestGapReason(pkg: PackageJsonForTestDetection | undefined, files: readonly { path: string; text?: string }[], testFiles: readonly { path: string; text: string }[], candidates: readonly { path: string; text: string }[]): string | undefined {
   const selection = testSelection(pkg, files);
   const manifestSettings = MANIFEST_RUNNER_KEYS.map((key) => JSON.stringify((pkg as Record<string, unknown> | undefined)?.[key]) ?? "");
   const open = selection.choosesFiles || [...manifestSettings, ...files.map((file) => file.text ?? "")].some((text) => SETTINGS_ELSEWHERE.test(text));
-  return testSelectionGapReason(open ? selection : { namedBy: [], choosesFiles: false }, [], candidates, "package");
+  return testSelectionGapReason(open ? selection : { namedBy: [], choosesFiles: false }, testFiles, candidates, "package");
 }
 
 // `rootFiles` are the files of the scanned folder; `text` is undefined for one that could not be read.
