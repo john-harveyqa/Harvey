@@ -198,6 +198,17 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     expect(sqlRedacted(sql)).toBe(sql);
   });
 
+  // What a reviewer judges in the quote as it prints today, without the `sql` option.
+  it.each([
+    "set role = 'admin'",
+    "((auth.jwt() ->> 'role'::text) = 'service_role'::text)",
+    "current_user = 'app_backend_worker'",
+    "create role app_worker with login bypassrls",
+    "alter role app_worker with nologin createdb",
+  ])("a finding's quote prints a statement about a role as written: %s", (sql) => {
+    expect(redactedSqlText(sql)).toBe(sql);
+  });
+
   it("keeps the closing bracket after hidden text, and only one an open bracket before it pairs with", () => {
     expect(sqlRedacted(`((owner = auth.uid()) and (token = ${V}))`)).toBe(`((owner = auth.uid()) and (token = ${HIDDEN}))`);
     expect(sqlRedacted(`token = ${V})`)).toBe(`token = ${HIDDEN}`);
