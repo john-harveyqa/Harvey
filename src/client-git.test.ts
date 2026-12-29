@@ -2437,19 +2437,36 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     olderGit(root, [join(target, "hop"), join(target, "second")], () => expect(runClientGit(target, LOG).trim().split("\n")).toHaveLength(2));
   });
 
-  // 390-S5-2: the work of resolving links is counted over the whole check. Each of these links leads through one chain of
-  // 30 links, each padded with 200 `a/..` pairs: 12,000 steps a link, so 100 of them pass the 1,000,000 a check may take.
-  // macOS sets the sizes (MEASURED 2026-12-29): a link text of 1,024 bytes gives ENAMETOOLONG, and stat through 33 links gives ELOOP.
-  it("stops at its count of path steps when many links share one padded chain", () => {
+  // 390-S5-2: the work of resolving links is counted over the whole check. Each of `links` links leads through one chain of
+  // `chain` links padded with `pairs` `a/..` pairs: about 2 * pairs * chain steps a link (12,000 and 62,000), so all of them
+  // pass the 1,000,000 a check may take. The first shape fits macOS; the second needs a link text of 4,078 bytes.
+  const NO_LONG_LINKS: string | false = (() => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-long-link-"));
+    try {
+      symlinkSync(`${"a/../".repeat(815)}end`, join(dir, "long"));
+      return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENAMETOOLONG") throw error;
+      return "this system refuses the long link text (on macOS a link text of 1,024 bytes gives ENAMETOOLONG, and stat through 33 links gives ELOOP)";
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  })();
+  const PADDED_CHAINS: Record<string, { pairs: number; chain: number; links: number; skipped?: string | false }> = {
+    "sized for macOS": { pairs: 200, chain: 30, links: 100 },
+    "with the longest link text": { pairs: 815, chain: 38, links: 30, skipped: NO_LONG_LINKS },
+  };
+  it.for(Object.entries(PADDED_CHAINS))("stops at its count of path steps when many links share one padded chain %s", ([, { pairs, chain: length, links, skipped }], context) => {
+    context.skip(Boolean(skipped), skipped || undefined);
     const { root, outer } = outerRepository();
     const target = packedCopy(root, outer, "padded");
     const chain = join(target, "chain");
     mkdirSync(join(chain, "a"), { recursive: true });
     writeFileSync(join(chain, "end"), "");
-    for (let link = 0; link < 30; link += 1) symlinkSync(`${"a/../".repeat(200)}${link === 29 ? "end" : `l${link + 1}`}`, join(chain, `l${link}`));
+    for (let link = 0; link < length; link += 1) symlinkSync(`${"a/../".repeat(pairs)}${link === length - 1 ? "end" : `l${link + 1}`}`, join(chain, `l${link}`));
     symlinkSync("../../chain/l0", join(target, ".git", "info", "k0"));
     expect(runClientGit(target, LOG).trim().split("\n"), "one such link is read").toHaveLength(2);
-    for (let link = 1; link < 100; link += 1) symlinkSync("../../chain/l0", join(target, ".git", "info", `k${link}`));
+    for (let link = 1; link < links; link += 1) symlinkSync("../../chain/l0", join(target, ".git", "info", `k${link}`));
     expect(() => runClientGit(target, LOG)).toThrow(NOT_TO_ITS_END);
   });
 
