@@ -31,7 +31,7 @@ export const transientStatus = (failure: unknown): string | undefined => {
 };
 
 /** A read that got no answer and may get one next time. A refused connection, a DNS failure and a TLS failure are not here. */
-export type TransportFailure = "connection reset" | "connection closed" | "timeout";
+type TransportFailure = "connection reset" | "connection closed" | "timeout";
 
 /**
  * glab's error box for a request that got no answer, on one line. MEASURED 2026-12-28 with glab 1.122.0 against a local
