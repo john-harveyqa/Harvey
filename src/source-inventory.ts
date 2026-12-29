@@ -66,6 +66,7 @@ const STRYKER_CONFIG_NAMES = [
 ];
 
 const alwaysExcluded = Object.fromEntries(FIXED_BOUNDARIES.map((entry) => [entry.path, entry.reason]));
+const DEPENDENCY_BOUNDARY = /dependency (?:vendor )?directory|package store|pnpm store-dir declared/;
 
 function posix(path: string): string {
   return normalize(path).split(sep).join("/").replace(/^\.\//, "").replace(/\/$/, "");
@@ -968,7 +969,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       const rel = posix(relative(root, entry.path));
       const dependencyBoundary = exclusions[rel];
       if (Object.hasOwn(alwaysExcluded, entry.name)
-        || /dependency (?:vendor )?directory|package store|pnpm store-dir declared/.test(dependencyBoundary ?? "")
+        || DEPENDENCY_BOUNDARY.test(dependencyBoundary ?? "")
         || (pnpm && [".pnpm-store", ".pnpm"].includes(entry.name))) continue;
       let identity: string | undefined;
       let unanswered = false;
@@ -1189,10 +1190,13 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       cause: ["Staged install overlay ", at(path), ` overlaps ${liveFiles.length} effective TypeScript compiler input file(s); those live inputs are retained and ${inactiveFiles.length} inactive staged file(s) are excluded individually. Installer evidence: ${evidence}`, at(script)],
     });
   }
+  // GitLab #3902: built once. Reading every exclusion for each link made the cost the square of the number of links
+  // leaving the root. An entry the loop adds is a link's own path, and the walk recorded nothing beneath a link.
+  const dependencyFoldersAt = exclusionLookup(Object.entries(exclusions)
+    .filter(([, reason]) => DEPENDENCY_BOUNDARY.test(reason))
+    .map(([path, reason]): SourceExclusion => ({ path, reason, match: "anchored" })));
   for (const alias of sourceAliases) {
-    const dependency = Object.entries(exclusions).some(([path, reason]) => /dependency (?:vendor )?directory|package store|pnpm store-dir declared/.test(reason)
-      && matchesExclusion({ path, reason, match: "anchored" }, alias.path));
-    if (dependency) continue;
+    if (dependencyFoldersAt(alias.path).length > 0) continue;
     if (alias.directory) exclusions[alias.path] = alias.reason;
     else exactFiles[alias.path] = alias.reason;
     gaps.push({ kind: "source-alias", path: alias.path, cause: alias.cause });
@@ -1205,16 +1209,27 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     ...Object.entries(exclusions).map(([path, reason]): SourceExclusion => ({ path, reason, match: "anchored" })),
     ...Object.entries(exactFiles).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
   ];
+  // Indexed for the same reason: each link to a folder or file inside the root would otherwise read every exclusion,
+  // those for the links leaving it included.
+  const exclusionsAt = exclusionLookup(canonicalExclusions);
+  const exclusionsBeneath = new Map<string, SourceExclusion[]>();
+  for (const exclusion of canonicalExclusions) {
+    for (let slash = exclusion.path.indexOf("/"); slash !== -1; slash = exclusion.path.indexOf("/", slash + 1)) {
+      appendTo(exclusionsBeneath, exclusion.path.slice(0, slash), exclusion);
+    }
+  }
   for (const alias of internalAliases) {
-    for (const exclusion of canonicalExclusions) {
-      if (matchesExclusion(exclusion, alias.target)) {
-        if (alias.directory) exclusions[alias.path] = exclusion.reason;
-        else exactFiles[alias.path] = exclusion.reason;
-      } else if (alias.directory && exclusion.path.startsWith(`${alias.target}/`)) {
-        const path = `${alias.path}/${exclusion.path.slice(alias.target.length + 1)}`;
-        if (exclusion.match === "exact") exactFiles[path] = exclusion.reason;
-        else exclusions[path] = exclusion.reason;
-      }
+    // Of several exclusions covering the target, the last in order names the reason.
+    const covering = exclusionsAt(alias.target).at(-1);
+    if (covering) {
+      if (alias.directory) exclusions[alias.path] = covering.reason;
+      else exactFiles[alias.path] = covering.reason;
+    }
+    if (!alias.directory) continue;
+    for (const exclusion of exclusionsBeneath.get(alias.target) ?? []) {
+      const path = `${alias.path}/${exclusion.path.slice(alias.target.length + 1)}`;
+      if (exclusion.match === "exact") exactFiles[path] = exclusion.reason;
+      else exclusions[path] = exclusion.reason;
     }
   }
   return { directories: exclusions, files: exactFiles, gaps, compilerInputs, sourceFiles };
@@ -1259,19 +1274,6 @@ function configurationGaps(root: string, sourceFiles: readonly string[], configu
   return uniqueGaps([...gaps, ...configuredGaps]);
 }
 
-function matchesExclusion(exclusion: SourceExclusion, path: string): boolean {
-  return matchesNormalizedExclusion(exclusion, posix(path));
-}
-
-function matchesNormalizedExclusion(exclusion: SourceExclusion, normalized: string): boolean {
-  if (exclusion.match === "anchored") {
-    if (exclusion.path === ".") return true;
-    return normalized === exclusion.path || normalized.startsWith(`${exclusion.path}/`);
-  }
-  if (exclusion.match === "exact") return normalized === exclusion.path;
-  return normalized.split("/").includes(exclusion.path);
-}
-
 /**
  * A literal path as a glob that matches only it (GitLab !348 348-R1-3, 348-R2-1): each glob character backslash-escaped.
  * Next.js routes put them in real paths (`app/(marketing)`, `app/[...slug]`, `app/@modal/(.)photo`); left as they were,
@@ -1299,34 +1301,25 @@ function inventoryOrigins(): InventoryOrigins {
   return inventoryOriginHolder.byInventory ??= new WeakMap();
 }
 
-function inventoryFrom(
-  entries: readonly SourceExclusion[],
-  gaps: readonly RawGap[],
-  compilerInputs: readonly string[],
-  frame: ReportFrame,
-  boundary: string,
-): ProductSourceInventory {
-  // Each reason is written here, once, for the directory this inventory is about: the directory its gap paths are
-  // relative to (GitLab !335 335-R3-1). Two causes that read the same to a client are one line.
-  const written = gaps.map((gap): SourceInventoryGap => ({ ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame) }));
-  const unresolvedConfigurations = [...new Map(written.map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
-    .sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason));
+function appendTo<T>(index: Map<string, T[]>, path: string, value: T): void {
+  const values = index.get(path);
+  if (values) values.push(value);
+  else index.set(path, [value]);
+}
+
+// Every entry that covers a path, in the order given. Indexed, so a lookup costs the path's depth.
+function exclusionLookup(entries: readonly SourceExclusion[]): (path: string) => readonly SourceExclusion[] {
   type IndexedExclusion = { entry: SourceExclusion; order: number };
   const exact = new Map<string, IndexedExclusion[]>();
   const anchored = new Map<string, IndexedExclusion[]>();
   const anyDepth = new Map<string, IndexedExclusion[]>();
-  const append = (index: Map<string, IndexedExclusion[]>, path: string, value: IndexedExclusion): void => {
-    const values = index.get(path);
-    if (values) values.push(value);
-    else index.set(path, [value]);
-  };
   entries.forEach((entry, order) => {
     const indexed = { entry, order };
-    if (entry.match === "exact") append(exact, entry.path, indexed);
-    else if (entry.match === "anchored") append(anchored, entry.path, indexed);
-    else append(anyDepth, entry.path, indexed);
+    if (entry.match === "exact") appendTo(exact, entry.path, indexed);
+    else if (entry.match === "anchored") appendTo(anchored, entry.path, indexed);
+    else appendTo(anyDepth, entry.path, indexed);
   });
-  const exclusionsFor = (path: string): readonly SourceExclusion[] => {
+  return (path: string): readonly SourceExclusion[] => {
     const normalized = posix(path);
     const matches = [...(exact.get(normalized) ?? [])];
     for (let ancestor = normalized;;) {
@@ -1347,6 +1340,21 @@ function inventoryFrom(
     if (matches.length === 1) return [matches[0]!.entry];
     return matches.sort((left, right) => left.order - right.order).map(({ entry }) => entry);
   };
+}
+
+function inventoryFrom(
+  entries: readonly SourceExclusion[],
+  gaps: readonly RawGap[],
+  compilerInputs: readonly string[],
+  frame: ReportFrame,
+  boundary: string,
+): ProductSourceInventory {
+  // Each reason is written here, once, for the directory this inventory is about: the directory its gap paths are
+  // relative to (GitLab !335 335-R3-1). Two causes that read the same to a client are one line.
+  const written = gaps.map((gap): SourceInventoryGap => ({ ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame) }));
+  const unresolvedConfigurations = [...new Map(written.map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
+    .sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason));
+  const exclusionsFor = exclusionLookup(entries);
   const inventory: ProductSourceInventory = {
     excludedDirectories: entries,
     unresolvedConfigurations,
