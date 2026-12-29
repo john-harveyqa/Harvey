@@ -1257,3 +1257,33 @@ describe("this machine's own roots that hold a stop character, whatever follows 
     expect(() => withRoots(HOME, "/var/folders/zz/T", () => sentOf(body))).toThrow(/nothing was sent/);
   });
 });
+
+describe("the assignment search on an unbroken chain of name-and-colon pairs (GitLab #3306)", () => {
+  // Characters every expression match held, a count that wall time does not move. Reading each value whole made this
+  // grow with the square of the chain: every search restarts inside the value before it.
+  const matched = (body: string): number => {
+    const original = RegExp.prototype.exec;
+    let total = 0;
+    RegExp.prototype.exec = function (this: RegExp, text: string) {
+      const found = original.call(this, text);
+      if (found) total += found[0].length;
+      return found;
+    };
+    try { publishable([{ id: "a", body }], NO_SECRETS); } finally { RegExp.prototype.exec = original; }
+    return total;
+  };
+
+  it.each(["a:", "line=", "a.b:", "a-b=c:"])("matches a number of characters linear in the length of a chain of %s", (unit) => {
+    const chain = (n: number): string => unit.repeat(n / unit.length);
+    const [short, long] = [matched(chain(3600)), matched(chain(7200))];
+    expect(long).toBeLessThan(2.5 * short);
+    expect(long).toBeLessThan(40 * 7200);
+  });
+
+  it.each([
+    ["a credential name far down the chain", `${"a:".repeat(200)}DB_AUTH=hunter2` + "xyz"],
+    ["a value that itself holds further pairs", "DB_AUTH=a:b:c=hunter2" + "xyz"],
+  ])("still refuses %s", (_name, body) => {
+    expect(() => publishable([{ id: "a", body }], NO_SECRETS)).toThrow(/credential-named value/);
+  });
+});
