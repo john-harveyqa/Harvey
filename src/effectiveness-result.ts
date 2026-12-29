@@ -1251,6 +1251,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
         "that a counted file under test/ or tests/ is a test: a helper there holding a test-case call or a non-constant assertion is counted",
         "that a folder-only file importing a known runner and read as no test means a suite: it is reported as not assessed, a setup file in an untested project included; neither that state nor a runner's call forms are planted",
         "that a lone test file is found when its checks are neither expect or assert calls nor ava, tap or tape methods on the test callback's parameter or the runner's import (a check passed to a helper, for one): it can read as a placeholder and the suite as absent",
+        "that a single project whose only test file is a placeholder is reported as having no suite: it is reported as not assessed when a folder-only file imports a known runner, or when runner settings or the script named test choose test files",
         "a package inside a multi-package repository beyond the planted trees: its test script, package.json runner settings and own runner settings files are read only for whether they choose test files, and settings at the repository root are not read for this verdict",
         "the guard for suites in child workspaces and the census walk of src/cli/mutation-scan.ts, which are not run here, so neither that guard nor that a full run reaches the decision is tried",
         "a target with a Stryker configuration — no planted tree holds one",
