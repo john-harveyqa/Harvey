@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -17,11 +17,16 @@ vi.mock("node:fs", async (importOriginal) => {
     if (++probe.lstat > probe.ceiling) throw new Error("the walk read every folder of the path");
     return actual.lstatSync(...args);
   }) as typeof actual.lstatSync;
-  return { ...actual, lstatSync };
+  // Stands for a disk that answers with an error for one file.
+  const openSync = ((...args: Parameters<typeof actual.openSync>) => {
+    if (String(args[0]).endsWith("/failing-disk/tsconfig.json")) throw Object.assign(new Error("EIO"), { code: "EIO" });
+    return actual.openSync(...args);
+  }) as typeof actual.openSync;
+  return { ...actual, lstatSync, openSync };
 });
 
 // The compiler the module under test loads on first use. Its exports are read-only, so it is handed a copy
-// that inherits them, with the two this file replaces made writable.
+// that inherits them, with the ones this file replaces made writable.
 const require = createRequire(import.meta.url);
 const real = require("typescript") as typeof TS;
 const ts = Object.create(real, Object.fromEntries((["getParsedCommandLineOfConfigFile", "createProgram"] as const)
@@ -106,7 +111,7 @@ describe("a long file pattern in a tsconfig (GitLab #3941)", () => {
     const inventory = productSourceInventory(root);
 
     expect(inventory.unresolvedConfigurations.map((gap) => gap.path)).toEqual(["a/tsconfig.json", "b/tsconfig.json", "c/tsconfig.json"]);
-    expect(inventory.unresolvedConfigurations[1]!.reason).toContain("TypeScript output b/built is scanned as ordinary source: a/tsconfig.json was not read in full");
+    expect(inventory.unresolvedConfigurations[1]!.reason).toContain("TypeScript output b/built is retained as candidate source: a/tsconfig.json was not read in full");
     expect(inventory.excludedDirectoryFor("b/built/kept.ts")).toBeUndefined();
   });
 
@@ -234,8 +239,8 @@ describe("a configuration a limit keeps from being read in full (GitLab #3941)",
     // Nothing in the tree is left out, so what the scanners are pointed at holds everything an earlier reading kept.
     expect([...Object.keys(files), ...authored].filter((path) => inventory.excludedDirectoryFor(path) !== undefined)).toEqual([]);
     const said = inventory.unresolvedConfigurations.map((gap) => `${gap.path}: ${gap.reason}`);
-    expect(said).toContainEqual(expect.stringMatching(new RegExp(`^${unread}: .*scanned as ordinary source`)));
-    expect(said).toContainEqual(expect.stringContaining(`scanned as ordinary source: ${unread} was not read in full`));
+    expect(said).toContainEqual(expect.stringMatching(new RegExp(`^${unread}: .*retained as candidate source`)));
+    expect(said).toContainEqual(expect.stringContaining(`retained as candidate source: ${unread} was not read in full`));
   });
 
   it("keeps a member's output folder when the inventory is scoped to that member", () => {
@@ -245,7 +250,7 @@ describe("a configuration a limit keeps from being read in full (GitLab #3941)",
     const inventory = productSourceInventoryForScope(root, join(root, "packages/b"));
 
     expect(inventory.excludedDirectoryFor("api/handler.ts")).toBeUndefined();
-    expect(inventory.unresolvedConfigurations.map((gap) => gap.reason)).toContainEqual(expect.stringContaining("scanned as ordinary source"));
+    expect(inventory.unresolvedConfigurations.map((gap) => gap.reason)).toContainEqual(expect.stringContaining("retained as candidate source"));
   });
 
   it("leaves a referencing configuration its own files and references, and names the one that holds the pattern", () => {
@@ -288,5 +293,93 @@ describe("a configuration a limit keeps from being read in full (GitLab #3941)",
     });
 
     expect(productSourceInventory(root).excludedDirectoryFor("src/x.ts")).toBeUndefined();
+  });
+});
+
+// A configuration that is there and was not read gives no list of compiled files either (GitLab #3941).
+const listsSource = JSON.stringify({ compilerOptions, include: ["src"] });
+const outside = (root: string, content: string): string => {
+  const directory = mkdtempSync(join(tmpdir(), "harvey-inventory-limits-outside-"));
+  dirs.push(directory);
+  put(directory, "tsconfig.json", content);
+  return join(directory, "tsconfig.json");
+};
+const link = (root: string, path: string, target: string): void => {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  symlinkSync(target, join(root, path));
+};
+// A root user reads through mode 000, so those rows run only as a user that is not root.
+const asRoot = process.getuid?.() === 0;
+
+const notRead: Array<{ name: string; skip?: boolean; files: Record<string, unknown>; prepare?: (root: string) => void }> = [
+  {
+    name: "writing the shortened text back fails",
+    files: { "tsconfig.json": JSON.stringify({ compilerOptions, include: ["src", deep(300)], "write-back-fails": true }) },
+    prepare: () => {
+      const stringify = JSON.stringify;
+      vi.spyOn(JSON, "stringify").mockImplementation((value: unknown, ...rest: unknown[]) => {
+        if (typeof value === "object" && value !== null && "write-back-fails" in value) throw new RangeError("Invalid string length");
+        return stringify(value, ...rest as []);
+      });
+    },
+  },
+  {
+    name: "a value inside 1,000 parentheses overflows the parse",
+    files: { "tsconfig.json": `{"include":["src"],"x":${"(".repeat(1000)}1${")".repeat(1000)},"pad":"${"p".repeat(5000)}"}` },
+  },
+  { name: "the disk answers with an error", files: { "failing-disk/tsconfig.json": listsSource.replace('"src"', '"../src"') } },
+  { name: "it may not be read", skip: asRoot, files: { "tsconfig.json": listsSource }, prepare: (root) => chmodSync(join(root, "tsconfig.json"), 0o000) },
+  { name: "the file it extends may not be read", skip: asRoot, files: { "base.json": listsSource, "tsconfig.json": { extends: "./base.json" } }, prepare: (root) => chmodSync(join(root, "base.json"), 0o000) },
+  // Named without its ending, the base is asked for before it is read, so it is never read at all.
+  { name: "the file it extends by a short name may not be read", skip: asRoot, files: { "base.json": listsSource, "tsconfig.json": { extends: "./base" } }, prepare: (root) => chmodSync(join(root, "base.json"), 0o000) },
+  { name: "the file it extends by a short name links out of the tree", files: { "tsconfig.json": { extends: "./base" } }, prepare: (root) => link(root, "base.json", outside(root, listsSource)) },
+  { name: "it links to a file that is not there", files: {}, prepare: (root) => link(root, "tsconfig.json", "./gone.json") },
+  { name: "it links out of the tree", files: {}, prepare: (root) => link(root, "tsconfig.json", outside(root, listsSource)) },
+  { name: "a referenced file links out of the tree", files: { "tsconfig.json": { compilerOptions, files: [], references: [{ path: "./b/build.json" }] } }, prepare: (root) => link(root, "b/build.json", outside(root, listsSource)) },
+  { name: "it is not text", files: { "tsconfig.json": "\u0000\u0001\u0002\u0007" } },
+  { name: "it stops part way", files: { "tsconfig.json": "{" } },
+  { name: "the directory holding it may not be listed", skip: asRoot, files: { "locked/tsconfig.json": listsSource }, prepare: (root) => chmodSync(join(root, "locked"), 0o000) },
+];
+
+describe("a configuration that is there and was not read (GitLab #3941)", () => {
+  for (const { name, skip, files, prepare } of notRead) {
+    it.skipIf(skip === true)(`keeps a declared output folder: ${name}`, () => {
+      const root = tree({ "vite.config.ts": vite("src"), ...files });
+      prepare?.(root);
+
+      try {
+        const inventory = productSourceInventory(root);
+
+        expect(inventory.excludedDirectoryFor("src/x.ts")).toBeUndefined();
+        expect(inventory.unresolvedConfigurations.map((gap) => gap.reason)).toContainEqual(expect.stringContaining("Configured output src is retained as candidate source"));
+      } finally {
+        if (name.includes("listed")) chmodSync(join(root, "locked"), 0o700);
+      }
+    });
+  }
+
+  it("reads a configuration that names files which are not there as before", () => {
+    const root = tree({
+      "tsconfig.json": { extends: "@absent/base/tsconfig.json", compilerOptions, include: ["src"], references: [{ path: "./nowhere" }] },
+      "vite.config.ts": vite("built"),
+      "built/out.js": "1;\n",
+    });
+
+    const inventory = productSourceInventory(root);
+
+    expect(inventory.excludedDirectoryFor("built/out.js")).toBeDefined();
+    expect(inventory.unresolvedConfigurations.map((gap) => gap.reason).join("\n")).not.toContain("retained as candidate source");
+  });
+
+  it("does not call an output folder retained when it links out of the tree", () => {
+    const root = tree({ "tsconfig.json": { compilerOptions: { ...compilerOptions, outDir: "out" }, include: ["src", deep(300)] }, "vite.config.ts": vite("built") });
+    const elsewhere = dirname(outside(root, "{}"));
+    link(root, "out", elsewhere);
+    link(root, "built", elsewhere);
+
+    const inventory = productSourceInventory(root);
+
+    expect(inventory.excludedDirectoryFor("out/tsconfig.json")).toBeDefined();
+    expect(inventory.unresolvedConfigurations.map((gap) => gap.reason).filter((reason) => /(TypeScript output out|Configured output built) is /.test(reason))).toEqual([]);
   });
 });

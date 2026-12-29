@@ -287,8 +287,21 @@ const LONG_PROBE_BUDGET = 16 * 1024 * 1024;
 /** A configuration Harvey will not let TypeScript finish reading. The message is Harvey's own words only. */
 class RefusedConfigurationError extends Error {}
 
-/** What was kept from TypeScript: the file whose over-long setting was taken out, or every pattern at once. */
-type Unapplied = { holder: string | undefined } | "too-large";
+/**
+ * What was kept from TypeScript: the file whose over-long setting was taken out, every pattern at once, or a
+ * configuration file that is there and was not read as written.
+ */
+type Unapplied = { holder: string | undefined } | { unread: string } | "too-large";
+
+// Anything but "there is no such file" counts as there: a path the system refuses to answer about may well exist.
+function onDisk(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    return !["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
 
 // Bounded by the length test: a longer pattern is judged without being split.
 function patternFits(pattern: string): boolean {
@@ -309,22 +322,15 @@ function withoutLongPatterns(text: string): string | undefined {
   if (!/include|exclude|outDir|declarationDir|\\/.test(text) || jsonNestingReason(text)) return undefined;
   const config = typescript().parseConfigFileTextToJson("tsconfig.json", text).config as Record<string, unknown> | undefined;
   if (typeof config !== "object" || config === null) return undefined;
-  let removed = false;
-  const top = config.compilerOptions;
+  const top = config.compilerOptions as Record<string, unknown> | null | undefined;
+  const tooLong = (value: unknown): boolean => typeof value === "string" && !patternFits(value);
+  const inList = [config.include, config.exclude].some((list) => Array.isArray(list) && list.some(tooLong));
+  if (!inList && !tooLong(top?.outDir) && !tooLong(top?.declarationDir)) return undefined;
   // Written by a replacer, which leaves the parsed configuration itself as it was read.
-  const shortened = JSON.stringify(config, function (this: unknown, key: string, value: unknown) {
-    if (this === config && (key === "include" || key === "exclude") && Array.isArray(value)) {
-      const kept = value.filter((item) => typeof item !== "string" || patternFits(item));
-      removed ||= kept.length < value.length;
-      return kept;
-    }
-    if (this === top && (key === "outDir" || key === "declarationDir") && typeof value === "string" && !patternFits(value)) {
-      removed = true;
-      return undefined;
-    }
-    return value;
+  return JSON.stringify(config, function (this: unknown, key: string, value: unknown) {
+    if (this === config && (key === "include" || key === "exclude") && Array.isArray(value)) return value.filter((item) => !tooLong(item));
+    return this === top && (key === "outDir" || key === "declarationDir") && tooLong(value) ? undefined : value;
   });
-  return removed ? shortened : undefined;
 }
 
 /** Counts the characters of the long paths one configuration makes the compiler look for, and stops it at the budget. */
@@ -347,7 +353,7 @@ function longProbeMeter(): (path: string) => void {
  * source file the audit may not read is absent too (GitLab #2218): before, the compiler listed it, failed to read it
  * and called the whole configuration incomplete, which left M4 ungraded over one file M1-UNREAD-00 already names.
  */
-function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, unapplied: (what: Unapplied) => void, refusedLinks?: Set<string>, records: (path: string) => boolean = () => true): Pick<TS.System, "readFile" | "fileExists" | "directoryExists" | "readDirectory" | "realpath"> {
+function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, unapplied?: (what: Unapplied) => void, refusedLinks?: Set<string>, records: (path: string) => boolean = () => true): Pick<TS.System, "readFile" | "fileExists" | "directoryExists" | "readDirectory" | "realpath"> {
   const sys = typescript().sys;
   // A link a configuration reaches (`extends`, `references`) is recorded so its gap names it. A source file the program
   // imports through a link is not: it is no configuration, and the inventory's source-alias gap names a link in the
@@ -357,24 +363,48 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
     if (kind === "link" && records(path)) refusedLinks?.add(reads.escapingLink(path)!);
     return kind === "link" || kind === "unreadable";
   };
+  // GitLab #3941: TypeScript takes a configuration it is not given as one that is not there. One that is there and was
+  // not delivered, whatever stopped it, is noted, so its compiled files are not taken to be none.
+  const undelivered = (path: string): undefined => {
+    if (/\.json$/i.test(path) && onDisk(path)) unapplied?.({ unread: path });
+    return undefined;
+  };
   return {
     readFile: (path) => {
-      if (absent(path)) return undefined;
+      if (absent(path)) return undelivered(path);
+      let text: string;
       try {
         // Above the boundary (an `extends` the client names, the compiler's own lib files) and beneath a linked package a
         // file is still opened without blocking: TypeScript's own read hung the inventory on a FIFO there.
-        const text = compilerText(reads.classify(path) === "inside" ? reads.insideBytes(path) : readRegularFileBytes(path));
-        const shortened = /\.json$/i.test(path) ? withoutLongPatterns(text) : undefined;
-        if (shortened === undefined) return text;
-        unapplied({ holder: path });
-        return shortened;
+        text = compilerText(reads.classify(path) === "inside" ? reads.insideBytes(path) : readRegularFileBytes(path));
       } catch {
-        return undefined;
+        return undelivered(path);
       }
+      if (!/\.json$/i.test(path)) return text;
+      try {
+        const shortened = withoutLongPatterns(text);
+        if (shortened !== undefined) {
+          unapplied?.({ holder: path });
+          return shortened;
+        }
+      } catch {
+        // The text as it is may hold what ends the process, so it is not handed on.
+        return undelivered(path);
+      }
+      // The compiler reads past a syntax error and keeps what it can, so what it compiles is not what was written.
+      try {
+        if (unapplied && typescript().parseConfigFileTextToJson(path, text).error) unapplied({ unread: path });
+      } catch {
+        unapplied?.({ unread: path });
+      }
+      return text;
     },
     fileExists: (path) => {
       meter(path);
-      return sys.fileExists(path) && !absent(path);
+      const found = sys.fileExists(path) && !absent(path);
+      // TypeScript asks before it reads an `extends` written without its ending, and reads nothing when told no.
+      if (!found) undelivered(path);
+      return found;
     },
     directoryExists: (path) => {
       meter(path);
@@ -386,7 +416,7 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
     readDirectory: (directory, extensions, excludes, includes, depth) => {
       const keptExcludes = excludes?.filter(patternFits);
       const keptIncludes = includes?.filter(patternFits);
-      if ((keptIncludes?.length ?? 0) < (includes?.length ?? 0) || (keptExcludes?.length ?? 0) < (excludes?.length ?? 0)) unapplied({ holder: undefined });
+      if ((keptIncludes?.length ?? 0) < (includes?.length ?? 0) || (keptExcludes?.length ?? 0) < (excludes?.length ?? 0)) unapplied?.({ holder: undefined });
       if (keptIncludes?.length === 0 && includes!.length > 0) return [];
       try {
         return sys.readDirectory(directory, extensions, keptExcludes, keptIncludes, depth).filter((path) => !["link", "unreadable"].includes(reads.classify(path)));
@@ -394,7 +424,7 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
         // Many patterns together can pass what a regular expression holds; the error quotes every one, under the
         // operator's absolute path (GitLab #3941).
         if (!(error instanceof SyntaxError) || !error.message.startsWith("Invalid regular expression")) throw error;
-        unapplied("too-large");
+        unapplied?.("too-large");
         return [];
       }
     },
@@ -671,10 +701,12 @@ function unresolvedPlan(configPath: string, cause: ClientText): TypeScriptOutput
   return { configPath, outputDirectories: [], inputFiles: [], emittedFiles: [], referencedConfigs: [], cause };
 }
 
+const UNREAD_BY_SOME_CHECKS = "Checks that leave out folders by name or by ignore rules may still not read it";
+
 // Compiler inputs are what keep authored source in the scan when a configuration calls its folder build output, so a
 // limit that hides inputs must not let any such folder be left out (configuredOutputDirectories reads the mark).
 function withUnknownInputs(plan: TypeScriptOutputPlan, cause: ClientText): TypeScriptOutputPlan {
-  return { ...plan, inputsUnknown: true, cause: [...cause, "; so that no source is left out on a partial list of compiled files, declared build output and staged overlays anywhere in this tree are scanned as ordinary source"] };
+  return { ...plan, inputsUnknown: true, cause: [...cause, `; so that no source is left out on a partial list of compiled files, declared build output and staged overlays anywhere in this tree are not left out on that ground, and what nothing else leaves out is retained as candidate source. ${UNREAD_BY_SOME_CHECKS}`] };
 }
 
 // GitLab #2205: a tsconfig nested past what TypeScript's recursive configuration parser survives ended the whole
@@ -688,7 +720,10 @@ function typescriptOutputPlan(configPath: string, reads: TargetReads): TypeScrip
   } catch (error) {
     // A FIFO would block TypeScript's own read (GitLab #2174), and a link out of the target is not read (GitLab
     // #2219). Unreadable or absent: that read reports it below.
-    if (error instanceof RefusedTargetFileError) return unresolvedPlan(configPath, [error.message]);
+    if (error instanceof RefusedTargetFileError) {
+      const refused = unresolvedPlan(configPath, [error.message]);
+      return onDisk(configPath) ? withUnknownInputs(refused, [error.message]) : refused;
+    }
   }
   const deep = text === undefined ? undefined : jsonNestingReason(text);
   if (deep) return withUnknownInputs(unresolvedPlan(configPath, []), [`not read, because ${deep}`]);
@@ -728,7 +763,7 @@ function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads):
   };
   const linksOf = (): { refusedLinks?: string[] } => refusedLinks.size ? { refusedLinks: [...refusedLinks].sort() } : {};
   if (!parsed) {
-    return { ...unresolvedPlan(configPath, causeOf(diagnostics) ?? ["TypeScript could not resolve the effective configuration"]), ...linksOf() };
+    return withUnapplied({ ...unresolvedPlan(configPath, causeOf(diagnostics) ?? ["TypeScript could not resolve the effective configuration"]), ...linksOf() }, unapplied);
   }
   // TS18002/TS18003 describe an empty project population, not an unreadable output boundary.
   // They are common in solution configs and must not turn an otherwise exact inventory partial.
@@ -737,7 +772,7 @@ function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads):
   const emittedFiles: string[] = [];
   // Config fileNames are entry points, not the compiler's complete input population. Resolve
   // imports, triple-slash references and project references before classifying any output path.
-  const host = Object.assign(typescript().createCompilerHost(parsed.options), heldCompilerReads(reads, meter, () => {}, refusedLinks, (file) => /\.json$/i.test(file)));
+  const host = Object.assign(typescript().createCompilerHost(parsed.options), heldCompilerReads(reads, meter, undefined, refusedLinks, (file) => /\.json$/i.test(file)));
   const program = typescript().createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host });
   const inputFiles = program.getSourceFiles()
     .filter((file) => !program.isSourceFileDefaultLibrary(file))
@@ -765,10 +800,19 @@ function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads):
     ...(causeOf(errors) ? { cause: causeOf(errors) } : {}),
     ...linksOf(),
   };
+  return withUnapplied(plan, unapplied);
+}
+
+/** The plan as it is, or marked and saying what was kept from TypeScript. */
+function withUnapplied(plan: TypeScriptOutputPlan, unapplied: ReadonlySet<Unapplied>): TypeScriptOutputPlan {
   if (unapplied.size === 0) return plan;
-  const holders = [...new Set([...unapplied].flatMap((what) => what === "too-large" || what.holder === undefined ? [] : [what.holder]))].sort();
-  const unnamed = [...unapplied].some((what) => what !== "too-large" && what.holder === undefined);
+  const named = (pick: (what: Exclude<Unapplied, "too-large">) => string | undefined): string[] =>
+    [...new Set([...unapplied].flatMap((what) => what === "too-large" ? [] : pick(what) ?? []))].sort();
+  const holders = named((what) => "holder" in what ? what.holder : undefined);
+  const unread = named((what) => "unread" in what ? what.unread : undefined);
+  const unnamed = [...unapplied].some((what) => what !== "too-large" && "holder" in what && what.holder === undefined);
   const left: ClientText[] = [
+    ...unread.map((path): ClientText => ["a configuration file is there and was not read as written: ", { absolutePath: path }]),
     ...holders.map((holder): ClientText => [
       `a file pattern or output folder longer than ${PATTERN_MAX_CHARS} characters or ${PATTERN_MAX_FOLDERS} folders was not applied, the limit set because TypeScript's file matching ends the process on a much longer one; it is set in `,
       { absolutePath: holder },
@@ -810,6 +854,8 @@ interface StaticCopyStep {
   destination: string;
   order: number;
 }
+
+const TSCONFIG_NAME = /^tsconfig(?:\.[\w.-]+)?\.json$/;
 
 // A value longer than any path a filesystem accepts (PATH_MAX is 4,096 bytes on Linux) names nothing, so it stays
 // unresolved. The bound also stops a client script that grows a variable by a segment per line, or repeats one
@@ -1172,6 +1218,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const sourceAliases: Array<{ path: string; directory: boolean; reason: string; cause: ClientText }> = [];
   const internalAliases: Array<{ path: string; target: string; directory: boolean }> = [];
   const unreadableDirectories: string[] = [];
+  const unheldConfigs: string[] = [];
   const canonicalRoot = canonicalExistingPath(root) ?? resolve(root);
   const collectConfigs = (dir: string, ancestors: ReadonlySet<string>): void => {
     // GitLab #2152: one directory the audit may not list (mode 000) ended the inventory, and every scan built on
@@ -1184,6 +1231,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       unreadableDirectories.push(`${posix(relative(root, dir))}/`);
       return;
     }
+    // A link to nothing is not among the entries, so a tsconfig that is one would be taken for none.
+    for (const name of listing.dangling) if (TSCONFIG_NAME.test(name)) unheldConfigs.push(join(dir, name));
     for (const entry of listing.entries) {
       const rel = posix(relative(root, entry.path));
       if (Object.hasOwn(alwaysExcluded, entry.name)
@@ -1203,6 +1252,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
           ? ["Source alias ", " resolves outside the selected source tree; its external population is not assessed"]
           : ["Source directory alias ", " forms a cycle; its recursive population is not assessed"];
         sourceAliases.push({ path: rel, directory: entry.isDirectory, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
+        // A folder the system gave no answer for may hold a tsconfig of this tree.
+        if (entry.isDirectory ? unanswered : TSCONFIG_NAME.test(entry.name)) unheldConfigs.push(entry.path);
         continue;
       }
       if (identity && lstatSync(entry.path).isSymbolicLink()) internalAliases.push({
@@ -1211,7 +1262,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       if (!entry.isDirectory) candidateFiles.push(entry.path);
       if (entry.isDirectory) {
         collectConfigs(entry.path, new Set([...ancestors, identity ?? entry.path]));
-      } else if (/^tsconfig(?:\.[\w.-]+)?\.json$/.test(entry.name)) {
+      } else if (TSCONFIG_NAME.test(entry.name)) {
         tsconfigs.push(entry.path);
       } else if (entry.name === "package.json" && entry.path !== join(root, "package.json")) {
         packages.push(entry.path);
@@ -1246,12 +1297,15 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const inputsWithin = (directory: string): number => countInputs(directory, canonicalExistingPath(directory));
   // GitLab #3941: while any configuration's inputs are not all known, "no compiler input lies inside it" shows nothing,
   // for that configuration's package or any other. Nothing is then left out on that ground.
-  const unread = [...new Set([...inheritedUnread, ...tsPlans.filter((plan) => plan.inputsUnknown).map((plan) => plan.configPath)])].sort();
+  // So does a tsconfig that links out of the tree or to nothing, and a directory that could not be listed for one.
+  const unread = [...new Set([
+    ...inheritedUnread, ...tsPlans.filter((plan) => plan.inputsUnknown).map((plan) => plan.configPath),
+    ...unheldConfigs, ...unreadableDirectories.map((directory) => under(root, directory)),
+  ])].sort();
+  // Said at the end, once it is known that nothing else leaves the folder out.
+  const retained: Array<{ path: string; what: string; folder: string }> = [];
   const keptAsSource = (path: string, what: string, folder: string): void => {
-    gaps.push({
-      path,
-      cause: [`${what} `, at(folder), " is scanned as ordinary source: ", at(posix(relative(root, unread[0]!))), " was not read in full, so which files are compiled is not known"],
-    });
+    retained.push({ path, what, folder });
   };
   for (const plan of tsPlans) {
     const configLabel = posix(relative(root, plan.configPath));
@@ -1483,6 +1537,18 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       else exclusions[path] = { reason: exclusion.reason };
     }
   }
+  const leftOut = exclusionLookup(retained.length === 0 ? [] : [
+    ...FIXED_BOUNDARIES,
+    ...Object.entries(exclusions).map(([path, { reason }]): SourceExclusion => ({ path, reason, match: "anchored" })),
+    ...Object.entries(exactFiles).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
+  ]);
+  for (const { path, what, folder } of retained) {
+    if (leftOut(folder).length > 0) continue;
+    gaps.push({
+      path,
+      cause: [`${what} `, at(folder), " is retained as candidate source: ", at(posix(relative(root, unread[0]!))), ` was not read in full, so which files are compiled is not known. ${UNREAD_BY_SOME_CHECKS}`],
+    });
+  }
   return { directories: exclusions, files: exactFiles, gaps, compilerInputs, sourceFiles, unread };
 }
 
@@ -1507,7 +1573,7 @@ function configurationGaps(root: string, sourceFiles: readonly string[], configu
         const parsed = staticConfigObject(entry.path, reads.text);
         if (!parsed.value) gaps.push({ path: rel, cause: ["configuration output paths are unresolved: ", ...(parsed.cause ?? [])] });
       }
-    } else if (/^tsconfig(?:\.[\w.-]+)?\.json$/.test(entry.name)) {
+    } else if (TSCONFIG_NAME.test(entry.name)) {
       const parsed = readJsonc(entry.path, reads.text);
       if (!parsed.value) gaps.push({ path: rel, cause: ["TypeScript configuration is not statically readable: ", ...(parsed.cause ?? [])] });
     } else if (entry.name === ".npmrc") {
