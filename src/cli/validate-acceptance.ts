@@ -95,6 +95,7 @@ import {
 } from "../acceptance-conservation.js";
 import { dispositionedIssues, gateRetryBudget, GitLabReadError, gitLabTracker, resolveProject, retryingGitLabRead, retryingGlabApi, UNMERGED_ORDER, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
 import { blockingSleep, glabReader } from "../rate-limit-retry.js";
+import { cliDeadlineSeconds, deadlineOptions, killedByDeadline, noAnswer } from "../host-deadline.js";
 import { asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, httpGet, testTitles, withGitHubVenues } from "../acceptance-github-pr.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -168,9 +169,16 @@ function evidenceWorld(): EvidenceWorld & { titlesByFile: Map<string, string[]> 
   };
 }
 
+const hostSeconds = cliDeadlineSeconds();
+/** A gh killed at its deadline ends the run with no verdict; a write killed there may have landed. */
+function silentGh(request: string, write: boolean): never {
+  die(`${write ? "outcome UNKNOWN, the write may have landed and nothing was retried: " : "there is no acceptance verdict: "}${noAnswer(request, hostSeconds)}`);
+}
+
 const gh = (ghArgs: string[], input?: string): { status: number; stdout: string; stderr: string } => {
   assertNoSecretInArgv("validate-acceptance gh", ghArgs, [input]);
-  const r = spawnSync("gh", ghArgs, { encoding: "utf8", input });
+  const r = spawnSync("gh", ghArgs, { encoding: "utf8", input, ...deadlineOptions(hostSeconds) });
+  if (killedByDeadline(r.error)) silentGh(`gh ${ghArgs.slice(0, 3).join(" ")}`, /^(label create|issue (edit|comment|reopen)) /.test(ghArgs.join(" ")));
   if (r.error) die(`\`gh ${ghArgs.slice(0, 2).join(" ")}\` could not be run (${(r.error as NodeJS.ErrnoException).code ?? "spawn error"}). This gate needs an authenticated gh; reporting a pass here would be the silent omission it exists to prevent.`);
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 };
@@ -187,7 +195,8 @@ const repoArgs = repoFlag ? ["--repo", repoFlag] : [];
  */
 function currentRepo(): string | undefined {
   if (repoFlag) return repoFlag;
-  const r = spawnSync("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { encoding: "utf8" });
+  const r = spawnSync("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { encoding: "utf8", ...deadlineOptions(hostSeconds) });
+  if (killedByDeadline(r.error)) silentGh("gh repo view", false);
   return r.status === 0 ? (r.stdout ?? "").trim() || undefined : undefined;
 }
 
@@ -388,7 +397,10 @@ if (closedIssueFlag) {
       gh(["label", "create", CLOSE_LABEL, ...repoArgs, "--color", "B60205", "--description", "Closed with an acceptance criterion nothing accounted for (#1341)", "--force"]);
       gh(["issue", "edit", String(issue), ...repoArgs, "--add-label", CLOSE_LABEL]);
     }
-    if (act.comment) gh(["issue", "comment", String(issue), ...repoArgs, "--body-file", "-"], closeFailureComment(closeReport));
+    // A comment killed at its deadline may have landed (GitLab #3912): a notice still newest on the issue is not repeated.
+    const notice = act.comment ? closeFailureComment(closeReport) : "";
+    const standing = cache.get(`#${issue}`)?.comments.at(-1)?.body.split("\n", 1)[0]?.trim() === notice.split("\n", 1)[0];
+    if (act.comment && !standing) gh(["issue", "comment", String(issue), ...repoArgs, "--body-file", "-"], notice);
     if (act.reopen) {
       const reopen = gh(["issue", "reopen", String(issue), ...repoArgs]);
       console.log(reopen.status === 0 ? "\nℹ ACTED: commented, labelled and RE-OPENED — the one terminal state of a failed close (#1696). The gate holds the issue open until a disposition exists." : `\n✗ could not re-open #${issue}: ${reopen.stderr.trim()}`);
