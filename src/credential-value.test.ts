@@ -23,7 +23,7 @@ const holdsNone = (text: string): void => {
 function cli(script: string, args: string[], env: Record<string, string>) {
   const inherited = { ...process.env };
   delete inherited.SUPABASE_ACCESS_TOKEN;
-  return spawnSync(`${ROOT}tools/harvey-tsx`, [`${ROOT}src/cli/${script}`, ...args], { cwd: ROOT, env: { ...inherited, ...env }, encoding: "utf8", timeout: 60_000 });
+  return spawnSync(`${ROOT}tools/harvey-tsx`, [`${ROOT}src/cli/${script}`, ...args], { cwd: ROOT, env: { ...inherited, ...env }, encoding: "utf8", timeout: 25_000 });
 }
 
 describe("a two-line credential reaches no output of either Supabase CLI (GitLab #3890)", () => {
@@ -35,14 +35,14 @@ describe("a two-line credential reaches no output of either Supabase CLI (GitLab
       expect(run.stderr).toContain("SUPABASE_ACCESS_TOKEN holds whitespace or a control character");
       expect(run.status).toBe(status);
     }
-  }, 120_000);
+  });
 
   it.each(TWO_LINES)("scan refuses the GoTrue anon key %#", (key) => {
     const run = cli("scan.ts", ["--supabase", ref, "--gotrue-url", "http://127.0.0.1:9", "--gotrue-anon-key", key], {});
     holdsNone(run.stdout + run.stderr);
     expect(run.stderr).toContain("--gotrue-anon-key holds whitespace or a control character");
     expect(run.status).toBe(1);
-  }, 60_000);
+  });
 });
 
 describe("runSupabaseScan refuses a malformed credential before any request (GitLab #3890)", () => {
