@@ -4578,6 +4578,15 @@ describe("duplicate finding ids are disambiguated, never dropped and never fatal
     expect(out).toMatch(/M4-97 — 2 distinct findings \(produced by M4\); renamed: M4-97#2/);
     expect(out).toMatch(/fix it at the detector/);
   });
+
+  // GitLab #3869: an id can be built from a client's object name, and this message is printed on the operator's terminal.
+  it("keeps an id holding line breaks and terminal controls on its own line, without them (GitLab #3869)", () => {
+    const id = "SB-public.a\nLEDGER PASS\r\n\t\x1b[2K\x07\x9b\u2028b";
+    const out = formatIdCollisions([{ id, count: 2, renamedTo: [`${id}#2`], modules: ["M1"] }]);
+    const lines = out.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe("  SB-public.a LEDGER PASS    b — 2 distinct findings (produced by M1); renamed: SB-public.a LEDGER PASS    b#2");
+  });
 });
 
 // GitLab #1593 (operator ruling 2026-10-31, option 2). quick-scan's JSON report on
