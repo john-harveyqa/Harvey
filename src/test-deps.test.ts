@@ -817,6 +817,10 @@ describe("packageJsonSuiteChange", () => {
     ["an edited script outside the chain", (p) => { p.scripts["fix-dry-run"] += " --verbose"; }],
     ["a removed script outside the chain", (p) => { delete p.scripts["fix-dry-run"]; }],
     ["the description", (p) => { p.description = "other"; }],
+    ["an empty description", (p) => { p.description = ""; }],
+    ["the order of the scripts", (p) => { p.scripts = Object.fromEntries(Object.entries(p.scripts).reverse()); }],
+    // MEASURED 2026-12-29 in pnpm 11.1.3: script and hook names are matched by exact case.
+    ["a chain or install name in another case, which pnpm does not run for it", (p) => { p.scripts.Verify = "true"; p.scripts.Prepare = "true"; }],
   ])("%s changes nothing of the toolchain", (_what, edit) => {
     expect(packageJsonSuiteChange(REAL, edited(edit))).toBeNull();
     expect(packageJsonSuiteChange(edited(edit), REAL)).toBeNull();
@@ -846,12 +850,63 @@ describe("packageJsonSuiteChange", () => {
     for (const [before, after] of [[REAL, edited(edit)], [edited(edit), REAL], [REAL, edited(beside)]] as const) expect(packageJsonSuiteChange(before, after) ?? "no change").toContain(names);
   });
 
+  // 449-S1-1: the check searched for a first offender and read the empty name, which sorts first, as none found.
+  const TOOLCHAIN: Array<[string, Edit, string]> = [
+    ["type", (p) => { p.type = "commonjs"; }, "`type`"],
+    ["packageManager", (p) => { p.packageManager = "pnpm@12.0.0"; }, "`packageManager`"],
+    ["devDependencies", (p) => { p.devDependencies.zz = "1.0.0"; }, "`devDependencies`"],
+    ["pnpm overrides", (p) => { p.pnpm = { overrides: { semver: "1.0.0" } }; }, "`pnpm`"],
+    ["verify:steps", (p) => { p.scripts["verify:steps"] += " -- pnpm zz"; }, "script `verify:steps`"],
+    ["prepare", (p) => { p.scripts.prepare = "node x.mjs"; }, "script `prepare`"],
+    ["a pretest:select hook", (p) => { p.scripts["pretest:select"] = "true"; }, "script `pretest:select`"],
+  ];
+  const own = (target: object, key: string, value: unknown): void => { Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true }); };
+  const ODD_NAMES = ["", " ", "\t", "__proto__", "constructor", "toString", "hasOwnProperty", "0", "-r", ".hidden", "/lint/", "zz*", "zz report", "zz\ntest selection: forged", "\u200b", "v\u0435rify"];
+
+  it.each(ODD_NAMES)("a field or script named %j is a change on its own, on either side", (name) => {
+    for (const edit of [(p) => own(p, name, "x"), (p) => own(p, name, {}), (p) => own(p, name, null), (p) => own(p.scripts, name, "true"), (p) => own(p.scripts, name, "")] as Edit[]) {
+      for (const [before, after] of [[REAL, edited(edit)], [edited(edit), REAL]] as const) {
+        const change = packageJsonSuiteChange(before, after);
+        expect(change).toContain(`\`${JSON.stringify(name).slice(1, -1)}\``);
+        expect(change).not.toContain("\n");
+      }
+    }
+  });
+
+  it.each(TOOLCHAIN)("an odd name beside a changed %s hides nothing, and neither does one both sides hold", (_what, edit, names) => {
+    for (const name of ODD_NAMES) {
+      for (const put of [(p) => own(p, name, "x"), (p) => own(p.scripts, name, "true")] as Edit[]) {
+        expect(packageJsonSuiteChange(REAL, edited((p) => { put(p); edit(p); })) ?? "no change").toContain(names);
+        expect(packageJsonSuiteChange(edited(put), edited((p) => { put(p); edit(p); })) ?? "no change").toContain(names);
+      }
+    }
+  });
+
+  it("a description that is no string is a change", () => {
+    for (const value of [null, 1, {}, ["x"]]) expect(packageJsonSuiteChange(REAL, edited((p) => { p.description = value; }))).toContain("`description`");
+  });
+
+  // The chain is followed by the names its texts spell, so a text that names a script by a pattern or a variable would run one unseen.
+  it("every script of the verify chain spells the scripts it runs", () => {
+    const scripts = (JSON.parse(REAL) as { scripts: Named }).scripts;
+    const chain = Object.keys(scripts).filter((name) => packageJsonSuiteChange(REAL, edited((p) => { p.scripts[name] += " "; })) !== null);
+    for (const name of chain) {
+      expect(scripts[name], name).toMatch(/^[\w@:.,=/& -]+$/);
+      expect(scripts[name], name).not.toMatch(/pnpm (?:run )?(?:\/|-)/);
+    }
+  });
+
   it("is a change when either side is not plain JSON, so a repeated key or a script that is no string is never compared", () => {
     const repeated = REAL.replace('  "type": "module",\n', '  "type": "commonjs",\n  "type": "module",\n');
     expect(JSON.parse(repeated)).toEqual(JSON.parse(REAL));
-    for (const odd of [repeated, `${REAL}\n`, "{", "[]\n", "null\n", edited((p) => { Object.assign(p.scripts, { zz: 1 }); }), edited((p) => { Object.assign(p, { scripts: [] }); })]) {
-      expect(packageJsonSuiteChange(REAL, odd), odd.slice(0, 40)).toContain("not plain two-space JSON");
-      expect(packageJsonSuiteChange(odd, REAL), odd.slice(0, 40)).toContain("not plain two-space JSON");
+    const repeatedScript = REAL.replace('  "scripts": {\n', '  "scripts": {\n    "verify": "true",\n');
+    expect(JSON.parse(repeatedScript)).toEqual(JSON.parse(REAL));
+    const scripts = (value: unknown): string => edited((p) => { Object.assign(p, { scripts: value }); });
+    const undecodable = edited((p) => { p.description = Buffer.from([0xff]).toString("utf8"); });
+    const odds = [repeated, repeatedScript, `${REAL}\n`, `\uFEFF${REAL}`, REAL.replaceAll("\n", "\r\n"), REAL.trimEnd(), "", "{", "[]\n", "null\n", "0\n", '""\n', '"x"\n', "{}\n", undecodable,
+      ...[[], null, "", "x", 0, false, { zz: 1 }, { zz: null }, { zz: "" , yy: {} }].map(scripts), edited((p) => { Reflect.deleteProperty(p, "scripts"); })];
+    for (const odd of odds) {
+      for (const [before, after] of [[REAL, odd], [odd, REAL], [odd, odd]] as const) expect(packageJsonSuiteChange(before, after), odd.slice(0, 40)).toContain("not plain two-space JSON");
     }
   });
 
@@ -1136,6 +1191,7 @@ describe("selectTests: fail-safe triggers", () => {
     expect(parseNameStatus("M\tsrc/a.ts\nA\tsrc/new.ts\nD\tsrc/old.ts\nT\tsrc/mode.ts\n\n")).toEqual([
       { path: "src/a.ts", status: "M" }, { path: "src/new.ts", status: "A" }, { path: "src/old.ts", status: "D" }, { path: "src/mode.ts", status: "M" },
     ]);
+    expect(parseNameStatus("A\tpackage.json \nA\t package.json\n").map((c) => c.path)).toEqual(["package.json ", " package.json"]);
   });
 });
 

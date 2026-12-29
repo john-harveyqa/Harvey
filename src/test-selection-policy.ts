@@ -143,16 +143,29 @@ const SUITE_ENTRY_SCRIPT = "verify";
 /** Scripts `pnpm install` or another pnpm command runs by itself, hooks included. */
 const LIFECYCLE_SCRIPT = /^(?:(?:pre|post)?(?:install|uninstall|prepare|pack|publish|version|rebuild)|prepublishOnly|dependencies|pnpm:.*)$/;
 
+/** A script name that pnpm, a shell and a JavaScript object read only as itself: not empty, no blank, no path or pattern, no name every object answers to. */
+const isOrdinaryScriptName = (name: string): boolean => /^[A-Za-z][\w:.-]*$/.test(name) && !(name in {});
+
 type PackageJson = Record<string, unknown> & { scripts: Record<string, string> };
 
-/** The parsed manifest, or null unless it is written exactly as JSON.stringify writes it, which a file with a repeated key (Node and pnpm may resolve one differently) never is. */
+/**
+ * The parsed manifest, or null unless it holds a `scripts` object of strings and is written exactly as JSON.stringify
+ * writes it, which a file with a repeated key (Node and pnpm may resolve one differently) never is. U+FFFD is what a
+ * byte that is no UTF-8 decodes to, so two files that hold it may differ where their texts agree.
+ */
 function plainPackageJson(text: string): PackageJson | null {
   let value: unknown;
   try { value = JSON.parse(text); } catch { return null; }
-  if (value === null || typeof value !== "object" || Array.isArray(value) || `${JSON.stringify(value, null, 2)}\n` !== text) return null;
-  const scripts = (value as { scripts?: unknown }).scripts ?? {};
-  if (typeof scripts !== "object" || Array.isArray(scripts) || Object.values(scripts as object).some((script) => typeof script !== "string")) return null;
-  return { ...value, scripts: scripts as Record<string, string> };
+  if (value === null || typeof value !== "object" || Array.isArray(value) || `${JSON.stringify(value, null, 2)}\n` !== text || text.includes("\uFFFD")) return null;
+  const scripts = (value as { scripts?: unknown }).scripts;
+  if (scripts === undefined || scripts === null || typeof scripts !== "object" || Array.isArray(scripts) || Object.values(scripts).some((script) => typeof script !== "string")) return null;
+  return value as PackageJson;
+}
+
+/** The names whose values differ, or that one side alone holds. Own entries only: `__proto__` is a key like any other in JSON. */
+function differingKeys(a: object, b: object): string[] {
+  const [x, y] = [a, b].map((side) => new Map(Object.entries(side).map(([key, value]) => [key, JSON.stringify(value)]))) as [Map<string, string>, Map<string, string>];
+  return [...new Set([...x.keys(), ...y.keys()])].filter((key) => x.get(key) !== y.get(key)).sort();
 }
 
 /** The entry script, every script whose name stands anywhere in the text of one already found, and their hooks. More than what runs, never less. */
@@ -173,13 +186,18 @@ function suiteLaunchScripts(scripts: Record<string, string>): Set<string> {
  */
 export function packageJsonSuiteChange(before: string, after: string): string | null {
   const [old, now] = [plainPackageJson(before), plainPackageJson(after)];
-  if (!old || !now) return "it is not plain two-space JSON on both sides, so its fields are not compared";
-  const differ = (a: Record<string, unknown>, b: Record<string, unknown>): string[] => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((key) => JSON.stringify(a[key]) !== JSON.stringify(b[key])).sort();
-  const field = differ(old, now).find((key) => key !== "scripts" && !PACKAGE_JSON_INERT_FIELDS.includes(key));
-  if (field) return `its \`${field}\` differs`;
+  if (!old || !now) return "it is not plain two-space JSON with a scripts object of strings on both sides, so its fields are not compared";
   const launch = new Set([...suiteLaunchScripts(old.scripts), ...suiteLaunchScripts(now.scripts)]);
-  const script = differ(old.scripts, now.scripts).find((name) => launch.has(name) || LIFECYCLE_SCRIPT.test(name));
-  return script ? `its script \`${script}\` differs, which an install or the verify job runs` : null;
+  // Each name that differs has to be shown harmless; a name nobody foresaw is a change (449-S1-1).
+  const inertField = (name: string): boolean => PACKAGE_JSON_INERT_FIELDS.includes(name) && [old[name], now[name]].every((value) => value === undefined || typeof value === "string");
+  const inertScript = (name: string): boolean => isOrdinaryScriptName(name) && !launch.has(name) && !LIFECYCLE_SCRIPT.test(name);
+  // Escaped, so that a name with a line break stays inside its own line of the job log.
+  const quoted = (name: string): string => `\`${JSON.stringify(name).slice(1, -1)}\``;
+  const changes = [
+    ...differingKeys(old, now).filter((name) => name !== "scripts" && !inertField(name)).map((name) => `its ${quoted(name)} differs`),
+    ...differingKeys(old.scripts, now.scripts).filter((name) => !inertScript(name)).map((name) => `its script ${quoted(name)} differs, which is not shown to stay out of the install and the verify job`),
+  ];
+  return changes.length === 0 ? null : changes.join("; ");
 }
 
 export function isUntracedNonReader(name: string, policy: readonly PathPolicy[] = UNTRACED_NON_READERS): boolean {

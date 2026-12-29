@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -513,6 +513,29 @@ describe("test-deps CLI (GitLab #1603)", () => {
         const both = await ahead({ main: { "package.json": pkg({}, { dependencies: { semver: "1.0.0" } }) }, change: { "package.json": pkg({ report: "true" }) } }).select();
         expect(both.stdout, both.stderr).toMatch(/its `dependencies` differs\n[^]*FULL: package\.json changed \(/);
       });
+
+      // 449-S1-1: an empty name was read as "nothing found", so the edit beside it selected.
+      it.each<[string, Parameters<typeof ahead>[0], RegExp]>([
+        ["an empty-named field beside a changed packageManager", { main: MOVED, change: { "package.json": pkg({}, { "": "", packageManager: "pnpm@12.0.0" }) } }, /its `` differs; its `packageManager` differs\n[^]*FULL: package\.json changed \(/],
+        ["an empty-named script beside a hook of the chain", { main: MOVED, change: { "package.json": pkg({ "": "true", preverify: "true" }) } }, /its script `` differs[^\n]*its script `preverify` differs[^\n]*\n[^]*FULL: package\.json changed \(/],
+        ["an empty-named field main added in between beside a dependency", { main: { ...MOVED, "package.json": pkg({}, { "": "", dependencies: { semver: "1.0.0" } }) }, change: { "data.txt": "2\n" } }, /FULL: the manifest's commit [0-9a-f]{40} is ahead of HEAD, and main changed package\.json in between/],
+        ["a deleted package.json", { main: MOVED, change: { "package.json": null } }, /it was not read on both sides\n[^]*FULL: package\.json changed \(/],
+        ["a new file whose name is package.json and a blank", { main: MOVED, change: { "package.json ": pkg({}) } }, /FULL: package\.json {2}changed and no light-suite test depends on it/],
+      ])("%s is FULL", async (_what, parts, expected) => {
+        const run = await ahead(parts).select();
+        expect(run.stdout, run.stderr).toMatch(expected);
+        expect(chosen(run.stdout)).toEqual([]);
+      });
+
+      it("a package.json made a link to a file of the same text, or added by the change, is FULL", async () => {
+        const linked = ahead({ main: MOVED, change: { "data.txt": "2\n" } });
+        renameSync(join(linked.root, "package.json"), join(linked.root, "real.json"));
+        symlinkSync("real.json", join(linked.root, "package.json"));
+        const link = await linked.select();
+        expect(link.stdout, link.stderr).toMatch(/package\.json differs: it is not a regular file[^\n]*\n[^]*FULL: package\.json changed \(/);
+        const added = await ahead({ main: { ...MOVED, "package.json": null, "p.test.ts": null }, base: { "package.json": null, "p.test.ts": null }, change: { "package.json": pkg({}) } }).select();
+        expect(added.stdout, added.stderr).toMatch(/it was not read on both sides\n[^]*FULL: package\.json changed \(/);
+      });
     });
 
     it("refuses an artifact whose run GitHub records as a pull request's, though it claims main: FULL, loudly, nothing written", async () => {
@@ -876,6 +899,18 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(select()).toContain("FULL: manifest is stale (manifest row for a test the suite does not collect: src/light.test.ts, which the diff does not remove");
     heavy([]);
     expect(select()).toContain("FULL: manifest is stale (test without a manifest row: src/heavy.test.ts, which the diff does not add");
+    // Entries that are no plain test path: what counts is the suite vitest then collects.
+    heavy(["src/heavy.test.ts", "src/l*.test.ts"]);
+    expect(select()).toContain("FULL: manifest is stale (manifest row for a test the suite does not collect: src/light.test.ts, which the diff does not remove");
+    heavy(["src/heavy.test.ts", "", "__proto__"]);
+    expect(select()).toMatch(/test selection: 1 of 2 light-suite files .*\n {2}src\/reads\.test\.ts <- /);
+    // A registry the suite's own config fails on ends the step red, with nothing selected.
+    for (const text of ["{", "null", "[]", '{"workloads":null}', null]) {
+      if (text === null) rmSync(registry); else writeFileSync(registry, text);
+      const failed = cli(["select", "--base", "HEAD", "--root", root, "--manifest", manifest]);
+      expect(failed.code, String(text)).not.toBe(0);
+      expect(failed.stdout, String(text)).not.toContain("light-suite files");
+    }
   });
 
   it("a manifest with an edge removed fails --check and makes the selection full", () => {

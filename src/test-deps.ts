@@ -1048,7 +1048,7 @@ export function parseNameStatus(text: string): ChangedPath[] {
     const tab = line.indexOf("\t");
     if (tab < 0) continue;
     const letter = line.slice(0, tab).trim()[0];
-    const path = line.slice(tab + 1).trim();
+    const path = line.slice(tab + 1); // not trimmed: `package.json ` is another file, and would be judged as package.json
     out.push({ path, status: letter === "A" ? "A" : letter === "D" ? "D" : "M" });
   }
   return out;

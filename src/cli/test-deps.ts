@@ -159,10 +159,11 @@ const PACKAGE_JSON = "package.json";
 /** What the package.json edits between each of `commits` and the working tree change of the suite's toolchain, or null for nothing (GitLab #3824). */
 function packageJsonChange(root: string, commits: readonly string[]): string | null {
   try {
+    if (!lstatSync(join(root, PACKAGE_JSON)).isFile()) return "it is not a regular file, so what it reads as can change without it";
     const now = readFileSync(join(root, PACKAGE_JSON), "utf8");
     for (const commit of commits) {
       const change = packageJsonSuiteChange(git(root, ["show", "--end-of-options", `${commit}:${PACKAGE_JSON}`]), now);
-      if (change) return change;
+      if (change !== null) return change;
     }
     return null;
   } catch {
