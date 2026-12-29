@@ -33,9 +33,10 @@ import {
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
 import { findEntriesNamed, isUnreadablePathError, readEntriesSafe, type SafeDirEntry } from "../fs-walk.js";
-import { linkedWorkspaceMembers, outOfWork, type WorkBudget } from "../workspaces.js";
+import { linkedWorkspaceMembers, outOfWork, printedSearchGap, type WorkBudget } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
+import { encodedTargetPath } from "./target-path-identity.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
@@ -125,6 +126,9 @@ const STEP_WORK = 100;
 // A backstop for work the units miss. In a hostile checkout the outcome then depends on the machine's load; the links are
 // named as not assessed either way (364-S4-1).
 const LINKED_MEMBER_DEADLINE_MS = 60_000;
+const DECLARING_FILES = ["package.json", "pnpm-workspace.yaml"];
+// How many unread declarations a row names; each named link repeats them.
+const UNREAD_SHOWN = 3;
 
 // GitLab #3669: the copy holds nothing under node_modules, so a workspace member linked into it lost its manifest and the
 // dependency checks never read it. That one manifest is copied to the first path in scope that the declaration reaches the
@@ -174,14 +178,34 @@ function stageLinkedMemberManifests(
   if (dependencyLinks.length === 0) return;
   const deadline = now() + LINKED_MEMBER_DEADLINE_MS;
   const budget: WorkBudget = { work, expired: () => now() > deadline };
-  const declarers = new Set([".", ...walk(scratch, ["package.json", "pnpm-workspace.yaml"]).found.map((path) => posix.dirname(path))]);
+  // GitLab#3813: the copy leaves out a declaring file it may not read or follow, so the target is asked which folders
+  // hold one, under the copy's own scope.
+  const inScope = (folder: string): boolean => folder === "." || prefixes(folder).every(rule.include);
+  const inTarget = walk(root, DECLARING_FILES);
+  const declarers = new Set([
+    ".",
+    ...walk(scratch, DECLARING_FILES).found.map((path) => posix.dirname(path)),
+    ...inTarget.found.filter((path) => (rule.tracked?.has(path) ?? true) && inScope(posix.dirname(path))).map((path) => posix.dirname(path)),
+  ]);
+  // A folder that was not listed may hold a declaration, so the search is not complete. With an index, only a folder
+  // that holds a tracked path is in scope.
+  const unread: string[] = [];
+  const trackedFolders = rule.tracked && inTarget.skipped.length > 0 ? new Set([...rule.tracked].flatMap(prefixes)) : undefined;
+  for (const gap of inTarget.skipped.concat(inTarget.stopped ?? [])) {
+    const { folder, why } = printedSearchGap(gap, (name) => name);
+    if (gap !== inTarget.stopped && folder !== "." && !((trackedFolders?.has(folder) ?? true) && inScope(folder))) continue;
+    budget.incomplete = true;
+    unread.push(`the folder ${encodedTargetPath(folder)} was not searched (${why})`);
+  }
   const declared = new Set<string>();
   // The names the declared paths hold below each folder of theirs.
   const declaredBelow = new Map<string, Set<string>>();
   const unstaged = new Set<string>();
   for (const declarer of declarers) {
     if (outOfWork(budget)) break;
-    for (const member of linkedWorkspaceMembers(join(root, declarer), budget, declarer !== ".")) {
+    const found = linkedWorkspaceMembers(root, declarer, budget);
+    if (found.unread) unread.push(`${encodedTargetPath(posix.join(declarer, found.unread.file))} was not read (${found.unread.why})`);
+    for (const member of found.linked) {
       const path = posix.join(declarer, member.path);
       declared.add(path);
       let above = "";
@@ -230,7 +254,9 @@ function stageLinkedMemberManifests(
 
   // A member left over that an in-scope link reaches, at once or through a link inside it, is named at that link.
   const unreached: UnassessedAlias[] = [];
-  const unassessed = (link: string): UnassessedAlias => ({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed` });
+  const notRead = unread.sort().slice(0, UNREAD_SHOWN).join("; ") + (unread.length > UNREAD_SHOWN ? `; and ${unread.length - UNREAD_SHOWN} more` : "");
+  const cause = unread.length > 0 ? `. The search for workspace members was not complete, so whether this link is one is not known: ${notRead}` : "";
+  const unassessed = (link: string): UnassessedAlias => ({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed${cause}` });
   const linksInside = new Map<string, ReadonlySet<string>>();
   for (const { link, real } of dependencyLinks) {
     if (unstaged.size === 0 || outOfWork(budget)) break;
