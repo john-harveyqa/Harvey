@@ -82,6 +82,32 @@ export const MAIN_ONLY_TESTS: readonly MainOnlyTest[] = [
 ];
 
 /**
+ * GitLab #3782: markers reviewed as no input of one test file. A `repo` or `opaque` marker says the trace could not
+ * record what the test reads, so the file runs on every change. An entry here says that for this file it can: the
+ * named command's result is not an input, and everything else is a recorded edge. On a pull request run the file is
+ * then selected by its recorded edges alone (`selectTests` in src/test-deps.ts). Any marker the entry does not name
+ * keeps the file on every run. A marker names a subcommand and not its arguments, so `calls` lists every source line of
+ * the file that starts that program, and src/test-deps.test.ts fails when the file's lines differ.
+ */
+interface DeclaredMarkers {
+  path: string;
+  markers: readonly string[];
+  program: string;
+  calls: readonly string[];
+  reason: string;
+}
+
+export const DECLARED_NON_INPUT_MARKERS: readonly DeclaredMarkers[] = [
+  {
+    path: "src/cli/args-positional-ratchet.test.ts",
+    markers: ["git status"],
+    program: "git",
+    calls: [`execFile("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: REPO_ROOT, maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));`],
+    reason: "compares the tree's status before and after its own runs, so what the tree holds is not an input of the result; what the CLIs under test read is recorded as child-process edges (GitLab #3782)",
+  },
+];
+
+/**
  * Programs the tracer does not enter (not Node, not a shell) that read no repo file beyond the
  * arguments it already records, matched by executable name. Any other untraceable child keeps its
  * test on every selection (an `opaque` edge).

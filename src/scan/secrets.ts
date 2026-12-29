@@ -420,8 +420,13 @@ const DISTINCTIVE_CREDENTIAL_SHAPES: Readonly<Record<string, RegExp>> = {
 export const UNCONFIRMED_CREDENTIAL_TAXONOMY = "Committed credential — unconfirmed pattern match, not tested";
 const UNCONFIRMED_NOTE = " Not graded: this detector's pattern can also match ordinary text, such as a hash, and the match was not tested.";
 
-/** `mergedLines` are the lines a gitleaks connection-URI row already reports (reportedUriCredentialLines). */
-export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], scope: string, mergedLines: ReadonlySet<string> = new Set(), routeTrees?: RouteTreeFramework, place: BundleFilePlace = (file) => file, tier: SecretVerificationTier = "free"): Finding[] {
+// GitLab#3470: where one value was found. The key holds the value itself, so it stays in memory: never stored or printed.
+function listedValueKey(file: string, line: number | undefined, value: string): string {
+  return `${hitKey(file, line)}\0${sameSpelling(value)}`;
+}
+
+/** `mergedLines` are the lines a gitleaks connection-URI row already reports (reportedUriCredentialLines); `listed` is filled with each row's place and value, for parseGitleaksFindings. */
+export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], scope: string, mergedLines: ReadonlySet<string> = new Set(), routeTrees?: RouteTreeFramework, place: BundleFilePlace = (file) => file, tier: SecretVerificationTier = "free", listed?: Set<string>): Finding[] {
   const connectToHost = connectToHostDetectors();
   return results
     .filter((r) => {
@@ -452,6 +457,8 @@ export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], sco
             ? " Reported at Low: the value is a replace-me placeholder (GitLab #1715)."
             : "";
       const low = docContext || nonShipping || placeholder;
+      const at = r.SourceMetadata?.Data?.Filesystem;
+      if (at?.file && r.Raw) listed?.add(listedValueKey(at.file, at.line, r.Raw));
       const unconfirmed = anyDetector && !low && !connectToHost.includes(r.DetectorName ?? "") && !(Object.hasOwn(DISTINCTIVE_CREDENTIAL_SHAPES, r.DetectorName ?? "") && DISTINCTIVE_CREDENTIAL_SHAPES[r.DetectorName!]!.test(r.Raw ?? ""));
       return mechanicalFinding({
         id: `SEC-TH-UNTESTED-${scope}-${i + 1}`,
@@ -799,9 +806,23 @@ function extendsRuleMatch(raw: string, g: { rule: string; match: string }): bool
 const JDBC_PREFIX_RE = /\bjdbc:(?=[a-z0-9+]+:\/\/)/gi;
 const URL_USERINFO_RE = /:\/\/([^\s/?#"'`:]*):([^\s/?#"'`]*)@/g;
 
-function sameSpelling(text: string): string {
+// The blanks next to a line break, each looked at once: a `[ \t]*\n` pattern reads the rest of a run of blanks again from
+// every blank in it, and a match is as long as the scanned file makes it (security review 439-S1-1).
+function trimLineBreakBlanks(text: string): string {
+  const lines = text.split("\n");
+  const blank = (line: string, at: number): boolean => line[at] === " " || line[at] === "\t";
+  return lines.map((line, i) => {
+    let start = 0;
+    let end = line.length;
+    if (i > 0) while (start < end && blank(line, start)) start++;
+    if (i < lines.length - 1) while (end > start && blank(line, end - 1)) end--;
+    return line.slice(start, end);
+  }).join("\n");
+}
+
+export function sameSpelling(text: string): string {
   let spelled = text.replace(JDBC_PREFIX_RE, "");
-  if (spelled.includes("PRIVATE KEY")) spelled = spelled.replace(/\\r|\r/g, "").replace(/\\n/g, "\n").replace(/[ \t]*\n[ \t]*/g, "\n");
+  if (spelled.includes("PRIVATE KEY")) spelled = trimLineBreakBlanks(spelled.replace(/\\r|\r/g, "").replace(/\\n/g, "\n"));
   return spelled.replace(URL_USERINFO_RE, (written, user: string, password: string) => {
     try {
       return `://${encodeURIComponent(decodeURIComponent(user))}:${encodeURIComponent(decodeURIComponent(password))}@`;
@@ -915,7 +936,7 @@ export function reportedUriCredentialLines(results: GitleaksResult[]): Set<strin
 
 // `untested` (GitLab #2909): the lines a free-scan connect-to-host detector also matched, from untestedHitLines;
 // a connection-URI row on one of them says the credential was found and not tested.
-export function parseGitleaksFindings(results: GitleaksResult[], scope: string, root?: string, routeTrees?: RouteTreeFramework, untested?: ReadonlySet<string>, place: BundleFilePlace = (file) => file, tier: SecretVerificationTier = "free"): Finding[] {
+export function parseGitleaksFindings(results: GitleaksResult[], scope: string, root?: string, routeTrees?: RouteTreeFramework, untested?: ReadonlySet<string>, place: BundleFilePlace = (file) => file, tier: SecretVerificationTier = "free", listed?: ReadonlySet<string>): Finding[] {
   const testIdpFiles = new Set(results.filter((r) => r.RuleID === "harvey-test-idp-marker").map((r) => r.File));
   const lines = new Map<string, string[] | undefined>();
   const installTimePatch = root !== undefined ? installTimePatchResolver(root) : (): undefined => undefined;
@@ -951,7 +972,11 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
       const contextual = nonShipping || marker !== undefined;
       const was = high ? "Critical" : "High";
       const evidence = `gitleaks rule "${r.RuleID}" matched: ${gitleaksEvidenceMatch(r)}.${untestedNote}`;
-      return mechanicalFinding({
+      // GitLab#3470: the same value on the same line as a listed untested row. With no value to compare, the row stands alone.
+      const value = r.Secret || r.Match;
+      // With nothing listed no key is built, so an ordinary scan does not respell every match.
+      const repeats = !!value && !!listed?.size && listed.has(listedValueKey(r.File, r.StartLine, value));
+      const finding = mechanicalFinding({
         id: `SEC-GL-${scope}-${i + 1}`,
         title: `${r.Description ?? r.RuleID} (${r.RuleID})`,
         severity: generatedPrivateKeyFixture || docContext || contextual ? "Low" : high ? "Critical" : "High",
@@ -991,6 +1016,7 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
           : "Rotate the credential if live, remove from source/history, and add to .gitignore.",
         precisionTier: high ? "high" : "review",
       });
+      return repeats ? { ...finding, repeatsListedRow: true } : finding;
     });
 }
 
@@ -1725,12 +1751,14 @@ export function scanSecrets(
   }
 
   const glScan = runGitleaks(sourceDir);
+  const listedSource = new Set<string>();
+  const untestedSourceRows = parseUntestedTruffleHogFindings(holdBackUntested(untestedSource, sourcePlace), "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees, sourcePlace, tier, listedSource);
   if (glScan.failure) gitleaksFailure = glScan.failure;
   else {
     collectSuppressions(glScan.results, sourcePlace);
-    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource), sourcePlace, tier));
+    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource), sourcePlace, tier, listedSource));
   }
-  findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedSource, sourcePlace), "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees, sourcePlace, tier));
+  findings.push(...untestedSourceRows);
 
   if (bundleDir) {
     // A supplied folder outside the audited tree is named by its label, and a build inside it by its relative path, in every finding and suppression row; the failure rows
@@ -1743,17 +1771,19 @@ export function scanSecrets(
       findings.push(...parseTruffleHogFindings(bundleTh.verified, "bundle", undefined, place));
       untestedBundle = bundleTh.untested;
     }
-    let bundleUriLines: Set<string> | undefined;
+    let bundleGitleaks: GitleaksResult[] | undefined;
     if (!gitleaksFailure) {
       const bundleGl = runGitleaks(bundleDir);
       if (bundleGl.failure) gitleaksFailure = bundleGl.failure;
-      else {
-        collectSuppressions(bundleGl.results, place);
-        findings.push(...parseGitleaksFindings(bundleGl.results, "bundle", undefined, undefined, untestedHitLines(untestedBundle), place, tier));
-        bundleUriLines = reportedUriCredentialLines(bundleGl.results);
-      }
+      else bundleGitleaks = bundleGl.results;
     }
-    findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedBundle, place), "bundle", bundleUriLines, undefined, place, tier));
+    const listedBundle = new Set<string>();
+    const untestedBundleRows = parseUntestedTruffleHogFindings(holdBackUntested(untestedBundle, place), "bundle", bundleGitleaks && reportedUriCredentialLines(bundleGitleaks), undefined, place, tier, listedBundle);
+    if (bundleGitleaks) {
+      collectSuppressions(bundleGitleaks, place);
+      findings.push(...parseGitleaksFindings(bundleGitleaks, "bundle", undefined, undefined, untestedHitLines(untestedBundle), place, tier, listedBundle));
+    }
+    findings.push(...untestedBundleRows);
   }
 
   const allowlistRow = gitleaksAllowlistDisclosure(ungradedOnce(suppressed.map((g) => ({ ...g, key: matchKey(g.s, false) })), held));

@@ -7,7 +7,7 @@ import {
   isPullRequestRun, mainOnlyLeftOut, parseNameStatus, pruneToAncestors, publishReason, publishRows, publishVersion, retraceRows, rowDigest, selectionBase, selectTests, testReaders, tracedRows, trustedGithubPublication, trustedPublication, unexplainedStaleness, unionRetrace,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
-import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, MAIN_ONLY_TESTS, type PathPolicy } from "./test-selection-policy.js";
+import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, DECLARED_NON_INPUT_MARKERS, MAIN_ONLY_TESTS, type PathPolicy } from "./test-selection-policy.js";
 import { classifyTestFile } from "./suite-scope.js";
 import { HEAVY_CLI_TESTS } from "./heavy-cli-tests.js";
 import { ciDiffBase, githubRun, verifyDiffBase, VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
@@ -1196,5 +1196,57 @@ describe("main-only test files (GitLab #3782)", () => {
     expect(isPullRequestRun({ CI_PIPELINE_SOURCE: "merge_request_event" }, null)).toBe(true);
     for (const event of ["push", "schedule", "workflow_dispatch"]) expect(isPullRequestRun({}, githubRun(github(event), unread)), event).toBe(false);
     for (const env of [{}, { CI_PIPELINE_SOURCE: "push" }, { CI_PIPELINE_SOURCE: "schedule" }]) expect(isPullRequestRun(env, null)).toBe(false);
+  });
+});
+
+describe("declared non-input markers (GitLab #3782)", () => {
+  const M = manifest({
+    "src/a.test.ts": row({ imports: ["src/a.test.ts"], reads: ["src/data.json"], repo: ["git status"] }),
+    "src/b.test.ts": row({ imports: ["src/b.test.ts"], reads: ["briefs/one.md"], repo: ["git status"] }),
+  });
+  const declared = new Map([["src/b.test.ts", new Set(["git status"])]]);
+  const select = (path: string, of: Manifest = M, entries: ReadonlyMap<string, ReadonlySet<string>> | undefined = declared) => {
+    const selection = selectTests(of, changed([path, "M"]), isSuite, undefined, new Set([path]), undefined, entries);
+    if (selection.kind !== "selected") throw new Error(selection.reason);
+    return { run: [...selection.files.keys()].sort(), leftOut: selection.declaredLeftOut, undeclared: selection.undeclared, text: formatSelection(selection, COMMIT, 1) };
+  };
+
+  it("leaves the declared file out on a change that touches none of its recorded inputs, and only that file", () => {
+    expect(select("src/data.json")).toMatchObject({ run: ["src/a.test.ts"], leftOut: ["src/b.test.ts"], undeclared: [] });
+    expect(select("src/data.json").text).toContain("test selection: left out on this pull request run: src/b.test.ts (declared inputs, GitLab #3782");
+  });
+
+  it("runs the declared file when a recorded input changes, or the file itself", () => {
+    for (const path of ["briefs/one.md", "src/b.test.ts"]) expect(select(path), path).toMatchObject({ run: ["src/a.test.ts", "src/b.test.ts"], leftOut: [] });
+  });
+
+  it.each([["repo", "git log"], ["opaque", "semgrep"]] as const)("keeps the declared file when its row carries an undeclared %s marker", (kind, marker) => {
+    const more = manifest({ "src/a.test.ts": M.tests["src/a.test.ts"]!, "src/b.test.ts": row({ imports: ["src/b.test.ts"], repo: ["git status"], [kind]: kind === "repo" ? [marker, "git status"] : [marker] }) });
+    const result = select("src/data.json", more);
+    expect(result).toMatchObject({ run: ["src/a.test.ts", "src/b.test.ts"], leftOut: [], undeclared: [{ test: "src/b.test.ts", markers: [marker] }] });
+    expect(result.text).toContain(`test selection: declared file runs: src/b.test.ts (its row carries \`${marker}\``);
+  });
+
+  it("changes nothing when no declaration is passed, which is every run but a pull request's", () => {
+    const none = selectTests(M, changed(["src/data.json", "M"]), isSuite, undefined, new Set(["src/data.json"]));
+    expect(none.kind === "selected" && [...none.files.keys()].sort()).toEqual(["src/a.test.ts", "src/b.test.ts"]);
+    expect(none.kind === "selected" && none.declaredLeftOut).toEqual([]);
+  });
+
+  const gates = JSON.parse(readFileSync(new URL("../ci/gitlab/push-time-gates.json", import.meta.url), "utf8")) as { wholeTreeTestFiles: Array<{ path: string }> };
+  /** The lines of `source` that start `program` by name: a second call adds a line the declaration does not hold. */
+  const starts = (source: string, program: string): string[] => source.split("\n").filter((line) => new RegExp(`\\b(?:spawn|spawnSync|execFile|execFileSync|exec|execSync)\\(\\s*["'\`]${program}\\b`).test(line)).map((line) => line.trim().replace(/^.*?(?=(?:spawn|spawnSync|execFile|execFileSync|exec|execSync)\()/, ""));
+
+  it("every declaration names a light-suite file that is no push-time gate, and its calls are the file's", () => {
+    for (const { path, markers, program, calls } of DECLARED_NON_INPUT_MARKERS) {
+      expect(classifyTestFile(path).kind, path).toBe("suite");
+      expect(gates.wholeTreeTestFiles.map((gate) => gate.path), path).not.toContain(path);
+      expect(markers.length, path).toBeGreaterThan(0);
+      expect(starts(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), program), path).toEqual(calls);
+    }
+  });
+
+  it("that reading names a call the declaration does not hold", () => {
+    expect(starts('const a = 1;\n  const log = execFileSync("git", ["log"]);\nspawn("git", ["show", sha]);\nexecSync("git diff");\n', "git")).toEqual(['execFileSync("git", ["log"]);', 'spawn("git", ["show", sha]);', 'execSync("git diff");']);
   });
 });

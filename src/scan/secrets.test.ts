@@ -54,6 +54,7 @@ import {
   untestedHitLines,
   bundleScanSkippedFinding,
   resolveBundleScan,
+  sameSpelling,
   scanSecrets,
   secretScanScopeFinding,
   deterministicSecretCandidateScopeFinding,
@@ -1875,5 +1876,56 @@ describe("truffleHogUnavailableFinding / gitleaksUnavailableFinding (#950)", () 
     expect(finding.severity).toBe("Info");
     expect(finding.confidence).toBe("N/A");
     expect(finding.impact).toContain("not a finding of zero secrets");
+  });
+});
+
+// GitLab#3470, security review 439-S1-1: matches are now respelled on every scan that lists an untested match.
+describe("sameSpelling — the text two scanners' values are compared as", () => {
+  // The line-break respelling as it was, a pattern whose time grows with the square of a run of blanks.
+  const before = (text: string): string => text.replace(/\\r|\r/g, "").replace(/\\n/g, "\n").replace(/[ \t]*\n[ \t]*/g, "\n").trim();
+
+  it("spells every short text around a line break as before", () => {
+    const pieces = [" ", "\t", "\n", "\r", "\\n", "\\r", "a", "\u00a0"];
+    let texts = [""];
+    for (let length = 0; length < 5; length++) texts = ["", ...texts.flatMap((text) => pieces.map((piece) => text + piece))];
+    for (const text of texts) {
+      const key = `PRIVATE KEY${text}PRIVATE KEY`;
+      for (const input of [key, `${text}PRIVATE KEY`, `PRIVATE KEY${text}`]) if (sameSpelling(input) !== before(input)) expect.fail(`differs on ${JSON.stringify(input)}`);
+    }
+  });
+
+  it.each(["  -----BEGIN PRIVATE KEY-----  \r\n\tbody \t\r\n\r\n  -----END PRIVATE KEY-----\t ", "PRIVATE KEY\n \t \n \t\n", " \t \n \t PRIVATE KEY", "   ", ""])("spells %j as before", (text) => {
+    expect(sameSpelling(text)).toBe(before(text));
+  });
+
+  // Linear by construction: the line breaks are trimmed by character, so no pattern over the text starts with a run of blanks.
+  it("runs no other pattern over a private key than the four that read each character a bounded number of times", () => {
+    const original = RegExp.prototype[Symbol.replace];
+    const ran: string[] = [];
+    RegExp.prototype[Symbol.replace] = function (this: RegExp, ...args: Parameters<typeof original>) {
+      ran.push(this.source);
+      return original.apply(this, args);
+    } as typeof original;
+    try {
+      sameSpelling(`PRIVATE KEY${" ".repeat(50)}x\n y`);
+    } finally {
+      RegExp.prototype[Symbol.replace] = original;
+    }
+    expect(ran).toEqual([String.raw`\bjdbc:(?=[a-z0-9+]+:\/\/)`, String.raw`\\r|\r`, String.raw`\\n`, String.raw`:\/\/([^\s/?#"'`+"`"+String.raw`:]*):([^\s/?#"'`+"`"+String.raw`]*)@`]);
+  });
+
+  it.each([[0, new Set<string>()], [1, new Set(["another row"])]])("respells a gitleaks match %i time(s) when the listed set is %o", (times, listed) => {
+    const original = RegExp.prototype[Symbol.replace];
+    let respelled = 0;
+    RegExp.prototype[Symbol.replace] = function (this: RegExp, ...args: Parameters<typeof original>) {
+      if (this.source.startsWith(String.raw`\bjdbc:`)) respelled++;
+      return original.apply(this, args);
+    } as typeof original;
+    try {
+      parseGitleaksFindings([{ RuleID: "generic-api-key", File: "a.ts", StartLine: 1, Secret: "value" }], "source", undefined, undefined, undefined, undefined, "none", listed);
+    } finally {
+      RegExp.prototype[Symbol.replace] = original;
+    }
+    expect(respelled).toBe(times);
   });
 });
