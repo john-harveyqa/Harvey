@@ -86,8 +86,8 @@ const inBuildFolder = (rel: string): boolean => rel.split("/").some((segment) =>
 // What the indicator layer's copy of the target leaves out (src/scan/scan-scope.ts): configured build output, and in a
 // git work tree whatever git does not list. Asked only once a build-named folder is met.
 let indicatorScope: { inventory: ProductSourceInventory; tracked?: Set<string>; trackedFolders: Set<string> } | undefined;
-// git's list, or undefined when the target is not a git repository. Any other failure ends the run: without the list the
-// untracked build output of a build-named folder cannot be told from source, and none of it may reach the reviewers.
+// git's list, or undefined when the target is not a git repository. Any other failure ends the run, so that untracked
+// build output is kept from the reviewers.
 function trackedEntries(): Set<string> | undefined {
   try {
     return new Set(runClientGit(targetRoot, ["ls-files", "-z"], { maxBuffer: 1024 * 1024 * 64, repository: "work-tree-inventory" }).split("\0").filter(Boolean));
@@ -217,8 +217,8 @@ if (!targetArg) {
 // GitLab #3423: resolved once, so the files read and the folder the omissions file names are one folder.
 const targetDir = realFolder(resolve(targetArg));
 targetRoot = targetDir;
-// A minified or generated file in a build-named folder is output, which the indicator layer does not count as source:
-// it leaves the population before scoping, so it is not reported as left unreviewed. One that cannot be read is named.
+// A minified or generated file in a build-named folder is output, which the indicator layer leaves out of its source
+// count, so it leaves this population before scoping. readable() names a file the process may not open.
 const allFiles = sourceFiles(targetDir).filter((file) => !inBuildFolder(targetRelative(file)) || (readable(file) && !isGeneratedSource(file, readFileInside(targetDir, file))));
 const manifestPaths = manifestFiles(targetDir);
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
