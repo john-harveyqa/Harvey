@@ -214,7 +214,9 @@ function targetReads(boundary: string): TargetReads {
     }
   };
   // TypeScript asks whether a file exists many times per module it resolves, so each component's answer is kept.
-  const leavesBoundary = new Map<string, boolean>();
+  // "absent": the system does not answer for this component, so nothing beneath it can lead out and the walk ends.
+  // Walking on kept a string for every folder of a client-configured path: 40,000 took 2 GB (GitLab #3941).
+  const leavesBoundary = new Map<string, boolean | "absent">();
   const escapingLink = (path: string): string | undefined => {
     const absolute = resolve(path);
     const base = pathIsInside(root, absolute) ? root : realRoot;
@@ -227,10 +229,11 @@ function targetReads(boundary: string): TargetReads {
         try {
           if (lstatSync(current).isSymbolicLink()) leaves = !pathIsInside(realRoot, realpathSync.native(current));
         } catch (error) {
-          leaves = realPathUnanswered(error, current);
+          leaves = realPathUnanswered(error, current) || "absent";
         }
         leavesBoundary.set(current, leaves);
       }
+      if (leaves === "absent") return undefined;
       if (leaves) return current;
     }
     return undefined;
@@ -272,6 +275,39 @@ function compilerText(buffer: Buffer): string {
   return buffer.toString("utf8");
 }
 
+// GitLab #3941: what a client's configuration can make TypeScript do with one of its paths. It builds a regular
+// expression from the file patterns (MEASURED, Node 24.19.0: an `include` 4,000 folders deep ended the process, which
+// no catch handles; 2,000 did not), and under `nodenext` it looks for a package.json in every folder above each file,
+// keeping each folder's path. 4,096 is Linux's PATH_MAX; 256 folders and 512 characters are far above a real tree.
+const PATTERN_MAX_CHARS = 4096;
+const PATTERN_MAX_FOLDERS = 256;
+const LONG_PROBE_CHARS = 512;
+const LONG_PROBE_BUDGET = 16 * 1024 * 1024;
+
+/** A configuration Harvey will not let TypeScript finish reading. The message is Harvey's own words only. */
+class RefusedConfigurationError extends Error {}
+
+function refuseLongPatterns(patterns: readonly string[]): void {
+  for (const pattern of patterns) {
+    // Bounded by the length test: a longer pattern is refused without being split.
+    if (pattern.length > PATTERN_MAX_CHARS || pattern.split(/[/\\]/, PATTERN_MAX_FOLDERS + 2).length > PATTERN_MAX_FOLDERS + 1) {
+      throw new RefusedConfigurationError(`a file pattern or output folder of this configuration, or one it extends, is longer than ${PATTERN_MAX_CHARS} characters or ${PATTERN_MAX_FOLDERS} folders, the limit set because TypeScript's file matching ends the process on a much longer one`);
+    }
+  }
+}
+
+/** Counts the characters of the long paths one configuration makes the compiler look for, and stops it at the budget. */
+function longProbeMeter(): (path: string) => void {
+  let spent = 0;
+  return (path) => {
+    if (path.length <= LONG_PROBE_CHARS) return;
+    spent += path.length;
+    if (spent > LONG_PROBE_BUDGET) {
+      throw new RefusedConfigurationError(`this configuration, or a file it reaches, names paths so long that TypeScript's search of the folders above them was stopped before it exhausted memory (over ${LONG_PROBE_BUDGET} characters of paths longer than ${LONG_PROBE_CHARS})`);
+    }
+  };
+}
+
 /**
  * TypeScript's file reads for one configuration, held to the boundary (GitLab #2219): before, the compiler followed an
  * `extends` or a `references` entry through a link out of the target and applied that file's outDir. A file inside the
@@ -280,7 +316,7 @@ function compilerText(buffer: Buffer): string {
  * source file the audit may not read is absent too (GitLab #2218): before, the compiler listed it, failed to read it
  * and called the whole configuration incomplete, which left M4 ungraded over one file M1-UNREAD-00 already names.
  */
-function heldCompilerReads(reads: TargetReads, refusedLinks?: Set<string>, records: (path: string) => boolean = () => true): Pick<TS.System, "readFile" | "fileExists" | "readDirectory" | "realpath"> {
+function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, refusedLinks?: Set<string>, records: (path: string) => boolean = () => true): Pick<TS.System, "readFile" | "fileExists" | "directoryExists" | "readDirectory" | "realpath"> {
   const sys = typescript().sys;
   // A link a configuration reaches (`extends`, `references`) is recorded so its gap names it. A source file the program
   // imports through a link is not: it is no configuration, and the inventory's source-alias gap names a link in the
@@ -301,8 +337,20 @@ function heldCompilerReads(reads: TargetReads, refusedLinks?: Set<string>, recor
         return undefined;
       }
     },
-    fileExists: (path) => sys.fileExists(path) && !absent(path),
-    readDirectory: (...args) => sys.readDirectory(...args).filter((path) => !["link", "unreadable"].includes(reads.classify(path))),
+    fileExists: (path) => {
+      meter(path);
+      return sys.fileExists(path) && !absent(path);
+    },
+    directoryExists: (path) => {
+      meter(path);
+      return sys.directoryExists(path);
+    },
+    readDirectory: (...args) => {
+      const [, , excludes, includes] = args;
+      refuseLongPatterns(excludes ?? []);
+      refuseLongPatterns(includes ?? []);
+      return sys.readDirectory(...args).filter((path) => !["link", "unreadable"].includes(reads.classify(path)));
+    },
     realpath: (path) => {
       const real = sys.realpath ? sys.realpath(path) : path;
       return reads.classify(path) !== "dependency" && reads.inside(path) && !reads.inside(real) ? path : real;
@@ -593,6 +641,12 @@ function typescriptOutputPlan(configPath: string, reads: TargetReads): TypeScrip
     return typescriptOutputPlanUnscreened(configPath, reads);
   } catch (error) {
     if (isStackOverflow(error)) return unresolvedPlan(configPath, ["not read, because TypeScript overflowed the call stack on the nesting of this configuration or one it extends or references"]);
+    if (error instanceof RefusedConfigurationError) return unresolvedPlan(configPath, [`not read, because ${error.message}`]);
+    // Many patterns together can also pass what a regular expression holds; the error quotes every one, under the
+    // operator's absolute path (GitLab #3941).
+    if (error instanceof SyntaxError && error.message.startsWith("Invalid regular expression")) {
+      return unresolvedPlan(configPath, ["not read, because the file patterns of this configuration, or one it extends, are together too large for TypeScript's file matching"]);
+    }
     throw error;
   }
 }
@@ -600,9 +654,10 @@ function typescriptOutputPlan(configPath: string, reads: TargetReads): TypeScrip
 function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads): TypeScriptOutputPlan {
   const diagnostics: TS.Diagnostic[] = [];
   const refusedLinks = new Set<string>();
+  const meter = longProbeMeter();
   const parsed = typescript().getParsedCommandLineOfConfigFile(configPath, {}, {
     ...typescript().sys,
-    ...heldCompilerReads(reads, refusedLinks),
+    ...heldCompilerReads(reads, meter, refusedLinks),
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
   });
   // A file the configuration reaches through a link out is absent to the compiler, which then reports it missing. The
@@ -628,20 +683,20 @@ function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads):
   const emittedFiles: string[] = [];
   // Config fileNames are entry points, not the compiler's complete input population. Resolve
   // imports, triple-slash references and project references before classifying any output path.
-  const host = Object.assign(typescript().createCompilerHost(parsed.options), heldCompilerReads(reads, refusedLinks, (file) => /\.json$/i.test(file)));
+  const host = Object.assign(typescript().createCompilerHost(parsed.options), heldCompilerReads(reads, meter, refusedLinks, (file) => /\.json$/i.test(file)));
   const program = typescript().createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host });
   const inputFiles = program.getSourceFiles()
     .filter((file) => !program.isSourceFileDefaultLibrary(file))
     .map((file) => resolve(file.fileName));
-  errors.push(...program.getOptionsDiagnostics());
+  for (const diagnostic of program.getOptionsDiagnostics()) errors.push(diagnostic);
   const plannedFiles = errors.length === 0 ? compilerEmittedFiles(program, parsed.options) : undefined;
   // Diagnostics-sensitive emission still runs the exact compiler, without writing to the tree.
   // This preserves semantic-error blocking and per-file declaration diagnostics.
   const emission = plannedFiles === undefined
     ? program.emit(undefined, (file) => emittedFiles.push(resolve(file)))
     : { emitSkipped: false, diagnostics: [] };
-  if (plannedFiles !== undefined) emittedFiles.push(...plannedFiles);
-  errors.push(...emission.diagnostics);
+  for (const file of plannedFiles ?? []) emittedFiles.push(file);
+  for (const diagnostic of emission.diagnostics) errors.push(diagnostic);
   const outputDirectories = [parsed.options.outDir, parsed.options.declarationDir]
     .filter((path): path is string => typeof path === "string").map((path) => resolve(path));
   return {
@@ -1111,7 +1166,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const plan = plans.get(configPath) ?? typescriptOutputPlan(configPath, reads);
     plans.set(configPath, plan);
     tsPlans.push(plan);
-    tsconfigs.push(...plan.referencedConfigs);
+    // One at a time: spread, 125,000 `references` overflowed the call stack (GitLab #3941).
+    for (const referenced of plan.referencedConfigs) tsconfigs.push(referenced);
   }
   const compilerInputs = [...new Set([...inheritedInputs, ...tsPlans.flatMap((plan) => plan.inputFiles)])];
   const inputIdentities = compilerInputs.map((path) => ({ path, canonical: canonicalExistingPath(path) }));
