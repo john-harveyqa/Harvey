@@ -286,7 +286,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a
     const seeded = /--seed-dark-m1-tagged: dropping every finding that scores ([^\s.]+)/.exec(out)?.[1];
     expect(code, `--seed-dark-m1-tagged could not plant a victim:\n${out.slice(-2000)}`).not.toBe(2);
     expect(seeded, "the seeded run must name the row it darkened").toBeTruthy();
-    expect(out).toContain(`GATE FAIL — explicitly M1-tagged rows (#1447): ${seeded}`);
+    expect(out).toContain(`GATE FAIL — explicitly M1- or M11-tagged rows (#1447): ${seeded}`);
     expect(out).not.toContain("GATE PASS");
     expect(code).toBe(1);
   }, RUN_LIMIT_MS + TEST_SLACK_MS);
