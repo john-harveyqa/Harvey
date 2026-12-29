@@ -155,11 +155,13 @@ interface PullRequestSnapshot {
  * A 500, a 4xx, GitHub's rate limits (403 or 429, which were not measured), a refused connection and a DNS failure
  * end the run at once.
  */
+const RETRIED_GITHUB_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
 const GITHUB: RetrySource = {
   host: "GitHub",
   retried: (failure) => {
     const { status, transport } = failure as { status?: number; transport?: string };
-    if (status === 502 || status === 503 || status === 504) return `HTTP ${status}`;
+    if (status !== undefined && RETRIED_GITHUB_STATUSES.has(status)) return `HTTP ${status}`;
     return transport === undefined ? undefined : `nothing (${transport})`;
   },
 };
@@ -187,8 +189,10 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
       const transport = fetchTransportFailure(e);
       throw Object.assign(new GitHubReadError(`GET ${path} on GitHub failed: ${transport ?? (e instanceof Error ? e.name : "error")}`), { transport });
     }
-    if (r.status !== 200) throw Object.assign(new GitHubReadError(`GET ${path} on GitHub answered HTTP ${r.status}${retryAfterLine(r.retryAfter)}`), { status: r.status });
-    return r;
+    if (r.status === 200) return r;
+    // The header is carried only where the back-off reads it, so a failure that ends the run at once names status and path.
+    const after = RETRIED_GITHUB_STATUSES.has(r.status) ? retryAfterLine(r.retryAfter) : "";
+    throw Object.assign(new GitHubReadError(`GET ${path} on GitHub answered HTTP ${r.status}${after}`), { status: r.status });
   };
   const json = async (path: string): Promise<unknown> => {
     const r = await retryOnRateLimitAsync(() => read(path), `GET ${path} on GitHub`, hooks).catch((e: unknown) => {

@@ -430,5 +430,6 @@ describe("a GitHub read that fails in passing", () => {
   ])("asks once for %s", async (_name, get) => {
     const r = await read(get);
     expect({ requests: r.requests, slept: r.slept }).toEqual({ requests: 1, slept: [] });
+    expect(String(r.thrown)).not.toMatch(/CANARY|retry-after/);
   });
 });

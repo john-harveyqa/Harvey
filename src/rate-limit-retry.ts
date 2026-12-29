@@ -1,4 +1,5 @@
-// Shared back-off for the tools that read GitLab (GitLab #2004, #2249, and the acceptance gate, #3441).
+// Shared back-off for the tools that read GitLab (GitLab #2004, #2249, and the acceptance gate, #3441), and for the
+// gate's GitHub reads (GitLab #3884, src/acceptance-github-pr.ts).
 // GitLab's free plan allows 100 requests per minute per user (MEASURED 2026-11-20: `Ratelimit-Name:
 // burst_traffic_per_user_free_plan`, `Ratelimit-Limit: 100`), so a long read meets HTTP 429 unless it
 // waits. Four attempts in a row ended at issue 1830, 1856, 1706 and 1814 on 2026-11-20. The waits (1, 2, 4 ... 64 s) add up to more than one window. When the limit does not clear,

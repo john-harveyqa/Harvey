@@ -415,7 +415,7 @@ describe("a quoted URL that fills glab's error box", () => {
   });
 
   it("does not make a fault of what was not one before", () => {
-    const left = ["connect: connection refused.", 'http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=ENHANCE_YOUR_CALM, debug="\": EOF.".'];
+    const left = ["connect: connection refused.", 'http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=ENHANCE_YOUR_CALM, debug="ERROR Get "u" : EOF.".'];
     expect(left.map((fault) => transportFailure(wrapped(116, fault)))).toEqual([undefined, undefined]);
     expect(transportFailure(`glab: no (HTTP 403)\n${wrapped(116, "EOF.")}`)).toBeUndefined();
   });
