@@ -279,21 +279,25 @@ function workspacePlanStop(workspace: MutationWorkspace): { state: State; reason
 }
 
 // GitLab #3642: whether running the workspace can settle what the plan could not. Native Vitest discovery reads the
-// package's own settings file; a jest or mocha Stryker configuration over counted tests or a settings file also runs.
-// Stopping those would drop a mutation score the run can produce.
+// package's own settings file and finds a counted test under its default names; a jest or mocha Stryker configuration
+// over counted tests or a settings file also runs. Stopping those would drop a mutation score the run can produce.
 function runnerAnswersTestGap(workspace: MutationWorkspace): boolean {
-  if (workspace.runner === "vitest") return workspace.runnerConfig !== undefined;
+  if (workspace.runner === "vitest") return workspace.runnerConfig !== undefined || workspace.candidateTests.length > 0;
   return workspace.selectedConfiguration !== undefined && (workspace.candidateTests.length > 0 || workspace.runnerConfig !== undefined);
 }
 
 // GitLab #3642: the reason, its tag and a falsifier that reads the plan's own test gap for the package.
-function testGapNote(directory: string, reason: string): string {
+function testGapNote(directory: string, reason: string, outcome = "none of its tests were run"): string {
   const folder = commandFolder(directory);
   const count = `const w=JSON.parse(require("fs").readFileSync(0,"utf8")).mutationWorkspacePlan.workspaces.filter((x)=>x.directory===process.env.PACKAGE);process.exit(w.length?(w.some((x)=>x.testGap)?1:0):127)`;
   const falsifier = `out=$(pnpm --silent mutation-scan "$TARGET" --plan) || exit 127; printf %s "$out" | PACKAGE=${folder === undefined ? '"$PACKAGE"' : `'${folder}'`} node -e '${count}'`;
   const settings = folder === undefined ? ", PACKAGE set to the folder this row's location is in" : "";
-  return `Not assessed, not absent: ${reason}. No "no automated test suite" finding is raised and none of its tests were run. [MEASURED by the workspace plan's read of the package's test files and settings; falsifier, run in Harvey's folder with TARGET set to the scanned folder${settings}: ${falsifier}]`;
+  return `Not assessed, not absent: ${reason}. No "no automated test suite" finding is raised and ${outcome}. [MEASURED by the workspace plan's read of the package's test files and settings; falsifier, run in Harvey's folder with TARGET set to the scanned folder${settings}: ${falsifier}]`;
 }
+
+// The nested command's two "no suite here" verdicts (M8-00, and M8-04 for a suite it could not reach). It decides them
+// over again from file names, so for a package the plan marked with a test gap they are not delivered (GitLab #3642).
+const isSuiteAbsenceRecord = (finding: Finding | undefined): boolean => finding?.id === "M8-00" || finding?.id === "M8-04";
 
 function workspaceNoSuiteFinding(workspace: MutationWorkspace, reason: string): Finding {
   const key = createHash("sha256").update(workspace.id).digest("hex").slice(0, 12);
@@ -433,6 +437,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     if (!artifact) return stop("missing-report", `Mutation child produced no readable machine report (exit ${run.exit}); original command receipt remains retained`);
     const raw = artifact.rawReport as StrykerReport | undefined;
     if (!raw?.files) {
+      if (workspace.testGap && isSuiteAbsenceRecord(artifact.finding as Finding | undefined)) return stop("tests-not-assessed", testGapNote(workspace.directory, workspace.testGap, "no mutation score was measured"));
       const note = (artifact.moduleRecord as { note?: string } | undefined)?.note ?? "No Stryker JSON report was produced";
       const diagnostic = `${run.stdout}\n${run.stderr}`;
       return stop(/No tests were (?:found|executed)|failed to find test files related/i.test(diagnostic) ? "discovery-failed" : (artifact.finding as Finding | undefined)?.id === "M8-03" || detectDryRunFailure(diagnostic).failed ? "dry-run-failed" : "missing-report", note);
@@ -480,6 +485,7 @@ export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { st
     const childFindings = (result.artifact?.findings as Finding[] | undefined) ?? [];
     const singular = result.artifact?.finding as Finding | undefined;
     for (const finding of singular && !childFindings.some(row => row.id === singular.id) ? [...childFindings, singular] : childFindings) {
+      if (workspace.testGap && !result.artifact?.rawReport && isSuiteAbsenceRecord(finding)) continue;
       findings.push({ ...finding, id: `${finding.id}-${key}`, location: finding.location ? posix(join(workspace.invocationDirectory, finding.location)) : workspace.manifest });
     }
     if (result.state === "no-tests") findings.push(workspaceNoSuiteFinding(workspace, result.reason));
