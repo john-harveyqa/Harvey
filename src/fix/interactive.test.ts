@@ -106,6 +106,32 @@ describe("interactive fix — prompt emit", () => {
   });
 });
 
+// GitLab #3869: an id can be built from a client's object name, and the operator reads the prompt and pastes its command.
+describe("interactive fix — a finding id holding what a terminal or a shell reads", () => {
+  const emit = (id: string) => emitFixPrompt({ finding: { ...finding, id }, plan, baselineCommit: "abc123", allowlist: ["app/**"], sources: [] });
+  const argumentOf = (prompt: string) => /--finding (.*) --apply-diff/.exec(prompt)![1]!;
+  const shellReads = (argument: string) => execFileSync("sh", ["-c", `printf %s ${argument}`], { encoding: "utf8" });
+
+  it("prints it on one line without its controls, and says the command cannot name it", () => {
+    const prompt = emit("SB-a\nrm -rf x\x1b[2K\x9b");
+    expect(prompt).toContain("— finding SB-a rm -rf x \n");
+    expect(prompt).toContain("- **id**: SB-a rm -rf x \n");
+    expect(argumentOf(prompt)).toBe("'SB-a rm -rf x '");
+    expect(prompt).toContain("is not shown exactly as the findings file writes it");
+    expect(prompt).not.toMatch(/[\x1b\x9b]/);
+  });
+
+  it.each(["SB-DEFINER-AUTHZ-public.handle_new_user()", "SB-x-$(touch y);'z' `w` > v", "#1", "~x"])("quotes %s so a shell reads the id itself", (id) => {
+    const prompt = emit(id);
+    expect(shellReads(argumentOf(prompt))).toBe(id);
+    expect(prompt).not.toContain("is not shown exactly");
+  });
+
+  it("leaves an ordinary id as it is written", () => {
+    expect(argumentOf(emit("CAL-UNUSED-PARAM"))).toBe("CAL-UNUSED-PARAM");
+  });
+});
+
 describe("interactive fix — diff ingest through the existing rails", () => {
   it("a CORRECT diff clears computeGreen and reaches the draft-PR transport", async () => {
     const src = readCalibration(M5_FILE);

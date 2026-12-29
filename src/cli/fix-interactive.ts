@@ -27,7 +27,8 @@ import { admitStoredFindings, type FindingsDocument } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { deliverFix, createClient } from "../fix/transport.js";
 import { MAX_ATTEMPTS_PER_TIER, initialTier, planningTriggers, runEscalation } from "../fix/escalation.js";
-import { emitFixPrompt, ingestFixDiff } from "../fix/interactive.js";
+import { emitFixPrompt, ingestFixDiff, shownFindingId } from "../fix/interactive.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 import { registryReplayFromFlags } from "../fix/detector-rerun.js";
 import { intake, type EngagementManifest } from "../fix/pipeline.js";
 import { attachAll, type AttachInput } from "../fix/attach.js";
@@ -80,7 +81,7 @@ const doc = admission.document as FindingsDocument;
 const { ok, errors } = admission;
 if (!ok) {
   console.error(`✗ ${findingsPath} is not a valid findings document:`);
-  for (const e of errors) console.error(`  ${e}`);
+  for (const e of errors) console.error(`  ${redactTerminalLine(e)}`);
   process.exit(1);
 }
 
@@ -101,16 +102,18 @@ const auto = result.auto.find((e) => e.finding.id === findingId);
 if (!auto) {
   // Fail loud: say WHY this id can't take the automated interactive path, never a silent no-op.
   const finding = doc.findings.find((f) => f.id === findingId);
-  if (!finding) console.error(`✗ finding ${findingId} is not in ${findingsPath}`);
-  else if (!manifest.approvedFindingIds.includes(findingId)) console.error(`✗ finding ${findingId} is not client-approved for this engagement`);
+  const named = shownFindingId(findingId).shown;
+  if (!finding) console.error(`✗ finding ${named} is not in ${findingsPath}`);
+  else if (!manifest.approvedFindingIds.includes(findingId)) console.error(`✗ finding ${named} is not client-approved for this engagement`);
   else {
     const screen = screenFinding(finding, { enabledCategories: manifest.enabledCategories, sensitivePaths: manifest.sensitivePaths });
-    console.error(`✗ finding ${findingId} is screened "${screen.mode}", not "auto": ${screen.reason ?? ""}`);
+    console.error(`✗ finding ${named} is screened "${screen.mode}", not "auto": ${screen.reason ?? ""}`);
   }
   process.exit(1);
 }
 
 const finding = auto.finding;
+const id = shownFindingId(finding.id);
 const plan = producePlan(finding, { screen: auto.screen, targetDir });
 
 function readSources(files: string[]): SourceInput[] {
@@ -138,10 +141,11 @@ if (interactive) {
   });
   const promptPath = join(outDir, `${finding.id}.fix-prompt.md`);
   writeFileSync(promptPath, prompt);
-  console.log(`Fix prompt for ${finding.id} — ${finding.title}`);
-  console.log(`Written: ${promptPath}`);
+  console.log(`Fix prompt for ${id.shown} — ${redactTerminalLine(finding.title)}`);
+  console.log(`Written: ${join(outDir, `${id.shown}.fix-prompt.md`)}`);
   console.log(`\nOpen it in an interactive Claude session, author the diff, then re-run this CLI with:`);
-  console.log(`  --finding ${finding.id} --apply-diff <your-diff-file>`);
+  console.log(`  --finding ${id.argument} --apply-diff <your-diff-file>`);
+  if (id.note) console.log(id.note);
   console.log(`\nNo LLM was called, no worktree created, no branch pushed (emit only).`);
   process.exit(0);
 }
@@ -186,7 +190,7 @@ const tiersUsed = walk.tiersUsed.filter((t) => attempts.some((a) => a.tier === t
 const ranOutOfDiffs = next >= applyDiffPaths.length && walk.outcome === "downgrade";
 const last = attempts[attempts.length - 1];
 
-console.log(`Interactive fix ingest — ${finding.id} @ ${manifest.baselineCommit} (target ${targetDir})`);
+console.log(`Interactive fix ingest — ${id.shown} @ ${manifest.baselineCommit} (target ${targetDir})`);
 console.log(`  escalation: screened "${plan.tier}" → start "${startTier}"  ·  triggers: ${triggers.length ? triggers.join(", ") : "none"}  ·  ≤${MAX_ATTEMPTS_PER_TIER} attempts/tier`);
 for (const [i, a] of attempts.entries()) {
   const ev = a.ingest.evidence;
@@ -212,8 +216,8 @@ function writeFindingsWithDiff(green: boolean, diff: string, evidence: (typeof a
   const proposal: AttachInput = { finding, diff, green, evidence, ...(rejectReason ? { rejectReason } : {}) };
   const ledger = attachAll(doc.findings, new Map([[finding.id, proposal]]), { paid });
   writeFileSync(findingsOut, `${JSON.stringify({ ...doc, findings: ledger.findings }, null, 2)}\n`);
-  for (const row of ledger.attached) console.log(`  suggestedFix ATTACHED to ${row.findingId} → ${findingsOut}`);
-  for (const row of ledger.refused) console.log(`  suggestedFix REFUSED for ${row.findingId}: ${row.reason}`);
+  for (const row of ledger.attached) console.log(`  suggestedFix ATTACHED to ${shownFindingId(row.findingId).shown} → ${findingsOut}`);
+  for (const row of ledger.refused) console.log(`  suggestedFix REFUSED for ${shownFindingId(row.findingId).shown}: ${redactTerminalLine(row.reason)}`);
 }
 
 if (walk.outcome === "downgrade" || last === undefined || !last.green) {
