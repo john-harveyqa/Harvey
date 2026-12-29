@@ -56,7 +56,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../src/client-child-env.js";
 import { readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe, WalkedFolders } from "../src/fs-walk.js";
-import { encodedTargetPath } from "../src/scan/target-path-identity.js";
+import { distinctPrinted, printedPath } from "../src/scan/evidence-label.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
 import { loadProtectionCatalog, protectionScopeClass, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
@@ -1361,14 +1361,14 @@ function refuse(root, path, folder = false, kind = "outside") {
   const rel = relative(resolve(root), resolve(path));
   const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
   const shown = (outside ? basename(path) : rel.split(sep).join("/")) + (folder ? "/" : "");
-  (kind === "outside" ? refusedLinks : refusedSpecial).add(encodedTargetPath(shown));
+  (kind === "outside" ? refusedLinks : refusedSpecial).add(shown);
 }
 
 const refusalKind = (error) => (/regular file/.test(error.message) ? "not-regular" : "outside");
 
 function readSchemaSql(target) {
   const st = statSafe(target);
-  if (!st) throw new Error(`pii-classify: ${encodedTargetPath(target)} does not resolve — missing path or dangling symlink`);
+  if (!st) throw new Error(`pii-classify: ${printedPath(target)} does not resolve — missing path or dangling symlink`);
   if (st.isFile()) {
     const root = containmentRoot(dirname(resolve(target)));
     try {
@@ -1442,7 +1442,7 @@ async function classifyFromSchema() {
   const targets = schemaTargets();
   const missing = targets.filter((t) => !existsSync(t));
   if (targets.length === 0 || missing.length) {
-    const detail = missing.length ? ` — ${missing.map(encodedTargetPath).join(", ")} does not exist` : "";
+    const detail = missing.length ? ` — ${missing.map(printedPath).join(", ")} does not exist` : "";
     console.error(`Usage: pii-classify --schema <path> [<path> ...] [--root <audited tree>; without it each path is its own tree] (each a supabase/migrations dir, a single .sql file, or a schema.prisma file)${detail}`);
     process.exit(1);
   }
@@ -1452,7 +1452,10 @@ async function classifyFromSchema() {
   const unknownType = results.flatMap((r) => r.unknownType);
   const all = [...columns, ...unknownType];
   if (refusedLinks.size || refusedSpecial.size) {
-    const named = [...[...refusedLinks].map((name) => [name, "outside"]), ...[...refusedSpecial].map((name) => [name, "not-regular"])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const refused = [...[...refusedLinks].map((name) => [name, "outside"]), ...[...refusedSpecial].map((name) => [name, "not-regular"])].sort(([a], [b]) => (printedPath(a) < printedPath(b) ? -1 : printedPath(a) > printedPath(b) ? 1 : 0));
+    // GitLab #2800: names are masked as they are printed; two that mask alike are numbered, so both stay counted.
+    const shown = distinctPrinted(refused.map(([name]) => name), printedPath);
+    const named = refused.map(([, kind], index) => [shown[index], kind]);
     const of = (kind) => named.filter(([, k]) => k === kind).map(([name]) => name);
     if (of("outside").length) console.log(`Not assessed: ${of("outside").length} schema path(s) not read, because their real path leaves the audited tree: ${of("outside").join("; ")}.`);
     if (of("not-regular").length) console.log(`Not assessed: ${of("not-regular").length} schema path(s) not opened, because they are not regular files (a FIFO, a socket or a device): ${of("not-regular").join("; ")}.`);
@@ -1460,7 +1463,7 @@ async function classifyFromSchema() {
     for (const [name, kind] of named) console.error(`${SCHEMA_REFUSED_PREFIX}${name}${kind === "outside" ? "" : ` ${kind}`}`);
   }
   if (all.length === 0) {
-    console.error(`No columns found via ${targets.map(encodedTargetPath).join(", ")} — check the path(s) (expects supabase/migrations/*.sql shape, a standalone schema.sql with CREATE TABLE, or a schema.prisma with model declarations).`);
+    console.error(`No columns found via ${targets.map(printedPath).join(", ")} — check the path(s) (expects supabase/migrations/*.sql shape, a standalone schema.sql with CREATE TABLE, or a schema.prisma with model declarations).`);
     process.exit(1);
   }
   await classifyReportAndEmit(all, { tier: "schema", unknownType });
