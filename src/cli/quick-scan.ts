@@ -516,7 +516,15 @@ export function renderDependencyRollups(rollups: readonly DependencyAdvisoryRoll
   return lines;
 }
 
-export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] = []): string[] {
+// GitLab #3914: the M11 rows that list workflow paths the scan did not read. Their `evidence` holds the names, already
+// masked, encoded and capped by the detector (checkUnreadWorkflows); the scorecard dimension carries only the counts.
+const workflowPathLines = (findings: readonly Finding[]): string[] =>
+  findings.filter((f) => f.id.startsWith("M11-WORKFLOW-")).flatMap((f) => wrap(
+    `${f.id}: ${f.evidence}${/; and \d+ more\.(?: |$)/.test(f.evidence) ? " The list stops there to keep this report short; the rest are counted, not named here." : ""}`,
+    "         ",
+  ));
+
+export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] = [], findings: readonly Finding[] = []): string[] {
   const lines: string[] = [];
   lines.push(s.grade && s.score !== undefined
     ? `  Harvey Quick Scan — Codebase Health ${s.grade}${s.partialModules.length ? ` (partial: ${s.partialModules.join(", ")})` : ""}  (${s.score}/100)`
@@ -543,6 +551,7 @@ export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] 
     if (d.measure) lines.push(`         ${d.measure}`);
     if (d.bandDerivation) lines.push(...wrap(`How this band was set: ${d.bandDerivation}`, "         "));
     if (d.reason) lines.push(...wrap(`Why: ${d.reason}`, "         "));
+    if (d.module === "M11") lines.push(...workflowPathLines(findings));
     if (d.needs) lines.push(hang("         Answered by: ", d.needs));
     if (d.notAssessedRows) lines.push(`         (${d.notAssessedRows} coverage row(s) inside this dimension state what it could not read — see --json)`);
     for (const note of d.coverageNotes ?? []) lines.push(...wrap(note, "         "));
@@ -556,10 +565,10 @@ export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] 
   return lines;
 }
 
-export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap?: string, loopRow?: Finding): string {
+export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap?: string, loopRow?: Finding, findings: readonly Finding[] = []): string {
   const lines: string[] = [];
   lines.push("");
-  if (scorecard) lines.push(...renderScorecard(scorecard, r.dataSent));
+  if (scorecard) lines.push(...renderScorecard(scorecard, r.dataSent, findings));
   // Two-part headline (#227): the grade never appears without its scope, and the risk
   // disclosure sits directly under it — a hygiene grade read as a security verdict is the
   // failure mode this tier exists to avoid. Under #1305 this is M1's own dimension rather than the
@@ -745,7 +754,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
 
 // The four output files. GitLab !481 481-R1-1: a run whose mechanical scan did not run for a directory-link loop also puts
 // the M1-LOOP-00 row, which names every looping link, in the free report itself, because its reasons point the reader there.
-function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanReport, scorecard: HealthScorecard, m1SourcePopulation: MechanicalSourcePopulation, m1AssessmentGap: string | undefined, m11WorkflowPopulation?: PipelineWorkflowPopulation): void {
+export function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanReport, scorecard: HealthScorecard, m1SourcePopulation: MechanicalSourcePopulation, m1AssessmentGap: string | undefined, m11WorkflowPopulation?: PipelineWorkflowPopulation): void {
   const loopRow = rawFindings.find((finding) => finding.id === "M1-LOOP-00");
   const findingsOut = arg("--findings-out");
   if (findingsOut) writeFileSync(findingsOut, `${JSON.stringify(rawFindings, null, 2)}\n`);
@@ -769,7 +778,7 @@ function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanRepo
   const body = process.argv.includes("--json")
     // GitLab #3499: the M11 probe reads the workflow-file count from this receipt; absent when the scan did not run.
     ? JSON.stringify({ ...report, scorecard, ...(m11WorkflowPopulation ? { m11WorkflowPopulation } : {}), ...(loopRow ? { mechanicalScanNotRun: loopRow } : {}) }, null, 2)
-    : render(report, scorecard, m1AssessmentGap, loopRow);
+    : render(report, scorecard, m1AssessmentGap, loopRow, rawFindings);
   if (out) writeFileSync(out, body);
   else console.log(body);
 }
