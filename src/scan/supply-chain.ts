@@ -876,6 +876,224 @@ function hiddenByEither(word: string, first: string, second: string): string {
   return out + (pos < word.length ? SCRIPT_MASK : "");
 }
 
+// GitLab #3834: the readings above end a value inside a quoted text at a stop mark (`;`, `|`, `<`, a bracket, a line break)
+// where the shared redactor reads on, and an address's password at `/`, `?` or `#`. The spans below are hidden in what those
+// readings print, so they only ever add to what is hidden.
+interface QuotedText { from: number; to: number } // the text between the marks
+
+function quotedTexts(segments: readonly ScriptSegment[]): QuotedText[] {
+  const out: QuotedText[] = [];
+  for (const { kind, text, start } of segments) {
+    if (kind !== "word") continue;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === "\\") i++;
+      else if (isScriptQuote(text[i]!)) {
+        const close = Math.min(closingQuote(text, i), text.length);
+        out.push({ from: start + i + 1, to: start + close });
+        i = close;
+      }
+    }
+  }
+  return out;
+}
+
+// The spans the shared redactor hides in `t`, each piece it prints placed where it stands both when the pieces are sought
+// from the left and when they are sought from the right. A piece that stands elsewhere from each side is counted as hidden,
+// and so is all of `t` when it holds more pieces than are placed.
+function certainSpans(t: string): [number, number][] {
+  const redacted = redactSecrets(t);
+  if (redacted === t) return [];
+  const same = (s: string): string => s.replaceAll("#", "?");
+  const plain = same(t);
+  const pieces = redacted.split(SCRIPT_MASK).map(same);
+  const last = pieces.length - 1;
+  const lastAt = t.length - pieces[last]!.length;
+  if (last === 0 || last > SCRIPT_READ_MAX / SCRIPT_PIECE_MAX || !plain.startsWith(pieces[0]!) || !plain.endsWith(pieces[last]!) || lastAt < pieces[0]!.length) return [[0, t.length]];
+  const left: number[] = [0];
+  for (let i = 1, at = pieces[0]!.length; i < last; i++) {
+    left[i] = plain.indexOf(pieces[i]!, at);
+    if (left[i]! < 0) return [[pieces[0]!.length, lastAt]];
+    at = left[i]! + pieces[i]!.length;
+  }
+  const spans: [number, number][] = [];
+  let to = lastAt;
+  for (let i = last - 1, at = lastAt; i > 0; i--) {
+    const right = plain.lastIndexOf(pieces[i]!, at - pieces[i]!.length);
+    at = right;
+    if (pieces[i] === "" || right !== left[i]) continue;
+    spans.push([right + pieces[i]!.length, to]);
+    to = right;
+  }
+  return [...spans, [pieces[0]!.length, to]];
+}
+
+// What of a hidden span `a`-`b` the rules above do not read as an address's query, value by value: past what URL_SPAN reads and
+// past a `${NAME}`, which it stops at. A quote mark that closes a text opened before the address ends the query.
+const QUERY_REST = /(?:(?<=\$)\{[A-Za-z_]\w*\}(?:&[\w.-]{1,64}=\$(?=\{))?|&(?:v|version|ref|format|arch|platform|os|lang)=[\w.]{1,15}(?![\w.]))*/y;
+const HTTP_ADDRESS = /https?:\/\/(?:(?!&&)[^\s"'`<>(){}\\^|,;])*/gi;
+function unreadQuery(text: string, quoted: QuotedText, a: number, b: number): [number, number] | undefined {
+  HTTP_ADDRESS.lastIndex = Math.max(quoted.from, text.lastIndexOf("://", a) - 5);
+  const address = HTTP_ADDRESS.exec(text);
+  if (address === null || address.index > a) return [a, b];
+  const read = address.index + address[0].length;
+  if (read < a || !/[?#]/.test(text.slice(address.index, a))) return [a, b];
+  QUERY_REST.lastIndex = read;
+  const from = read + QUERY_REST.exec(text)![0].length;
+  const mark = text[from] === "\\" ? text[from + 1]! : text[from]!;
+  const opened = isScriptQuote(mark) && text.slice(quoted.from, address.index).split(mark).length % 2 === 0;
+  if (!opened) return from < b ? [from, b] : undefined;
+  const blank = text.slice(from, b).search(/\s/); // past a blank the span holds more than the query
+  return blank < 0 ? undefined : [from + blank, b];
+}
+
+// What the shared redactor hides of each quoted text, as far as it hides it there. Shell operators and
+// quote marks at the end of a span that ends a shell word are the command's, not the value's.
+function quotedFloor(text: string, segments = shellSegments(text), quoted = quotedTexts(segments)): [number, number][] {
+  const out: [number, number][] = [];
+  const add = (window: string, base: number, wants: (a: number, b: number) => boolean): void => {
+    for (const [lo, hi] of certainSpans(window)) {
+      const b = base + hi;
+      for (const inside of quoted) {
+        const a = Math.max(base + lo, inside.from);
+        if (a >= Math.min(b, inside.to) || !wants(a, b)) continue;
+        const end = Math.min(b, inside.to);
+        const endsWord = a > inside.from && (end === inside.to || isScriptSpace(text[end]!));
+        const trailing = endsWord ? /[;|&()<>"'\\]*$/.exec(text.slice(Math.max(a, end - SCRIPT_PIECE_MAX), end))![0].length : 0;
+        if (PURE_REFERENCE.test(text.slice(a, end - trailing))) continue;
+        const span = a > base + lo ? [a, end - trailing] as [number, number] : unreadQuery(text, inside, a, end - trailing);
+        if (span !== undefined && span[1] > span[0]) out.push(span);
+      }
+    }
+  };
+  for (const [from, to] of statementWindows(segments)) {
+    const window = text.slice(from, to);
+    add(window, from, () => true);
+    // A value in quotes of its own holds its line breaks, where the redactor stops: read with blanks in their place.
+    if (/[\n\r]/.test(window)) add(window.replace(/\\?[\r\n]+/g, (s) => " ".repeat(s.length)), from, (a, b) => isScriptQuote(text[a - 1] ?? "") && /[\n\r]/.test(text.slice(a, b)));
+  }
+  return out;
+}
+
+// The user part and password of an address whose password holds a `/`, `?`, `#`, blank, quote mark or operator, which end it
+// for the readings above and some of them for the redactor. What follows a host's `:` up to one of those is a port, so an
+// address with anything but digits there, and an `@` with a host behind it further on, holds a password; with digits
+// (`h:8080/x`) only where the text up to the `@` reads as neither a path of several parts nor a query. An address that is all
+// of a quoted text, or its value (`"URL=postgres://…"`), holds blanks and line breaks; elsewhere the host must have a dot.
+const DOTTED_HOST = /^(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![\w.])/;
+const ANY_HOST = /^[A-Za-z0-9[$]/;
+const OWN_QUOTED_PASSWORD = /^[^\s/?#:@"']{0,256}:(\\?["'])((?:(?!\1)[^]){1,512})\1@/;
+function addressLogins(text: string, quoted: readonly QuotedText[]): [number, number][] {
+  const out: [number, number][] = [];
+  let at = -1;
+  let done = 0;
+  for (const scheme of text.matchAll(/(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,30}:\/\//g)) {
+    const from = scheme.index + scheme[0].length;
+    if (from < done) continue;
+    if (at < from) at = text.indexOf("@", from);
+    if (at < 0) break;
+    const inside = quoted.find((q) => q.from <= from && from < q.to);
+    const whole = inside !== undefined && /^\s*(?:[\w.-]{1,128}=)?$/.test(text.slice(inside.from, scheme.index));
+    const mark = isScriptQuote(text[scheme.index - 1] ?? "") ? text[scheme.index - 1]! : "";
+    let rest = text.slice(from, Math.min(from + SCRIPT_WORD_MAX, inside?.to ?? text.length));
+    // The password alone in quotes: `bob:"pa/ss"@h`.
+    const own = OWN_QUOTED_PASSWORD.exec(rest);
+    if (own !== null && !PURE_REFERENCE.test(own[2]!)) {
+      out.push([from, from + own[0].length - 1]);
+      done = from + own[0].length;
+      continue;
+    }
+    if (!whole) {
+      const stop = rest.search(mark === "" ? /["'`\n\r]/ : mark === '"' ? /\\?"/ : /'/);
+      if (stop >= 0) rest = rest.slice(0, stop);
+    }
+    const authority = /^[^\s/?#]*/.exec(rest)![0];
+    const host = whole ? ANY_HOST : DOTTED_HOST;
+    let end = -1;
+    const first = authority.lastIndexOf("@");
+    const colon = authority.indexOf(":");
+    if (colon < 0 || authority.startsWith("[")) continue;
+    if (first >= 0) {
+      // An operator in the password ends the word, and the address as the rules above read it.
+      const password = authority.slice(colon + 1, first);
+      if (colon < first && !PURE_REFERENCE.test(password) && !/^(?:\d{1,5}|\$\{?\w+\}?)[;|&<>()]/.test(password)) end = first;
+      // `bob:p@ss/word@h.invalid`: the host after the first `@` has no dot and a dotted one follows in the same word.
+      const word = /^[^\s?=]*/.exec(rest)![0];
+      const later = word.lastIndexOf("@");
+      if (later > first && colon < first && !/[.:]/.test(authority.slice(first + 1)) && DOTTED_HOST.test(rest.slice(later + 1, later + 257))) end = later;
+    } else {
+      const port = authority.slice(colon + 1);
+      if (port.startsWith("$")) continue;
+      const digits = /^\d{1,5}$/.test(port);
+      for (let i = rest.indexOf("@"); i >= 0; i = rest.indexOf("@", i + 1)) {
+        const between = rest.slice(authority.length, i);
+        if (between.includes("://") || (end >= 0 && /[\s?=]/.test(rest.slice(end, i)))) break;
+        const after = rest.slice(i + 1, i + 257);
+        if (digits ? !/[/?#=&]/.test(between.slice(1)) && (whole || !/\s/.test(between)) && DOTTED_HOST.test(after) : (/\s/.test(between) ? host : ANY_HOST).test(after)) end = i;
+      }
+    }
+    if (end < 0) continue;
+    out.push([from, from + end]);
+    done = from + end;
+  }
+  return out;
+}
+
+// A value with a `/` after `-p` and a blank, which the redactor leaves as a path (`mkdir -p "a/b"`): a password where the
+// command is a client whose `-p` is one, or where a part of it mixes small and capital letters with digits and the command is
+// not one whose `-p` takes a path or a program.
+const SPACED_SHORT_FLAG = /(?<![\w-])-p[ \t]+(\\?["'])/g;
+const PASSWORD_CLIENT = /\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|sshpass|mongo|mongosh|mongodump|mongorestore|mongoexport|mongoimport|cqlsh)\b|\blogin\b/;
+const PATH_FLAG_COMMAND = /\b(?:mkdir|cp|tsc|vue-tsc|node|bun|deno|jest|tar|rsync|install|test)\b/;
+const MIXED_PART = /(?:^|\/)(?=[^/]*[a-z])(?=[^/]*[A-Z])(?=[^/]*\d)[^/]{8,}(?:\/|$)/;
+function shortFlagValues(text: string): [number, number][] {
+  const out: [number, number][] = [];
+  let command = 0;
+  let scanned = 0;
+  for (const flag of text.matchAll(SPACED_SHORT_FLAG)) {
+    for (; scanned < flag.index; scanned++) if (/[\n;|&]/.test(text[scanned]!)) command = scanned + 1;
+    const from = flag.index + flag[0].length;
+    const to = text.indexOf(flag[1]!, from);
+    if (to < 0 || to - from > SCRIPT_WORD_MAX) continue;
+    const value = text.slice(from, to);
+    if (!value.includes("/") || PURE_REFERENCE.test(value)) continue;
+    const words = text.slice(Math.max(command, flag.index - SCRIPT_WORD_MAX), flag.index);
+    if (PASSWORD_CLIENT.test(words) || (!PATH_FLAG_COMMAND.test(words) && /^[^\s.~$@(){}[\]]+$/.test(value) && MIXED_PART.test(value))) out.push([from, to]);
+  }
+  return out;
+}
+
+// A shell word that is one quoted argument, key and value together (`"--password=ab cd"`, `mysql "-pab;cd"`): the value is
+// the rest of it.
+function quotedArguments(text: string, segments: readonly ScriptSegment[]): [number, number][] {
+  const out: [number, number][] = [];
+  let command = 0;
+  for (const { kind, text: word, start } of segments) {
+    if (kind === "op") command = start;
+    if (kind !== "word" || !isScriptQuote(word[0]!) || closingQuote(word, 0) !== word.length - 1) continue;
+    const [, flag, value] = /^.(--?[\w.-]{1,128}=|-p(?![\s-]))([^]+).$/.exec(word) ?? [];
+    if (flag === undefined || isBenignValue(value!)) continue;
+    const named = flag === "-p" ? PASSWORD_CLIENT.test(text.slice(Math.max(command, start - SCRIPT_WORD_MAX), start)) : isCredentialKey(flag.slice(0, -1)) || /pwd=$/i.test(flag);
+    if (named) out.push([start + 1 + flag.length, start + word.length - 1]);
+  }
+  return out;
+}
+
+// The password of a `-u name:password` in escaped quotes inside a quoted command, which the readings end at an operator.
+const ESCAPED_LOGIN = /(?<![\w-])(?:-u|--user|--proxy-user)(?:=|[ \t]{1,8})?(?:\\"[^\s"\\:]{0,128}:|[^\s"'\\:]{1,128}:\\")((?:(?!\\")[^]){1,512})\\"/g;
+const escapedLogins = (text: string): [number, number][] =>
+  [...text.matchAll(ESCAPED_LOGIN)].filter((m) => !PURE_REFERENCE.test(m[1]!)).map((m) => [m.index + m[0].length - 2 - m[1]!.length, m.index + m[0].length - 2]);
+
+// What a segment prints with the parts of it that `spans` cover hidden as well.
+function withHidden(segment: ScriptSegment, printed: string, spans: readonly [number, number][]): string {
+  const { text, start } = segment;
+  if (segment.kind === "word" && text.length > SCRIPT_WORD_MAX) return printed;
+  const cut = cutSpans(text, start, spans, 0);
+  if (cut === text) return printed;
+  const both = hiddenByEither(text, cut, printed);
+  const shown = (s: string): string => s.replaceAll(SCRIPT_MASK, "").replace(/\s+/g, "");
+  return shown(both) === shown(printed) ? printed : both; // the same is hidden: keep the reading that shows the words' shape
+}
+
 // `word` with the spans that fall in it hidden, each to the end of its value. In a word that holds an address, the address is
 // masked by its own rule (maskUrl) and only what it is hidden by without the words around it, or what runs on behind it, is
 // hidden here. A word that starts with a quoted text is read again as a script, which hides what it can judge by itself: here
@@ -895,7 +1113,7 @@ function applySpans(word: string, start: number, spans: readonly [number, number
     if (lo > 1 && lo <= lead) {
       // Read again as a script, `-pab\"c d\"` and `-p\"c d\"` would end at the blank, and at an operator.
       const quoted = word.slice(lo - 2, lo) === '\\"' ? word.slice(lo - 2, value.end) : tail;
-      const toEnd = value.end === lead + 1 && word.slice(lead - 2, lead) === '\\"'; // the value's own mark ends the text
+      const toEnd = value.end === lead + 1; // the value, its own mark or plain text behind that, ends the text
       if (url === undefined && (value.end <= lead || toEnd) && /^\\?"[^"]*[\s;|&()<>]|\\"[^"]*[\s;|&()<>]/.test(quoted)) {
         cuts.push([lo, toEnd ? lead : value.end, SCRIPT_MASK + (toEnd ? value.close.slice(0, -1) : value.close)]);
         return;
@@ -1196,14 +1414,18 @@ interface ScriptWord { printed: string; next: ScriptMode }
 
 // GitLab #3796: a script is read twice. The first reading hides what the shared redactor and the rules below hide; the second
 // (`tails`) also hides the rest of a value the redactor marked a part of, and prints nothing the first one hides.
-function maskScript(source: string, depth: number, tails = true): string {
+// `floor`: what quotedFloor reads in `source`, where the caller read it (GitLab #3834).
+function maskScript(source: string, depth: number, tails = true, floor?: readonly [number, number][]): string {
   const text = maskBlocks(source);
   const segments = shellSegments(text);
   const spans = floorSpans(text, segments);
   const commandLines = depth === 0 && !source.includes("<<");
   const first = readWords(text, segments, spans, commandLines, depth);
   const words = tails ? readWords(text, segments, joinedSpans(text, segments, spans), commandLines, depth, first) : first;
-  return segments.map((segment, i) => words[i]?.printed ?? segment.text).join("");
+  if (depth > 0 || !tails) return segments.map((segment, i) => words[i]?.printed ?? segment.text).join("");
+  const quoted = quotedTexts(segments);
+  const more = mergeSpans([...(floor !== undefined && text === source ? floor : quotedFloor(text, segments, quoted)), ...addressLogins(text, quoted), ...shortFlagValues(text), ...escapedLogins(text), ...quotedArguments(text, segments)]);
+  return segments.map((segment, i) => withHidden(segment, words[i]?.printed ?? segment.text, more)).join("");
 }
 
 // The words of a script as printed, by segment. `earlier`: the first reading's, when this is the second.
@@ -1288,7 +1510,9 @@ function cutAtWord(command: string): string {
 
 function installScriptForReport(command: string): string {
   const cut = command.length > SCRIPT_READ_MAX;
-  let masked = hideDottedPasswdAfter(() => maskScript(cut ? cutAtWord(command) : command, 0));
+  const text = cut ? cutAtWord(command) : command;
+  const floor = quotedFloor(text); // read here, where the redactor's dotted-key reader is on
+  let masked = hideDottedPasswdAfter(() => maskScript(text, 0, true, floor));
   if (!cut && masked.length <= SCRIPT_PRINT_MAX) return masked;
   if (masked.length > SCRIPT_PRINT_MAX) {
     const space = Math.max(masked.lastIndexOf(" ", SCRIPT_PRINT_MAX), masked.lastIndexOf("\n", SCRIPT_PRINT_MAX));
