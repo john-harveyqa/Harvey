@@ -254,7 +254,7 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
   });
 
   // curl's user flag with a name and nothing after the colon gets a marker that hides no character. A value hidden in the same
-  // quoted command once left the merge with no way to line up the two readings, and the whole command was one marker.
+  // quoted command once turned that whole command into one marker.
   it.each([
     ["an address password with a slash", `git clone https://bob:${A}/${Z}@h.invalid/r.git`, `git clone https://${H}@h.invalid/r.git`],
     ["a connection string with a semicolon", `psql 'postgres://bob:${A};${Z}@h.invalid/db' -f a.sql`, `psql 'postgres://${H}@h.invalid/db' -f a.sql`],
