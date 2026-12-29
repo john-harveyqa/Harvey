@@ -133,6 +133,10 @@ const rootsWith = (sep: string, name: string): string[] => [
   `${sep}(?:Users|home|Volumes)${sep}${name}`, `${sep}root`, `${sep}private${sep}(?:tmp|var)`, `${sep}tmp`, `${sep}var${sep}(?:folders|tmp)`, `~(?=${sep})`,
 ];
 
+// This machine's own home and temp roots that hold a stop character, and the same with any backslashed slash spelling.
+const ownStopRoots = (): string[] => [homedir(), tmpdir()].filter((root) => root.length > 1 && new RegExp(`[${PATH_STOP}]`).test(root));
+const eitherSlash = (root: string): string => escapeRe(root).replaceAll("/", "\\\\{0,8}/");
+
 function localPathRe(afterEscape: boolean): RegExp {
   const plain = rootsWith("/", `[^/${PATH_STOP}]+`);
   if (!afterEscape) return new RegExp(`(?<![\\w.~-])(?:${plain.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
@@ -153,7 +157,7 @@ function localPathRe(afterEscape: boolean): RegExp {
   // in an account name). Met inside a run that opened earlier, such a root is taken whole, as the
   // narrow form takes it when the run opens there, in either spelling of its slashes (GitLab #3314,
   // 240-R1-1, 240-S1-1).
-  const whole = [homedir(), tmpdir()].filter((root) => root.length > 1 && new RegExp(`[${PATH_STOP}]`).test(root)).map((root) => escapeRe(root).replaceAll("/", "\\\\{0,8}/"));
+  const whole = ownStopRoots().map(eitherSlash);
   const rest = whole.length ? `(?:${whole.join("|")}|[^${PATH_STOP}])*` : `[^${PATH_STOP}]*`;
   // A bare `/home` or `/Users` directly before such a root must not take the root's first piece as
   // its own directory name, or the run would again end at the stop character.
@@ -172,6 +176,14 @@ function legacyLocalPathRe(): RegExp {
   return new RegExp(`${open}(?:${[...plain, ...escaped].join("|")})(?=[/\\\\${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
+// Such a root is also looked for on its own, wherever it stands and whatever follows it: a colon or a full stop after
+// it, or a `/private` before it, otherwise leaves a shorter root to end the run at its space (GitLab #3319). Longest
+// first, so a temp root inside the home directory wins.
+function ownRootRe(): RegExp | undefined {
+  const any = ownStopRoots().sort((a, b) => b.length - a.length).map(eitherSlash).join("|");
+  return any ? new RegExp(`(?:${any})(?:${any}|[^${PATH_STOP}])*`, "g") : undefined;
+}
+
 const placeholderFor = (path: string): string => LOCAL_PATH + (/[.,:;!?]+$/.exec(path)?.[0] ?? "");
 
 function replaceLocalPaths(text: string, afterEscape = true, re = localPathRe(afterEscape)): { text: string; count: number } {
@@ -181,6 +193,25 @@ function replaceLocalPaths(text: string, afterEscape = true, re = localPathRe(af
     return placeholderFor(path);
   });
   return { text: out, count };
+}
+
+// The text to be sent: everything the wide form matches, joined with everything ownRootRe matches, so the second can
+// only add to what is replaced.
+function replaceForSend(text: string): { text: string; count: number } {
+  const spans = [localPathRe(true), ownRootRe()].flatMap((re) => (re ? [...text.matchAll(re)].map((m) => ({ from: m.index, to: m.index + m[0].length })) : [])).sort((a, b) => a.from - b.from);
+  const merged: { from: number; to: number }[] = [];
+  for (const span of spans) {
+    const top = merged.at(-1);
+    if (top && span.from < top.to) top.to = Math.max(top.to, span.to);
+    else merged.push(span);
+  }
+  let out = "";
+  let at = 0;
+  for (const { from, to } of merged) {
+    out += text.slice(at, from) + placeholderFor(text.slice(from, to));
+    at = to;
+  }
+  return { text: out + text.slice(at), count: merged.length };
 }
 
 // `core` is where the matched value ends; `to` also covers the rest of the line a rule hides. `name` is where the
@@ -470,7 +501,7 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
   const sent = bodies.map(({ id, body }) => {
     const released = new Map<number, string>();
     const denied = new Set<string>();
-    const { text, count } = replaceLocalPaths(body);
+    const { text, count } = replaceForSend(body);
     if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
     // The rules read the body with only the paths that open at a word boundary replaced, as written
     // and with invisible characters taken out. A path runs on through `:name:` to the next space, so
@@ -516,8 +547,9 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     const releasedLate: Map<number, string>[] = [];
     // Taking this machine's own root whole inside a run can take a credential name behind it too, so
     // the body is also read as the wide form read it before, where that name is left standing
-    // (240-S2-1, 240-S3-1). A reading equal to `read` has been judged above.
-    const views = [...new Set([text, replaceLocalPaths(body, true, legacyLocalPathRe()).text])].filter((view) => view !== read);
+    // (240-S2-1, 240-S3-1). The same holds for a root found on its own, so the wide form's own result is read as
+    // well (GitLab #3319). A reading equal to `read` has been judged above.
+    const views = [...new Set([text, replaceLocalPaths(body).text, replaceLocalPaths(body, true, legacyLocalPathRe()).text])].filter((view) => view !== read);
     if (views.length) {
       const late = views.flatMap((view) => {
         const releasedAsSent = new Map<number, string>();

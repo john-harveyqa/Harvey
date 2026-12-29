@@ -1200,3 +1200,60 @@ describe("the remaining quoted path forms (GitLab #3314)", () => {
     }
   });
 });
+
+describe("this machine's own roots that hold a stop character, whatever follows them (GitLab #3319)", () => {
+  const HOME = "/Users/" + "Some One";
+  const withRoots = <T>(home: string, temp: string, run: () => T): T => {
+    const was = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+    Object.assign(process.env, { HOME: home, TMPDIR: temp });
+    try { return run(); } finally {
+      for (const [name, value] of Object.entries(was)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  };
+  const sentOf = (body: string): string => publishable([{ id: "a", body }], NO_SECRETS).sent[0]!;
+
+  it.each([
+    ["a colon and a path list", `${HOME}:/usr/bin`, "[local path]"],
+    ["a colon and a message", `${HOME}: No such file`, "[local path]: No such file"],
+    ["a full stop", `look in ${HOME}.`, "look in [local path]."],
+    ["a second entry of the list", `PATH=${HOME}:${HOME}`, "PATH=[local path]"],
+    ["an exclamation mark", `gone, ${HOME}!`, "gone, [local path]!"],
+  ])("replaces the home directory whole when its name holds a space and %s follows it", (_name, body, sent) => {
+    expect(withRoots(HOME, "/var/folders/zz/T", () => sentOf(body))).toBe(sent);
+  });
+
+  it.each([
+    ["alone", "", "[local path]"],
+    ["before a file", "/f.txt", "[local path]"],
+    ["before a colon", ": x", "[local path]: x"],
+    ["before a full stop", ".", "[local path]."],
+  ])("replaces a temp root inside the home directory, with its own space, whole: %s", (_name, tail, sent) => {
+    expect(withRoots(HOME, `${HOME}/My Temp`, () => sentOf(`${HOME}/My Temp${tail}`))).toBe(sent);
+  });
+
+  it.each([
+    ["plain slashes", "/private/var/folders/zz/My Temp/T/x"],
+    ["escaped slashes", "/private\\/var\\/folders\\/zz\\/My Temp\\/T/x"],
+    ["mixed slashes", "/private/var\\/folders/zz\\/My Temp/T/x"],
+  ])("replaces a temp root with a space reached through the private prefix after a control sequence: %s", (_name, path) => {
+    expect(withRoots(HOME, "/var/folders/zz/My Temp/T", () => sentOf(`\u001b[31m${path}`))).toBe("\u001b[31m[local path]");
+  });
+
+  it("counts one replacement where the two expressions meet, and sends the bodies of one run alike in either order", () => {
+    const bodies = [{ id: "a", body: `PATH=${HOME}:/usr/bin` }, { id: "b", body: `${HOME}. and /tmp/x` }];
+    for (const run of [bodies, [...bodies].reverse()]) {
+      const { sent, rewritten } = withRoots(HOME, "/var/folders/zz/T", () => publishable(run, NO_SECRETS));
+      expect(Object.fromEntries(run.map((b, i) => [b.id, sent[i]]))).toEqual({ a: "PATH=[local path]", b: "[local path]. and [local path]" });
+      expect([...rewritten].sort()).toEqual(["a: 1 local path replaced with [local path]", "b: 2 local paths replaced with [local path]"]);
+    }
+  });
+
+  // What is now replaced after the root can hold a credential name; the refusal does not move (criterion 3).
+  it.each([
+    ["a name in the run after a colon", `${HOME}:API_` + `KEY "kq7Lm2Zx9TfR4bVn"`],
+    ["a value after the colon", `${HOME}: DB_AUTH=hunter2` + "xyz"],
+    ["a dotenv file name", `${HOME}:x/.env: kq7Lm2Zx` + "9TfR4bVn"],
+  ])("still refuses %s", (_name, body) => {
+    expect(() => withRoots(HOME, "/var/folders/zz/T", () => sentOf(body))).toThrow(/nothing was sent/);
+  });
+});
