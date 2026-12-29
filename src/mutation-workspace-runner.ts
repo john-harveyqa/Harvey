@@ -16,7 +16,7 @@ import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorksp
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
-type State = "complete" | "bounded" | "no-production" | "no-tests" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed" | "dry-run-unconfirmed";
+type State = "complete" | "bounded" | "no-production" | "no-tests" | "tests-not-assessed" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed" | "dry-run-unconfirmed";
 interface WorkspaceResult {
   id: string;
   state: State;
@@ -273,8 +273,18 @@ function workspacePlanStop(workspace: MutationWorkspace): { state: State; reason
   if (workspace.selectedSources.length === 0) return { state: "not-selected", reason: "The bounded production selection omits this workspace; its complete population remains unassessed" };
   if (workspace.runner === "node:test") return { state: "unsupported-runner", reason: `A run over several workspaces does not drive a node:test suite${workspace.directory === "." ? ", so the workspace root's own suite was not run against its sources" : `. M8 can score this package when the scan target is ${ownFolderScan(workspace.directory)}, through Stryker's command test runner`}; ${workspace.candidateTests.length} candidate test files remain unassessed` };
   if (!["vitest", "jest", "mocha"].includes(workspace.runner)) return { state: "unsupported-runner", reason: `Runner ${projectText(workspace.runner, 64)} has no supported Stryker adapter${workspace.noRunnerReason ? `: ${workspace.noRunnerReason}` : ""}. Fallback: source test-intent review or an explicitly configured supported runner; ${workspace.candidateTests.length} candidate test files remain unassessed` };
+  if (workspace.testGap) return { state: "tests-not-assessed", reason: testGapNote(workspace.directory, workspace.testGap) };
   if (workspace.candidateTests.length === 0 && !workspace.runnerConfig) return { state: "no-tests", reason: "No candidate tests were discovered for the production population" };
   return undefined;
+}
+
+// GitLab #3642: the reason, its tag and a falsifier that reads the plan's own count of the package's test files.
+function testGapNote(directory: string, reason: string): string {
+  const folder = commandFolder(directory);
+  const count = `const w=JSON.parse(require("fs").readFileSync(0,"utf8")).mutationWorkspacePlan.workspaces.filter((x)=>x.directory===process.env.PACKAGE);process.exit(w.length?(w.some((x)=>x.candidateTests.length)?0:1):127)`;
+  const falsifier = `out=$(pnpm --silent mutation-scan "$TARGET" --plan) || exit 127; printf %s "$out" | PACKAGE=${folder === undefined ? '"$PACKAGE"' : `'${folder}'`} node -e '${count}'`;
+  const settings = folder === undefined ? ", PACKAGE set to the folder this row's location is in" : "";
+  return `Not assessed, not absent: ${reason}. No "no automated test suite" finding is raised and none of its tests were run. [MEASURED by the workspace plan's count of test files; falsifier, run in Harvey's folder with TARGET set to the scanned folder${settings}: ${falsifier}]`;
 }
 
 function workspaceNoSuiteFinding(workspace: MutationWorkspace, reason: string): Finding {
