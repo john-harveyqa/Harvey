@@ -968,11 +968,13 @@ function unreadQuery(text: string, quoted: QuotedText, a: number, b: number): [n
   return blank < 0 ? undefined : [from + blank, b];
 }
 
-// What the shared redactor hides of each quoted text, as far as it hides it there. Shell operators and
-// quote marks at the end of a span that ends a shell word are the command's, not the value's.
-function quotedFloor(text: string, segments: readonly ScriptSegment[], quoted: readonly QuotedText[]): [number, number][] {
-  const out: [number, number][] = [];
-  const add = (window: string, base: number, wants: (a: number, b: number) => boolean): void => {
+// What the shared redactor hides of each quoted text, as far as it hides it there (`shared`), and what it hides of a value in
+// quotes of its own read across its line breaks, where the redactor stops (`joined`). Shell operators and quote marks at the end
+// of a span that ends a shell word are the command's, not the value's.
+function quotedFloor(text: string, segments: readonly ScriptSegment[], quoted: readonly QuotedText[]): { shared: [number, number][]; joined: [number, number][] } {
+  const shared: [number, number][] = [];
+  const joined: [number, number][] = [];
+  const add = (out: [number, number][], window: string, base: number, wants: (a: number, b: number) => boolean): void => {
     for (const [lo, hi] of certainSpans(window)) {
       const b = base + hi;
       for (const inside of quoted) {
@@ -989,18 +991,17 @@ function quotedFloor(text: string, segments: readonly ScriptSegment[], quoted: r
   };
   for (const [from, to] of statementWindows(segments)) {
     const window = text.slice(from, to);
-    add(window, from, () => true);
-    // A value in quotes of its own holds its line breaks, where the redactor stops: read with blanks in their place.
-    if (/[\n\r]/.test(window)) add(window.replace(/\\?[\r\n]+/g, (s) => " ".repeat(s.length)), from, (a, b) => isScriptQuote(text[a - 1] ?? "") && /[\n\r]/.test(text.slice(a, b)));
+    add(shared, window, from, () => true);
+    if (/[\n\r]/.test(window)) add(joined, window.replace(/\\?[\r\n]+/g, (s) => " ".repeat(s.length)), from, (a, b) => isScriptQuote(text[a - 1] ?? "") && /[\n\r]/.test(text.slice(a, b)));
   }
-  return out;
+  return { shared, joined };
 }
 
 // Whether a login reaches into another command: the row is read to see what runs, so a command is never hidden as a part of a
 // password. A password holds one blank (or one line break and its indentation) or an operator, not both, and no operator beside
 // something the shell expands (`;curl${IFS}…`). In a quoted argument it holds no doubled operator; outside quotes, and in a text
 // that a shell runs (`sh -c "…"`), one operator at most.
-const COMMAND_ARGUMENT = /(?:^|\s)(?:-[a-z]*c|-command|\/c|eval)[ \t]+\\?$/i;
+const COMMAND_ARGUMENT = /(?:^|\s)(?:-[a-z]*c[a-z]*|--?command|\/c|eval)(?:[ \t]+(?:--?|[-+]o[ \t]+\w+|--?[a-z][\w-]*))*(?:[ \t]+|=)\\?$/i;
 function crossesStatement(login: string, inQuotes: boolean): boolean {
   const blanks = login.match(/(?:\\?\s)+/g)?.length ?? 0;
   const operators = login.match(/[;|&<>()]+/g) ?? [];
@@ -1144,63 +1145,128 @@ function valuesToEnd(segments: readonly ScriptSegment[], spans: readonly [number
   return out;
 }
 
-// What a segment prints with the parts of it that `spans` cover hidden as well.
-function withHidden(segment: ScriptSegment, printed: string, spans: readonly [number, number][]): string {
-  const { text, start } = segment;
-  if (segment.kind === "word" && text.length > SCRIPT_WORD_MAX) return printed;
-  const cut = cutSpans(text, start, spans, 0);
-  if (cut === text) return printed;
-  const both = hiddenByEither(text, cut, printed);
-  const shown = (s: string): string => s.replaceAll(SCRIPT_MASK, "").replace(/\s+/g, "");
-  return shown(both) === shown(printed) ? printed : both; // the same is hidden: keep the reading that shows the words' shape
+// The row is read to see what runs, so no span above hides a command substitution, and none but the shared redactor's own hides
+// an operator or line break that a shell acts on in its command argument (`-c`, `eval`). A substitution is `$(`, `<(` or `>(`
+// to its `)`, and everything from a script's first backtick to its last. Returns the two tests of a span.
+function keptCommands(text: string, quoted: readonly QuotedText[], nested: readonly QuotedText[]): { substitution: (span: [number, number]) => boolean; argument: (span: [number, number]) => boolean } {
+  const substituted = new Uint8Array(text.length);
+  const tick = text.indexOf("`");
+  if (tick >= 0) substituted.fill(1, tick, text.lastIndexOf("`") + 1);
+  const opening = /[$<>](?:\\\r?\n)*\(/y;
+  for (let i = 0, depth = 0; i < text.length; i++) {
+    const c = text[i]!;
+    opening.lastIndex = i;
+    let end = i + 1;
+    if (depth === 0) {
+      if (!opening.test(text)) continue;
+      end = opening.lastIndex;
+      depth = 1;
+    } else if (c === "\\") end = i + 2;
+    else if (isScriptQuote(c)) end = closingQuote(text, i) + 1;
+    else if (c === "(") depth++;
+    else if (c === ")") depth--;
+    substituted.fill(1, i, end);
+    i = end - 1;
+  }
+  const inner = new Uint8Array(text.length);
+  for (const { from, to } of nested) inner.fill(1, from, to);
+  const acted = new Uint8Array(text.length);
+  const commandTexts = (texts: readonly QuotedText[], skip?: Uint8Array): void => {
+    for (const { from, to } of texts) {
+      if (!COMMAND_ARGUMENT.test(text.slice(Math.max(0, from - SCRIPT_PIECE_MAX), from - 1))) continue;
+      for (let i = from; i < to; i++) {
+        if (skip?.[i] !== 1 && /[;|&<>()\n\r]/.test(text[i]!) && !(/[\n\r]/.test(text[i]!) && /\\\r?$/.test(text.slice(Math.max(0, i - 2), i)))) acted[i] = 1;
+      }
+    }
+  };
+  commandTexts(quoted, inner);
+  commandTexts(nested);
+  const holds = (marks: Uint8Array): ((span: [number, number]) => boolean) => {
+    const count = new Int32Array(marks.length + 1);
+    for (let i = 0; i < marks.length; i++) count[i + 1] = count[i]! + marks[i]!;
+    return ([a, b]) => count[b]! > count[a]!;
+  };
+  return { substitution: holds(substituted), argument: holds(acted) };
 }
 
-// Where the pieces `printed` shows stand in `plain`, the text it hides more of. Undefined when they do not all fit.
-function shownIn(plain: string, printed: string): [number, number][] | undefined {
-  if (printed === plain) return [[0, plain.length]];
-  const open = plain.replaceAll(SCRIPT_MASK, "\0".repeat(SCRIPT_MASK.length)); // no piece stands in a marker
-  const pieces = printed.split(SCRIPT_MASK);
+// Where `printed`, which is `source` with stretches replaced by markers, shows the characters that `spans` cover in `source`.
+// A marker may stand for no character. Each piece is placed from the left and from the right, and a character counts when either
+// placement puts it in a span. When the pieces do not fit, a span is cut wherever `printed` holds its text.
+function shownSpans(source: string, printed: string, spans: readonly [number, number][]): [number, number][] {
+  const pieces = printedPieces(printed).map((piece) => piece.text);
+  const outAt: number[] = [];
+  for (let i = 0, from = 0; i < pieces.length; i++) {
+    outAt[i] = printed.indexOf(pieces[i]!, from);
+    from = outAt[i]! + pieces[i]!.length;
+  }
+  const last = pieces.length - 1;
+  const left: number[] = [];
+  const right: number[] = [];
+  let fits = source.startsWith(pieces[0]!);
+  for (let i = 0, from = 0; fits && i <= last; i++) {
+    const end = source.length - pieces[i]!.length;
+    left[i] = i === 0 ? 0 : i === last && end >= from && source.endsWith(pieces[i]!) ? end : source.indexOf(pieces[i]!, from);
+    fits = left[i]! >= 0;
+    from = left[i]! + pieces[i]!.length;
+  }
+  for (let i = last, to = source.length; fits && i >= 0; i--) {
+    const end = to - pieces[i]!.length;
+    right[i] = i === 0 ? 0 : i === last && source.endsWith(pieces[i]!) ? end : end < 0 ? -1 : source.lastIndexOf(pieces[i]!, end);
+    fits = right[i]! >= 0;
+    to = right[i]!;
+  }
   const out: [number, number][] = [];
-  let from = 0;
-  for (const [i, piece] of pieces.entries()) {
-    const at = i === 0 ? 0 : i === pieces.length - 1 ? plain.length - piece.length : open.indexOf(piece, from);
-    if (at < from || !open.startsWith(piece, at)) return undefined;
-    if (piece !== "") out.push([at, at + piece.length]);
-    from = at + piece.length;
+  if (!fits) {
+    for (const [a, b] of spans) {
+      const held = source.slice(a, b);
+      for (let at = printed.indexOf(held); held !== "" && at >= 0; at = printed.indexOf(held, at + held.length)) out.push([at, at + held.length]);
+    }
+    return out;
+  }
+  for (const placed of [left, right]) {
+    for (let i = 0; i <= last; i++) {
+      const lo = placed[i]!;
+      const hi = lo + pieces[i]!.length;
+      let k = 0;
+      for (let n = spans.length; k < n;) {
+        const mid = (k + n) >> 1;
+        if (spans[mid]![1] <= lo) k = mid + 1;
+        else n = mid;
+      }
+      for (; k < spans.length && spans[k]![0] < hi; k++) out.push([outAt[i]! + Math.max(spans[k]![0], lo) - lo, outAt[i]! + Math.min(spans[k]![1], hi) - lo]);
+    }
   }
   return out;
 }
 
 // The row with the spans above hidden as well. `row` is what the readings print once the dotted-key reader has read it: that
-// reader stops at a marker, so it runs before anything is added, and a part prints only where the row and the new reading of
-// its shell word both print it.
+// reader stops at a marker, so it runs before anything is added. Nothing is added back and no word is masked whole: the row is
+// cut where it shows a character a span covers, found through what each segment printed.
 function withValuesHidden({ text, segments, spans, printed }: ScriptReading, row: string): string {
   const quoted = quotedTexts(segments);
   const nested = nestedTexts(text, quoted);
   const ends = new Map([...quoted, ...nested].map(({ from, to }) => [from, to]));
-  const more = mergeSpans([...quotedFloor(text, segments, quoted), ...addressLogins(text, quoted, nested), ...shortFlagValues(text, ends), ...escapedLogins(text, ends), ...quotedArguments(text, segments), ...valuesToEnd(segments, spans)]);
-  const added = segments.map((segment, i) => withHidden(segment, printed[i]!, more));
-  const plain = printed.join("");
-  if (added.join("") === plain) return row;
-  if (row === plain) return added.join("");
-  const shown = shownIn(plain, row);
-  if (shown === undefined) return SCRIPT_MASK;
-  let out = "";
-  let pos = 0;
-  let start = 0;
+  const { substitution, argument } = keptCommands(text, quoted, nested);
+  const { shared, joined } = quotedFloor(text, segments, quoted);
+  const own = [...joined, ...addressLogins(text, quoted, nested), ...shortFlagValues(text, ends), ...escapedLogins(text, ends), ...quotedArguments(text, segments), ...valuesToEnd(segments, spans)];
+  const more = mergeSpans([...shared, ...own.filter((span) => !argument(span))].filter((span) => !substitution(span)));
+  if (more.length === 0) return row;
+  const inPlain: [number, number][] = [];
+  let at = 0;
   let k = 0;
-  for (const [i, before] of printed.entries()) {
-    for (const [a, b] of shownIn(before, added[i]!) ?? []) {
-      while (k < shown.length && shown[k]![1] <= start + a) k++;
-      for (let j = k; j < shown.length && shown[j]![0] < start + b; j++) {
-        const [lo, hi] = [Math.max(shown[j]![0], start + a), Math.min(shown[j]![1], start + b)];
-        out += (lo > pos ? SCRIPT_MASK : "") + plain.slice(lo, hi);
-        pos = hi;
-      }
+  for (const [i, { kind, text: word, start }] of segments.entries()) {
+    const end = start + word.length;
+    while (k < more.length && more[k]![1] <= start) k++;
+    const within: [number, number][] = [];
+    for (let j = k; j < more.length && more[j]![0] < end; j++) within.push([Math.max(more[j]![0], start) - start, Math.min(more[j]![1], end) - start]);
+    if (within.length > 0 && !(kind === "word" && word.length > SCRIPT_WORD_MAX)) {
+      for (const [a, b] of shownSpans(word, printed[i]!, within)) inPlain.push([at + a, at + b]);
     }
-    start += before.length;
+    at += printed[i]!.length;
   }
-  return out + (pos < plain.length ? SCRIPT_MASK : "");
+  // A stretch of blanks is not worth a marker, and keeping it shows the words' shape.
+  const cuts = mergeSpans(shownSpans(printed.join(""), row, mergeSpans(inPlain)).filter(([a, b]) => row.slice(a, b).trim() !== ""));
+  return cuts.length === 0 ? row : cutSpans(row, 0, cuts, 0).replaceAll(/(?:\[REDACTED\]){2,}/g, SCRIPT_MASK);
 }
 
 // `word` with the spans that fall in it hidden, each to the end of its value. In a word that holds an address, the address is
