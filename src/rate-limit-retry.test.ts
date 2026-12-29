@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { isGitLabNotFound } from "./acceptance-gitlab.js";
 import { createGlabApi } from "./review-threads.js";
-import { glabJsonReader, glabReader, MAX_RETRY_AFTER_SECONDS, PACE_SECONDS, RATE_LIMIT_WAITS_SECONDS, retryAfterSeconds, retryOnRateLimit, retryOnRateLimitAsync, splitResponse, transientStatus } from "./rate-limit-retry.js";
+import { glabJsonReader, glabReader, MAX_RETRY_AFTER_SECONDS, PACE_SECONDS, RATE_LIMIT_WAITS_SECONDS, retryAfterSeconds, retryOnRateLimit, retryOnRateLimitAsync, splitResponse, fetchTransportFailure, transientStatus, transportFailure } from "./rate-limit-retry.js";
 
 const limited = (extra = ""): Error => new Error(`Command failed: glab api projects/:id/issues/2169/notes\nglab: HTTP 429${extra}`);
 
@@ -222,4 +222,78 @@ describe("a transient GitLab 5xx (GitLab #3658)", () => {
     expect(() => createGlabApi(stub.bin).send("POST", "projects/:id/merge_requests/1/discussions", { body: "x" })).toThrow();
     expect(stub.calls()).toHaveLength(1);
   });
+});
+
+// GitLab #3725: a read that got no answer is retried with the same waits. The texts are glab 1.122.0's, measured
+// against a local stand-in, wrapped and padded as it prints them.
+const box = (text: string): string => `          \n   ERROR  \n          \n  ${text}`;
+const AT = 'Get "https://127.0.0.1:55371/api/v4/projects/1":';
+const DROPPED: readonly (readonly [string, string])[] = [
+  [box(`${AT} read tcp 127.0.0.1:55374->127.0.0.1:55371: read: connection reset  \n  by peer.`), "connection reset"],
+  [box(`Read tcp 127.0.0.1:55400->127.0.0.1:55399: read: connection reset by peer.   `), "connection reset"],
+  [box(`Get\n  "https://127.0.0.1:55452/api/v4/../graphql?query=abcdefgh%20a\n  bcdefgh": read tcp 127.0.0.1:55454->127.0.0.1:55452: read: connection reset by peer.`), "connection reset"],
+  [box(`${AT} EOF.`), "connection closed"],
+  [box("Unexpected EOF."), "connection closed"],
+  [box(`${AT} dial tcp 10.255.255.1:443: i/o timeout.`), "timeout"],
+  [box(`${AT} net/http: TLS handshake timeout.`), "timeout"],
+];
+
+describe("a GitLab read that got no answer (GitLab #3725)", () => {
+  it("names glab's measured reset, close and timeout texts", () => {
+    expect(DROPPED.map(([text]) => transportFailure(text))).toEqual(DROPPED.map(([, kind]) => kind));
+  });
+
+  it("leaves a refused connection, a DNS failure and an answer that quotes a reset alone", () => {
+    const left = [
+      box(`${AT} dial tcp 127.0.0.1:1: connect: connection refused.`),
+      box('Get "https://nonexistent.invalid/api/v4/projects/1": dial tcp: lookup nonexistent.invalid: no such host.'),
+      box("The command execution has been interrupted."),
+      `${box(`${AT} EOF.`)}\nglab: boom (HTTP 404)`,
+    ];
+    expect(left.map(transportFailure)).toEqual(left.map(() => undefined));
+  });
+
+  it("names the HTTP reader's fetch errors, and none for a refused connection or a DNS failure", () => {
+    const failed = (code: string) => Object.assign(new TypeError("fetch failed"), { cause: { code } });
+    expect(["ECONNRESET", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT", "ETIMEDOUT", "ECONNREFUSED", "ENOTFOUND"].map((c) => fetchTransportFailure(failed(c))))
+      .toEqual(["connection reset", "connection closed", "timeout", "timeout", undefined, undefined]);
+    expect(fetchTransportFailure(new DOMException("The operation was aborted due to timeout", "TimeoutError"))).toBe("timeout");
+  });
+
+  it("retries a reset through glabJsonReader, then answers", () => {
+    const stub = stubGlab(`printf '%s\\n' '   ERROR  ' '  Get "u": read tcp a->b: read: connection reset' '  by peer.' >&2; exit 1`, OK);
+    const slept: number[] = [];
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(glabJsonReader("tool", { bin: stub.bin, sleep: (s) => { slept.push(s); } })("projects/1")).toEqual([1]);
+      expect(said.mock.calls).toEqual([["tool: GitLab answered nothing (connection reset); retrying in 1 s"]]);
+    } finally { said.mockRestore(); }
+    expect({ slept, calls: stub.calls().length }).toEqual({ slept: [1], calls: 2 });
+  });
+
+  it("fails after the bound when every attempt is a timeout, and tries a refused connection once", () => {
+    const run = (text: string) => {
+      let n = 0;
+      const slept: number[] = [];
+      let thrown = "";
+      try { retryOnRateLimit(() => { n++; throw new Error(text); }, "projects/:id/issues/9", { sleep: (s) => { slept.push(s); }, onRetry: () => undefined }); } catch (e) { thrown = String(e); }
+      return { n, slept, thrown };
+    };
+    const timeout = run(box(`${AT} net/http: TLS handshake timeout.`));
+    expect(timeout.thrown).toContain("8 attempts (7 retries, 127 s of waiting), the last answer nothing (timeout); projects/:id/issues/9 and everything after it was not fetched");
+    expect({ n: timeout.n, slept: timeout.slept }).toEqual({ n: RATE_LIMIT_WAITS_SECONDS.length + 1, slept: [...RATE_LIMIT_WAITS_SECONDS] });
+    const refused = run(box(`${AT} dial tcp 127.0.0.1:1: connect: connection refused.`));
+    expect({ n: refused.n, slept: refused.slept }).toEqual({ n: 1, slept: [] });
+  });
+
+  it("kills a glab that never answers and reads again", () => {
+    const stub = stubGlab("exec sleep 30", OK);
+    const slept: number[] = [];
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(glabJsonReader("tool", { bin: stub.bin, timeoutSeconds: 1, sleep: (s) => { slept.push(s); } })("projects/1")).toEqual([1]);
+      expect(said.mock.calls).toEqual([["tool: GitLab answered nothing (timeout); retrying in 1 s"]]);
+    } finally { said.mockRestore(); }
+    expect({ slept, calls: stub.calls().length }).toEqual({ slept: [1], calls: 2 });
+  }, 15_000);
 });

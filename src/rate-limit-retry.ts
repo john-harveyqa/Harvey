@@ -12,7 +12,7 @@
 // `--include`, and sends a second request (`POST /api/v4/usage_data/track_event`) unless GLAB_SEND_TELEMETRY is false.
 import { execFileSync } from "node:child_process";
 
-/** The waits of one read's retries: the back-off for HTTP 429 and, since GitLab #3658, for a transient 502, 503 or 504. */
+/** The waits of one read's retries: the back-off for HTTP 429, a transient 502, 503 or 504 (GitLab #3658) and a transport failure (GitLab #3725). */
 export const RATE_LIMIT_WAITS_SECONDS: readonly number[] = [1, 2, 4, 8, 16, 32, 64];
 /** A Retry-After beyond this is not waited for: the run fails loudly instead of sitting for minutes. */
 export const MAX_RETRY_AFTER_SECONDS = 120;
@@ -30,6 +30,51 @@ export const transientStatus = (failure: unknown): string | undefined => {
   return status === "502" || status === "503" || status === "504" ? status : undefined;
 };
 
+/** A read that got no answer and may get one next time. A refused connection, a DNS failure and a TLS failure are not here. */
+export type TransportFailure = "connection reset" | "connection closed" | "timeout";
+
+/**
+ * glab's error box for a request that got no answer, on one line. MEASURED 2026-12-28 with glab 1.122.0 against a local
+ * stand-in: `ERROR Get "<url>": read tcp <a>-><b>: read: connection reset by peer.`, `ERROR Get "<url>": EOF.`,
+ * `ERROR Read tcp <a>-><b>: read: connection reset by peer.` and `ERROR Unexpected EOF.` (dropped mid-body),
+ * `ERROR Get "<url>": dial tcp <a>: i/o timeout.` and `ERROR Get "<url>": net/http: TLS handshake timeout.`; glab wraps
+ * the box to a width, so the text is matched with every run of white space read as one space.
+ */
+const GLAB_TRANSPORT = /\bERROR (?:Get "[^"]*": (?:read tcp .*?: read: |dial tcp .*?: |net\/http: )?|Read tcp .*?: read: |Unexpected )?(connection reset by peer|EOF|i\/o timeout|TLS handshake timeout)\./;
+/** The line glabReader writes when it ends a glab that gave no answer. */
+const GLAB_NO_ANSWER = "no answer from glab within";
+
+/** The fetch error names and cause codes of the HTTP reader, MEASURED 2026-12-28 on Node 24.19.0. */
+const FETCH_TRANSPORT: Readonly<Record<string, TransportFailure>> = {
+  ECONNRESET: "connection reset",
+  UND_ERR_SOCKET: "connection closed",
+  UND_ERR_CONNECT_TIMEOUT: "timeout",
+  ETIMEDOUT: "timeout",
+  TimeoutError: "timeout",
+};
+
+/** The transport failure a thrown `fetch` error reports, or undefined for one a retry would not pass. */
+export function fetchTransportFailure(error: unknown): TransportFailure | undefined {
+  const e = error as { name?: unknown; cause?: { code?: unknown } } | null;
+  return FETCH_TRANSPORT[String(e?.cause?.code)] ?? FETCH_TRANSPORT[String(e?.name)];
+}
+
+/**
+ * The transport failure of a read (GitLab #3725): the `transport` the HTTP reader set on its error, else what glab's
+ * error text reports. A text with a `glab: ... HTTP <status>` line is an answer from GitLab, never a transport failure.
+ */
+export function transportFailure(failure: unknown): TransportFailure | undefined {
+  const set = (failure as { transport?: TransportFailure } | null | undefined)?.transport;
+  if (set !== undefined) return set;
+  const text = String(failure);
+  if (/glab: [^\n]*HTTP \d{3}/.test(text)) return undefined;
+  const line = text.replace(/\s+/g, " ");
+  if (line.includes(GLAB_NO_ANSWER)) return "timeout";
+  const found = GLAB_TRANSPORT.exec(line)?.[1];
+  if (found === undefined) return undefined;
+  return found === "EOF" ? "connection closed" : found.startsWith("connection") ? "connection reset" : "timeout";
+}
+
 /** The delay GitLab asked for, when the failure text carries a `Retry-After: <seconds>` header line. */
 export function retryAfterSeconds(failure: unknown): number | undefined {
   const m = /retry-after:\s*(\d+)/i.exec(String(failure));
@@ -45,27 +90,28 @@ export interface RateLimitBudget {
 export interface RateLimitHooks {
   /** Blocks for this many seconds. */
   sleep(seconds: number): void;
-  /** Called before each wait, with the answer retried: `429 (rate limit)` or `HTTP 502`. */
+  /** Called before each wait, with the answer retried: `429 (rate limit)`, `HTTP 502` or `nothing (connection reset)`. */
   onRetry(seconds: number, answer: string): void;
   budget?: RateLimitBudget;
 }
 
 /**
  * The seconds to wait before retry number `attempt` of one read, counted against the run's budget, and the answer it
- * retries. Rethrows a failure that is neither an HTTP 429 nor a transient 5xx, and throws an error naming `what` when
- * the run will not wait any longer.
+ * retries. Rethrows a failure that is not an HTTP 429, a transient 5xx or a transport failure, and throws an error
+ * naming `what` when the run will not wait any longer.
  */
 function waitBeforeRetry(failure: unknown, attempt: number, waited: number, what: string, budget?: RateLimitBudget): { seconds: number; answer: string } {
   const limited = isRateLimited(failure);
   const status = limited ? "429" : transientStatus(failure);
-  if (status === undefined) throw failure;
-  const answer = limited ? "429 (rate limit)" : `HTTP ${status}`;
-  const label = limited ? "GitLab rate limit: answered HTTP 429" : `GitLab answered HTTP ${status}`;
+  const transport = status === undefined ? transportFailure(failure) : undefined;
+  if (status === undefined && transport === undefined) throw failure;
+  const answer = limited ? "429 (rate limit)" : transport === undefined ? `HTTP ${status}` : `nothing (${transport})`;
+  const label = limited ? "GitLab rate limit: answered HTTP 429" : `GitLab answered ${answer}`;
   const backoff = RATE_LIMIT_WAITS_SECONDS[attempt];
   const asked = retryAfterSeconds(failure);
   if (backoff === undefined) {
     if (limited) throw new Error(`GitLab rate limit: still answered HTTP 429 after ${attempt} retries (${waited} s of waiting); ${what} and everything after it was not fetched`);
-    throw new Error(`GitLab stayed unavailable: ${attempt + 1} attempts (${attempt} retries, ${waited} s of waiting), the last answer HTTP ${status}; ${what} and everything after it was not fetched`);
+    throw new Error(`GitLab stayed unavailable: ${attempt + 1} attempts (${attempt} retries, ${waited} s of waiting), the last answer ${answer}; ${what} and everything after it was not fetched`);
   }
   if (asked !== undefined && asked > MAX_RETRY_AFTER_SECONDS) throw new Error(`${label} with Retry-After ${asked} s, more than the ${MAX_RETRY_AFTER_SECONDS} s this run waits; ${what} and everything after it was not fetched`);
   const seconds = Math.max(backoff, asked ?? 0);
@@ -77,7 +123,8 @@ function waitBeforeRetry(failure: unknown, attempt: number, waited: number, what
 }
 
 /**
- * Runs `read`, retrying while it fails with HTTP 429 or a transient 502, 503 or 504 (GitLab #3658), at most once per
+ * Runs `read`, retrying while it fails with HTTP 429, a transient 502, 503 or 504 (GitLab #3658) or a transport
+ * failure (GitLab #3725), at most once per
  * entry of RATE_LIMIT_WAITS_SECONDS; each wait is the longer of that entry and the Retry-After GitLab sent. Any other
  * failure, a 4xx included, is rethrown unchanged.
  * `what` names the request, for the error that ends a run whose limit never cleared.
@@ -124,6 +171,9 @@ export interface GlabResult {
 /** The spacing of a paced reader: at most 60 requests a minute, which leaves 40 of the account's 100 to others. */
 export const PACE_SECONDS = 1;
 
+/** MEASURED 2026-12-28: glab 1.122.0 waited 187 s on a server that accepted and never answered, until it was killed. */
+const ANSWER_TIMEOUT_SECONDS = 120;
+
 interface GlabReaderOptions {
   /** The least time between the starts of two requests. Zero, the default, does not pace. */
   paceSeconds?: number;
@@ -131,6 +181,8 @@ interface GlabReaderOptions {
   bin?: string;
   sleep?: (seconds: number) => void;
   now?: () => number;
+  /** A glab that has not ended after this long is killed and the read reported as a timeout. */
+  timeoutSeconds?: number;
 }
 
 /** `--include` puts the status line and headers above the body; a body with no status line is returned as it is. */
@@ -145,7 +197,7 @@ export function splitResponse(out: string): { retryAfter?: string; body: string 
  * stderr when GitLab sent that header, which is what retryAfterSeconds reads. A glab that could not be started throws.
  */
 export function glabReader(options: GlabReaderOptions = {}): (path: string) => GlabResult {
-  const { paceSeconds = 0, cwd, bin = "glab", sleep = blockingSleep, now = () => Date.now() / 1000 } = options;
+  const { paceSeconds = 0, cwd, bin = "glab", sleep = blockingSleep, now = () => Date.now() / 1000, timeoutSeconds = ANSWER_TIMEOUT_SECONDS } = options;
   let lastStart = Number.NEGATIVE_INFINITY;
   return (path) => {
     const early = lastStart + paceSeconds - now();
@@ -153,10 +205,11 @@ export function glabReader(options: GlabReaderOptions = {}): (path: string) => G
     if (early > 0) sleep(Math.min(early, paceSeconds));
     lastStart = now();
     try {
-      const out = execFileSync(bin, ["api", path, "--include"], { encoding: "utf8", cwd, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GLAB_SEND_TELEMETRY: "false" } });
+      const out = execFileSync(bin, ["api", path, "--include"], { encoding: "utf8", cwd, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: timeoutSeconds * 1000, killSignal: "SIGKILL", env: { ...process.env, GLAB_SEND_TELEMETRY: "false" } });
       return { status: 0, stdout: splitResponse(out).body, stderr: "" };
     } catch (e) {
       const failed = e as { status?: number | null; code?: string; stdout?: unknown; stderr?: unknown; message?: string };
+      if (failed.code === "ETIMEDOUT") return { status: 1, stdout: "", stderr: `${GLAB_NO_ANSWER} ${timeoutSeconds} s` };
       if (typeof failed.code === "string") throw e;
       const got = splitResponse(String(failed.stdout ?? ""));
       const after = got.retryAfter === undefined ? "" : `\nretry-after: ${got.retryAfter}`;
@@ -166,7 +219,7 @@ export function glabReader(options: GlabReaderOptions = {}): (path: string) => G
 }
 
 /**
- * glabReader, parsed, waiting out HTTP 429 with retryOnRateLimit. A failed read throws with the `status`, `stdout`
+ * glabReader, parsed, retrying with retryOnRateLimit. A failed read throws with the `status`, `stdout`
  * and `stderr` isGitLabNotFound reads. `tool` names the caller on the line printed before each wait.
  */
 export function glabJsonReader(tool: string, options: GlabReaderOptions = {}): (path: string) => unknown {
