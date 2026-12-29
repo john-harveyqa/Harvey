@@ -1,10 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as TS from "typescript";
-import { productSourceInventory } from "./source-inventory.js";
+import { productSourceInventory, productSourceInventoryForScope } from "./source-inventory.js";
 
 // Text a client controls in tsconfig.json (GitLab #3941). Several of these shapes end the
 // process when they reach TypeScript, so each row stops the work before that point when the limit is missing: the
@@ -79,7 +79,7 @@ describe("a long file pattern in a tsconfig (GitLab #3941)", () => {
 
     const found = reasons(tree(files));
 
-    expect(found).toEqual([expect.stringContaining("is longer than 4096 characters or 256 folders")]);
+    expect(found).toEqual([expect.stringContaining("longer than 4096 characters or 256 folders was not applied")]);
   });
 
   it.each([[256, 0], [257, 1]])("reads a pattern %i folders deep, or refuses it, at the limit", (folders, gaps) => {
@@ -94,18 +94,20 @@ describe("a long file pattern in a tsconfig (GitLab #3941)", () => {
     expect(found).toHaveLength(gaps);
   });
 
-  it("refuses only the configuration that holds it", () => {
+  it("reports only the configuration that holds it, and leaves no output folder out while it is unread", () => {
     const root = tree({
       "a/tsconfig.json": { compilerOptions, include: [deep(300)] },
       "b/tsconfig.json": { compilerOptions: { types: [], outDir: "built" }, files: ["b.ts"] },
       "b/b.ts": "export {};\n",
+      "b/built/kept.ts": "export {};\n",
       "c/tsconfig.json": { compilerOptions, include: [deep(300)] },
     });
 
     const inventory = productSourceInventory(root);
 
-    expect(inventory.unresolvedConfigurations.map((gap) => gap.path)).toEqual(["a/tsconfig.json", "c/tsconfig.json"]);
-    expect(inventory.excludedDirectories.map((entry) => entry.path)).toContain("b/built");
+    expect(inventory.unresolvedConfigurations.map((gap) => gap.path)).toEqual(["a/tsconfig.json", "b/tsconfig.json", "c/tsconfig.json"]);
+    expect(inventory.unresolvedConfigurations[1]!.reason).toContain("TypeScript output b/built is scanned as ordinary source: a/tsconfig.json was not read in full");
+    expect(inventory.excludedDirectoryFor("b/built/kept.ts")).toBeUndefined();
   });
 
   it("discloses patterns that only together pass what a regular expression holds, without quoting them", () => {
@@ -178,5 +180,113 @@ describe("lists as long as a client makes them (GitLab #3941)", () => {
     expect(found).toHaveLength(1);
     expect(found[0]).not.toContain("overflowed");
     expect(found[0]!.split("; ")).toHaveLength(count);
+  });
+});
+
+// GitLab #3941, rule for every limit: main kept each authored file below in the scan, because a tsconfig compiles it.
+// What a limit hides from that list must not let a folder a configuration calls build output be left out.
+const vite = (outDir: string): string => `export default { build: { outDir: "${outDir}" } };\n`;
+const long = deep(300);
+
+const trees: Record<string, { files: Record<string, unknown>; authored: string[]; unread: string }> = {
+  "one long pattern beside a Vite output folder that holds source": {
+    files: { "tsconfig.json": { compilerOptions, include: ["src", long] }, "vite.config.ts": vite("src") },
+    authored: ["src/x.ts"],
+    unread: "tsconfig.json",
+  },
+  "one long pattern in a sibling of the project that calls the folder its output": {
+    files: {
+      "a/tsconfig.json": { compilerOptions, include: ["../lib", long] },
+      "b/tsconfig.json": { compilerOptions: { types: [], outDir: "../lib" }, files: ["b.ts"] },
+      "b/b.ts": "export {};\n",
+      "lib/secret.ts": "export const secret = 1;\n",
+    },
+    authored: ["lib/secret.ts", "b/b.ts"],
+    unread: "a/tsconfig.json",
+  },
+  "3 MB import names in another package": {
+    files: {
+      "packages/a/tsconfig.json": { compilerOptions, include: ["src", "../b/api"] },
+      "packages/a/src/1/2/3/4/5/6/7/8/i.ts": ["a", "b", "c"].map((name) => `import "./${`${name}/`.repeat(1_500_000)}x";\n`).join(""),
+      "packages/b/package.json": {},
+      "packages/b/vite.config.ts": vite("api"),
+      "packages/b/api/handler.ts": "export {};\n",
+    },
+    authored: ["packages/b/api/handler.ts"],
+    unread: "packages/a/tsconfig.json",
+  },
+  "200 imports from a file 419 folders deep": {
+    files: {
+      "tsconfig.json": { compilerOptions, include: ["src"] },
+      "vite.config.ts": vite("src/server"),
+      "src/server/run.ts": "export {};\n",
+      [`src/${"a/".repeat(419)}i.ts`]: Array.from({ length: 200 }, (_, index) => `import "zz${index}";\n`).join(""),
+    },
+    authored: ["src/server/run.ts"],
+    unread: "tsconfig.json",
+  },
+};
+
+describe("a configuration a limit keeps from being read in full (GitLab #3941)", () => {
+  it.each(Object.entries(trees))("leaves no authored file out: %s", (_name, { files, authored, unread }) => {
+    const inventory = productSourceInventory(tree(files));
+
+    // Nothing in the tree is left out, so what the scanners are pointed at holds everything an earlier reading kept.
+    expect([...Object.keys(files), ...authored].filter((path) => inventory.excludedDirectoryFor(path) !== undefined)).toEqual([]);
+    const said = inventory.unresolvedConfigurations.map((gap) => `${gap.path}: ${gap.reason}`);
+    expect(said).toContainEqual(expect.stringMatching(new RegExp(`^${unread}: .*scanned as ordinary source`)));
+    expect(said).toContainEqual(expect.stringContaining(`scanned as ordinary source: ${unread} was not read in full`));
+  });
+
+  it("keeps a member's output folder when the inventory is scoped to that member", () => {
+    const { files } = trees["3 MB import names in another package"]!;
+    const root = tree(files);
+
+    const inventory = productSourceInventoryForScope(root, join(root, "packages/b"));
+
+    expect(inventory.excludedDirectoryFor("api/handler.ts")).toBeUndefined();
+    expect(inventory.unresolvedConfigurations.map((gap) => gap.reason)).toContainEqual(expect.stringContaining("scanned as ordinary source"));
+  });
+
+  it("leaves a referencing configuration its own files and references, and names the one that holds the pattern", () => {
+    const root = tree({
+      "tsconfig.json": { compilerOptions, files: ["src/x.ts"], references: [{ path: "./a" }, { path: "./b/build.json" }] },
+      "a/tsconfig.json": { compilerOptions: { types: [] }, include: [long] },
+      "b/build.json": { compilerOptions: { types: [], composite: true }, files: ["b.ts"] },
+      "b/b.ts": "export {};\n",
+      "vite.config.ts": vite("src"),
+    });
+
+    const inventory = productSourceInventory(root);
+
+    // The compiler spells an input by the root as given or as the disk resolves it.
+    expect(inventory.compilerInputs.map((path) => path.split(`${basename(root)}/`)[1]).sort()).toEqual(["b/b.ts", "src/x.ts"]);
+    const patterns = inventory.unresolvedConfigurations.filter((gap) => gap.reason.includes("was not applied"));
+    expect(patterns.map((gap) => gap.path)).toEqual(["a/tsconfig.json"]);
+    expect(patterns[0]!.reason).toContain("it is set in a/tsconfig.json");
+    expect(inventory.excludedDirectoryFor("src/x.ts")).toBeUndefined();
+  });
+
+  it("names the extended file that holds the pattern, and keeps what the extending configuration lists itself", () => {
+    const root = tree({
+      "tsconfig.json": { extends: "./base.json", compilerOptions, files: ["src/x.ts"] },
+      "base.json": { include: [long] },
+      "vite.config.ts": vite("src"),
+    });
+
+    const inventory = productSourceInventory(root);
+
+    expect(inventory.compilerInputs.some((path) => path.endsWith("/src/x.ts"))).toBe(true);
+    expect(inventory.unresolvedConfigurations).toContainEqual(expect.objectContaining({ path: "tsconfig.json", reason: expect.stringContaining("it is set in base.json") }));
+    expect(inventory.excludedDirectoryFor("src/x.ts")).toBeUndefined();
+  });
+
+  it("does the same for a configuration nested past the parser's limit", () => {
+    const root = tree({
+      "tsconfig.json": `{"include":["src"],"x":${"[".repeat(300)}${"]".repeat(300)}}`,
+      "vite.config.ts": vite("src"),
+    });
+
+    expect(productSourceInventory(root).excludedDirectoryFor("src/x.ts")).toBeUndefined();
   });
 });
