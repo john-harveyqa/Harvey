@@ -980,23 +980,24 @@ describe("test-deps run leaves main-only files out of pull request runs only (Gi
     [REGISTRY]: { reads: ["observe.txt"], repo: ["git diff"] },
   };
 
-  function listedRepo(): { root: string; manifest: string; ran: () => string[]; pr: Record<string, string>; main: Record<string, string>; run: (env: Record<string, string>, extra?: string[]) => ReturnType<typeof cli> } {
+  function listedRepo(extra: typeof ROWS = {}): { root: string; manifest: string; ran: () => string[]; pr: Record<string, string>; main: Record<string, string>; run: (env: Record<string, string>, extra?: string[]) => ReturnType<typeof cli> } {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-test-deps-main-only-")));
     created.push(root);
     symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
     const log = join(root, "ran.log");
+    const tests = [...ALL, ...Object.keys(extra)];
     mkdirSync(join(root, "src", "cli"), { recursive: true });
     writeFileSync(join(root, ".gitignore"), "node_modules\nmanifest.json\nran.log\nevent-*.json\n.harvey-verify/\n");
     writeFileSync(join(root, "package.json"), '{ "type": "module" }\n');
     for (const data of ["data.txt", "inventory.txt", "observe.txt", "notes.txt"]) writeFileSync(join(root, data), "one\n");
-    for (const test of ALL) writeFileSync(join(root, test), `import { appendFileSync } from "node:fs";\nimport { it } from "vitest";\nit("records itself", () => { appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(`${test}\n`)}); });\n`);
+    for (const test of tests) writeFileSync(join(root, test), `import { appendFileSync } from "node:fs";\nimport { it } from "vitest";\nit("records itself", () => { appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(`${test}\n`)}); });\n`);
     for (const args of [["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]]) {
       const result = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: root, encoding: "utf8" });
       if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr}`);
     }
     const commit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
-    const rows = Object.fromEntries(Object.entries(ROWS).map(([test, edges]) => [test, { ...emptyEdges(), imports: [test], ...edges, digest: "" }]));
-    const universe = new Set([".gitignore", "package.json", "data.txt", "inventory.txt", "observe.txt", "notes.txt", ...ALL]);
+    const rows = Object.fromEntries(Object.entries({ ...ROWS, ...extra }).map(([test, edges]) => [test, { ...emptyEdges(), imports: [test], ...edges, digest: "" }]));
+    const universe = new Set([".gitignore", "package.json", "data.txt", "inventory.txt", "observe.txt", "notes.txt", ...tests]);
     const manifest = join(root, "manifest.json");
     writeFileSync(manifest, manifestJson(buildManifest(rows, root, universe, "fixture", commit)));
     const event = (name: string, extra: Record<string, unknown>): string => {
@@ -1073,6 +1074,40 @@ describe("test-deps run leaves main-only files out of pull request runs only (Gi
     const changed = f.run(f.pr);
     expect(f.ran(), changed.stdout).toEqual([...UNLISTED, OBSERVE, REGISTRY].sort());
     expect(leftOut(changed.stdout)).toEqual([]);
+  });
+
+  // GitLab #3782: a file with a declared marker, through `run`: what vitest executed on each kind of run.
+  const DECLARED = "src/cli/args-positional-ratchet.test.ts";
+  const declaredRow = (repo: string[]): typeof ROWS => ({ [DECLARED]: { reads: ["inventory.txt"], repo } });
+
+  it("a pull request run leaves a declared file out until a recorded input of it changes", () => {
+    const f = listedRepo(declaredRow(["git status"]));
+    touch(f.root, "data.txt");
+    const unrelated = f.run(f.pr);
+    expect(unrelated.code, unrelated.stdout + unrelated.stderr).toBe(0);
+    expect(f.ran(), unrelated.stdout).toEqual(UNLISTED);
+    expect(unrelated.stdout).toContain(`test selection: left out on this pull request run: ${DECLARED} (declared inputs, GitLab #3782`);
+    touch(f.root, "inventory.txt");
+    const changed = f.run(f.pr);
+    expect(f.ran(), changed.stdout).toEqual([...UNLISTED, DECLARED, INVENTORY].sort());
+    expect(changed.stdout).not.toContain(`left out on this pull request run: ${DECLARED}`);
+  });
+
+  it("a pull request run keeps a declared file whose row carries a marker its declaration does not name", () => {
+    const f = listedRepo(declaredRow(["git log", "git status"]));
+    touch(f.root, "data.txt");
+    const result = f.run(f.pr);
+    expect(f.ran(), result.stdout).toEqual([...UNLISTED, DECLARED].sort());
+    expect(result.stdout).toContain(`test selection: declared file runs: ${DECLARED} (its row carries \`git log\`, which its declaration`);
+  });
+
+  it("a local selecting run is not a pull request run, so a declared file's marker still selects it", () => {
+    const f = listedRepo(declaredRow(["git status"]));
+    touch(f.root, "data.txt");
+    const result = f.run({}, ["--base", "HEAD"]);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(f.ran(), result.stdout).toContain(DECLARED);
+    expect(result.stdout).not.toContain("left out on this pull request run");
   });
 
   it("a push run of main runs every listed file, under the tracer that publishes the manifest", () => {

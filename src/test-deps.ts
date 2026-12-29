@@ -610,6 +610,8 @@ export interface ChangedPath {
 interface SelectionReason {
   path: string;
   why: string;
+  /** The `repo` or `opaque` marker behind a reason whose path is "*". */
+  marker?: string;
 }
 
 type Selection =
@@ -622,6 +624,10 @@ type Selection =
     removedTests: string[];
     /** GitLab #3782: main-only files that only a `repo` or `opaque` marker selected, so this pull request run leaves them out. */
     mainOnlyLeftOut: string[];
+    /** GitLab #3782: files whose only selecting reason was a marker declared as no input of theirs. */
+    declaredLeftOut: string[];
+    /** GitLab #3782: declared files that run all the same, with the markers their declaration does not name. */
+    undeclared: Array<{ test: string; markers: string[] }>;
     /** Why nothing runs, when `files` is empty: only a change with no paths of its own, or whose own paths are all on the reviewed affects-nothing list, selects nothing. */
     empty: string | null;
   };
@@ -651,6 +657,8 @@ const NEW_TEST = "a light-suite test with no manifest row: it runs";
  * path is a light-suite test file. `affectsNothing` defaults to the reviewed list and is overridable
  * only so the branch stays testable. `mainOnly` is given on a pull request run only (GitLab #3782): for
  * those files a `repo` or `opaque` marker alone selects nothing; every other edge selects as usual.
+ * `declared` is given on a pull request run only as well: for each file it names, the listed markers select nothing,
+ * and a row carrying any other marker keeps all of them.
  */
 export function selectTests(
   manifest: Manifest,
@@ -659,6 +667,7 @@ export function selectTests(
   affectsNothing?: readonly PathPolicy[],
   own?: ReadonlySet<string>,
   mainOnly?: ReadonlySet<string>,
+  declared?: ReadonlyMap<string, ReadonlySet<string>>,
 ): Selection {
   if (changed.length === 0) return { kind: "full", reason: "no changed paths against the base" };
   const isOwn = (path: string): boolean => !own || own.has(path);
@@ -671,6 +680,20 @@ export function selectTests(
   }
   const { files, covered, unmatchable } = dependents(manifest, changed, isSuiteTest);
   if (unmatchable) return { kind: "full", reason: `${unmatchable} holds an absent edge that cannot be matched against the added paths, so nothing shows which of them it looked for` };
+  const declaredLeftOut: string[] = [];
+  const undeclared: Array<{ test: string; markers: string[] }> = [];
+  for (const [test, reasons] of [...files]) {
+    const allowed = declared?.get(test);
+    if (!allowed) continue;
+    const extra = [...new Set(reasons.flatMap((r) => (r.marker !== undefined && !allowed.has(r.marker) ? [r.marker] : [])))].sort();
+    if (extra.length > 0) { undeclared.push({ test, markers: extra }); continue; }
+    const recorded = reasons.filter((r) => r.marker === undefined);
+    if (recorded.length === reasons.length) continue;
+    if (recorded.length > 0) files.set(test, recorded);
+    else { files.delete(test); declaredLeftOut.push(test); }
+  }
+  declaredLeftOut.sort();
+  undeclared.sort((a, b) => a.test.localeCompare(b.test));
   const markerOnly = [...files].filter(([test, reasons]) => mainOnly?.has(test) && reasons.every((r) => r.path === "*")).map(([test]) => test).sort();
   for (const test of markerOnly) files.delete(test);
   const uncoveredAllowed: Array<{ path: string; reason: string }> = [];
@@ -709,7 +732,7 @@ export function selectTests(
   }
   const notOwnTests = own ? [...files].filter(([, reasons]) => reasons.every((r) => r.path !== "*" && !own.has(r.path))).map(([test]) => test).sort() : [];
   const total = Object.keys(manifest.tests).filter(isSuiteTest).length + [...files.keys()].filter((test) => !manifest.tests[test]).length;
-  return { kind: "selected", total, files, uncoveredAllowed, notOwn: { tests: notOwnTests, uncovered: uncoveredNotOwn, alwaysFull: alwaysFullNotOwn }, removedTests, mainOnlyLeftOut: markerOnly, empty };
+  return { kind: "selected", total, files, uncoveredAllowed, notOwn: { tests: notOwnTests, uncovered: uncoveredNotOwn, alwaysFull: alwaysFullNotOwn }, removedTests, mainOnlyLeftOut: markerOnly, declaredLeftOut, undeclared, empty };
 }
 
 const LOADED_CODE = /\.[cm]?[jt]sx?$/;
@@ -785,9 +808,9 @@ function dependents(manifest: Manifest, changed: readonly ChangedPath[], collect
   const covered = new Set<string>();
   /** A test whose row holds such an edge; the edge's own text stays out of the log. */
   let unmatchable: string | null = null;
-  const add = (test: string, path: string, why: string): void => {
+  const add = (test: string, path: string, why: string, marker?: string): void => {
     const reasons = files.get(test) ?? [];
-    reasons.push({ path, why });
+    reasons.push({ path, why, marker });
     files.set(test, reasons);
   };
   for (const [test, row] of Object.entries(manifest.tests)) {
@@ -822,8 +845,8 @@ function dependents(manifest: Manifest, changed: readonly ChangedPath[], collect
         if (meets) add(test, change.path, `added where the test looked for ${edge}`);
       }
     }
-    for (const marker of row.repo) add(test, "*", `runs \`${marker}\` in the repo (every change)`);
-    for (const marker of row.opaque) add(test, "*", `spawns ${marker}, an untraced reader (every change)`);
+    for (const marker of row.repo) add(test, "*", `runs \`${marker}\` in the repo (every change)`, marker);
+    for (const marker of row.opaque) add(test, "*", `spawns ${marker}, an untraced reader (every change)`, marker);
   }
   return { files, covered, unmatchable };
 }
@@ -1038,6 +1061,8 @@ export function formatSelection(selection: Selection, base: string, changedCount
     lines.push(`  ${test} <- ${shown.join("; ")}`);
   }
   for (const test of selection.mainOnlyLeftOut) lines.push(`${LEFT_OUT} ${test} (main-only list, GitLab #3782: only a repo or untraced-reader marker selects it here; it runs on main after the merge)`);
+  for (const test of selection.declaredLeftOut) lines.push(`${LEFT_OUT} ${test} (declared inputs, GitLab #3782: only a marker reviewed as no input of this file selects it here, and no recorded input of it changed)`);
+  for (const { test, markers } of selection.undeclared) lines.push(`test selection: declared file runs: ${test} (its row carries ${markers.map((m) => `\`${m}\``).join(", ")}, which its declaration in src/test-selection-policy.ts does not name)`);
   for (const { path, reason } of selection.uncoveredAllowed) lines.push(`  (no test depends on ${path}: ${reason})`);
   if (selection.removedTests.length > 0) lines.push(`test selection: ${selection.removedTests.length} light-suite test file(s) this diff removes do not run: ${selection.removedTests.join(", ")}`);
   if (selection.empty) lines.push(`test selection: nothing selected: ${selection.empty}`);
