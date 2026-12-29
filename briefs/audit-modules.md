@@ -309,7 +309,12 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
 - **Scope:** the pipeline only, and GitHub Actions only. Dependency checks (known vulnerabilities, licences,
   packages installed from outside the registry) stay under M1. A repository with no workflow file is recorded as
   not assessed with that reason, never as an examined module with zero units. Pipeline definitions of other systems
-  are not read.
+  are not read. The count of workflow files read is the number the token-permission check opened; local action
+  definitions (`action.yml`) are not in it. A workflow path directly inside `.github/workflows` (or that folder itself)
+  that the scan found and did not read, because of its name, its permissions, a link or special file, or the
+  per-directory bound, is named in `M11-WORKFLOW-UNREAD-00`, and M11 reads partial. YAML in a subfolder of
+  `.github/workflows` is not counted and is named in the method note `M11-WORKFLOW-NESTED-00`. Each of these two rows
+  names at most ten paths and counts the rest, and neither is a finding.
 - **Tiers:** the source tier is the one that exists. The connected tier is a read-only check of the repository's
   GitHub settings (default permissions of the workflow token, approval of workflow runs from outside contributors, branch
   protection); it is not built, so a connected run records it as its own not-assessed row and a source-only run

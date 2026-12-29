@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { HOST_ANSWER_TIMEOUT_SECONDS, killedRead } from "./rate-limit-retry.js";
 import type { GhApi } from "./review-threads-github.js";
 
 export type Rest = (method: "GET" | "POST", endpoint: string, body?: Record<string, unknown>) => unknown;
@@ -35,13 +36,20 @@ const THREAD_ID = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#([1-9]\d*):([1-9]\d*)$/;
 // `--hostname github.com` is fixed so a GH_HOST in the environment does not send the call elsewhere. An
 // endpoint is built only from a validated owner/name and integers; a body travels in a JSON `--input`
 // file, never in argv.
-export function ghRest(bin = "gh"): Rest {
-  const run = (args: string[]): unknown => {
-    const out = execFileSync(bin, ["api", "--hostname", "github.com", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+// Only a GET has a deadline: a write killed there may have landed.
+export function ghRest(bin = "gh", timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS): Rest {
+  const run = (args: string[], read?: string): unknown => {
+    const deadline = read === undefined ? {} : { timeout: timeoutSeconds * 1000, killSignal: "SIGKILL" as const };
+    let out: string;
+    try {
+      out = execFileSync(bin, ["api", "--hostname", "github.com", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadline });
+    } catch (e) {
+      throw killedRead(e, `gh api ${read}`, timeoutSeconds);
+    }
     return out.trim() === "" ? undefined : JSON.parse(out);
   };
   return (method, endpoint, body) => {
-    if (body === undefined) return run(["--method", method, endpoint]);
+    if (body === undefined) return run(["--method", method, endpoint], method === "GET" ? endpoint : undefined);
     const dir = mkdtempSync(join(tmpdir(), "review-threads-rest-"));
     try {
       const file = join(dir, "body.json");

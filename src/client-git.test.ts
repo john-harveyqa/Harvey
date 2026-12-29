@@ -2083,6 +2083,20 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
   const INDEX = /client-git: a multi-pack index in the audited folder's object store names a pack by a path instead of a file name/;
   /** `path` with `tail` as raw bytes: a name that is not UTF-8. */
   const withBytes = (path: string, ...tail: number[]): Buffer => Buffer.concat([Buffer.from(path), Buffer.from(tail)]);
+  /** Why the rows that build a name of raw bytes are skipped here, or false where this file system takes such a name. */
+  const NO_BYTE_NAMES: string | false = (() => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-byte-name-"));
+    try {
+      symlinkSync(".", withBytes(`${dir}/`, 0xff));
+      return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EILSEQ") throw error;
+      return "this file system refuses a name that is not UTF-8 (symlink gives EILSEQ), so the row is not built here";
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  })();
+  const NO_PROC = process.platform !== "linux" && "the link leads through /proc/self/cwd, which only Linux has";
   /** `index` (a multi-pack index) with its list of pack names replaced by the one name, and git's trailing checksum recomputed. */
   const renamedPacks = (index: Buffer, name: string): Buffer => {
     const chunks = index[6]!;
@@ -2153,7 +2167,7 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     return dir;
   };
   /** Each delivery that makes git resolve the outer repository, and the refusal it gets. */
-  const DELIVERIES: Record<string, { refusal: RegExp; build: (root: string, outer: string) => string }> = {
+  const DELIVERIES: Record<string, { refusal: RegExp; build: (root: string, outer: string) => string; skipped?: string | false }> = {
     "a folder inside the other repository": { refusal: ENCLOSING, build: (_root, outer) => join(outer, "delivered") },
     "a .git file pointing at it": { refusal: REDIRECTED, build: (root, outer) => { const dir = plainFolder(root, "gitfile"); writeFileSync(join(dir, ".git"), `gitdir: ${join(outer, ".git")}\n`); return dir; } },
     "a .git link to its git directory": { refusal: REDIRECTED, build: (root, outer) => { const dir = plainFolder(root, "gitlink"); symlinkSync(join(outer, ".git"), join(dir, ".git")); return dir; } },
@@ -2170,7 +2184,7 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     "alternates in double quotes": { refusal: STORE, build: (root, outer) => withAlternates(root, "alt-quoted", () => `"${join(outer, ".git", "objects")}"\n`) },
     "alternates quoted with an octal escape": { refusal: STORE, build: (root, outer) => withAlternates(root, "alt-octal", () => `"${join(outer, ".git").replace("outer", "o\\165ter")}/objects"\n`) },
     "alternates with a NUL after the path": { refusal: STORE, build: (root, outer) => withAlternates(root, "alt-nul", () => `${join(outer, ".git", "objects")}\0tail\n`) },
-    "alternates through a link whose name is not UTF-8": { refusal: STORE, build: (root, outer) => withAlternates(root, "alt-bytes", (dir) => {
+    "alternates through a link whose name is not UTF-8": { refusal: STORE, skipped: NO_BYTE_NAMES, build: (root, outer) => withAlternates(root, "alt-bytes", (dir) => {
       const link = Buffer.concat([Buffer.from(join(dir, ".git", "st")), Buffer.from([0xff])]);
       symlinkSync(join(outer, ".git", "objects"), link);
       return Buffer.concat([link, Buffer.from("\n")]);
@@ -2232,7 +2246,8 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     "a folder inside a bare repository's directory": { refusal: ENCLOSING, build: (root, outer) => { setup(root, "clone", "-q", "--bare", outer, join(root, "bare.git")); return plainFolder(join(root, "bare.git"), "delivered"); } },
   };
 
-  it.each(Object.entries(DELIVERIES))("%s: no history command runs, and each history reader says it did not read, with the reason", (_name, { refusal, build }) => {
+  it.for(Object.entries(DELIVERIES))("%s: no history command runs, and each history reader says it did not read, with the reason", ([, { refusal, build, skipped }], context) => {
+    context.skip(Boolean(skipped), skipped || undefined);
     const { root, outer } = outerRepository();
     const target = build(root, outer);
     for (const args of [LOG, ["rev-list", "--count", "HEAD"], ["rev-parse", "HEAD"], ["log", "--since=90 days ago", "--name-only", "--pretty=format:"]]) expect(() => runClientGit(target, args), args.join(" ")).toThrow(refusal);
@@ -2260,7 +2275,7 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
   });
 
   // 390-S2-1: a name that is not UTF-8 decodes to replacement characters, so a check on decoded names judges another file.
-  // APFS takes no such name, so the rows run where the file system does.
+  // APFS takes no such name, so the rows run where the file system does (NO_BYTE_NAMES).
   const BYTE_DELIVERIES: Record<string, (root: string, outer: string) => string> = {
     "outside pack files linked under names that are not UTF-8, beside files with the replacement character": (root, outer) => {
       const dir = packedCopy(root, outer, "bytes-files");
@@ -2293,7 +2308,8 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
       return dir;
     },
   };
-  it.skipIf(process.platform === "darwin").each(Object.entries(BYTE_DELIVERIES))("%s: refused, though plain git reads the other repository", (_name, build) => {
+  it.for(Object.entries(BYTE_DELIVERIES))("%s: refused, though plain git reads the other repository", ([, build], context) => {
+    context.skip(Boolean(NO_BYTE_NAMES), NO_BYTE_NAMES || undefined);
     const { root, outer } = outerRepository();
     const target = build(root, outer);
     expect(setup(target, ...LOG)).toContain("theirs: generated");
@@ -2305,7 +2321,8 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
   // 390-S3-1: `/proc/self/cwd` is the audited folder for git and the folder Harvey was started from for Harvey, so the
   // link leads nowhere here and into the other repository there.
   const PROC_LINKS: Record<string, readonly string[]> = { "the pack folder": ["objects/pack"], "the pack folder and the refs": ["objects/pack", "refs", "packed-refs"] };
-  it.skipIf(process.platform !== "linux").each(Object.entries(PROC_LINKS))("%s linked through git's own working directory: refused, though plain git reads the other repository", (_name, links) => {
+  it.for(Object.entries(PROC_LINKS))("%s linked through git's own working directory: refused, though plain git reads the other repository", ([, links], context) => {
+    context.skip(Boolean(NO_PROC), NO_PROC || undefined);
     const { root, outer } = outerRepository();
     const target = packedCopy(root, outer, "proc-links");
     setup(outer, "pack-refs", "--all");
@@ -2371,7 +2388,8 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     withEnv({ PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` }, read);
   };
   const DECOY_ROWS = Object.entries(STARTS).flatMap(([start, where]) => Object.entries({ ...PROC_LINKS, "the pack folder, through a link in the working tree,": ["objects/pack"] }).map(([name, links]) => [name, start, where, links] as const));
-  it.skipIf(process.platform !== "linux").each(DECOY_ROWS)("%s linked through /proc/self/cwd to a decoy, Harvey started from %s: refused, though plain git reads the other repository", (name, _start, { start, above }, links) => {
+  it.for(DECOY_ROWS)("%s linked through /proc/self/cwd to a decoy, Harvey started from %s: refused, though plain git reads the other repository", ([name, , { start, above }, links], context) => {
+    context.skip(Boolean(NO_PROC), NO_PROC || undefined);
     const { target, from } = decoyTarget(start, above);
     for (const link of links) {
       const via = `/proc/self/cwd/${above}decoy/${link}`;
@@ -2399,7 +2417,8 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     },
   };
   const STORE_ROWS = Object.entries(STARTS).flatMap(([start, where]) => Object.entries(STORE_LINES).map(([name, line]) => [name, start, where, line] as const));
-  it.skipIf(process.platform !== "linux").each(STORE_ROWS)("alternates, %s to a decoy, Harvey started from %s, with a git that prints the store unresolved: refused", (_name, _start, { start, above }, { build, printed }) => {
+  it.for(STORE_ROWS)("alternates, %s to a decoy, Harvey started from %s, with a git that prints the store unresolved: refused", ([, , { start, above }, { build, printed }], context) => {
+    context.skip(Boolean(NO_PROC), NO_PROC || undefined);
     const { root, target, from } = decoyTarget(start, above);
     const via = `/proc/self/cwd/${above}decoy`;
     writeFileSync(join(target, ".git", "objects", "info", "alternates"), `${build(target, via)}\n`);
@@ -2418,18 +2437,36 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     olderGit(root, [join(target, "hop"), join(target, "second")], () => expect(runClientGit(target, LOG).trim().split("\n")).toHaveLength(2));
   });
 
-  // 390-S5-2: the work of resolving links is counted over the whole check. Each of these links leads through one chain of
-  // 38 links padded to the longest link text: 62,000 steps a link, so 30 of them pass the 1,000,000 a check may take.
-  it("stops at its count of path steps when many links share one padded chain", () => {
+  // 390-S5-2: the work of resolving links is counted over the whole check. Each of `links` links leads through one chain of
+  // `chain` links padded with `pairs` `a/..` pairs: about 2 * pairs * chain steps a link (12,000 and 62,000), so all of them
+  // pass the 1,000,000 a check may take. The first shape fits macOS; the second needs a link text of 4,078 bytes.
+  const NO_LONG_LINKS: string | false = (() => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-long-link-"));
+    try {
+      symlinkSync(`${"a/../".repeat(815)}end`, join(dir, "long"));
+      return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENAMETOOLONG") throw error;
+      return "this system refuses the long link text (on macOS a link text of 1,024 bytes gives ENAMETOOLONG, and stat through 33 links gives ELOOP)";
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  })();
+  const PADDED_CHAINS: Record<string, { pairs: number; chain: number; links: number; skipped?: string | false }> = {
+    "sized for macOS": { pairs: 200, chain: 30, links: 100 },
+    "with the longest link text": { pairs: 815, chain: 38, links: 30, skipped: NO_LONG_LINKS },
+  };
+  it.for(Object.entries(PADDED_CHAINS))("stops at its count of path steps when many links share one padded chain %s", ([, { pairs, chain: length, links, skipped }], context) => {
+    context.skip(Boolean(skipped), skipped || undefined);
     const { root, outer } = outerRepository();
     const target = packedCopy(root, outer, "padded");
     const chain = join(target, "chain");
     mkdirSync(join(chain, "a"), { recursive: true });
     writeFileSync(join(chain, "end"), "");
-    for (let link = 0; link < 38; link += 1) symlinkSync(`${"a/../".repeat(815)}${link === 37 ? "end" : `l${link + 1}`}`, join(chain, `l${link}`));
+    for (let link = 0; link < length; link += 1) symlinkSync(`${"a/../".repeat(pairs)}${link === length - 1 ? "end" : `l${link + 1}`}`, join(chain, `l${link}`));
     symlinkSync("../../chain/l0", join(target, ".git", "info", "k0"));
     expect(runClientGit(target, LOG).trim().split("\n"), "one such link is read").toHaveLength(2);
-    for (let link = 1; link < 30; link += 1) symlinkSync("../../chain/l0", join(target, ".git", "info", `k${link}`));
+    for (let link = 1; link < links; link += 1) symlinkSync("../../chain/l0", join(target, ".git", "info", `k${link}`));
     expect(() => runClientGit(target, LOG)).toThrow(NOT_TO_ITS_END);
   });
 
@@ -2440,7 +2477,8 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
     expect(runClientGit(target, LOG).trim().split("\n")).toHaveLength(2);
   });
 
-  it.skipIf(process.platform === "darwin")("reads a repository whose own names are not UTF-8, and does not clone one through a decoded path", () => {
+  it("reads a repository whose own names are not UTF-8, and does not clone one through a decoded path", (context) => {
+    context.skip(Boolean(NO_BYTE_NAMES), NO_BYTE_NAMES || undefined);
     const { root, outer } = outerRepository();
     const dir = packedCopy(root, outer, "own-bytes");
     writeFileSync(withBytes(join(dir, ".git", "refs", "heads", "b"), 0xff), readFileSync(join(dir, ".git", "refs", "heads", readNamesSafe(join(dir, ".git", "refs", "heads"))[0]!)));

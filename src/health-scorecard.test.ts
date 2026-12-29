@@ -64,6 +64,20 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
       expect(row.count).toBeUndefined();
     });
 
+    // GitLab #3520: the pass's rows about workflow files it did not read are stated on the row and never counted.
+    it("states a workflow it did not read on the row, and counts it as no finding", () => {
+      const unread = { ...pipelineFinding, id: "M11-WORKFLOW-UNREAD-00", title: "1 workflow path under .github/workflows found and NOT read", severity: "Info", confidence: "N/A", coverageClass: "core-not-run", location: ".github/workflows", impact: "Not assessed.", fix: "Rename it." } as Finding;
+      const row = m11({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [pipelineFinding, unread] } });
+      expect(row).toMatchObject({ count: 1, measure: "1 finding(s) across 4 GitHub Actions workflow file(s) read", notAssessedRows: 1 });
+      expect(row.evidence?.totalFindings).toBe(1);
+      expect(row.reason).toContain(unread.title);
+      expect(row.needs).toContain("Rename it.");
+      const none = m11({ pipeline: { workflowFiles: 0, semgrepGap: null, findings: [unread] } });
+      expect(none).toMatchObject({ status: "not-assessed", notAssessedRows: 1 });
+      expect(none.reason).toContain(PIPELINE_NO_WORKFLOWS);
+      expect(none.reason).toContain(unread.title);
+    });
+
     it("states a scan with no workflow receipt as not assessed", () => {
       expect(m11({})).toMatchObject({ status: "not-assessed", reason: expect.stringContaining("no receipt of the workflow files") });
     });

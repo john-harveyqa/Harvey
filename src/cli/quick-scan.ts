@@ -402,18 +402,30 @@ const m1CoverageRows = (rawFindings: readonly Finding[]): Finding[] =>
 
 const SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", "Perf", "Info", "Watch"] as const;
 
+// GitLab #3887: a continuation line at column 0 reads as a new row, so each line of a field takes its row's indentation.
 function wrap(text: string, indent: string): string[] {
-  const words = text.split(" ");
+  const paragraphs = text.split("\n");
   const lines: string[] = [];
-  let line = "";
-  for (const w of words) {
-    if (line && `${line} ${w}`.length > 78) {
-      lines.push(indent + line);
-      line = w;
-    } else line = line ? `${line} ${w}` : w;
+  for (const paragraph of paragraphs) {
+    const body = paragraph.trimStart();
+    const margin = indent + paragraph.slice(0, paragraph.length - body.length);
+    let line = "";
+    for (const w of body.split(" ")) {
+      if (line && `${line} ${w}`.length > 78) {
+        lines.push(margin + line);
+        line = w;
+      } else line = line ? `${line} ${w}` : w;
+    }
+    if (line) lines.push(margin + line);
+    else if (paragraphs.length > 1) lines.push("");
   }
-  if (line) lines.push(indent + line);
   return lines;
+}
+
+// The same for a field printed unwrapped after its label: `prefix` starts with the row's indentation.
+function hang(prefix: string, text: string): string {
+  const margin = prefix.slice(0, prefix.length - prefix.trimStart().length);
+  return prefix + text.replace(/\n(?=.)/g, `\n${margin}`);
 }
 
 // #1305: the per-dimension scorecard, rendered as the headline. This section is the operator's
@@ -504,7 +516,15 @@ export function renderDependencyRollups(rollups: readonly DependencyAdvisoryRoll
   return lines;
 }
 
-export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] = []): string[] {
+// GitLab #3914: the M11 rows that list workflow paths the scan did not read. Their `evidence` holds the names, already
+// masked, encoded and capped by the detector (checkUnreadWorkflows); the scorecard dimension carries only the counts.
+const workflowPathLines = (findings: readonly Finding[]): string[] =>
+  findings.filter((f) => f.id.startsWith("M11-WORKFLOW-")).flatMap((f) => wrap(
+    `${f.id}: ${f.evidence}${/; and \d+ more\.(?: |$)/.test(f.evidence) ? " The list stops there to keep this report short; the rest are counted, not named here." : ""}`,
+    "         ",
+  ));
+
+export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] = [], findings: readonly Finding[] = []): string[] {
   const lines: string[] = [];
   lines.push(s.grade && s.score !== undefined
     ? `  Harvey Quick Scan — Codebase Health ${s.grade}${s.partialModules.length ? ` (partial: ${s.partialModules.join(", ")})` : ""}  (${s.score}/100)`
@@ -531,7 +551,8 @@ export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] 
     if (d.measure) lines.push(`         ${d.measure}`);
     if (d.bandDerivation) lines.push(...wrap(`How this band was set: ${d.bandDerivation}`, "         "));
     if (d.reason) lines.push(...wrap(`Why: ${d.reason}`, "         "));
-    if (d.needs) lines.push(`         Answered by: ${d.needs}`);
+    if (d.module === "M11") lines.push(...workflowPathLines(findings));
+    if (d.needs) lines.push(hang("         Answered by: ", d.needs));
     if (d.notAssessedRows) lines.push(`         (${d.notAssessedRows} coverage row(s) inside this dimension state what it could not read — see --json)`);
     for (const note of d.coverageNotes ?? []) lines.push(...wrap(note, "         "));
     lines.push(...wrap(d.scope, "         "));
@@ -544,10 +565,10 @@ export function renderScorecard(s: HealthScorecard, dataSent: readonly string[] 
   return lines;
 }
 
-export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap?: string, loopRow?: Finding): string {
+export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap?: string, loopRow?: Finding, findings: readonly Finding[] = []): string {
   const lines: string[] = [];
   lines.push("");
-  if (scorecard) lines.push(...renderScorecard(scorecard, r.dataSent));
+  if (scorecard) lines.push(...renderScorecard(scorecard, r.dataSent, findings));
   // Two-part headline (#227): the grade never appears without its scope, and the risk
   // disclosure sits directly under it — a hygiene grade read as a security verdict is the
   // failure mode this tier exists to avoid. Under #1305 this is M1's own dimension rather than the
@@ -555,7 +576,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
   lines.push(m1AssessmentGap
     ? "  ── M1 security & multi-tenant isolation — NOT ASSESSED ─────────────"
     : `  ── M1 security & multi-tenant isolation — Hygiene Grade ${r.grade}  (${r.score}/100) ─────────────`);
-  lines.push(`  Scope: ${m1AssessmentGap ?? r.gradeScope}`);
+  lines.push(hang("  Scope: ", m1AssessmentGap ?? r.gradeScope));
   if (r.m1SourcePopulation && !m1AssessmentGap) lines.push(...wrap(mechanicalInputAvailability(r.m1SourcePopulation), "  "));
   lines.push("");
   lines.push(...wrap(r.riskDisclosure, "  "));
@@ -573,7 +594,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
   }
 
   if (m1AssessmentGap) {
-    lines.push(`  M1 hygiene was not assessed: ${m1AssessmentGap}`);
+    lines.push(hang("  M1 hygiene was not assessed: ", m1AssessmentGap));
   }
   if (loopRow) {
     lines.push("");
@@ -598,7 +619,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
     for (const f of r.findings) {
       lines.push(`    [${f.severity}] ${f.title}`);
       lines.push(`      ${f.location}`);
-      lines.push(`      Why it matters: ${f.risk}`);
+      lines.push(hang("      Why it matters: ", f.risk));
       lines.push("");
     }
   }
@@ -611,7 +632,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
     for (const f of r.indicators) {
       lines.push(`    [${f.severity}?] ${f.title}`);
       lines.push(`      ${f.location}`);
-      lines.push(`      Why it matters if real: ${f.risk}`);
+      lines.push(hang("      Why it matters if real: ", f.risk));
       lines.push("");
     }
   }
@@ -711,7 +732,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
     lines.push("  ── Sample fix (one finding, fully revealed) ─────────────");
     lines.push(`  [${r.sample.severity}] ${r.sample.title}`);
     lines.push(`    ${r.sample.location}`);
-    lines.push(`    Fix: ${r.sample.fix}`);
+    lines.push(hang("    Fix: ", r.sample.fix!));
     lines.push("  This is what the unlock delivers — for every finding above.");
     lines.push("");
   }
@@ -733,7 +754,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
 
 // The four output files. GitLab !481 481-R1-1: a run whose mechanical scan did not run for a directory-link loop also puts
 // the M1-LOOP-00 row, which names every looping link, in the free report itself, because its reasons point the reader there.
-function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanReport, scorecard: HealthScorecard, m1SourcePopulation: MechanicalSourcePopulation, m1AssessmentGap: string | undefined, m11WorkflowPopulation?: PipelineWorkflowPopulation): void {
+export function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanReport, scorecard: HealthScorecard, m1SourcePopulation: MechanicalSourcePopulation, m1AssessmentGap: string | undefined, m11WorkflowPopulation?: PipelineWorkflowPopulation): void {
   const loopRow = rawFindings.find((finding) => finding.id === "M1-LOOP-00");
   const findingsOut = arg("--findings-out");
   if (findingsOut) writeFileSync(findingsOut, `${JSON.stringify(rawFindings, null, 2)}\n`);
@@ -757,7 +778,7 @@ function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanRepo
   const body = process.argv.includes("--json")
     // GitLab #3499: the M11 probe reads the workflow-file count from this receipt; absent when the scan did not run.
     ? JSON.stringify({ ...report, scorecard, ...(m11WorkflowPopulation ? { m11WorkflowPopulation } : {}), ...(loopRow ? { mechanicalScanNotRun: loopRow } : {}) }, null, 2)
-    : render(report, scorecard, m1AssessmentGap, loopRow);
+    : render(report, scorecard, m1AssessmentGap, loopRow, rawFindings);
   if (out) writeFileSync(out, body);
   else console.log(body);
 }

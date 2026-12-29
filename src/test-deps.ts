@@ -19,8 +19,9 @@
 // has no static recomputation.
 //
 // Fail-safe is the rule, not the exception: the selector returns the FULL suite whenever the
-// manifest is missing, damaged, stale in a way the diff does not explain, or traced at a commit HEAD
-// does not descend from, a path of the change's own is covered by no measured edge and no reviewed
+// manifest is missing, damaged, stale in a way the diff does not explain, or traced at a commit that is
+// neither an ancestor of HEAD nor on main's first-parent history (GitLab #3824: `select` in
+// src/cli/test-deps.ts), a path of the change's own is covered by no measured edge and no reviewed
 // policy, the change itself edits the toolchain or CI (src/test-selection-policy.ts), the pipeline is
 // on the default branch or a schedule, or there is no base to diff against.
 //
@@ -658,7 +659,8 @@ const NEW_TEST = "a light-suite test with no manifest row: it runs";
  * only so the branch stays testable. `mainOnly` is given on a pull request run only (GitLab #3782): for
  * those files a `repo` or `opaque` marker alone selects nothing; every other edge selects as usual.
  * `declared` is given on a pull request run only as well: for each file it names, the listed markers select nothing,
- * and a row carrying any other marker keeps all of them.
+ * and a row carrying any other marker keeps all of them. `suiteUntouched` names ALWAYS_FULL paths whose edit was read and
+ * changes nothing of the toolchain (packageJsonSuiteChange, GitLab #3824): each is judged by its edges like any other path.
  */
 export function selectTests(
   manifest: Manifest,
@@ -668,13 +670,14 @@ export function selectTests(
   own?: ReadonlySet<string>,
   mainOnly?: ReadonlySet<string>,
   declared?: ReadonlyMap<string, ReadonlySet<string>>,
+  suiteUntouched?: ReadonlySet<string>,
 ): Selection {
   if (changed.length === 0) return { kind: "full", reason: "no changed paths against the base" };
   const isOwn = (path: string): boolean => !own || own.has(path);
   const alwaysFullNotOwn: Array<{ path: string; reason: string }> = [];
   for (const change of changed) {
     const reason = alwaysFullReason(change.path);
-    if (!reason) continue;
+    if (!reason || suiteUntouched?.has(change.path)) continue;
     if (isOwn(change.path)) return { kind: "full", reason: `${change.path} changed (${reason})` };
     alwaysFullNotOwn.push({ path: change.path, reason });
   }
@@ -974,14 +977,19 @@ export interface GithubRunRecord {
  * GitLab #2722: which artifact a selecting run downloads. Every workflow run can upload an artifact of
  * any name, a pull request's run included (with the pull request's own copy of the workflow), and a fork's
  * pull request may come from a branch the fork calls main. So only an unexpired artifact of that name whose
- * run is this repository's own, on the default branch, is a candidate, newest first; whether it may be
+ * run is this repository's own, on the default branch, is a candidate, newest run first; whether it may be
  * trusted is then trustedGithubPublication's question.
+ *
+ * GitLab #3888: runs of main overlap, so upload time does not follow commit order, and the run id decides.
+ * MEASURED 2026-12-28: run id order matched main's first-parent history over all 427 runs of the workflow
+ * on main. GitHub documents no such order; a run id out of push order would pick the older manifest.
  */
 export function githubManifestCandidate(artifacts: readonly GithubArtifactRecord[], name: string, repositoryId: number, defaultBranch: string): GithubArtifactRecord | null {
   const candidates = artifacts.filter((artifact) => artifact.name === name && artifact.expired !== true && typeof artifact.id === "number" && typeof artifact.archive_download_url === "string"
     && artifact.workflow_run?.repository_id === repositoryId && artifact.workflow_run.head_repository_id === repositoryId
     && artifact.workflow_run.head_branch === defaultBranch && typeof artifact.workflow_run.id === "number");
-  candidates.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")) || (b.id as number) - (a.id as number));
+  candidates.sort((a, b) => (b.workflow_run!.id as number) - (a.workflow_run!.id as number)
+    || String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")) || (b.id as number) - (a.id as number));
   return candidates[0] ?? null;
 }
 
@@ -1045,7 +1053,7 @@ export function parseNameStatus(text: string): ChangedPath[] {
     const tab = line.indexOf("\t");
     if (tab < 0) continue;
     const letter = line.slice(0, tab).trim()[0];
-    const path = line.slice(tab + 1).trim();
+    const path = line.slice(tab + 1); // not trimmed: `package.json ` is another file, and would be judged as package.json
     out.push({ path, status: letter === "A" ? "A" : letter === "D" ? "D" : "M" });
   }
   return out;

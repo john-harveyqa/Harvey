@@ -16,7 +16,7 @@
 // Every failure but one stops the run: the only read that becomes "does not exist" is GitLab's exact
 // not-found for an issue, never the text 404 somewhere in an error (GitLab #2602).
 import { parseBody, type ClosingRef, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
-import { isRateLimited, retryOnRateLimit, retryOnRateLimitAsync, transientStatus, type RateLimitBudget, type RateLimitHooks, type GlabResult } from "./rate-limit-retry.js";
+import { isRateLimited, retryOnRateLimit, retryOnRateLimitAsync, transientStatus, transportFailure, type RateLimitBudget, type RateLimitHooks, type GlabResult } from "./rate-limit-retry.js";
 
 export type { GlabResult };
 
@@ -55,8 +55,9 @@ export const gateRetryBudget = (): RateLimitBudget => ({ totalSeconds: RETRY_BUD
 
 function refuseRateLimited(path: string, r: GlabResult): GlabResult {
   // glab's status line reads `glab: <message> (HTTP 429)` for a JSON body with a message and `glab: HTTP 429` otherwise.
-  // A transient 502, 503 or 504 is thrown too, so the retry sees it (GitLab #3658); any other status returns as before.
-  if (r.status !== 0 && (r.stderr.split("\n").some((line) => line.startsWith("glab: ") && isRateLimited(line)) || transientStatus(r.stderr) !== undefined)) throw new Error(describeFailure(path, r));
+  // A transient 502, 503 or 504 (GitLab #3658) and a transport failure (GitLab #3725) are thrown too, so the retry
+  // sees them; any other status returns as before.
+  if (r.status !== 0 && (r.stderr.split("\n").some((line) => line.startsWith("glab: ") && isRateLimited(line)) || transientStatus(r.stderr) !== undefined || transportFailure(r.stderr) !== undefined)) throw new Error(describeFailure(path, r));
   return r;
 }
 
@@ -66,8 +67,8 @@ const unread = (e: unknown): never => {
 };
 
 /**
- * `api`, waiting and reading again while GitLab answers HTTP 429 (GitLab #3441). A limit that does not clear
- * throws GitLabReadError, so a rate-limited read is never an answer the gate scores.
+ * `api`, waiting and reading again while GitLab answers HTTP 429 (GitLab #3441), a transient 5xx or nothing at all.
+ * A failure that does not clear throws GitLabReadError, so it is never an answer the gate scores.
  */
 export function retryingGlabApi(api: GlabApi, hooks: RateLimitHooks): GlabApi {
   return (path) => {

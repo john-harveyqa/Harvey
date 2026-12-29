@@ -2,6 +2,8 @@
 // writes, pushes, or opens a PR. Tested like findings.ts — these are the
 // enforcement mirror of docs/design/fix-implementation.md §3.
 
+import { isGitBranchName } from "../client-git.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 import type { BlastRadius } from "./plan.js";
 
 export interface RailCheck {
@@ -63,7 +65,9 @@ export function checkPath(path: string, allowlist: string[]): RailCheck {
 }
 
 export function checkPushRef(ref: string): RailCheck {
-  return FIX_REF.test(ref) ? { ok: true } : { ok: false, violation: `refusing push to non-fix ref: ${ref}` };
+  if (!FIX_REF.test(ref)) return { ok: false, violation: `refusing push to non-fix ref: ${redactTerminalLine(ref)}` };
+  if (!isGitBranchName(ref)) return { ok: false, violation: `refusing push to a branch name git would not accept or that names a second ref: ${redactTerminalLine(ref)}` };
+  return { ok: true };
 }
 
 export function isProtectedBranch(branch: string, extraProtected: string[] = []): boolean {

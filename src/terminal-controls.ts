@@ -543,6 +543,14 @@ export function redactTerminalText(raw: string, redactor: TerminalRedactor, site
 }
 
 /**
+ * A finding id, or other short text built from a client's names, as a line of the operator's terminal prints it: read as
+ * any client text, then kept on that line. The reader keeps line breaks and tabs, and leaves the 8-bit controls.
+ */
+export function redactTerminalLine(raw: string, held: readonly string[] = heldCredentials()): string {
+  return redactTerminalText(raw, heldRedactor(held, redactSecrets)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+}
+
+/**
  * redactTerminalText for a site that builds a document from another, and removes and redacts itself: `convert`'s own result,
  * less what another reading of a string of `document` hides. The conversion is made again with those characters marked, which
  * finds where each one stands in the result. Where a text comes out otherwise for the marks, each marked run is converted

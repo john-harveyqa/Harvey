@@ -13,7 +13,7 @@
 // always fails would satisfy it.
 
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -155,20 +155,25 @@ function sharedCleanRun(): Promise<{ code: number; out: string }> {
 }
 
 describe("the run helper's machine-time limit (GitLab #2015)", () => {
+  // GitLab #3900: the limit is a wall clock and the shell's write is not, so on a loaded runner the group
+  // kill could land before the pid was on disk. The test holds the limit's timer and expires it only once
+  // the pid is there. The `sleep 1` delays every run's write past the 500 ms limit, so a real clock here fails.
   it("stops a run over its limit, kills its whole process group, and says the limit is machine time", async () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-run-limit-"));
     const pidFile = join(dir, "grandchild.pid");
+    const realSetTimeout = setTimeout;
+    const pause = (): Promise<void> => new Promise((done) => realSetTimeout(done, 50));
     try {
-      const started = performance.now();
-      const failure = await run([], undefined, { limitMs: 500, command: ["sh", "-c", `sleep 30 & echo $! > "${pidFile}"; wait`] }).then(
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const failed = run([], undefined, { limitMs: 500, command: ["sh", "-c", `sleep 30 & sleep 1; echo $! > "${pidFile}"; wait`] }).then(
         () => undefined,
         (error: Error) => error,
       );
-      expect(failure, "a run over its limit must reject").toBeInstanceOf(Error);
-      expect(failure!.message).toMatch(/^machine-time limit: the calibration CLI was stopped after \d+\.\d s \(limit 0\.5 s\)/);
-      expect(failure!.message).toContain("a limit on how long the machine took, not a calibration result");
-      expect(performance.now() - started, "the child is killed at the limit, not waited out").toBeLessThan(10_000);
-      const grandchild = Number(readFileSync(pidFile, "utf8").trim());
+      const written = (): string => (existsSync(pidFile) ? readFileSync(pidFile, "utf8") : "");
+      for (const deadline = performance.now() + 30_000; !written().endsWith("\n"); await pause()) {
+        if (performance.now() > deadline) throw new Error("the shell wrote no grandchild pid in 30 s, so there is nothing to hold the limit to");
+      }
+      const grandchild = Number(written().trim());
       expect(Number.isSafeInteger(grandchild) && grandchild > 1).toBe(true);
       const alive = (): boolean => {
         try {
@@ -178,12 +183,23 @@ describe("the run helper's machine-time limit (GitLab #2015)", () => {
           return false;
         }
       };
-      for (let waited = 0; alive() && waited < 3_000; waited += 50) await new Promise((done) => setTimeout(done, 50));
+      expect(alive(), "the grandchild is running when the limit expires").toBe(true);
+      const expired = performance.now();
+      vi.advanceTimersByTime(500);
+      // Real timers again before anything else runs: signalOwnedGroup waits on one when it has to retry.
+      vi.useRealTimers();
+      const failure = await failed;
+      expect(failure, "a run over its limit must reject").toBeInstanceOf(Error);
+      expect(failure!.message).toMatch(/^machine-time limit: the calibration CLI was stopped after \d+\.\d s \(limit 0\.5 s\)/);
+      expect(failure!.message).toContain("a limit on how long the machine took, not a calibration result");
+      expect(performance.now() - expired, "the child is killed at the limit, not waited out").toBeLessThan(10_000);
+      for (let waited = 0; alive() && waited < 3_000; waited += 50) await pause();
       expect(alive(), "the scan's own children must not outlive the limit").toBe(false);
     } finally {
+      vi.useRealTimers();
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 20_000);
+  }, 45_000);
 
   it("owns the group it starts and kills what a leader that closed normally left behind (#1831)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-run-own-"));
@@ -286,7 +302,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a
     const seeded = /--seed-dark-m1-tagged: dropping every finding that scores ([^\s.]+)/.exec(out)?.[1];
     expect(code, `--seed-dark-m1-tagged could not plant a victim:\n${out.slice(-2000)}`).not.toBe(2);
     expect(seeded, "the seeded run must name the row it darkened").toBeTruthy();
-    expect(out).toContain(`GATE FAIL — explicitly M1-tagged rows (#1447): ${seeded}`);
+    expect(out).toContain(`GATE FAIL — explicitly M1- or M11-tagged rows (#1447): ${seeded}`);
     expect(out).not.toContain("GATE PASS");
     expect(code).toBe(1);
   }, RUN_LIMIT_MS + TEST_SLACK_MS);
