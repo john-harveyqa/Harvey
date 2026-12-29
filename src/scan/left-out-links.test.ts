@@ -173,3 +173,16 @@ describe("links that stay as they were (GitLab #3892)", () => {
     expect(result.named).toEqual([]);
   });
 });
+
+describe("an excluded link that does not resolve leaves the scan running", () => {
+  const long = "x".repeat(300);
+  it.each([
+    ["a tracked node_modules link in a git tree", true, "node_modules"],
+    ["a node_modules link in a plain folder", false, "node_modules"],
+    ["a log link in a plain folder", false, "debug.log"],
+  ])("%s with an over-long target", (_label, git, link) => {
+    const result = scan(git, { links: { [link]: long } });
+    expect(existsSync(join(result.scanDir, "src/a.ts"))).toBe(true);
+    expect(result.named).toEqual([]);
+  });
+});

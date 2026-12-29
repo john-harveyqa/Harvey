@@ -10,7 +10,7 @@ import { printedPath } from "./scan/evidence-label.js";
 export class SourceCopyError extends Error {
   /**
    * Set only on the refusal of a directory-link loop: every staged link that lies on a loop, target-relative, sorted and
-   * already encoded by encodedTargetPath, so a caller that can carry a not-assessed row names them instead of exiting with
+   * already masked and encoded by printedPath, so a caller that can carry a not-assessed row names them instead of exiting with
    * no output (GitLab #2617). Declared, not initialized, so no other SourceCopyError gains a property; set non-enumerable,
    * so no print or inspection of the error lists client-chosen names (GitLab !481 481-S1-1).
    */
@@ -201,9 +201,10 @@ export function copyFilteredSourceTree(
     try {
       if (!lstatSync(src).isSymbolicLink()) return;
       real = realpathSync.native(src);
-    } catch (error) {
-      if (["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
-      throw error;
+    } catch {
+      // The selector already leaves this path out, so failing to resolve it (a missing, looping, refused or over-long
+      // target, or any other system error) must not end the copy or print the system's message, which holds a local path.
+      return;
     }
     if (inside(root, real) && !included(posix(relative(root, real)))) leftOut.set(path, excludedTarget);
   };
