@@ -35,7 +35,7 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import ts from "typescript";
-import { parse as parseYaml } from "yaml";
+import { readWorkspaceYaml } from "../client-workspace-yaml.js";
 import { lazyFetchRefusal } from "../client-git.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
 import { readEntriesSafe, readRegularFileText, statSafe } from "../fs-walk.js";
@@ -206,11 +206,9 @@ function patchManifest(root: string, dir: string): PatchManifest {
   const workspace = readText(workspacePath);
   let unread: true | undefined = workspace === undefined && existsSync(workspacePath) ? true : undefined;
   if (workspace !== undefined) {
-    try {
-      addMap(jsonRecord(parseYaml(workspace)).patchedDependencies);
-    } catch {
-      unread = true;
-    }
+    const parsed = readWorkspaceYaml(workspace, ["patchedDependencies"]);
+    if (parsed.refused) unread = true;
+    else addMap(parsed.entries?.patchedDependencies);
   }
   return { declared, patchPackageDir, unread };
 }
