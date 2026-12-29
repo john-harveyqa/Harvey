@@ -137,7 +137,7 @@ const REVIEWED: Readonly<Record<string, unknown>> = {
         container: { image: IMAGE, options: "--init" },
         steps: [
           { name: "Refuse a pull request from another repository or into another branch", env: REFUSAL_ENV, run: REFUSAL },
-          { uses: CHECKOUT, with: { ref: "${{ github.event.pull_request.base.sha }}", "persist-credentials": false } },
+          { uses: CHECKOUT, with: { ref: "${{ github.sha }}", "persist-credentials": false } },
           { uses: "./.github/actions/prepare" },
           {
             name: "Acceptance conservation",
@@ -386,7 +386,7 @@ function workflowProblems(workflows: ReadonlyMap<string, string>, action: string
   }
   for (const at of TOKEN_AT) if (!tokenAt.some(([found]) => found === at)) problems.push(`${at} is a reviewed place for the job's own token but does not read it`);
   for (const [name, doc] of parsed) {
-    if (name !== "acceptance.yml" && triggers(doc).includes("pull_request_target")) problems.push(`${DIR}/${name} runs on pull_request_target; only acceptance.yml may, and it checks out the base commit (GitLab#2876)`);
+    if (name !== "acceptance.yml" && triggers(doc).includes("pull_request_target")) problems.push(`${DIR}/${name} runs on pull_request_target; only acceptance.yml may, and it checks out the default branch's commit (GitLab#2876)`);
   }
   for (const [name, doc] of documents) {
     for (const [path, text] of strings(doc, "")) {
@@ -450,8 +450,9 @@ describe("the hosted workflows are a reviewed list, and the acceptance workflows
   const cases: [string, () => [Map<string, string>, string], RegExp][] = [
     ["an extra workflow file", () => [withFile("deploy.yml", "name: deploy\non: push\njobs: {}\n"), ACTION_TEXT], /\.github\/workflows\/deploy\.yml is not a reviewed workflow/],
     ["a listed workflow deleted", () => [new Map([...WORKFLOWS].filter(([n]) => n !== "acceptance-selftest.yml")), ACTION_TEXT], /acceptance-selftest\.yml is listed in REVIEWED_WORKFLOWS but does not exist/],
-    ["pull_request_target with the default checkout (the base ref dropped)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "          ref: ${{ github.event.pull_request.base.sha }}\n", "")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.1\.with/],
-    ["pull_request_target checking out the head", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "ref: ${{ github.event.pull_request.base.sha }}", "ref: ${{ github.event.pull_request.head.sha }}")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.1\.with\.ref`/],
+    ["pull_request_target with the default checkout (the ref dropped)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "          ref: ${{ github.sha }}\n", "")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.1\.with/],
+    ["pull_request_target checking out the head", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "ref: ${{ github.sha }}", "ref: ${{ github.event.pull_request.head.sha }}")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.1\.with\.ref`/],
+    ["pull_request_target back on the event's base commit, which can be older than main (GitLab#3883)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "ref: ${{ github.sha }}", "ref: ${{ github.event.pull_request.base.sha }}")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.steps\.1\.with\.ref`/],
     ["checkout credentials persisted", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "          persist-credentials: false\n      - uses: ./.github/actions/prepare\n      - name: Acceptance conservation", "          persist-credentials: true\n      - uses: ./.github/actions/prepare\n      - name: Acceptance conservation")), ACTION_TEXT], /acceptance\.yml differs[^]*steps\.1\.with\.persist-credentials/],
     ["the token job moved to pull_request (the merge ref, the pull request's code)", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "  pull_request_target:\n", "  pull_request:\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `on\.pull_request /],
     ["the token moved to the job env", () => [withFile("acceptance.yml", mutate(mutate(ACCEPTANCE, GATE_ENV, GATE_ENV_WITHOUT_SECRET), "    runs-on: ubuntu-24.04\n", "    env:\n      GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}\n    runs-on: ubuntu-24.04\n")), ACTION_TEXT], /found it at acceptance\.yml: jobs\.acceptance\.env\.GITLAB_TOKEN/],
