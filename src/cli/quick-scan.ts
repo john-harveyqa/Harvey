@@ -520,7 +520,7 @@ export function renderDependencyRollups(rollups: readonly DependencyAdvisoryRoll
 // masked, encoded and capped by the detector (checkUnreadWorkflows); the scorecard dimension carries only the counts.
 const workflowPathLines = (findings: readonly Finding[]): string[] =>
   findings.filter((f) => f.id.startsWith("M11-WORKFLOW-")).flatMap((f) => wrap(
-    `${f.id}: ${f.evidence}${/; and \d+ more\. /.test(f.evidence) ? " The list stops there to keep this report short; the rest are counted, not named here." : ""}`,
+    `${f.id}: ${f.evidence}${/; and \d+ more\.(?: |$)/.test(f.evidence) ? " The list stops there to keep this report short; the rest are counted, not named here." : ""}`,
     "         ",
   ));
 

@@ -61,4 +61,10 @@ describe("the free scan's text report names the workflow paths M11 did not read 
     expect(section).toContain("made-up-009.yml (the audit was not permitted to read it); and 490 more.");
     expect(section).toContain("The list stops there to keep this report short; the rest are counted, not named here.");
   });
+
+  // The nested row's evidence ends at "and N more.", with no sentence after it.
+  it("says why the nested-file list stops too", () => {
+    const section = m11(textReport([], Array.from({ length: 13 }, (_, i) => `.github/workflows/sub/made-up-${String(i).padStart(2, "0")}.yml`)));
+    expect(section).toContain("made-up-09.yml; and 3 more. The list stops there to keep this report short; the rest are counted, not named here.");
+  });
 });
