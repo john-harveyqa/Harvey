@@ -70,7 +70,7 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     expect(readPacketOmissions(sidecar, repo).scope).toEqual({ packaged: EXAMINED.length, total: EXAMINED.length });
     expect(row?.status).toBe("ran");
     expect(files).toEqual(EXAMINED);
-  }, 120_000);
+  });
 
   it("leaves out of a build folder what the indicator layer does not read: configured output and generated files", async () => {
     const minified = `export const m="${"x".repeat(5000)}";\n`;
@@ -83,7 +83,7 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
 
   it("in a git work tree takes only the tracked files of a build folder", async () => {
     const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/new.cjs": source("untracked"), "build/z.ts": source("z"), "build/out.js": source("out"), ".next/server/page.js": source("page") });
-    for (const argv of [["init", "-q"], ["add", "package.json", "src/a.ts", "build/z.ts"]]) expect(spawnSync("git", argv, { cwd: repo }).status).toBe(0);
+    for (const argv of [["init", "-q"], ["update-index", "--add", "package.json", "src/a.ts", "build/z.ts"]]) expect(spawnSync("git", argv, { cwd: repo }).status).toBe(0);
     expect((await packetOf(repo)).files).toEqual(["build/z.ts", "src/a.ts", "src/new.cjs"]);
   });
 });
