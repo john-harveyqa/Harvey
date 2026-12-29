@@ -19,8 +19,9 @@
 // has no static recomputation.
 //
 // Fail-safe is the rule, not the exception: the selector returns the FULL suite whenever the
-// manifest is missing, damaged, stale in a way the diff does not explain, or traced at a commit HEAD
-// does not descend from, a path of the change's own is covered by no measured edge and no reviewed
+// manifest is missing, damaged, stale in a way the diff does not explain, or traced at a commit that is
+// neither an ancestor of HEAD nor on main's first-parent history (GitLab #3824: `select` in
+// src/cli/test-deps.ts), a path of the change's own is covered by no measured edge and no reviewed
 // policy, the change itself edits the toolchain or CI (src/test-selection-policy.ts), the pipeline is
 // on the default branch or a schedule, or there is no base to diff against.
 //
@@ -658,7 +659,8 @@ const NEW_TEST = "a light-suite test with no manifest row: it runs";
  * only so the branch stays testable. `mainOnly` is given on a pull request run only (GitLab #3782): for
  * those files a `repo` or `opaque` marker alone selects nothing; every other edge selects as usual.
  * `declared` is given on a pull request run only as well: for each file it names, the listed markers select nothing,
- * and a row carrying any other marker keeps all of them.
+ * and a row carrying any other marker keeps all of them. `suiteUntouched` names ALWAYS_FULL paths whose edit was read and
+ * changes nothing of the toolchain (packageJsonSuiteChange, GitLab #3824): each is judged by its edges like any other path.
  */
 export function selectTests(
   manifest: Manifest,
@@ -668,13 +670,14 @@ export function selectTests(
   own?: ReadonlySet<string>,
   mainOnly?: ReadonlySet<string>,
   declared?: ReadonlyMap<string, ReadonlySet<string>>,
+  suiteUntouched?: ReadonlySet<string>,
 ): Selection {
   if (changed.length === 0) return { kind: "full", reason: "no changed paths against the base" };
   const isOwn = (path: string): boolean => !own || own.has(path);
   const alwaysFullNotOwn: Array<{ path: string; reason: string }> = [];
   for (const change of changed) {
     const reason = alwaysFullReason(change.path);
-    if (!reason) continue;
+    if (!reason || suiteUntouched?.has(change.path)) continue;
     if (isOwn(change.path)) return { kind: "full", reason: `${change.path} changed (${reason})` };
     alwaysFullNotOwn.push({ path: change.path, reason });
   }
@@ -1045,7 +1048,7 @@ export function parseNameStatus(text: string): ChangedPath[] {
     const tab = line.indexOf("\t");
     if (tab < 0) continue;
     const letter = line.slice(0, tab).trim()[0];
-    const path = line.slice(tab + 1).trim();
+    const path = line.slice(tab + 1); // not trimmed: `package.json ` is another file, and would be judged as package.json
     out.push({ path, status: letter === "A" ? "A" : letter === "D" ? "D" : "M" });
   }
   return out;
