@@ -441,7 +441,9 @@ async function auditRoute(base: string, route: string, chromePort: number): Prom
   console.error(`lighthouse: auditing ${redactUrl(base, route)} …`);
   const runnerResult = fakeLhrFiles ? fakeLighthouse(url) : await runLighthouse(url, { port: chromePort, output: "json", logLevel: "error", onlyCategories: ["performance"] });
   if (!runnerResult) throw new Error(`Lighthouse returned no result for ${redactUrl(base, route)}`);
-  const lhr = runnerResult.lhr as unknown as LighthouseResult;
+  // GitLab #3844: scrubbed by value before anything reads it. A later cut or re-encoding of the app's text would
+  // otherwise leave part of an operator credential that no longer matches the value.
+  const lhr = scrubJson(runnerResult.lhr) as unknown as LighthouseResult;
   // GitLab #1622: observed timings are this host's own, so the load it carried is recorded with the result.
   const hostLoad = { load1: loadavg()[0] ?? 0, cpus: availableParallelism() };
   // Persist the RAW LHR before the error check: a NO_FCP run's LHR is exactly the evidence a
@@ -452,7 +454,7 @@ async function auditRoute(base: string, route: string, chromePort: number): Prom
     try {
       mkdirSync(lhrDir, { recursive: true });
       // The bytes written are the redacted ones, and the manifest hashes exactly those (#1470).
-      const body = `${JSON.stringify(scrubJson(runnerResult.lhr), null, 2)}\n`;
+      const body = `${JSON.stringify(lhr, null, 2)}\n`;
       // A route can be audited more than once per run (a browser candidate that NO_FCPs is retried on
       // the next one, #841) — the attempt index keeps the failed attempt's LHR instead of overwriting it.
       // Keyed on the redacted route, which also names the file: a route's ?token must not reach a
@@ -510,7 +512,8 @@ async function main(): Promise<void> {
       await chrome.kill();
     }
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
+    // Scrubbed by value first, for the same reason as the LHR above (GitLab #3844).
+    const reason = scrub(err instanceof Error ? err.message : String(err));
     // GitLab #1571: the reason can carry any URL a thrown error quoted, not only the ones auditRoute
     // pre-redacted, so it is redacted here rather than trusted.
     console.error(`Lighthouse tier could not run — recording a coverage disclosure: ${redactUrlsInText(reason)}`);
