@@ -14,6 +14,7 @@
 // fails every grammar line that still carries another `#N`.
 import { checkAcceptance, pageNotes, parseBody, type EvidenceWorld, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
 import { dispositionedIssues, GitLabReadError, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
+import { fetchTransportFailure } from "./rate-limit-retry.js";
 
 /** The venue label checkAcceptance gives the body under test; a parse error from any other venue quotes GitLab text. */
 const BODY_VENUE = "the PR body";
@@ -75,9 +76,11 @@ export const httpGet: HttpGet = async (url, headers) => {
 };
 
 /**
- * `glab api <path>` over HTTP, answering as glab does: exit 0 with the body, or exit 1 with the body and the
- * stderr line `glab: <message> (HTTP <status>)`, which is what isGitLabNotFound reads (glab 1.122.0, MEASURED
- * 2026-12-06 in src/acceptance-gitlab.ts), followed by a `retry-after:` line when GitLab sent that header. A transport failure throws GitLabReadError: the run stops.
+ * `glab api <path>` over HTTP, answering as glab does: exit 0 with the body, or exit 1 with the body and the stderr
+ * line `glab: HTTP <status>`, followed by a `retry-after:` line when GitLab sent that header. GitLab's own `message`
+ * is never copied there (GitLab #3733): the hosted gate prints stderr into a public log. The one exception is the
+ * fixed not-found line isGitLabNotFound reads (MEASURED 2026-12-06 in src/acceptance-gitlab.ts). A transport failure
+ * throws GitLabReadError, carrying `transport` when retryingGitLabRead may read again (GitLab #3725).
  */
 export function gitLabHttp(get: HttpGet, base: string, token: string | undefined): (path: string) => Promise<GlabResult> {
   // Bearer, which GitLab accepts for a personal or project token and for the OAuth token glab's login stores (src/cli/test-deps.ts).
@@ -87,16 +90,17 @@ export function gitLabHttp(get: HttpGet, base: string, token: string | undefined
     try {
       r = await get(`${base.replace(/\/+$/, "")}/${path}`, headers);
     } catch (e) {
-      throw new GitLabReadError(`GET ${path} on GitLab failed: ${e instanceof Error ? e.name : "error"}`);
+      const transport = fetchTransportFailure(e);
+      throw Object.assign(new GitLabReadError(`GET ${path} on GitLab failed: ${transport ?? (e instanceof Error ? e.name : "error")}`), { transport });
     }
     if (r.status >= 200 && r.status < 300) return { status: 0, stdout: r.text, stderr: "" };
-    let message = `HTTP ${r.status}`;
+    let notFound = false;
     try {
-      const m = (JSON.parse(r.text) as { message?: unknown }).message;
-      if (typeof m === "string") message = m;
+      notFound = r.status === 404 && (JSON.parse(r.text) as { message?: unknown }).message === "404 Not found";
     } catch { /* a body that is not JSON keeps the status line */ }
+    const line = notFound ? "404 Not found (HTTP 404)" : `HTTP ${r.status}`;
     const retryAfter = r.retryAfter === undefined ? "" : `\nretry-after: ${r.retryAfter}`;
-    return { status: 1, stdout: r.text, stderr: `glab: ${message} (HTTP ${r.status})${retryAfter}` };
+    return { status: 1, stdout: r.text, stderr: `glab: ${line}${retryAfter}` };
   };
 }
 

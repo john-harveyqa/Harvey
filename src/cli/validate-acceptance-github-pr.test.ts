@@ -20,8 +20,10 @@ interface World {
   body: string; head?: string; issues: Record<number, { description: string; labels?: string[]; state?: string }>; githubStatus?: number; tree?: string[]; truncated?: boolean;
   /** Pull request 3 is merged: listed among the closed pull requests and answered with a merge time. */
   merged?: boolean;
-  /** The connection drops on GitLab's read of this issue, during scoring. */
-  dropIssue?: number;
+  /** GitLab fails the first request of every distinct URL, by this status or by dropping the connection. */
+  once?: 502 | 503 | 504 | "drop";
+  /** GitLab answers this status, with this message, to every read of issue 5. */
+  refuse?: { status: number; message: string };
   /** GitLab answers 429 to this path `times` times, with this Retry-After, before it answers. */
   limit?: { path: string; times: number; retryAfter: string };
 }
@@ -30,6 +32,8 @@ let world: World = { body: "", issues: {} };
 const HEAD_TREE = ["src", "src/cli", "src/cli/validate-acceptance-github-pr.test.ts", "src/only-at-head.ts", "src/head.test.ts", "package.json"];
 const HEAD_FILES: Record<string, string> = { "package.json": '{"scripts":{"verify":"x"}}', "src/head.test.ts": 'it("a title only the head carries", () => {});' };
 const calls: string[] = [];
+/** The GitLab URLs `once` has already failed. */
+const failed = new Set<string>();
 let server: Server;
 let base = "";
 
@@ -53,10 +57,12 @@ beforeAll(async () => {
       return send(200, three);
     }
     if (url.pathname === "/gh/repos/acme/widgets/pulls") return send(200, world.merged && url.searchParams.get("page") === "1" ? [three] : []);
-    if (world.dropIssue !== undefined && url.pathname === `/gl/projects/42/issues/${world.dropIssue}`) {
-      req.socket.destroy();
-      return;
+    if (world.once !== undefined && (url.pathname.startsWith("/gl/") || url.pathname === "/graphql") && !failed.has(req.url!)) {
+      failed.add(req.url!);
+      if (world.once === "drop") { req.socket.destroy(); return; }
+      return send(world.once, "<html>bad gateway</html>");
     }
+    if (world.refuse && url.pathname === "/gl/projects/42/issues/5") return send(world.refuse.status, { message: world.refuse.message });
     if (url.pathname === `/gh/repos/acme/widgets/git/trees/${world.head ?? HEAD}`) return send(200, { truncated: world.truncated ?? false, tree: (world.tree ?? HEAD_TREE).map((path) => ({ path })) });
     if (url.pathname === "/gh/repos/acme/widgets/pulls/3/files") return send(200, url.searchParams.get("page") === "1" ? [{ filename: "src/head.test.ts", status: "added" }] : []);
     const file = /^\/gh\/repos\/acme\/widgets\/contents\/(.+)$/.exec(url.pathname);
@@ -85,6 +91,7 @@ afterAll(async () => {
 const dirs: string[] = [];
 afterEach(() => {
   calls.length = 0;
+  failed.clear();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
@@ -216,11 +223,11 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
   });
 
   it("exits 2, could not run, when a GitLab read fails during scoring, with or without the seeded drop (522-R1-1)", async () => {
-    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, dropIssue: 5 };
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, limit: { path: "/gl/projects/42/issues/5", times: 99, retryAfter: "121" } };
     for (const extra of [[], ["--seed-drop-disposition"]]) {
       const r = await run([...ARGS, ...extra]);
       expect(r.code, r.out).toBe(2);
-      expect(r.out).toContain("GET projects/42/issues/5 on GitLab failed");
+      expect(r.out).toContain("`glab api projects/42/issues/5` and everything after it was not fetched");
       expect(r.out).toContain("no acceptance verdict is available");
       expect(r.out, "no stack trace").not.toMatch(/\n\s+at /);
     }
@@ -235,6 +242,27 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("GitLab answered 429 (rate limit); retrying in 1 s");
     expect(calls.filter((c) => c.startsWith(`${path} `))).toHaveLength(2);
+  });
+
+  // GitLab #3745: every GitLab read of this command retries, so each one fails once here and the verdict still comes.
+  it.each([502, 503, 504, "drop"] as const)("passes when the first request of every GitLab read fails once (%s)", async (once) => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, once };
+    const r = await run(ARGS);
+    expect(r.code, r.out).toBe(0);
+    const reads = new Map<string, number>();
+    for (const c of calls.filter((x) => !x.startsWith("/gh/"))) reads.set(c.split(" ")[0]!, (reads.get(c.split(" ")[0]!) ?? 0) + 1);
+    // The project, the issue, its notes, its rendered page and its merge requests.
+    expect([...reads.values()]).toEqual([2, 2, 2, 2, 2]);
+    expect(r.out.match(/retrying in 1 s/g)).toHaveLength(5);
+  });
+
+  // GitLab #3733: the log of the hosted job is public.
+  it.each([401, 403, 404, 500])("prints the status and path of a failed GitLab read (HTTP %s) and none of GitLab's message", async (status) => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, refuse: { status, message: CANARY } };
+    const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain(`\`glab api projects/42/issues/5\` failed (exit 1): glab: HTTP ${status}`);
+    expect(r.out).not.toContain(CANARY);
   });
 
   it("exits 2 as unread, not as an acceptance failure or a pass, when GitLab asks for a longer wait than the gate gives (GitLab #3441)", async () => {
