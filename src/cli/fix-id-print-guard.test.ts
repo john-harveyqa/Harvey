@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { fixArtifactStem } from "../fix/interactive.js";
@@ -19,7 +19,7 @@ const FILES = readEntriesLstatSafe(CLI_DIR)
 const SAFE = new Set(["redactTerminalLine", "shownFindingId", "fixArtifactStem"]);
 const HOLDS_ID = /^(id|findingId|findingIds|awaitingImplementer|notApproved|unknownApprovedIds|order)$/;
 
-function unsafeIds(source: string): string[] {
+function unsafeIds(source: string, names: RegExp = HOLDS_ID): string[] {
   const file = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true);
   const found: string[] = [];
   const read = (node: ts.Node): void => {
@@ -36,7 +36,7 @@ function unsafeIds(source: string): string[] {
       return;
     }
     if (ts.isArrowFunction(node)) return read(node.body);
-    if (ts.isIdentifier(node) && HOLDS_ID.test(node.text)) found.push(node.parent.getText());
+    if (ts.isIdentifier(node) && names.test(node.text)) found.push(node.parent.getText());
     ts.forEachChild(node, read);
   };
   const visit = (node: ts.Node): void => {
@@ -60,7 +60,27 @@ describe("finding ids printed by the fix tier's commands (GitLab #3916)", () => 
 
   it("finds none in any of them", () => {
     expect(FILES).toEqual(expect.arrayContaining(["fix-dry-run.ts", "fix-execute.ts", "fix-interactive.ts", "fix-plan.ts", "fix-verify.ts", "validate-findings.ts"]));
-    for (const name of FILES) expect(unsafeIds(readFileSync(join(resolve(CLI_DIR), name), "utf8")), name).toEqual([]);
+    for (const name of FILES) expect(unsafeIds(readFileSync(join(CLI_DIR, name), "utf8")), name).toEqual([]);
+  });
+});
+
+// The duplicate-id error of src/findings.ts quotes the id as written, so each command makes it safe where it prints it.
+describe("validation errors printed by the commands that read a findings document (GitLab #3916)", () => {
+  const readers = readEntriesLstatSafe(CLI_DIR)
+    .map((entry) => entry.name)
+    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+    .map((name) => ({ name, source: readFileSync(join(CLI_DIR, name), "utf8") }))
+    .filter(({ source }) => /\b(admitStoredFindings|validateFindings)\(/.test(source));
+
+  it("prints none as written", () => {
+    expect(readers.map((r) => r.name)).toEqual(expect.arrayContaining(["corpus-aggregate.ts", "residual-scope.ts", "validate-conservation.ts", "validate-findings.ts"]));
+    for (const { name, source } of readers) {
+      expect(unsafeIds(source, /^errors$/), name).toEqual([]);
+      // Each loop over a list of errors names its variable, which means something only inside that loop.
+      for (const [loop, variable] of source.matchAll(/for \(const (\w+) of [\w.]*errors\b.*/g)) {
+        expect(unsafeIds(loop, new RegExp(`^${variable}$`)), name).toEqual([]);
+      }
+    }
   });
 });
 
