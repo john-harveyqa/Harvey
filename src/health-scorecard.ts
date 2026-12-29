@@ -893,7 +893,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   // GitLab #2254: the same for a path the scan never followed or opened, and one it declined at admission; before, only
   // M4's not-graded reason named a link out of the target, and M5, M7 and M9 graded with no word that it was left out.
   const withheld: Array<[readonly string[] | undefined, (count: number, shown: string) => string]> = [
-    [input.unfollowedPaths, (count, shown) => ` Not read by this row: ${count} path(s) the audit did not follow or open, a link that leaves the scanned tree or loops, or a file that is not a regular file (${shown}); M1-ALIAS-00 names each, and an absence of findings in them is not assessed.`],
+    [input.unfollowedPaths, (count, shown) => ` Not read by this row: ${count} path(s) the audit did not follow or open, a link the scan did not follow, or a file that is not a regular file (${shown}); M1-ALIAS-00 names each, and an absence of findings in them is not assessed.`],
     [input.unadmittedPaths, (count, shown) => ` The audit's file inventory declined ${count} file(s) whose path is outside the target-relative identity contract (${shown}); M1-PATH-00 names each, and the mechanical scan's absence of findings in them is not assessed.`],
   ];
   for (const [paths, sentence] of withheld) {

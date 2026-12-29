@@ -74,8 +74,8 @@ export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] 
 }
 
 // GitLab #1829 — the alias half. The scan scope copies the target into a scratch directory and does not hold
-// a link that resolves outside the target (or a directory link that loops), so the copy omits it and no
-// detector, the dependency and supply-chain producers included, could see it: a `linked -> ../shared/package.json`
+// a link that resolves outside the target, loops, or names something missing, excluded or not copied
+// (GitLab #3892), so the copy omits it and no reader of the copy could see through it: a `linked -> ../shared/package.json`
 // left no row at all. The scope reports each one it refused (src/scan/scan-scope.ts), and this names them.
 // `id` keeps the row unique per producer: M3 names its own links in M3-ALIAS-00 (GitLab #2259).
 export function checkUnassessedAliases(aliases: readonly ContextAlias[], id = "M1-ALIAS-00"): Finding[] {
@@ -88,8 +88,8 @@ export function checkUnassessedAliases(aliases: readonly ContextAlias[], id = "M
   // GitLab #2129: a FIFO or device is not a link, so a row that holds one names it instead of calling it a symbolic link.
   const special = aliases.some((alias) => alias.kind === "special-file");
   const title = special
-    ? `${aliases.length} ${aliases.length === 1 ? "entry" : "entries"} that leave the scanned tree, loop or are not regular files not assessed`
-    : aliases.length === 1 ? "1 symbolic link that leaves the scanned tree or loops not assessed" : `${aliases.length} symbolic links that leave the scanned tree or loop not assessed`;
+    ? `${aliases.length} ${aliases.length === 1 ? "entry" : "entries"} the scan did not follow or open not assessed`
+    : aliases.length === 1 ? "1 symbolic link the scan did not follow not assessed" : `${aliases.length} symbolic links the scan did not follow not assessed`;
   return [{
     id,
     title,
@@ -101,9 +101,9 @@ export function checkUnassessedAliases(aliases: readonly ContextAlias[], id = "M
     coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Harvey scans a scratch copy of the target and never follows a symbolic link out of it${special ? " and never opens a file that is not a regular file (a FIFO, a socket, a device)" : ""}. ${special ? "These entries were present but not followed or opened" : "These links were present but not followed"}, so what they point to was not read by any producer: ${listed}${more}. A link to a package.json, a lockfile or a source file outside the tree is a dependency root or source the audit did not examine.`,
-    impact: "No M1-M11 detector, dependency advisory lookup or supply-chain check read the content these links point to, so an absence of findings there is not assessed, not clean.",
-    fix: "Bring the linked content inside the repository (or scan it as a target of its own) and rerun the audit; a link that loops needs the loop removed.",
+    evidence: `Harvey scans a scratch copy of the target. It never follows a symbolic link out of it, and it leaves out a link that loops or that names something missing, excluded or not copied${special ? "; it never opens a file that is not a regular file (a FIFO, a socket, a device)" : ""}. ${special ? "These entries were present but not followed or opened" : "These links were present but not followed"}, so nothing was read through them: ${listed}${more}. A link to a package.json, a lockfile or a source file outside the tree is a dependency root or source the audit did not examine.`,
+    impact: "No M1-M11 detector, dependency advisory lookup or supply-chain check read anything through these links, so an absence of findings there is not assessed, not clean.",
+    fix: "Bring the linked content inside the repository (or scan it as a target of its own), or point the link at a file or folder the scan reads, and rerun the audit; a link that loops needs the loop removed.",
     value: 1,
     ease: 4,
     safety: 5,
