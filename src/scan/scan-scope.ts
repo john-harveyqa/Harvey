@@ -120,6 +120,23 @@ interface CopyRule {
 /** A target-relative path and each folder above it, the root left out. */
 const prefixes = (path: string): string[] => path.split("/").map((_, index, parts) => parts.slice(0, index + 1).join("/"));
 
+// Whether a tracked path is `folder` or lies under it. The sorted paths are searched, because a list of every folder
+// above every tracked path grows with the square of their depth and aborted the scan (486-S1-1).
+function holdingTracked(tracked: ReadonlySet<string>): (folder: string) => boolean {
+  const sorted = [...tracked].sort();
+  return (folder) => {
+    const under = `${folder}/`;
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (sorted[middle]! < under) low = middle + 1;
+      else high = middle;
+    }
+    return tracked.has(folder) || (sorted[low]?.startsWith(under) ?? false);
+  };
+}
+
 // One budget for the whole search, however many folders declare members, in the units of workspace expansion (a folder
 // visit is 100). It covers about 2,000 member folders; past it nothing is staged and the links are named (364-S3-1).
 const LINKED_MEMBER_WORK = 5_000_000;
@@ -181,7 +198,20 @@ function stageLinkedMemberManifests(
   const budget: WorkBudget = { work, expired: () => now() > deadline };
   // GitLab#3813: the copy leaves out a declaring file it may not read or follow, so the target is asked which folders
   // hold one, under the copy's own scope.
-  const inScope = (folder: string): boolean => folder === "." || prefixes(folder).every(rule.include);
+  // Each folder is answered once and each new answer charged, so declaring folders down one deep chain cost the chain's
+  // folders and not their number times its depth.
+  const scoped = new Map<string, boolean>([[".", true]]);
+  const inScope = (folder: string): boolean => {
+    if (outOfWork(budget)) return scoped.get(folder) ?? false;
+    const unasked: string[] = [];
+    for (let at = folder; !scoped.has(at); at = posix.dirname(at)) unasked.push(at);
+    for (const at of unasked.reverse()) {
+      budget.work -= STEP_WORK;
+      if (outOfWork(budget)) return false;
+      scoped.set(at, scoped.get(posix.dirname(at))! && rule.include(at));
+    }
+    return scoped.get(folder)!;
+  };
   const inTarget = walk(root, DECLARING_FILES);
   const declarers = new Set([
     ".",
@@ -191,10 +221,11 @@ function stageLinkedMemberManifests(
   // A folder that was not listed may hold a declaration, so the search is not complete. With an index, only a folder
   // that holds a tracked path is in scope.
   const unread: string[] = [];
-  const trackedFolders = rule.tracked && inTarget.skipped.length > 0 ? new Set([...rule.tracked].flatMap(prefixes)) : undefined;
+  const holdsTracked = rule.tracked && inTarget.skipped.length > 0 ? holdingTracked(rule.tracked) : undefined;
   for (const gap of inTarget.skipped.concat(inTarget.stopped ?? [])) {
     const { folder, why } = printedSearchGap(gap, (name) => name);
-    if (gap !== inTarget.stopped && folder !== "." && !((trackedFolders?.has(folder) ?? true) && inScope(folder))) continue;
+    budget.work -= STEP_WORK;
+    if (gap !== inTarget.stopped && folder !== "." && !((holdsTracked?.(folder) ?? true) && inScope(folder))) continue;
     budget.incomplete = true;
     unread.push(`the folder ${encodedTargetPath(folder)} was not searched (${why})`);
   }
@@ -202,10 +233,11 @@ function stageLinkedMemberManifests(
   // The names the declared paths hold below each folder of theirs.
   const declaredBelow = new Map<string, Set<string>>();
   const unstaged = new Set<string>();
+  const memberFolders = new Set<string>();
   for (const declarer of declarers) {
     if (outOfWork(budget)) break;
     const found = linkedWorkspaceMembers(root, declarer, budget);
-    if (found.unread) unread.push(`${encodedTargetPath(posix.join(declarer, found.unread.file))} was not read (${found.unread.why})`);
+    for (const { file, why } of found.unread ?? []) unread.push(`${encodedTargetPath(posix.join(declarer, file))} was not read (${why})`);
     for (const member of found.linked) {
       const path = posix.join(declarer, member.path);
       declared.add(path);
@@ -217,6 +249,7 @@ function stageLinkedMemberManifests(
         above = posix.join(above, name);
       }
       unstaged.add(posix.join(declarer, member.dir));
+      memberFolders.add(posix.join(declarer, member.dir));
     }
   }
 
@@ -256,8 +289,14 @@ function stageLinkedMemberManifests(
   // A member left over that an in-scope link reaches, at once or through a link inside it, is named at that link.
   const unreached: UnassessedAlias[] = [];
   const notRead = unread.sort().slice(0, UNREAD_SHOWN).join("; ") + (unread.length > UNREAD_SHOWN ? `; and ${unread.length - UNREAD_SHOWN} more` : "");
-  const cause = unread.length > 0 ? `. The search for workspace members was not complete, so whether this link is one is not known: ${notRead}` : "";
-  const unassessed = (link: string): UnassessedAlias => ({ path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed${cause}` });
+  // Said only of a link that no declaration read so far names as a member (486-R1-1).
+  const unassessed = ({ link, real }: { link: string; real: string }): UnassessedAlias => {
+    const known = declared.has(link) || memberFolders.has(real);
+    const limit = outOfWork(budget) ? "the search stopped at its limit of work or time" : "";
+    const causes = [limit, notRead].filter(Boolean).join("; ");
+    const cause = known || !causes ? "" : `. The search for workspace members was not complete, so whether this link is one is not known: ${causes}`;
+    return { path: link, reason: `Source alias ${link} resolves outside the selected source tree; its external population is not assessed${cause}` };
+  };
   const linksInside = new Map<string, ReadonlySet<string>>();
   for (const { link, real } of dependencyLinks) {
     if (unstaged.size === 0 || outOfWork(budget)) break;
@@ -268,7 +307,7 @@ function stageLinkedMemberManifests(
     const left = [...unstaged].filter((dir) => dir === real || dir.startsWith(`${real}/`) || inner.has(dir));
     if (left.length === 0) continue;
     for (const dir of left) unstaged.delete(dir);
-    unreached.push(unassessed(link));
+    unreached.push(unassessed({ link, real }));
   }
 
   if (!outOfWork(budget)) {
@@ -276,8 +315,8 @@ function stageLinkedMemberManifests(
   }
   // A search that stopped does not know what it missed, so every link in scope that gave no manifest is named.
   if (budget.incomplete || budget.work <= 0) {
-    for (const { link } of dependencyLinks) {
-      if (!existsSync(join(scratch, link, "package.json"))) refused.push(unassessed(link));
+    for (const { link, real } of dependencyLinks) {
+      if (!existsSync(join(scratch, link, "package.json"))) refused.push(unassessed({ link, real }));
     }
     return;
   }
