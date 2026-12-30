@@ -16,7 +16,7 @@ import { heldNameMask, recordM2NotAssessed, redactChildOutput } from "./dynamic-
 import { redactJsonReport } from "./journey-run-report.js";
 import { clientFailureExcerpt, detectDryRunFailure, dryRunFailureFinding, projectText } from "./mutation-scan.js";
 import { environmentCredentialValues, heldCredentials, hideDottedPasswdThrough, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
-import { heldRedactor, heldSpellings, redactTerminalText, stripNodeSequences, stripTerminalControls } from "./terminal-controls.js";
+import { heldRedactor, heldSpellings, redactTerminalLine, redactTerminalText, stripNodeSequences, stripTerminalControls } from "./terminal-controls.js";
 import { childOutputExcerpt, clientPathText } from "./terminal-text.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -191,6 +191,32 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
     const printed = rows.map((sequence) => detectDryRunFailure(`One or more tests failed in the initial test run:\n\tword${sequence}${VENDOR}\n${FAILED}\n`).detail);
     expect(printed.filter((detail) => detail!.includes(BODY))).toEqual([]);
     for (const detail of printed) expect(detail).toContain("[REDACTED]");
+  });
+
+  // Made-up letters that no rule knows by their shape: only the label before them hides them.
+  const PLAIN = "Qzkfjwmvbrtplxnh";
+  const detailOf = (line: string): string => detectDryRunFailure(`One or more tests failed in the initial test run:\n\t${line}\n${FAILED}\n`).detail!;
+  const readers: [string, (line: string) => string][] = [
+    ["the M8 detail", detailOf],
+    ["redactTerminalText", (line) => redactTerminalText(line, heldRedactor([], redactSecrets))],
+    ["redactTerminalLine", (line) => redactTerminalLine(line, [])],
+  ];
+
+  it.each(readers)("hides a value after a title that ends in its label, in %s", (_reader, read) => {
+    const lines = ["\x1b]", "\x9d"].flatMap((opener) => ["0;npm run ", "8;;http://x.test/a ", "0;"].flatMap((title) => ["password: ", "password:", "token=", "Authorization: Bearer "].flatMap((label) =>
+      ["\x07", "\x1b\\", "\x9c"].flatMap((end) => ["see ", ""].map((before) => `${before}${opener}${title}${label}${end}${PLAIN}`)))));
+    expect(lines.filter((line) => read(line).includes(PLAIN)).map((line) => JSON.stringify(line))).toEqual([]);
+  });
+
+  it("hides a value whose label a run of openers of any length cuts in two", () => {
+    const lines = ["\x1b", "\x9b"].flatMap((intro) => [17, 18, 40].flatMap((openers) => ["[".repeat(openers), ";#".repeat(openers)].map((run) => `pass${intro}${run}mword: ${PLAIN}`)));
+    expect(lines.filter((line) => detailOf(line).includes(PLAIN)).map((line) => JSON.stringify(line))).toEqual([]);
+  });
+
+  it("hides a value glued to a malformed sequence", () => {
+    // A colon list ended by an equals sign, and openers with a final letter and no parameter.
+    const lines = ["\x1b[1:2=", "\x9b38:5:1=", "\x1b[[m", "\x1b[[[K"].map((sequence) => `word${sequence}${VENDOR}`);
+    expect(lines.filter((line) => detailOf(line).includes(BODY)).map((line) => JSON.stringify(line))).toEqual([]);
   });
 
   it("marks what it leaves out of the line it names", () => {
@@ -395,7 +421,7 @@ describe("redactTerminalText", () => {
   };
   /** One line each, from the pieces of a sequence. */
   function sequenceTexts(): string[] {
-    const parts = ["\x1b", "\x9b", "[", "]", "(", ")", "#", ";", ":", "?", "0", "31", "1234", "m", "B", "7", "8", "c", "=", ">", "K", "a", "s", "u", "q", "r", "t", "/", "\x07", "\\", "\x9c", " ", "word", "~", "h", "\x1b]", "\x1b[", "\x1b\\"];
+    const parts = ["\x1b", "\x9b", "[", "]", "(", ")", "#", ";", ":", "?", "0", "31", "1234", "m", "B", "7", "8", "c", "=", ">", "K", "a", "s", "u", "q", "r", "t", "/", "\x07", "\\", "\x9c", " ", "word", "~", "h", "\x1b]", "\x1b[", "\x1b\\", "-", ".", "\x1b[;", "\x1b;#", "[".repeat(17), ";#".repeat(20)];
     let seed = 3614;
     const pick = (): string => parts[((seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0) >>> 16) % parts.length]!;
     return Array.from({ length: 60_000 }, (_, n) => Array.from({ length: 1 + (n % 11) }, pick).join(""));
@@ -417,13 +443,11 @@ describe("redactTerminalText", () => {
     expect(differ.slice(0, 5)).toEqual([]);
   });
 
-  it("keeps each line of a text, and states its two bounds", () => {
+  it("keeps each line of a text, and states its one bound", () => {
     expect(stripNodeSequences("\x1b]0;title\nexpected 3 to be 4\x07")).toContain("\nexpected 3 to be 4");
     const titles = (inside: number): string => `\x1b]0;a ${"\x1b]0;b ".repeat(inside)}\x07end`;
     expect(stripNodeSequences(titles(8))).toBe("end");
     expect(stripNodeSequences(titles(9))).not.toBe("end");
-    expect(stripNodeSequences(`\x1b${"[".repeat(16)}mend`)).toBe("end");
-    expect(stripNodeSequences(`\x1b${"[".repeat(17)}mend`)).not.toBe("end");
   });
 
   it.each([

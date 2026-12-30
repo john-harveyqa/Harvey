@@ -1450,7 +1450,8 @@ export function detectDryRunFailure(output: string, paths: (detail: string) => s
   const { kind, quoted } = dryRunFailure(output);
   // The detail quotes the client's test output, which can carry a credential its assertion message interpolated. Only the lines
   // it quotes are read again with the controls they were written with: what stands before them in the output hides nothing.
-  const redactor = heldRedactor(heldCredentials(), redactSecretsWithoutQuotedValues);
+  // The readings also find quoted values, which the diagnostic pass below hides in the printed text only.
+  const redactor = { ...heldRedactor(heldCredentials(), redactSecretsWithoutQuotedValues), read: heldRedactor(heldCredentials(), redactSecrets).read };
   const detail = redactTerminalText(quoted, redactor, {
     removes: [...NODE_REMOVED, ...REMOVED_BY_LINE],
     rewrite: (whole) => paths(whole.slice(0, 4_096).replace(BIDI_FORMAT, "")),
@@ -1474,7 +1475,10 @@ function dryRunFailure(output: string): { kind: DryRunFailureKind; quoted: strin
     const start = from - (text.lastIndexOf("\n", from - 1) + 1);
     const blank = group === 0 ? match[0].length - match[0].trimStart().length : 0;
     const end = group === 0 ? match[0].trimEnd().length : to - from;
-    const [piece, plain] = [withControls(written[line]!, NODE_REMOVED, start + blank, start + end), text.slice(from + blank, from + end)];
+    const plain = text.slice(from + blank, from + end);
+    let piece = withControls(written[line]!, NODE_REMOVED, start + blank, start + end);
+    // Where no word stands before the quoted text, what is removed before it is kept for the readings: a label can stand there.
+    if (text.slice(from - start, from + blank).trim() === "") piece = written[line]!.slice(0, written[line]!.indexOf(piece) + piece.length).trimStart();
     return [stripNodeSequences(piece) === plain ? piece : plain];
   }).join(": ");
   // Stryker's own list of failed tests, or of tests that errored, first. GitLab #3312: its command runner names every suite

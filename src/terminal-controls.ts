@@ -40,10 +40,27 @@ export function heldSpellings(held: readonly string[]): string[] {
 // out other things than 22.22 and 24.19 do, so production code removes by this pattern and never by the function
 // (GitLab #4014). It takes out what either version does, within a line: 24.24 also takes a title across lines, which would
 // take with it the lines a reader quotes.
-// Two bounds, without which a long run is read again from each of its characters: 16 openers, and 8 more titles opened
+// A run of openers of any length is taken once: the lookahead holds all of it, and the lookbehind, last as the function tries
+// it last, gives back the `;` that starts a parameter. One bound, without which a long run is read again from each of its characters: 8 more titles opened
 // inside a title before its end.
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const NODE_SEQUENCE = /\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*(?:\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*){0,8}(?:\x07|\x1b\x5c|\x9c)|[\x1b\x9b][[\]()#;?]{0,16}(?:(?:(?:(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c))|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g;
+const NODE_SEQUENCE = /\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*(?:\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*){0,8}(?:\x07|\x1b\x5c|\x9c)|[\x1b\x9b](?=([[\]()#;?]*))\1(?:(?:[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c)|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~])|(?<=;[#?]*)[-a-zA-Z\d/#&.:=?%@~_]+(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*(?:\x07|\x1b\x5c|\x9c))/g;
+
+// Further removals, each read only to hide more: a reading taken away can show a value another one hid. First the pattern
+// NODE_SEQUENCE replaced, which kept most of a title's text, so a label there stood before the value after it.
+// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
+const NARROW_SEQUENCE = /[\x1b\x9b][[\]()#;?]{0,16}(?:(?:(?:(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g;
+// The removal of 22.22 and 24.19 with a run of openers of any length, taken as NODE_SEQUENCE takes it.
+// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
+const OLDER_SEQUENCE = /[\x1b\x9b](?=([[\]()#;?]*))\1(?:(?:[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~])|(?<=;[#?]*)[-a-zA-Z\d/#&.:=?%@~_]+(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*(?:\x07|\x1b\x5c|\x9c))/g;
+// Node 24.24's own removal in one pass, which takes less than NODE_SEQUENCE wherever it takes another way through a sequence.
+// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
+const NEWER_SEQUENCE = /\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*(?:\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*){0,8}(?:\x07|\x1b\x5c|\x9c)|[\x1b\x9b][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g;
+// A title's opener and its end alone, which keeps every character of its own text.
+// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
+const TITLE_MARKS = /\x1b\]|\x9d|\x07|\x1b\x5c|\x9c/g;
+// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
+const TITLE_OPENER = /^(?:\x1b\]|\x9d)$/;
 
 /** What a site takes out of a text before it redacts it: each pattern in turn, from what the one before it left. */
 type Removal = readonly RegExp[];
@@ -420,7 +437,8 @@ function closedOverCuts(text: string, hidden: Uint8Array, laters: readonly ((tex
 }
 
 // What the other readings of `raw` hide of it: the controls read as a space between words, as nothing, as each of the two
-// removals takes them, with the letters after them kept, and in stretches of a word they cut into several parts.
+// removals takes them, with the letters after them kept, and in stretches of a word they cut into several parts; then as the
+// further removals above take them, and a space where a removal took something out.
 function hiddenInReadings(raw: string, own: Reading, read: (text: string) => string): Uint8Array {
   const whole = wholeReading(raw);
   const joined = without(whole, SEQUENCE);
@@ -428,6 +446,19 @@ function hiddenInReadings(raw: string, own: Reading, read: (text: string) => str
   // A site that removes nothing prints what stands inside an unfinished sequence too.
   if (own.text === raw) readings.push(without(whole, CONTROL));
   readings.push(without(without(whole, SEQUENCE, (sequence) => (LETTERS_AFTER.test(sequence) ? { text: sequence.slice(1), from: 1 } : { text: "" })), CONTROL));
+  const space = (): { text: string } => ({ text: " " });
+  readings.push(
+    removedFrom(whole, [NARROW_SEQUENCE, ...REMOVED]),
+    removedFrom(without(whole, NODE_SEQUENCE, space), REMOVED),
+    removedFrom(without(whole, NARROW_SEQUENCE, space), REMOVED),
+    removedFrom(whole, [OLDER_SEQUENCE, NARROW_SEQUENCE, ...REMOVED]),
+    removedFrom(whole, [NEWER_SEQUENCE, NARROW_SEQUENCE, ...REMOVED]),
+    // Each removal, then every control it left, the 8-bit ones too.
+    removedFrom(whole, [NODE_SEQUENCE, SEQUENCE]),
+    removedFrom(whole, [NEWER_SEQUENCE, SEQUENCE]),
+    removedFrom(whole, [TITLE_MARKS, ...REMOVED]),
+    removedFrom(without(whole, TITLE_MARKS, (mark) => ({ text: TITLE_OPENER.test(mark) ? "" : " " })), REMOVED),
+  );
 
   const hidden = new Uint8Array(raw.length);
   for (const one of new Map(readings.map((each) => [each.text, each])).values()) {
