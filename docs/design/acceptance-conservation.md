@@ -441,13 +441,14 @@ tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-e
   it to the executor profiles, and `src/issue-references.test.ts` states the spelling.
 - **Evidence at the head.** `met` evidence (a path, a `pnpm` script, a quoted test title) is checked against the
   pull request's head, read from GitHub as data: its git tree for paths and top-level entries, its `package.json`
-  for scripts, and its test files for test titles. A title is looked up only for a line with no other evidence
-  shape. A head test file whose git blob id equals that of a checkout test file has the same bytes and is not
-  requested. Only when none of those holds the title are other head test files read by blob id, one at a time, the
-  pull request's own first, stopping at the one that holds it. In Actions the checkout is `main`'s tip at event
-  time (below), which lacks whatever the pull request adds. A truncated tree, a differing test file over 1 MB or of
-  no stated size, a title not found within 300 file reads, or a file GitHub serves without content stops the run
-  (exit 2).
+  for scripts, and its test files under `src/` (`src/**/*.test.ts`) for test titles; a title from a test file
+  elsewhere is not looked up. A title is looked up only for a line with no other evidence shape. A head test file
+  whose git blob id equals that of a checkout test file has the same bytes and is not requested. Only when none of
+  those holds the title are other head test files read by blob id, one at a time, the pull request's own first,
+  stopping at the one that holds it. A title that none of them holds is not evidence, and its line fails (exit 1).
+  In Actions the checkout is `main`'s tip at event time (below), which lacks whatever the pull request adds. A
+  truncated tree, a differing test file over 1 MB or of no stated size, a title still not found after 300 test
+  files read in one run, with more left to read, or a file GitHub serves without content stops the run (exit 2).
 - **Pre-flight and the close check.** Before the pull request exists, `--forge gitlab --repo <project> --body-file
   <path> --github-body --github-repo <owner/name>` holds a file to the same rule, reads GitLab through `glab` and the
   repository's merged pull requests from GitHub. Before a GitLab issue is closed by hand, `--forge gitlab --repo
