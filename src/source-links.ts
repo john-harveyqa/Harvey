@@ -22,10 +22,10 @@ export interface TreeEntry {
 export interface TreeFolder {
   /** The real path under the root, `.` for the root itself. */
   readonly path: string;
-  /** The name facts are recorded at: the real path, or, for a folder only links reach, the first name a link gave it. */
-  readonly home: string;
+  /** The name facts are recorded at: the real path, or, for a folder only links reach, the first name a link gave it. Set again only for a folder that name did not open, before anything is recorded there. */
+  home: string;
   /** The real path of the folder its own walk started at: the root's, or that of the last link target on `home`. */
-  readonly base: string;
+  base: string;
   /** Folders, links and TypeScript configurations, in listing order. */
   readonly entries: Map<string, TreeEntry>;
 }
@@ -268,18 +268,23 @@ export class FolderNames {
   cycles(): string[] {
     const found: string[] = [];
     const nearest = this.nearest();
-    const back = new Map<TreeFolder, Array<{ from: TreeFolder; name: string }>>();
+    const back = new Map<TreeFolder, Array<{ from: TreeFolder; entry: TreeEntry }>>();
+    const add = (holder: { name: string; links: number }, entry: TreeEntry): void => {
+      const name = childName(holder.name, entry.name);
+      if (!this.refused(name, holder.links + 1)) found.push(name);
+      else if (entry.at !== undefined) found.push(entry.at);
+    };
     for (const from of this.folders) {
-      for (const { name, link, folder: to } of from.entries.values()) {
+      for (const entry of from.entries.values()) {
+        const { link, folder: to } = entry;
         if (!link || !to || !nearest.has(from)) continue;
         if (leadsUp(from, to)) {
-          const at = nearest.get(from)!;
-          if (!this.refused(childName(at.name, name), at.links + 1)) found.push(childName(at.name, name));
+          add(nearest.get(from)!, entry);
         }
         else if (this.loops(from, to)) {
           const known = back.get(to);
-          if (known) known.push({ from, name });
-          else back.set(to, [{ from, name }]);
+          if (known) known.push({ from, entry });
+          else back.set(to, [{ from, entry }]);
         }
       }
     }
@@ -293,9 +298,9 @@ export class FolderNames {
         enters: (folder, entry) => !above.has(entry.folder!) && this.loops(entry.folder!, start) && !(entry.link && leadsUp(folder, entry.folder!)),
         reached: (folder) => wanted.delete(folder) && wanted.size === 0,
       });
-      for (const { from, name } of links) {
+      for (const { from, entry } of links) {
         const at = names.get(from);
-        if (at && !this.refused(childName(at.name, name), at.links + 1)) found.push(childName(at.name, name));
+        if (at) add(at, entry);
       }
     }
     return found;

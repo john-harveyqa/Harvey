@@ -7,11 +7,12 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQuickScanTestHarness } from "./cli/quick-scan-test-support.js";
+import { pathIsTooLong } from "./fs-walk.js";
 import { doublingChain, flatProduct, linkMesh, writeShape, type TreeShape } from "./source-inventory-shapes.js";
 import { productSourceInventory, type ProductSourceInventory } from "./source-inventory.js";
 import { FolderNames, type TreeFolder } from "./source-links.js";
 
-const calls = vi.hoisted(() => ({ realpath: 0 }));
+const calls = vi.hoisted(() => ({ realpath: 0, tried: 0, trying: "" }));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -19,7 +20,11 @@ vi.mock("node:fs", async (importOriginal) => {
     calls.realpath++;
     return actual.realpathSync.native(path);
   };
-  return { ...actual, realpathSync: Object.assign((path: string) => actual.realpathSync(path), { native }) };
+  const statSync = (...asked: Parameters<typeof actual.statSync>) => {
+    if (calls.trying && String(asked[0]).endsWith(calls.trying)) calls.tried++;
+    return actual.statSync(...asked);
+  };
+  return { ...actual, statSync, realpathSync: Object.assign((path: string) => actual.realpathSync(path), { native }) };
 });
 
 const bounded = createQuickScanTestHarness({ cpuBound: { budgetMs: 20_000, stallMs: 15_000, wallCeilingMs: 27_000 } });
@@ -131,6 +136,44 @@ describe("growth with links (GitLab #3908)", () => {
 
     expect(leftOut(inventory, `d14/end/${long}/lib.ts`)).toContain("resolves outside");
     expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.endsWith(long)).map((gap) => gap.kind)).toEqual(["source-alias"]);
+  });
+
+  // 504-S2-2: the first name tried opens one link of the deep folder, and more names than the search tries open nothing.
+  // The search then ended with that link found and not opened, and the inventory failed on it.
+  it("opens the links it found before it stops, and leaves out what it did not get to try", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    const longerRoot = 42;
+    const before = Buffer.byteLength(join(base, "root")) + longerRoot + 1;
+    const longest = pathIsTooLong(`${base}/${"./".repeat(700)}`) ? 1023 : 4095;
+    // Too long in the deep folder by the root as given and not by the real one, so the system says where it leads.
+    const inward = `in${"k".repeat(30)}`;
+    const outward = `out${"k".repeat(110)}`;
+    // Room for the inward link and not for the outward one.
+    const first = `a/${"p".repeat(longest).slice(0, longest - before - inward.length - 13).replace(/p{100}(?=p)/g, `${"p".repeat(99)}/`)}`;
+    // Folders that each link to the next, the first twelve twice, with names so long that the last leaves room for neither.
+    const levels = longest === 1023 ? 12 : 17;
+    const wide = Math.floor((longest - before - 40) / levels) - 1;
+    const mesh = Array.from({ length: levels }, (_, index) => (index < 12 ? ["a", "b"] : ["a"]).map((name) => [`c${index}/${name.repeat(wide)}`, index === levels - 1 ? "../<deep>" : `../c${index + 1}`] as const)).flat();
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", "src/a.ts": "", "../outside/lib.ts": "", "<deep>/z.ts": "" }, longerRoot,
+      links: [[first, `${"../".repeat(first.split("/").length - 1)}<deep>`], ...mesh, ["y/l", "../<deep>"], [`y/l/${inward}`, "<up>src"], [`y/l/${outward}`, "<up>../outside"]],
+    });
+    Object.assign(calls, { tried: 0, trying: `/${outward}` });
+    let inventory!: ProductSourceInventory;
+    try {
+      expect(() => { inventory = productSourceInventory(root); }).not.toThrow();
+    } finally {
+      calls.trying = "";
+      for (const name of [inward, outward]) rmSync(join(root, "y/l", name));
+    }
+
+    expect(inventory.exclusionsFor(`y/l/${inward}/a.ts`)).toEqual([]);
+    expect(leftOut(inventory, `y/l/${outward}/lib.ts`)).toContain("resolves outside");
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.endsWith(outward)).map((gap) => gap.kind)).toEqual(["source-alias"]);
+    // Thousands of names were tried, and no more than the search may try.
+    expect(calls.tried).toBeGreaterThan(1_000);
+    expect(calls.tried).toBeLessThan(10_000);
   });
 
   it("does not double its work with each level of a doubling chain", () => {

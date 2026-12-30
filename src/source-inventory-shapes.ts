@@ -15,6 +15,8 @@ export interface TreeShape {
   through?: Record<string, string>;
   /** Directories left mode 000, so the audit may not list them. */
   locked?: readonly string[];
+  /** Audited by a link to the root whose path is this many bytes longer than the root's own. */
+  longerRoot?: number;
 }
 
 /**
@@ -52,8 +54,10 @@ export function writeShape(base: string, shape: TreeShape): { root: string; unlo
   for (const [path, content] of Object.entries(shape.through ?? {})) write(path, (absolute) => writeFileSync(absolute, content));
   const locked = (shape.locked ?? []).map((path) => join(root, path));
   for (const path of locked) chmodSync(path, 0o000);
+  const entered = shape.longerRoot === undefined ? root : `${root}${"r".repeat(shape.longerRoot)}`;
+  if (entered !== root) symlinkSync(root, entered);
   return {
-    root,
+    root: entered,
     unlock: () => {
       for (const path of locked) chmodSync(path, 0o755);
       for (const path of late) rmSync(path, { recursive: true, force: true });
@@ -330,6 +334,9 @@ export function generatedShapes(seeds: number): ReadonlyArray<readonly [string, 
     ["deep folder with a short link to it", deepFolder("")],
     ["deep folder in a nested pnpm store", deepFolder("x/.pnpm-store/")],
     ["folder first linked at a very long name", firstNameTooLong],
+    // 504-S2-1: 30 bytes more leave the deep folder itself open and nothing in it, and 90 close the folder too.
+    ...([30, 90] as const).flatMap((longerRoot) => ([["deep folder", deepFolder("")], ["deep folder in a nested pnpm store", deepFolder("x/.pnpm-store/")], ["folder first linked at a very long name", firstNameTooLong]] as const)
+      .map(([name, shape]) => [`${name}, by a root ${longerRoot} bytes longer`, { ...shape, longerRoot }] as const)),
     ["line of 48 linked folders", linkedLine(48)],
     ["3 apps linking one library", sharedLibrary(3, 20)],
     ...Object.entries(linkedOutputs).map(([name, shape]): [string, TreeShape] => [`linked outputs: ${name}`, shape]),

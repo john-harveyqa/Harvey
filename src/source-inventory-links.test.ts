@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -269,8 +269,8 @@ describe("a folder whose own path is too long for what it holds", () => {
   afterEach(() => {
     for (const unlock of unlocks.splice(0)) unlock();
   });
-  const at = (shape: TreeShape): string => {
-    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-deep-"));
+  const at = (shape: TreeShape, within = tmpdir()): string => {
+    const base = mkdtempSync(join(within, "harvey-inventory-deep-"));
     dirs.push(base);
     const { root, unlock } = writeShape(base, shape);
     unlocks.push(unlock);
@@ -281,6 +281,11 @@ describe("a folder whose own path is too long for what it holds", () => {
     ["an ordinary folder", deepFolder("")],
     ["a folder in a nested package store, which only links reach", deepFolder("x/.pnpm-store/")],
     ["a folder first linked at a very long name", firstNameTooLong],
+    // 504-S2-1: the root given by a link longer than the folder it leads to. 30 bytes leave the deep folder itself open
+    // and nothing in it; 90 close the folder too, and only its other name lists it.
+    ["an ordinary folder, by a root 30 bytes longer", { ...deepFolder(""), longerRoot: 30 }],
+    ["an ordinary folder, by a root 90 bytes longer", { ...deepFolder(""), longerRoot: 90 }],
+    ["a folder in a nested package store, by a root 90 bytes longer", { ...deepFolder("x/.pnpm-store/"), longerRoot: 90 }],
   ])("leaves out and names a link out of the tree by the name that opens it, in %s", (_name, shape) => {
     const root = at(shape);
     const inventory = productSourceInventory(root);
@@ -296,6 +301,32 @@ describe("a folder whose own path is too long for what it holds", () => {
     for (const glob of [...inventory.jscpdIgnoreGlobs, ...linkedDirectoryGlobs(inventory)]) expect(pathIsTooLong(join(root, glob)), glob).toBe(false);
     expect(inventory.unfollowedLinks.at(`${out}/lib.ts`)?.path).toBe(out);
     expect(inventory.unresolvedConfigurations).toContainEqual(expect.objectContaining({ kind: "source-alias", path: out, reason: expect.stringContaining(`Source alias ${out} resolves outside`) }));
+  });
+
+  it("says a folder a short name lists is unread by its own name alone, by a longer root", () => {
+    const inventory = productSourceInventory(at({ ...deepFolder(""), longerRoot: 90 }));
+    const unread = inventory.unresolvedConfigurations.filter((gap) => gap.kind === "unreadable").map((gap) => gap.path);
+
+    expect(unread).toEqual([expect.stringMatching(/^a{100}\/.*a\/$/)]);
+    expect(inventory.exclusionsFor("b/l/z.ts")).toEqual([]);
+  });
+
+  it("names a link back to the folder by the name that opens it", () => {
+    // Too long by the root as given and not by the real one, so the system says where it leads.
+    const back = `b/l/back${"k".repeat(30)}`;
+    const shape = deepFolder("");
+    const inventory = productSourceInventory(at({ ...shape, links: [...shape.links!, [back, "."]], longerRoot: 30 }));
+
+    expect(inventory.unresolvedConfigurations).toContainEqual(expect.objectContaining({ kind: "source-alias", path: back, reason: expect.stringContaining("forms a cycle") }));
+  });
+
+  // One byte past the limit macOS still resolves a path it no longer opens: `z.ts` in the deep folder by a root 50 bytes
+  // longer, where no link lies above the root. The inventory ended on it with an uncaught ENAMETOOLONG.
+  it.each([49, 50, 51])("reads the tree by a root %i bytes longer, around the longest path there is", (longerRoot) => {
+    const root = at({ ...deepFolder(""), longerRoot }, realpathSync.native(tmpdir()));
+
+    expect(() => productSourceInventory(root)).not.toThrow();
+    expect(productSourceInventory(root).exclusionsFor(`b/l/out${"k".repeat(60)}/lib.ts`)).not.toEqual([]);
   });
 
   it("leaves out nothing for a folder no other name leads to", () => {
