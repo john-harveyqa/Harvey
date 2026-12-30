@@ -20,11 +20,15 @@ vi.mock("node:fs", async (importOriginal) => {
     calls.realpath++;
     return actual.realpathSync.native(path);
   };
-  const statSync = (...asked: Parameters<typeof actual.statSync>) => {
-    if (calls.trying && String(asked[0]).endsWith(calls.trying)) calls.tried++;
-    return actual.statSync(...asked);
+  return { ...actual, realpathSync: Object.assign((path: string) => actual.realpathSync(path), { native }) };
+});
+vi.mock("./fs-walk.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./fs-walk.js")>();
+  const statSafe: typeof actual.statSafe = (path) => {
+    if (calls.trying && String(path).endsWith(calls.trying)) calls.tried++;
+    return actual.statSafe(path);
   };
-  return { ...actual, statSync, realpathSync: Object.assign((path: string) => actual.realpathSync(path), { native }) };
+  return { ...actual, statSafe };
 });
 
 const bounded = createQuickScanTestHarness({ cpuBound: { budgetMs: 20_000, stallMs: 15_000, wallCeilingMs: 27_000 } });
