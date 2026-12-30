@@ -291,13 +291,34 @@ export function readRegularFileBytes(path: string): Buffer {
   return readOpenedRegularFile(path, 0, settingsBound(path));
 }
 
+const NOT_REGULAR = "not read: it is not a regular file (a FIFO, socket or device)";
+
+/** A FIFO, socket or device, or a link to one (GitLab #4000): an open by name can wait on it for ever, so a walk sets it aside. */
+export function isSpecialFile(path: string): boolean {
+  let info: Stats | undefined;
+  try {
+    info = statSafe(path);
+  } catch (error) {
+    // A link whose target may not be reached: the read's own refusal names it.
+    if (!isUnreadablePathError(error)) throw error;
+  }
+  return info !== undefined && !info.isFile() && !info.isDirectory();
+}
+
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
 // refused as well (!431 fix round 2: a file a sandboxed child wrote).
 function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: number): Buffer {
-  const descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
+  let descriptor: number;
+  try {
+    descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
+  } catch (error) {
+    // GitLab #4000: a socket is refused at the open itself (ENXIO on Linux, EOPNOTSUPP on macOS), before fstat can say so.
+    if (["ENXIO", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw new RefusedTargetFileError(NOT_REGULAR);
+    throw error;
+  }
   try {
     const stat = fstatSync(descriptor);
-    if (!stat.isFile()) throw new RefusedTargetFileError("not read: it is not a regular file (a FIFO, socket or device)");
+    if (!stat.isFile()) throw new RefusedTargetFileError(NOT_REGULAR);
     if (maxBytes === undefined) return readFileSync(descriptor);
     const tooLarge = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError(`not read: it is larger than ${maxBytes} bytes`), { limit: maxBytes });
     if (stat.size > maxBytes) throw tooLarge();

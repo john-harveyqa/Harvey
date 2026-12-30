@@ -36,7 +36,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
+import { isSpecialFile, isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readRegularFileText, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { renderClientText, reportFrame } from "../client-path-text.js";
 import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
@@ -49,7 +49,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
-import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
+import { checkUnreadablePaths, specialFileWords } from "../scan/path-identity-coverage.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings, UNCONFIRMED_WORKSPACES_REFUSAL } from "../scan/knip-settings.js";
 import { createCitedFileReader, createInstallCheck, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
@@ -213,6 +213,7 @@ const knipWorkspaceDiscoveryFailures: string[] = [];
 // The folders and files M4-UNREAD-00 names, relative to the target (GitLab #2499). Declared before the workspace
 // discovery below, which adds to it.
 const unreadablePaths = new Set<string>();
+const specialPaths = new Set<string>();
 
 interface ScanGap {
   scope: string;
@@ -356,7 +357,7 @@ function scopeKnipConfig(dir: string): ScopeKnipConfig | undefined {
   let packageConfig: Record<string, unknown> | undefined;
   if (existsSync(pkgPath)) {
     try {
-      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { knip?: Record<string, unknown> };
+      const pkg = JSON.parse(readRegularFileText(pkgPath)) as { knip?: Record<string, unknown> };
       if (pkg.knip) packageConfig = pkg.knip;
     } catch {
       // a malformed package.json is knip's own error to report, not ours to merge
@@ -584,7 +585,7 @@ for (const [dir, reason] of knipGraph?.exclusions ?? workspaceExclusions(targetD
 const workspacePackageNames = new Set<string>();
 for (const scope of scopes) {
   try {
-    const parsed = JSON.parse(readFileSync(join(scope, "package.json"), "utf8")) as { name?: unknown };
+    const parsed = JSON.parse(readRegularFileText(join(scope, "package.json"))) as { name?: unknown };
     if (typeof parsed.name === "string") workspacePackageNames.add(parsed.name);
   } catch {
     // A missing/malformed manifest asserts no workspace package identity.
@@ -1005,7 +1006,13 @@ function excludedProductPath(relPath: string): boolean {
 function listFolder(dir: string, rel: string): ReturnType<typeof readEntriesSafe>["entries"] {
   const path = join(dir, rel);
   try {
-    return readEntriesSafe(path).entries;
+    return readEntriesSafe(path).entries.filter((entry) => {
+      // GitLab #4000: a FIFO, socket or device (or a link to one) is never opened by a walk; M4-SPECIAL-00 names it.
+      if (entry.isDirectory || !isSpecialFile(entry.path)) return true;
+      const named = relative(targetDir, entry.path).split(sep).join("/");
+      if (named !== ".." && !named.startsWith("../")) specialPaths.add(named);
+      return false;
+    });
   } catch (error) {
     const named = relative(targetDir, path).split(sep).join("/");
     if (named === "" || named === ".." || named.startsWith("../") || isAbsolute(named) || !isUnreadablePathError(error)) throw error;
@@ -1017,7 +1024,7 @@ function listFolder(dir: string, rel: string): ReturnType<typeof readEntriesSafe
 // 457-R1-3: the same for a source file the process may not read; named without a trailing `/`.
 function readSource(dir: string, relPath: string): string | undefined {
   try {
-    return readFileSync(join(dir, relPath), "utf8");
+    return readRegularFileText(join(dir, relPath));
   } catch (error) {
     if (!isUnreadablePathError(error)) throw error;
     unreadablePaths.add(relPath);
@@ -1589,6 +1596,7 @@ const findings: Finding[] = [
     evidenceLead: "quality-scan reads the target in place. These folders could not be listed or these files read (access was refused, or a path is longer than the system allows), so its source passes (M4 duplication, M5 dead code) did not read the files beneath them or the files named:",
     impact: "No product source beneath these folders, nor in these files, was compared for duplication or checked for dead code, so an absence of M4 or M5 findings in them is not assessed, not clean. quality-scan read every other folder it could list.",
   }),
+  ...checkUnreadablePaths([...specialPaths], "M4-SPECIAL-00", specialFileWords("quality-scan's own source passes (M4 duplication, M5 dead code)")),
   ...(jscpdScopeDisclosure ? [jscpdScopeDisclosure] : []),
   ...(jscpdSettingsDisclosure ? [jscpdSettingsDisclosure] : []),
   ...(knipReport

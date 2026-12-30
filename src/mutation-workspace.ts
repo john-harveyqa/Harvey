@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { readEntriesSafe } from "./fs-walk.js";
+import { isSpecialFile, readEntriesSafe, readRegularFileBytes, readRegularFileText } from "./fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
 import { detectTestRunner, inTestLocation, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, packageTestGapReason, projectPath, projectPaths, projectText, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
@@ -21,7 +21,7 @@ const posix = (path: string): string => path.split(sep).join("/");
 function readManifestObject(path: string): { manifest: Record<string, unknown>; gap?: string } {
   if (!existsSync(path)) return { manifest: {} };
   let text: string;
-  try { text = readFileSync(path, "utf8"); } catch { return { manifest: {}, gap: "manifest could not be read" }; }
+  try { text = readRegularFileText(path); } catch { return { manifest: {}, gap: "manifest could not be read" }; }
   const manifest = parseJsonObject(text);
   return manifest ? { manifest } : { manifest: {}, gap: "manifest is not a JSON object (invalid JSON or the wrong shape)" };
 }
@@ -37,6 +37,8 @@ export interface MutationWorkspacePlan {
   inventory: WorkspaceInventoryV1;
   gaps: string[];
   files: Array<{ path: string; sha256: string; inventoryExcluded?: string }>;
+  /** Entries that are not regular files (GitLab #4000): never opened, and named in `gaps`. */
+  specialFiles: string[];
   workspaces: MutationWorkspace[];
 }
 
@@ -73,6 +75,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   const gaps = inventory.observations.filter(row => row.kind !== "excluded").map(row => JSON.stringify(row, (_key, value: unknown) => typeof value === "string" ? projectText(value) : value));
   gaps.push(...sourceInventory.unresolvedConfigurations.map(row => `${projectPath(row.path)}: ${projectText(row.reason)}`));
   const files: MutationWorkspacePlan["files"] = [];
+  const specialFiles: string[] = [];
   const visited = new Set<string>();
   const walk = (directory: string): void => {
     let physical: string;
@@ -88,9 +91,14 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       if (entry.isDirectory) walk(entry.path);
       else {
         try {
+          if (isSpecialFile(entry.path)) {
+            specialFiles.push(path);
+            gaps.push(`Not assessed: ${projectPath(path)} is not a regular file (a FIFO, socket or device), so it was not opened [MEASURED; falsifier: test -f ${projectPath(path)} || ! test -e ${projectPath(path)}]`);
+            continue;
+          }
           if (!within(root, realpathSync.native(entry.path))) { gaps.push(`Source alias escapes target: ${projectPath(path)}`); continue; }
           const excluded = sourceInventory.exclusionsFor(path).map(row => row.reason).join("; ");
-          files.push({ path, sha256: createHash("sha256").update(readFileSync(entry.path)).digest("hex"), ...(excluded ? { inventoryExcluded: excluded } : {}) });
+          files.push({ path, sha256: createHash("sha256").update(readRegularFileBytes(entry.path)).digest("hex"), ...(excluded ? { inventoryExcluded: excluded } : {}) });
         } catch { gaps.push(`Unreadable source input: ${projectPath(path)}`); }
       }
     }
@@ -109,7 +117,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     const scope = verifyMutationScope([], globs, localSources);
     return { file, directory, value: parsed.value, sources: (scope.files ?? []).map(row => posix(join(directory, row.path))), error: parsed.error ?? (!globs ? "No statically readable mutate array" : scope.files === undefined || scope.expectedFileCount === 0 ? scope.note : undefined) };
   });
-  const readText = (path: string): string | undefined => { try { return readFileSync(join(root, path), "utf8"); } catch { return undefined; } };
+  const readText = (path: string): string | undefined => { try { return readRegularFileText(join(root, path)); } catch { return undefined; } };
   // GitLab #3642: one definition of a test file for the census and the planner, each file read once.
   const testLocated = allSource.filter(file => !file.inventoryExcluded && isSuiteTestFile(file.path)).map(file => ({ path: file.path, text: readText(file.path) ?? "" }));
   const allTests = testLocated.filter(file => isCensusTestFile(file.path, file.text)).map(file => file.path);
@@ -214,7 +222,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   }
   gaps.push(...configs.filter(config => config.error && !workspaces.some(workspace => workspace.strykerConfigurations.some(row => row.path === config.file.path))).map(config => `${projectPath(config.file.path)}: ${projectText(config.error!)}`));
   for (const path of options.selection ?? []) if (!workspaces.some(workspace => workspace.selectedSources.includes(path))) gaps.push(`Requested production source was not assigned to a workspace: ${projectPath(path)}`);
-  return { schemaVersion: 1, root, inventory, files, sourceSha256: createHash("sha256").update(JSON.stringify(files)).digest("hex"), gaps, workspaces };
+  return { schemaVersion: 1, root, inventory, files, specialFiles, sourceSha256: createHash("sha256").update(JSON.stringify(files)).digest("hex"), gaps, workspaces };
 }
 
 export function mutationWorkspaceFinding(workspace: MutationWorkspace, state: string, reason: string): Finding {
@@ -237,7 +245,7 @@ export function readPackageJsonAt(dir: string): PackageJsonForTestDetection | un
   const pkgPath = join(dir, "package.json");
   if (!existsSync(pkgPath)) return undefined;
   try {
-    return parseJsonObject(readFileSync(pkgPath, "utf8")) as PackageJsonForTestDetection | undefined;
+    return parseJsonObject(readRegularFileText(pkgPath)) as PackageJsonForTestDetection | undefined;
   } catch {
     return undefined;
   }
@@ -257,7 +265,7 @@ function hasVitestWorkspaceConfig(dir: string): boolean {
     const p = join(dir, f);
     if (existsSync(p)) {
       try {
-        if (VITEST_PROJECTS_KEY.test(readFileSync(p, "utf8"))) return true;
+        if (VITEST_PROJECTS_KEY.test(readRegularFileText(p))) return true;
       } catch {
         /* unreadable config — no signal from it */
       }
@@ -278,7 +286,7 @@ export function collectAncestorSignals(dir: string, boundary?: string): Ancestor
     let pkg: PackageJsonForTestDetection | undefined;
     if (existsSync(pkgPath)) {
       try {
-        pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as PackageJsonForTestDetection;
+        pkg = JSON.parse(readRegularFileText(pkgPath)) as PackageJsonForTestDetection;
       } catch {
         /* unparseable ancestor package.json — no signal from it */
       }

@@ -115,6 +115,7 @@ const DISCOVERY_REASON: Record<JourneyNotAssessedReason, (row: DiscoveryGap, fra
   "ambiguous-test-owner": (row, _framework, where) => `The test file ${row.scope} in ${where} fits the naming convention of more than one end-to-end framework and no config says which one runs it, so its tests were counted for none of them.`,
   "unowned-test-file": (row, _framework, where) => `The test file ${row.scope} in ${where} was assigned to no end-to-end suite, so its tests were counted for none.`,
   "unsupported-framework": (row, _framework, where) => `Discovery found ${row.scope} in ${where}, a config for a test framework Harvey has no end-to-end adapter for, so no suite was read from it.`,
+  "special-file": (row) => `Discovery did not open ${row.populationCount === 1 ? "an entry that is" : `${row.populationCount} entries that are`} not ${row.populationCount === 1 ? "a regular file" : "regular files"} (a FIFO, socket or device): ${row.scope}. No test, config or CI command in ${row.populationCount === 1 ? "it" : "them"} was read.`,
   "unreadable-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} could not be read as source, so no suite was read from it.`,
   "generated-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} is a generated file, so no suite was read from it.`,
   "malformed-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} could not be parsed, so no suite was read from it.`,

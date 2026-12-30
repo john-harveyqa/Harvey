@@ -121,9 +121,10 @@ import { relativizeRunPaths } from "../terminal-text.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { collectAncestorSignals, planMutationWorkspaces, readPackageJsonAt } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
+import { checkUnreadablePaths, specialFileWords } from "../scan/path-identity-coverage.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
-import { isUnreadablePathError, readBytesInside, readEntriesLstatSafe, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { isSpecialFile, isUnreadablePathError, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readRegularFileBytes, readRegularFileText, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
@@ -251,9 +252,17 @@ function recordUnreadable(root: string, absolute: string, directory: boolean): b
   (named.outside ? unreadableOutside : unreadablePaths).add(named.path);
   return true;
 }
-function listFolder(root: string, dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
+// GitLab #4000: a FIFO, socket or device (or a link to one) is set aside by the lister, so no walk opens it, and is
+// named for M8-SPECIAL-00. `keepSpecial` is the pristine census, which only stats it.
+const specialPaths = new Set<string>();
+function listFolder(root: string, dir: string, keepSpecial = false): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
-    return readEntriesSafe(dir).entries;
+    return readEntriesSafe(dir).entries.filter((entry) => {
+      if (keepSpecial || entry.isDirectory || !isSpecialFile(entry.path)) return true;
+      const named = relative(targetDir, entry.path).split(sep).join("/");
+      if (named !== ".." && !named.startsWith("../")) specialPaths.add(named);
+      return false;
+    });
   } catch (error) {
     if (!isUnreadablePathError(error) || !recordUnreadable(root, dir, true)) throw error;
     return [];
@@ -310,14 +319,16 @@ function withUnreadable<T extends Record<string, unknown>>(unnoted: T): T {
   const output = withCopyGaps(unnoted);
   const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
   const wide = wideDirectoryDisclosure([...wideFolders].map(([path, reason]) => ({ path, reason })));
-  if (disclosure === undefined && wide === undefined) return output;
-  const note = [disclosure?.note, wide?.note].filter(Boolean).join(" ");
+  const special = checkUnreadablePaths([...specialPaths], "M8-SPECIAL-00", specialFileWords("mutation-scan"))[0];
+  if (disclosure === undefined && wide === undefined && special === undefined) return output;
+  const specialNote = special && `Not assessed: ${specialPaths.size} entr${specialPaths.size === 1 ? "y that is not a regular file was" : "ies that are not regular files were"} not opened by mutation testing (M8-SPECIAL-00).`;
+  const note = [disclosure?.note, wide?.note, specialNote].filter(Boolean).join(" ");
   const record = output.moduleRecord as { note?: unknown } | undefined;
   // `noSuite` says the verdict is complete; with a folder unread it is not, so the flag is dropped and the row reads partial.
   const moduleRecord = { ...(record ?? {}), noSuite: undefined, status: "partial", note: typeof record?.note === "string" ? `${record.note.replace(/\.?\s*$/, ".")} ${note}` : note };
   const existing = Array.isArray(output.findings) ? output.findings as unknown[] : output.finding ? [output.finding] : [];
   return {
-    ...output, findings: [...existing, ...(disclosure ? [disclosure.row] : []), ...(wide ? [wide.row] : [])], moduleRecord,
+    ...output, findings: [...existing, ...(disclosure ? [disclosure.row] : []), ...(wide ? [wide.row] : []), ...(special ? [special] : [])], moduleRecord,
     ...(disclosure ? { unreadablePaths: [...unreadablePaths].sort(), ...(unreadableOutside.size ? { unreadableBesideTarget: [...unreadableOutside].sort() } : {}) } : {}),
     ...(wide ? { wideDirectories: [...wideFolders.keys()].sort() } : {}),
   };
@@ -499,7 +510,7 @@ function writeResultFile(destination: string, contents: string): void {
 function warnIfNotPerTest(cfgPath: string): void {
   if (!cfgPath.endsWith(".json")) return; // .mjs/.cjs configs aren't statically inspectable here
   try {
-    const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { coverageAnalysis?: string; testRunner?: string };
+    const cfg = JSON.parse(readRegularFileText(cfgPath)) as { coverageAnalysis?: string; testRunner?: string };
     if (usesCommandRunner(cfg)) {
       console.error("⚠ M8: Stryker's command test runner has no per-test coverage analysis, so every mutant runs the whole suite; the M8 record says so (GitLab #3312)");
     } else if (cfg.coverageAnalysis !== "perTest") {
@@ -549,7 +560,7 @@ function unreadableManifestReason(dir: string): string | undefined {
   const pkgPath = join(dir, "package.json");
   if (!existsSync(pkgPath)) return undefined;
   try {
-    return parseJsonObject(readFileSync(pkgPath, "utf8")) ? undefined : "is not a JSON object (invalid JSON or the wrong shape)";
+    return parseJsonObject(readRegularFileText(pkgPath)) ? undefined : "is not a JSON object (invalid JSON or the wrong shape)";
   } catch {
     return "could not be read";
   }
@@ -562,7 +573,7 @@ function readTargetPackageJson(): PackageJsonForTestDetection | undefined {
 function readTypeScriptVersionAt(pkgPath: string): string | undefined {
   if (!existsSync(pkgPath)) return undefined;
   try {
-    return (JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string }).version;
+    return (JSON.parse(readRegularFileText(pkgPath)) as { version?: string }).version;
   } catch {
     return undefined;
   }
@@ -577,6 +588,8 @@ function readTypeScriptVersionAt(pkgPath: string): string | undefined {
 // or executing any target code. The direct path remains a fallback for PATH-provided/fake binaries.
 function readStrykerTypeScriptVersion(dir: string): string | undefined {
   try {
+    // GitLab #4000: Node's resolver reads this package.json itself, natively, and waits for ever on a FIFO.
+    if (isSpecialFile(join(dir, "package.json"))) return undefined;
     const fromTarget = createRequire(join(dir, "package.json"));
     const coreEntry = fromTarget.resolve("@stryker-mutator/core");
     const fromCore = createRequire(coreEntry);
@@ -629,7 +642,7 @@ function walkRelPaths(root: string, includeContextExcluded = false, inventory = 
 
 const readRel = (root: string, rel: string): { path: string; text: string } | undefined => {
   const absolute = join(root, ...rel.split("/"));
-  const text = readOrNameUnreadable(root, absolute, () => readFileSync(absolute, "utf8"));
+  const text = readOrNameUnreadable(root, absolute, () => readRegularFileText(absolute));
   return text === undefined ? undefined : { path: rel, text };
 };
 
@@ -711,7 +724,7 @@ function writeInCopy(copy: string, path: string, text: string): boolean {
 function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | undefined, bound: InstallBound): string {
   const copy = join(workFolder, "source");
   mkdirSync(copy);
-  const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readFileSync(cfgPath, "utf8")) : undefined;
+  const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readRegularFileText(cfgPath)) : undefined;
   if (copyInstall) {
     // GitLab #2449 (438-R1-1): the copy the Stryker packages are installed into is of the install's project root (the
     // workspace root and its lockfile, sibling packages), with `dir`'s own files filtered as Stryker reads them; Stryker
@@ -843,7 +856,7 @@ function namedFolderInCopy(): string | undefined {
  */
 function bypassTs7InRedirectedConfig(cfgPath: string | undefined): void {
   if (!cfgPath) return;
-  const cfg = parseJsonObject(readFileSync(cfgPath, "utf8"));
+  const cfg = parseJsonObject(readRegularFileText(cfgPath));
   if (cfg) writeFileSync(cfgPath, JSON.stringify(withTs7TsconfigBypass(cfg), null, 2) + "\n");
 }
 
@@ -856,7 +869,7 @@ function tsconfigChainRewrites(dir: string): { path: string; text: string }[] {
   return planTsconfigRewrites(dir, "tsconfig.json", (p) => {
     if (!existsSync(p)) return undefined;
     registerProtectedInput(p);
-    return readFileSync(p, "utf8");
+    return readRegularFileText(p);
   });
 }
 
@@ -874,12 +887,12 @@ const PRISTINE_WALK_EXCLUDED_DIR = /^(node_modules|\.git)$/;
 function snapshotTreePaths(root: string): Map<string, string> {
   const paths = new Map<string, string>();
   const walk = (dir: string) => {
-    for (const { name, path: full } of listFolder(root, dir)) {
+    for (const { name, path: full } of listFolder(root, dir, true)) {
       const st = statSafe(full);
       if (!st) continue; // a link that resolved during readEntriesSafe but not now
       const rel = relative(root, full).split(sep).join("/");
       // An unreadable file keeps a stamp from its size and time, so one added or removed beside it still shows as drift.
-      const bytes = st.isDirectory() ? undefined : readOrNameUnreadable(root, full, () => readFileSync(full));
+      const bytes = st.isFile() ? readOrNameUnreadable(root, full, () => readRegularFileBytes(full)) : undefined;
       paths.set(rel, st.isDirectory() ? "dir" : `${st.size}:${st.mtimeMs}:${bytes === undefined ? "unreadable" : createHash("sha256").update(bytes).digest("hex")}`);
       if (st.isDirectory() && !PRISTINE_WALK_EXCLUDED_DIR.test(name)) walk(full);
     }
@@ -903,7 +916,7 @@ function snapshotPristine(root: string, sources: SourceInput[], protectedPaths: 
     const displayPath = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
       ? rel.split(sep).join("/")
       : absolute;
-    const text = readOrNameUnreadable(root, absolute, () => readFileSync(absolute, "utf8"));
+    const text = readOrNameUnreadable(root, absolute, () => readRegularFileText(absolute));
     return text === undefined ? [] : [{ absolutePath: absolute, displayPath, text }];
   });
   return { root, paths: snapshotTreePaths(root), sources, protectedFiles };
@@ -915,12 +928,12 @@ function snapshotPristine(root: string, sources: SourceInput[], protectedPaths: 
 // repo's coverage guard exists to prevent, and a wrong-but-loud exit is the lesser harm.
 function assertTreePristine(before: PristineSnapshot, issueRef: string): void {
   for (const s of before.sources) {
-    const now = readFileSync(join(before.root, ...s.path.split("/")), "utf8");
+    const now = readRegularFileText(join(before.root, ...s.path.split("/")));
     if (now !== s.text) throw new Error(`${issueRef} invariant violated: ${s.path} in ${before.root} changed during the run — the target checkout is no longer pristine`);
   }
   for (const file of before.protectedFiles) {
     let now: string | undefined;
-    try { now = readFileSync(file.absolutePath, "utf8"); } catch { /* removed or unreadable */ }
+    try { now = readRegularFileText(file.absolutePath); } catch { /* removed or unreadable */ }
     if (now !== file.text) throw new Error(`${issueRef} invariant violated: ${file.displayPath} changed during the run — a consumed input is no longer byte-identical`);
   }
   const now = snapshotTreePaths(before.root);
@@ -1000,7 +1013,7 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   }
   let cfg: Record<string, unknown>;
   try {
-    cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
+    cfg = JSON.parse(readRegularFileText(cfgPath)) as Record<string, unknown>;
   } catch (err) {
     // A parser's message quotes the file (GitLab#3712); a read error quotes none of it and is the cause.
     const unparsed = `${machinePath(cfgPath)} could not be parsed as JSON`;
@@ -1088,6 +1101,7 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
   const selection: unknown = selectionPath ? JSON.parse(readFileSync(resolve(selectionPath), "utf8")) : undefined;
   if (selection !== undefined && (!Array.isArray(selection) || selection.some(path => typeof path !== "string"))) throw new Error("--mutation-selection must name a JSON array of repository-relative production paths");
   const plan = planMutationWorkspaces(targetDir, { selection: selection as string[] | undefined, configPath });
+  for (const path of plan.specialFiles) specialPaths.add(path);
   if (plan.workspaces.length > 1 || args.includes("--workspaces") || args.includes("--plan")) {
     if (compareRunPath) plan.gaps.push("Requested --compare-run is not assessed for independent workspace invocations: match each retained original workspace receipt before comparing mutation stability. The prior artifact remains a protected input.");
     for (const workspace of plan.workspaces) for (const config of workspace.strykerConfigurations) registerProtectedInput(join(targetDir, config.path));
@@ -1879,7 +1893,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   const localBin = join(cwd, "node_modules", ".bin", "stryker");
   const copyRootBin = copyInstall?.copy === undefined ? undefined : join(copyInstall.copy, "node_modules", ".bin", "stryker");
   let strykerBin = existsSync(localBin) ? localBin : copyRootBin !== undefined && existsSync(copyRootBin) ? copyRootBin : "stryker";
-  if (strykerBin === "stryker" && args.includes("--single-workspace")) {
+  if (strykerBin === "stryker" && args.includes("--single-workspace") && !isSpecialFile(join(cwd, "package.json"))) {
     try {
       const manifest = createRequire(join(cwd, "package.json")).resolve("@stryker-mutator/core/package.json");
       const installed = join(dirname(manifest), "bin", "stryker.js");
@@ -1887,14 +1901,14 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
     } catch { /* The ordinary missing-binary receipt remains the fallback. */ }
   }
   const startedAt = new Date().toISOString();
-  const configuration = { path: cfgPath ?? null, contents: cfgPath && existsSync(cfgPath) ? readFileSync(cfgPath, "utf8") : null };
+  const configuration = { path: cfgPath ?? null, contents: cfgPath && existsSync(cfgPath) ? readRegularFileText(cfgPath) : null };
   // A Stryker config that is not a JSON object keeps its raw text in the comparison identity instead of aborting the run.
   const selectionConfig = (cfgPath?.endsWith(".json") && configuration.contents ? parseJsonObject(configuration.contents) : undefined) ?? { contents: configuration.contents };
   // Output destinations are allocated outside the client tree by withOffTreeScratch; every execution option,
   // including test selection, concurrency and timeout policy, stays in the comparison identity.
   for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter"]) delete selectionConfig[key];
   const comparisonIdentity = {
-    sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readFileSync(resolve(cwd, path))) ?? "unreadable")]))),
+    sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readRegularFileBytes(resolve(cwd, path))) ?? "unreadable")]))),
     selectionSha256: sha256Text(JSON.stringify({ config: selectionConfig, concurrency: concurrency ?? null, incremental: incrementalRun, timeout: "no-parent-timeout" })),
     toolchainSha256: sha256Text(JSON.stringify({ node: process.version, stryker: installedPackageVersion(cwd, "@stryker-mutator/core"), vitest: installedPackageVersion(cwd, "vitest"), executableSha256: existsSync(strykerBin) ? sha256Text(readFileSync(strykerBin)) : null })),
   };
@@ -2163,7 +2177,7 @@ function sha256Text(text: string | Buffer): string {
 function installedPackageVersion(root: string, packageName: string): string {
   try {
     const packagePath = join(root, "node_modules", ...packageName.split("/"), "package.json");
-    const value = JSON.parse(readFileSync(packagePath, "utf8")) as { version?: unknown };
+    const value = JSON.parse(readRegularFileText(packagePath)) as { version?: unknown };
     return typeof value.version === "string" ? value.version : "unknown";
   } catch {
     return "unknown";
@@ -2455,7 +2469,7 @@ function applyTs7BypassIfNeeded(cfgPath: string | undefined, cwd: string): strin
   }
   let cfg: Record<string, unknown>;
   try {
-    cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
+    cfg = JSON.parse(readRegularFileText(cfgPath)) as Record<string, unknown>;
   } catch (err) {
     degradeExit(`${incompatibility}, and ${machinePath(cfgPath!)} could not be read to patch around it (${err instanceof SyntaxError ? "not valid JSON" : (err as Error).message.slice(0, 200)})`);
   }

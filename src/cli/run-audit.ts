@@ -104,7 +104,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
-import { isDirectorySafe } from "../fs-walk.js";
+import { isDirectorySafe, isSpecialFile, readRegularFileText } from "../fs-walk.js";
 import { basename, delimiter, join, resolve } from "node:path";
 import { coverageLedger, deriveCoverage, modulesRanInReport, printedCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
 import { applyCoverageClasses } from "../coverage-notices.js";
@@ -607,7 +607,7 @@ if (Object.keys(schemaHints).length) console.log(`Per-app schema hints (M10, #53
 const targetCatalogPath = join(targetDir, "docs", "runbooks", "anti-patterns.md");
 const freshness = briefFreshnessBanner(
   readFileSync(new URL("../../briefs/anti-patterns.md", import.meta.url), "utf8"),
-  existsSync(targetCatalogPath) ? readFileSync(targetCatalogPath, "utf8") : undefined,
+  existsSync(targetCatalogPath) && !isSpecialFile(targetCatalogPath) ? readRegularFileText(targetCatalogPath) : undefined,
 );
 for (const line of freshness.lines) console.log(line);
 if (freshness.behind.length > 0) {

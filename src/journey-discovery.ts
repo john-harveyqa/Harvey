@@ -1,7 +1,7 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, relative, resolve, sep } from "node:path";
 import ts from "typescript";
-import { readEntriesSafe } from "./fs-walk.js";
+import { isSpecialFile, readEntriesSafe, readRegularFileText } from "./fs-walk.js";
 import {
   JOURNEY_ADAPTER_REGISTRY,
   adapterById,
@@ -124,7 +124,8 @@ function sorted(values: readonly string[]): string[] {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b));
 }
 
-function walkRepository(repoRoot: string): TreeFile[] {
+// GitLab #4000: `special` collects the entries that are not regular files; they are left out, so nothing below opens one.
+function walkRepository(repoRoot: string, special: string[]): TreeFile[] {
   const logicalRoot = resolve(repoRoot);
   const physicalRoot = realpathSync.native(logicalRoot);
   const seen = new Set<string>();
@@ -146,11 +147,25 @@ function walkRepository(repoRoot: string): TreeFile[] {
         continue;
       }
       const path = posixPath(relative(logicalRoot, entry.path));
-      if (path && !path.startsWith("../")) out.push({ path, absolute: entry.path });
+      if (!path || path.startsWith("../")) continue;
+      if (isSpecialFile(entry.path)) special.push(path);
+      else out.push({ path, absolute: entry.path });
     }
   };
   walk(logicalRoot);
   return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+const SPECIAL_FILES_NAMED = 5;
+
+function specialFileObservation(paths: readonly string[]): JourneyObservation {
+  const more = paths.length > SPECIAL_FILES_NAMED ? `, and ${paths.length - SPECIAL_FILES_NAMED} more` : "";
+  return {
+    status: "not-assessed", subject: "tests", reason: "special-file", populationCount: paths.length, unitsExamined: 0,
+    scope: `${paths.slice(0, SPECIAL_FILES_NAMED).join(", ")}${more}`,
+    provenance: paths.map((path) => sourceEvidence("test-source", path)),
+    falsifier: "Replace each entry with a regular file or remove it (`test -f <path>` then succeeds, or the path is gone), then rerun discovery.",
+  };
 }
 
 function workspaceForPath(path: string, packages: readonly WorkspaceInventoryPackage[]): WorkspaceInventoryPackage {
@@ -186,7 +201,7 @@ function adapterDependencyEvidence(
   adapter: JourneyAdapterDefinition,
 ): JourneyEvidence[] {
   let manifest: Record<string, unknown>;
-  try { manifest = JSON.parse(readFileSync(resolve(repoRoot, ...workspace.manifestPath.split("/")), "utf8")) as Record<string, unknown>; }
+  try { manifest = JSON.parse(readRegularFileText(resolve(repoRoot, ...workspace.manifestPath.split("/")))) as Record<string, unknown>; }
   catch { return []; }
   const names = new Set(adapter.dependencyNames);
   const evidence: JourneyEvidence[] = [];
@@ -766,7 +781,7 @@ function ciCommands(
   for (const file of files.filter((entry) => CI_PATH.test(entry.path))) {
     examined += 1;
     let text: string;
-    try { text = readFileSync(file.absolute, "utf8"); }
+    try { text = readRegularFileText(file.absolute); }
     catch { continue; }
     const lines = text.split(/\r?\n/);
     for (let index = 0; index < lines.length; index++) {
@@ -844,8 +859,10 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV2 {
   if (!packages.some((entry) => entry.id === workspaceIdForDir("."))) {
     packages.push({ id: workspaceIdForDir("."), dir: ".", manifestPath: "package.json", scripts: [], discoveredBy: [] });
   }
-  const files = walkRepository(root);
+  const special: string[] = [];
+  const files = walkRepository(root, special);
   const observations: JourneyObservation[] = [];
+  if (special.length) observations.push(specialFileObservation(special.sort((a, b) => a.localeCompare(b))));
   const suites: JourneySuite[] = [];
   const projects: JourneyProject[] = [];
   const tests: JourneyTest[] = [];
@@ -882,7 +899,7 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV2 {
       if (matchingNames.length === 0) continue;
       if (family.id !== `${adapter.id}:script-only`) configOwner.set(candidate.path, suite);
       let source: string;
-      try { source = readFileSync(candidate.absolute, "utf8"); }
+      try { source = readRegularFileText(candidate.absolute); }
       catch { continue; }
       const projectIds = matchingNames.map((name) => projectIdsByName.get(name)!).sort();
       for (const parsedTest of parseTestFile(candidate.path, source, adapter)) {
@@ -931,7 +948,7 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV2 {
       continue;
     }
     let text: string;
-    try { text = readFileSync(file.absolute, "utf8"); }
+    try { text = readRegularFileText(file.absolute); }
     catch {
       for (const { adapter, family } of pathMatches) {
         const workspace = workspaceForPath(file.path, packages);
@@ -1124,7 +1141,7 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV2 {
       && new RegExp(adapter.pageObjectPathPattern, "i").test(file.path)).map((adapter) => adapter.id);
     if (fixtureAdapters.length === 0 && pageAdapters.length === 0) continue;
     let text: string;
-    try { text = readFileSync(file.absolute, "utf8"); }
+    try { text = readRegularFileText(file.absolute); }
     catch { continue; }
     if (fixtureAdapters.length > 0) {
       const id = journeyFixtureId(workspace.id, file.path);
