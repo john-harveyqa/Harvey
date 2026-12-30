@@ -1,17 +1,29 @@
 // GitLab #2800: a credential in a client file or folder name must not reach a row that names the path. Each value is built
 // at run time, so this file holds no token shape of its own.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { runAudit, type RunContext } from "./audit-runner.js";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { render as renderQuickScan } from "./cli/quick-scan.js";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
-import { jscpdIgnoreScopeFinding } from "./quality-scan.js";
-import { distinctPrinted, printedPath, redactedPath } from "./scan/evidence-label.js";
+import { targetRelativeName } from "./pentest/target-links.js";
+import { clientSurfaceFindings } from "./pentest/client-surface.js";
+import { jscpdIgnoreScopeFinding, knipToFindings } from "./quality-scan.js";
+import { buildQuickScanReport } from "./quick-scan.js";
+import { renderFidelityBreaches } from "./render-fidelity.js";
+import { toSarif } from "./sarif.js";
+import { distinctPrinted, printedLocations, printedPath, redactedPath } from "./scan/evidence-label.js";
+import { MechanicalScanContext } from "./scan/mechanical-context.js";
+import { runRegisteredConfigurationDetectors } from "./scan/mechanical-configuration-registry.js";
+import { resolveScanScope } from "./scan/scan-scope.js";
 import { supabaseSigns } from "./scan/framework-detect.js";
 import { checkUnreadWorkflows, checkWorkflowPermissions } from "./scan/gha-permissions.js";
 import { gitHistoryInput } from "./scan/git-probe.js";
@@ -246,5 +258,195 @@ describe("the reason on an M4 scope row is masked whole", () => {
     const row = jscpdIgnoreScopeFinding([{ glob: "password/**", count: 1, reason: `compiler output declared by ${folder}/tsconfig.json` }]);
     expect(row?.evidence).toContain("compiler output declared by");
     expect(row?.evidence).not.toContain("Zq9hunterTwo7xLm4");
+  });
+});
+
+// GitLab #3970, #4046, #4053. The space form joins the two shapes above.
+const CLIENT_SHAPES: readonly [string, string, string][] = [...SHAPES, ["a spaced assignment", `password ${VALUE}`, VALUE]];
+const META = { client: "C", subtitle: "s", date: "2026-07-16", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
+const REPO = fileURLToPath(new URL("..", import.meta.url));
+const tsxArgs = (cli: string, args: readonly string[]): string[] => [join(REPO, "tools", "harvey-tsx"), join(REPO, "src", "cli", cli), ...args];
+const occurrences = (text: string, part: string): number => text.split(part).length - 1;
+
+describe("a finding's printed location", () => {
+  const rows = (...locations: string[]): { location: string }[] => locations.map((location) => ({ location }));
+
+  it("keeps the line, leaves ordinary names and URLs as recorded, and keeps digits that are the value masked", () => {
+    const ordinary = ["src/auth/token.ts:12", "src/password.ts:3:7", "public.users (password, token)", "http://h/auth/v1/token?grant_type=password"];
+    expect(printedLocations(rows(...ordinary))).toEqual(rows(...ordinary));
+    expect(printedLocations(rows(`src/password=${VALUE}.ts:12-20`, `src/password=${VALUE}.ts:44`, "a/password:48151623"))).toEqual(rows("src/password=[REDACTED]:12-20", "src/password=[REDACTED]:44", "a/password:[REDACTED]"));
+  });
+
+  it.each(CLIENT_SHAPES)("masks %s in the report, its M5-01 title included, keeps two files two rows, and leaves the real path to SARIF", (_label, name, secret) => {
+    const files = [`src/${name}/a.ts`, `src/${name.slice(0, -1)}Q/a.ts`];
+    const unused = knipToFindings({ files, issues: [] });
+    const flagged: Finding = { ...unused[0]!, id: "FLAG-1", title: "nested", confidence: "Review", location: `src/${name}/b.ts:12`, reviewFlagColumns: ["payload"], reviewFlagOnly: true };
+    const found = [...unused, flagged];
+    const document: FindingsDocument = { meta: META, findings: found };
+    const html = buildHtml(document);
+    expect(html).not.toContain(secret);
+    expect(html).not.toContain(secret.slice(0, -1) + "Q");
+    expect(html).toContain("REDACTED");
+    expect(new Set(printedLocations(unused).map((row) => row.location)).size).toBe(2);
+    for (const row of printedLocations(found)) expect(html).toContain(row.location);
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    // The stored rows and the machine export keep the path the file is read by.
+    expect(found[0]!.location).toBe(files[0]);
+    expect(JSON.stringify(toSarif(found, { coverageAbsent: "fixture" }))).toContain(`"uri":"${files[0]!.split("/").map(encodeURIComponent).join("/")}"`);
+  });
+
+  it("masks a prior audit's unresolved row", () => {
+    const [row] = knipToFindings({ files: [`src/password=${VALUE}.ts`], issues: [] });
+    const html = buildHtml({ meta: META, findings: [], baseline: { priorLabel: "prior", counts: { new: 0, persistent: 0, resolved: 0 }, resolved: [], unresolved: [{ ...row!, baselineReason: "not compared" }] } } as unknown as FindingsDocument);
+    expect(html).toContain("src/password=[REDACTED]");
+    expect(html).not.toContain(VALUE);
+  });
+
+  it.each(CLIENT_SHAPES)("masks %s in the free report, as text and as JSON", (_label, name, secret) => {
+    const [row] = knipToFindings({ files: [`src/${name}/a.ts`], issues: [] });
+    const report = buildQuickScanReport([{ ...row!, category: "Security", taxonomy: "M1 — fixture", title: "Fixture row", precisionTier: "high" }]);
+    expect(report.findings).toHaveLength(1);
+    for (const text of [renderQuickScan({ ...report, dataSent: "none" } as Parameters<typeof renderQuickScan>[0]), JSON.stringify(report)]) {
+      expect(text).toContain("REDACTED");
+      expect(text).not.toContain(secret);
+    }
+  });
+});
+
+describe.each(CLIENT_SHAPES)("the M2 rows that name a client folder holding %s", (_label, name, secret) => {
+  it("mask it", () => {
+    const report = { app: name, embeddedSecrets: [{ file: "a.js", rule: "r" }], unreadableFiles: [], outsideLinks: [], permissions: [] } as unknown as Parameters<typeof clientSurfaceFindings>[0];
+    for (const row of clientSurfaceFindings(report)) {
+      expect(`${row.id}\n${row.title}`).not.toContain(secret);
+    }
+    const root = tree({});
+    expect(targetRelativeName(root, join(root, "apps", name))).not.toContain(secret);
+  });
+});
+
+describe.each(CLIENT_SHAPES)("a nested repository in a folder holding %s", (_label, name, secret) => {
+  const git = (dir: string, ...commands: string[][]): void => {
+    for (const args of commands) execFileSync("git", ["-C", dir, "-c", "user.email=a@example.test", "-c", "user.name=a", ...args], { stdio: "ignore" });
+  };
+
+  // The M6 reason keeps the end of a long child output, so what the child printed is returned too.
+  async function m6(root: string): Promise<{ reason: string; html: string; printed: string }> {
+    let printed = "";
+    const context: RunContext = {
+      targetDir: root, env: { connected: false, dynamic: false, llm: true }, captureDir: tree({}), exists: existsSync, readFindings: () => [],
+      readArtifact: (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined),
+      exec: async (_command, argv) => {
+        if (!argv.includes("simplify-scan")) return { ok: true, output: "loaded 2 source files (1 product source, 1 test)" };
+        const [command, ...args] = tsxArgs("simplify-scan.ts", argv.slice(argv.indexOf("simplify-scan") + 1));
+        const run = spawnSync(command!, args, { cwd: REPO, encoding: "utf8" });
+        printed = `${run.stdout}${run.stderr}`;
+        return { ok: run.status === 0, output: printed };
+      },
+    };
+    const runners = AUDIT_RUNNERS.map((runner) => (runner.module === "M6" ? runner : { ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this M6 fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }) }));
+    const delivered = await runAudit(runners, context);
+    const html = buildHtml(assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, META));
+    return { reason: String(delivered.recorded.find((row) => row.module === "M6")?.reason), html, printed };
+  }
+
+  function nested(): string {
+    const root = tree({ "package.json": `{"name":"x"}`, "src/a.ts": "export const a = 1;\n", [`${name}/.gitignore`]: "build/\n", [`${name}/lib.ts`]: "export const l = 1;\n" });
+    git(join(root, name), ["init", "-q"], ["add", "."], ["commit", "-qm", "n"]);
+    git(root, ["init", "-q"], ["add", "package.json", "src/a.ts", name]);
+    return root;
+  }
+
+  const expectMasked = ({ reason, html, printed }: { reason: string; html: string; printed: string }): void => {
+    expect(reason).toContain("no review packet was built");
+    expect(printed).toContain("REDACTED");
+    for (const text of [printed, reason, html]) expect(text).not.toContain(secret);
+  };
+
+  it("is masked in the M6 reason for build output its own git does not list", async () => {
+    const root = nested();
+    mkdirSync(join(root, name, "build"));
+    writeFileSync(join(root, name, "build", "z.ts"), "export const z = 1;\n");
+    const delivered = await m6(root);
+    expect(delivered.printed).toContain("git does not list");
+    expect(delivered.reason).toContain("REDACTED");
+    expectMasked(delivered);
+  });
+
+  it("is masked in the M6 reason when it holds no repository of its own", async () => {
+    const root = tree({ "package.json": `{"name":"x"}`, "src/a.ts": "export const a = 1;\n", [`${name}/build/z.ts`]: "export const z = 1;\n" });
+    git(join(root, name), ["init", "-q"], ["add", "."], ["commit", "-qm", "n"]);
+    git(root, ["init", "-q"], ["add", "package.json", "src/a.ts", name]);
+    rmSync(join(root, name, ".git"), { recursive: true });
+    const delivered = await m6(root);
+    expect(delivered.printed).toContain("lists no files of its own");
+    expectMasked(delivered);
+  });
+
+  it("is masked in the lines for links and special files the packet leaves out", () => {
+    const outside = tree({ "o.ts": "export const o = 1;\n" });
+    const root = tree({ "package.json": `{"name":"x"}`, "src/a.ts": "export const a = 1;\n" });
+    mkdirSync(join(root, name));
+    execFileSync("mkfifo", [join(root, name, "p.ts")]);
+    symlinkSync(join(outside, "o.ts"), join(root, name, "o.ts"));
+    symlinkSync("gone.ts", join(root, name, "g.ts"));
+    const [command, ...args] = tsxArgs("simplify-scan.ts", [root]);
+    const run = spawnSync(command!, args, { cwd: REPO, encoding: "utf8" });
+    expect(occurrences(run.stderr, "NOT REVIEWED")).toBe(3);
+    expect(run.stderr).not.toContain(secret);
+    expect(run.stdout).not.toContain(secret);
+  });
+
+  it("is masked in M1-ALIAS-00 where it holds a declaration that was not read", () => {
+    const root = tree({ "node_modules/linked/package.json": `{"name":"linked"}`, [`${name}/package.json`]: "{ not json" });
+    mkdirSync(join(root, "apps"));
+    symlinkSync("../node_modules/linked", join(root, "apps", "linked"));
+    git(root, ["init", "-q"], ["add", "-A"], ["commit", "-qm", "f"]);
+    const { scanDir, cleanup, unassessedAliases, unreadablePaths } = resolveScanScope(root, { skipUnreadable: true, leaveOutWideDirectories: true });
+    try {
+      const context = new MechanicalScanContext(scanDir, { unassessedAliases, unreadablePaths });
+      const found = runRegisteredConfigurationDetectors({ context }).findings.filter((row) => row.id === "M1-ALIAS-00");
+      const html = buildHtml(assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, found, META));
+      expect(html).toContain("was not read");
+      expect(html).toContain("REDACTED");
+      expect(html).not.toContain(secret);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+// Root reads a mode-000 file, so a run as root drops the two capabilities that let it.
+function refusedLauncher(): string[] | undefined {
+  const closed = mkdtempSync(join(tmpdir(), "harvey-printed-path-closed-"));
+  chmodSync(closed, 0o000);
+  const drop = ["setpriv", "--bounding-set=-dac_override,-dac_read_search", "--inh-caps=-dac_override,-dac_read_search"];
+  try {
+    const refuses = (launcher: string[]): boolean => {
+      const [command, ...args] = [...launcher, "ls", closed];
+      const run = spawnSync(command!, args);
+      return run.error === undefined && run.status !== 0;
+    };
+    if (refuses([])) return [];
+    return refuses(drop) ? drop : undefined;
+  } finally {
+    rmSync(closed, { recursive: true });
+  }
+}
+const REFUSED = refusedLauncher();
+
+describe("the paid M5 rows for a file the audit could not read", () => {
+  it.skipIf(REFUSED === undefined).each(CLIENT_SHAPES)("mask %s in M5-00 and M5-01 on the page (skipped where the process may open everything and setpriv cannot stop it)", (_label, name, secret) => {
+    const root = tree({ "package.json": `{"name":"x","main":"src/index.ts"}`, "src/index.ts": "export const a = 1;\n", "src/orphan.ts": "export const o = 1;\n", [`src/${name}.ts`]: "export const s = 1;\n" });
+    chmodSync(join(root, "src", `${name}.ts`), 0o000);
+    const out = join(tree({}), "quality.json");
+    const [command, ...args] = [...REFUSED!, ...tsxArgs("quality-scan.ts", [root, "--out", out])];
+    execFileSync(command!, args, { cwd: REPO, stdio: "pipe" });
+    const found = (JSON.parse(readFileSync(out, "utf8")) as Finding[]).filter((row) => row.taxonomy.startsWith("M5"));
+    expect(found.map((row) => row.id)).toContain("M5-00");
+    const orphan = found.find((row) => row.location === "src/orphan.ts")!;
+    for (const field of [orphan.evidence, orphan.impact, orphan.fix]) expect(field).toContain("REDACTED");
+    const html = buildHtml({ meta: META, findings: found });
+    expect(html).toContain("could not read this file");
+    expect(html).not.toContain(secret);
   });
 });
