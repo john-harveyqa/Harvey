@@ -827,8 +827,10 @@ interface ShippingGraph {
 /**
  * `graph`, when given, lets a path-traversal row in a test- or tooling-named file keep the rule's severity
  * because a shipping module imports it (GitLab #1844); the graph is walked only when such a row asks.
+ * `repeatsListed` says a result is a credential the report already lists, which marks a review-tier row (GitLab#3921);
+ * `repeatsCounted` says it is one a review-tier gitleaks row already counts, which marks the rest (GitLab#4003).
  */
-export function parseSemgrepFindings(output: SemgrepOutput, graph?: ShippingGraph): Finding[] {
+export function parseSemgrepFindings(output: SemgrepOutput, graph?: ShippingGraph, repeatsListed?: (result: SemgrepResult) => boolean, repeatsCounted?: (result: SemgrepResult) => boolean): Finding[] {
   const { kept: results, notes, absorbed } = foldSubsumedResults(output.results ?? []);
   // #1295: #984's unbuilt half — a free-count tier that rests entirely on trusting a platform-set
   // header lands at review tier instead, with the routing reason stated on the finding.
@@ -904,7 +906,12 @@ export function parseSemgrepFindings(output: SemgrepOutput, graph?: ShippingGrap
       ...(r.harvey?.sourceSnippet ? { sourceSnippet: r.harvey.sourceSnippet } : {}),
       ...(r.harvey?.credentialEndLine ? { credentialEndLine: r.harvey.credentialEndLine } : {}),
     };
-    return absorbedHere ? { ...withEvidence, absorbed: absorbedHere } : withEvidence;
+    const repeat = withEvidence.precisionTier !== "review" ? undefined
+      : repeatsListed?.(r) ? { repeatsListedRow: true }
+      : repeatsCounted?.(r) ? { repeatsCountedRow: true }
+      : undefined;
+    const marked = repeat ? { ...withEvidence, ...repeat } : withEvidence;
+    return absorbedHere ? { ...marked, absorbed: absorbedHere } : marked;
   });
 }
 

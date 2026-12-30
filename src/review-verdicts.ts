@@ -137,27 +137,33 @@ function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, valu
   // A bad override is refused here, before the per-string catch below can fold it into a list of hits.
   publishable([], secrets, override);
   let replaced = 0;
-  const text = (s: string): string => {
+  const text = (s: string, field: string): string => {
     try {
-      const { sent: [out], rewritten, lifted } = publishable([{ id: head, body: s }], secrets, override);
+      const { sent: [out], rewritten, lifted } = publishable([{ id: `${head}, ${field}`, body: s }], secrets, override);
       released.push(...(lifted?.[0] ?? []));
       replaced += rewritten.length;
       return out!;
     } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); return s; }
   };
-  const walk = (v: unknown): unknown => {
-    if (typeof v === "string") return text(v);
-    if (Array.isArray(v)) return v.map(walk);
-    if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([k, child]) => [text(k), walk(child)]));
+  // A refusal names the field. A key that was itself refused is not repeated in the name of what sits under it.
+  const walk = (v: unknown, at: string): unknown => {
+    if (typeof v === "string") return text(v, at ? `field ${at}` : "the whole value");
+    if (Array.isArray(v)) return v.map((x, i) => walk(x, `${at}[${i}]`));
+    if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([k, child], i) => {
+      const before = refused.length;
+      const key = text(k, at ? `a key in field ${at}` : "a top-level key");
+      const name = refused.length === before && /^\w+$/.test(key) ? key : `(key ${i + 1})`;
+      return [key, walk(child, at ? `${at}.${name}` : name)];
+    }));
     return v;
   };
-  const clean = walk(value);
+  const clean = walk(value, "");
   // Only when every string passed (222-S2-1): a refusal prints the text around a match, and the
   // string's own refusal has already said what to reword.
   if (!refused.length) {
     const refuses = (body: string): string | undefined => {
       try {
-        const whole = publishable([{ id: head, body }], secrets, override, true);
+        const whole = publishable([{ id: `${head}, the whole verdict read together`, body }], secrets, override, true);
         // The laid-out text repeats the occurrences already read string by string.
         released.push(...(whole.lifted?.[0] ?? []).filter((phrase) => !released.includes(phrase)));
         return whole.rewritten.length ? `  ${head}: a local path is still in the verdict after each string was checked; nothing was sent` : undefined;

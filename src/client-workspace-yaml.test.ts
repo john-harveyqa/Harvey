@@ -107,8 +107,8 @@ describe("readWorkspaceYaml", () => {
     expect(readWorkspaceYaml("catalog: &c [*c ]\n", ["catalog"])).toEqual(refusal);
     // Sources a merge takes count too, an empty mapping included.
     const merges = (count: number) => `e: &e {}\n<<: [${"*e ,".repeat(count)}]\n`;
-    expect(readWorkspaceYaml(merges(WORKSPACE_YAML_MAX_ALIASED), ["catalog"], { merge: true }).refused).toBeUndefined();
-    expect(readWorkspaceYaml(merges(WORKSPACE_YAML_MAX_ALIASED + 1), ["catalog"], { merge: true })).toEqual(refusal);
+    expect(readWorkspaceYaml(merges(WORKSPACE_YAML_MAX_ALIASED), ["catalog"]).refused).toBeUndefined();
+    expect(readWorkspaceYaml(merges(WORKSPACE_YAML_MAX_ALIASED + 1), ["catalog"])).toEqual(refusal);
   });
 
   // 412-S1-1: the count alone let one long value through 10,000 times, and each reader then went over every copy.
@@ -121,9 +121,9 @@ describe("readWorkspaceYaml", () => {
   ])("bounds the characters read through aliases: %s", (_name, file) => {
     const uses = 2048;
     const each = WORKSPACE_YAML_MAX_ALIASED_CHARS / uses;
-    expect(readWorkspaceYaml(file("v".repeat(each), uses), ["catalog"], { merge: true }).refused).toBeUndefined();
+    expect(readWorkspaceYaml(file("v".repeat(each), uses), ["catalog"]).refused).toBeUndefined();
     const refusal = { refused: "aliases", cause: "Excessive alias count indicates a resource exhaustion attack" };
-    expect(readWorkspaceYaml(file("v".repeat(each + 1), uses), ["catalog"], { merge: true })).toEqual(refusal);
+    expect(readWorkspaceYaml(file("v".repeat(each + 1), uses), ["catalog"])).toEqual(refusal);
     // The same characters written out, or outside the wanted entries, are not counted.
     expect(readWorkspaceYaml(`catalog: [${`${"v".repeat(each + 1)},`.repeat(uses)}]\n`, ["catalog"]).refused).toBeUndefined();
     expect(readWorkspaceYaml(file("v".repeat(each + 1), uses), ["packages"]).refused).toBeUndefined();
@@ -150,12 +150,29 @@ describe("readWorkspaceYaml", () => {
     expect(readWorkspaceYaml(`${PACKAGES}#${"x".repeat(WORKSPACE_YAML_MAX_CHARS)}`, ["packages"])).toEqual({ refused: "size" });
   });
 
-  it("takes entries through a << key only when asked, and an entry the file writes itself wins", () => {
+  it("takes entries through a << key as pnpm does, and an entry the file writes itself wins", () => {
     const text = "base: &b {pnpmfile: a.cjs, catalog: 1}\n<<: [*b , {catalog: 2, more: 3}]\npnpmfile: own.cjs\n";
     const wanted = ["pnpmfile", "catalog", "more"];
-    expect(readWorkspaceYaml(text, wanted)).toEqual({ entries: { pnpmfile: "own.cjs" }, aliased: true });
-    expect(readWorkspaceYaml(text, wanted, { merge: true })).toEqual({ entries: { pnpmfile: "own.cjs", catalog: 1, more: 3 }, aliased: true });
+    expect(readWorkspaceYaml(text, wanted)).toEqual({ entries: { pnpmfile: "own.cjs", catalog: 1, more: 3 }, aliased: true });
     expect(parse(text, { merge: true })).toMatchObject({ pnpmfile: "own.cjs", catalog: 1, more: 3 });
+    // A quoted key is the two characters, not a merge.
+    expect(readWorkspaceYaml('"<<": {packages: [a]}\n', ["packages"])).toEqual({ entries: {}, aliased: false });
+  });
+
+  // GitLab#3901: merging goes over each source's entries, so the entries gone over through aliases are counted. The count
+  // is of the name lookups the merge makes, so it grows with the work done and not with the clock.
+  it.each([
+    ["one large mapping merged over and over", `a: &a {${Array.from({ length: 200 }, (_, i) => `k${i}: 1`).join(", ")}}\ncatalog: {${"<<: *a, ".repeat(5_000)}}\n`],
+    ["a chain in which each mapping merges the one before it twice", `a0: &a0 {k: 1}\n${Array.from({ length: 40 }, (_, i) => `a${i + 1}: &a${i + 1} {<<: [*a${i}, *a${i}]}`).join("\n")}\ncatalog: *a40\n`],
+    ["a mapping that merges itself", "catalog: &c {<<: *c}\n"],
+    ["an alias chain longer than the depth bound", `a0: &a0 {k: 1}\n${Array.from({ length: 200 }, (_, i) => `a${i + 1}: &a${i + 1} {<<: *a${i}}`).join("\n")}\ncatalog: *a200\n`],
+  ])("refuses %s after a bounded number of operations", (_name, text) => {
+    const lookups = vi.spyOn(Map.prototype, "has");
+    const read = readWorkspaceYaml(text, ["catalog"]);
+    const operations = lookups.mock.calls.length;
+    lookups.mockRestore();
+    expect(read).toEqual({ refused: "aliases", cause: "Excessive alias count indicates a resource exhaustion attack" });
+    expect(operations).toBeLessThan(5 * WORKSPACE_YAML_MAX_ALIASED);
   });
 
   // The library's repeated-key check compares each key with every one before it, its own handling of `!!omap` does the
@@ -279,6 +296,25 @@ describe("every reader of a client's pnpm-workspace.yaml", () => {
       expect(run(yaml)).toEqual(REFUSED[reader]);
       expect(costly()).toEqual({});
     });
+  });
+
+  // GitLab#3901: each file declares through a `<<` key only, so a reader that leaves merged entries out takes it for a
+  // file of settings.
+  const MERGED = "<<: {packages: [apps/*], catalog: {next: 12.3.4, zod: 1.0.0}, patchedDependencies: {left-pad@1.3.0: patches/left-pad.patch}}\n";
+  const BY_MERGE: Record<string, unknown> = {
+    ...READ,
+    "the M7 performance checks": ["finding"],
+    "the M5 catalog rows": ["Unused pnpm catalog entry declared in pnpm-workspace.yaml"],
+    "the M1 install-time patches": ["High"],
+  };
+  it.each(Object.keys(READERS))("%s takes what a << key brings in", (reader) => {
+    expect(READERS[reader]!(tree(MERGED), MERGED)).toEqual(BY_MERGE[reader]);
+  });
+
+  it("the install inputs and Knip's workspaces take what a << key brings in", async () => {
+    const read = await prepare(tree("<<: {packages: [apps/*], pnpmfile: merged-hooks.cjs}\n"));
+    expect(`${read.reason} ${read.sourceTreeReason}`).not.toContain("statically enumerable");
+    expect(read.sourceTreeReason).toContain("merged-hooks.cjs");
   });
 
   it("reads an ordinary file with anchors and catalogs", () => {
