@@ -203,10 +203,17 @@ The packet step 3c builds is scoped with `--hotspots`, so it covers only the hot
 reads `partial` unless the hotspots match every file the packet takes. For a wider M6, build a
 second packet without `--hotspots` (`pnpm simplify-scan <target-dir> --out packet-full.md`), have
 the reviewers read that packet, and record the verdict with
-`--packet-omissions packet-full.md.omissions.json`. That packet holds every `.ts`, `.tsx`, `.js`,
-`.jsx` and `.mjs` file that is not a test, outside `node_modules`, `dist`, `build`, `.next` and
-`coverage`. Other source, such as `.cjs`, `.mts` and `.cts` files, is neither put before the
-reviewers nor listed, and M6 can still read `ran` (GitLab #3876). It costs more review time than
+`--packet-omissions packet-full.md.omissions.json`. That packet holds every source file the free
+M6 indicator layer examines (GitLab #3876): `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`
+and `.cts` files that are not tests, outside `node_modules` and `.git`. A file counts as a test
+only when its name ends in `.test.` or `.spec.` plus a source extension. From folders named `dist`,
+`build`, `.next` and `coverage` the packet takes what the indicator layer reads: no configured
+build output, no minified or generated files, and in a git work tree only what git lists. When such
+a folder is present and git will not list the tracked files of the target, or of a submodule or
+repository kept below it, the command builds no packet, prints the reason (`NOT ASSESSED`), and M6
+reads `partial`. Name the repository in `HARVEY_REVIEWED_REPOSITORY` (a linked worktree's
+repository, or the target itself for its submodules), or audit a clean clone, and run the command
+again. A healthy target can meet this stop too (GitLab #3984, #3991). It costs more review time than
 the hotspot packet.
 
 ## 4. Dynamic M2 — stand up Harvey's own two-tenant stack

@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { readEntriesSafe } from "./fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
-import { detectTestRunner, inTestLocation, projectPath, projectPaths, projectText, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
+import { detectTestRunner, inTestLocation, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, packageTestGapReason, projectPath, projectPaths, projectText, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
 import type { Finding } from "./findings.js";
 
 const sourcePattern = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
@@ -59,6 +59,8 @@ export interface MutationWorkspace {
   selectedSources: string[];
   unselectedSources: string[];
   candidateTests: string[];
+  /** Why a package with no candidate test, or only a placeholder, is not called untested: its own settings may name tests Harvey does not count. */
+  testGap?: string;
   relatedTests: { status: "pending" | "not-applicable"; paths: string[]; reason: string };
   gaps: string[];
 }
@@ -107,7 +109,10 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     const scope = verifyMutationScope([], globs, localSources);
     return { file, directory, value: parsed.value, sources: (scope.files ?? []).map(row => posix(join(directory, row.path))), error: parsed.error ?? (!globs ? "No statically readable mutate array" : scope.files === undefined || scope.expectedFileCount === 0 ? scope.note : undefined) };
   });
-  const allTests = allSource.filter(file => !file.inventoryExcluded && inTestLocation(file.path)).map(file => file.path);
+  const readText = (path: string): string | undefined => { try { return readFileSync(join(root, path), "utf8"); } catch { return undefined; } };
+  // GitLab #3642: one definition of a test file for the census and the planner, each file read once.
+  const testLocated = allSource.filter(file => !file.inventoryExcluded && isSuiteTestFile(file.path)).map(file => ({ path: file.path, text: readText(file.path) ?? "" }));
+  const allTests = testLocated.filter(file => isCensusTestFile(file.path, file.text)).map(file => file.path);
   const rootManifest = readManifestObject(join(root, "package.json")).manifest;
   // 247-R1-3: a runner installed at the root serves its members; a node:test script there is the root's own suite alone.
   const installedAtRoot = detectTestRunner(rootManifest);
@@ -153,6 +158,13 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       const excludedConfigured = configuredSources.filter(path => files.find(file => file.path === path)?.inventoryExcluded);
       if (excludedConfigured.length) workspaceGaps.push(`Configured production sources excluded by inventory: ${projectPaths(excludedConfigured).join(", ")}`);
       if (selectedSources.some(path => /\.(?:vue|svelte)$/.test(path))) workspaceGaps.push("Stryker source instrumentation for Vue/Svelte requires target-specific support; these sources remain unassessed");
+      const candidateTests = allTests.filter(path => owner(path) === pkg.id || (runner !== "unknown" && within(join(root, runnerConfig ? dirname(runnerConfig) : invocationDirectory), join(root, path))));
+      let testGap: string | undefined;
+      if (candidateTests.length <= 1) {
+        const inPackage = (path: string): string => (pkg.dir === "." ? path : path.slice(pkg.dir.length + 1));
+        const settings = files.filter(file => (pkg.dir === "." || file.path.startsWith(`${pkg.dir}/`)) && mayHoldTestSettings(inPackage(file.path))).map(file => ({ path: inPackage(file.path), text: readText(file.path) }));
+        testGap = packageTestGapReason(manifest, settings, testLocated.filter(file => candidateTests.includes(file.path)), testLocated.filter(file => owner(file.path) === pkg.id));
+      }
       return {
         id: groupIndex === 0 ? pkg.id : `${pkg.id}:configuration-${createHash("sha256").update(ordered[0]!.file.path).digest("hex").slice(0, 12)}`, directory: pkg.dir, manifest: pkg.manifestPath, runner, configurationDirectory: invocationDirectory, invocationDirectory: runner === "vitest" ? "." : invocationDirectory, runnerConfigurations,
         ...(runnerConfig ? { runnerConfig } : {}),
@@ -161,7 +173,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
         ...(selected ? { selectedConfiguration: selected.file.path } : {}), configuration: config,
         productionSources, configuredSources, selectedSources,
         unselectedSources: [...new Set([...productionSources, ...configuredSources])].filter(path => !selectedSources.includes(path)),
-        candidateTests: allTests.filter(path => owner(path) === pkg.id || (runner !== "unknown" && within(join(root, runnerConfig ? dirname(runnerConfig) : invocationDirectory), join(root, path)))),
+        candidateTests, ...(testGap ? { testGap } : {}),
         relatedTests: { status: "pending" as const, paths: [], reason: "Native related-test discovery has not executed" }, gaps: workspaceGaps,
       };
     });
