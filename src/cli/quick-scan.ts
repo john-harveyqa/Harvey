@@ -53,7 +53,7 @@ import { folderLinkLeavesTarget, pathLeavesTarget } from "../scan/folder-link-ou
 import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isUnreadablePathError, pathIsTooLong, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
-import { measureCodebaseSize } from "../scan/codebase-size.js";
+import { measureCodebaseSize, readPopulation } from "../scan/codebase-size.js";
 import { egressFinding, egressSentences, egressSnapshot, resetEgress } from "../scan/egress.js";
 import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
@@ -879,7 +879,8 @@ async function main(): Promise<void> {
   const sourceScope = { root: absDir, inventory: sourceInventory, disclosedUnreadable };
   const size = measureCodebaseSize(absDir, sourceInventory, disclosedUnreadable);
   const configuredExclusions = sourceInventory.excludedDirectories.filter((entry) => ![".git", "node_modules"].includes(entry.path));
-  const sourcePopulationGap = size.files === 0
+  const read = readPopulation(size);
+  const sourcePopulationGap = read.files === 0
     ? size.excludedFiles > 0
       ? `All ${size.excludedFiles} discovered JS/TS source file(s) were excluded from product input by configuration-derived boundaries: ${
         (configuredExclusions.length ? configuredExclusions : sourceInventory.excludedDirectories)
@@ -893,7 +894,7 @@ async function main(): Promise<void> {
   const m11WorkflowPopulation = "phases" in mechanical ? pipelineWorkflowPopulation(mechanical) : undefined;
   const m1AssessmentGap = m1SourcePopulation.productJsTs.files === 0
     ? [
-        unstaged?.reason ?? sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${size.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
+        unstaged?.reason ?? sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${read.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
         mechanicalInputAvailability(m1SourcePopulation),
       ].join(" ")
     : undefined;
@@ -952,14 +953,14 @@ async function main(): Promise<void> {
   const scorecard = buildHealthScorecard({
     m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings), coverageRows: m1CoverageRows(rawFindings) },
     sources,
-    kloc: size.loc / 1000,
+    kloc: read.loc / 1000,
     framework: detectTargetFramework(absDir, sourceScope),
     nonNextWorkspaces: nonNextWorkspaces(absDir, sourceScope),
     orm: detectOrm(absDir, sourceScope),
     ...(inventoryGap
       ? { duplicationGap: `Product-source configuration is unresolved: ${inventoryGap}. M4 was not graded because configured output cannot be separated from authored source without guessing.` }
       // The named paths only: `disclosedUnreadable` also holds each one's parent directories, which are readable.
-      : measureDuplication(absDir, size.files, [...sourceInventory.jscpdIgnoreGlobs, ...literalIgnoreGlobs(unreadablePaths)])),
+      : measureDuplication(absDir, read.files, [...sourceInventory.jscpdIgnoreGlobs, ...literalIgnoreGlobs(unreadablePaths)])),
     handrolledClasses: report.handrolled.length,
     handrolledTotal: report.handrolled.reduce((sum, c) => sum + c.total, 0),
     ...(unstaged ? { mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs } } : {}),
