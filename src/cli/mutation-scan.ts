@@ -124,7 +124,7 @@ import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../muta
 import { specialFileRow } from "../special-file-row.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
-import { isSpecialFile, isUnreadablePathError, readBytesInside, readEntriesLstatSafe, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup, statSafe } from "../fs-walk.js";
+import { isSpecialFile, isUnreadablePathError, manifestUnder, readBytesInside, readEntriesLstatSafe, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
@@ -255,6 +255,8 @@ function recordUnreadable(root: string, absolute: string, directory: boolean): b
 // GitLab #4000: a FIFO, socket or device (or a link to one) is set aside by the lister, so no walk opens it, and is
 // named for M8-SPECIAL-00. `keepSpecial` is the pristine census, which only stats it.
 const specialPaths = new Set<string>();
+// Manifests in folders over the target, which M8-SPECIAL-00 states apart from the paths in it.
+const specialAbove = new Set<string>();
 function listFolder(root: string, dir: string, keepSpecial = false): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
     return readEntriesSafe(dir).entries.filter((entry) => {
@@ -319,9 +321,10 @@ function withUnreadable<T extends Record<string, unknown>>(unnoted: T): T {
   const output = withCopyGaps(unnoted);
   const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
   const wide = wideDirectoryDisclosure([...wideFolders].map(([path, reason]) => ({ path, reason })));
-  const special = specialFileRow([...specialPaths], "M8-SPECIAL-00", "mutation-scan", heldCredentials());
+  const special = specialFileRow([...specialPaths], "M8-SPECIAL-00", "mutation-scan", heldCredentials(), [...specialAbove]);
   if (disclosure === undefined && wide === undefined && special === undefined) return output;
-  const specialNote = special && `Not assessed: ${specialPaths.size} entr${specialPaths.size === 1 ? "y that is not a regular file was" : "ies that are not regular files were"} not read by mutation testing (M8-SPECIAL-00).`;
+  const specialCount = specialPaths.size + specialAbove.size;
+  const specialNote = special && `Not assessed: ${specialCount} entr${specialCount === 1 ? "y that is not a regular file was" : "ies that are not regular files were"} not read by mutation testing (M8-SPECIAL-00).`;
   const note = [disclosure?.note, wide?.note, specialNote].filter(Boolean).join(" ");
   const record = output.moduleRecord as { note?: unknown } | undefined;
   // `noSuite` says the verdict is complete; with a folder unread it is not, so the flag is dropped and the row reads partial.
@@ -591,8 +594,8 @@ function readTypeScriptVersionAt(pkgPath: string): string | undefined {
 function manifestsAreRegular(fromDir: string, name: string): boolean {
   const special = specialManifestOnLookup(fromDir, name);
   if (special === undefined) return true;
-  const named = relative(targetDir, special).split(sep).join("/");
-  specialPaths.add(named.startsWith("../") ? "package.json above the target" : named);
+  const named = manifestUnder(targetDir, special);
+  (named.above ? specialAbove : specialPaths).add(named.path);
   return false;
 }
 
@@ -1119,7 +1122,7 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
     const storage = allocateMutationWorkspaceStorage(join(scratchRoot(), "workspaces-"));
     const forwarded = [...(concurrency ? ["--concurrency", concurrency] : []), ...(incremental ? ["--incremental"] : []), ...(install ? ["--install"] : []), ...(hotspotsPath ? ["--hotspots", resolve(hotspotsPath)] : [])];
     const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan") });
-    for (const path of (output.specialManifests as string[] | undefined) ?? []) specialPaths.add(path);
+    for (const manifest of (output.specialManifests as ReturnType<typeof manifestUnder>[] | undefined) ?? []) (manifest.above ? specialAbove : specialPaths).add(manifest.path);
     assertTreePristine(pristine, "#1285");
     output.targetTreeUntouched = { pristine: true, scratchDir: storage, note: `${args.includes("--plan") ? "Plan-only; no workspace commands executed." : "Invoked workspace commands used disposable source copies."} Original source, configurations and existing reports passed the complete target snapshot assertion.` };
     // GitLab #2522, 455-R2-1: the run's sandbox state as a whole. The workspace runner's own vitest (discovery, baseline)

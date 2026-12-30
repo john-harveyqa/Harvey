@@ -31,7 +31,7 @@
 // tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
 // 2026-10-20 on 8243a389; GitLab #1418).
 
-import { closeSync, constants, type Dirent, existsSync, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -310,20 +310,54 @@ export function isSpecialFile(path: string): boolean {
 
 /**
  * GitLab #4000: Node's resolver reads package.json files itself and waits for ever on a FIFO. The first one that is not a
- * regular file among those resolving the package `name` from `fromDir` reads: the folder's own package scope, and
- * `node_modules/<name>` in each folder upward, each as far as the first one that exists.
+ * regular file among those it may read to resolve the package `name` from `fromDir`: the folder's package scope, as far
+ * as the first package.json that is a regular file, and `node_modules/<name>` in every folder up to the root. Node goes
+ * past a nearer entry that gives it no package (a folder of that name, no entry point), so none ends that half early;
+ * refusing a lookup Node would have settled sooner is the safe direction.
  */
 export function specialManifestOnLookup(fromDir: string, name: string): string | undefined {
-  let scope = false, found = false;
-  for (let dir = resolve(fromDir); !(scope && found); dir = dirname(dir)) {
+  let scope = false;
+  for (let dir = resolve(fromDir); ; dir = dirname(dir)) {
     const own = join(dir, "package.json"), installed = join(dir, "node_modules", name, "package.json");
     if (!scope && isSpecialFile(own)) return own;
-    if (!found && isSpecialFile(installed)) return installed;
-    scope ||= existsSync(own);
-    found ||= existsSync(installed);
-    if (dirname(dir) === dir) break;
+    // Where `installed` is a folder, a request for that subpath makes Node read the package.json inside it.
+    for (const manifest of [installed, join(installed, "package.json")]) if (isSpecialFile(manifest)) return manifest;
+    scope ||= isRegularFile(own);
+    if (dirname(dir) === dir) return undefined;
   }
-  return undefined;
+}
+
+function isRegularFile(path: string): boolean {
+  try {
+    return statSafe(path)?.isFile() === true;
+  } catch (error) {
+    if (!isUnreadablePathError(error)) throw error;
+    return false;
+  }
+}
+
+/**
+ * A manifest the lookup refused, as a row names it: its path under `root`, held against the real path of `root` too
+ * because Node answers with real paths. Outside it, `above` with the path from the package folder on: the folders over
+ * the target are this machine's and are not named.
+ */
+export function manifestUnder(root: string, manifest: string): { path: string; above: boolean } {
+  const under = (from: string, to: string): string | undefined => {
+    const named = relative(from, to).split(sep).join("/");
+    return named === ".." || named.startsWith("../") || isAbsolute(named) ? undefined : named;
+  };
+  const real = (path: string): string => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return path;
+    }
+  };
+  const inside = under(root, manifest) ?? under(real(root), manifest) ?? under(real(root), join(real(dirname(manifest)), basename(manifest)));
+  if (inside !== undefined) return { path: inside, above: false };
+  const parts = manifest.split(sep);
+  const from = parts.lastIndexOf("node_modules");
+  return { path: from < 0 ? basename(manifest) : parts.slice(from).join("/"), above: true };
 }
 
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is

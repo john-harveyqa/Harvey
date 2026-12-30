@@ -8,7 +8,7 @@ import { stripVTControlCharacters } from "node:util";
 import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
-import { readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup } from "./fs-walk.js";
+import { manifestUnder, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup } from "./fs-walk.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces, collectAncestorSignals, readPackageJsonAt } from "./mutation-workspace.js";
@@ -335,7 +335,7 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
   return [noTestSuiteFinding(reason!)];
 }
 
-function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[], specialManifests: Set<string>): WorkspaceResult {
+function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[], specialManifests: ReturnType<typeof manifestUnder>[]): WorkspaceResult {
   const result: WorkspaceResult = { id: workspace.id, state: "discovery-failed", reason: "Workspace execution did not complete", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: [...new Set([...workspace.productionSources, ...workspace.configuredSources])], receipts: [] };
   let notMirrored: string[] = [];
   const stop = (state: State, reason: string): WorkspaceResult => ({ ...result, state, reason: notMirrored.length ? `${reason.replace(/\.?\s*$/, ".")} ${linksNotMirroredNote(notMirrored)}` : reason });
@@ -363,11 +363,8 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     });
     if (refused.size) {
       // Named as the target holds them; one above the copy has no such name.
-      for (const path of refused) {
-        const named = posix(relative(copy, path));
-        specialManifests.add(named.startsWith("../") ? "package.json above the target" : named);
-      }
-      return stop("discovery-failed", "A package.json that finding the installed tooling reads is not a regular file, so the tooling was not resolved (M8-SPECIAL-00 names it)");
+      for (const path of refused) specialManifests.push(manifestUnder(copy, path));
+      return stop("discovery-failed", "A package.json that finding the installed tooling reads is not a regular file, so the tooling was not resolved (M8-SPECIAL-00 says which)");
     }
     versions.push({ name: "node", version: process.version });
     // Make each selected package's installed tooling reachable from the repository execution root.
@@ -483,7 +480,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
 export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { storage: string; cliPath: string; flags?: string[]; planOnly?: boolean }): Record<string, unknown> {
   const results: WorkspaceResult[] = [];
   const findings: Finding[] = [];
-  const specialManifests = new Set<string>();
+  const specialManifests: ReturnType<typeof manifestUnder>[] = [];
   const combined: StrykerReport = { files: {}, testFiles: {} };
   for (const workspace of plan.workspaces) {
     const key = createHash("sha256").update(workspace.id).digest("hex").slice(0, 12);
@@ -511,7 +508,7 @@ export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { st
   const summary = summarizeMutationReport(combined);
   return {
     schemaVersion: 1, mutationWorkspacePlan: plan, workspaces: results, findings,
-    ...(specialManifests.size ? { specialManifests: [...specialManifests] } : {}),
+    ...(specialManifests.length ? { specialManifests } : {}),
     ...(Object.keys(combined.files).length ? { summary, reportRows: toReportRows(summary) } : {}),
     workspaceCoverage: { complete: !incomplete, planned: plan.workspaces.length, observed: results.length, missing: missing.map(row => row.id), production: [...new Set(plan.workspaces.flatMap(row => [...row.productionSources, ...row.configuredSources]))].length, reported: new Set(results.flatMap(result => result.reportedSources)).size },
     ...(incomplete ? { moduleRecord: { status: "partial", note: `Workspace mutation coverage is incomplete. ${plan.gaps.join("; ")} ${missing.map(row => `${projectWorkspaceId(row.id)}: missing execution`).join("; ")} ${results.filter(row => !["complete", "no-production"].includes(row.state)).map(row => `${projectWorkspaceId(row.id)}: ${row.state}: ${row.reason}`).join("; ")}` } } : {}),
