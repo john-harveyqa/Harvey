@@ -178,13 +178,16 @@ function silentGh(request: string, write: boolean): never {
   die(`${write ? "outcome UNKNOWN, the write may have landed and nothing was retried: " : "there is no acceptance verdict: "}${noAnswer(request, hostSeconds)}`);
 }
 
+const isWrite = (ghArgs: string[]): boolean => /^(label create|issue (edit|comment|reopen)) /.test(ghArgs.join(" "));
+
 const gh = (ghArgs: string[], input?: string): { status: number; stdout: string; stderr: string } => {
   assertNoSecretInArgv("validate-acceptance gh", ghArgs, [input]);
   const r = spawnSync("gh", ghArgs, { encoding: "utf8", input, ...deadlineOptions(hostSeconds) });
-  if (killedByDeadline(r.error)) silentGh(`gh ${ghArgs.slice(0, 3).join(" ")}`, /^(label create|issue (edit|comment|reopen)) /.test(ghArgs.join(" ")));
+  if (killedByDeadline(r.error)) silentGh(`gh ${ghArgs.slice(0, 3).join(" ")}`, isWrite(ghArgs));
   if (r.error) die(`\`gh ${ghArgs.slice(0, 2).join(" ")}\` could not be run (${(r.error as NodeJS.ErrnoException).code ?? "spawn error"}). This gate needs an authenticated gh; reporting a pass here would be the silent omission it exists to prevent.`);
-  const stderr = r.status === null ? `gh was ended by ${r.signal ?? "a signal"} with no answer, so a write may have landed` : (r.stderr ?? "");
-  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr };
+  if (r.status !== null) return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  const ended = `gh was ended by ${r.signal ?? "a signal"} with no answer, so ${isWrite(ghArgs) ? "a write may have landed" : "the read did not complete"}`;
+  return { status: 1, stdout: r.stdout ?? "", stderr: [(r.stderr ?? "").trim(), ended].filter(Boolean).join("; ") };
 };
 
 const repoFlag = flag("--repo");
@@ -608,10 +611,11 @@ if (seeded.length > 0) console.log("  The gate MUST exit 1 below. Exit 0 means i
 // GitLab #2724: in --github-pr mode `met` evidence is checked against the pull request's head, read from GitHub
 // as data; in Actions this checkout is the base branch, which lacks whatever the pull request adds.
 const local = evidenceWorld();
-const world = remote && initialPr ? await remote.pulls.evidenceAt(initialPr.head, local.titlesByBlob).catch((e: unknown) => {
+const atHead = remote && initialPr ? await remote.pulls.evidenceAt(Number(prFlag), initialPr.head, local.titlesByBlob).catch((e: unknown) => {
   if (e instanceof GitHubReadError) die(e.message);
   throw e;
-}) : local;
+}) : undefined;
+const world = atHead ?? local;
 const score = () => checkAcceptance(body, readIssue, self, world, {
   linkedCloses,
   selfPr: prFlag ? (remote ? `${remote.repo}#${prFlag}` : onGitLab ? `!${prFlag}` : `#${prFlag}`) : undefined,
@@ -620,7 +624,7 @@ const score = () => checkAcceptance(body, readIssue, self, world, {
 });
 // GitLab #2724: over HTTP the GitLab reads are asynchronous, so scoring is re-run until every read it needs is served.
 // A read that fails during scoring, or the read cap, means nothing was scored: exit 2, never a verdict (522-R1-1).
-const report = remote ? await remote.settle(score).catch((e: unknown) => {
+const report = remote && atHead ? await atHead.settle(() => remote.settle(score)).catch((e: unknown) => {
   if (e instanceof GitLabReadError || e instanceof GitHubReadError) die(`${e.message} (during scoring; no acceptance verdict is available)`);
   throw e;
 }) : score();

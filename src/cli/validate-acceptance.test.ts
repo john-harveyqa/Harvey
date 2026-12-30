@@ -91,6 +91,10 @@ if (full.$pause) {
 }
 const jqAt = args.indexOf("--jq");
 if (jqAt !== -1) {
+  if (process.env.HARVEY_GH_KILL === "label-read") {
+    fs.writeSync(2, "partial diagnostic\\n");
+    process.kill(process.pid, "SIGKILL");
+  }
   if (args[jqAt + 1] !== '[.labels[].name] | join(",")') {
     console.error("stub gh: unsupported --jq: " + args[jqAt + 1]);
     process.exit(1);
@@ -575,6 +579,12 @@ describe("validate-acceptance --act — a label, comment or re-open gh refuses i
     expect(refused.code, refused.out).toBe(0);
     expect(refused.out).toContain("✗ `acceptance-unaccounted` NOT removed from #700 (exit 1): HTTP 403: refused remove-label");
     expect(refused.acted).toEqual([]);
+  });
+
+  it("says the read did not complete, and keeps what gh had printed, when a read is ended from outside", async () => {
+    const r = await act(failed, { HARVEY_GH_KILL: "label-read" });
+    expect(r.out).toContain("treated as unlabelled: partial diagnostic; gh was ended by SIGKILL with no answer, so the read did not complete");
+    expect(r.out).not.toContain("may have landed");
   });
 
   it("says a write may have landed when gh is ended from outside", async () => {

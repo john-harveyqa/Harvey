@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,8 @@ interface World {
   body: string; head?: string; issues: Record<number, { description: string; labels?: string[]; state?: string }>; githubStatus?: number; tree?: string[]; truncated?: boolean;
   /** Pull request 3 is merged: listed among the closed pull requests and answered with a merge time. */
   merged?: boolean;
+  /** The size the head tree states for src/head.test.ts. */
+  headSize?: number;
   /** GitLab fails the first request of every distinct URL, by this status or by dropping the connection. */
   once?: 502 | 503 | 504 | "drop";
   /** GitLab answers this status, with this message and Retry-After, to every read of issue 5. */
@@ -40,6 +42,8 @@ const HEAD_FILES: Record<string, string> = {
   "src/head.test.ts": 'it("a title only the head carries", () => {});',
   // This checkout's copy of this file differs: the head's is what `met` evidence is checked against (GitLab #3963).
   "src/cli/validate-acceptance-github-pr.test.ts": 'it("the head copy of an unchanged file", () => {});',
+  // The head holds this checkout's own bytes of this file.
+  "src/fs-walk.test.ts": readFileSync(join(REPO_ROOT, "src", "fs-walk.test.ts"), "utf8"),
 };
 /** git's blob id of what the stub head serves at `path`. */
 const headBlob = (path: string): string => {
@@ -92,7 +96,8 @@ beforeAll(async () => {
       if (world.refuse.retryAfter !== undefined) res.setHeader("retry-after", world.refuse.retryAfter);
       return send(world.refuse.status, { message: world.refuse.message });
     }
-    if (url.pathname === `/gh/repos/acme/widgets/git/trees/${world.head ?? HEAD}`) return send(200, { truncated: world.truncated ?? false, tree: (world.tree ?? HEAD_TREE).map((path) => ({ path, type: path.includes(".") ? "blob" : "tree", sha: headBlob(path) })) });
+    if (url.pathname === `/gh/repos/acme/widgets/git/trees/${world.head ?? HEAD}`) return send(200, { truncated: world.truncated ?? false, tree: (world.tree ?? HEAD_TREE).map((path) => ({ path, type: path.includes(".") ? "blob" : "tree", sha: headBlob(path), size: path === "src/head.test.ts" ? (world.headSize ?? 100) : 100 })) });
+    if (url.pathname === "/gh/repos/acme/widgets/pulls/3/files") return send(200, url.searchParams.get("page") === "1" ? [{ filename: "src/head.test.ts" }] : []);
     const blob = /^\/gh\/repos\/acme\/widgets\/git\/blobs\/(.+)$/.exec(url.pathname)?.[1];
     const file = /^\/gh\/repos\/acme\/widgets\/contents\/(.+)$/.exec(url.pathname)?.[1];
     const text = HEAD_FILES[(blob ? Object.keys(HEAD_FILES).find((path) => headBlob(path) === blob) : file) ?? ""];
@@ -239,6 +244,26 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     expect(partial.out).toContain("truncated");
   });
 
+  // 493-R1-1: a test file is requested only for a title that nothing already known holds.
+  it.each([
+    ["no title is cited", "`src/only-at-head.ts` holds it", 0],
+    ["the title is in a file the head did not change", '"returns undefined for every way a committed link fails to resolve, and a Stats for one that does" passes', 0],
+    ["the title is in a file the pull request changes", '"a title only the head carries" passes', 1],
+  ])("requests no more test files than it needs when %s", async (_name, evidence, blobs) => {
+    world = { body: `ACCEPTANCE GitLab#5.1 met: ${evidence}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, tree: [...HEAD_TREE, "src/fs-walk.test.ts"] };
+    const r = await run(ARGS);
+    expect(r.code, r.out).toBe(0);
+    expect(calls.filter((c) => c.includes("/git/blobs/"))).toHaveLength(blobs);
+  });
+
+  it("exits 2 without requesting a test file the head tree states is over 1 MB (493-S1-1)", async () => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, headSize: 1024 * 1024 + 1 };
+    const r = await run(ARGS);
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain("src/head.test.ts at");
+    expect(calls.filter((c) => c.includes("/git/blobs/"))).toEqual([]);
+  });
+
   it("exits 2, could not run, when GitHub does not answer the pull request", async () => {
     world = { body: "", issues: { 5: { description: CRITERIA } }, githubStatus: 500 };
     const r = await run(ARGS);
@@ -252,9 +277,9 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, githubOnce };
     const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
     expect(r.code, r.out).toBe(0);
-    // The merged list, the pull request (read before and after scoring), its tree, two test files and package.json.
-    expect(failed.size).toBe(6);
-    expect(r.out.match(/GitHub answered .*; retrying in 1 s/g)).toHaveLength(6);
+    // The merged list, the pull request (read before and after scoring), its tree and package.json: no line here needs a test file.
+    expect(failed.size).toBe(4);
+    expect(r.out.match(/GitHub answered .*; retrying in 1 s/g)).toHaveLength(4);
   });
 
   it.each([

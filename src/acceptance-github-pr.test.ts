@@ -2,11 +2,11 @@
 // production checkAcceptance and the unchanged GitLab tracker, with both hosts served over a stubbed HTTP GET.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { checkAcceptance, formatAcceptance } from "./acceptance-conservation.js";
 import { dispositionedIssues, GitLabReadError, gitLabTracker, resolveProject, UNMERGED_ORDER } from "./acceptance-gitlab.js";
 import {
-  asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, withGitHubVenues, type HttpGet, gitBlobId } from "./acceptance-github-pr.js";
+  asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, withGitHubVenues, type HttpGet, gitBlobId, testTitles } from "./acceptance-github-pr.js";
 
 const GL = "https://gitlab.example/api/v4";
 const GH = "https://api.github.example";
@@ -297,7 +297,7 @@ describe("met evidence is checked against the pull request's head, read from Git
   /** git's blob id, computed here so that building a fixture calls no production code. */
   const blobOf = (s: string): string => createHash("sha1").update(`blob ${Buffer.byteLength(s)}\0${s}`).digest("hex");
   const titled = (title: string): string => `it("${title}", () => {});`;
-  interface HeadOpts { tree?: string[]; truncated?: boolean; contents?: Record<string, string>; noContent?: string; noBlobId?: string }
+  interface HeadOpts { tree?: string[]; truncated?: boolean; contents?: Record<string, string>; noContent?: string; noBlobId?: string; size?: { path: string; bytes?: number }; changed?: string[] }
   /** The head tree and the blob of each file in it, as GitHub serves them. */
   function headHost(opts: HeadOpts = {}) {
     const contents: Record<string, string> = {
@@ -316,8 +316,9 @@ describe("met evidence is checked against the pull request's head, read from Git
       const url = new URL(raw);
       const ok = (text: string) => ({ status: 200, text });
       if (url.pathname === `/repos/${REPO}/git/trees/${HEAD}` && url.searchParams.get("recursive") === "1") {
-        return ok(JSON.stringify({ truncated: opts.truncated ?? false, tree: tree.map((path) => ({ path, type: path.includes(".") ? "blob" : "tree", ...(path === opts.noBlobId ? {} : { sha: blobOf(contents[path] ?? path) }) })) }));
+        return ok(JSON.stringify({ truncated: opts.truncated ?? false, tree: tree.map((path) => ({ path, type: path.includes(".") ? "blob" : "tree", ...(path === opts.noBlobId ? {} : { sha: blobOf(contents[path] ?? path) }), ...(path !== opts.size?.path ? { size: 100 } : opts.size.bytes === undefined ? {} : { size: opts.size.bytes }) })) }));
       }
+      if (url.pathname === `/repos/${REPO}/pulls/3/files`) return ok(JSON.stringify(url.searchParams.get("page") === "1" ? (opts.changed ?? []).map((filename) => ({ filename })) : []));
       const blob = new RegExp(`^/repos/${REPO}/git/blobs/(.+)$`).exec(url.pathname)?.[1];
       const file = new RegExp(`^/repos/${REPO}/contents/(.+)$`).exec(url.pathname)?.[1];
       const name = blob ? tree.find((path) => blobOf(contents[path] ?? path) === blob) : url.searchParams.get("ref") === HEAD ? file : undefined;
@@ -333,69 +334,110 @@ describe("met evidence is checked against the pull request's head, read from Git
     ["a title the base and head share", "the edited title at the base", "a title the checkout alone holds", "a title the head deleted"].map((title) => [blobOf(titled(title)), [title]]),
   );
 
-  it("holds paths, scripts and test titles to the head: added ones exist, removed and edited-away ones do not", async () => {
-    const world = await gitHubPulls(headHost().get, GH, REPO, undefined).evidenceAt(HEAD, base);
+  const at = (host: ReturnType<typeof headHost>, checkout = base) => gitHubPulls(host.get, GH, REPO, undefined).evidenceAt(3, HEAD, checkout);
+  /** Scores one `met` line as the CLI does, through the reads it asks for. */
+  async function score(world: Awaited<ReturnType<typeof at>>, evidence: string): Promise<boolean> {
+    const { get } = hosts({ 5: { description: CRITERIA(1) } }, []);
+    const gitlab = asyncGitLab(gitLabHttp(get, GL, "gl-token"));
+    const tracker = gitLabTracker(gitlab.api, await gitlab.settle(() => resolveProject(gitlab.api, "acme/widgets")));
+    const body = `ACCEPTANCE #5.1 met: ${evidence}\n`;
+    const r = await world.settle(() => gitlab.settle(() => checkAcceptance(body, tracker.lookup, "acme/widgets", world, { linkedCloses: dispositionedIssues(body, "acme/widgets"), localOnly: true, bodyOrder: UNMERGED_ORDER })));
+    expect(r.noop).toBe(false);
+    return r.ok;
+  }
+
+  it("holds paths and scripts to the head", async () => {
+    const world = await at(headHost());
     expect(world.pathExists("src/new.ts")).toBe(true);
     expect(world.pathExists("./src/")).toBe(true);
     expect(world.pathExists("src/cli/validate-acceptance.ts")).toBe(false);
     expect([...world.topLevelEntries].sort()).toEqual(["package.json", "src"]);
     expect([...world.scripts]).toEqual(["verify"]);
-    expect([...world.testNames].sort()).toEqual(["a title only the head carries", "a title the base and head share", "a title the head still carries", "the edited title at the head"]);
   });
 
-  it("scores a met line through checkAcceptance against the head world, in both directions", async () => {
-    const world = await gitHubPulls(headHost().get, GH, REPO, undefined).evidenceAt(HEAD, base);
-    const issues = { 5: { description: CRITERIA(1) } };
-    const score = async (evidence: string) => {
-      const { get } = hosts(issues, []);
-      const gitlab = asyncGitLab(gitLabHttp(get, GL, "gl-token"));
-      const project = await gitlab.settle(() => resolveProject(gitlab.api, "acme/widgets"));
-      const tracker = gitLabTracker(gitlab.api, project);
-      const body = `ACCEPTANCE #5.1 met: ${evidence}\n`;
-      const r = await gitlab.settle(() => checkAcceptance(body, tracker.lookup, project.path, world, { linkedCloses: dispositionedIssues(body, project.path), localOnly: true, bodyOrder: UNMERGED_ORDER }));
-      expect(r.noop).toBe(false);
-      return r.ok;
-    };
-    expect(await score("`src/new.ts` holds the change")).toBe(true);
-    expect(await score('"a title only the head carries" passes')).toBe(true);
-    expect(await score("`src/cli/validate-acceptance.ts` holds the change")).toBe(false);
-    expect(await score('"a title the head deleted" passes')).toBe(false);
-    // GitLab #3963: the head's copy of a file the pull request does not change, not the checkout's.
-    expect(await score('"a title the checkout alone holds" passes')).toBe(false);
-    expect(await score('"a title the head still carries" passes')).toBe(true);
+  it.each([
+    ["src/new.ts", "`src/new.ts` holds the change", true],
+    ["a path the head lacks", "`src/cli/validate-acceptance.ts` holds the change", false],
+    ["a title only the head carries", '"a title only the head carries" passes', true],
+    ["the edited title at the head", '"the edited title at the head" passes', true],
+    ["a title the head still carries", '"a title the head still carries" passes', true],
+    ["a title the head deleted", '"a title the head deleted" passes', false],
+    ["a title the checkout alone holds", '"a title the checkout alone holds" passes', false],
+    ["the base copy of an edited file", '"the edited title at the base" passes', false],
+  ])("scores a met line against the head: %s", async (_name, evidence, ok) => {
+    expect(await score(await at(headHost()), evidence)).toBe(ok);
   });
 
   it("gives a file the id git gives it", () => {
     expect(gitBlobId(Buffer.from("hello\n"))).toBe("ce013625030ba8dba906f756967f9e9ca394464a");
   });
 
-  it("requests only the test files whose head bytes the checkout does not hold", async () => {
-    const host = headHost();
-    await gitHubPulls(host.get, GH, REPO, undefined).evidenceAt(HEAD, base);
-    expect(host.blobReads()).toBe(3);
-    expect(host.calls).not.toContain(`${GH}/repos/${REPO}/git/blobs/${blobOf(titled("a title the base and head share"))}`);
-    expect(host.calls).toHaveLength(5);
+  it.each([
+    ["no title is cited", "`src/new.ts` holds the change", 0, 0],
+    ["a title sits beside a path", '"a title nobody holds" beside `src/new.ts`', 0, 0],
+    ["the title is in a file the checkout holds", '"a title the base and head share" passes', 0, 0],
+    ["the title is in a file the pull request changes", '"a title only the head carries" passes', 1, 1],
+    ["no head file holds the title", '"a title nobody holds" passes', 3, 1],
+  ])("requests no more than it needs when %s", async (_name, evidence, blobs, listings) => {
+    const host = headHost({ changed: ["src/new.test.ts"] });
+    const world = await at(host);
+    expect(host.calls).toHaveLength(2);
+    await score(world, evidence);
+    expect({ blobs: host.blobReads(), listings: host.calls.filter((c) => c.includes("/pulls/3/files")).length }).toEqual({ blobs, listings });
   });
 
-  it("reads at most 300 differing test files, and past that reads none and stops", async () => {
+  it("reads at most 300 test files for one head, stopping at the one that holds the title", async () => {
     const many = (n: number) => {
       const tree = Array.from({ length: n }, (_, i) => `src/t${i}.test.ts`);
-      return headHost({ tree: [...tree, "package.json"], contents: Object.fromEntries(tree.map((path, i) => [path, titled(`a numbered title ${i}`)])) });
+      return headHost({ tree: [...tree, "package.json"], contents: Object.fromEntries(tree.map((path, i) => [path, titled(`a numbered title ${i} end`)])) });
     };
+    const early = many(301);
+    expect(await score(await at(early), '"a numbered title 4 end" passes')).toBe(true);
+    expect(early.blobReads()).toBe(5);
     const within = many(300);
-    expect((await gitHubPulls(within.get, GH, REPO, undefined).evidenceAt(HEAD, base)).testNames.size).toBe(300);
+    expect(await score(await at(within), '"a title nobody holds" passes')).toBe(false);
     expect(within.blobReads()).toBe(300);
     const past = many(301);
-    await expect(gitHubPulls(past.get, GH, REPO, undefined).evidenceAt(HEAD, base)).rejects.toThrow("301 test files");
-    expect(past.blobReads()).toBe(0);
+    await expect(score(await at(past), '"a title nobody holds" passes')).rejects.toThrow("not found in 300 test files");
+    expect(past.blobReads()).toBe(300);
+  });
+
+  it.each<[string, number | undefined]>([["over 1 MB", 1024 * 1024 + 1], ["of no stated size", undefined]])("refuses a differing test file %s before requesting it", async (_name, bytes) => {
+    const host = headHost({ size: { path: "src/new.test.ts", bytes } });
+    await expect(at(host)).rejects.toThrow("src/new.test.ts at");
+    expect(host.blobReads()).toBe(0);
+  });
+
+  it("reads a differing test file of exactly 1 MB", async () => {
+    const host = headHost({ size: { path: "src/new.test.ts", bytes: 1024 * 1024 } });
+    expect(await score(await at(host), '"a title only the head carries" passes')).toBe(true);
   });
 
   it.each<[string, HeadOpts, string]>([
     ["a truncated tree", { truncated: true }, "truncated"],
-    ["a differing test file served with no content", { noContent: "src/new.test.ts" }, "src/new.test.ts at"],
+    ["a differing test file served with no content", { noContent: "src/new.test.ts", changed: ["src/new.test.ts"] }, "src/new.test.ts at"],
     ["a test file the tree names no blob id for", { noBlobId: "src/kept.test.ts" }, "no blob id for src/kept.test.ts"],
   ])("refuses %s rather than checking evidence against part of the head", async (_name, opts, message) => {
-    await expect(gitHubPulls(headHost(opts).get, GH, REPO, undefined).evidenceAt(HEAD, base)).rejects.toThrow(message);
+    const run = async () => score(await at(headHost(opts)), '"a title only the head carries" passes');
+    await expect(run()).rejects.toThrow(message);
+  });
+});
+
+describe("test titles are read in one pass per line (GitLab #3963)", () => {
+  /** The pattern testTitles really uses, taken from its call. */
+  function titlePattern(): RegExp {
+    const spy = vi.spyOn(String.prototype, "matchAll");
+    testTitles("");
+    const pattern = spy.mock.calls[0]![0] as RegExp;
+    spy.mockRestore();
+    return pattern;
+  }
+
+  it.each([["line feed", "\n"], ["carriage return", "\r"], ["line separator", "\u2028"], ["paragraph separator", "\u2029"]])("starts a match on the declaration's own line after a run of %s", (_name, end) => {
+    const pattern = titlePattern();
+    const blank = end.repeat(1000);
+    const found = [...`${blank}  it("a long enough title", () => {});`.matchAll(pattern)];
+    expect(found.map((m) => [m.index, m[1]])).toEqual([[blank.length, "a long enough title"]]);
   });
 });
 
