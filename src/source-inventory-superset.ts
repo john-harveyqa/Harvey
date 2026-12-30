@@ -11,10 +11,11 @@
 // refused.
 
 import { realpathSync } from "node:fs";
-import { join, matchesGlob, posix, relative, sep } from "node:path";
+import { basename, dirname, join, matchesGlob, posix, relative, sep } from "node:path";
 import { isUnreadablePathError, pathIsTooLong, readEntriesSafe, statSafe, WalkedFolders } from "./fs-walk.js";
 import { CYCLE_NAMES, LEFT_OUT_NAMES, type ProductSourceInventory } from "./source-inventory.js";
 import type * as SourceInventory from "./source-inventory.js";
+import { aliasReason } from "./source-links.js";
 
 export type InventoryModule = Pick<typeof SourceInventory, "productSourceInventory" | "productSourceInventoryForTarget" | "productSourceInventoryForScope" | "inventoryAsDeclared" | "linkedDirectoryGlobs" | "productInventoryKnipIgnore" | "literalGlob">;
 
@@ -32,6 +33,10 @@ interface LogicalPaths {
   unscoped: number;
   /** For each name, the entry it is on disk, whatever links the name passes. */
   entryAt: ReadonlyMap<string, string>;
+  /** The entry a path leads to from the real folder a name opens. */
+  entryFrom(folder: string, path: string): string | undefined;
+  /** The scoped packages named through a link, each as the names in it begin. */
+  throughLink: ReadonlySet<string>;
   /** For each folder name, the real folders the walk was inside of there. */
   insideOf: ReadonlyMap<string, readonly string[]>;
   /** Whether a name leads out of the tree, or nothing says where. */
@@ -110,7 +115,11 @@ export function logicalPaths(root: string): LogicalPaths {
   };
   walk(root, false, []);
   members.push(...linked.sort().slice(0, MAX_LINKED_MEMBERS));
-  return { paths, members, unscoped: Math.max(0, linked.length - MAX_LINKED_MEMBERS), entryAt, insideOf, leaves: (path) => leadsOut(root, join(root, path)), folderAt: (path) => folderId(join(root, path)), unopened };
+  const entryFrom = (folder: string, path: string): string => {
+    const real = join(realpathSync.native(join(root, folder)), path);
+    return `${folderId(dirname(real)) ?? dirname(real)}/${basename(real)}`;
+  };
+  return { paths, members, entryFrom, throughLink: new Set(linked.map((member) => `${member}/`)), unscoped: Math.max(0, linked.length - MAX_LINKED_MEMBERS), entryAt, insideOf, leaves: (path) => leadsOut(root, join(root, path)), folderAt: (path) => folderId(join(root, path)), unopened };
 }
 
 interface PathAnswer {
@@ -202,41 +211,73 @@ interface Comparison {
 type Gap = InventoryView["gaps"][number];
 const written = (gap: Gap): string => `${gap.kind ?? "gap"} ${gap.path}: ${gap.reason}`;
 
-/** Why a link's row that only one version has is not the intended change, or undefined when it is. */
-function refusedLinkRow(gap: Gap, side: "gone" | "new", before: InventoryView, after: InventoryView, names: LogicalPaths): string | undefined {
+/** What a link's row says: which link, that it leads out or closes a cycle, and what of its other names. Undefined for any other text. */
+function saidBy(row: Gap): { path: string; alias: "outside" | "cycle"; others: "" | "left out" | "come back" } | undefined {
+  for (const alias of ["outside", "cycle"] as const) {
+    const [lead, , rest] = aliasReason(alias, "");
+    for (const [others, end] of [["", rest], ["left out", `${rest}. ${LEFT_OUT_NAMES}`], ["come back", `${rest}. ${CYCLE_NAMES}`]] as const) {
+      if (row.reason.startsWith(lead) && row.reason.endsWith(end)) return { path: row.reason.slice(lead.length, -end.length), alias, others };
+    }
+  }
+  return undefined;
+}
+
+interface Sides { before: InventoryView; after: InventoryView }
+
+/**
+ * Why a link's row that only one version has is not the intended change, or undefined when it is. The rows are those of
+ * the view it is in, so a package's inventory has to speak for a link itself. `whole` is asked what a name is, since a
+ * package's rows also name links beside and above it. Only the package knows a link that leaves it for another part of the
+ * tree: that one is judged by the names in the package.
+ */
+function refusedLinkRow(gap: Gap, side: "gone" | "new", { before, after }: Sides, whole: Sides, names: LogicalPaths): string | undefined {
   if (gap.kind !== "source-alias") return "not a row for a link";
-  const entry = names.entryAt.get(after.under + gap.path);
+  const named = (row: Gap): string => posix.join(after.under, row.path);
+  const full = named(gap);
+  const entry = names.entryAt.get(full);
   if (entry === undefined) return "no walk gives this name";
-  const sameLink = (other: Gap): boolean => other.kind === "source-alias" && names.entryAt.get(after.under + other.path) === entry;
-  const answer = after.links?.at(gap.path);
-  if (answer?.path !== gap.path) return "asked by this name, the link is not one that is not followed";
+  const inTree = whole.after.links?.at(full);
+  const own = inTree?.path === full ? undefined : after.links?.at(gap.path);
+  if (inTree?.path !== full && own?.path !== gap.path) return "asked by this name, the link is not one that is not followed";
   if (side === "gone") {
     // The link's own row has to speak for this name, or that of a link the name passes: what lies beneath a link that is
     // left out is left out with it, and a walk can come back to a folder by a plain folder, which has no row.
-    const speaking = new Set(after.gaps.flatMap((row) => {
-      const link = row.kind === "source-alias" ? after.links?.at(row.path) : undefined;
-      return link && row.reason !== link.reason ? link.links.slice(-1) : [];
-    }));
-    return answer.links.some((link) => speaking.has(link)) ? undefined : "no link on this name has a row that says it has other names";
+    const passed = new Set(own ? own.links.map((link) => names.entryFrom(after.under, link)) : inTree!.links.map((link) => names.entryFrom("", link)));
+    const accounted = (view: InventoryView): boolean => view.gaps.some((row) => {
+      if (row.kind !== "source-alias") return false;
+      const at = posix.join(view.under, row.path);
+      // In a package, a link that leads out of it is cut there, whatever its row says of other names.
+      if (view.under !== "" && full.startsWith(`${at}/`)) return true;
+      return Boolean(saidBy(row)?.others) && passed.has(names.entryAt.get(at));
+    });
+    if (accounted(after)) return undefined;
+    // A package named through a link is walked from its own folder, where nothing is above it: a link beside or above that
+    // name, or one that comes back to a folder above it, is no link of the package's walk. Only the whole tree's rows are.
+    const above = names.throughLink.has(after.under) ? names.insideOf.get(after.under.slice(0, -1))!.slice(0, -1) : undefined;
+    const notItsOwn = above !== undefined && (!full.startsWith(after.under) || above.includes(names.folderAt(full) ?? ""));
+    return notItsOwn && accounted(whole.after) ? undefined : "no link on this name has a row that says it has other names";
   }
-  if (!before.gaps.some(sameLink)) return "the base has no row for this link";
-  const others = [...after.answers.keys()].filter((path) => path !== gap.path && names.entryAt.get(after.under + path) === entry);
-  const isRead = (path: string): boolean => [before, after].some((view) => view.answers.get(path)?.reasons.length === 0);
-  if (gap.reason === answer.reason) return others.length === 0 ? undefined : `it does not say the link has other names: ${others[0]}`;
-  if (gap.reason === `${answer.reason}. ${LEFT_OUT_NAMES}`) {
+  const said = saidBy(gap);
+  if (!said) return "its reason is not the one the link has";
+  // A package's row can spell the link from the package's own folder, where the package was named through a link.
+  if (after.under === "" ? inTree?.reason !== aliasReason(said.alias, gap.path).join("") : said.path !== gap.path && names.entryFrom(after.under, said.path) !== entry) return "its reason is not the one the link has";
+  if (!before.gaps.some((row) => row.kind === "source-alias" && names.entryAt.get(named(row)) === entry && saidBy(row)?.alias === said.alias)) return "the base has no such row for this link";
+  const asked = own ? { before, after } : whole;
+  const others = names.paths.filter((path) => path !== full && path.startsWith(asked.after.under) && names.entryAt.get(path) === entry);
+  const isRead = (path: string): boolean => [asked.before, asked.after].some((view) => view.answers.get(path.slice(view.under.length))?.reasons.length === 0);
+  if (said.others === "") return others.length === 0 ? undefined : `it does not say the link has other names: ${others[0]}`;
+  if (said.others === "left out") {
     const read = others.find(isRead);
     return read && `it says every other name is left out, and ${read} is not`;
   }
-  if (gap.reason === `${answer.reason}. ${CYCLE_NAMES}`) {
-    const target = names.folderAt(after.under + gap.path);
-    const back = others.find((path) => isRead(path) && names.insideOf.get((after.under + path).replace(/\/?[^/]*$/, "") || ".")?.includes(target ?? ""));
-    return back && `it says a name that comes back is left out, and ${back} is not`;
-  }
-  return "its reason is not the one the link has";
+  const target = names.folderAt(full);
+  const back = others.find((path) => isRead(path) && names.insideOf.get(posix.dirname(path))?.includes(target ?? ""));
+  return back && `it says a name that comes back is left out, and ${back} is not`;
 }
 
 function compareViews(base: ReadonlyMap<string, InventoryView>, head: ReadonlyMap<string, InventoryView>, names: LogicalPaths): Comparison {
   const found: Comparison = { compared: 0, readsMore: [], readsLess: [], readsOutside: [], reasonChanged: [], disclosures: [], linkRows: [] };
+  const whole = { before: base.get("plain")!, after: head.get("plain")! };
   for (const name of new Set([...base.keys(), ...head.keys()])) {
     const before = base.get(name);
     const after = head.get(name);
@@ -265,10 +306,7 @@ function compareViews(base: ReadonlyMap<string, InventoryView>, head: ReadonlyMa
       const has = new Set(other.gaps.map(written));
       for (const gap of from.gaps) {
         if (has.has(written(gap))) continue;
-        const full = posix.join(before.under, gap.path);
-        // A package's inventory repeats the whole tree's rows, which are judged there: its own walk may stop earlier.
-        const why = refusedLinkRow(gap, side, before, after, names)
-          && refusedLinkRow({ ...gap, path: full, reason: gap.reason.replace(` ${gap.path} `, () => ` ${full} `) }, side, base.get("plain")!, head.get("plain")!, names);
+        const why = refusedLinkRow(gap, side, { before, after }, whole, names);
         if (why === undefined) found.linkRows.push(`[${name}] link row ${side}: ${written(gap)}`);
         else found.disclosures.push(`[${name}] gap ${side}: ${written(gap)} (${why})`);
       }

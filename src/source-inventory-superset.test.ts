@@ -3,7 +3,7 @@
 // checkouts over every fixture target and generated tree.
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -224,14 +224,19 @@ describe("a link's rows that became one", () => {
   });
 
   it.each([
-    ["does not say the link has other names", "gap gone: source-alias near/self", (reason: string) => reason.replace(`. ${real.LEFT_OUT_NAMES}`, ""), "no link on this name has a row that says it has other names"],
-    ["says something the rule does not know", "gap new: source-alias web/self", (reason: string) => `${reason}. More`, "its reason is not the one the link has"],
-  ])("are refused where the one row %s", (_name, row, reword, why) => {
+    ["does not say the link has other names", (reason: string) => reason.replace(`. ${real.LEFT_OUT_NAMES}`, ""), [["gone: source-alias near/self", "no link on this name has a row that says it has other names"]]],
+    // Such a row speaks for no other name either, so main's own rows are missed too.
+    ["says something the rule does not know", (reason: string) => `${reason}. More`, [
+      ["gone: source-alias web/self", "no link on this name has a row that says it has other names"],
+      ["gone: source-alias near/self", "no link on this name has a row that says it has other names"],
+      ["new: source-alias web/self", "its reason is not the one the link has"],
+    ]],
+  ] as const)("are refused where the one row %s", (_name, reword, refused) => {
     const head = edited("productSourceInventory", (inventory) => {
       inventory.unresolvedConfigurations = inventory.unresolvedConfigurations.map((gap) => gap.path === "web/self" ? { ...gap, reason: reword(gap.reason) } : gap);
     });
 
-    expect(plain(compareInventories(main(), head, tree(linked)).disclosures)).toEqual([expect.stringMatching(new RegExp(`${row}: .*\\(${why}\\)$`))]);
+    expect(plain(compareInventories(main(), head, tree(linked)).disclosures)).toEqual(refused.map(([row, why]) => expect.stringMatching(new RegExp(`gap ${row}: .*\\(${why}\\)$`))));
   });
 
   // Two folders that link to each other: a/toB/toA is cut, and the same link is read as b/toA.
@@ -258,6 +263,50 @@ describe("a link's rows that became one", () => {
 
     expect(plain(compareInventories(asMain(), real, tree(three)).disclosures)).toEqual([]);
     expect(plain(compareInventories(asMain(), head, tree(three)).disclosures)).toEqual([expect.stringContaining("(it says a name that comes back is left out, and c/toA/toB/toA is not)")]);
+  });
+});
+
+// 504-R2-1: a package's rows were judged a second time by the whole tree's, which say nothing of the package.
+describe("a link's rows in a package's own inventory", () => {
+  /** As main wrote them: a row says nothing of the link's other names. */
+  const asMain = (): InventoryModule => {
+    const bare = (inventory: Inventory): void => {
+      inventory.unresolvedConfigurations = inventory.unresolvedConfigurations.map((gap) => ({ ...gap, reason: gap.reason.replace(`. ${real.LEFT_OUT_NAMES}`, "").replace(`. ${real.CYCLE_NAMES}`, "") }));
+    };
+    return { ...edited("productSourceInventory", bare), productSourceInventoryForScope: edited("productSourceInventoryForScope", bare).productSourceInventoryForScope };
+  };
+  const withoutRows = edited("productSourceInventoryForScope", (inventory) => {
+    inventory.unresolvedConfigurations = inventory.unresolvedConfigurations.filter((gap) => gap.kind !== "source-alias");
+  });
+
+  it.each<[string, TreeShape, string[]]>([
+    ["though the whole tree still has them", { files: { "package.json": "{}", "web/package.json": "{}", "../outside/lib.ts": "" }, links: [["near", "web"], ["web/away", "../../outside"]] },
+      ["[member web] gap gone: source-alias away", "[member near] gap gone: source-alias away"]],
+    // The whole tree follows this link, so it has no row for it.
+    ["where the link leaves the package for another part of the tree", { files: { "package.json": "{}", "web/package.json": "{}", "web/e/a.ts": "", "lib/b.ts": "" }, links: [["web/also", "e"], ["web/e/lib", "../../lib"]] },
+      ["[member web] gap gone: source-alias e/lib"]],
+  ])("may not be lost, %s", (_name, shape, lost) => {
+    expect(compareInventories(asMain(), real, tree(shape)).disclosures).toEqual([]);
+    // The package `web` has the row twice, from its own walk and from the whole tree's.
+    expect([...new Set(compareInventories(asMain(), withoutRows, tree(shape)).disclosures.map((line) => line.split(": Source")[0]))]).toEqual(lost);
+  });
+
+  // Random tree 6 has a package reached through a loop, whose row spells the link from the package's real folder. Which
+  // spelling it is depends on whether the way to the tree passes a link, as macOS's own temporary folder does.
+  it("are judged alike whether or not a link leads to the tree", () => {
+    const shape = generatedShapes(6).at(-1)![1];
+    const plain = join(realpathSync.native(scratch()), "at");
+    mkdirSync(plain);
+    const { root } = writeShape(plain, shape);
+    const through = join(realpathSync.native(scratch()), "elsewhere", "through");
+    mkdirSync(join(through, ".."));
+    symlinkSync(plain, through);
+
+    for (const named of [root, join(through, "root")]) {
+      const found = compareInventories(asMain(), real, named);
+      expect(found.linkRows.filter((line) => line.startsWith("[member")).length, named).toBeGreaterThan(0);
+      expect(found.disclosures, named).toEqual([]);
+    }
   });
 });
 
