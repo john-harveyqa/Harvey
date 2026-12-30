@@ -452,6 +452,8 @@ describe("the fix commit of a finding whose id holds a credential", () => {
 
   it("is rebuilt from the recipe the transport pushes with the id it was verified as", async () => {
     vi.stubEnv("MADE_UP_SERVICE_TOKEN", "madeupheldvalue-zzqq-not-real");
+    // The fix commit is made as the operator, and a hosted runner has no git identity of its own.
+    for (const [name, value] of Object.entries({ GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" })) vi.stubEnv(name, value);
     const id = "F-madeupheldvalue-zzqq-not-real";
     const { dir, commit } = clientRepo({ "src/a.ts": "export const a = 1;\n" });
     const diff = "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;\n";
