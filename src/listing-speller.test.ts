@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type * as Fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listingSpeller } from "./fs-walk.js";
+import { listingSpeller, readNamesSafe } from "./fs-walk.js";
 
 // `folds` gives lstat the lookup of a disk that takes a name under either letter case, for a tree written all lower case.
 const disk = vi.hoisted(() => ({ stats: 0, folds: false }));
@@ -52,5 +52,47 @@ describe("listingSpeller (GitLab #3998)", () => {
     }
     // One stat for each missed segment of each asked name (3 x 50), and one for each entry of the three folders, listed once.
     expect(disk.stats).toBe(3 * 50 + 1 + 1 + 50);
+  });
+
+  // Each listing the speller takes, by the folder it asked for.
+  const counted = (root: string) => {
+    const listed: string[] = [];
+    return { listed, spell: listingSpeller(root, (folder) => (listed.push(folder), readNamesSafe(folder))) };
+  };
+  const folded = (run: () => void): void => {
+    Object.assign(disk, { stats: 0, folds: true });
+    try {
+      run();
+    } finally {
+      disk.folds = false;
+    }
+  };
+
+  it("never lists a folder that a link puts outside the root", () => {
+    const outer = tree(["outside/deep/a.ts", "target/src/b.ts"]);
+    const root = join(outer, "target");
+    symlinkSync("../outside", join(root, "lib"));
+    const { listed, spell } = counted(root);
+    let spelled: string[] = [];
+    folded(() => {
+      spelled = ["lib/A.ts", "lib/deep/A.ts", "LIB/deep/A.ts"].map((path) => spell(path));
+    });
+    expect(listed).toEqual([root]);
+    expect(spelled).toEqual(["lib/A.ts", "lib/deep/A.ts", "lib/deep/A.ts"]);
+  });
+
+  it("lists and stats a folder once however a link back to it spells the path", () => {
+    const names = Array.from({ length: 20 }, (_, i) => `f${i}.ts`);
+    const root = tree(names);
+    symlinkSync(".", join(root, "l1"));
+    symlinkSync(".", join(root, "l2"));
+    const { listed, spell } = counted(root);
+    const loops = ["l1", "l2", "l1/l1", "l1/l2", "l2/l1", "l2/l2", "l1/l2/l1", "l2/l1/l2"];
+    folded(() => {
+      for (const loop of loops) for (const name of names) expect(spell(`${loop}/${name.toUpperCase()}`)).toBe(`${loop}/${name}`);
+    });
+    expect(listed).toEqual([root]);
+    // One stat for each name the listing lacks, and one for each of the folder's 22 entries.
+    expect(disk.stats).toBe(loops.length * names.length + names.length + 2);
   });
 });

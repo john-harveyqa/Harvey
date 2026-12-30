@@ -258,6 +258,12 @@ export const isSettingsFile = (path: string): boolean => SETTINGS_FILES.has(base
 
 const settingsBound = (path: string): number | undefined => (isSettingsFile(path) ? SETTINGS_FILE_BYTE_LIMIT : undefined);
 
+// Whether the real path `real` is outside the folder whose real path is `realRoot`.
+function leavesRoot(realRoot: string, real: string): boolean {
+  const rel = relative(realRoot, real);
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
 /**
  * readFileInside's bytes, for a caller that hashes them. GitLab #3324: `native`, the system's own resolution, because on a
  * link pair such as `hop -> ../x/y`, `k -> hop/../k` in the client's tree Node's resolver never returns.
@@ -272,8 +278,7 @@ export function readBytesInside(root: string, path: string, maxBytes = settingsB
     if (realPathUnanswered(error, path)) throw outside();
     throw error;
   }
-  const rel = relative(realRoot, real);
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw outside();
+  if (leavesRoot(realRoot, real)) throw outside();
   return readOpenedRegularFile(real, constants.O_NOFOLLOW, maxBytes);
 }
 
@@ -364,9 +369,13 @@ export function readNamesSafe(dir: string): string[] {
 
 // `path`, below `root`, as the folder listings spell it: git can spell a name in another letter case or Unicode form than the
 // listing does (macOS). Only the disk says the two are one file, so nothing is folded where it keeps them apart. A folder
-// is listed once, and its entries are stat-ed once, however many names it does not list.
-export function listingSpeller(root: string): (path: string) => string {
-  const folders = new Map<string, { names: Set<string>; byObject?: Map<string, string[]> }>();
+// is listed, and its entries stat-ed, once under its real path, so a link back into the tree adds no listing however a path
+// spells it. A folder whose real path leaves `root` is not listed, and the rest of the name stays as asked.
+export function listingSpeller(root: string, list: (folder: string) => string[] = (folder) => readdirSync(folder)): (path: string) => string {
+  type Folder = { names: Set<string>; byObject?: Map<string, string[]> };
+  const realRoot = realOrSelfPath(resolve(root));
+  const folders = new Map<string, Folder>();
+  const realPaths = new Map<string, string>();
   const objectAt = (path: string): string | undefined => {
     try {
       const { dev, ino } = lstatSync(path, { bigint: true });
@@ -376,22 +385,29 @@ export function listingSpeller(root: string): (path: string) => string {
     }
   };
   const fold = (name: string): string => name.normalize("NFC").toLowerCase();
-  const listing = (dir: string): { names: Set<string>; byObject?: Map<string, string[]> } => {
+  const listing = (dir: string): Folder => {
     let folder = folders.get(dir);
     if (folder) return folder;
     let names: string[] = [];
     try {
-      names = readNamesSafe(dir);
+      names = list(dir);
     } catch {
       // Left unlisted, so each name here stays as asked.
     }
     folders.set(dir, (folder = { names: new Set(names) }));
     return folder;
   };
+  const realChild = (dir: string, name: string): string => {
+    const child = join(dir, name);
+    let real = realPaths.get(child);
+    if (real === undefined) realPaths.set(child, (real = realOrSelfPath(child)));
+    return real;
+  };
   return (path) => {
     const parts = path.split("/");
-    let dir = root;
+    let dir = realRoot;
     for (const [i, asked] of parts.entries()) {
+      if (leavesRoot(realRoot, dir)) break;
       const folder = listing(dir);
       if (!folder.names.has(asked)) {
         const wanted = objectAt(join(dir, asked));
@@ -405,7 +421,7 @@ export function listingSpeller(root: string): (path: string) => string {
         }
         parts[i] = folder.byObject.get(wanted)?.find((name) => fold(name) === fold(asked)) ?? asked;
       }
-      dir = join(dir, parts[i]!);
+      if (i < parts.length - 1) dir = realChild(dir, parts[i]!);
     }
     return parts.join("/");
   };
