@@ -39,7 +39,8 @@ import { gitRefusalSummary } from "./git-refusal.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
-const WORKTREE_DIR = /worktrees?$/i;
+// Also read by the M6 packet (src/cli/simplify-scan.ts), which has to know what this copy holds.
+export const WORKTREE_DIR = /worktrees?$/i;
 
 interface ScanScope {
   scanDir: string; // scratch dir to point filesystem-walking tools at
