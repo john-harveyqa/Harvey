@@ -87,6 +87,7 @@ export interface QuickScanReport {
   sample: DiagnosisFinding | null; // the one teaser, always shown with its fix
   reviewTierExcluded: number; // review-tier findings the report shows nowhere else; coverage rows are not findings (GitLab #2637)
   reviewTierRepeats: number; // review-tier rows not counted because they repeat a listed credential (GitLab#3921)
+  reviewTierRepeatsOfCounted: number; // review-tier rows not counted because reviewTierExcluded already counts their credential (GitLab#4003)
   dataSent?: string[]; // what the run sent from the scanning machine (GitLab #2898); set by the CLI, which made the run
   locked: boolean;
   gated: string[]; // what the unlock delivers
@@ -426,8 +427,8 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const handrolled = rollupHandrolled(findings);
   // GitLab#3470 (operator decision 2026-12-28): a second tool's row for a credential the report already lists is shown
   // elsewhere. The scan marks it where it holds the listed value (repeatsListedRow; Semgrep too since GitLab#3921);
-  // an unmarked row is counted.
-  const repeated = findings.filter((f) => f.repeatsListedRow);
+  // an unmarked row is counted. A credential nothing lists is counted once, its later rows marked repeatsCountedRow (GitLab#4003).
+  const repeated = findings.filter((f) => f.repeatsListedRow || f.repeatsCountedRow);
   const shownElsewhere = new Set([...indicators, ...selectHandrolledIndicators(findings), ...unconfirmed, ...selectScorecardM5Rows(findings), ...repeated]);
   // Heuristic signals kept out of the grade. A row saying what was not assessed is not a signal, whatever tier it
   // carries (GitLab #2637).
@@ -458,6 +459,7 @@ export function buildQuickScanReport(findings: Finding[], opts: {
     // section) is not part of this "excluded" tally.
     reviewTierExcluded: signals.filter((f) => !shownElsewhere.has(f)).length,
     reviewTierRepeats: signals.filter((f) => f.repeatsListedRow).length,
+    reviewTierRepeatsOfCounted: signals.filter((f) => f.repeatsCountedRow).length,
     locked: !unlocked,
     gated: unlocked ? [] : GATED_CAPABILITIES,
   };

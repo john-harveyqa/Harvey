@@ -63,8 +63,8 @@ export function contentIdentity(f) {
   // `intake` (GitLab #1551) is a per-scan accounting digest, so it would rekey every finding on a re-scan.
   // `taintTrace` and `sourceSnippet` (GitLab #1708) quote the target's source around the finding, so an unrelated
   // edit to a neighbouring line would otherwise turn a persistent finding into a resolved one and a new one.
-  // `repeatsListedRow` (GitLab#3470) says what another scanner reported in this run, not anything about this finding.
-  for (const key of ["id", "origin", "assessment", "baselineStatus", "baselineReason", "lowConfidenceMatch", "onHotspot", "hotspotRank", "dataClass", "_bftb", "_linked", "intake", "taintTrace", "sourceSnippet", "repeatsListedRow"]) delete body[key];
+  // `repeatsListedRow` (GitLab#3470) and `repeatsCountedRow` (GitLab#4003) say what another row reported in this run, not anything about this finding.
+  for (const key of ["id", "origin", "assessment", "baselineStatus", "baselineReason", "lowConfidenceMatch", "onHotspot", "hotspotRank", "dataClass", "_bftb", "_linked", "intake", "taintTrace", "sourceSnippet", "repeatsListedRow", "repeatsCountedRow"]) delete body[key];
   return createHash("sha256").update(JSON.stringify(canonical(body))).digest("hex");
 }
 

@@ -444,7 +444,7 @@ function addListed(listed: ListedCredentials | undefined, key: string, value: st
 }
 
 /**
- * GitLab#3921: whether a match at bytes [start, end) on `line` of `file` is a listed value again. It is one only where the
+ * GitLab#3921: whether a match at bytes [start, end) on `line` of `file` is one of `listed`'s values again. It is one only where the
  * file spells a whole listed value from the match's first byte (a quote around the match aside) and the match ends inside
  * it, so another value on the line, or the same value in another file or on another line, is not. A scanner that matches
  * less than the whole value (a fixed-length pattern on a longer key) still matches.
@@ -989,6 +989,27 @@ function reportedGitleaksResults(results: GitleaksResult[]): GitleaksResult[] {
 /** The lines on which parseGitleaksFindings reports a connection-URI credential row (GitLab #2909). */
 export function reportedUriCredentialLines(results: GitleaksResult[]): Set<string> {
   return new Set(reportedGitleaksResults(results).filter((r) => URI_CREDENTIAL_RULES.has(r.RuleID) && !r.Commit).map((r) => hitKey(r.File, r.StartLine)));
+}
+
+/**
+ * GitLab#4003 (operator ruling 2026-12-29): one credential at one place is one lower-confidence signal. `rows` are
+ * parseGitleaksFindings' rows for `results`. A review-tier row for a value a high-precision row lists at that place is
+ * marked as repeating it. Otherwise the first review-tier row for a value at a place stays counted and fills `counted`,
+ * and each later one is marked as repeating that row. A row with no value to compare stays counted.
+ */
+function countGitleaksValuesOnce(results: GitleaksResult[], rows: Finding[], counted: ListedCredentials): Finding[] {
+  const found = reportedGitleaksResults(results).map((r, i) => {
+    const value = r.Secret || r.Match;
+    return { row: rows[i]!, value, key: value ? listedValueKey(r.File, r.StartLine, value) : undefined };
+  });
+  const graded = new Set(found.filter(({ row }) => row.precisionTier === "high").map(({ key }) => key));
+  return found.map(({ row, value, key }) => {
+    if (!value || key === undefined || row.precisionTier !== "review" || row.repeatsListedRow) return row;
+    if (graded.has(key)) return { ...row, repeatsListedRow: true };
+    const repeats = counted.has(key);
+    addListed(counted, key, value);
+    return repeats ? { ...row, repeatsCountedRow: true } : row;
+  });
 }
 
 // `untested` (GitLab #2909): the lines a free-scan connect-to-host detector also matched, from untestedHitLines;
@@ -1729,7 +1750,7 @@ export function scanSecrets(
   sourceDir: string,
   historyDir: string,
   bundleDir?: string,
-  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string; routeTrees?: RouteTreeFramework; verificationTier?: SecretVerificationTier; bundleLabel?: string; placeInAuditedFolder?: boolean; listedCredentials?: ListedCredentials } = {},
+  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string; routeTrees?: RouteTreeFramework; verificationTier?: SecretVerificationTier; bundleLabel?: string; placeInAuditedFolder?: boolean; listedCredentials?: ListedCredentials; countedCredentials?: ListedCredentials } = {},
 ): Finding[] {
   const findings: Finding[] = [];
   const liveProviderVerification = (options.providerVerification ?? "live") === "live";
@@ -1813,7 +1834,8 @@ export function scanSecrets(
   if (glScan.failure) gitleaksFailure = glScan.failure;
   else {
     collectSuppressions(glScan.results, sourcePlace);
-    const gitleaksRows = parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource), sourcePlace, tier, listedSource);
+    const parsed = parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource), sourcePlace, tier, listedSource);
+    const gitleaksRows = options.countedCredentials ? countGitleaksValuesOnce(glScan.results, parsed, options.countedCredentials) : parsed;
     findings.push(...gitleaksRows);
     // GitLab#3921: a high-precision gitleaks row is listed too, and a row repeating a listed value may spell it as the file
     // does. One row per reported result, in this order.
@@ -1847,7 +1869,8 @@ export function scanSecrets(
     const untestedBundleRows = parseUntestedTruffleHogFindings(holdBackUntested(untestedBundle, place), "bundle", bundleGitleaks && reportedUriCredentialLines(bundleGitleaks), undefined, place, tier, listedBundle);
     if (bundleGitleaks) {
       collectSuppressions(bundleGitleaks, place);
-      findings.push(...parseGitleaksFindings(bundleGitleaks, "bundle", undefined, undefined, untestedHitLines(untestedBundle), place, tier, listedBundle));
+      const parsed = parseGitleaksFindings(bundleGitleaks, "bundle", undefined, undefined, untestedHitLines(untestedBundle), place, tier, listedBundle);
+      findings.push(...(options.countedCredentials ? countGitleaksValuesOnce(bundleGitleaks, parsed, options.countedCredentials) : parsed));
     }
     findings.push(...untestedBundleRows);
   }

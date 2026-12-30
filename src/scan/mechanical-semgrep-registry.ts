@@ -55,6 +55,8 @@ interface SemgrepInput {
   authGuards?: string[];
   /** GitLab#3921: the values the secrets phase listed; a credential match on one is marked as a repeat. */
   listedCredentials?: ReadonlyMap<string, ReadonlySet<string>>;
+  /** GitLab#4003: the values review-tier gitleaks rows count. */
+  countedCredentials?: ReadonlyMap<string, ReadonlySet<string>>;
   unitsExamined: number;
 }
 
@@ -166,7 +168,7 @@ export function assertSemgrepMonolithicParity(
   throw new Error(`partitioned Semgrep result differs from the monolithic cold control: partitioned=${partitionedFindings.length}, monolithic=${monolithicFindings.length}; partition-only [${added.join(", ")}]; monolithic-only [${missing.join(", ")}]${diagnosticMismatch}`);
 }
 
-async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegistry, listedCredentials }: SemgrepInput): Promise<{ findings: Finding[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionOutcomeReceipt }> {
+async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegistry, listedCredentials, countedCredentials }: SemgrepInput): Promise<{ findings: Finding[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionOutcomeReceipt }> {
   const scanDir = context.legacyAdapterRoot();
   const findings: Finding[] = [];
   if (semgrepRegistry) phaseCache = bindSemgrepRegistryInput(semgrepRegistry, phaseCache);
@@ -216,6 +218,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       // module imports the file; the shared import graph decides, built only when such a row asks.
       const shippingGraph = { scanDir, sources: context.envSourceFiles, importGraph: () => context.importGraph };
       const repeatsListed = listedCredentials && listedCredentialResult(listedCredentials, scanDir);
+      const repeatsCounted = countedCredentials && listedCredentialResult(countedCredentials, scanDir);
       const findingsFor = (rawDirectoryScan: typeof semgrep.result): Finding[] => {
         const merged = withExplicitPassResults(withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists), nextDevDockerfiles);
         const pathBuilders = pathBuilderPass(merged);
@@ -231,7 +234,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
         const { reported: guardCleared } = partitionGuardTokenSuppressed(output, projectGuards);
         const { reported, suppressed } = partitionMarkerSuppressed({ results: guardCleared });
         return [
-          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }, shippingGraph, repeatsListed), semgrepSuppressionFinding(suppressed, scanDir)),
+          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }, shippingGraph, repeatsListed, repeatsCounted), semgrepSuppressionFinding(suppressed, scanDir)),
           ...semgrepScopeFinding(scanDir, output, viteExplicit.scanned),
           ...crossFileGuardListUnreadFinding(crossFileGuardLists.unread ?? []),
           ...crossFilePathBuilderUncheckedFinding(pathBuilders.unchecked),
