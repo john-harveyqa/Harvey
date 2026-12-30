@@ -2652,6 +2652,8 @@ describe("the launcher reads only the audited folder's own repository (GitLab #3
       "src/scan/scan-scope.ts": 1,
       // The same membership question for the verified source copy: rev-parse, ls-files.
       "src/cli/verified-source-policy.ts": 1,
+      // Which files git tracks under the target, so the M6 packet takes from a build folder what that copy holds: ls-files.
+      "src/cli/simplify-scan.ts": 1,
       // The fix tier's two guards against Harvey being its own target: rev-parse --git-common-dir of the target and of Harvey's own folder.
       "src/fix/execute.ts": 1,
       "src/fix/transport.ts": 1,
