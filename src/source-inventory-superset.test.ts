@@ -123,8 +123,17 @@ describe("the comparison", () => {
     );
   });
 
-  it("asks about compiler inputs in a linked output in the random trees too", () => {
-    expect(refusedOver(losesLinkedOutput("gen"), (name) => name.startsWith("random"))).not.toEqual([]);
+  // What an unread tsconfig keeps as source, and what only a tsconfig.json that is itself a link says is compiled.
+  it.each(["unreadTsconfig", "tsconfigIsALink"])("refuses product code under a linked output that only a tsconfig keeps, when it is newly left out: %s", (tree) => {
+    expect(refusedOver(losesLinkedOutput("dist"), (name) => name === `linked outputs: ${tree}`)).toContain(
+      `linked outputs: ${tree}: [plain] app/lib/dist/api.ts: now left out: new`,
+    );
+  });
+
+  it("asks about source in each kind of linked output in the random trees too", () => {
+    const refused = refusedOver(losesLinkedOutput("(gen|built|dist)"), (name) => name.startsWith("random"));
+
+    for (const folder of ["gen", "built", "dist"]) expect(refused.filter((line) => line.includes(`/${folder}/api.ts: now left out`)), folder).not.toEqual([]);
   });
 
   it("refuses another reason for the same answer", () => {

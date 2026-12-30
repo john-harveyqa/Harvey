@@ -161,11 +161,15 @@ export function sharedLibrary(apps: number, files: number): TreeShape {
 const tsconfig = (outDir: string, include: readonly string[]): string =>
   JSON.stringify({ compilerOptions: { types: [], outDir, allowJs: true }, include, exclude: [] });
 
-/** A folder `lib` reached also as `app/lib`, holding `files`: what it declares as output has files on disk. */
-const linkedLibrary = (files: Record<string, string>): TreeShape => ({
+/** A folder `lib` reached also as `app/lib`, holding `files` and `links`: what it declares as output has files on disk. */
+const linkedLibrary = (files: Record<string, string>, links: Record<string, string> = {}): TreeShape => ({
   files: { "package.json": "{}", ...Object.fromEntries(Object.entries(files).map(([path, text]) => [`lib/${path}`, text])) },
-  links: [["app/lib", "../lib"]],
+  links: [["app/lib", "../lib"], ...Object.entries(links).map(([at, to]) => [`lib/${at}`, to] as const)],
 });
+
+// Cut short, so TypeScript reads what it can and which files are compiled is not known: no declared output is left out.
+const unreadTsconfig = "{ \"compilerOptions\": { \"types\": [], \"outDir\": \"built\" }, \"include\": [\"*.ts\"";
+const includesDist = JSON.stringify({ compilerOptions: { types: [] }, include: ["dist", "*.ts"] });
 
 /** The outputs a linked folder can declare, each with something in it. Only names on disk are compared. */
 const linkedOutputs = {
@@ -176,6 +180,9 @@ const linkedOutputs = {
     "package.json": fiveOutputs, "composer.json": "{}",
     "dist/out.js": "1;\n", "vendor/dep.ts": source, "coverage/lcov.info": "", ".pnpm-store/pkg/index.ts": source,
   }),
+  unreadTsconfig: linkedLibrary({ "package.json": vite, "tsconfig.json": unreadTsconfig, "dist/api.ts": source, "built/api.ts": source, "a.ts": source }),
+  // Only the linked file says that dist holds compiled source.
+  tsconfigIsALink: linkedLibrary({ "package.json": vite, "settings.json": includesDist, "dist/api.ts": source }, { "tsconfig.json": "settings.json" }),
 };
 
 /**
@@ -190,7 +197,7 @@ function randomLinkTree(seed: number): TreeShape {
   };
   const folders = ["a", "b", "c", "a/d", "b/e"];
   // Each pick is a configuration or a file, with what makes its declared output hold something.
-  const contents: ReadonlyArray<Record<string, string>> = [
+  const contents: ReadonlyArray<Record<string, string | { linkTo: string }>> = [
     { "index.ts": source },
     { "package.json": vite, "dist/out.js": "1;\n" },
     { "package.json": JSON.stringify({ scripts: { test: "vitest run --coverage" } }), "coverage/lcov.info": "" },
@@ -202,15 +209,25 @@ function randomLinkTree(seed: number): TreeShape {
     { "vendor/dep.ts": source },
     { "dist/out.js": "1;\n" },
     { ".npmrc": "store-dir=store\n", "store/pkg.ts": source },
+    { "package.json": vite, "tsconfig.json": unreadTsconfig, "dist/api.ts": source, "built/api.ts": source },
+    { "package.json": vite, "settings.json": includesDist, "tsconfig.json": { linkTo: "settings.json" }, "dist/api.ts": source },
   ];
   const files: Record<string, string> = { "package.json": "{}", "../outside/lib.ts": source };
+  const placed = new Map<string, string>();
   for (const folder of folders) {
     files[`${folder}/note.txt`] = "";
     for (let pick = next(4); pick > 0; pick--) {
-      for (const [name, content] of Object.entries(contents[next(contents.length)]!)) files[`${folder}/${name}`] = content;
+      for (const [name, content] of Object.entries(contents[next(contents.length)]!)) {
+        const path = `${folder}/${name}`;
+        // The last pick of a name wins, whether it writes a file or a link there.
+        placed.delete(path);
+        delete files[path];
+        if (typeof content === "string") files[path] = content;
+        else placed.set(path, content.linkTo);
+      }
     }
   }
-  const links: Array<[string, string]> = [];
+  const links: Array<[string, string]> = [...placed];
   for (let index = 0; index < 6; index++) {
     const from = folders[next(folders.length)]!;
     const up = "../".repeat(from.split("/").length);
