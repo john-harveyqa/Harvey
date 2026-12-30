@@ -1145,48 +1145,157 @@ function valuesToEnd(segments: readonly ScriptSegment[], spans: readonly [number
   return out;
 }
 
-// The row is read to see what runs, so no span above hides a command substitution, and none but the shared redactor's own hides
-// an operator or line break that a shell acts on in its command argument (`-c`, `eval`). A substitution is `$(`, `<(` or `>(`
-// to its `)`, and everything from a script's first backtick to its last. Returns the two tests of a span.
-function keptCommands(text: string, quoted: readonly QuotedText[], nested: readonly QuotedText[]): { substitution: (span: [number, number]) => boolean; argument: (span: [number, number]) => boolean } {
-  const substituted = new Uint8Array(text.length);
-  const tick = text.indexOf("`");
-  if (tick >= 0) substituted.fill(1, tick, text.lastIndexOf("`") + 1);
-  const opening = /[$<>](?:\\\r?\n)*\(/y;
-  for (let i = 0, depth = 0; i < text.length; i++) {
+// The index past the `)` that closes the `(` in front of `from`, or nothing when none does within a word's length.
+function substitutionEnd(text: string, from: number): number | undefined {
+  for (let i = from, depth = 1; i < Math.min(text.length, from + SCRIPT_WORD_MAX); i++) {
     const c = text[i]!;
-    opening.lastIndex = i;
-    let end = i + 1;
-    if (depth === 0) {
-      if (!opening.test(text)) continue;
-      end = opening.lastIndex;
-      depth = 1;
-    } else if (c === "\\") end = i + 2;
-    else if (isScriptQuote(c)) end = closingQuote(text, i) + 1;
+    if (c === "\\") i++;
+    else if (isScriptQuote(c)) i = closingQuote(text, i);
     else if (c === "(") depth++;
-    else if (c === ")") depth--;
-    substituted.fill(1, i, end);
-    i = end - 1;
+    else if (c === ")" && --depth === 0) return i + 1;
+  }
+}
+
+// The row is read to see what runs, so no span above hides a command substitution: `$(`, `<(` or `>(` to its `)`, or a
+// backtick to the one that pairs with it. A substitution that starts inside a span is left out of it and the rest of the span
+// is hidden. One that holds the whole span changes nothing, except that a span ends at a mark in it (`)`, backtick or quote)
+// that closes something opened before the span. In single quotes that no shell is handed (`-c`, `eval`) the shell substitutes
+// nothing, so there the shared redactor's spans are whole. No span but the redactor's own hides an operator or line break
+// that a shell acts on, in its command argument or in a substitution, and in a substitution not the redactor's either.
+// Returns the pieces of a span outside substitutions, and the tests for such an operator.
+function keptCommands(text: string, quoted: readonly QuotedText[], nested: readonly QuotedText[]): { outside: (span: [number, number], shared: boolean) => [number, number][]; argument: (span: [number, number]) => boolean; substituted: (span: [number, number]) => boolean } {
+  const opening = /[$<>](?:\\\r?\n)*\(/y;
+  const opensAt = (i: number): boolean => {
+    opening.lastIndex = i;
+    return opening.test(text);
+  };
+  const shellText = (from: number): boolean => COMMAND_ARGUMENT.test(text.slice(Math.max(0, from - SCRIPT_PIECE_MAX), from - 1));
+  // Single-quoted texts, up to the first substitution or here-document: past one, which mark pairs with which is not known.
+  const literal = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === "\\") i++;
+    else if (c === "`" || opensAt(i) || text.startsWith("<<", i)) break;
+    else if (c === "#" && (i === 0 || /[\s;|&(]/.test(text[i - 1]!))) while (i + 1 < text.length && text[i + 1] !== "\n") i++;
+    else if (isScriptQuote(c)) {
+      const close = closingQuote(text, i);
+      if (c === "\"" && /`|[$<>](?:\\\r?\n)*\(/.test(text.slice(i + 1, close))) break;
+      if (c === "'" && close < text.length && !shellText(i + 1)) literal.fill(1, i + 1, close);
+      i = close;
+    }
   }
   const inner = new Uint8Array(text.length);
   for (const { from, to } of nested) inner.fill(1, from, to);
   const acted = new Uint8Array(text.length);
+  const act = (i: number): void => {
+    if (/[;|&<>()\n\r]/.test(text[i]!) && !(/[\n\r]/.test(text[i]!) && /\\\r?$/.test(text.slice(Math.max(0, i - 2), i)))) acted[i] = 1;
+  };
+  // Where each `)`, backtick or quote mark that ends something in a substitution was opened, read as its shell reads it: by
+  // those, quote marks pair inside a substitution that itself stands in quotes, and a backtick ends its substitution whatever
+  // quote is open. An operator or line break outside quotes there is acted on. Every one is where this reading cannot be
+  // trusted (an escaped mark, a comment), where the substitution is itself what a shell is handed, and, from a quote left open
+  // to the end of the script, where nothing pairs as it looks.
+  const closed = new Map<number, number>();
+  const open: { mark: string; at: number; start: number; operators: number[] }[] = [];
+  const substituted = new Int32Array(text.length + 1);
+  const whole = new Int32Array(text.length + 1);
+  let tick = -1;
+  let doubted = -1;
+  let broken = text.length;
+  const span = (marks: Int32Array, from: number, to: number): void => {
+    marks[from]! += 1;
+    marks[to]! -= 1;
+  };
+  const close = (end: number): void => {
+    const { mark, at, start, operators } = open.pop()!;
+    closed.set(end, at);
+    for (const operator of operators) act(operator);
+    if (mark === "`") tick = -1;
+    if (mark !== ")" && mark !== "`") return;
+    span(substituted, at, end);
+    if (doubted > at || shellText(start + 1) || (text[start - 1] === "\"" && shellText(start))) span(whole, at, end);
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    const top = open.at(-1)?.mark;
+    if (c === "\\" && (top !== undefined || text[i + 1] === "`")) {
+      if (/["'`]/.test(text[i + 1] ?? "")) doubted = i;
+      i++;
+    } else if (c === "`") {
+      if (tick >= 0) {
+        for (const left of open.splice(tick + 1)) if (left.mark !== "(") broken = Math.min(broken, open[tick]!.at);
+        close(i);
+      } else if (literal[i] !== 1) {
+        tick = open.length;
+        open.push({ mark: c, at: i, start: i, operators: [] });
+      }
+    } else if (opensAt(i)) {
+      const start = i;
+      i = opening.lastIndex - 1;
+      open.push({ mark: ")", at: i, start, operators: [] });
+    } else if (top === undefined) continue;
+    else if (c === (top === "(" ? ")" : top)) close(i);
+    else if (top === "\"") continue;
+    else if (c === "'") {
+      let end = closingQuote(text, i);
+      const cut = tick >= 0 ? text.indexOf("`", i + 1) : -1;
+      if (end >= text.length || (cut >= 0 && cut < end)) {
+        broken = Math.min(broken, i);
+        if (cut >= 0) end = cut - 1;
+      }
+      closed.set(end, i);
+      i = end;
+    } else if (c === "#" && /[\s;|&(`]/.test(text[i - 1]!)) doubted = i;
+    else if (c === "\"" || c === "(") open.push({ mark: c, at: i, start: i, operators: [] });
+    else open.at(-1)!.operators.push(i);
+  }
+  const within = (marks: Int32Array): Uint8Array => {
+    const out = new Uint8Array(text.length);
+    for (let i = 0, depth = 0; i < text.length; i++) {
+      depth += marks[i]!;
+      if (depth > 0) out[i] = 1;
+    }
+    return out;
+  };
+  const inSubstitution = within(substituted);
+  const handed = within(whole);
+  for (let i = 0; i < text.length; i++) if (handed[i] === 1 || i >= broken) act(i);
+  const outside = ([a, b]: [number, number], shared: boolean): [number, number][] => {
+    const out: [number, number][] = [];
+    let kept = a;
+    for (let i = a; i < b; i++) {
+      const tick = text[i] === "`";
+      const opens = !tick && opensAt(i);
+      const leaves = (closed.get(i) ?? b) < a;
+      if ((!tick && !opens && !leaves) || (shared && literal[i] === 1)) continue;
+      let end = b;
+      if (!leaves) end = (opens ? substitutionEnd(text, opening.lastIndex) : text.indexOf("`", i + 1) + 1) || b;
+      if (i > kept) out.push([kept, i]);
+      kept = end;
+      i = end - 1;
+    }
+    if (b > kept) out.push([kept, b]);
+    // Beside a substitution, a user name with its `:`, or quote marks alone, are no secret.
+    return kept === a ? out : out.filter(([from, to]) => !/^(?:[\w.-]{0,128}:)?["'\\]*$/.test(text.slice(from, to)));
+  };
+  // What a pipeline hands to a shell is its program too (`echo "…" | sh`).
+  const piped = (to: number): boolean => /^[^;&|\n]{0,64}\|[ \t]*(?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh(?![\w./-])/.test(text.slice(to + 1, to + 1 + 2 * SCRIPT_PIECE_MAX));
   const commandTexts = (texts: readonly QuotedText[], skip?: Uint8Array): void => {
     for (const { from, to } of texts) {
-      if (!COMMAND_ARGUMENT.test(text.slice(Math.max(0, from - SCRIPT_PIECE_MAX), from - 1))) continue;
+      if (!shellText(from) && !piped(to)) continue;
       for (let i = from; i < to; i++) {
-        if (skip?.[i] !== 1 && /[;|&<>()\n\r]/.test(text[i]!) && !(/[\n\r]/.test(text[i]!) && /\\\r?$/.test(text.slice(Math.max(0, i - 2), i)))) acted[i] = 1;
+        if (skip?.[i] !== 1 || inSubstitution[i] === 1) act(i);
       }
     }
   };
   commandTexts(quoted, inner);
   commandTexts(nested);
-  const holds = (marks: Uint8Array): ((span: [number, number]) => boolean) => {
-    const count = new Int32Array(marks.length + 1);
-    for (let i = 0; i < marks.length; i++) count[i + 1] = count[i]! + marks[i]!;
+  const holds = (marks: (i: number) => number): ((span: [number, number]) => boolean) => {
+    const count = new Int32Array(text.length + 1);
+    for (let i = 0; i < text.length; i++) count[i + 1] = count[i]! + marks(i);
     return ([a, b]) => count[b]! > count[a]!;
   };
-  return { substitution: holds(substituted), argument: holds(acted) };
+  return { outside, argument: holds((i) => acted[i]!), substituted: holds((i) => acted[i]! & inSubstitution[i]!) };
 }
 
 // Where `printed`, which is `source` with stretches replaced by markers, shows the characters that `spans` cover in `source`.
@@ -1246,10 +1355,10 @@ function withValuesHidden({ text, segments, spans, printed }: ScriptReading, row
   const quoted = quotedTexts(segments);
   const nested = nestedTexts(text, quoted);
   const ends = new Map([...quoted, ...nested].map(({ from, to }) => [from, to]));
-  const { substitution, argument } = keptCommands(text, quoted, nested);
+  const { outside, argument, substituted } = keptCommands(text, quoted, nested);
   const { shared, joined } = quotedFloor(text, segments, quoted);
   const own = [...joined, ...addressLogins(text, quoted, nested), ...shortFlagValues(text, ends), ...escapedLogins(text, ends), ...quotedArguments(text, segments), ...valuesToEnd(segments, spans)];
-  const more = mergeSpans([...shared, ...own.filter((span) => !argument(span))].filter((span) => !substitution(span)));
+  const more = mergeSpans([...mergeSpans(shared.filter((span) => !substituted(span))).flatMap((span) => outside(span, true)), ...mergeSpans(own.filter((span) => !argument(span))).flatMap((span) => outside(span, false))]);
   if (more.length === 0) return row;
   const inPlain: [number, number][] = [];
   let at = 0;
