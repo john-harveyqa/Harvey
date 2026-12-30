@@ -589,6 +589,19 @@ describe("checkCronJobs", () => {
     for (const name of ["v_code_1", "new.invite_code"]) expect(evidence(name)).toContain(command(name));
   });
 
+  // Review 492-S4-1: the same without a DO block, and behind a MERGE that a loop reads.
+  it.each(["winter_fell", "\"winter_fell\"", "\"winter fell again\""])("hides a word assigned by a plain scheduled statement, or in a loop over a MERGE: %s", (word) => {
+    for (const command of [
+      `update invites set token = ${word}; select rollup_daily_stats()`,
+      `insert into invites (id) values (1) on conflict (id) do update set token = ${word}; select rollup_daily_stats()`,
+      `do $$ begin perform rollup_daily_stats(); for r in merge into t using s on t.id = s.id when matched then update set a = 1 returning t.id loop token = ${word}; end loop; end $$`,
+    ]) {
+      const evidence = checkCronJobs([{ ...baseJob, command }], ["rollup_daily_stats"])[0]!.evidence;
+      expect(evidence).not.toMatch(/winter.fell/);
+      expect(evidence).toContain("[REDACTED]");
+    }
+  });
+
   it("prints a scheduled statement's comparison with a column (GitLab #3893)", () => {
     const command = "delete from invites where token = used_token; select rollup_daily_stats();";
     expect(checkCronJobs([{ ...baseJob, command }], ["rollup_daily_stats"])[0]!.evidence).toContain(command);

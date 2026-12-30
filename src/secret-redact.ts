@@ -3163,9 +3163,11 @@ const withWideHidden = (rendered: string, text: string): string => withExtraHidd
 //     options of ALTER, CREATE, COPY and the like take a bare word as a value. A SET is a list of assignments only where an
 //     UPDATE opens that clause;
 //   - only where the words can follow each other in an expression: `host=db user=app` stands in no SQL.
-// A word assigned in a PL/pgSQL body (`:=`, an `=` that opens a statement, an UPDATE's list, a named argument) needs more:
-// Postgres stores such a body without looking the word up, so a value typed with double quotes or with none can stand there.
-// It is shown only where its name is known: a variable or a parameter of the body, a loop's variable, a qualified name.
+// A word that may be assigned needs more: nothing looks it up when the text is stored, so a value typed with double quotes or
+// with none can stand there. That is every `:=` and `=>`, an item of an UPDATE's list, and every `=` not positively read as a
+// comparison: one inside brackets, behind a word that opens a condition or a query (SQL_TESTS), or behind another such
+// operator. There a word is shown only where its name is known: a variable or a parameter of the body, a loop's variable, a
+// qualified name or a call.
 // The operator and the whole operand must stand there. A name that looks generated stays hidden, and so does an operand
 // longer than SQL_LOOK.
 const SQL_LOOK = 256;
@@ -3201,6 +3203,8 @@ const SQL_RESTARTED = /^(?:|if|elsif|elseif|when|while|for|foreach|case|exceptio
 // The words that start a new expression; those after which a table, a variable or an alias stands, and no comparison before the
 // next of the first; and those that belong to an expression or a clause and are no name.
 const SQL_STARTS_EXPRESSION = /^(?:select|where|and|or|on|using|having|by|when|then|else|case|if|elsif|elseif|while|loop|set|values|returning|return|perform|limit|offset|group|order|union|except|intersect|with|for|foreach|do|delete|insert|merge|execute|raise|check|begin|declare)$/;
+// Of those, the words behind which an `=` compares: a condition or a query. A statement can stand behind the others.
+const SQL_TESTS = /^(?:select|perform|where|on|having|and|or|if|elsif|elseif|while|when|case|return|returning|by|assert)$/;
 const SQL_STARTS_NAME = /^(?:from|join|into|update|call|as)$/;
 const SQL_IN_EXPRESSION = /^(?:is|in|not|like|ilike|between|similar|to|escape|exists|all|any|some|distinct|array|row|rows|range|at|time|zone|nulls|first|last|asc|desc|varying|precision|only|recursive|materialized|lateral|strict|nothing|matched|conflict|constraint|collate|over|partition|filter|within|current|preceding|following|unbounded|next|query|both|leading|trailing|overlaps|symmetric|default|outer|left|right|inner|full|cross|natural|slice|reverse|window|fetch|share|cursor|without)$/;
 // The words of these that open a statement and stand in no expression.
@@ -3218,11 +3222,12 @@ const SQL_AFTER_EMPTY = /^\s*(?:$|[),;|:\]=<>!+/*-]|(?:then|else|end|and|or|as|i
 interface SqlPart { from: number; to: number; name: boolean }
 // One expression as far as it is read. `compared`: it holds a comparison. `loose`: two operands stand in it with nothing between
 // (an alias, a type), or it names a table. Neither stands beside the other in SQL. `query`: a SELECT stands at its depth.
-// `sets`: it is an item of an UPDATE's list, whose first `=` assigns; false behind that sign.
-interface SqlRun { sets?: boolean; compared: boolean; loose: boolean; table: boolean; query: boolean; square: boolean }
+// `sets`: it is an item of an UPDATE's list, whose first `=` assigns; false behind that sign. `tests`: it stands behind one of
+// SQL_TESTS, and a comma keeps that. `behind`: an operator stands before it in this item, so a further `=` compares.
+interface SqlRun { sets?: boolean; tests?: boolean; behind?: boolean; compared: boolean; loose: boolean; table: boolean; query: boolean; square: boolean }
 interface SqlStatement { from: number; head: string[]; names: boolean; reads: boolean; cases: number; unread?: boolean; set?: number; update?: { direct: boolean; until: string }; runs: SqlRun[] }
 // `parts`: what is not the statement itself, in order (`name` is a double-quoted name). `options`: where an unquoted word can
-// be a value, in order. `assigned`: the operators that assign in a PL/pgSQL body, in order, with the names that body declares.
+// be a value, in order. `assigned`: the operators that may assign, in order, with the names declared where each one stands.
 interface SqlRead { parts: SqlPart[]; options: { from: number; to: number }[]; assigned: { from: number; to: number; names: Set<string> }[] }
 interface SqlReading { text: string; written: boolean; read: SqlRead | undefined }
 
@@ -3364,7 +3369,8 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
   const options: { from: number; to: number }[] = [];
   const assigned: SqlRead["assigned"] = [];
   // Postgres folds a name that is not quoted to lower case; the migration parser gives a quoted one with its quotes.
-  let names = new Set(sqlText.parameters.map((name) => name.startsWith('"') ? name.slice(1, -1) : name.toLowerCase()));
+  const parameters = new Set(sqlText.parameters.map((name) => name.startsWith('"') ? name.slice(1, -1) : name.toLowerCase()));
+  let names = new Set(parameters);
   const bodies: { mark: string; outer: SqlStatement }[] = [];
   let kind = held;
   let statement = sqlStatement(0);
@@ -3400,6 +3406,7 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
     run.query = statement.runs.at(-1)!.query;
     run.square = statement.runs.at(-1)!.square;
     run.sets = statement.runs.at(-1)!.sets;
+    run.tests = statement.runs.at(-1)!.tests;
     statement.runs[statement.runs.length - 1] = run;
     operand = false;
   };
@@ -3429,9 +3436,8 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
     run.compared = true;
     operand = false;
   };
-  // `v_token = other_token`, `v_row.token = ...`, `v_tokens[1] = ...`, an option of RAISE, or an item of an UPDATE's list.
-  const assigns = (token: string): boolean =>
-    token === "=>" || run.sets === true || statement.runs.length === 1 && !run.compared && (/^(?:=|\.|\[)$/.test(statement.head[1] ?? "") || statement.head[0] === "raise");
+  // Whether an `=` here is positively a comparison. A policy's clause is an expression, so nothing in it is assigned.
+  const compares = (): boolean => run.sets !== true && (kind === "clause" || statement.runs.length > 1 || run.tests === true || run.behind === true);
   // One token of the statement itself. A literal is `'`, a quoted name `"`.
   const step = (token: string, at: number): void => {
     const { update } = statement;
@@ -3493,6 +3499,7 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
         if (changes && operand && statement.head[0] !== "with") unread();
         statement.reads ||= token === "from" || changes;
         expression(token === "as", token !== "as");
+        run.tests = false;
         if (token === "from") run.sets = undefined;
       }
       else if (SQL_STARTS_EXPRESSION.test(token)) {
@@ -3501,11 +3508,16 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
         if (SQL_OPENS_QUERY.test(token) && !SQL_JOINS_QUERIES.test(before) && (run.query || operand && !/^(?:insert|with|\()$/.test(statement.head[0] ?? ""))) unread();
         statement.reads ||= token === "using";
         expression();
-        if (token === "set") run.sets = kind === "plpgsql";
+        run.tests = SQL_TESTS.test(token);
+        if (token === "set") run.sets = true;
         else if (/^(?:where|returning|select)$/.test(token)) run.sets = undefined;
         run.query ||= token === "select" || token === "perform" || token === "delete";
       } else if (SQL_IN_EXPRESSION.test(token)) operand = false;
-      else place();
+      else {
+        // ASSERT is no word of SQL_STARTS_EXPRESSION.
+        if (statement.head.length === 1 && token === "assert") run.tests = true;
+        place();
+      }
     } else if (field) operand = true;
     else if (token === "'") place(SQL_LITERAL_TYPE.test(before));
     else if (token === '"' || /^[\d$]/.test(token)) place();
@@ -3524,11 +3536,13 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
       expression(false, run.table);
       if (run.sets !== undefined) run.sets = true;
     } else if (token === "=" || token === "=-" || token === "=+" || token === "=>") {
-      if (kind === "plpgsql" && assigns(token)) assigned.push({ from: at, to: at + token.length, names });
+      if (token === "=>" || !compares()) assigned.push({ from: at, to: at + token.length, names });
       if (run.sets !== undefined) run.sets = false;
       compare();
+      run.behind = true;
     } else if (token === ":=") {
-      if (kind === "plpgsql") assigned.push({ from: at, to: at + token.length, names });
+      assigned.push({ from: at, to: at + token.length, names });
+      run.behind = true;
       // A named argument, or the assignment that opened this statement.
       if (!top) compare();
       else if (statement.head[0] !== ":=" || statement.from !== at) unread();
@@ -3604,6 +3618,7 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
         statement = { ...body.outer, from: to, set: to };
         run = statement.runs[0]!;
         kind = held;
+        names = parameters;
         before = "$";
         opening = false;
         continue;

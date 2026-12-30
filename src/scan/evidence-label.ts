@@ -127,8 +127,8 @@ export function redactedSqlText(sql: string, kind: "clause" | "statements"): str
 }
 
 // The same for a function's body quoted alone. In PL/v8, PL/Python or PL/Perl a double-quoted string is a value and a comment
-// starts with other characters, so the body is read as SQL only when its language is known to be one. A word assigned in a
-// PL/pgSQL body prints only where its name is known, so the caller gives the function's parameters.
+// starts with other characters, so the body is read as SQL only when its language is known to be one. A word that may be
+// assigned prints only where its name is known, so the caller gives the function's parameters.
 export function redactedFunctionBody(body: string, language: string | undefined, parameters: readonly string[] = []): string {
   if (language !== "sql" && language !== "plpgsql") return redactSecrets(body);
   return redactSecrets(body, [], { sql: language, parameters });

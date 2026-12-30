@@ -224,7 +224,7 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     "(token = (select code_value from requests limit 1))",
     "body->>'api_key' = expected_value",
     "v_token := md5(p_raw_value);",
-    "update invites set token = new_invite_code where id = 1",
+    "update invites set token = invites.new_invite_code where id = 1",
     "insert into t (id) values (1) on conflict (id) do update set token = excluded.invite_code",
     "perform check_it(p_token => invite_code_value)",
     "-- the row's own token\nwhere token = invite_code",
@@ -386,12 +386,15 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
   });
 
   // A statement that stands alone has no parameters, so without a table there is no name in it. A function's body has them.
+  // A named argument is an assignment, so there the word prints only as one of those parameters.
   it.each(["select refresh(token=<X>)", "select refresh(p_token := <X>)", "select refresh() where token = <X>", "call refresh(token = <X>)"])("hides a word in a statement that reads no table, unless it is a function's body: %s", (row) => {
     const text = row.replace("<X>", "winter_fell");
     expect(redactedSqlText(text, "statements")).not.toContain("winter_fell");
-    expect(redactedFunctionBody(text, "sql")).toBe(text);
+    expect(redactedFunctionBody(text, "sql", ["winter_fell"])).toBe(text);
+    const named = text.includes(":=");
+    expect(redactedFunctionBody(text, "sql").includes("winter_fell")).toBe(!named);
     const deployed = `create function f(winter_fell text) returns void language sql as $f$ ${text} $f$`;
-    expect(redactedSqlText(deployed, "statements")).toBe(deployed);
+    expect(redactedSqlText(deployed, "statements").includes(`${text.slice(0, text.indexOf("winter_fell"))}winter_fell`)).toBe(!named);
   });
 
   // Review 492-R2-1: the order of conditions, and the name of the first column, are the client's.
@@ -437,18 +440,18 @@ end main;`;
   });
 
   it.each([
-    "update t set token = invite_code",
+    "update t set token = t.invite_code",
     "if tg_op = 'INSERT' then update only public.t as x set token = new.invite_code; end if;",
-    "with x as (update \"T\" set token = invite_code returning id) select 1",
+    "with x as (update \"T\" set token = \"T\".invite_code returning id) select 1",
     "for r in update t set token = new.invite_code returning id loop null; end loop",
-    "merge into t using s on t.id = s.id when matched then update set token = invite_code",
-    `update t set a = 1${", b = 2".repeat(300)}, token = invite_code`,
+    "merge into t using s on t.id = s.id when matched then update set token = s.invite_code",
+    `update t set a = 1${", b = 2".repeat(300)}, token = t.invite_code`,
     "set local app.mode = x; select token = invite_code from t",
     "create temp table x as select 1 from t where token = invite_code",
     "create policy p on t for update using (token = invite_code)",
     "do language plpgsql $a$ begin if token = invite_code then null; end if; end $a$; select 1",
     "create function f() returns void as $a$ begin v_token := new.invite_code; end $a$ set search_path = '' language 'plpgsql'",
-    "CREATE OR REPLACE FUNCTION f() RETURNS void LANGUAGE sql AS $a$ UPDATE t SET token = invite_code $a$",
+    "CREATE OR REPLACE FUNCTION f() RETURNS void LANGUAGE sql AS $a$ UPDATE t SET token = t.invite_code $a$",
   ])("prints a name where the statement is known: %s", (sql) => {
     expect(quoted(sql)).toBe(sql);
   });
@@ -503,6 +506,70 @@ end main;`;
     const second = "do $$ begin token = winter_fell; end $$";
     expect(redactedSqlText(`${first}; ${second}`, "statements").match(/token = winter_fell/g)).toHaveLength(1);
     expect(redactedSqlText(`${second}; ${first}`, "statements").match(/token = winter_fell/g)).toHaveLength(1);
+  });
+
+  // Review 492-S4-1: the same words assigned outside a PL/pgSQL body. A cron command declares nothing.
+  it.each([
+    "update t set token = <X>",
+    "update t set a = 1, token = <X> where id = 1",
+    "update only public.t as x set token = <X> from u where u.id = x.id",
+    "insert into t (a) values (1) on conflict (a) do update set token = <X>",
+    "with x as (update t set token = <X> returning a) select 1 from x",
+    "merge into t using s on t.id = s.id when matched then update set token = <X>",
+    "select f(token := <X>) from t",
+    "select f(token =><X>) from t",
+    "call p(token := <X>)",
+    "do $$ declare winter_fell text; begin null; end $$; update t set token = <X>",
+    "create function f() returns void language sql as $f$ update t set token = <X> $f$",
+  ])("hides an assigned word in a cron command and an SQL function: %s", (row) => {
+    for (const word of ["winter_fell", "\"winter_fell\"", "\"winter fell again\""]) {
+      const text = row.replace("<X>", word).replace("declare \"winter_fell\" text", "declare winter_fell text").replace("declare \"winter fell again\" text", "declare winter_fell text");
+      for (const shown of [redactedSqlText(text, "statements"), redactedFunctionBody(text, "sql")]) {
+        expect(shown.slice(shown.lastIndexOf("token"))).not.toMatch(/winter.fell/);
+        expect(shown).toContain(HIDDEN);
+      }
+    }
+    const qualified = row.replace("<X>", "new.invite_code");
+    // CALL reads no table, so a cron command holds no name in it.
+    if (!row.startsWith("call")) expect(redactedSqlText(qualified, "statements")).toBe(qualified);
+  });
+
+  it("prints an SQL function's parameter where it is assigned", () => {
+    for (const body of ["update t set token = p_invite", "select f(token := p_invite) from t"]) {
+      expect(redactedFunctionBody(body, "sql", ["p_invite"])).toBe(body);
+      expect(redactedFunctionBody(body, "sql")).toContain(HIDDEN);
+    }
+  });
+
+  it("hides a named argument of a policy's clause", () => {
+    expect(redactedSqlText("allowed(token =>winter_fell)", "clause")).not.toContain("winter_fell");
+    expect(redactedSqlText("allowed(token := winter_fell)", "clause")).not.toContain("winter_fell");
+  });
+
+  // Path B of the same finding, and every other place where a statement starts that the reader does not see as one: an `=`
+  // compares only behind a word that opens a condition or a query.
+  it.each([
+    "for r in merge into t using s on t.id = s.id when matched then update set a = 1 returning t.id loop token = <X>; end loop;",
+    "for r in merge into t using s on t.id = s.id when matched and s.ok then delete returning t.id loop token = <X>; end loop;",
+    "for r in merge into t using s on t.id = s.id when not matched then insert (a) values (1) returning t.id loop token = <X>; end loop;",
+    "for r in with x as (select 1 from u where ok) select a from x loop token = <X>; end loop;",
+    "raise exception 'a' using errcode = 'x', token = <X>;",
+    "select a from u where ok into v_row; token = <X>;",
+  ])("hides an assigned word behind a condition of another statement: %s", (row) => {
+    const shown = redactedFunctionBody(`begin ${row.replace("<X>", "winter_fell")} end`, "plpgsql");
+    expect(shown).not.toContain("winter_fell");
+    expect(shown).toContain(HIDDEN);
+  });
+
+  it.each([
+    "select 1 from t where a = 1 and token = invite_code",
+    "select token = invite_code, token = used_code from t",
+    "update t set ok = true where token = invite_code",
+    "select case when token = invite_code then 1 end from t",
+    "select 1 from t join u on token = invite_code order by token = invite_code",
+    "select f(token = invite_code) from t",
+  ])("prints a compared name in a cron command: %s", (sql) => {
+    expect(redactedSqlText(sql, "statements")).toBe(sql);
   });
 
   // A body is read as code only when its language is known to be SQL; where the clause stands, or what stands in it, is no matter.
