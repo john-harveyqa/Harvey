@@ -32,6 +32,7 @@ import type { Finding } from "../findings.js";
 import {
   classifyDefinerFunctions,
   definerFindings,
+  statedLanguage,
   type DefinerFunction,
   type DefinerVerdict,
 } from "../definer-classifier.js";
@@ -112,9 +113,15 @@ const POLICIES_QUERY = `
 
 // pg_get_functiondef returns the full CREATE statement; the classifier only
 // wants the body between the dollar-quote delimiters.
+const DEFINITION_BODY = /\$(\w*)\$([\s\S]*?)\$\1\$/;
 export function extractBody(fullDefinition: string): string {
-  const match = /\$(\w*)\$([\s\S]*?)\$\1\$/.exec(fullDefinition);
+  const match = DEFINITION_BODY.exec(fullDefinition);
   return match ? match[2]! : fullDefinition;
+}
+// GitLab #3893: the same definition's language, unknown where it holds no dollar-quoted body.
+export function extractLanguage(fullDefinition: string): string | undefined {
+  const match = DEFINITION_BODY.exec(fullDefinition);
+  return match ? statedLanguage(fullDefinition.slice(0, match.index), fullDefinition.slice(match.index + match[0].length)) : undefined;
 }
 
 interface Sql {
@@ -136,6 +143,7 @@ async function fetchDefinerFunctions(sql: Sql): Promise<DefinerFunction[]> {
     argNames: r.arg_names,
     exposedTo: r.exposed_to,
     body: extractBody(r.full_definition),
+    language: extractLanguage(r.full_definition),
   }));
 }
 

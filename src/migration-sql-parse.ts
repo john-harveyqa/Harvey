@@ -14,6 +14,8 @@
 // the platform/CLI's own system migrations, not the app's). Callers must treat exposedTo/grants
 // derived here as an explicit assumption, not a verified fact — see dry-run.ts's usage.
 
+import { statedLanguage } from "./definer-classifier.js";
+
 // Strip line comments while preserving quoted identifiers, string values and line positions.
 function stripLineComments(sql: string): string {
   let quote: '\'' | '"' | undefined;
@@ -47,6 +49,7 @@ interface ParsedDefinerFunction {
   name: string;
   argNames: string[];
   body: string;
+  language?: string;
 }
 
 interface ParsedRlsTable {
@@ -605,6 +608,7 @@ export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
     name: m[2]!,
     argNames: parseArgNames(m[3]!),
     body: m[5]!,
+    language: statedLanguage(m[0].slice(0, m[0].length - m[5]!.length - 2 * (m[4]!.length + 2)), m.input.slice(m.index + m[0].length)),
   }));
 }
 

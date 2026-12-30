@@ -124,6 +124,12 @@ export function redactedSqlText(sql: string): string {
   return redactSecrets(sql, [], { sql: true });
 }
 
+// GitLab #3893: the same for a function's body quoted alone. In PL/v8, PL/Python or PL/Perl a double-quoted string is a value
+// and a comment starts with other characters, so the body is read as SQL only when its language is known to be one.
+export function redactedFunctionBody(body: string, language: string | undefined): string {
+  return language === "sql" || language === "plpgsql" ? redactedSqlText(body) : redactSecrets(body);
+}
+
 // The printable names of a property/element-access chain rooted at an identifier, outermost last,
 // or undefined when the chain does not bottom out in one. Every element key, literal or computed,
 // prints as the placeholder; property names and the root identifier print as written.

@@ -304,6 +304,106 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     expect(shown).toContain(HIDDEN);
   });
 
+  // SET takes a bare word as its value. Only an UPDATE that opens the same clause makes the words behind it names.
+  it.each([
+    ["a branch that tests for an update", "if tg_op = 'UPDATE' then set local app.jwt_secret = <X>; end if;"],
+    ["a branch that tests for a whole statement", "if v = 'x; update t' then set local app.jwt_secret = <X>; end if;"],
+    ["a line comment that names an update", "begin\n  -- update t\n  set local app.jwt_secret = <X>;\nend"],
+    ["a block comment that names an update", "begin /* update t */ set app.jwt_secret = <X>; end"],
+    ["a loop over rows locked for update", "for r in select id from t for update loop set app.jwt_secret = <X>; end loop;"],
+    ["a CASE on the operation", "case tg_op when 'UPDATE' then set app.jwt_secret = <X>; end case;"],
+    ["a branch beside an update", "if a then update t set b = 1; else set local app.jwt_secret = <X>; end if;"],
+    ["a policy for updates", "create policy p on t for update using (true) set app.jwt_secret = <X>"],
+    ["a grant of update", "grant update on t to r set app.jwt_secret = <X>"],
+    ["a function named update", "alter function update(int) set app.jwt_secret = <X>"],
+    ["a comment before the name", "update t set a = 1; set /* x */ app.jwt_secret = <X>"],
+    ["a comment behind LOCAL", "set local -- x\n app.jwt_secret = <X>"],
+    ["a comment inside the name", "set session app /* x */ . /* y */ jwt_secret = <X>"],
+    ["a name with letters that are not ASCII", "set local приложение.jwt_secret = <X>"],
+    ["a quoted name", "set \"app\".\"jwt_secret\" = <X>"],
+    ["mixed case", "BEGIN IF tg_op = 'UPDATE' THEN SeT LoCaL app.jwt_secret = <X>; END IF; END"],
+    ["a double-quoted value", "if tg_op = 'UPDATE' then set local app.jwt_secret = \"<X>\"; end if;"],
+    ["a function's own setting, behind its body", "create function f() returns void language sql as $$ update t set a = 1 $$ set app.jwt_secret = <X>"],
+    ["a function's own setting, before its body", "create function f() returns void language sql set app.jwt_secret = <X> as $$ update t set a = 1 $$"],
+    ["a table's options", "create table t (a int) with (api_token = <X>)"],
+    ["an option of a command", "vacuum (password = <X>)"],
+    ["an option of a command it does not know", "tune server password = <X>"],
+    ["a SET far behind its statement's start", `select ${"a, ".repeat(700)}1 from t set app.jwt_secret = <X>`],
+  ])("hides a setting's bare word: %s", (_name, row) => {
+    const shown = redactedSqlText(row.replace("<X>", "winter_fell"));
+    expect(shown).not.toContain("winter_fell");
+    expect(shown).toContain(HIDDEN);
+  });
+
+  it.each([
+    "update t set token = invite_code",
+    "if tg_op = 'INSERT' then update only public.t as x set token = invite_code; end if;",
+    "with x as (update \"T\" set token = invite_code returning id) select 1",
+    "for r in update t set token = invite_code returning id loop null; end loop",
+    "merge into t using s on t.id = s.id when matched then update set token = invite_code",
+    `update t set a = 1${", b = 2".repeat(300)}, token = invite_code`,
+    "set local app.mode = x; select token = invite_code",
+    "create temp table x as select 1 from t where token = invite_code",
+    "create policy p on t for update using (token = invite_code)",
+    "do language plpgsql $a$ begin if token = invite_code then null; end if; end $a$; select 1",
+    "create function f() returns void as $a$ begin v_token := invite_code; end $a$ set search_path = '' language 'plpgsql'",
+    "CREATE OR REPLACE FUNCTION f() RETURNS void LANGUAGE sql AS $a$ UPDATE t SET token = invite_code $a$",
+  ])("prints a name where the statement is known: %s", (sql) => {
+    expect(redactedSqlText(sql)).toBe(sql);
+  });
+
+  // A body is read as code only when its language is known to be SQL; where the clause stands, or what stands in it, is no matter.
+  it.each([
+    ["behind a comment", "do $$ token = <X>; $$ language /* x */ plv8"],
+    ["behind a comment with a semicolon", "do $$ token = <X>; $$ -- a; b\n language plv8"],
+    ["before the body, behind a comment", "do language /* x */ plpython3u $$ token = <X> $$"],
+    ["behind a default with a semicolon", "create function f(a text default ';') returns void language plsh as $$ token = <X> $$"],
+    ["in a string", "create function f() returns void as $$ token = <X> $$ language E'plsh'"],
+    ["beside a comment that names SQL", "create function f() returns void as $$ token = <X> $$ /* language sql */ language plsh"],
+    ["nowhere", "create function f() returns void as $$ token = <X> $$"],
+    ["further off than is read", `create function f() returns void as $$ token = <X> $$ ${"cost 1 ".repeat(200)} language sql`],
+    ["for a string that is no body", "select 'function' as $$ token = <X> $$ language sql"],
+    ["for a tag that is not ASCII", "select $é$ token = <X> $é$"],
+  ])("hides a word in a body whose language is stated %s", (_name, row) => {
+    const shown = redactedSqlText(row.replace("<X>", "winter_fell"));
+    expect(shown).not.toContain("winter_fell");
+    expect(shown).toContain(HIDDEN);
+  });
+
+  it("leaves a short value with a percent sign only where the operator matches a pattern", () => {
+    for (const sql of ["token like 'inv_%'", "token not ilike 'inv_%'", "(token ~~ 'inv_%'::text)", "(token !~~* 'inv_%'::text)", "'inv_%' like token", "token like any (array['inv_%', 'x_%'])"]) expect(redactedSqlText(sql)).toBe(sql);
+    for (const sql of ["token = 'inv_%'", "p_token <> 'inv_%'", "coalesce(token, 'none') = 'inv_%'", "'inv_%' = token", "token in ('x', 'inv_%')", "token like 'x' and token = 'inv_%'", "v_token text := 'inv_%'", "sign(a, 'inv_%')"]) {
+      expect(redactedSqlText(sql), sql).toBe(sql.replace("inv_%", HIDDEN));
+    }
+  });
+
+  it("leaves a split's delimiter, and hides the same characters as a value", () => {
+    expect(redactedSqlText("(token = ANY (string_to_array(codes, ','::text)))")).toBe("(token = ANY (string_to_array(codes, ','::text)))");
+    expect(redactedSqlText("token = '||'")).toBe(`token = '${HIDDEN}'`);
+  });
+
+  // Counted, not timed: each look-up of a text's reading compares the text whole, so one for each comparison made the pass
+  // quadratic. A pass now looks a text up once.
+  it("looks up the reading of a text a fixed number of times, however many comparisons it holds", () => {
+    const lookups = (comparisons: number): number => {
+      const text = `select 1 ${"(token = invite_code) ".repeat(comparisons)}`;
+      const get = Map.prototype.get;
+      let count = 0;
+      Map.prototype.get = function (this: Map<unknown, unknown>, key: unknown) {
+        if (typeof key === "string" && key.length === text.length) count++;
+        return get.call(this, key);
+      };
+      try {
+        expect(redactedSqlText(text)).toBe(text);
+      } finally {
+        Map.prototype.get = get;
+      }
+      return count;
+    };
+    expect(lookups(10)).toBeGreaterThan(0);
+    expect(lookups(400)).toBe(lookups(10));
+  });
+
   it("hides, beside a bare key, what is not made of words", () => {
     for (const value of [V, "3f2a77c1-aaaa", "abcdefghijklmnopqrst", "ab1cd2ef3"]) expect(redactedSqlText(`key = '${value}'`)).toBe(`key = '${HIDDEN}'`);
     // The other name in the call is a credential's, so words are no exception.

@@ -45,4 +45,11 @@ describe("a 100 kB text of each growth shape is read within a coarse CPU-time ce
     expect(readings.asSql, `redactSecrets as SQL read ${readings.asSql.toFixed(1)} ms of CPU for ${SIZE} characters`).toBeLessThan(ceiling);
     expect(readings.redactedLines, `redactedLines read ${readings.redactedLines.toFixed(1)} ms of CPU for ${SIZE} characters`).toBeLessThan(ceiling);
   });
+  // GitLab #3893: comparing a text with an equal copy of itself at each match is one step to a count, and reads about 13,000 ms
+  // here where one comparison a pass reads 500 (MEASURED 2026-12-30 on a cloud machine). It shows only on a long text.
+  it("reads 800 kB of comparisons as SQL within a ceiling", () => {
+    const text = `select 1 ${"(token = invite_code) ".repeat(36_000)}`;
+    const reading = cpuMsPerPass(() => void redactSecrets(text, [], { sql: true }));
+    expect(reading, `${reading.toFixed(0)} ms of CPU for ${text.length} characters`).toBeLessThan(5_000);
+  });
 });
