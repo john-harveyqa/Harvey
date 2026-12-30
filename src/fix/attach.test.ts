@@ -232,6 +232,11 @@ describe("no client credential reaches the suggested fix", () => {
     }
   });
 
+  it("attaches a patch with CRLF lines and terminal controls that hold no credential", () => {
+    const diff = patch(" const a = 1;\r", "-const b = 1;\r", "+const b = \"\x1b[0m\";\r");
+    expect(attachSuggestedFix(proposal({ diff }), { paid: true }).finding.suggestedFix?.diff).toBe(diff);
+  });
+
   it("keeps an earlier note, drops an earlier patch, and does not say the sentence twice", () => {
     const diff = patch(`-const password = "${PASSWORD}";`, "+const a = 2;");
     const earlier = finding({ note: "On a hotspot.", suggestedFix: { diff, verified: true } });

@@ -26,7 +26,8 @@
 // checkable rather than merely intended.
 
 import type { Confidence, Finding, Severity } from "../findings.js";
-import { stripTerminalControls, redactTerminalLine } from "../terminal-controls.js";
+import { heldCredentials, redactSecrets } from "../secret-redact.js";
+import { heldRedactor, NOTHING_REMOVED, redactTerminalLine, redactTerminalText } from "../terminal-controls.js";
 import { FIX_WITHHELD_NOTE } from "../trackers/fix-diff.js";
 import { redactClientText } from "./result.js";
 import type { VerificationEvidence } from "./verify.js";
@@ -70,7 +71,7 @@ export function verificationSentence(evidence: VerificationEvidence): string {
   return `${parts.join("; ")}.${tail}`;
 }
 
-// GitLab #3846: each side of the hunks is read without its +/-/space column too, where a value on the line after its label
+// GitLab #3846: nothing is removed from the text first, so any difference is a character the redaction hid. Each side of the hunks is read without its +/-/space column too, where a value on the line after its label
 // is hidden. Three reads whatever the number of hunks.
 function redactionWouldChange(diff: string): boolean {
   const side = (column: "-" | "+"): string =>
@@ -80,7 +81,8 @@ function redactionWouldChange(diff: string): boolean {
       .map((line) => (line.startsWith(" ") || line.startsWith(column) ? line.slice(1) : line.startsWith("-") || line.startsWith("+") ? undefined : ""))
       .filter((line) => line !== undefined)
       .join("\n");
-  return [diff, side("-"), side("+")].some((text) => redactClientText(text) !== stripTerminalControls(text));
+  const redactor = heldRedactor(heldCredentials(), redactSecrets);
+  return [diff, side("-"), side("+")].some((text) => redactTerminalText(text, redactor, { removes: NOTHING_REMOVED }) !== text);
 }
 
 export function attachSuggestedFix(input: AttachInput, opts: AttachOptions): AttachOutcome {
