@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
-import { readPacketOmissions } from "./simplify-scan.js";
+import { PACKET_FILE_RULE, type PacketOmissions, readPacketOmissions } from "./simplify-scan.js";
 
 // GitLab #3876: the review packet holds every source file the free M6 indicator layer examines. Both CLIs are the real ones.
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -74,14 +74,12 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
   const PACKAGE = `${JSON.stringify({ name: "fixture", version: "1.0.0" })}\n`;
   const EXAMINED = ["build/z.ts", "coverage/v.ts", "dist/w.mjs", "src/a.ts", "src/b.ts", "src/c.cjs", "src/d.mts", "src/e.cts", "src/user.spec.helpers.ts"];
 
-  it("a recorded verdict at run-audit covers every product file the indicator layer counted", async () => {
-    const repo = tree({ "package.json": PACKAGE, ...Object.fromEntries(EXAMINED.map((path, i) => [path, source(`v${i}`)])), "src/a.test.cts": source("t") });
-    const { files, sidecar } = await packetOf(repo);
-
+  // Records the sidecar's verdict and runs the real M6 row over `repo` as it stands now.
+  async function recordedVerdictRow(repo: string, omissions: PacketOmissions) {
     const artifactsDir = temporary();
-    writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: repo, pass: "verdict", generatedAt: new Date().toISOString(), findings: [], packetOmissions: readPacketOmissions(sidecar, repo) }));
+    writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: repo, pass: "verdict", generatedAt: new Date().toISOString(), findings: [], packetOmissions: omissions }));
     let indicatorOutput = "";
-    const context: RunContext = {
+    const context = (): RunContext => ({
       targetDir: repo, env: { connected: false, dynamic: false, llm: true }, captureDir: temporary(), artifactsDir,
       exists: existsSync, readFindings: () => [],
       readArtifact: (path) => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
@@ -91,13 +89,57 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
         indicatorOutput = run.stdout;
         return { ok: run.status === 0, output: run.stdout };
       },
-    };
+    });
     const only = AUDIT_RUNNERS.map((runner) => runner.module === "M6" ? runner : { module: runner.module, producers: [], run: () => ({ status: "ran" as const, detail: "stand-in" }) });
-    const row = (await runAudit(only, context)).recorded.find((entry) => entry.module === "M6");
-    expect(indicatorOutput).toContain(`(${EXAMINED.length} product source,`);
-    expect(readPacketOmissions(sidecar, repo).scope).toEqual({ packaged: EXAMINED.length, total: EXAMINED.length });
+    const row = (await runAudit(only, context())).recorded.find((entry) => entry.module === "M6");
+    // The same run without a capture folder, as a coverage-only run-audit has none.
+    const uncaptured = (await runAudit(only, { ...context(), captureDir: undefined })).recorded.find((entry) => entry.module === "M6");
+    expect(uncaptured).toMatchObject({ status: row!.status, ...(row!.reason ? { reason: row!.reason } : {}) });
+    return { row, indicatorOutput };
+  }
+
+  it("a recorded verdict at run-audit covers every product file the indicator layer counted", async () => {
+    const repo = tree({ "package.json": PACKAGE, ...Object.fromEntries(EXAMINED.map((path, i) => [path, source(`v${i}`)])), "src/a.test.cts": source("t") });
+    // A second name for a folder is read under both names by both walks.
+    symlinkSync("src", join(repo, "alias"));
+    const aliased = EXAMINED.filter((path) => path.startsWith("src/")).map((path) => path.replace("src/", "alias/"));
+    const { files, sidecar } = await packetOf(repo);
+
+    const { row, indicatorOutput } = await recordedVerdictRow(repo, readPacketOmissions(sidecar, repo));
+    const total = EXAMINED.length + aliased.length;
+    expect(indicatorOutput).toContain(`(${total} product source,`);
+    expect(readPacketOmissions(sidecar, repo).scope).toEqual({ packaged: total, total });
+    expect(row?.reason).toBeUndefined();
     expect(row?.status).toBe("ran");
-    expect(files).toEqual(EXAMINED);
+    expect(files).toEqual([...aliased, ...EXAMINED]);
+  });
+
+  // GitLab #3998: the two cases that read `ran` before the recorded packet was compared.
+  it("M6 is partial for a source file added after the packet was built, though the counts still agree", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "tools/seed.test.ts": source("seed") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    renameSync(join(repo, "src/a.ts"), join(repo, "src/added.ts"));
+
+    const { row, indicatorOutput } = await recordedVerdictRow(repo, recorded);
+    expect(indicatorOutput).toContain("(1 product source,");
+    expect(recorded.scope).toEqual({ packaged: 1, total: 1 });
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toContain("the M6 indicator layer examined 1 source file (src/added.ts) that the review packet behind a recorded M6 verdict neither held nor listed as left out");
+    // The pass artifact holds digests, so it names no file the packet held.
+    expect(JSON.stringify(recorded)).not.toContain("src/a.ts");
+  });
+
+  it("M6 is partial for a verdict whose record does not say which file rule built its packet", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a") });
+    const { sidecar } = await packetOf(repo);
+    const { population, ...older } = readPacketOmissions(sidecar, repo);
+    expect(population?.rule).toBe(PACKET_FILE_RULE);
+
+    const { row } = await recordedVerdictRow(repo, older);
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toContain("was built under an older file rule, or its record does not say which rule built it");
+    expect(row?.reason).toContain("Rebuild the packet with simplify-scan --out");
   });
 
   it("leaves out of a build folder what the indicator layer does not read: configured output and generated files", async () => {

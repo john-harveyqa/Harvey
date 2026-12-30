@@ -23,7 +23,7 @@ import { gitRefusalSummary } from "../scan/git-refusal.js";
 import { WORKTREE_DIR } from "../scan/scan-scope.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { type ProductSourceInventory, productSourceInventoryForTarget } from "../source-inventory.js";
-import { buildPacket, packetDigest, type PacketScope, renderPacket, scopePacketFiles } from "../simplify-scan.js";
+import { buildPacket, packetDigest, packetPopulation, type PacketScope, renderPacket, scopePacketFiles } from "../simplify-scan.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -286,7 +286,7 @@ if (held.length) noPacket(`a submodule or nested repository holds ${held.length}
 const writeUnreadableList = (written?: string, scope?: PacketScope): void => {
   const path = written === undefined && unreadableOutIdx < 0 ? undefined : unreadableOutPath;
   const tied = written !== undefined && outPath && path ? { packet: relative(dirname(resolve(path)), resolve(outPath)), packetSha256: packetDigest(written) } : {};
-  if (path) writeFileSync(path, `${JSON.stringify({ target: targetDir, ...tied, unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort(), unresolved: [...unresolved].sort(), ...(scope ? { scope } : {}) })}\n`);
+  if (path) writeFileSync(path, `${JSON.stringify({ target: targetDir, ...tied, unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort(), unresolved: [...unresolved].sort(), ...(scope ? { scope, population: packetPopulation(allFiles.map(targetRelative)) } : {}) })}\n`);
 };
 const notAssessed = (refusal: string): string => `${unreadable.size ? ` Not assessed: the audit could not ${refusal} ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}${outsideTarget.size ? ` Not assessed: links that resolve outside the target, not followed: ${[...outsideTarget].sort().join(", ")}.` : ""}${unresolved.size ? ` Not assessed: links that could not be resolved, not read: ${[...unresolved].sort().map(encodedTargetPath).join(", ")}.` : ""}`;
 if (!allFiles.length) {

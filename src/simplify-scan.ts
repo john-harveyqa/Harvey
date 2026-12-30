@@ -95,6 +95,18 @@ export interface PacketOmissions {
   // GitLab #3424: how many of the target's source files the packet held (fewer under --hotspots). Absent means that
   // was not recorded, not that the packet held them all.
   scope?: PacketScope;
+  // GitLab #3998: the source files the packet's builder found, before any hotspot scoping, and the file rule it used.
+  population?: PacketPopulation;
+}
+
+// The rule by which simplify-scan picks source files; raise it when a packet built under the old rule can lack a file the
+// new one takes. Packets built before GitLab #3876 (rule 1) recorded none.
+export const PACKET_FILE_RULE = 2;
+
+// Each file is a digest of its target-relative path, so the recorded verdict carries no list of the client's file names.
+export interface PacketPopulation {
+  rule: number;
+  files: string[];
 }
 
 export interface PacketScope {
@@ -109,6 +121,26 @@ function parseScope(value: unknown): PacketScope | undefined {
 }
 
 export const packetDigest = (packet: string | Buffer): string => createHash("sha256").update(packet).digest("hex");
+
+export const packetPopulation = (paths: readonly string[]): PacketPopulation => ({ rule: PACKET_FILE_RULE, files: paths.map(packetDigest).sort() });
+
+function parsePopulation(value: unknown): PacketPopulation | undefined {
+  const { rule, files } = (value ?? {}) as { rule?: unknown; files?: unknown };
+  const parsed = parseUnreadableList(files);
+  return typeof rule === "number" && parsed ? { rule, files: parsed } : undefined;
+}
+
+// GitLab #3998: the examined paths the packet neither held nor named. A name ending in / covers what is beneath it. One
+// lookup per path and one per folder above it, whatever the lengths of the lists.
+export function unheldByPacket(examined: readonly string[], left: PacketOmissions & { population: PacketPopulation }): string[] {
+  const held = new Set(left.population.files);
+  const named = new Set([...left.unreadable, ...left.notRegular, ...left.outsideTarget, ...left.unresolved]);
+  return examined.filter((path) => {
+    if (held.has(packetDigest(path)) || named.has(path)) return false;
+    for (let end = path.indexOf("/"); end >= 0; end = path.indexOf("/", end + 1)) if (named.has(path.slice(0, end + 1))) return false;
+    return true;
+  });
+}
 
 // GitLab #2942: the lists a verdict recorder stores with the verdict. The file must name the target it was written for and
 // match the packet beside it, so another engagement's file, or one a different run of simplify-scan wrote, is refused.
@@ -140,14 +172,15 @@ export function parseUnreadableSidecar(value: unknown): PacketOmissions | undefi
   const old = parseUnreadableList(value);
   if (old) return { unreadable: old, notRegular: [], outsideTarget: [], unresolved: [] };
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { unreadable, notRegular, outsideTarget, unresolved, scope } = value as { unreadable?: unknown; notRegular?: unknown; outsideTarget?: unknown; unresolved?: unknown; scope?: unknown };
+  const { unreadable, notRegular, outsideTarget, unresolved, scope, population } = value as { unreadable?: unknown; notRegular?: unknown; outsideTarget?: unknown; unresolved?: unknown; scope?: unknown; population?: unknown };
   const parsedUnreadable = parseUnreadableList(unreadable);
   const parsedNotRegular = parseUnreadableList(notRegular);
   const parsedOutside = outsideTarget === undefined ? [] : parseUnreadableList(outsideTarget);
   const parsedUnresolved = unresolved === undefined ? [] : parseUnreadableList(unresolved);
   const parsedScope = parseScope(scope);
-  return parsedUnreadable && parsedNotRegular && parsedOutside && parsedUnresolved && (scope === undefined || parsedScope)
-    ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular, outsideTarget: parsedOutside, unresolved: parsedUnresolved, ...(parsedScope ? { scope: parsedScope } : {}) }
+  const parsedPopulation = parsePopulation(population);
+  return parsedUnreadable && parsedNotRegular && parsedOutside && parsedUnresolved && (scope === undefined || parsedScope) && (population === undefined || parsedPopulation)
+    ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular, outsideTarget: parsedOutside, unresolved: parsedUnresolved, ...(parsedScope ? { scope: parsedScope } : {}), ...(parsedPopulation ? { population: parsedPopulation } : {}) }
     : undefined;
 }
 

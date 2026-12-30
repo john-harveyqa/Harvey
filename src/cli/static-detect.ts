@@ -27,7 +27,7 @@ import { scanAssetWeight } from "../detectors/asset-weight.js";
 import { parseBundleAnalyzerStats, parseBundleStats, parseViteBundleStats } from "../detectors/bundle-stats.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { detectHookDepFindings } from "../detectors/hook-deps.js";
-import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSourcesScreened, loadStyleSheets, loadUnreadClassBearingPaths, NON_PRODUCT, unwalkableUnion } from "../detectors/load-sources.js";
+import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSourcesScreened, loadStyleSheets, loadUnreadClassBearingPaths, NON_PRODUCT, SOURCE_FILE, unwalkableUnion } from "../detectors/load-sources.js";
 import { detectUnwalkableSourceFindings, type UnwalkableSource } from "../scan/walk-depth.js";
 import { PATH_SCOPE_CLASS_GROUPS, pathScopeNotAssessedRows } from "../scan/path-scope.js";
 import { detectM1ExceptionFlowFindings, detectM5ExceptionFlowFindings } from "../detectors/m5-exception-flow.js";
@@ -63,6 +63,8 @@ const outIdx = args.indexOf("--out");
 const outPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
 const scopeOutIdx = args.indexOf("--scope-out");
 const scopeOutPath = scopeOutIdx >= 0 ? args[scopeOutIdx + 1] : undefined;
+const m6ExaminedIdx = args.indexOf("--m6-examined-out");
+const m6ExaminedPath = m6ExaminedIdx >= 0 ? args[m6ExaminedIdx + 1] : undefined;
 
 if (!targetArg) {
   console.error("usage: pnpm detect-static <target-dir> [--out findings.static.json]");
@@ -229,6 +231,8 @@ try {
     writeFileSync(outPath, `${JSON.stringify(findings, null, 2)}\n`);
     console.log(`\nwritten to ${outPath} — merge into the engagement findings.json and \`pnpm validate:findings\``);
   }
+  // GitLab #3998: the files detectHandrolledFindings read, for the comparison with a recorded verdict's packet.
+  if (m6ExaminedPath) writeFileSync(m6ExaminedPath, `${JSON.stringify(sources.filter((f) => SOURCE_FILE.test(f.path)).map((f) => f.path))}\n`);
   writeCorpusScannerScope(scopeOutPath, "detect-static", {
     unitsExamined: allSources.length,
     description: `${allSources.length} source/config file(s) loaded and parsed by detect-static`,
