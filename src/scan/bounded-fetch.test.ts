@@ -64,6 +64,7 @@ const OUTSIDE_THE_CLOSURE: Record<string, string> = {
 // GitLab #2230: source files with a module load whose module the source text does not name (see unreadLoaders), each with what it loads.
 // A new one fails until it is placed here; an entry whose file no longer has one fails as stale.
 const UNREAD_LOADERS: Record<string, string> = {
+  "src/cli/inventory-superset.ts": "import() of src/source-inventory.ts in the checkout named by --base, a second copy of Harvey's own module to compare with this one (GitLab #3908); no network",
   "src/cli/mutation-scan.ts": "createRequire resolves the target's @stryker-mutator/core and typescript package.json paths; nothing is loaded",
   "src/cli/quality-scan.ts": "createRequire loads Harvey's own installed knip internals (dist/util/glob.js, picomatch) from node_modules",
   "src/corpus-dependency-preparation.ts": "createRequire resolves Harvey's own installed knip directory; nothing is loaded",

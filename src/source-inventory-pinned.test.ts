@@ -6,14 +6,15 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createQuickScanTestHarness, QUICK_SCAN_TEST_TIMEOUT_MS } from "./cli/quick-scan-test-support.js";
+import { createQuickScanTestHarness } from "./cli/quick-scan-test-support.js";
 import {
   linkIntoTests, lockedUnderLinks, nestedPnpmStore, paddedTestLink, publicAssets, sharedLibrary, versionedRoutes, writeShape, type TreeShape,
 } from "./source-inventory-shapes.js";
 import { productSourceInventory } from "./source-inventory.js";
 
-// The harness bounds each command by its own CPU, so a loaded runner only slows it.
-const { run, cleanup } = createQuickScanTestHarness();
+// Each command is ended by a wall ceiling under the light suite's 30 s test timeout. The CPU budget is above it because
+// jscpd and the compiler run on several cores.
+const { run, cleanup } = createQuickScanTestHarness({ cpuBound: { budgetMs: 90_000, stallMs: 15_000, wallCeilingMs: 28_000 } });
 // The harness's children inherit this process's environment.
 const PATH_WITH_SCANNERS = process.env.PATH;
 beforeAll(() => {
@@ -52,7 +53,7 @@ async function staticDetect(shape: TreeShape): Promise<{ found: string[]; produc
   };
 }
 
-describe("static-detect on linked trees (GitLab #3908)", { timeout: QUICK_SCAN_TEST_TIMEOUT_MS }, () => {
+describe("static-detect on linked trees (GitLab #3908)", () => {
   // 120 padding links write 12,000 exclusions, past the 10,000 PR 458 stopped at.
   it.each([20, 120])("reads product code linked into a test folder, beside %i other links", async (padding) => {
     expect(await staticDetect(paddedTestLink(padding))).toEqual({ found: ["M1EXC-01 app/api.ts:4"], product: 1 });
@@ -79,7 +80,7 @@ describe("static-detect on linked trees (GitLab #3908)", { timeout: QUICK_SCAN_T
   });
 });
 
-describe("the other commands on linked trees (GitLab #3908)", { timeout: QUICK_SCAN_TEST_TIMEOUT_MS }, () => {
+describe("the other commands on linked trees (GitLab #3908)", () => {
   // Root reads through mode 000, so there is no locked folder to disclose.
   it.skipIf(process.getuid?.() === 0)("finishes quick-scan over a locked folder met through links, and names each link", async () => {
     const { root, out } = tree(lockedUnderLinks(3));
@@ -91,9 +92,9 @@ describe("the other commands on linked trees (GitLab #3908)", { timeout: QUICK_S
   });
 
   // PR 458's tree is this one with 400 files in the library (12,810 exclusions; graded on this code, measured once by
-  // hand). At 12 files the run fits this suite.
+  // hand). At 4 files the run fits this suite.
   it("grades M4 for seven apps that link one library", async () => {
-    const { root, out } = tree(sharedLibrary(7, 12));
+    const { root, out } = tree(sharedLibrary(7, 4));
 
     await cli("quick-scan", ["--dir", root, "--json", "--out", out]);
 
