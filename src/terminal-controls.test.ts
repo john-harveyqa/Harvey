@@ -16,7 +16,7 @@ import { heldNameMask, recordM2NotAssessed, redactChildOutput } from "./dynamic-
 import { redactJsonReport } from "./journey-run-report.js";
 import { clientFailureExcerpt, detectDryRunFailure, dryRunFailureFinding, projectText } from "./mutation-scan.js";
 import { environmentCredentialValues, heldCredentials, hideDottedPasswdThrough, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
-import { heldRedactor, heldSpellings, NODE_REMOVED, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
+import { heldRedactor, heldSpellings, redactTerminalText, stripNodeSequences, stripTerminalControls } from "./terminal-controls.js";
 import { childOutputExcerpt, clientPathText } from "./terminal-text.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -184,6 +184,13 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
   it("names the failing test whatever stands before it in the output", () => {
     const list = `One or more tests failed in the initial test run:\n\tadds tax\n\t\texpected 3 to be 4\n${FAILED}\n`;
     for (const start of ["", `see word\x1b[31m${VENDOR}\x1b[0m\n`, "  reset password\n    \x1b[32m✓\x1b[39m \x1b[2mworks\x1b[22m\n"]) expect(detectDryRunFailure(start + list)).toEqual({ failed: true, kind: "tests-failed", detail: "adds tax: expected 3 to be 4" });
+  });
+
+  it("leaves no value printed after a sequence either Node version removes", () => {
+    const rows = ["\x1b[s", "\x1b[u", "\x1b[38:5:1m", "\x9b\x07", "\x1b[\x07", "\x1b]0;a title\x07"];
+    const printed = rows.map((sequence) => detectDryRunFailure(`One or more tests failed in the initial test run:\n\tword${sequence}${VENDOR}\n${FAILED}\n`).detail);
+    expect(printed.filter((detail) => detail!.includes(BODY))).toEqual([]);
+    for (const detail of printed) expect(detail).toContain("[REDACTED]");
   });
 
   it("marks what it leaves out of the line it names", () => {
@@ -379,14 +386,44 @@ describe("redactTerminalText", () => {
     }
   });
 
-  it("takes out what Node's own function takes out", () => {
-    const parts = ["\x1b", "\x9b", "[", "]", "(", ")", "#", ";", "?", "0", "31", "1234", "m", "B", "7", "8", "c", "=", ">", "K", "a", "/", "\x07", "\\", "\x9c", " ", "word", "~", "h"];
+  // The patterns stripVTControlCharacters runs, copied from each Node's lib/internal/util/inspect.js (GitLab #4014).
+  const NODE_PATTERNS = {
+    // eslint-disable-next-line no-control-regex, no-useless-escape -- copied from Node as it is written
+    "22.22 and 24.19": /[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d\/\#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d\/\#&.:=?%@~_]*)*)?(?:\u0007|\u001B\u005C|\u009C))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g,
+    // eslint-disable-next-line no-control-regex -- copied from Node as it is written
+    "24.24": /(?:\u001B\][\s\S]*?(?:\u0007|\u001B\u005C|\u009C))|[\u001B\u009B][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g,
+  };
+  /** One line each, from the pieces of a sequence. */
+  function sequenceTexts(): string[] {
+    const parts = ["\x1b", "\x9b", "[", "]", "(", ")", "#", ";", ":", "?", "0", "31", "1234", "m", "B", "7", "8", "c", "=", ">", "K", "a", "s", "u", "q", "r", "t", "/", "\x07", "\\", "\x9c", " ", "word", "~", "h", "\x1b]", "\x1b[", "\x1b\\"];
     let seed = 3614;
-    for (let n = 0; n < 20_000; n++) {
-      const text = Array.from({ length: 1 + (n % 9) }, () => parts[(seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % parts.length]!).join("");
-      const joined = NODE_REMOVED.reduce((rest, sequences) => rest.replace(sequences, ""), text);
-      expect(joined, JSON.stringify(text)).toBe(stripVTControlCharacters(text));
-    }
+    const pick = (): string => parts[((seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0) >>> 16) % parts.length]!;
+    return Array.from({ length: 60_000 }, (_, n) => Array.from({ length: 1 + (n % 11) }, pick).join(""));
+  }
+
+  it("knows the pattern this Node's own function takes out by", () => {
+    const patterns = Object.values(NODE_PATTERNS);
+    const unknown = sequenceTexts().filter((text) => !patterns.some((pattern) => text.replace(pattern, "") === stripVTControlCharacters(text)));
+    expect(unknown.slice(0, 5)).toEqual([]);
+  });
+
+  it("takes out what either Node version takes out of a line, and nothing more", () => {
+    const removed = (text: string, gone: (char: number) => boolean): string => Array.from({ length: text.length }, (_, i) => (gone(i) ? "" : text[i])).join("");
+    const marks = (text: string, pattern: RegExp): Set<number> => new Set([...text.matchAll(pattern)].flatMap((match) => Array.from({ length: match[0].length }, (_, i) => match.index + i)));
+    const differ = sequenceTexts().filter((text) => {
+      const each = Object.values(NODE_PATTERNS).map((pattern) => marks(text, pattern));
+      return stripNodeSequences(text) !== removed(text, (i) => each.some((one) => one.has(i)));
+    });
+    expect(differ.slice(0, 5)).toEqual([]);
+  });
+
+  it("keeps each line of a text, and states its two bounds", () => {
+    expect(stripNodeSequences("\x1b]0;title\nexpected 3 to be 4\x07")).toContain("\nexpected 3 to be 4");
+    const titles = (inside: number): string => `\x1b]0;a ${"\x1b]0;b ".repeat(inside)}\x07end`;
+    expect(stripNodeSequences(titles(8))).toBe("end");
+    expect(stripNodeSequences(titles(9))).not.toBe("end");
+    expect(stripNodeSequences(`\x1b${"[".repeat(16)}mend`)).toBe("end");
+    expect(stripNodeSequences(`\x1b${"[".repeat(17)}mend`)).not.toBe("end");
   });
 
   it.each([
@@ -478,7 +515,7 @@ describe("redactTerminalText", () => {
 // Whole tree: a removal of terminal controls that is not inside a call of the shared reader is reviewed here. That counts
 // the excerpt functions of src/terminal-text.ts, which remove them too, so a new one, or one more in a reviewed file, fails.
 describe("terminal controls are removed inside a call of src/terminal-controls.ts's reader (GitLab #3614)", () => {
-  const REMOVES = new Set(["stripTerminalControls", "stripVTControlCharacters", "childOutputText", "childOutputExcerpt", "clientPathText"]);
+  const REMOVES = new Set(["stripTerminalControls", "stripNodeSequences", "stripVTControlCharacters", "childOutputText", "childOutputExcerpt", "clientPathText"]);
   const READS = new Set(["redactTerminalText", "redactTerminalDocument"]);
   // An inline removal: a pattern that names escapes or the control range, in a file that also calls a redaction.
   const INLINE = /\\x1b|\\u001b|\\x00-|\\u0000-|\\p\{Cc\}|fromCharCode\((?:0x1b|27)\)/gi;

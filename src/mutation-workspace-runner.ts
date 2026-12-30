@@ -4,11 +4,11 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { stripVTControlCharacters } from "node:util";
 import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
 import { readEntriesSafe, RefusedTargetFileError } from "./fs-walk.js";
+import { stripNodeSequences } from "./terminal-controls.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces, collectAncestorSignals, readPackageJsonAt } from "./mutation-workspace.js";
@@ -238,7 +238,7 @@ function specificStrykerState(artifact: Record<string, unknown> | undefined, out
   const { outcome, artifactFailures } = receipt!;
   if (outcome.state !== "exited" || outcome.signal !== null || !Number.isInteger(outcome.exitCode)) return undefined;
   if (artifactFailures.length !== 1 || artifactFailures[0]!.role !== "report" || artifactFailures[0]!.reason !== "missing") return undefined;
-  const text = stripVTControlCharacters(output);
+  const text = stripNodeSequences(output);
   // The dry run is checked first: it is what the child's own M8-03 finding reports, and an unused extra plugin that Stryker only
   // warned about must not contradict it. The single lookup is detectDryRunFailure's, so this reason and M8-03 quote the same test.
   const dry = detectDryRunFailure(output, (detail) => relativizeRunPaths(detail));

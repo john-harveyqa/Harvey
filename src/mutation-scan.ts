@@ -17,9 +17,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { redactedPath } from "./scan/evidence-label.js";
-import { stripVTControlCharacters } from "node:util";
 import { heldCredentials, hideDottedPasswdThrough, isOrdinaryHeld, redactSecrets, redactSecretsWithoutQuotedValues, safeNativeDiagnostic } from "./secret-redact.js";
-import { heldRedactor, NODE_REMOVED, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripTerminalControls, withControls } from "./terminal-controls.js";
+import { heldRedactor, NODE_REMOVED, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripNodeSequences, stripTerminalControls, withControls } from "./terminal-controls.js";
 import { childOutputText, clientPathText, joinedExcerpt } from "./terminal-text.js";
 import ts from "typescript";
 import type { Finding, TestQuality, TestQualityRow } from "./findings.js";
@@ -1465,9 +1464,9 @@ function dryRunFailure(output: string): { kind: DryRunFailureKind; quoted: strin
   // Stryker colours its log lines, and its INFO line "Starting initial test run" also names the phase: neither is a reason.
   // Only Stryker's own output is evidence: Harvey's mutation child ends its output with an echo of its own verdict, carrying a
   // failure mark, which is neither a test nor an error and must not be read back as one.
-  // No sequence Node removes holds a line end, so a line of `text` is a line of the output.
-  const written = output.split("\n").filter((line) => !/^[✗✖×✘]\s*(?:Stryker's initial dry run failed|M8 mutation tier did not run)/.test(stripVTControlCharacters(line)));
-  const text = written.map((line) => stripVTControlCharacters(line)).join("\n");
+  // No sequence stripNodeSequences removes holds a line end, so a line of `text` is a line of the output.
+  const written = output.split("\n").filter((line) => !/^[✗✖×✘]\s*(?:Stryker's initial dry run failed|M8 mutation tier did not run)/.test(stripNodeSequences(line)));
+  const text = written.map((line) => stripNodeSequences(line)).join("\n");
   const asWritten = (match: RegExpMatchArray | null, groups: readonly number[] = [0]): string | undefined => match === null ? undefined : groups.flatMap((group) => {
     const [from, to] = match.indices![group] ?? [0, 0];
     if (to === from) return [];
@@ -1476,7 +1475,7 @@ function dryRunFailure(output: string): { kind: DryRunFailureKind; quoted: strin
     const blank = group === 0 ? match[0].length - match[0].trimStart().length : 0;
     const end = group === 0 ? match[0].trimEnd().length : to - from;
     const [piece, plain] = [withControls(written[line]!, NODE_REMOVED, start + blank, start + end), text.slice(from + blank, from + end)];
-    return [stripVTControlCharacters(piece) === plain ? piece : plain];
+    return [stripNodeSequences(piece) === plain ? piece : plain];
   }).join(": ");
   // Stryker's own list of failed tests, or of tests that errored, first. GitLab #3312: its command runner names every suite
   // "All tests", so there the first test the suite's own output marks as failed (node:test's spec or TAP line) is named.

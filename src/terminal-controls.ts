@@ -36,10 +36,14 @@ export function heldSpellings(held: readonly string[]): string[] {
   return [...new Set([...held, ...plain.filter((value) => value.length >= MIN_SPELLING)])];
 }
 
-// What Node's stripVTControlCharacters removes, as a pattern: the function gives no positions. The test compares the two.
-// The run of openers has a bound, without which a long one is read again from each of its characters.
+// What Node's stripVTControlCharacters removes, in Harvey's own pattern. The function gives no positions, and Node 24.24 takes
+// out other things than 22.22 and 24.19 do, so production code removes by this pattern and never by the function
+// (GitLab #4014). It takes out what either version does, within a line: 24.24 also takes a title across lines, which would
+// take with it the lines a reader quotes.
+// Two bounds, without which a long run is read again from each of its characters: 16 openers, and 8 more titles opened
+// inside a title before its end.
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const NODE_SEQUENCE = /[\x1b\x9b][[\]()#;?]{0,16}(?:(?:(?:(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g;
+const NODE_SEQUENCE = /\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*(?:\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*){0,8}(?:\x07|\x1b\x5c|\x9c)|[\x1b\x9b][[\]()#;?]{0,16}(?:(?:(?:(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c))|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g;
 
 /** What a site takes out of a text before it redacts it: each pattern in turn, from what the one before it left. */
 type Removal = readonly RegExp[];
@@ -49,8 +53,10 @@ export const NOTHING_REMOVED: Removal = [];
 /** stripTerminalControls run on each line by itself: a link's text does not carry over a line end. */
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
 export const REMOVED_BY_LINE: Removal = [/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g, CONTROL];
-/** Node's stripVTControlCharacters. */
+/** What stripNodeSequences takes out, for a site that reads the positions too. */
 export const NODE_REMOVED: Removal = [NODE_SEQUENCE];
+/** Node's stripVTControlCharacters, the same on every Node version Harvey runs on. */
+export const stripNodeSequences = (text: string): string => text.replace(NODE_SEQUENCE, "");
 
 /** A site's redaction of a text, and the one its other readings are given. */
 export interface TerminalRedactor {
