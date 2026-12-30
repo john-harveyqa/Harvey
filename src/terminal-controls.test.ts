@@ -219,6 +219,37 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
     expect(lines.filter((line) => detailOf(line).includes(BODY)).map((line) => JSON.stringify(line))).toEqual([]);
   });
 
+  // Where a quoted line can stand in the output: the first test a list names, the line under it, and a line with a failure mark.
+  const quotedAt: ((line: string) => string)[] = [
+    (line) => `One or more tests failed in the initial test run:\n\t${line}\n${FAILED}\n`,
+    (line) => `One or more tests failed in the initial test run:\n\tadds tax\n\t\t${line}\n${FAILED}\n`,
+    (line) => ` \x1b[31m✖\x1b[39m ${line}\n${FAILED}\n`,
+  ];
+  const leaking = (lines: string[], value: string): string[] => lines.flatMap((line) => quotedAt.map((output) => output(line)))
+    .filter((output) => detectDryRunFailure(output).detail!.includes(value)).map((output) => JSON.stringify(output));
+
+  it("hides a value on a coloured line that opens with blanks inside or between its colours", () => {
+    // The vitest, jest and mocha forms of a failure line, with a value in bold after its last word.
+    const lines = ["\x1b[31m  ", "\x1b[0m \x1b[31m✕ ", "\x1b[1m\x1b[31m  \x1b[1m● \x1b[22m", "  \x1b[31m  1) ", "\x1b[90m\t  "].map((opening) => `${opening}checkout word\x1b[1m${VENDOR}\x1b[22m\x1b[39m`);
+    expect(leaking(lines, BODY)).toEqual([]);
+  });
+
+  it("hides a value on a line whose title or link target repeats the quoted text", () => {
+    const quoted = `see word\x1b[1m${VENDOR}`;
+    expect(leaking([`\x1b]0;${quoted}\x07${quoted}`, `\x1b]8;;${quoted}\x1b\\${quoted}`, `\x1b]0;see word${VENDOR}\x07see word\x1b[1m${VENDOR}`], BODY)).toEqual([]);
+  });
+
+  it("marks what the former removal dropped after a title opener that no number follows", () => {
+    const lines = [" ", "ab ", "`", "\x1b[", "\x1b[secret "].flatMap((after) => ["\x9c", "\x1b\x1b\\"].map((end) => `see \x1b]${after}${end}${PLAIN}`));
+    expect(leaking(lines, PLAIN)).toEqual([]);
+    expect(detailOf(lines[0]!)).toBe("see [REDACTED]");
+  });
+
+  it("hides a value after a stray escape, a colon colour code and a glued letter", () => {
+    const lines = ["\x1b", "\x9b"].flatMap((stray) => ["\x1b[38:5:1m", "\x1b[1:2m", "\x1b[4:3m"].flatMap((colour) => ["a", "B"].map((glued) => `word${stray}${colour}${glued}${VENDOR}`)));
+    expect(leaking(lines, BODY)).toEqual([]);
+  });
+
   it("marks what it leaves out of the line it names", () => {
     const { detail } = detectDryRunFailure(`One or more tests failed in the initial test run:\n\tword\x07${VENDOR}\n${FAILED}\n`);
     expect(detail).toContain("[REDACTED]");
@@ -582,7 +613,7 @@ describe("terminal controls are removed inside a call of src/terminal-controls.t
     "src/guard-mutation-bundle.ts": { count: 1, why: "a bundle of Harvey's own guard-mutation run" },
     "src/journey-run-report.ts": { count: 2, why: "the colour a diagnostic's call removes, and the check that a quoted text holds no control" },
     "src/lighthouse-provenance.ts": { count: 1, why: "a character class that ends a URL; nothing is removed" },
-    "src/mutation-scan.ts": { count: 5, why: "the lookup of the failing lines, which are read as they were written, and the check of quoted text that prints it whole or not at all" },
+    "src/mutation-scan.ts": { count: 6, why: "the lookup of the failing lines, which are read as they were written, and the two checks of quoted text that prints it whole or not at all" },
     "src/mutation-workspace-runner.ts": { count: 1, why: "a lookup of Stryker's plugin error; only a checked plugin name is quoted" },
     "src/review-threads-github.ts": { count: 2, why: "patterns that recognise escapes in a comment; nothing is removed" },
     "src/sandbox-denials.ts": { count: 1, why: "the sandbox's own denial lines" },

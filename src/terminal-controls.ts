@@ -75,6 +75,10 @@ export const NODE_REMOVED: Removal = [NODE_SEQUENCE];
 /** Node's stripVTControlCharacters, the same on every Node version Harvey runs on. */
 export const stripNodeSequences = (text: string): string => text.replace(NODE_SEQUENCE, "");
 
+/** NODE_REMOVED as it was before it covered both Node versions: on the text as written, and on what the older function had
+ *  left of it, which a site read where the two disagreed. */
+export const FORMER_REMOVED: readonly Removal[] = [[NARROW_SEQUENCE], [OLDER_SEQUENCE, NARROW_SEQUENCE]];
+
 /** A site's redaction of a text, and the one its other readings are given. */
 export interface TerminalRedactor {
   redact: (text: string) => string;
@@ -104,6 +108,8 @@ interface TerminalSite {
   /** What is hidden on top of `cut`'s result: `shown` gives that, made once and only when it is asked for, `text` is what
    *  was redacted and `redacted` its redaction. */
   finish?: (shown: () => string, text: string, redacted: string) => string;
+  /** What the site took out before `removes` covered more: what only one of these dropped is hidden. */
+  former?: readonly Removal[];
   /** For a site whose result is redacted again: that redaction. Its steps then run inside hideDottedPasswdThrough. */
   again?: (shown: string) => string;
   /** The caller cuts or reads the result again: what is hidden is written `*`, one for each character. */
@@ -147,6 +153,17 @@ function without(source: Reading, sequences: RegExp, instead?: (sequence: string
   return { text: parts.join(""), at: at.subarray(0, length) };
 }
 const removedFrom = (whole: Reading, removes: Removal): Reading => removes.reduce((left, sequences) => without(left, sequences), whole);
+
+/**
+ * `raw` up to the character before `to` of what `removes` leaves of it, the controls inside kept, and without the blanks
+ * that stand before its first word there, whatever controls stand between them.
+ */
+export function upToControls(raw: string, removes: Removal, to: number): string {
+  const { text, at } = removedFrom(wholeReading(raw), removes);
+  const blanks = new Set(at.subarray(0, text.length - text.trimStart().length));
+  const part = to > 0 ? raw.slice(0, at[to - 1]! + 1) : "";
+  return blanks.size === 0 ? part : part.split("").filter((_, place) => !blanks.has(place)).join("");
+}
 
 /** The part of `raw` that `removes` leaves as the characters `from` to `to` of what it leaves, the controls inside it kept. */
 export function withControls(raw: string, removes: Removal, from: number, to: number): string {
@@ -456,6 +473,8 @@ function hiddenInReadings(raw: string, own: Reading, read: (text: string) => str
     // Each removal, then every control it left, the 8-bit ones too.
     removedFrom(whole, [NODE_SEQUENCE, SEQUENCE]),
     removedFrom(whole, [NEWER_SEQUENCE, SEQUENCE]),
+    // And each sequence left after the removal as a space: a stray escape left beside it still parts the words it did.
+    without(removedFrom(whole, [NODE_SEQUENCE]), SEQUENCE, space),
     removedFrom(whole, [TITLE_MARKS, ...REMOVED]),
     removedFrom(without(whole, TITLE_MARKS, (mark) => ({ text: TITLE_OPENER.test(mark) ? "" : " " })), REMOVED),
   );
@@ -492,6 +511,10 @@ function marksOn({ raw, own, redacted, rewritten }: Steps, redactor: TerminalRed
   const places = placed(left.text, part, end === undefined ? undefined : end === "start" ? "end" : "start");
   if (!places) return undefined;
   const inRaw = hiddenInReadings(rawPart, left, redactor.read);
+  for (const removes of site.former ?? []) {
+    const kept = new Set(removedFrom(wholeReading(rawPart), removes).at);
+    for (const place of left.at) if (!kept.has(place)) inRaw[place] = 1;
+  }
   // What the site hides by itself is no other reading's to hide.
   const shown = [shownIn(left.text.length, places, false)];
   const itself = site.within ?? (site.again && redactor.redact);

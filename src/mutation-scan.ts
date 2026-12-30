@@ -18,7 +18,7 @@ import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { redactedPath } from "./scan/evidence-label.js";
 import { heldCredentials, hideDottedPasswdThrough, isOrdinaryHeld, redactSecrets, redactSecretsWithoutQuotedValues, safeNativeDiagnostic } from "./secret-redact.js";
-import { heldRedactor, NODE_REMOVED, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripNodeSequences, stripTerminalControls, withControls } from "./terminal-controls.js";
+import { FORMER_REMOVED, heldRedactor, NODE_REMOVED, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripNodeSequences, stripTerminalControls, upToControls, withControls } from "./terminal-controls.js";
 import { childOutputText, clientPathText, joinedExcerpt } from "./terminal-text.js";
 import ts from "typescript";
 import type { Finding, TestQuality, TestQualityRow } from "./findings.js";
@@ -1614,6 +1614,7 @@ export function detectDryRunFailure(output: string, paths: (detail: string) => s
   const redactor = { ...heldRedactor(heldCredentials(), redactSecretsWithoutQuotedValues), read: heldRedactor(heldCredentials(), redactSecrets).read };
   const detail = redactTerminalText(quoted, redactor, {
     removes: [...NODE_REMOVED, ...REMOVED_BY_LINE],
+    former: FORMER_REMOVED.map((removes) => [...removes, ...REMOVED_BY_LINE]),
     rewrite: (whole) => paths(whole.slice(0, 4_096).replace(BIDI_FORMAT, "")),
     finish: (_shown, text) => hideDottedPasswdThrough(() => paths(safeNativeDiagnostic(text).replace(BIDI_FORMAT, "")), (shown) => shown, secondRead),
   });
@@ -1636,9 +1637,10 @@ function dryRunFailure(output: string): { kind: DryRunFailureKind; quoted: strin
     const blank = group === 0 ? match[0].length - match[0].trimStart().length : 0;
     const end = group === 0 ? match[0].trimEnd().length : to - from;
     const plain = text.slice(from + blank, from + end);
-    let piece = withControls(written[line]!, NODE_REMOVED, start + blank, start + end);
     // Where no word stands before the quoted text, what is removed before it is kept for the readings: a label can stand there.
-    if (text.slice(from - start, from + blank).trim() === "") piece = written[line]!.slice(0, written[line]!.indexOf(piece) + piece.length).trimStart();
+    const whole = text.slice(from - start, from + blank).trim() === "" ? upToControls(written[line]!, NODE_REMOVED, start + end) : undefined;
+    if (whole !== undefined && stripNodeSequences(whole).trimStart() === plain) return [whole];
+    const piece = withControls(written[line]!, NODE_REMOVED, start + blank, start + end);
     return [stripNodeSequences(piece) === plain ? piece : plain];
   }).join(": ");
   // Stryker's own list of failed tests, or of tests that errored, first. GitLab #3312: its command runner names every suite
