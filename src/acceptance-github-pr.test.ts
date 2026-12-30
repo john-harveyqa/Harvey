@@ -438,8 +438,8 @@ describe("met evidence is checked against the pull request's head, read from Git
   it("stops reading a body at the number of bytes it is given", async () => {
     const chunk = new Uint8Array(1000);
     let pulled = 0;
-    const endless = () => new Response(new ReadableStream({ pull: (c) => { pulled++; c.enqueue(chunk); } }));
-    vi.stubGlobal("fetch", async () => endless());
+    const long = () => new Response(new ReadableStream({ pull: (c) => { if (++pulled > 100) c.close(); else c.enqueue(chunk); } }));
+    vi.stubGlobal("fetch", async () => long());
     try {
       await expect(httpGet("https://api.github.com/x", {}, 5000)).rejects.toThrow("over 5000 bytes");
       expect(pulled).toBeLessThanOrEqual(8);
