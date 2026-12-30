@@ -1,6 +1,6 @@
 {
- "sha256": "0286df8eb2b6c61f28e0c8c90c7dd9d2dc8f428da19212336c850a590a32c2a0",
+ "sha256": "74a827fe7e50c90111bf14f2e016958230636bc0590c51a0f2df2c8ddb7b5f88",
  "registryProjectionSha256": "1bb9262a0305dce27ba39f13e031d67d1e1758fb1f7d55c0de120d69e8a7ddd6",
- "seal": "e810b0a3f53ef5ad9848c0c525eb8bb09e7cb8d171d41b84f35a98ffb1948fdd",
- "movedBy": "GitLab#3921 (the free scan counts no Semgrep row for a credential it lists). mechanical:semgrep:semgrep-and-companion-config gained one implementation, src/scan/semgrep-evidence.ts#listedCredentialResult. Attribution measured on the pull request: the hosted push-digest job passed on the head without that registration, which already held the rest of the change, and reported this digest on the head that added it (the other file there is a test). No producer, finding family, route or corpus was added or removed by hand."
+ "seal": "5deb7107a2c77124990377a503c2a7d9bdf40ba28f23134c05b41d604d618a00",
+ "movedBy": "GitLab#4000 (branch claude/sweep-4000-named-pipe-hang, on main 5dd5b0a7), re-pinned 2026-12-30 by `detector-census --write-effectiveness-pin`: MEASURED 2026-12-30 by a row-level diff of `detector-census --effectiveness-json` at main 5dd5b0a7 (whose bytes hash to main's pin, 0286df8e) and on this branch. Producers, venues, exemptions and summary did not move. One producer, mechanical:configuration:path-identity-coverage, gained one route (14 to 15), from the new call src/special-file-row.ts -> src/scan/path-identity-coverage.ts#checkUnreadablePaths (the M4-SPECIAL-00 and M8-SPECIAL-00 rows), with its receipt call, consumer and route. The validate-calibration venue lists that call, and 99 family-coverage rows carry it in their scored bindings; no family gained or lost a row."
 }
