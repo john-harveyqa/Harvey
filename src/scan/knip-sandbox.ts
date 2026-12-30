@@ -31,6 +31,7 @@ import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "no
 import ts from "typescript";
 import { type ClientSandbox, OPENSSL_CONF, detectClientSandbox, packageClosure, realOrSelf, realPathOf } from "../client-sandbox.js";
 import { isDirectorySafe, readEntriesLstatSafe, readFileInside } from "../fs-walk.js";
+import { redactedPath } from "./evidence-label.js";
 
 const PASSED_VARIABLES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
 
@@ -192,7 +193,7 @@ const QUOTED_PLACE_LIMIT = 120;
  */
 export function outwardLinkRefusal(places: ReadonlyArray<string | undefined>): string {
   const first = places[0];
-  const place = first !== undefined && first !== "" && first.length <= QUOTED_PLACE_LIMIT ? `a link at ${JSON.stringify(first)}` : "a link";
+  const place = first !== undefined && first !== "" && first.length <= QUOTED_PLACE_LIMIT ? `a link at ${JSON.stringify(redactedPath(first))}` : "a link";
   const others = places.length > 1 ? ` (and ${places.length - 1} other link(s) like it)` : "";
   return `the project holds ${place}${others} that leads outside the project, which the dead-code engine would follow and could run a file through, so the dead-code pass was not run; remove the link, or audit the folder it leads to as its own target`;
 }
@@ -358,7 +359,7 @@ const SHOWN_REFERENCES = 5;
 /** `a b; c d (and N more like them)`, quoting each place no longer than QUOTED_PLACE_LIMIT. */
 function referenceList(references: readonly OutwardKnipReference[]): string {
   const shown = references.slice(0, SHOWN_REFERENCES).map(({ kind, place }) => {
-    const where = place.length <= QUOTED_PLACE_LIMIT ? ` in ${JSON.stringify(place)}` : "";
+    const where = place.length <= QUOTED_PLACE_LIMIT ? ` in ${JSON.stringify(redactedPath(place))}` : "";
     return kind === "import" || kind === "absolute import" ? `an ${kind}${where}` : `\`${kind}\`${where}`;
   });
   const more = references.length > SHOWN_REFERENCES ? ` (and ${references.length - SHOWN_REFERENCES} more like them)` : "";

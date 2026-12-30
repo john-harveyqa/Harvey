@@ -37,7 +37,7 @@ import type { Finding } from "./findings.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import type { SourceInput } from "./detectors/common.js";
 import { FRAMEWORK_LABELS, type TargetFramework, type WorkspaceFramework } from "./scan/framework-detect.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { printedPath, redactedPath } from "./scan/evidence-label.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
@@ -534,7 +534,7 @@ const UNWALKABLE_ROW_MODULES = new Set(["M5", "M7", "M9"]);
 // The rows quick-scan fills from passes that read the target in place, not from the mechanical scan.
 const IN_PLACE_MODULES = new Set(["M4", "M5", "M7", "M8", "M9", "M10"]);
 function unwalkableScope(files: readonly { path: string; reason: string }[]): string {
-  const shown = files.slice(0, 5).map((file) => file.path).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
+  const shown = files.slice(0, 5).map((file) => redactedPath(file.path)).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
   return ` Not read by this row: ${files.length} JS/TS file(s) too deeply nested for the in-process tree walks (${shown}); MECH-DEEP-NESTING-00 names each with its reason, and an absence of findings in them is not assessed.`;
 }
 
@@ -886,19 +886,19 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   // before, a free scan graded the rest of the tree and the report never named the file it skipped.
   if (input.unreadablePaths && input.unreadablePaths.length > 0) {
     const paths = input.unreadablePaths;
-    const shown = paths.slice(0, 5).map(encodedTargetPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+    const shown = paths.slice(0, 5).map(printedPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
     const note = ` Not read by this row: ${paths.length} path(s) the audit could not read (${shown}); M1-UNREAD-00 names each, and an absence of findings in them is not assessed.`;
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += note;
   }
   // GitLab #2254: the same for a path the scan never followed or opened, and one it declined at admission; before, only
   // M4's not-graded reason named a link out of the target, and M5, M7 and M9 graded with no word that it was left out.
   const withheld: Array<[readonly string[] | undefined, (count: number, shown: string) => string]> = [
-    [input.unfollowedPaths, (count, shown) => ` Not read by this row: ${count} path(s) the audit did not follow or open, a link that leaves the scanned tree or loops, or a file that is not a regular file (${shown}); M1-ALIAS-00 names each, and an absence of findings in them is not assessed.`],
+    [input.unfollowedPaths, (count, shown) => ` Not read by this row: ${count} path(s) the audit did not follow or open, a link the scan did not follow, or a file that is not a regular file (${shown}); M1-ALIAS-00 names each, and an absence of findings in them is not assessed.`],
     [input.unadmittedPaths, (count, shown) => ` The audit's file inventory declined ${count} file(s) whose path is outside the target-relative identity contract (${shown}); M1-PATH-00 names each, and the mechanical scan's absence of findings in them is not assessed.`],
   ];
   for (const [paths, sentence] of withheld) {
     if (!paths || paths.length === 0) continue;
-    const shown = paths.slice(0, 5).map(encodedTargetPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+    const shown = paths.slice(0, 5).map(printedPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += sentence(paths.length, shown);
   }
 
