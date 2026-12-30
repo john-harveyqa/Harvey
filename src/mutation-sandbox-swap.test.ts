@@ -1,10 +1,11 @@
 // GitLab #2510 (item 1): a process the client's code left running can swap a subfolder of the run folder for a link while
 // Harvey writes there. Each row puts the swap before one filesystem step of replaceChildFile (and the swap back before a
 // later one), and every pair of steps is tried, so no window between a check and a write is left to timing.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readNamesSafe } from "./fs-walk.js";
 import { recordRunFolder, replaceChildFile } from "./mutation-sandbox.js";
 
 // Called before each filesystem step while a write is watched; the swap itself uses the real functions and is not counted.
@@ -55,7 +56,7 @@ function writeWhileSwapped(swapAt: number, backAt: number): { steps: number; out
     steps.before = undefined;
   }
   const inside = [src, moved].map((dir) => { try { return readFileSync(join(dir, "add.ts"), "utf8"); } catch { return undefined; } });
-  return { steps: step, outside: Object.fromEntries(readdirSync(outside).map((name) => [name, readFileSync(join(outside, name), "utf8")])), written: inside.find((text) => text === "CLIENT-CHOSEN") };
+  return { steps: step, outside: Object.fromEntries(readNamesSafe(outside).map((name) => [name, readFileSync(join(outside, name), "utf8")])), written: inside.find((text) => text === "CLIENT-CHOSEN") };
 }
 
 describe("replaceChildFile while a leftover process swaps the folder it writes in (GitLab #2510)", () => {

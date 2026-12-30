@@ -157,5 +157,5 @@ describe("endRunGroup over a real group", () => {
     expect(await endRunGroup(recorded, { read: readProcessTable, kill })).toEqual({ state: "ended", processes: 1 });
     expect(ownedNow(leftPid), "the process the run left is gone").toBeUndefined();
     expect(ownedNow(bystander.pid!), "a process of the test's own group is left alone").toBeDefined();
-  }, 30_000);
+  });
 });
