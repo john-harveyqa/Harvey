@@ -17,24 +17,8 @@ export interface DefinerFunction {
   exposedTo: string[];
   /** The function body text (from pg_get_functiondef), not the full CREATE statement. */
   body: string;
-  /** The language the function is written in, lower case; absent when its statement does not say it plainly (statedLanguage). */
+  /** The language the function is written in, lower case; absent when it is not known. */
   language?: string;
-}
-
-// GitLab #3893: a definer review quotes the body alone, and what a bare word or a double quote means there depends on the
-// language. Read from the CREATE FUNCTION text on either side of the body, with comments and without them. One that is
-// missing, not a plain name or stated differently twice is not known, and neither is one whose clauses run past the window.
-const LANGUAGE_WINDOW = 4_096;
-export function statedLanguage(before: string, after: string): string | undefined {
-  // A pattern that finds a function can start at an earlier one, whose language says nothing about this one.
-  const header = before.split(/\bcreate\s+(?:or\s+replace\s+)?(?:function|procedure)\b/i).at(-1)!;
-  if (header.length > LANGUAGE_WINDOW || !/\bas\s*$/i.test(header)) return undefined;
-  const uncommented = (text: string): string => text.replace(/--[^\n]*|\/\*[^]*?\*\//g, " ");
-  const behind = after.slice(0, LANGUAGE_WINDOW);
-  const readings = [`${header} ; ${behind.split(";")[0]!}`, `${uncommented(header)} ; ${uncommented(behind).split(";")[0]!}`];
-  const [raw, stated] = readings.map((text) => [...text.matchAll(/\blanguage\b\s*(?:(['"]?)(\w+)\1(?![\w$&'"]))?/gi)].map((match) => match[2]?.toLowerCase()));
-  const language = stated![0];
-  return [...raw!, ...stated!].every((name) => name === language) ? language : undefined;
 }
 
 export interface DefinerVerdict {

@@ -1140,23 +1140,23 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
   // plant that writes a policy's clause also reaches checkMigrationRlsInitplanStatic, which prints only the call names it matched.
   it.each([
     {
-      name: "the pg_cron command", path: "src/scan/supabase-config.ts", converted: "redactedSqlText(job.command)", raw: "job.command", sink: "checkCronJobs",
+      name: "the pg_cron command", path: "src/scan/supabase-config.ts", converted: 'redactedSqlText(job.command, "statements")', raw: "job.command", sink: "checkCronJobs",
       caller: `import { checkCronJobs } from "../supabase-config.js";\nexport const found = checkCronJobs([{ jobid: 1, schedule: "", command: readFileSync("m.sql", "utf8"), nodename: "", database: "", username: "", active: true, isSuperuser: false }], ["f"]);\n`,
     },
     {
-      name: "a policy's USING clause", path: "src/rls-policy-review.ts", converted: 'redactedSqlText(r.qual ?? "(none)")', raw: 'r.qual ?? "(none)"', sink: "policyReviewFindings",
+      name: "a policy's USING clause", path: "src/rls-policy-review.ts", converted: 'redactedSqlText(r.qual ?? "(none)", "clause")', raw: 'r.qual ?? "(none)"', sink: "policyReviewFindings",
       caller: `import { policyReviewFindings } from "../../rls-policy-review.js";\nexport const found = policyReviewFindings([{ schema: "public", table: "t", name: "p", cmd: "ALL", qual: readFileSync("m.sql", "utf8"), withCheck: null }], { tenantKey: "tenant_id" });\n`,
     },
     {
-      name: "a policy's WITH CHECK clause", path: "src/rls-policy-review.ts", converted: 'redactedSqlText(r.withCheck ?? "(none)")', raw: 'r.withCheck ?? "(none)"', sink: "policyReviewFindings",
+      name: "a policy's WITH CHECK clause", path: "src/rls-policy-review.ts", converted: 'redactedSqlText(r.withCheck ?? "(none)", "clause")', raw: 'r.withCheck ?? "(none)"', sink: "policyReviewFindings",
       caller: `import { policyReviewFindings } from "../../rls-policy-review.js";\nexport const found = policyReviewFindings([{ schema: "public", table: "t", name: "p", cmd: "ALL", qual: null, withCheck: readFileSync("m.sql", "utf8") }], { tenantKey: "tenant_id" });\n`,
     },
     {
-      name: "a storage policy's USING clause", path: "src/scan/supabase-static.ts", converted: "redactedSqlText(p.qual.trim())", raw: "p.qual.trim()", sink: "checkMigrationStorageBuckets",
+      name: "a storage policy's USING clause", path: "src/scan/supabase-static.ts", converted: 'redactedSqlText(p.qual.trim(), "clause")', raw: "p.qual.trim()", sink: "checkMigrationStorageBuckets",
       plant: ["if (p.qual === null || CALLER_PREDICATE.test(p.qual)) continue;", `if (p.qual === null || CALLER_PREDICATE.test(p.qual)) continue;\n    p.qual = readFileSync("m.sql", "utf8");`],
     },
     {
-      name: "a BYPASSRLS role statement", path: "src/scan/supabase-static.ts", converted: "redactedSqlText(m.text.trim())", raw: "m.text.trim()", sink: "checkMigrationRlsBypass",
+      name: "a BYPASSRLS role statement", path: "src/scan/supabase-static.ts", converted: 'redactedSqlText(m.text.trim(), "statements")', raw: "m.text.trim()", sink: "checkMigrationRlsBypass",
       plant: ["const role = quoteIdentifier(m.role);", `const role = quoteIdentifier(m.role);\n      m.text = readFileSync("m.sql", "utf8");`],
     },
   ])("ends the quote of $name at the shared step (GitLab #3848)", ({ path, converted, raw, sink, caller, plant }) => {

@@ -605,7 +605,7 @@ export function checkCronJobs(jobs: CronJob[], definerFunctionNames: string[] = 
           category: "Supabase config",
           taxonomy: "pg_cron job calls a SECURITY DEFINER function",
           location: `cron.job ${job.jobid} (${job.schedule})`,
-          evidence: `cron.job row ${job.jobid} command references SECURITY DEFINER function "${calledDefiner}": ${redactedSqlText(job.command)}`,
+          evidence: `cron.job row ${job.jobid} command references SECURITY DEFINER function "${calledDefiner}": ${redactedSqlText(job.command, "statements")}`,
           impact: "The job's privilege combines with whatever the SECURITY DEFINER function does internally — confirm the function's body doesn't do more than the scheduled task requires.",
           fix: "Review the called function's body for scope beyond the scheduled task, and confirm it isn't also EXECUTE-granted to anon/authenticated for unrelated reasons.",
           precisionTier: "review",

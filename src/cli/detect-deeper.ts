@@ -32,7 +32,6 @@ import type { Finding } from "../findings.js";
 import {
   classifyDefinerFunctions,
   definerFindings,
-  statedLanguage,
   type DefinerFunction,
   type DefinerVerdict,
 } from "../definer-classifier.js";
@@ -63,14 +62,16 @@ const DEFINER_FUNCTIONS_QUERY = `
     p.proname as name,
     pg_catalog.to_jsonb(coalesce(p.proargnames, '{}')) as arg_names,
     pg_catalog.pg_get_functiondef(p.oid) as full_definition,
+    l.lanname::pg_catalog.text as language,
     pg_catalog.to_jsonb(coalesce(pg_catalog.array_agg(distinct r.rolname::pg_catalog.text) filter (where a.privilege_type operator(pg_catalog.=) 'EXECUTE'), '{}')) as exposed_to
   from pg_catalog.pg_proc p
   join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace
+  join pg_catalog.pg_language l on l.oid operator(pg_catalog.=) p.prolang
   left join lateral pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a on true
   left join pg_catalog.pg_roles r on r.oid operator(pg_catalog.=) a.grantee
   where p.prosecdef
     and n.nspname operator(pg_catalog.<>) all (array['pg_catalog', 'information_schema'])
-  group by n.nspname, p.proname, p.proargnames, p.oid
+  group by n.nspname, p.proname, p.proargnames, p.oid, l.lanname
 `;
 
 const NO_POLICY_TABLES_QUERY = `
@@ -113,15 +114,9 @@ const POLICIES_QUERY = `
 
 // pg_get_functiondef returns the full CREATE statement; the classifier only
 // wants the body between the dollar-quote delimiters.
-const DEFINITION_BODY = /\$(\w*)\$([\s\S]*?)\$\1\$/;
 export function extractBody(fullDefinition: string): string {
-  const match = DEFINITION_BODY.exec(fullDefinition);
+  const match = /\$(\w*)\$([\s\S]*?)\$\1\$/.exec(fullDefinition);
   return match ? match[2]! : fullDefinition;
-}
-// GitLab #3893: the same definition's language, unknown where it holds no dollar-quoted body.
-export function extractLanguage(fullDefinition: string): string | undefined {
-  const match = DEFINITION_BODY.exec(fullDefinition);
-  return match ? statedLanguage(fullDefinition.slice(0, match.index), fullDefinition.slice(match.index + match[0].length)) : undefined;
 }
 
 interface Sql {
@@ -135,6 +130,7 @@ async function fetchDefinerFunctions(sql: Sql): Promise<DefinerFunction[]> {
     name: string;
     arg_names: string[];
     full_definition: string;
+    language: string;
     exposed_to: string[];
   }>(DEFINER_FUNCTIONS_QUERY);
   return rows.map((r) => ({
@@ -143,7 +139,7 @@ async function fetchDefinerFunctions(sql: Sql): Promise<DefinerFunction[]> {
     argNames: r.arg_names,
     exposedTo: r.exposed_to,
     body: extractBody(r.full_definition),
-    language: extractLanguage(r.full_definition),
+    language: r.language,
   }));
 }
 

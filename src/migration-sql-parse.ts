@@ -14,7 +14,7 @@
 // the platform/CLI's own system migrations, not the app's). Callers must treat exposedTo/grants
 // derived here as an explicit assumption, not a verified fact — see dry-run.ts's usage.
 
-import { statedLanguage } from "./definer-classifier.js";
+import { routineBodies } from "./sql-routines.js";
 
 // Strip line comments while preserving quoted identifiers, string values and line positions.
 function stripLineComments(sql: string): string {
@@ -603,12 +603,14 @@ function parseArgNames(argsRaw: string): string[] {
 }
 
 export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
+  // stripLineComments keeps every character's place, so a body has the same place in both texts.
+  const languages = routineBodies(sql);
   return [...stripLineComments(sql).matchAll(DEFINER_FUNCTION)].map((m) => ({
     schema: m[1] ?? "public",
     name: m[2]!,
     argNames: parseArgNames(m[3]!),
     body: m[5]!,
-    language: statedLanguage(m[0].slice(0, m[0].length - m[5]!.length - 2 * (m[4]!.length + 2)), m.input.slice(m.index + m[0].length)),
+    language: languages.get(m.index + m[0].length - m[5]!.length - m[4]!.length - 2),
   }));
 }
 

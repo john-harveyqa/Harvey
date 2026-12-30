@@ -110,7 +110,7 @@ describe("the redactor reads a character loop in work linear in the text, counte
   it.each(loops)("does work in proportion to the text: %s", (_name, make) => {
     // The redactor, the redactor told its text is SQL, and the excerpt over the same text as the report reads a finding's source lines, the multi-line shapes
     // included: each held to the cap and the growth bound.
-    const runs = [(text: string) => void redactSecrets(text), (text: string) => void redactedLines(text), (text: string) => void redactSecrets(text, [], { sql: true })];
+    const runs = [(text: string) => void redactSecrets(text), (text: string) => void redactedLines(text), (text: string) => void redactSecrets(text, [], { sql: "statements" })];
     for (const run of runs) {
       const work = perCharacter(make, run);
       expect(work.at(-1)!).toBeLessThan(PER_CHARACTER_CAP);

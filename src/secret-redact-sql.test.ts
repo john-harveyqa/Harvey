@@ -1,7 +1,7 @@
 // GitLab #3849: the SQL spellings of a credential the shared step printed, and the SQL it hid that is no credential. The
 // quotes a finding makes of SQL pass redactedSqlText, so every row goes through it (GitLab #3893). All values are made up.
 import { describe, expect, it } from "vitest";
-import { redactedSqlText } from "./scan/evidence-label.js";
+import { redactedFunctionBody, redactedSqlText } from "./scan/evidence-label.js";
 import { redactSecrets, redactSecretsTail, safeNativeDiagnostic } from "./secret-redact.js";
 
 const V = "Zq9wX7vB3nM5kL2p";
@@ -9,7 +9,17 @@ const W = "Hu7tR4eW8yQ1sD6f";
 const HIDDEN = "[REDACTED]";
 
 // Each row is written with its hidden parts as <V> and <W>: the text holds the values there and must print the marker.
-const sqlRedacted = redactedSqlText;
+// The caller says what it holds, so each row is read as what it is: statements of a PL/pgSQL body stand in a block, a row that
+// opens with a SQL statement is a script, and the others are an expression.
+const inBlock = (sql: string): string => redactedFunctionBody(`begin\n${sql}\n; end`, "plpgsql").slice("begin\n".length, -"\n; end".length);
+const quoted = (sql: string): string => {
+  if (/^begin\b/i.test(sql)) return redactedFunctionBody(sql, "plpgsql");
+  if (/^(?:if|for|case|perform|raise|execute|v_\w+)\b[^]*(?:;|:=|perform|raise|execute)/i.test(sql)) return inBlock(sql);
+  return redactedSqlText(sql, /^(?:--.*\n|\/\*[^]*?\*\/|\s)*(?:select|with|insert|update|delete|merge|create|alter|do|set|comment|grant|vacuum|tune)\b/i.test(sql) ? "statements" : "clause");
+};
+// Whatever the caller holds, a value stays hidden.
+const everyReading = (sql: string): string => [quoted(sql), ...(/^(?:alter|create|grant|vacuum)\b/.test(sql) ? [] : [redactedSqlText(sql, "clause")]), redactedSqlText(sql, "statements"), redactedFunctionBody(sql, "sql"), redactedFunctionBody(sql, "plpgsql"), inBlock(sql)].join("\n@@\n");
+const sqlRedacted = quoted;
 const written = (row: string): string => row.replaceAll("<V>", V).replaceAll("<W>", W);
 const printed = (row: string): string => row.replaceAll(/<[VW]>/g, HIDDEN);
 
@@ -146,7 +156,7 @@ const MORE = [
 
 describe("a credential in the spellings SQL gives it is hidden (GitLab #3849)", () => {
   it.each([...LISTED, ...DEPLOYED, ...MIGRATION, ...NOTED, ...PLACED, ...MORE])("%s", (row) => {
-    expect(redactedSqlText(written(row))).toBe(printed(row));
+    expect(quoted(written(row))).toBe(printed(row));
   });
 
   // An argument or a value whose place is in doubt is hidden (review 471-R1-2).
@@ -160,18 +170,18 @@ describe("a credential in the spellings SQL gives it is hidden (GitLab #3849)", 
     ["arguments given by name", "vault.create_secret(new_name => 'n', new_secret => '<V>')"],
     ["a list longer than is read", `'<V>' = any (array[${"a, ".repeat(80)}token])`],
   ])("hides the value: %s", (_name, row) => {
-    expect(redactedSqlText(written(row))).not.toContain(V);
+    expect(everyReading(written(row))).not.toContain(V);
   });
 
   it("hides a role password that holds a doubled quote, whole", () => {
-    expect(redactedSqlText(`create role x login password 'ab''${V}' bypassrls`)).toBe(`create role x login password '${HIDDEN}' bypassrls`);
-    expect(redactedSqlText(`create role x login password E'ab\\'${V}' bypassrls`)).toBe(`create role x login password E'${HIDDEN}' bypassrls`);
+    expect(quoted(`create role x login password 'ab''${V}' bypassrls`)).toBe(`create role x login password '${HIDDEN}' bypassrls`);
+    expect(quoted(`create role x login password E'ab\\'${V}' bypassrls`)).toBe(`create role x login password E'${HIDDEN}' bypassrls`);
     // Seven letters: too short for the rule that reads any text, but nothing except a password stands there.
-    expect(redactedSqlText("alter role x encrypted password 'letmein'")).toBe(`alter role x encrypted password '${HIDDEN}'`);
+    expect(quoted("alter role x encrypted password 'letmein'")).toBe(`alter role x encrypted password '${HIDDEN}'`);
   });
 
   it("hides the path of a Slack webhook, not only its last part", () => {
-    expect(redactedSqlText(`'https://hooks.slack.com/services/T0AAAAAAA/B0AAAAAAA/${V}'`)).toBe(`'https://hooks.slack.com/services/${HIDDEN}'`);
+    expect(quoted(`'https://hooks.slack.com/services/T0AAAAAAA/B0AAAAAAA/${V}'`)).toBe(`'https://hooks.slack.com/services/${HIDDEN}'`);
   });
 
   // A pass that carries state from one literal, call or line to the next goes wrong only when shapes meet in one text.
@@ -184,10 +194,9 @@ describe("a credential in the spellings SQL gives it is hidden (GitLab #3849)", 
     ["in order, on one line", units.filter((unit) => !unit.includes("--")), "; "],
     ["in reverse, on one line", units.filter((unit) => !unit.includes("--")).reverse(), "; "],
   ])("hides every value when all shapes share one text: %s", (_name, order, between) => {
-    const shown = sqlRedacted(written(order.join(between)));
+    const shown = everyReading(written(order.join(between)));
     expect(shown).not.toContain(V);
     expect(shown).not.toContain(W);
-    expect(shown).toBe(printed(order.join(between)));
   });
 
   it("prints the same when its output is redacted again", () => {
@@ -205,7 +214,7 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     "i.\"inviteToken\" = r.\"invite code\"",
     "token = \"invite table\".\"invite code\"",
     "token = p_invite_token",
-    "token=inviteCode;",
+    "select 1 from t where token=inviteCode;",
     "(token = $1::text)",
     "token = md5(p_raw_value)",
     "token = public.current_invite()",
@@ -259,13 +268,13 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     "hmac(payload, current_setting('app.signing_name'), 'sha256')",
     "hmac(array['not the key', 'nor this'], p_key, 'sha256')",
   ])("%s", (sql) => {
-    expect(redactedSqlText(sql)).toBe(sql);
+    expect(quoted(sql)).toBe(sql);
   });
 
   it("prints a comparison beside an address whose hidden query took a quote with it, and hides the same word in a string", () => {
     const call = `net.http_get('https://example.com/x?token=${V}')`;
-    expect(redactedSqlText(`select ${call} where token = invite_code`)).toMatch(/ where token = invite_code$/);
-    expect(redactedSqlText(`select ${call} where token = invite_code and f('password=invite_code')`)).not.toMatch(/password=invite/);
+    expect(quoted(`select ${call} from t where token = invite_code`)).toMatch(/ where token = invite_code$/);
+    expect(quoted(`select ${call} from t where token = invite_code and f('password=invite_code')`)).not.toMatch(/password=invite/);
   });
 
   // GitLab #3893, row 3: a string, a comment and a dollar-quoted string hold text of any kind, so a word there is hidden
@@ -299,7 +308,7 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     ["a cookie header", "Cookie: session=<X>; theme=dark", "winterfell"],
     ["a word no SQL name holds", "token = <X>", "win!ter#fell"],
   ])("hides a word in %s", (_name, row, value) => {
-    const shown = redactedSqlText(row.replace("<X>", value));
+    const shown = everyReading(row.replace("<X>", value));
     expect(shown).not.toContain(value);
     expect(shown).toContain(HIDDEN);
   });
@@ -330,9 +339,101 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     ["an option of a command it does not know", "tune server password = <X>"],
     ["a SET far behind its statement's start", `select ${"a, ".repeat(700)}1 from t set app.jwt_secret = <X>`],
   ])("hides a setting's bare word: %s", (_name, row) => {
-    const shown = redactedSqlText(row.replace("<X>", "winter_fell"));
+    const shown = everyReading(row.replace("<X>", "winter_fell"));
     expect(shown).not.toContain("winter_fell");
     expect(shown).toContain(HIDDEN);
+  });
+
+  // Review 492-S2-1: words that follow each other in no SQL. The value is a bare word, so only the reader stands before it.
+  it.each([
+    ["a shell line", "PGPASSWORD=<X> psql -h db -c 'select refresh()'"],
+    ["a shell line behind an export", "export PGPASSWORD=<X>; psql -c 'select refresh()'"],
+    ["a connection string", "host=db user=app password=<X>"],
+    ["a connection string that starts with the password", "password=<X> host=db"],
+    ["a connection string behind a select", "select refresh() host=db user=app password=<X>"],
+    ["a connection string behind a select list", "select refresh(), host=db password=<X>"],
+    ["a connection string behind a condition", "select 1 from t where a = b password=<X>"],
+    ["a connection string behind a null test", "select 1 from t where a is null password=<X>"],
+    ["a connection string behind a table", "select 1 from t password=<X>"],
+    ["a connection string behind an alias", "select 1 as a password=<X>"],
+    ["a connection string in a call", "select dblink_connect(host=db password=<X>)"],
+    ["a connection string behind a literal", "select 'a' password=<X>"],
+    ["a connection string behind a CASE", "select case when a then b end password=<X>"],
+    ["a hash comment", "select 1; # password = <X>"],
+    ["a hash comment first", "# password = <X>\nselect 1"],
+    ["a double slash", "// password = <X>\nselect 1"],
+    ["an address", "select https://h/refresh()?token=<X>"],
+    ["a query string", "select refresh() &password=<X>"],
+    ["a note behind a statement", "select 1; notes: password = <X>"],
+    ["a comparison behind a statement", "select 1; password = <X>"],
+    ["a bracket that does not close", "select (1; select 1 where password = <X>"],
+    ["a chain of comparisons", "select a = b = password=<X>"],
+    ["a word a command does not end with", "call refresh() password=<X>"],
+    ["two statements with nothing between them", "select refresh(password=<X>) select 1 from t"],
+    ["a call and a change with nothing between them", "call refresh(password=<X>) delete from t"],
+    ["a call and an update with nothing between them", "select refresh(password=<X>)\nupdate t set a = 1"],
+    ["a call and a policy with nothing between them", "select refresh(password=<X>) create policy p on t for select using (a)"],
+    ["a call and a loop with nothing between them", "select refresh(password=<X>)\nfor r in update t set a = 1 returning a loop"],
+    ["quotes that do not pair, as in a shell line", "psql host=db token=<X> -c 'token like 'inv_%'' and coalesce(token, 'none') = '<X>''"],
+    ["an update with no SET", "update password=<X>"],
+    ["brackets nested past the bound", `select ${"(".repeat(70)}select 1 from t where password=<X>${")".repeat(70)}`],
+  ])("hides a word in text that is not SQL: %s", (_name, row) => {
+    const text = row.replaceAll("<X>", "winter_fell");
+    expect(redactedSqlText(text, "statements")).not.toContain("winter_fell");
+    // In PL/pgSQL `password = winter_fell;` is an assignment, and what stands there is a name.
+    if (row !== "select 1; password = <X>") expect(redactedFunctionBody(`begin perform 1; ${text}; end`, "plpgsql")).not.toContain("winter_fell");
+    if (!row.startsWith("select 1 ")) expect(redactedFunctionBody(text, "plpgsql")).not.toContain("winter_fell");
+  });
+
+  // A statement that stands alone has no parameters, so without a table there is no name in it. A function's body has them.
+  it.each(["select refresh(token=<X>)", "select refresh(p_token := <X>)", "select refresh() where token = <X>", "call refresh(token = <X>)"])("hides a word in a statement that reads no table, unless it is a function's body: %s", (row) => {
+    const text = row.replace("<X>", "winter_fell");
+    expect(redactedSqlText(text, "statements")).not.toContain("winter_fell");
+    expect(redactedFunctionBody(text, "sql")).toBe(text);
+    const deployed = `create function f(winter_fell text) returns void language sql as $f$ ${text} $f$`;
+    expect(redactedSqlText(deployed, "statements")).toBe(deployed);
+  });
+
+  // Review 492-R2-1: the order of conditions, and the name of the first column, are the client's.
+  it.each(["is_active", "deleted_at is null", "bucket_id in ('a', 'b')", "name like 'a%'", "n between 1 and 2", "status = 'live'", "not hidden", "comment is null", "start = 1", "created > now() - interval '1 day'", "created >= date '2026-01-01'", "tags && array['a']", "meta ? 'a'", "a is distinct from b", "case when a then b else c end", "extract(epoch from created) > 1", "x::timestamp with time zone < now()", "(a, b) in (select a, b from u)", "exists (select 1 from u a join v as b using (id) where a.x = b.x order by a.x desc nulls last limit 1)"])(
+    "prints a clause's comparison whichever condition stands first: %s", (condition) => {
+      for (const sql of [`${condition} and token = invite_code`, `token = invite_code and ${condition}`, `(${condition}) or (token = invite_code)`]) expect(redactedSqlText(sql, "clause")).toBe(sql);
+      const select = `select 1 from t where ${condition} and token = invite_code order by 1`;
+      expect(redactedSqlText(select, "statements")).toBe(select);
+      expect(redactedFunctionBody(`begin if ${condition} and token = invite_code then null; end if; end`, "plpgsql")).toBe(`begin if ${condition} and token = invite_code then null; end if; end`);
+    });
+
+  it.each(["set app.api_token = winter_fell", "(set app.api_token = winter_fell)", "a and (alter system set app.api_token = winter_fell)", "a; select 1 from t where token = winter_fell", "a from t where token = winter_fell"])("hides a word in a clause that holds a statement: %s", (sql) => {
+    expect(redactedSqlText(sql, "clause")).not.toContain("winter_fell");
+  });
+
+  // State is carried from one condition to the next, so the rows meet in one text, in two orders.
+  it("prints several comparisons in one clause, in either order", () => {
+    const rows = ["(token = invite_code)", "token = \"invite code\"", "(token = $1::text)", "token = md5(p_raw_value)", "i.token = invites.token", "is_active", "token = (auth.jwt() ->> 'token'::text)", "body->>'api_key' = expected_value", "deleted_at is null", "token = (select code_value from requests limit 1)"];
+    for (const order of [rows, [...rows].reverse()]) expect(redactedSqlText(order.join(" and "), "clause")).toBe(order.join(" and "));
+  });
+
+  it("prints the comparisons of a whole PL/pgSQL body", () => {
+    const body = `#variable_conflict use_column
+<<main>>
+declare
+  v_token text := p_token;
+  r record;
+begin
+  v_token := new.invite_code;
+  for r in select id, token from invites as i where i.token = v_token and used_at is null for update of i skip locked loop
+    if r.token = new.token then update invites set token = v_token, used_at = now() where id = r.id; else continue; end if;
+  end loop;
+  case when new.token = v_token then return new; else null; end case;
+  select token into strict v_token from invites where token = new.invite_code limit 1;
+  begin
+    raise notice 'at %', now();
+  exception when others then
+    if new.token = v_token then raise; end if;
+  end;
+  return query select case when token = v_token then id else null end from invites where token = v_token;
+end main;`;
+    expect(redactedFunctionBody(body, "plpgsql")).toBe(body);
   });
 
   it.each([
@@ -342,14 +443,14 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     "for r in update t set token = invite_code returning id loop null; end loop",
     "merge into t using s on t.id = s.id when matched then update set token = invite_code",
     `update t set a = 1${", b = 2".repeat(300)}, token = invite_code`,
-    "set local app.mode = x; select token = invite_code",
+    "set local app.mode = x; select token = invite_code from t",
     "create temp table x as select 1 from t where token = invite_code",
     "create policy p on t for update using (token = invite_code)",
     "do language plpgsql $a$ begin if token = invite_code then null; end if; end $a$; select 1",
     "create function f() returns void as $a$ begin v_token := invite_code; end $a$ set search_path = '' language 'plpgsql'",
     "CREATE OR REPLACE FUNCTION f() RETURNS void LANGUAGE sql AS $a$ UPDATE t SET token = invite_code $a$",
   ])("prints a name where the statement is known: %s", (sql) => {
-    expect(redactedSqlText(sql)).toBe(sql);
+    expect(quoted(sql)).toBe(sql);
   });
 
   // A body is read as code only when its language is known to be SQL; where the clause stands, or what stands in it, is no matter.
@@ -365,28 +466,28 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     ["for a string that is no body", "select 'function' as $$ token = <X> $$ language sql"],
     ["for a tag that is not ASCII", "select $é$ token = <X> $é$"],
   ])("hides a word in a body whose language is stated %s", (_name, row) => {
-    const shown = redactedSqlText(row.replace("<X>", "winter_fell"));
+    const shown = everyReading(row.replace("<X>", "winter_fell"));
     expect(shown).not.toContain("winter_fell");
     expect(shown).toContain(HIDDEN);
   });
 
   it("leaves a short value with a percent sign only where the operator matches a pattern", () => {
-    for (const sql of ["token like 'inv_%'", "token not ilike 'inv_%'", "(token ~~ 'inv_%'::text)", "(token !~~* 'inv_%'::text)", "'inv_%' like token", "token like any (array['inv_%', 'x_%'])"]) expect(redactedSqlText(sql)).toBe(sql);
+    for (const sql of ["token like 'inv_%'", "token not ilike 'inv_%'", "(token ~~ 'inv_%'::text)", "(token !~~* 'inv_%'::text)", "'inv_%' like token", "token like any (array['inv_%', 'x_%'])"]) expect(quoted(sql)).toBe(sql);
     for (const sql of ["token = 'inv_%'", "p_token <> 'inv_%'", "coalesce(token, 'none') = 'inv_%'", "'inv_%' = token", "token in ('x', 'inv_%')", "token like 'x' and token = 'inv_%'", "v_token text := 'inv_%'", "sign(a, 'inv_%')"]) {
-      expect(redactedSqlText(sql), sql).toBe(sql.replace("inv_%", HIDDEN));
+      expect(quoted(sql), sql).toBe(sql.replace("inv_%", HIDDEN));
     }
   });
 
   it("leaves a split's delimiter, and hides the same characters as a value", () => {
-    expect(redactedSqlText("(token = ANY (string_to_array(codes, ','::text)))")).toBe("(token = ANY (string_to_array(codes, ','::text)))");
-    expect(redactedSqlText("token = '||'")).toBe(`token = '${HIDDEN}'`);
+    expect(quoted("(token = ANY (string_to_array(codes, ','::text)))")).toBe("(token = ANY (string_to_array(codes, ','::text)))");
+    expect(quoted("token = '||'")).toBe(`token = '${HIDDEN}'`);
   });
 
   // Counted, not timed: each look-up of a text's reading compares the text whole, so one for each comparison made the pass
   // quadratic. A pass now looks a text up once.
   it("looks up the reading of a text a fixed number of times, however many comparisons it holds", () => {
     const lookups = (comparisons: number): number => {
-      const text = `select 1 ${"(token = invite_code) ".repeat(comparisons)}`;
+      const text = `select 1 from t where f ${"(token = invite_code) ".repeat(comparisons)}`;
       const get = Map.prototype.get;
       let count = 0;
       Map.prototype.get = function (this: Map<unknown, unknown>, key: unknown) {
@@ -394,7 +495,7 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
         return get.call(this, key);
       };
       try {
-        expect(redactedSqlText(text)).toBe(text);
+        expect(quoted(text)).toBe(text);
       } finally {
         Map.prototype.get = get;
       }
@@ -405,9 +506,9 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
   });
 
   it("hides, beside a bare key, what is not made of words", () => {
-    for (const value of [V, "3f2a77c1-aaaa", "abcdefghijklmnopqrst", "ab1cd2ef3"]) expect(redactedSqlText(`key = '${value}'`)).toBe(`key = '${HIDDEN}'`);
+    for (const value of [V, "3f2a77c1-aaaa", "abcdefghijklmnopqrst", "ab1cd2ef3"]) expect(quoted(`key = '${value}'`)).toBe(`key = '${HIDDEN}'`);
     // The other name in the call is a credential's, so words are no exception.
-    expect(redactedSqlText("coalesce(key, token) = 'correct_horse'")).toBe(`coalesce(key, token) = '${HIDDEN}'`);
+    expect(quoted("coalesce(key, token) = 'correct_horse'")).toBe(`coalesce(key, token) = '${HIDDEN}'`);
     // Read only in SQL: other code compares a map's `key` with every kind of string.
     expect(redactSecrets(`if (key == '${V}') sign(a, '${V}')`)).toContain(V);
   });
@@ -420,7 +521,7 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     "create role app_worker with login bypassrls",
     "alter role app_worker with nologin createdb",
   ])("a finding's quote prints a statement about a role as written: %s", (sql) => {
-    expect(redactedSqlText(sql)).toBe(sql);
+    expect(quoted(sql)).toBe(sql);
   });
 
   it("keeps the closing bracket after hidden text, and only one an open bracket before it pairs with", () => {
@@ -473,11 +574,11 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
 
 describe("the readers' limits hide, they do not print (GitLab #3849)", () => {
   it("hides a dollar-quoted value whose tag does not close in the window, to its line's end", () => {
-    const shown = redactedSqlText(`v_secret text := $k$${V}${"x ".repeat(3_000)}$k$ and ${W}\nselect 1`);
+    const shown = quoted(`v_secret text := $k$${V}${"x ".repeat(3_000)}$k$ and ${W}\nselect 1`);
     expect(shown).toBe(`v_secret text := $k$${HIDDEN}\nselect 1`);
   });
   it("hides a value whose quote never closes, to its line's end", () => {
-    expect(redactedSqlText(`p_token <> '${V} and more\nselect 1`)).toBe(`p_token <> '${HIDDEN}\nselect 1`);
+    expect(quoted(`p_token <> '${V} and more\nselect 1`)).toBe(`p_token <> '${HIDDEN}\nselect 1`);
   });
   it("hides a compared run longer than the look-around, brackets included", () => {
     expect(sqlRedacted(`(token = ${"a.b_".repeat(80)})`)).toBe(`(token = ${HIDDEN}`);

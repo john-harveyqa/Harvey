@@ -4,8 +4,7 @@
 // policy review that quotes them. All values are made up.
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { extractBody, extractLanguage } from "./cli/detect-deeper.js";
-import { definerReviewFindings } from "./definer-review.js";
+import { runDetectDeeper } from "./cli/detect-deeper.js";
 import { policyReviewFindings } from "./rls-policy-review.js";
 
 const V = "Zq9wX7vB3nM5kL2p";
@@ -14,6 +13,7 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
+    create role anon; create role authenticated; create role service_role;
     create schema auth;
     create function auth.uid() returns uuid language sql as 'select null::uuid';
     create function auth.jwt() returns jsonb language sql as 'select null::jsonb';
@@ -115,15 +115,17 @@ describe("a deployed function's setting is hidden, whatever stands around it (Gi
       create function public.${name}() returns trigger language plpgsql security definer as $b$
       declare r record;
       begin ${statement} update public.requests set token = null where token = new.invite_code; return new; end $b$;
+      grant execute on function public.${name}() to anon;
       create trigger g before update on public.${name}_t for each row execute function public.${name}();
       begin;
       update public.${name}_t set a = 2;
     `);
-    const { rows } = await db.query<{ value: string; definition: string }>(`select current_setting('app.jwt_secret', true) as value, pg_get_functiondef('public.${name}'::regproc) as definition`);
+    const { rows } = await db.query<{ value: string }>("select current_setting('app.jwt_secret', true) as value");
     await db.exec("commit");
     expect(rows[0]!.value).toBe("winter_fell");
-    const { definition } = rows[0]!;
-    const evidence = definerReviewFindings([{ schema: "public", name, argNames: [], exposedTo: ["anon"], body: extractBody(definition), language: extractLanguage(definition) }])[0]!.evidence;
+    // The live review's own query, which reads the language from the catalog.
+    const { findings } = await runDetectDeeper({ unsafe: async (text: string, params?: unknown[]) => (await db.query(text, params)).rows } as never);
+    const evidence = findings.find((finding) => finding.id.startsWith("M1-DEF-AUTHZ-") && finding.location === `public.${name}`)!.evidence;
     expect(evidence).not.toContain("winter_fell");
     expect(evidence).toContain("where token = new.invite_code");
   });

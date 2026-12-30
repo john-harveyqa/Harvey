@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { extractBody, extractLanguage } from "./cli/detect-deeper.js";
-import { statedLanguage } from "./definer-classifier.js";
+import { extractBody, runDetectDeeper } from "./cli/detect-deeper.js";
 import { checkMigrationDefinerAuthz } from "./scan/supabase-static.js";
+import { parseDefinerFunctions } from "./migration-sql-parse.js";
 import { definerReviewFindings, needsAuthzReview } from "./definer-review.js";
 import type { DefinerFunction } from "./definer-classifier.js";
 
@@ -70,8 +70,9 @@ describe("definerReviewFindings", () => {
 // GitLab #3893: the review quotes the body alone, so the function's language must come with it from both feeds. Made-up values.
 describe("a definer body is read as SQL only when its language is SQL (GitLab #3893)", () => {
   const V = "winter_fell";
-  const live = (definition: string): string =>
-    definerReviewFindings([{ schema: "public", name: "f", argNames: [], exposedTo: ["anon"], body: extractBody(definition), language: extractLanguage(definition) }])[0]!.evidence;
+  // The live query reads the language from the catalog (src/secret-redact-sql.pg.test.ts), never from the definition.
+  const live = (definition: string, language: string): string =>
+    definerReviewFindings([{ schema: "public", name: "f", argNames: [], exposedTo: ["anon"], body: extractBody(definition), language: language.replaceAll("'", "").toLowerCase() }])[0]!.evidence;
   const migration = (definition: string): string => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-definer-language-"));
     try {
@@ -102,14 +103,14 @@ describe("a definer body is read as SQL only when its language is SQL (GitLab #3
     ["a shell assignment", "'plsh'", `\nPGPASSWORD=${V}\npsql -c "update t set a = 1"`],
   ])("hides %s, from a live definition and from a migration", (_name, language, body) => {
     for (const definition of defined(language, body)) {
-      expect(live(definition)).not.toContain(V);
+      expect(live(definition, language)).not.toContain(V);
       expect(migration(definition)).not.toContain(V);
     }
   });
 
   it.each(["sql", "plpgsql", "'plpgsql'", "PLPGSQL"])("prints a comparison with a name in a %s body, and hides its setting", (language) => {
     for (const definition of defined(language, `begin if tg_op = 'UPDATE' then set local app.jwt_secret = ${V}; end if; update t set a = 1 where token = invite_code; end`)) {
-      for (const evidence of [live(definition), migration(definition)]) {
+      for (const evidence of [live(definition, language), migration(definition)]) {
         expect(evidence).toContain("where token = invite_code");
         expect(evidence).toContain("set local app.jwt_secret = [REDACTED]");
       }
@@ -118,15 +119,32 @@ describe("a definer body is read as SQL only when its language is SQL (GitLab #3
 
   it("does not guess a language", () => {
     expect(definerReviewFindings([{ ...promoteToAdmin, body: "update t set a = 1 where token = invite_code" }])[0]!.evidence).not.toContain("invite_code");
-    expect(statedLanguage("create function f() language sql as ", "")).toBe("sql");
-    for (const [before, after] of [
-      ["create function f() returns int as ", ";"],
-      ["create function f() language sql as ", " language plv8;"],
-      ["create function f() /* language sql */ language plv8 as ", ""],
-      ["create function f() language E'sql' as ", ""],
-      ["create function f() language sql default ", ""],
-      [`create function f(${"a int, ".repeat(700)}b int) language sql as `, ""],
-      ["create function f() language sql as $$ $$; create function g() as ", ";"],
-    ] as const) expect(statedLanguage(before, after), before.slice(0, 80) + after).toBeUndefined();
+  });
+
+  // Review 492-S2-2: words in a comment or a string are the client's text and decide nothing.
+  it.each([
+    ["the old header in a block comment", "language plpython3u security definer /* create function public.f() returns void language sql */ as"],
+    ["a remark in a block comment", "language plpython3u security definer\n/* a create function in language sql was too slow */\nas"],
+    ["a line comment", "language plpython3u security definer -- create function f() language sql\nas"],
+    ["a setting's string", "language plpython3u security definer set app.note to 'create function language sql ' as"],
+    ["a setting's string beside a comment mark", "security definer set app.a to '/*' language plpython3u set app.b to '*/ language sql ' as"],
+    ["a default's string", "security definer language plpython3u set app.a to 'create function f() language sql as' as"],
+  ])("reads the language of a migration's function past %s", (_name, clauses) => {
+    // A body that reads as SQL too, so only the language keeps the value hidden.
+    const sql = `create function public.f(p text default 'language sql') returns void ${clauses} $b$select(api_token = "madeupvalue"); update t set a = 1;$b$;\n`;
+    expect(parseDefinerFunctions(sql)[0]!.language).toBe("plpython3u");
+    expect(migration(sql)).not.toContain("madeupvalue");
+    expect(migration(sql.replaceAll("plpython3u", "sql"))).toContain("madeupvalue");
+  });
+
+  it.each(["plpython3u", "plv8"])("takes a deployed function's language from the catalog, not from its definition: %s", async (language) => {
+    const row = {
+      schema: "public", name: "f", arg_names: [], exposed_to: ["anon"], language,
+      full_definition: `CREATE OR REPLACE FUNCTION public.f()\n RETURNS void\n LANGUAGE ${language}\n SECURITY DEFINER\n SET app.note TO 'create function language sql '\nAS $function$select(api_token = "madeupvalue"); update t set a = 1;$function$\n`,
+    };
+    const { findings } = await runDetectDeeper({ unsafe: async (text: string) => (text.includes("pg_language") ? [row] : []) } as never);
+    const review = findings.find((finding) => finding.id.startsWith("M1-DEF-AUTHZ-"))!;
+    expect(review.evidence).toContain("api_token");
+    expect(review.evidence).not.toContain("madeupvalue");
   });
 });

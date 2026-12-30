@@ -5,6 +5,11 @@
 // thread-cpu-test-support.ts because the test-only-exports gate counts an export read only by tests as shipped with no caller
 // everywhere but there.
 const fillTo = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+// Each unit written with its own number, all of one width, so that every tenth of the text is the same work.
+const distinct = (unit: (i: number) => string, n: number): string => {
+  const width = unit(100_000).length;
+  return Array.from({ length: Math.ceil(n / width) }, (_, i) => unit(100_000 + i)).join("").slice(0, n);
+};
 
 export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   ["a login call and a backslash run", (n) => "login(a, " + "\\".repeat(n)],
@@ -49,6 +54,9 @@ export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   ["a long list compared with a credential on its right", (n) => "(" + fillTo("'a',", n) + "'a') = token"],
   ["select lists of a keys table", (n) => "insert into keys select " + fillTo("'a' union select ", n)],
   ["comparisons with a name, in one statement and in many bodies", (n) => fillTo("token = invite_code ", n / 2) + fillTo("do $$ token = invite_code $$; ", n / 2)],
+  // Review 492-R2-2: a different mark each time, so a search of the whole text for each one is a search of n texts.
+  ["dollar-quoted literals, each with a mark of its own", (n) => distinct((i) => `select a from t where token = $q${i}$a$q${i}$; `, n)],
+  ["bodies of DO blocks, each with a mark of its own", (n) => distinct((i) => `do $q${i}$ begin token = invite_code; end $q${i}$; `, n)],
   ["dollar quotes that never close in SQL", (n) => fillTo("create function f as $a$ $b$ ", n)],
   ["dotted passwd keys and open quotes", (n) => fillTo("a.passwd: \"b.passwd=${ c\\\n", n)],
 ];

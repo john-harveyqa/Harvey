@@ -568,6 +568,24 @@ describe("checkCronJobs", () => {
     expect(JSON.stringify(findings)).not.toContain(planted);
   });
 
+  // Review 492-S2-1 (GitLab #3893): any text can be scheduled, also one the server only fails to run.
+  it.each([
+    "PGPASSWORD=<V> psql -h db -c 'select rollup_daily_stats()'", "export PGPASSWORD=<V>; psql -c 'select rollup_daily_stats()'", "API_KEY=<V> curl https://h/rollup_daily_stats()",
+    "psql host=db user=u password=<V> -c 'select rollup_daily_stats()'", "host=db user=u password=<V> dbname=d; select rollup_daily_stats()",
+    "select rollup_daily_stats() host=db user=u password=<V>", "select rollup_daily_stats(), host=db user=u password=<V>", "select dblink_connect(host=db password=<V>), rollup_daily_stats()",
+    "# password = <V>\nselect rollup_daily_stats()", "// password = <V>\nselect rollup_daily_stats()", "select rollup_daily_stats(); # password = <V>", "select rollup_daily_stats(); password = <V>",
+    "select rollup_daily_stats() &password=<V>", "https://h/rollup_daily_stats()?token=<V>", "@daily token=<V> rollup_daily_stats()", "select rollup_daily_stats(p_token := <V>)", "select rollup_daily_stats() where token = <V>",
+  ])("hides a bare value in a scheduled text that is not SQL, or names no table: %s", (row) => {
+    const findings = checkCronJobs([{ ...baseJob, command: row.replace("<V>", "madeupvalue") }], ["rollup_daily_stats"]);
+    expect(findings.map((f) => f.id)).toEqual(["SB-CRON-DEFINER-1"]);
+    expect(findings[0]!.evidence).not.toContain("madeupvalue");
+  });
+
+  it("prints a scheduled statement's comparison with a column (GitLab #3893)", () => {
+    const command = "delete from invites where token = used_token; select rollup_daily_stats();";
+    expect(checkCronJobs([{ ...baseJob, command }], ["rollup_daily_stats"])[0]!.evidence).toContain(command);
+  });
+
   it("does not flag when the command calls no known SECURITY DEFINER function", () => {
     const findings = checkCronJobs([baseJob], ["some_other_function"]);
     expect(findings.map((f) => f.taxonomy)).not.toContain("pg_cron job calls a SECURITY DEFINER function");

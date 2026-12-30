@@ -221,7 +221,7 @@ export function policyReviewFindings(policies: LivePolicy[], model: TenancyModel
         category: "Multi-tenant security",
         taxonomy: "M1 — Multi-tenant security",
         location: r.policy,
-        evidence: `${r.reason} Live clauses — ${r.cmd} USING: ${redactedSqlText(r.qual ?? "(none)")}; WITH CHECK: ${redactedSqlText(r.withCheck ?? "(none)")}.`,
+        evidence: `${r.reason} Live clauses — ${r.cmd} USING: ${redactedSqlText(r.qual ?? "(none)", "clause")}; WITH CHECK: ${redactedSqlText(r.withCheck ?? "(none)", "clause")}.`,
         question: `Does this policy restrict every row it exposes/accepts to the caller's own tenant under the declared tenancy model (tenant key "${model.tenantKey}")?`,
         impact: "A policy that keys on the wrong column or under-constrains writes lets one tenant read or write another tenant's rows even though RLS is enabled.",
         fix: `Compare the tenant key "${model.tenantKey}" against the caller's verified tenant (e.g. a JWT claim) in both USING and WITH CHECK, and make WITH CHECK at least as strict as USING.`,

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { dollarMarks, routineBodies } from "./sql-routines.js";
 
 // A credential word. The suffix of `secret` (`secret_key`, `secretary`) is taken whole by a lookahead and consumed by its
 // backreference, so a long run of word characters is never given back and read again (283-S1-2).
@@ -1103,9 +1104,9 @@ const UNPLACED_WITHHELD = "[REDACTED: text withheld because its credential-beari
 //
 // GitLab #3849: `sql` is for a caller that knows the text is SQL. Only then do isSqlReference and beforeClosers show what
 // main's rules hid; any other text (a log line, a properties file) has no column to show, so there they show nothing.
-export function redactSecrets(text: string, configuredSecrets: readonly string[] = [], options: { sql?: boolean } = {}): string {
+export function redactSecrets(text: string, configuredSecrets: readonly string[] = [], options: { sql?: SqlKind } = {}): string {
   const was = sqlText.read;
-  sqlText.read = options.sql === true;
+  sqlText.read = options.sql;
   try {
     return redactReadings(text, configuredSecrets);
   } finally {
@@ -1116,8 +1117,8 @@ export function redactSecrets(text: string, configuredSecrets: readonly string[]
 // `written` is the text as written, and the rest is what isSqlOperand has read of it.
 // `last` is the reading of the text asked about last. A pass asks about one text many times, and that text can equal `written`
 // without being the same string, where each comparison, and each lookup in `parts`, reads it whole.
-const sqlText: { read: boolean; written?: string; parts: Map<string, SqlReading>; last?: SqlReading; judged: Map<number, boolean>; operands?: Set<string> } =
-  { read: false, parts: new Map(), judged: new Map() };
+const sqlText: { read: SqlKind | undefined; written?: string; parts: Map<string, SqlReading>; last?: SqlReading; judged: Map<number, boolean>; operands?: Set<string> } =
+  { read: undefined, parts: new Map(), judged: new Map() };
 function startSqlText(written: string | undefined): void {
   sqlText.written = written;
   sqlText.parts.clear();
@@ -2481,8 +2482,10 @@ function sqlValueRanges(text: string): [number, number][] {
     const list = /[[(]/.test(text.slice(operator, values).replace(SQL_COMMENTS, "")) || /in\s*$/i.test(text.slice(before, operator).slice(-8));
     prefixed = SQL_LIKE.test(text.slice(before, operator));
     const end = hideLiterals(values, list);
+    // The names in a pattern's literal are read too: where the quotes are not SQL's, it can hold the key of a later value.
+    const pattern = prefixed;
     prefixed = false;
-    return /--|\/\*/.test(text.slice(tail, before)) ? tail : end;
+    return pattern || /--|\/\*/.test(text.slice(tail, before)) ? tail : end;
   };
   // A JSON key or a setting: `at` is where it starts. A header is named by its last word too (`x-cron-key`).
   const keyNamed = (name: string, at: number, setting: boolean): boolean => {
@@ -3156,12 +3159,13 @@ const withWideHidden = (rendered: string, text: string): string => withExtraHidd
 //   - only in the statement itself: a string literal, a comment and a dollar-quoted string hold text of any kind (a connection
 //     string, a message). A dollar-quoted string is code only as the body of a function or a DO block whose language is known
 //     to be SQL or PL/pgSQL;
-//   - only in a statement whose words are names (SQL_NAMING, or a bare expression). SET and the options of ALTER, CREATE,
-//     COPY and the like take a bare word as a value. A SET is a list of assignments only where an UPDATE opens that clause.
+//   - only in a text that is what its caller says (SqlKind), and only in a statement whose words are names. SET and the
+//     options of ALTER, CREATE, COPY and the like take a bare word as a value. A SET is a list of assignments only where an
+//     UPDATE opens that clause;
+//   - only where the words can follow each other in an expression: `host=db user=app` stands in no SQL.
 // The operator and the whole operand must stand there. A name that looks generated stays hidden, and so does an operand
 // longer than SQL_LOOK.
 const SQL_LOOK = 256;
-const SQL_STATEMENT_LOOK = 1_024;
 const SQL_EQUALS = /^"?\s{0,64}=\s{0,64}$/;
 const SQL_ASSIGNED = /[\w"')\]]\s{0,64}(?::?=)\s{0,64}(?:(?:"[^"\n]{1,63}"|[\w$]{1,63})\.){0,3}("?)$/;
 // A call, a name or a positional parameter, and what SQL writes behind one; never a number, which is a value.
@@ -3172,117 +3176,247 @@ const SQL_QUOTED_REFERENCE = /^[\p{L}_][\p{L}\p{N}_$ -]{0,62}$/u;
 const SQL_GENERATED = /(?:\d+\p{L}+){2}\d/u;
 // The type after a declared name (`v_secret constant text := ...`, `p_token character varying(80)`).
 const SQL_TYPED = /^(?:constant\s+[A-Za-z_][\w.%]*(?:\s*\(\s*\d+\s*\))?(?:\s+not\s+null)?\s*(?::=|=|default\b)|character\s+varying\b)/i;
-// One token of SQL: what opens or closes a comment or a quote, a word, `:=`, or one other character.
-const SQL_TOKEN = /--|\/\*|\*\/|"|'|\$(?:[A-Za-z_]\w{0,62})?\$|(?:[A-Za-z_]|(?!\s)[\u0080-\uffff])(?:[\w$]|(?!\s)[\u0080-\uffff])*|:=|\S/g;
-// A token that changes nothing once a statement's kind is known.
-const SQL_PLAIN_TOKEN = /^(?!(?:set|update|language|select|with|values|begin|atomic|then|else|loop|declare|stdin)$)(?:[\w\u0080-\uffff]+|[^"'$;\\])$/i;
+// What a caller holds: an expression (a policy's clause), statements that stand alone (a cron command), or the body of an SQL
+// or a PL/pgSQL function. A body has parameters. In a statement that stands alone a word is a column, so one that reads no
+// table (`select f(token = word)`) holds no name.
+type SqlKind = "clause" | "statements" | "sql" | "plpgsql";
+// One token of SQL: what opens or closes a comment or a quote, a word, a number, a parameter, an operator, or one other character.
+const SQL_TOKEN = /--|\/\*|\*\/|"|'|\$(?:[A-Za-z_]\w{0,62})?\$|(?:[A-Za-z_]|(?!\s)[\u0080-\uffff])(?:[\w$]|(?!\s)[\u0080-\uffff])*|\d+(?:\.\d+)?|\$\d+|:=|(?:(?!--|\/\*|\*\/)[-+*/<>=~!@#%^&|`?:])+|\S/g;
 const SQL_IS_WORD = /^[a-z_\u0080-\uffff]/;
-// The words that open a statement, or a clause of one, in which an unquoted word is a name.
-const SQL_NAMING = /^(?:select|with|insert|update|delete|merge|values|perform|if|elsif|elseif|while|for|foreach|return|raise|call|case|when|end|exception|and|or|not|where|from|having|on|using|exists|check|do|execute|open|assert|exit|continue)$/;
-// Those whose options take a bare word, even where a bracket follows at once (`explain (...)`).
-const SQL_OPTIONS = /^(?:alter|analy[sz]e|cluster|comment|copy|create|explain|import|reindex|set|vacuum)$/;
-const SQL_RESTARTS = /^(?:begin|atomic|then|else|loop|declare)$/;
+// Any other run of these characters is no operator this reader knows (`//`, `#`, a lone `&` or `|` of a shell or an address).
+const SQL_IS_OPERATOR = /^(?:(?:[<>]=?|<>|!=|\|\||[*/%^])[-+]?|&&|[-+]|::|=>|->>?|#>>?|#-|@>|<@|@@|\?[|&]?|!?~~?\*?|<<|>>|<[-=]>)$/;
+// How deep brackets nest in a statement that is read.
+const SQL_DEPTH = 64;
+// The words that open a statement in which an unquoted word is a name, and those that do so in PL/pgSQL only.
+const SQL_NAMING = /^(?:select |with (?!\()|insert into |update |delete from |merge into |values \(|call |(?:create|alter) policy |\( ?(?:select|with|values|\()|:=)/;
+const SQL_NAMING_PLPGSQL = /^(?:perform|if|elsif|elseif|while|for|foreach|return|raise|case|when|end|exception|execute|open|assert|exit|continue|<<) /;
+// The other statements there are. Their options take a bare word as a value.
+const SQL_COMMAND = /^(?:abort|alter|analy[sz]e|begin|checkpoint|close|cluster|comment|commit|copy|create|deallocate|declare|discard|drop|end|explain|fetch|grant|import|listen|load|lock|move|notify|prepare|reassign|refresh|reindex|release|reset|revoke|rollback|savepoint|security|set|show|start|truncate|unlisten|vacuum) |^do (?:\$|'|language )/;
+// The PL/pgSQL words a new statement stands behind, and the statements in which they do that.
+const SQL_RESTARTS = /^(?:begin|then|else|loop|declare)$/;
+const SQL_RESTARTED = /^(?:|if|elsif|elseif|when|while|for|foreach|case|exception)$/;
+// The words that start a new expression; those after which a table, a variable or an alias stands, and no comparison before the
+// next of the first; and those that belong to an expression or a clause and are no name.
+const SQL_STARTS_EXPRESSION = /^(?:select|where|and|or|on|using|having|by|when|then|else|case|if|elsif|elseif|while|loop|set|values|returning|return|perform|limit|offset|group|order|union|except|intersect|with|for|foreach|do|delete|insert|merge|execute|raise|check|begin|declare)$/;
+const SQL_STARTS_NAME = /^(?:from|join|into|update|call|as)$/;
+const SQL_IN_EXPRESSION = /^(?:is|in|not|like|ilike|between|similar|to|escape|exists|all|any|some|distinct|array|row|rows|range|at|time|zone|nulls|first|last|asc|desc|varying|precision|only|recursive|materialized|lateral|strict|nothing|matched|conflict|constraint|collate|over|partition|filter|within|current|preceding|following|unbounded|next|query|both|leading|trailing|overlaps|symmetric|default|outer|left|right|inner|full|cross|natural|slice|reverse|window|fetch|share|cursor|without)$/;
+// The words of these that open a statement and stand in no expression.
+const SQL_OPENS_STATEMENT = /^(?:set|update|delete|insert|merge|perform|returning|loop|do|foreach|into)$/;
+// The words that open a query or a change, and what stands between two queries of one statement.
+const SQL_OPENS_QUERY = /^(?:select|delete|insert|merge|perform)$/;
+const SQL_JOINS_QUERIES = /^(?:union|except|intersect|all|distinct)$/;
+// A type whose name stands before a literal (`date '2026-01-01'`).
+const SQL_LITERAL_TYPE = /^(?:date|time|timestamp|timestamptz|interval|jsonb?|uuid|numeric|inet|bytea|text)$/;
 // What stands before an UPDATE that is a statement, and what stands between it and its SET: `only`, the table, an alias.
-const SQL_BEFORE_UPDATE = /^(?:[;$()>]|begin|atomic|then|else|loop|do|also|instead|query|in)?$/;
+const SQL_BEFORE_UPDATE = /^(?:[;$()]|>>|begin|then|else|loop|do|query|in)?$/;
 const SQL_UPDATE_SET = /^o?n(?:\.n){0,2}\*?a?n?$/;
-const SQL_ROUTINE = /^create (?:or replace )?(?:function|procedure)\b/;
-const SQL_STATED_LANGUAGE = /^(?:plpgsql|sql)$/i;
 // What can follow an empty literal. In a body whose quotes are doubled two quotes open or close a string instead.
 const SQL_AFTER_EMPTY = /^\s*(?:$|[),;|:\]=<>!+/*-]|(?:then|else|end|and|or|as|is|in|not|when|where|from|like|ilike|between|language|using|union|loop|collate|on|order|group|limit|returning)\b)/i;
 interface SqlPart { from: number; to: number; name: boolean }
-interface SqlStatement { from: number; head: string[]; names: boolean; languages: string[]; set?: number; update?: { direct: boolean; until: string } }
+// One expression as far as it is read. `compared`: it holds a comparison. `loose`: two operands stand in it with nothing between
+// (an alias, a type), or it names a table. Neither stands beside the other in SQL. `query`: a SELECT stands at its depth.
+interface SqlRun { compared: boolean; loose: boolean; table: boolean; query: boolean; square: boolean }
+interface SqlStatement { from: number; head: string[]; names: boolean; reads: boolean; cases: number; unread?: boolean; set?: number; update?: { direct: boolean; until: string }; runs: SqlRun[] }
 // `parts`: what is not the statement itself, in order (`name` is a double-quoted name). `options`: where an unquoted word can
 // be a value, in order.
 interface SqlRead { parts: SqlPart[]; options: { from: number; to: number }[] }
 interface SqlReading { text: string; written: boolean; read: SqlRead | undefined }
 
-// Whether an unquoted word is a name in a statement that starts with these tokens. A first word that is not known, with
-// another word behind it, is a command this reader does not know.
-function namesStandIn(head: string[]): boolean {
-  const [first, second] = head;
-  if (first === undefined || !SQL_IS_WORD.test(first)) return true;
-  if (SQL_OPTIONS.test(first)) return /^(?:create|alter)$/.test(first) && second === "policy";
-  if (first === "with" && second === "(") return false;
-  return SQL_NAMING.test(first) || second === undefined || !SQL_IS_WORD.test(second);
-}
-// Whether a dollar-quoted body is SQL or PL/pgSQL. `languages` are the ones its statement names before it, `behind` the text
-// after it, `whole` where that text runs to the end. A language no clause states, or stated twice over, is not known.
-function bodyIsSql(anonymous: boolean, languages: string[], behind: string, whole: boolean): boolean {
-  const rest = behind.replace(SQL_COMMENTS, " ");
-  const end = rest.indexOf(";");
-  if (end < 0 && !whole) return false;
-  const options = end < 0 ? rest : rest.slice(0, end);
-  if (anonymous && !/^\s*(?:language\s+['"]?\w+['"]?\s*)?$/i.test(options)) return false;
-  const stated = [...languages, ...[...options.matchAll(/\blanguage\b\s*(?:(['"]?)(\w+)\1(?![\w$&'"]))?/gi)].map((match) => match[2] ?? "")];
-  return (anonymous || stated.length > 0) && stated.every((language) => SQL_STATED_LANGUAGE.test(language));
-}
+const sqlRun = (loose = false, table = false): SqlRun => ({ compared: false, loose, table, query: false, square: false });
+const sqlStatement = (from: number): SqlStatement => ({ from, head: [], names: true, reads: false, cases: 0, runs: [sqlRun()] });
 
-// undefined when the quotes do not come out (one never closes, or a word is glued to one, as in a body whose quotes are
-// doubled): which text stands inside them is then in doubt, and nothing is shown. The scan moves forward; a function body is
-// read in place.
-function readSql(text: string): SqlRead | undefined {
-  // A body in a shell's language assigns bare words.
-  if (/^\s*#!/.test(text)) return undefined;
+// undefined when the text is not what its caller says from end to end: its quotes do not come out (one never closes, or a word
+// is glued to one, as in a body whose quotes are doubled), it holds a statement or an operator that is not known, or words
+// that follow each other in no SQL. Nothing is shown then. In a PL/pgSQL body such words hide their own statement only,
+// because the reader knows not every statement of that language. The scan moves forward; the body of a function or a DO block
+// whose language is SQL or PL/pgSQL is read in place.
+function readSql(text: string, held: SqlKind): SqlRead | undefined {
   const next = anySearch(text);
+  const closing = dollarMarks(text);
+  const routines = held === "statements" || held === "sql" ? routineBodies(text) : undefined;
   const parts: SqlPart[] = [];
   const options: { from: number; to: number }[] = [];
   const bodies: { mark: string; outer: SqlStatement }[] = [];
-  let statement: SqlStatement = { from: 0, head: [], names: true, languages: [] };
-  // The token before, and whether the next one can be passed over when it is a SQL_PLAIN_TOKEN.
+  let kind = held;
+  let statement = sqlStatement(0);
+  let run = statement.runs[0]!;
+  let declares = false;
+  // The token before, and whether it ends an operand.
   let before = "";
-  let settled = false;
+  let operand = false;
+  let lost = false;
+
+  // Two things beside each other that are so in no SQL.
+  const unread = (): void => {
+    if (kind === "plpgsql") statement.unread = true;
+    else if (statement.names && statement.set === undefined) lost = true;
+  };
+  const unknown = (): boolean => (kind === "statements" || kind === "sql") && statement.head.length > 0 && !statement.names && !SQL_COMMAND.test(`${statement.head.join(" ")} `);
   const close = (to: number): void => {
-    const from = statement.set ?? (statement.names ? to : statement.from);
-    if (from < to) options.push({ from, to });
+    const head = statement.head.join(" ");
+    // A bracket that never closes: where the statement ends is not known.
+    if (statement.runs.length > 1) lost = true;
+    if (unknown()) lost = true;
+    const nameless = kind === "statements" && !statement.reads && !/^(?:create|alter) policy /.test(head);
+    const from = statement.unread || !statement.names || nameless ? statement.from : statement.set;
+    if (from !== undefined && from < to) options.push({ from, to });
   };
-  const restart = (at: number): void => {
-    close(at);
-    statement = { from: at, head: [], names: true, languages: [] };
+  const open = (at: number): void => {
+    statement = sqlStatement(at);
+    run = statement.runs[0]!;
+    operand = false;
   };
-  // One token of the statement itself. A literal is `'`, a quoted name `"`, the mark of a body `$`.
-  const step = (token: string, at: number, value = token): void => {
-    before = before.toLowerCase();
-    settled = false;
-    if (before === "language") statement.languages.push(value);
-    const named = before === ".";
-    if (token === ";") restart(at + 1);
-    else {
-      const { head, names, update } = statement;
-      if (token === "set" && !named) {
-        if (update === undefined || !(SQL_UPDATE_SET.test(update.until) || update.direct && update.until === "")) statement.set ??= at;
+  const expression = (loose = false, table = false): void => {
+    run = sqlRun(loose, table);
+    run.query = statement.runs.at(-1)!.query;
+    run.square = statement.runs.at(-1)!.square;
+    statement.runs[statement.runs.length - 1] = run;
+    operand = false;
+  };
+  const named = (): boolean => {
+    if (kind === "clause") return true;
+    const { head } = statement;
+    const start = `${head.join(" ")} `;
+    if (SQL_NAMING.test(start) || head.length === 0 || head.length === 1 && /^(?:with|insert|delete|merge|values|create|alter|\() $/.test(start)) return true;
+    if (kind !== "plpgsql" || declares) return false;
+    // `v_token = other_token`, `v_row.token = ...`: PL/pgSQL assigns with either sign.
+    return SQL_NAMING_PLPGSQL.test(start) || SQL_IS_WORD.test(head[0]!) && !SQL_COMMAND.test(start) && (head.length === 1 || /^(?:=|\.|\[)$/.test(head[1]!));
+  };
+  // An operand: a name, a literal, a number, what a bracket held.
+  const place = (typed = false): void => {
+    // `for update` ends a query; a loop's `for r` opens its own statement.
+    if (before === "for" && statement.head[0] !== "for" && statement.runs.length === 1) unread();
+    if (operand && !typed) {
+      // An alias or a type's name is one word.
+      const again = run.loose && !/^(?:create|alter)$/.test(statement.head[0] ?? "");
+      run.loose = true;
+      if (again || run.compared || statement.head[0] === ":=" && statement.runs.length === 1) unread();
+    }
+    operand = true;
+  };
+  const compare = (): void => {
+    if (run.compared || run.loose || run.table) unread();
+    run.compared = true;
+    operand = false;
+  };
+  // One token of the statement itself. A literal is `'`, a quoted name `"`.
+  const step = (token: string, at: number): void => {
+    const { update } = statement;
+    const field = before === ".";
+    const word = SQL_IS_WORD.test(token) && !field;
+    const top = statement.runs.length === 1;
+    // An expression holds no statement.
+    if (kind === "clause" && (token === ";" || word && SQL_OPENS_STATEMENT.test(token) || word && top && before !== "is distinct" && /^(?:from|join)$/.test(token))) lost = true;
+    if (token === ";") {
+      close(at);
+      open(at + 1);
+      before = token;
+      return;
+    }
+    if (word && kind === "plpgsql" && top && statement.cases === 0 && SQL_RESTARTS.test(token) && SQL_RESTARTED.test(statement.head[0] ?? "")) {
+      close(at);
+      open(at + token.length);
+      if (token === "declare" || token === "begin") declares = token === "declare";
+      before = token;
+      return;
+    }
+    if (token === ":=" && top && kind === "plpgsql" && (declares || SQL_IS_WORD.test(statement.head[0] ?? "") && !SQL_NAMING_PLPGSQL.test(`${statement.head[0]} `)) && statement.head[0] !== ":=") {
+      // `v_name text := ...`, `v_row.name := ...`: an expression from there on.
+      statement.names = false;
+      close(at);
+      open(at);
+    } else if (word && !statement.names && statement.head[0] === "create" && top && before === "as" && /^(?:select|with|values)$/.test(token)) {
+      // `create table t as select ...` is a query from there on.
+      close(at);
+      open(at);
+    }
+    if (statement.head.length < 4 && statement.head[0] !== ":=") {
+      statement.head.push(token);
+      statement.names = named();
+      if (statement.head.length === 4 && unknown()) lost = true;
+    }
+    if (update !== undefined && update.until.length < 16) {
+      update.until += token === '"' || field ? "n" : token === "only" ? "o" : token === "as" ? "a" : word ? "n" : /^[.*]$/.test(token) ? token : "?";
+    }
+    if (word) {
+      if (token === "set" && kind !== "clause") {
+        const assigns = update !== undefined && (SQL_UPDATE_SET.test(update.until.slice(0, -1)) || update.direct && update.until === "n");
+        if (!assigns) statement.set ??= at;
         statement.update = undefined;
       } else if (token === "update" && SQL_BEFORE_UPDATE.test(before)) statement.update = { direct: before === "do" || before === "then", until: "" };
-      else if (update !== undefined && update.until.length < 16) {
-        update.until += token === '"' || named ? "n" : token === "only" ? "o" : token === "as" ? "a" : SQL_IS_WORD.test(token) ? "n" : /^[.*]$/.test(token) ? token : "?";
+      if (token === "end" && kind !== "clause" && statement.cases === 0) {
+        // The end of a block, and its label.
+        expression(true);
+        operand = true;
+      } else if (token === "end") {
+        statement.cases--;
+        operand = true;
+      } else if (token === "from" && (before === "is distinct" || !top && !run.query)) operand = false;
+      else if (SQL_STARTS_NAME.test(token)) {
+        const changes = token === "update" && SQL_BEFORE_UPDATE.test(before);
+        if (changes && operand && statement.head[0] !== "with") unread();
+        statement.reads ||= token === "from" || changes;
+        expression(token === "as", token !== "as");
       }
-      if (statement.set === undefined) {
-        // `create table t as select ...` is a query from there on, and `v_name text := ...` assigns an expression.
-        if (!names && (head[0] === "create" && before === "as" && /^(?:select|with|values)$/.test(token) || token === ":=" && !SQL_OPTIONS.test(head[0]!))) restart(at);
-        else if (names && !named && SQL_RESTARTS.test(token)) {
-          restart(at + token.length);
-          before = token;
-          return;
-        }
-      }
-      if (statement.head.length < 4) {
-        statement.head.push(token);
-        statement.names = namesStandIn(statement.head);
-      }
-      settled = statement.head.length === 4 && statement.update === undefined && token !== "language";
+      else if (SQL_STARTS_EXPRESSION.test(token)) {
+        if (token === "case" && before !== "end" && (statement.head.length > 1 || kind !== "plpgsql")) statement.cases++;
+        // Two statements with nothing between them.
+        if (SQL_OPENS_QUERY.test(token) && !SQL_JOINS_QUERIES.test(before) && (run.query || operand && !/^(?:insert|with|\()$/.test(statement.head[0] ?? ""))) unread();
+        statement.reads ||= token === "using";
+        expression();
+        run.query ||= token === "select" || token === "perform" || token === "delete";
+      } else if (SQL_IN_EXPRESSION.test(token)) operand = false;
+      else place();
+    } else if (field) operand = true;
+    else if (token === "'") place(SQL_LITERAL_TYPE.test(before));
+    else if (token === '"' || /^[\d$]/.test(token)) place();
+    else if (token === "(" || token === "[") {
+      run = sqlRun();
+      run.square = token === "[";
+      statement.runs.push(run);
+      if (statement.runs.length > SQL_DEPTH) lost = true;
+      operand = false;
+    } else if (token === ")" || token === "]") {
+      if (top || run.square !== (token === "]")) unread();
+      if (!top) statement.runs.pop();
+      run = statement.runs.at(-1)!;
+      operand = true;
+    } else if (token === ",") expression(false, run.table);
+    else if (token === "=" || token === "=-" || token === "=+" || token === "=>") compare();
+    else if (token === ":=") {
+      // A named argument, or the assignment that opened this statement.
+      if (!top) compare();
+      else if (statement.head[0] !== ":=" || statement.from !== at) unread();
+    } else if (token === ":" ? run.square : token === "." || SQL_IS_OPERATOR.test(token)) operand = token === "*" && !operand;
+    else unread();
+    // The label of a block: `<<name>>`.
+    if (token === ">>" && statement.head.length === 3 && statement.head[0] === "<<") {
+      close(at);
+      open(at + 2);
     }
-    before = token;
+    before = token === "distinct" && /^(?:is|not)$/.test(before) ? "is distinct" : token;
+  };
+  // A PL/pgSQL body opens with a block, behind the options for its compiler.
+  const openBlock = (at: number): void => {
+    const start = /\s*(?:#(?:variable_conflict|print_strict_params|option)[ \t]+\w+\s*)*/y;
+    start.lastIndex = at;
+    start.exec(text);
+    SQL_TOKEN.lastIndex = start.lastIndex;
+    statement.from = start.lastIndex;
   };
   SQL_TOKEN.lastIndex = 0;
-  for (let match = SQL_TOKEN.exec(text); match; match = SQL_TOKEN.exec(text)) {
+  if (kind === "plpgsql") openBlock(0);
+  let opening = kind === "plpgsql";
+  for (let match = SQL_TOKEN.exec(text); match && !lost; match = SQL_TOKEN.exec(text)) {
     const mark = match[0];
-    if (settled && SQL_PLAIN_TOKEN.test(mark)) {
-      before = mark;
-      continue;
-    }
     const from = match.index;
     let to: number;
     // The end of a comment that opened before the text, and what stands in no SQL statement.
     if (mark === "*/" || mark === "\\") return undefined;
+    if (opening && mark !== "--" && mark !== "/*") {
+      if (!/^(?:begin|declare|<<)$/i.test(mark)) return undefined;
+      opening = false;
+    }
     if (mark === "--") {
       to = next("\n", from);
       // A lone carriage return ends the comment too.
@@ -3292,9 +3426,9 @@ function readSql(text: string): SqlRead | undefined {
       for (let depth = 1; depth > 0;) {
         const shut = next("*/", to);
         if (shut === text.length) return undefined;
-        const open = next("/*", to);
-        depth += open < shut ? 1 : -1;
-        to = Math.min(open, shut) + 2;
+        const more = next("/*", to);
+        depth += more < shut ? 1 : -1;
+        to = Math.min(more, shut) + 2;
       }
     } else if (mark === "'" || mark === '"') {
       const prefix = /(?:^|[^\w$])([eEnNbBxX]|[uU]&)$/.exec(text.slice(Math.max(0, from - 3), from))?.[1];
@@ -3312,59 +3446,69 @@ function readSql(text: string): SqlRead | undefined {
       if (shut >= text.length || /[\w$\\]/.test(text[shut + 1] ?? "")) return undefined;
       to = shut + 1;
       if (mark === "'" && shut === from + 1 && !SQL_AFTER_EMPTY.test(text.slice(to, to + SQL_LOOK))) return undefined;
-      step(mark, from, text.slice(from + 1, Math.min(shut, from + SQL_LOOK)));
-    } else if (mark.length > 1 && mark.startsWith("$")) {
-      if (/[\w$]/.test(text[from - 1] ?? "")) return undefined;
+      step(mark, from);
+    } else if (mark.startsWith("$") && !/\d/.test(mark[1] ?? "")) {
+      if (mark === "$" || /[\w$]/.test(text[from - 1] ?? "")) return undefined;
       to = from + mark.length;
-      const open = bodies.at(-1);
-      if (open?.mark === mark) {
+      const body = bodies.at(-1);
+      if (body?.mark === mark) {
         close(from);
         bodies.pop();
-        statement = open.outer;
-        statement.from = to;
-        if (statement.set !== undefined) statement.set = to;
+        open(to);
+        // What is left of the statement round the body is its options.
+        statement = { ...body.outer, from: to, set: to };
+        run = statement.runs[0]!;
+        kind = held;
         before = "$";
-        settled = false;
+        opening = false;
         continue;
       }
-      const shut = next(mark, to);
+      const shut = closing(mark, to);
       if (shut === text.length) return undefined;
-      const header = statement.head.join(" ");
-      const anonymous = /^do(?: language \S+)?$/.test(header);
-      if (anonymous || /^as$/i.test(before) && SQL_ROUTINE.test(header)) {
-        // A body that is not known to be SQL can end elsewhere than it seems to: nothing in the text is shown.
-        const behind = text.slice(shut + mark.length, shut + mark.length + SQL_STATEMENT_LOOK);
-        if (!bodyIsSql(anonymous, statement.languages, behind, shut + mark.length + behind.length === text.length)) return undefined;
+      if (body === undefined && routines?.has(to)) {
+        // A body that is not known to be SQL holds text of any kind.
+        const language = routines.get(to);
+        if (language !== "sql" && language !== "plpgsql") return undefined;
+        step("$", from);
         close(from);
         bodies.push({ mark, outer: statement });
-        statement = { from: to, head: [], names: true, languages: [] };
-        before = "$";
-        settled = false;
+        open(to);
+        before = "";
+        declares = false;
+        kind = language;
+        if (language === "plpgsql") {
+          opening = true;
+          openBlock(to);
+        }
         continue;
       }
       to = shut + mark.length;
       step("'", from);
     } else {
-      // A dollar sign glued into a word or a tag this reader does not follow, and the rows of a COPY, which are no SQL.
-      if (/\$\w*\$/.test(mark) || mark === "$" && !/\d/.test(text[from + 1] ?? "") || /^stdin$/i.test(mark) && statement.head[0] === "copy") return undefined;
-      step(mark.toLowerCase(), from);
+      const end = from + mark.length;
+      // A dollar sign glued into a word, and the rows of a COPY, which are no SQL.
+      if (/\$\w*\$/.test(mark) || /^stdin$/i.test(mark) && statement.head[0] === "copy") return undefined;
+      // The letters in front of a literal are part of it (`E'...'`, `U&'...'`).
+      if (/^[enbx]$/i.test(mark) && text[end] === "'") continue;
+      if (/^u$/i.test(mark) && /^&['"]/.test(text.slice(end, end + 2))) SQL_TOKEN.lastIndex = end + 1;
+      else step(mark.toLowerCase(), from);
       continue;
     }
     // A quote that ran past the end of the body it stands in.
     const body = bodies.at(-1)?.mark;
-    if (body !== undefined && mark !== "--" && next(body, from) < to) return undefined;
-    if (mark === "--" && body !== undefined) to = Math.min(to, next(body, from));
+    if (body !== undefined && mark !== "--" && closing(body, from) < to) return undefined;
+    if (mark === "--" && body !== undefined) to = Math.min(to, closing(body, from));
     parts.push({ from, to, name: mark === '"' });
     SQL_TOKEN.lastIndex = to;
   }
   if (bodies.length > 0) return undefined;
   close(text.length);
-  return { parts, options };
+  return lost ? undefined : { parts, options };
 }
 function sqlReading(text: string): SqlReading {
   if (sqlText.last?.text !== text) {
     let reading = sqlText.parts.get(text);
-    if (reading === undefined) sqlText.parts.set(text, reading = { text, written: text === sqlText.written, read: readSql(text) });
+    if (reading === undefined) sqlText.parts.set(text, reading = { text, written: text === sqlText.written, read: readSql(text, sqlText.read!) });
     sqlText.last = reading;
   }
   // This string itself, not one equal to it, so the next comparison with it reads nothing.
