@@ -218,5 +218,5 @@ describe("the free report's count (GitLab#4003)", () => {
     } finally {
       semgrepRun.answer = undefined;
     }
-  }, 60_000);
+  });
 });
