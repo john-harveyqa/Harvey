@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { gitBlobId } from "../acceptance-github-pr.js";
 import { cleanCiEnv } from "./ci-context-test-support.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -34,7 +35,13 @@ interface World {
 let world: World = { body: "", issues: {} };
 /** The head tree the stub serves: what `met` evidence is checked against, not this checkout. */
 const HEAD_TREE = ["src", "src/cli", "src/cli/validate-acceptance-github-pr.test.ts", "src/only-at-head.ts", "src/head.test.ts", "package.json"];
-const HEAD_FILES: Record<string, string> = { "package.json": '{"scripts":{"verify":"x"}}', "src/head.test.ts": 'it("a title only the head carries", () => {});' };
+const HEAD_FILES: Record<string, string> = {
+  "package.json": '{"scripts":{"verify":"x"}}',
+  "src/head.test.ts": 'it("a title only the head carries", () => {});',
+  // This checkout's copy of this file differs: the head's is what `met` evidence is checked against (GitLab #3963).
+  "src/cli/validate-acceptance-github-pr.test.ts": 'it("the head copy of an unchanged file", () => {});',
+};
+const headBlob = (path: string): string => gitBlobId(Buffer.from(HEAD_FILES[path] ?? path));
 const calls: string[] = [];
 /** The GitLab URLs `once` has already failed. */
 const failed = new Set<string>();
@@ -81,10 +88,10 @@ beforeAll(async () => {
       if (world.refuse.retryAfter !== undefined) res.setHeader("retry-after", world.refuse.retryAfter);
       return send(world.refuse.status, { message: world.refuse.message });
     }
-    if (url.pathname === `/gh/repos/acme/widgets/git/trees/${world.head ?? HEAD}`) return send(200, { truncated: world.truncated ?? false, tree: (world.tree ?? HEAD_TREE).map((path) => ({ path })) });
-    if (url.pathname === "/gh/repos/acme/widgets/pulls/3/files") return send(200, url.searchParams.get("page") === "1" ? [{ filename: "src/head.test.ts", status: "added" }] : []);
-    const file = /^\/gh\/repos\/acme\/widgets\/contents\/(.+)$/.exec(url.pathname);
-    const text = file ? HEAD_FILES[decodeURIComponent(file[1]!)] : undefined;
+    if (url.pathname === `/gh/repos/acme/widgets/git/trees/${world.head ?? HEAD}`) return send(200, { truncated: world.truncated ?? false, tree: (world.tree ?? HEAD_TREE).map((path) => ({ path, type: path.includes(".") ? "blob" : "tree", sha: headBlob(path) })) });
+    const blob = /^\/gh\/repos\/acme\/widgets\/git\/blobs\/(.+)$/.exec(url.pathname)?.[1];
+    const file = /^\/gh\/repos\/acme\/widgets\/contents\/(.+)$/.exec(url.pathname)?.[1];
+    const text = HEAD_FILES[(blob ? Object.keys(HEAD_FILES).find((path) => headBlob(path) === blob) : file) ?? ""];
     if (text !== undefined) return send(200, { encoding: "base64", content: Buffer.from(text).toString("base64") });
     if (url.pathname === "/gl/projects/acme%2Fwidgets") return send(200, { id: 42, path_with_namespace: "acme/widgets" });
     if (url.pathname === "/graphql") {
@@ -211,6 +218,13 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     const head = await run(ARGS);
     expect(head.code, head.out).toBe(0);
     expect(calls).toContain(`/gh/repos/acme/widgets/git/trees/${HEAD} Bearer gh-test-token`);
+    // A title this checkout's copy of an unchanged file holds and the head's copy does not (GitLab #3963).
+    world = at('"passes rated GitLab#N follow-ups" passes');
+    const stale = await run(ARGS);
+    expect(stale.code, stale.out).toBe(1);
+    world = at('"the head copy of an unchanged file" passes');
+    const current = await run(ARGS);
+    expect(current.code, current.out).toBe(0);
     world = at("`src/cli/validate-acceptance.ts` holds it");
     const local = await run(ARGS);
     expect(local.code, local.out).toBe(1);
@@ -234,7 +248,7 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, githubOnce };
     const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
     expect(r.code, r.out).toBe(0);
-    // The merged list, the pull request (read before and after scoring), its tree, its files, one test file and package.json.
+    // The merged list, the pull request (read before and after scoring), its tree, two test files and package.json.
     expect(failed.size).toBe(6);
     expect(r.out.match(/GitHub answered .*; retrying in 1 s/g)).toHaveLength(6);
   });

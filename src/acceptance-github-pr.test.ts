@@ -5,8 +5,7 @@ import { describe, expect, it } from "vitest";
 import { checkAcceptance, formatAcceptance } from "./acceptance-conservation.js";
 import { dispositionedIssues, GitLabReadError, gitLabTracker, resolveProject, UNMERGED_ORDER } from "./acceptance-gitlab.js";
 import {
-  asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, withGitHubVenues, type HttpGet,
-} from "./acceptance-github-pr.js";
+  asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, withGitHubVenues, type HttpGet, gitBlobId } from "./acceptance-github-pr.js";
 
 const GL = "https://gitlab.example/api/v4";
 const GH = "https://api.github.example";
@@ -294,44 +293,56 @@ describe("the pull_request event binds the verdict to its source head (GitLab #2
 
 describe("met evidence is checked against the pull request's head, read from GitHub as data (GitLab #2724)", () => {
   const b64 = (s: string): string => JSON.stringify({ encoding: "base64", content: Buffer.from(s).toString("base64") });
-  interface HeadOpts { tree?: string[]; truncated?: boolean; changed?: { filename: string; status: string }[]; contents?: Record<string, string>; noContent?: string }
-  /** The head tree, the changed files and the contents of each, every page as GitHub pages them. */
+  const blobOf = (s: string): string => gitBlobId(Buffer.from(s));
+  const titled = (title: string): string => `it("${title}", () => {});`;
+  interface HeadOpts { tree?: string[]; truncated?: boolean; contents?: Record<string, string>; noContent?: string; noBlobId?: string }
+  /** The head tree and the blob of each file in it, as GitHub serves them. */
   function headHost(opts: HeadOpts = {}) {
-    const tree = opts.tree ?? ["src", "src/new.ts", "src/new.test.ts", "src/kept.test.ts", "src/edited.test.ts", "package.json", ".github"];
-    const changed = opts.changed ?? [{ filename: "src/new.ts", status: "added" }, { filename: "src/new.test.ts", status: "added" }, { filename: "src/edited.test.ts", status: "modified" }, { filename: "src/gone.test.ts", status: "removed" }];
-    const contents: Record<string, string> = { "package.json": '{"scripts":{"verify":"x"}}', "src/new.test.ts": 'it("a title only the head carries", () => {});', "src/edited.test.ts": 'it("the edited title at the head", () => {});', ...opts.contents };
+    const contents: Record<string, string> = {
+      "package.json": '{"scripts":{"verify":"x"}}',
+      "src/new.test.ts": titled("a title only the head carries"),
+      "src/kept.test.ts": titled("a title the base and head share"),
+      "src/edited.test.ts": titled("the edited title at the head"),
+      // Not changed by the pull request: the default branch moved it after the branch was cut (GitLab #3963).
+      "src/moved-on.test.ts": titled("a title the head still carries"),
+      ...opts.contents,
+    };
+    const tree = opts.tree ?? ["src", "src/new.ts", "src/new.test.ts", "src/kept.test.ts", "src/edited.test.ts", "src/moved-on.test.ts", "package.json", ".github"];
     const calls: string[] = [];
     const get: HttpGet = async (raw) => {
       calls.push(raw);
       const url = new URL(raw);
       const ok = (text: string) => ({ status: 200, text });
-      if (url.pathname === `/repos/${REPO}/git/trees/${HEAD}` && url.searchParams.get("recursive") === "1") return ok(JSON.stringify({ truncated: opts.truncated ?? false, tree: tree.map((path) => ({ path, type: path.includes(".") ? "blob" : "tree" })) }));
-      if (url.pathname === `/repos/${REPO}/pulls/3/files`) {
-        const n = Number(url.searchParams.get("page"));
-        return ok(JSON.stringify(changed.slice((n - 1) * 100, n * 100)));
+      if (url.pathname === `/repos/${REPO}/git/trees/${HEAD}` && url.searchParams.get("recursive") === "1") {
+        return ok(JSON.stringify({ truncated: opts.truncated ?? false, tree: tree.map((path) => ({ path, type: path.includes(".") ? "blob" : "tree", ...(path === opts.noBlobId ? {} : { sha: blobOf(contents[path] ?? path) }) })) }));
       }
-      const file = new RegExp(`^/repos/${REPO}/contents/(.+)$`).exec(url.pathname);
-      const name = file ? decodeURIComponent(file[1]!) : "";
-      if (name === opts.noContent) return ok('{"encoding":"none","content":""}');
-      if (file && url.searchParams.get("ref") === HEAD && name in contents) return ok(b64(contents[name]!));
+      const blob = new RegExp(`^/repos/${REPO}/git/blobs/(.+)$`).exec(url.pathname)?.[1];
+      const file = new RegExp(`^/repos/${REPO}/contents/(.+)$`).exec(url.pathname)?.[1];
+      const name = blob ? tree.find((path) => blobOf(contents[path] ?? path) === blob) : url.searchParams.get("ref") === HEAD ? file : undefined;
+      if (name !== undefined && name === opts.noContent) return ok('{"encoding":"none","content":""}');
+      if (name !== undefined && name in contents) return ok(b64(contents[name]!));
       return { status: 404, text: "{}" };
     };
-    return { get, calls };
+    const blobReads = () => calls.filter((c) => c.includes("/git/blobs/")).length;
+    return { get, calls, blobReads };
   }
-  const base = new Map<string, string[]>([["src/kept.test.ts", ["a title the base and head share"]], ["src/edited.test.ts", ["the edited title at the base"]], ["src/gone.test.ts", ["a title the head deleted"]]]);
+  /** The checkout's test files by blob id: kept as at the head, two older copies, and one the head deleted. */
+  const base = new Map<string, string[]>(
+    ["a title the base and head share", "the edited title at the base", "a title the checkout alone holds", "a title the head deleted"].map((title) => [blobOf(titled(title)), [title]]),
+  );
 
   it("holds paths, scripts and test titles to the head: added ones exist, removed and edited-away ones do not", async () => {
-    const world = await gitHubPulls(headHost().get, GH, REPO, undefined).evidenceAt(3, HEAD, base);
+    const world = await gitHubPulls(headHost().get, GH, REPO, undefined).evidenceAt(HEAD, base);
     expect(world.pathExists("src/new.ts")).toBe(true);
     expect(world.pathExists("./src/")).toBe(true);
     expect(world.pathExists("src/cli/validate-acceptance.ts")).toBe(false);
     expect([...world.topLevelEntries].sort()).toEqual(["package.json", "src"]);
     expect([...world.scripts]).toEqual(["verify"]);
-    expect([...world.testNames].sort()).toEqual(["a title only the head carries", "a title the base and head share", "the edited title at the head"]);
+    expect([...world.testNames].sort()).toEqual(["a title only the head carries", "a title the base and head share", "a title the head still carries", "the edited title at the head"]);
   });
 
   it("scores a met line through checkAcceptance against the head world, in both directions", async () => {
-    const world = await gitHubPulls(headHost().get, GH, REPO, undefined).evidenceAt(3, HEAD, base);
+    const world = await gitHubPulls(headHost().get, GH, REPO, undefined).evidenceAt(HEAD, base);
     const issues = { 5: { description: CRITERIA(1) } };
     const score = async (evidence: string) => {
       const { get } = hosts(issues, []);
@@ -347,21 +358,38 @@ describe("met evidence is checked against the pull request's head, read from Git
     expect(await score('"a title only the head carries" passes')).toBe(true);
     expect(await score("`src/cli/validate-acceptance.ts` holds the change")).toBe(false);
     expect(await score('"a title the head deleted" passes')).toBe(false);
+    // GitLab #3963: the head's copy of a file the pull request does not change, not the checkout's.
+    expect(await score('"a title the checkout alone holds" passes')).toBe(false);
+    expect(await score('"a title the head still carries" passes')).toBe(true);
   });
 
-  it("reads every page of the changed files, so a test file on page 2 is read at the head", async () => {
-    const filler = Array.from({ length: 100 }, (_, i) => ({ filename: `docs/f${i}.md`, status: "added" }));
-    const { get, calls } = headHost({ changed: [...filler, { filename: "src/new.test.ts", status: "added" }] });
-    const world = await gitHubPulls(get, GH, REPO, undefined).evidenceAt(3, HEAD, base);
-    expect(world.testNames.has("a title only the head carries")).toBe(true);
-    expect(calls.filter((c) => c.includes("/pulls/3/files")).length).toBe(2);
+  it("requests only the test files whose head bytes the checkout does not hold", async () => {
+    const host = headHost();
+    await gitHubPulls(host.get, GH, REPO, undefined).evidenceAt(HEAD, base);
+    expect(host.blobReads()).toBe(3);
+    expect(host.calls).not.toContain(`${GH}/repos/${REPO}/git/blobs/${blobOf(titled("a title the base and head share"))}`);
+    expect(host.calls).toHaveLength(5);
+  });
+
+  it("reads at most 300 differing test files, and past that reads none and stops", async () => {
+    const many = (n: number) => {
+      const tree = Array.from({ length: n }, (_, i) => `src/t${i}.test.ts`);
+      return headHost({ tree: [...tree, "package.json"], contents: Object.fromEntries(tree.map((path, i) => [path, titled(`a numbered title ${i}`)])) });
+    };
+    const within = many(300);
+    expect((await gitHubPulls(within.get, GH, REPO, undefined).evidenceAt(HEAD, base)).testNames.size).toBe(300);
+    expect(within.blobReads()).toBe(300);
+    const past = many(301);
+    await expect(gitHubPulls(past.get, GH, REPO, undefined).evidenceAt(HEAD, base)).rejects.toThrow("301 test files");
+    expect(past.blobReads()).toBe(0);
   });
 
   it.each<[string, HeadOpts, string]>([
     ["a truncated tree", { truncated: true }, "truncated"],
-    ["a changed test file served with no content", { noContent: "src/new.test.ts" }, "src/new.test.ts at"],
+    ["a differing test file served with no content", { noContent: "src/new.test.ts" }, "src/new.test.ts at"],
+    ["a test file the tree names no blob id for", { noBlobId: "src/kept.test.ts" }, "no blob id for src/kept.test.ts"],
   ])("refuses %s rather than checking evidence against part of the head", async (_name, opts, message) => {
-    await expect(gitHubPulls(headHost(opts).get, GH, REPO, undefined).evidenceAt(3, HEAD, base)).rejects.toThrow(message);
+    await expect(gitHubPulls(headHost(opts).get, GH, REPO, undefined).evidenceAt(HEAD, base)).rejects.toThrow(message);
   });
 });
 
